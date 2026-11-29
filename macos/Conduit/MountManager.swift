@@ -1,9 +1,14 @@
 import AppKit
 import Darwin
+import NetFS
 
 /// Mounts the phone in Finder through the Rust loopback WebDAV server (`127.0.0.1` only).
-/// Every `mount_webdav` / `umount` / `diskutil` call runs off the main thread with an argument
-/// array, except `unmountAll()`, which is deliberately synchronous for app termination.
+/// The mount happens in-process with NetFS: the per-start Basic-auth token is handed over in
+/// memory and never appears in any process's argv. NetFS picks the mount point itself
+/// (`/Volumes/<device>`; mounting inside TCC-protected `~/Library` is denied), and the path it
+/// returns is the one we eject. macOS creates and removes that folder; we never touch it.
+/// NetFS, `umount` and `diskutil` run off the main thread, except in `unmountAll()`, which is
+/// deliberately synchronous for app termination.
 @MainActor
 final class MountManager {
     enum State: Equatable {
@@ -19,13 +24,14 @@ final class MountManager {
 
     private var client: ConduitClient?
     private var tunnelActive = false
-    private var deviceName = "Phone"
+    /// Latest phone model (from `sys.hello`), read when a mount starts. It is not known yet when
+    /// the tunnel first turns active, so it must not be captured at that moment.
+    var deviceName: () -> String? = { nil }
     private var graceTask: Task<Void, Never>?
-    /// Where we last mounted (or tried to), so termination can clean up whatever state we are in.
-    private var activeMountPoint: URL?
 
     private static let gracePeriod: Duration = .seconds(2)
-    nonisolated private static let toolTimeout: TimeInterval = 15
+    /// How long a mount request waits for `sys.hello` before falling back to "Phone".
+    private static let helloWait: Duration = .seconds(2)
 
     var mountedURL: URL? {
         if case .mounted(let url) = state { return url }
@@ -40,9 +46,8 @@ final class MountManager {
 
     /// Feed every tunnel state change. A mount outlives brief reconnects but is ejected after
     /// `gracePeriod` without an active tunnel (otherwise Finder would hang on a dead server).
-    func tunnelStateChanged(_ s: ConnState, deviceModel: String?) {
+    func tunnelStateChanged(_ s: ConnState) {
         tunnelActive = s == .active
-        if let deviceModel, !deviceModel.isEmpty { deviceName = deviceModel }
         if tunnelActive {
             graceTask?.cancel()
             graceTask = nil
@@ -64,20 +69,17 @@ final class MountManager {
         case .unmounted, .failed: break
         default: return
         }
-        let name = Self.sanitize(deviceName)
-        let mountPoint = Self.mountRoot.appendingPathComponent(name, isDirectory: true)
-        activeMountPoint = mountPoint
         set(.mounting)
         Task { [weak self] in
-            let result = await Self.performMount(client: client, mountPoint: mountPoint, volumeName: name)
             guard let self else { return }
+            let name = await self.currentDeviceName()
+            let result = await Self.performMount(client: client, deviceName: name)
             switch result {
-            case .success:
+            case .success(let mountPoint):
                 self.set(.mounted(mountPoint))
-                // Disconnected while mount_webdav was running: undo right away.
+                // Disconnected while the mount was in progress: undo right away.
                 if !self.tunnelActive { self.unmount() }
             case .failure(let message):
-                self.activeMountPoint = nil
                 self.set(.failed(message))
             }
         }
@@ -90,10 +92,18 @@ final class MountManager {
         set(.unmounting)
         Task { [weak self] in
             await Self.performUnmount(mountPoint: mountPoint, client: client)
-            guard let self else { return }
-            self.activeMountPoint = nil
-            self.set(.unmounted)
+            self?.set(.unmounted)
         }
+    }
+
+    /// The phone model, waiting briefly if `sys.hello` has not arrived yet. The server sanitizes it.
+    private func currentDeviceName() async -> String {
+        let deadline = ContinuousClock.now + Self.helloWait
+        while ContinuousClock.now < deadline {
+            if let name = deviceName(), !name.isEmpty { return name }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return deviceName().flatMap { $0.isEmpty ? nil : $0 } ?? "Phone"
     }
 
     func openInFinder() {
@@ -102,14 +112,13 @@ final class MountManager {
     }
 
     /// Synchronous eject for `applicationWillTerminate` (bounded by the tool timeouts).
+    /// `umount` / `diskutil` receive only the mount-point path.
     func unmountAll() {
         graceTask?.cancel()
-        if let mp = mountedURL ?? activeMountPoint {
+        if let mp = mountedURL {
             Self.unmountSync(mp)
-            try? FileManager.default.removeItem(at: mp) // only removes the (now empty) directory
         }
         client?.stopWebdavMountServer()
-        activeMountPoint = nil
         state = .unmounted
     }
 
@@ -125,45 +134,78 @@ final class MountManager {
     // MARK: - Off-main work
 
     private enum MountResult: Sendable {
-        case success
+        case success(URL)
         case failure(String)
     }
 
-    private static var mountRoot: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Conduit/Mounts", isDirectory: true)
-    }
-
-    nonisolated private static func performMount(client: ConduitClient, mountPoint: URL, volumeName: String) async -> MountResult {
+    nonisolated private static func performMount(client: ConduitClient, deviceName: String) async -> MountResult {
         await Task.detached(priority: .userInitiated) { () -> MountResult in
-            let port: UInt16
+            let server: WebDavMount
             do {
-                port = try client.startWebdavMountServer()
+                server = try client.startWebdavMountServer(volumeName: deviceName)
             } catch {
                 return .failure("Could not start the file server")
             }
-            let path = mountPoint.path
-            do {
-                try FileManager.default.createDirectory(at: mountPoint, withIntermediateDirectories: true)
-            } catch {
+            // A mount left by a crash still holds /Volumes/<name>; a new one would become "<name> 1".
+            ejectStaleMounts(mountPath: server.mountPath)
+            // webdavfs names the volume after the last URL path component (the device name),
+            // so Finder shows that instead of the server address.
+            guard let url = URL(string: "http://127.0.0.1:\(server.port)\(server.mountPath)") else {
                 client.stopWebdavMountServer()
-                return .failure("Could not create the mount point")
+                return .failure("Invalid mount URL")
             }
-            // A stale mount left by a crash would make mount_webdav fail with EBUSY.
-            if isMountPoint(path) { unmountSync(mountPoint) }
-            let status = run("/sbin/mount_webdav", ["-S", "-v", volumeName, "http://127.0.0.1:\(port)/", path], timeout: toolTimeout)
-            if status == 0 && isMountPoint(path) { return .success }
+            let (status, mountedAt) = netfsMount(url: url, password: server.authToken)
+            if status == 0, let mountedAt, isMountPoint(mountedAt) {
+                return .success(URL(fileURLWithPath: mountedAt, isDirectory: true))
+            }
+            if status == 0, let mountedAt { unmountSync(URL(fileURLWithPath: mountedAt)) }
             client.stopWebdavMountServer()
-            try? FileManager.default.removeItem(at: mountPoint)
-            return .failure("Mount failed (mount_webdav exited \(status))")
+            return .failure("Mount failed (NetFS error \(status))")
         }.value
+    }
+
+    /// Blocking NetFS mount without UI at a mount point macOS chooses; returns the status and the
+    /// mounted path. Credentials stay in this process.
+    nonisolated private static func netfsMount(url: URL, password: String) -> (Int32, String?) {
+        let open = NSMutableDictionary()
+        open[kNAUIOptionKey] = kNAUIOptionNoUI
+        open[kNetFSAllowLoopbackKey] = true
+        var points: Unmanaged<CFArray>?
+        let status = NetFSMountURLSync(url as CFURL, nil, webdavUsername() as CFString, password as CFString,
+                                       open as CFMutableDictionary, nil, &points)
+        let paths = points?.takeRetainedValue() as? [String]
+        return (status, paths?.first)
+    }
+
+    /// Ejects earlier Conduit WebDAV mounts of the same volume (loopback source ending in the
+    /// server's encoded `mountPath`), e.g. left behind when the app was killed.
+    nonisolated private static func ejectStaleMounts(mountPath: String) {
+        var list: UnsafeMutablePointer<statfs>?
+        let n = getmntinfo(&list, MNT_NOWAIT)
+        guard n > 0, let list else { return }
+        var stale: [String] = []
+        for i in 0..<Int(n) {
+            var fs = list[i]
+            let type = cString(&fs.f_fstypename, MFSTYPENAMELEN)
+            let from = cString(&fs.f_mntfromname, MAXPATHLEN)
+            let on = cString(&fs.f_mntonname, MAXPATHLEN)
+            if type == "webdav", from.hasPrefix("http://127.0.0.1:"), from.hasSuffix(mountPath), on.hasPrefix("/Volumes/") {
+                stale.append(on)
+            }
+        }
+        stale.forEach { unmountSync(URL(fileURLWithPath: $0)) }
+    }
+
+    nonisolated private static func cString<T>(_ field: inout T, _ capacity: Int32) -> String {
+        withUnsafePointer(to: &field) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(capacity)) { String(cString: $0) }
+        }
     }
 
     nonisolated private static func performUnmount(mountPoint: URL, client: ConduitClient?) async {
         await Task.detached(priority: .userInitiated) {
             unmountSync(mountPoint)
             client?.stopWebdavMountServer()
-            try? FileManager.default.removeItem(at: mountPoint)
         }.value
     }
 
@@ -202,21 +244,6 @@ final class MountManager {
     nonisolated static func isMountPoint(_ path: String) -> Bool {
         var info = statfs()
         guard statfs(path, &info) == 0 else { return false }
-        let mountedOn = withUnsafePointer(to: &info.f_mntonname) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
-        }
-        return mountedOn == (path as NSString).resolvingSymlinksInPath
-    }
-
-    /// Volume / folder name: ASCII letters, digits, space, `-`, `_`; at most 40 characters.
-    nonisolated static func sanitize(_ raw: String) -> String {
-        var out = ""
-        for scalar in raw.unicodeScalars {
-            let ok = scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == " " || scalar == "-" || scalar == "_")
-            out.unicodeScalars.append(ok ? scalar : "_")
-        }
-        let trimmed = out.trimmingCharacters(in: CharacterSet(charactersIn: " _-."))
-        let capped = String(trimmed.prefix(40)).trimmingCharacters(in: .whitespaces)
-        return capped.isEmpty ? "Phone" : capped
+        return cString(&info.f_mntonname, MAXPATHLEN) == (path as NSString).resolvingSymlinksInPath
     }
 }

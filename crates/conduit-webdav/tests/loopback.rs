@@ -24,13 +24,38 @@ impl Resp {
     }
 }
 
+fn basic(user: &str, pass: &str) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let raw = format!("{user}:{pass}");
+    let mut out = String::new();
+    for c in raw.as_bytes().chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= c.len() { A[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+        }
+    }
+    format!("Basic {out}")
+}
+
 struct Client {
     s: BufReader<TcpStream>,
+    /// `Authorization` value sent with every `req` (None = anonymous).
+    auth: Option<String>,
 }
 
 impl Client {
-    async fn connect(port: u16) -> Self {
-        Self { s: BufReader::new(TcpStream::connect(("127.0.0.1", port)).await.expect("connect")) }
+    async fn connect(srv: &WebDavServer) -> Self {
+        let mut c = Self::anonymous(srv.port()).await;
+        c.auth = Some(basic(conduit_webdav::USERNAME, srv.auth_token()));
+        c
+    }
+
+    async fn anonymous(port: u16) -> Self {
+        Self { s: BufReader::new(TcpStream::connect(("127.0.0.1", port)).await.expect("connect")), auth: None }
+    }
+
+    fn auth_line(&self) -> String {
+        self.auth.as_ref().map(|a| format!("Authorization: {a}\r\n")).unwrap_or_default()
     }
 
     async fn send(&mut self, raw: &[u8]) {
@@ -63,7 +88,7 @@ impl Client {
     }
 
     async fn req(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Resp {
-        let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n", body.len());
+        let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Content-Length: {}\r\n", self.auth_line(), body.len());
         for (k, v) in headers {
             raw.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -91,7 +116,7 @@ fn setup() -> (Arc<MemoryVfs>, WebDavServer) {
 #[tokio::test]
 async fn options_advertises_class_2() {
     let (_m, srv) = setup();
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     let r = c.req("OPTIONS", "/", &[], b"").await;
     assert_eq!(r.status, 200);
     assert_eq!(r.header("DAV"), Some("1, 2"));
@@ -102,7 +127,7 @@ async fn options_advertises_class_2() {
 #[tokio::test]
 async fn propfind_depth_0_and_1() {
     let (_m, srv) = setup();
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     let r = c.req("PROPFIND", "/", &[("Depth", "0")], b"").await;
     assert_eq!(r.status, 207);
     let x = r.text();
@@ -130,7 +155,7 @@ async fn propfind_depth_0_and_1() {
 async fn ranged_get_head_and_full_streaming() {
     let (_m, srv) = setup();
     let data = pattern(CHUNK * 2 + 10);
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     let r = c.req("GET", "/DCIM/Camera/big.mp4", &[("Range", "bytes=262140-262150")], b"").await;
     assert_eq!(r.status, 206);
     assert_eq!(r.header("Content-Range"), Some(format!("bytes 262140-262150/{}", data.len()).as_str()));
@@ -159,8 +184,9 @@ async fn ranged_get_head_and_full_streaming() {
 #[tokio::test]
 async fn chunked_put_with_100_continue() {
     let (mem, srv) = setup();
-    let mut c = Client::connect(srv.port()).await;
-    c.send(b"PUT /Download/new%20file.bin HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n").await;
+    let mut c = Client::connect(&srv).await;
+    let head = format!("PUT /Download/new%20file.bin HTTP/1.1\r\nHost: localhost\r\n{}Transfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n", c.auth_line());
+    c.send(head.as_bytes()).await;
     assert_eq!(c.read(false).await.status, 100, "server must ask for the body");
     let payload = pattern(CHUNK + 1000);
     let mut body = Vec::new();
@@ -182,8 +208,9 @@ async fn chunked_put_with_100_continue() {
     assert_eq!(c.req("PUT", "/Download", &[], b"x").await.status, 405);
 
     // Rejected before the body: the server must not wait for (or misparse) it.
-    let mut c2 = Client::connect(srv.port()).await;
-    c2.send(b"PUT /Nope/y.txt HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n").await;
+    let mut c2 = Client::connect(&srv).await;
+    let head = format!("PUT /Nope/y.txt HTTP/1.1\r\nHost: localhost\r\n{}Content-Length: 5\r\nExpect: 100-continue\r\n\r\n", c2.auth_line());
+    c2.send(head.as_bytes()).await;
     let r = c2.read(false).await;
     assert_eq!(r.status, 409);
     assert_eq!(r.header("Connection"), Some("close"));
@@ -192,7 +219,7 @@ async fn chunked_put_with_100_continue() {
 #[tokio::test]
 async fn mkcol_move_copy_delete() {
     let (mem, srv) = setup();
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     assert_eq!(c.req("MKCOL", "/Projects", &[], b"").await.status, 201);
     assert_eq!(c.req("MKCOL", "/Projects", &[], b"").await.status, 405);
     assert_eq!(c.req("MKCOL", "/A/B", &[], b"").await.status, 409);
@@ -224,7 +251,7 @@ async fn mkcol_move_copy_delete() {
 #[tokio::test]
 async fn protected_roots_and_traversal_are_403() {
     let (mem, srv) = setup();
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     for p in ["/", "/sdcard", "/sdcard/", "/storage", "/storage/emulated/0", "/storage/emulated/0/"] {
         assert_eq!(c.req("DELETE", p, &[], b"").await.status, 403, "{p}");
     }
@@ -238,7 +265,7 @@ async fn protected_roots_and_traversal_are_403() {
 #[tokio::test]
 async fn lock_unlock_and_enforcement() {
     let (mem, srv) = setup();
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     let info = br#"<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner><D:href>finder</D:href></D:owner></D:lockinfo>"#;
     let r = c.req("LOCK", "/Download/report.pdf", &[("Timeout", "Second-600"), ("Depth", "0")], info).await;
     assert_eq!(r.status, 200);
@@ -270,7 +297,7 @@ async fn lock_unlock_and_enforcement() {
 #[tokio::test]
 async fn finder_metadata_never_reaches_the_phone() {
     let (mem, srv) = setup();
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     assert_eq!(c.req("PUT", "/DCIM/.DS_Store", &[], b"bud1").await.status, 201);
     assert_eq!(c.req("PUT", "/DCIM/Camera/._My%20Pic%20%231.jpg", &[], b"appledouble").await.status, 201);
     assert_eq!(c.req("MKCOL", "/.Trashes", &[], b"").await.status, 201);
@@ -295,7 +322,7 @@ async fn finder_metadata_never_reaches_the_phone() {
 async fn metadata_store_is_capped() {
     let mem = Arc::new(MemoryVfs::new());
     let srv = WebDavServer::start_with_meta_cap(mem.clone(), &tokio::runtime::Handle::current(), 1024).expect("start");
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     assert_eq!(c.req("PUT", "/.DS_Store", &[], &[0; 2048]).await.status, 507);
     assert_eq!(c.req("PUT", "/.DS_Store", &[], &[0; 512]).await.status, 201);
 }
@@ -303,13 +330,14 @@ async fn metadata_store_is_capped() {
 #[tokio::test]
 async fn rejects_browser_and_rebinding_requests() {
     let (_m, srv) = setup();
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     c.send(b"GET /Download/report.pdf HTTP/1.1\r\nHost: attacker.example\r\n\r\n").await;
     assert_eq!(c.read(false).await.status, 400);
-    let mut c = Client::connect(srv.port()).await;
-    c.send(b"GET /Download/report.pdf HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://attacker.example\r\n\r\n").await;
+    let mut c = Client::connect(&srv).await;
+    let head = format!("GET /Download/report.pdf HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Origin: http://attacker.example\r\n\r\n", c.auth_line());
+    c.send(head.as_bytes()).await;
     assert_eq!(c.read(false).await.status, 403);
-    let mut c = Client::connect(srv.port()).await;
+    let mut c = Client::connect(&srv).await;
     c.send(b"GARBAGE\r\n\r\n").await;
     assert_eq!(c.read(false).await.status, 400);
 }
@@ -321,4 +349,116 @@ async fn stop_closes_the_port() {
     srv.stop();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+}
+
+#[tokio::test]
+async fn every_method_requires_basic_auth() {
+    let (mem, srv) = setup();
+    let mut anon = Client::anonymous(srv.port()).await;
+    for (m, p) in [("OPTIONS", "/"), ("PROPFIND", "/"), ("GET", "/Download/report.pdf"), ("HEAD", "/Download/report.pdf"),
+                   ("PUT", "/Download/x.txt"), ("MKCOL", "/X"), ("DELETE", "/Download/report.pdf"), ("LOCK", "/Download/report.pdf"),
+                   ("UNLOCK", "/Download/report.pdf"), ("MOVE", "/Download/report.pdf"), ("COPY", "/Download/report.pdf")] {
+        let r = anon.req(m, p, &[("Depth", "0")], b"").await;
+        assert_eq!(r.status, 401, "{m}");
+        assert_eq!(r.header("WWW-Authenticate"), Some("Basic realm=\"Conduit\", charset=\"UTF-8\""), "{m}");
+    }
+    assert!(mem.exists("/Download/report.pdf") && !mem.exists("/X") && !mem.exists("/Download/x.txt"));
+
+    let mut wrong = Client::anonymous(srv.port()).await;
+    for auth in [basic("conduit", "nope"), basic("admin", srv.auth_token()), format!("Bearer {}", srv.auth_token()), "Basic %%%".into()] {
+        wrong.auth = Some(auth);
+        assert_eq!(wrong.req("PROPFIND", "/", &[("Depth", "0")], b"").await.status, 401);
+    }
+
+    let mut ok = Client::connect(&srv).await;
+    assert_eq!(ok.req("OPTIONS", "/", &[], b"").await.status, 200);
+    assert_eq!(ok.req("PROPFIND", "/", &[("Depth", "0")], b"").await.status, 207);
+    assert_eq!(ok.req("GET", "/Download/report.pdf", &[], b"").await.status, 200);
+}
+
+#[tokio::test]
+async fn tokens_are_fresh_per_server_and_not_reusable() {
+    let (_m, a) = setup();
+    let (_m2, b) = setup();
+    assert_eq!(a.auth_token().len(), 64);
+    assert_ne!(a.auth_token(), b.auth_token());
+    let mut cross = Client::anonymous(b.port()).await;
+    cross.auth = Some(basic(conduit_webdav::USERNAME, a.auth_token()));
+    assert_eq!(cross.req("PROPFIND", "/", &[("Depth", "0")], b"").await.status, 401);
+}
+
+const WEBDAVFS_QUOTA_BODY: &[u8] = b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:propfind xmlns:D=\"DAV:\">\n<D:prop>\n<D:quota-available-bytes/>\n<D:quota-used-bytes/>\n<D:quota/>\n<D:quotaused/>\n</D:prop>\n</D:propfind>\n";
+const WEBDAVFS_UA: &str = "WebDAVFS/3.0.0 (03008000) Darwin/27.2.0 (arm64)";
+
+/// The statfs request macOS webdavfs_agent sends (captured on macOS 27), from a generic client:
+/// full RFC 4331 + legacy quota.
+#[tokio::test]
+async fn quota_request_gets_rfc4331_and_legacy_quota() {
+    let (mem, srv) = setup();
+    let summary = mem.storage_summary().await.expect("summary");
+    let mut c = Client::connect(&srv).await;
+    let body = WEBDAVFS_QUOTA_BODY;
+    let r = c.req("PROPFIND", "/", &[("Depth", "0"), ("Content-Type", "text/xml")], body).await;
+    assert_eq!(r.status, 207);
+    let x = r.text();
+    assert!(x.contains("<D:multistatus xmlns:D=\"DAV:\">"), "{x}");
+    assert!(x.contains("<D:href>/</D:href>"), "{x}");
+    assert!(x.contains(&format!("<D:quota-available-bytes>{}</D:quota-available-bytes>", summary.free_bytes)), "{x}");
+    assert!(x.contains(&format!("<D:quota-used-bytes>{}</D:quota-used-bytes>", summary.used_bytes)), "{x}");
+    assert!(x.contains(&format!("<D:quota>{}</D:quota>", summary.total_bytes / 512)), "{x}");
+    assert!(x.contains(&format!("<D:quotaused>{}</D:quotaused>", summary.used_bytes / 512)), "{x}");
+    assert_eq!(x.matches("<D:propstat>").count(), 1, "all four found, no 404 propstat: {x}");
+    assert!(x.contains("<D:status>HTTP/1.1 200 OK</D:status>"));
+    assert!(!x.contains("displayname"), "only requested properties: {x}");
+    // Non-root collections carry no quota (and say so per property).
+    let r = c.req("PROPFIND", "/DCIM", &[("Depth", "0")], body).await;
+    assert!(r.text().contains("404 Not Found"));
+}
+
+/// Served under `/<volume name>/` (how the app mounts, so Finder shows the device name).
+#[tokio::test]
+async fn named_mount_prefixes_paths_and_hrefs() {
+    let mem = Arc::new(MemoryVfs::new());
+    mem.put_file("/DCIM/a b.jpg", b"x").expect("put");
+    let srv = WebDavServer::start_named(mem.clone(), &tokio::runtime::Handle::current(), "Pixel 8/Pro").expect("start");
+    assert_eq!(srv.volume_name(), "Pixel 8_Pro");
+    assert_eq!(srv.mount_path(), "/Pixel%208_Pro/");
+    let mut c = Client::connect(&srv).await;
+    let r = c.req("PROPFIND", "/Pixel%208_Pro/", &[("Depth", "1")], b"").await;
+    assert_eq!(r.status, 207);
+    let x = r.text();
+    assert!(x.contains("<D:href>/Pixel%208_Pro/</D:href>") && x.contains("<D:href>/Pixel%208_Pro/DCIM/</D:href>"), "{x}");
+    assert!(x.contains("quota-available-bytes"), "prefix root is the volume root: {x}");
+    assert_eq!(c.req("GET", "/Pixel%208_Pro/DCIM/a%20b.jpg", &[], b"").await.body, b"x");
+    assert_eq!(c.req("GET", "/DCIM/a%20b.jpg", &[], b"").await.status, 404, "outside the prefix");
+    let d = format!("http://localhost:{}/Pixel%208_Pro/DCIM/c.jpg", srv.port());
+    assert_eq!(c.req("MOVE", "/Pixel%208_Pro/DCIM/a%20b.jpg", &[("Destination", &d)], b"").await.status, 201);
+    assert!(mem.exists("/DCIM/c.jpg"));
+    assert_eq!(c.req("DELETE", "/Pixel%208_Pro/", &[], b"").await.status, 403);
+    assert_eq!(c.req("DELETE", "/Pixel%208_Pro/sdcard", &[], b"").await.status, 403);
+}
+
+/// Regression test for the ~90 s mount stall: macOS's kernel client must never be given a volume
+/// size, or `mount(2)` deadlocks on its own statfs until the kext's 9 x 10 s receive timeout.
+/// The phone is still asked nothing for these requests, and other properties are unaffected.
+#[tokio::test]
+async fn macos_webdavfs_never_receives_quota() {
+    let (_mem, srv) = setup();
+    let mut c = Client::connect(&srv).await;
+    let ua = [("Depth", "0"), ("Content-Type", "text/xml"), ("User-Agent", WEBDAVFS_UA)];
+    let r = c.req("PROPFIND", "/", &ua, WEBDAVFS_QUOTA_BODY).await;
+    assert_eq!(r.status, 207);
+    let x = r.text();
+    assert!(!x.contains("<D:quota-available-bytes>") && !x.contains("<D:quota>"), "no values: {x}");
+    assert!(x.contains("<D:quota-available-bytes/><D:quota-used-bytes/><D:quota/><D:quotaused/></D:prop><D:status>HTTP/1.1 404 Not Found"), "{x}");
+    assert!(!x.contains("200 OK"), "nothing found at all, so the kext sees f_blocks == 0: {x}");
+
+    // allprop from webdavfs: everything except quota.
+    let r = c.req("PROPFIND", "/", &[("Depth", "0"), ("User-Agent", WEBDAVFS_UA)], b"").await;
+    let x = r.text();
+    assert!(x.contains("<D:resourcetype><D:collection/></D:resourcetype>") && !x.contains("quota"), "{x}");
+
+    // The same request without the webdavfs User-Agent still gets real quota.
+    let r = c.req("PROPFIND", "/", &[("Depth", "0")], WEBDAVFS_QUOTA_BODY).await;
+    assert!(r.text().contains("<D:quota-available-bytes>"));
 }

@@ -132,6 +132,36 @@ impl From<TransferRecord> for TransferItem {
     }
 }
 
+/// Where and how to reach the loopback WebDAV server. `auth_token` is the HTTP Basic password
+/// for user [`WEBDAV_USERNAME`]; pass it to NetFS in memory and never log it.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WebDavMount {
+    pub port: u16,
+    pub auth_token: String,
+    /// Percent-encoded URL path to mount (`/Pixel%208/`); its last component is the volume name.
+    pub mount_path: String,
+    /// Sanitized volume name (also used as the mount-point folder name).
+    pub volume_name: String,
+}
+
+impl std::fmt::Debug for WebDavMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebDavMount")
+            .field("port", &self.port)
+            .field("mount_path", &self.mount_path)
+            .field("volume_name", &self.volume_name)
+            .finish_non_exhaustive()
+    }
+}
+
+pub const WEBDAV_USERNAME: &str = conduit_webdav::USERNAME;
+
+/// Basic-auth user name expected by the WebDAV server.
+#[uniffi::export]
+pub fn webdav_username() -> String {
+    WEBDAV_USERNAME.to_owned()
+}
+
 fn local_path(p: &str) -> Result<PathBuf, ConduitError> {
     let path = PathBuf::from(p);
     if !path.is_absolute() || p.contains('\0') {
@@ -250,18 +280,26 @@ impl ConduitClient {
         .await
     }
 
-    /// Starts (or returns) the loopback WebDAV server for Finder. Returns its `127.0.0.1` port.
-    pub fn start_webdav_mount_server(&self) -> Result<u16, ConduitError> {
+    /// Starts (or returns) the loopback WebDAV server for Finder: its `127.0.0.1` port, the
+    /// per-start Basic-auth token, and the URL path that makes macOS show `volume_name`.
+    /// A stop/start cycle always yields a new token. While running, the first name is kept.
+    pub fn start_webdav_mount_server(&self, volume_name: String) -> Result<WebDavMount, ConduitError> {
         let rt = self.runtime().ok_or(ConduitError::NotConnected)?;
         let mut slot = self.webdav.lock().map_err(|_| ConduitError::Transport { message: "lock poisoned".into() })?;
+        let describe = |s: &WebDavServer| WebDavMount {
+            port: s.port(),
+            auth_token: s.auth_token().to_owned(),
+            mount_path: s.mount_path(),
+            volume_name: s.volume_name().to_owned(),
+        };
         if let Some(s) = slot.as_ref() {
-            return Ok(s.port());
+            return Ok(describe(s));
         }
-        let server = WebDavServer::start(self.backend(), rt.handle())
-            .map_err(|e| ConduitError::FileSystem { message: format!("webdav bind failed: {}", e.kind()) })?;
-        let port = server.port();
+        let server = WebDavServer::start_named(self.backend(), rt.handle(), &volume_name)
+            .map_err(|e| ConduitError::FileSystem { message: format!("webdav start failed: {}", e.kind()) })?;
+        let mount = describe(&server);
         *slot = Some(server);
-        Ok(port)
+        Ok(mount)
     }
 
     /// Stops the WebDAV server and drops its connections (idempotent).
@@ -279,12 +317,20 @@ mod tests {
     #[test]
     fn webdav_server_lifecycle_and_offline_errors() {
         let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
-        let port = c.start_webdav_mount_server().expect("start");
-        assert_ne!(port, 0);
-        assert_eq!(c.start_webdav_mount_server().expect("again"), port, "idempotent");
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        let m = c.start_webdav_mount_server("Pixel 8 / Pro".into()).expect("start");
+        assert_eq!((m.volume_name.as_str(), m.mount_path.as_str()), ("Pixel 8 _ Pro", "/Pixel%208%20_%20Pro/"));
+        assert_ne!(m.port, 0);
+        assert_eq!(m.auth_token.len(), 64);
+        assert!(!format!("{m:?}").contains(&m.auth_token), "token redacted from Debug");
+        assert_eq!(c.start_webdav_mount_server("Other".into()).expect("again"), m, "idempotent while running");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", m.port)).is_ok());
         c.stop_webdav_mount_server();
         c.stop_webdav_mount_server();
+        let fresh = c.start_webdav_mount_server("Other".into()).expect("restart");
+        assert_eq!(fresh.volume_name, "Other");
+        assert_ne!(fresh.auth_token, m.auth_token, "new token per start");
+        c.stop_webdav_mount_server();
+        assert_eq!(webdav_username(), "conduit");
         assert!(c.vfs_transfer_history().is_empty());
 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");

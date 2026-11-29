@@ -1,5 +1,6 @@
 //! Loopback-only accept loop. Each connection serves keep-alive requests sequentially.
 
+use crate::auth::Credentials;
 use crate::dav::{handle, Ctx};
 use crate::http::read_head;
 use crate::junk::{MetaStore, DEFAULT_CAP};
@@ -19,18 +20,33 @@ use tokio::task::{JoinHandle, JoinSet};
 const MAX_CONNECTIONS: usize = 64;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// `Debug` is intentionally not derived: the server holds the mount password.
 pub struct WebDavServer {
     port: u16,
+    creds: Credentials,
+    volume_name: String,
     task: JoinHandle<()>,
 }
 
 impl WebDavServer {
-    /// Binds `127.0.0.1:0` and serves `vfs` on `runtime`. Synchronous so it can be called from FFI.
+    /// Binds `127.0.0.1:0` and serves `vfs` on `runtime` behind HTTP Basic auth (user
+    /// [`crate::USERNAME`], password [`Self::auth_token`], fresh per start). Synchronous so it can
+    /// be called from FFI.
     pub fn start(vfs: Arc<dyn VfsBackend>, runtime: &Handle) -> io::Result<Self> {
-        Self::start_with_meta_cap(vfs, runtime, DEFAULT_CAP)
+        Self::start_with_options(vfs, runtime, None, DEFAULT_CAP)
+    }
+
+    /// Serves the phone root under `/<volume name>/` so macOS shows that name for the volume.
+    /// The name is sanitized (see [`sanitize_volume_name`]).
+    pub fn start_named(vfs: Arc<dyn VfsBackend>, runtime: &Handle, volume_name: &str) -> io::Result<Self> {
+        Self::start_with_options(vfs, runtime, Some(volume_name), DEFAULT_CAP)
     }
 
     pub fn start_with_meta_cap(vfs: Arc<dyn VfsBackend>, runtime: &Handle, meta_cap: usize) -> io::Result<Self> {
+        Self::start_with_options(vfs, runtime, None, meta_cap)
+    }
+
+    fn start_with_options(vfs: Arc<dyn VfsBackend>, runtime: &Handle, name: Option<&str>, meta_cap: usize) -> io::Result<Self> {
         let std_listener = std::net::TcpListener::bind(SocketAddr::new(BIND_ADDR, 0))?;
         std_listener.set_nonblocking(true)?;
         let port = std_listener.local_addr()?.port();
@@ -38,13 +54,35 @@ impl WebDavServer {
             let _guard = runtime.enter();
             TcpListener::from_std(std_listener)?
         };
-        let ctx = Arc::new(Ctx { vfs, meta: MetaStore::new(meta_cap), locks: LockTable::default() });
+        let creds = Credentials::generate()?;
+        let volume_name = name.map(sanitize_volume_name).unwrap_or_default();
+        let prefix = if volume_name.is_empty() { String::new() } else { format!("/{volume_name}") };
+        let ctx = Arc::new(Ctx { vfs, creds: creds.clone(), prefix, meta: MetaStore::new(meta_cap), locks: LockTable::default() });
         let task = runtime.spawn(accept_loop(listener, ctx));
-        Ok(Self { port, task })
+        Ok(Self { port, creds, volume_name, task })
+    }
+
+    /// Sanitized volume name (empty when serving at `/`).
+    pub fn volume_name(&self) -> &str {
+        &self.volume_name
+    }
+
+    /// Percent-encoded path to mount, with trailing slash: `/Pixel%208%20Pro/` or `/`.
+    pub fn mount_path(&self) -> String {
+        if self.volume_name.is_empty() {
+            "/".into()
+        } else {
+            format!("{}/", crate::encode::encode_href(&format!("/{}", self.volume_name)))
+        }
     }
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Basic-auth password for this server instance. Never log it.
+    pub fn auth_token(&self) -> &str {
+        self.creds.token()
     }
 
     /// Stops accepting and drops every open connection (same as dropping the server).
@@ -56,6 +94,34 @@ impl WebDavServer {
 impl Drop for WebDavServer {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+/// ASCII letters, digits, space, `-` and `_` only (others become `_`), trimmed, at most 40 chars;
+/// `Phone` when nothing usable is left.
+pub fn sanitize_volume_name(raw: &str) -> String {
+    let mapped: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' })
+        .collect();
+    let trimmed: String = mapped.trim_matches(|c: char| matches!(c, ' ' | '_' | '-')).chars().take(40).collect();
+    let trimmed = trimmed.trim_end().to_owned();
+    if trimmed.is_empty() { "Phone".into() } else { trimmed }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_volume_name as s;
+
+    #[test]
+    fn sanitizes_volume_names() {
+        assert_eq!(s("Pixel 8 Pro"), "Pixel 8 Pro");
+        assert_eq!(s("SM-S918B/DS"), "SM-S918B_DS");
+        assert_eq!(s("../.."), "Phone");
+        assert_eq!(s("  vivo V2401 "), "vivo V2401");
+        assert_eq!(s("Ünïcødé"), "n_c_d");
+        assert_eq!(s(""), "Phone");
+        assert_eq!(s(&"x".repeat(100)).len(), 40);
     }
 }
 

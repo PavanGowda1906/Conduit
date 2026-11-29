@@ -52,11 +52,35 @@ Phone file system over the tunnel and a Finder mount.
   `.Spotlight-V100`, `.Trashes`, ...) lives in a 16 MiB in-memory store and never reaches the phone. Requests with
   an `Origin` header or a non-loopback `Host` are rejected (blocks browsers and DNS rebinding).
 - macOS: menu bar "Mount Phone in Finder" / "Eject Phone" / "Open Mounted Drive". The volume is mounted with
-  `mount_webdav` at `~/Library/Caches/Conduit/Mounts/<device>` and ejected 2s after the tunnel drops and on quit.
+  NetFS at `/Volumes/<device>` (see Slice 3.5) and ejected 2s after the tunnel drops and on quit.
 
-Known gaps: the WebDAV server has no authentication, so while the drive is mounted any local process (including
-other macOS users on this Mac) that finds the port can read and write the phone's storage. `df` / Finder report
-0 bytes free because webdavfs has not been seen requesting quota properties on mount.
+## Slice 3.5: Finder mount
+- Every WebDAV request needs HTTP Basic auth: user `conduit`, password a random 32-byte token (64 hex chars)
+  generated each time the server starts, compared in constant time; otherwise `401` +
+  `WWW-Authenticate: Basic realm="Conduit"`. `start_webdav_mount_server(volume_name)` returns `port`,
+  `auth_token`, `mount_path` and `volume_name`.
+- The app mounts in-process with `NetFSMountURLSync` (credentials in memory; nothing in any argv) with a nil
+  mount path, so macOS mounts at `/Volumes/<device>` and returns that path. That is the path ejected
+  (`/sbin/umount`, falling back to `diskutil unmount force`); macOS owns and removes the folder. Mounting under
+  `~/Library` fails with NetFS error 1 because TCC (`kTCCServiceSystemPolicyAppData`) blocks it.
+- The volume name is the phone model from `sys.hello`, read when the mount starts (waiting up to 2s for it),
+  not when the tunnel first turns active.
+- The phone root is served under `/<device name>/`. webdavfs names the volume after the last URL path component,
+  so Finder shows the device name. The host name (`localhost` or `127.0.0.1`) made no difference.
+- Free space is **not** reported to macOS's WebDAV client, on purpose. If the pre-mount quota `PROPFIND`
+  returns a size, the webdav kext turns on statfs-from-server. XNU's `mount_common` then calls `vfs_getattr`
+  inside `mount(2)`, which the kext forwards to `webdavfs_agent`. But the agent is the process blocked in
+  `mount(2)`, so the kernel waits out 9 x 10 s receive timeouts (`webdav_sendmsg: sock_receive() timeout.
+  vnop: 15`) and every mount takes ~90 s. Withholding the size only during the mount doesn't help: the kext then
+  disables server statfs for the whole mount. So requests with `User-Agent: WebDAVFS/...` get every quota
+  property as 404, and Finder shows `--` available / `df` shows 0. Other clients still get RFC 4331 and legacy
+  quota properties, and the app can read real capacity via `vfs_storage_summary`. Cryptomator and copyparty hit
+  the same 90 s stall and fixed it the same way (copyparty issue #1242).
+- `bash scripts/webdav-mount-check.sh [127.0.0.1|localhost] [volume name]` mounts an in-memory mock phone through
+  NetFS exactly like the app. It checks that the mount takes under 2 s, that a wrong password fails, read/write, the
+  volume name, that the token is in no argv, and a clean unmount. `CONDUIT_MOCK_TUNNEL=1` runs the same check through
+  the real tunnel stack (mock companion -> `TransportHandle` -> `TunnelVfsBackend` -> `CachingVfs` -> WebDAV);
+  `CONDUIT_MOCK_TRACE=1` logs each companion RPC.
 
 Wire header (12 bytes, little-endian): `magic u16 | flags u8 | kind u8 | stream_id u32 | payload_len u32`.
 Auth: `AUTH_HELLO(version, cn)` -> `AUTH_CHALLENGE(sn)` -> `AUTH_HELLO|PROOF(HMAC(secret,"conduit-c2s"|cn|sn))`

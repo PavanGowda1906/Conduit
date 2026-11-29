@@ -17,6 +17,8 @@ targets:
     sources:
       - path: Conduit
         excludes: ["Info.plist"]
+    dependencies:
+      - sdk: NetFS.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.conduit.mac

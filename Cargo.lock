@@ -263,6 +263,7 @@ name = "conduit-webdav"
 version = "0.1.0"
 dependencies = [
  "conduit-protocol",
+ "conduit-transport",
  "conduit-vfs",
  "getrandom 0.2.17",
  "thiserror",

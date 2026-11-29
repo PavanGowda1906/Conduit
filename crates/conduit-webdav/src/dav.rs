@@ -1,5 +1,6 @@
 //! WebDAV Class 2 method handlers (RFC 4918) over a [`VfsBackend`].
 
+use crate::auth::{Credentials, REALM_HEADER};
 use crate::encode::{encode_href, http_date, iso8601, percent_decode, xml_escape};
 use crate::http::{write_head, Body, Request};
 use crate::junk::MetaStore;
@@ -24,6 +25,11 @@ const ALLOW: &str = "OPTIONS, PROPFIND, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COP
 
 pub(crate) struct Ctx {
     pub vfs: Arc<dyn VfsBackend>,
+    pub creds: Credentials,
+    /// Decoded URL prefix the phone root is served under (`/Pixel 8 Pro`), or empty for `/`.
+    /// webdavfs names the volume after the last URL path component, so this becomes the
+    /// volume name Finder shows.
+    pub prefix: String,
     pub meta: MetaStore,
     pub locks: LockTable,
 }
@@ -68,7 +74,7 @@ struct Target {
     path: String,
 }
 
-fn resolve(target: &str) -> Result<Target, u16> {
+fn resolve(target: &str, prefix: &str) -> Result<Target, u16> {
     let t = match target.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => {
             match rest.find('/') {
@@ -80,7 +86,16 @@ fn resolve(target: &str) -> Result<Target, u16> {
         None => target,
     };
     let t = t.split(['?', '#']).next().unwrap_or("/");
-    let raw = percent_decode(t).ok_or(400u16)?;
+    let decoded = percent_decode(t).ok_or(400u16)?;
+    let raw = if prefix.is_empty() {
+        decoded
+    } else {
+        match decoded.strip_prefix(prefix) {
+            Some("") => "/".to_owned(),
+            Some(rest) if rest.starts_with('/') => rest.to_owned(),
+            _ => return Err(404),
+        }
+    };
     let path = normalize(&raw).map_err(|e| status_of(&e))?;
     Ok(Target { raw, path })
 }
@@ -96,7 +111,22 @@ pub(crate) fn host_ok(host: Option<&str>) -> bool {
     matches!(name.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1")
 }
 
-fn destination(req: &Request) -> Result<Target, u16> {
+/// macOS's kernel WebDAV client (`webdavfs_agent`).
+///
+/// It must not be told the volume size: when the pre-mount quota `PROPFIND` yields a non-zero
+/// size, the webdav kext enables statfs-from-server, and XNU's `mount_common` then asks the new
+/// mount for `f_fssubtype` *inside* `mount(2)`. webdav's `getattr` forwards that as
+/// `WEBDAV_STATFS` to its agent, which is the very process blocked in `mount(2)`, so the kernel
+/// waits out 9 x 10 s receive timeouts: every mount stalls ~90 s
+/// (`webdav_sendmsg: sock_receive() timeout. vnop: 15`). Without a size, the kext marks the
+/// volume `VOL_CAP_FMT_NO_VOLUME_SIZES` and mounts at once. Withholding the size only during the
+/// mount does not help: the kext then disables server statfs for the life of the mount.
+/// Other clients still receive RFC 4331 and legacy quota properties.
+fn is_macos_webdavfs(req: &Request) -> bool {
+    req.header("user-agent").is_some_and(|ua| ua.starts_with("WebDAVFS/"))
+}
+
+fn destination(req: &Request, prefix: &str) -> Result<Target, u16> {
     let d = req.header("destination").ok_or(400u16)?;
     if let Some((_, rest)) = d.split_once("://") {
         let authority = rest.split('/').next().unwrap_or("");
@@ -106,7 +136,7 @@ fn destination(req: &Request) -> Result<Target, u16> {
     } else if !d.starts_with('/') {
         return Err(400);
     }
-    resolve(d)
+    resolve(d, prefix)
 }
 
 fn overwrite(req: &Request) -> bool {
@@ -148,6 +178,8 @@ where
         simple(403)
     } else if !host_ok(req.header("host")) {
         simple(400)
+    } else if !ctx.creds.verify(req.header("authorization")) {
+        with(401, vec![("WWW-Authenticate", REALM_HEADER.into())], Vec::new())
     } else {
         dispatch(ctx, req, &mut body, r, w).await?
     };
@@ -182,7 +214,7 @@ where
             Vec::new(),
         ));
     }
-    let target = match resolve(&req.target) {
+    let target = match resolve(&req.target, &ctx.prefix) {
         Ok(t) => t,
         Err(s) => return Ok(simple(s)),
     };
@@ -204,14 +236,25 @@ where
 
 // ---- PROPFIND ---------------------------------------------------------------------------------
 
-fn lock_discovery(lock: Option<&Lock>) -> String {
-    match lock {
-        None => "<D:lockdiscovery/>".into(),
-        Some(l) => format!("<D:lockdiscovery>{}</D:lockdiscovery>", active_lock(l)),
+/// Href for a virtual path under the server's prefix.
+fn href(prefix: &str, path: &str) -> String {
+    if prefix.is_empty() {
+        encode_href(path)
+    } else if path == "/" {
+        format!("{}/", encode_href(prefix))
+    } else {
+        encode_href(&format!("{prefix}{path}"))
     }
 }
 
-fn active_lock(l: &Lock) -> String {
+fn lock_discovery(lock: Option<&Lock>, prefix: &str) -> String {
+    match lock {
+        None => "<D:lockdiscovery/>".into(),
+        Some(l) => format!("<D:lockdiscovery>{}</D:lockdiscovery>", active_lock(l, prefix)),
+    }
+}
+
+fn active_lock(l: &Lock, prefix: &str) -> String {
     format!(
         "<D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope>\
          <D:depth>{}</D:depth><D:owner>{}</D:owner><D:timeout>Second-{}</D:timeout>\
@@ -220,7 +263,7 @@ fn active_lock(l: &Lock) -> String {
         xml_escape(&l.owner),
         l.timeout.as_secs(),
         xml_escape(&l.token),
-        xml_escape(&encode_href(&l.root)),
+        xml_escape(&href(prefix, &l.root)),
     )
 }
 
@@ -272,7 +315,7 @@ fn parse_propfind(body: &[u8]) -> PropRequest {
 }
 
 /// Live properties of `e` as `(local name, element)`.
-fn live_props(e: &FileEntry, lock: Option<&Lock>, quota: Option<&StorageSummary>) -> Vec<(&'static str, String)> {
+fn live_props(e: &FileEntry, lock: Option<&Lock>, quota: Option<&StorageSummary>, prefix: &str) -> Vec<(&'static str, String)> {
     let mut v = vec![
         ("displayname", format!("<D:displayname>{}</D:displayname>", xml_escape(&e.name))),
         ("getlastmodified", format!("<D:getlastmodified>{}</D:getlastmodified>", http_date(e.mtime_ms))),
@@ -291,20 +334,24 @@ fn live_props(e: &FileEntry, lock: Option<&Lock>, quota: Option<&StorageSummary>
         "supportedlock",
         "<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>".into(),
     ));
-    v.push(("lockdiscovery", lock_discovery(lock)));
+    v.push(("lockdiscovery", lock_discovery(lock, prefix)));
     if let Some(q) = quota {
         v.push(("quota-available-bytes", format!("<D:quota-available-bytes>{}</D:quota-available-bytes>", q.free_bytes)));
         v.push(("quota-used-bytes", format!("<D:quota-used-bytes>{}</D:quota-used-bytes>", q.used_bytes)));
+        // Pre-RFC 4331 draft properties, in 512-byte blocks, still requested by macOS webdavfs.
+        let total = q.used_bytes.saturating_add(q.free_bytes).max(q.total_bytes);
+        v.push(("quota", format!("<D:quota>{}</D:quota>", total / 512)));
+        v.push(("quotaused", format!("<D:quotaused>{}</D:quotaused>", q.used_bytes / 512)));
     }
     v
 }
 
-fn prop_response(e: &FileEntry, lock: Option<&Lock>, quota: Option<&StorageSummary>, req: &PropRequest) -> String {
-    let mut href = encode_href(&e.path);
+fn prop_response(e: &FileEntry, lock: Option<&Lock>, quota: Option<&StorageSummary>, req: &PropRequest, prefix: &str) -> String {
+    let mut href = href(prefix, &e.path);
     if e.is_dir && !href.ends_with('/') {
         href.push('/');
     }
-    let live = live_props(e, lock, quota);
+    let live = live_props(e, lock, quota, prefix);
     let (found, missing): (String, String) = match req {
         PropRequest::All => (live.into_iter().map(|(_, x)| x).collect(), String::new()),
         PropRequest::Named(names) => {
@@ -355,9 +402,9 @@ where
         Ok(e) => e,
         Err(e) => return Ok(simple(status_of(&e))),
     };
-    let quota = if t.path == "/" { ctx.vfs.storage_summary().await.ok() } else { None };
+    let quota = if t.path == "/" && !is_macos_webdavfs(req) { ctx.vfs.storage_summary().await.ok() } else { None };
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">");
-    out.push_str(&prop_response(&entry, ctx.locks.active_on(&entry.path).as_ref(), quota.as_ref(), &wanted));
+    out.push_str(&prop_response(&entry, ctx.locks.active_on(&entry.path).as_ref(), quota.as_ref(), &wanted, &ctx.prefix));
     if depth1 && entry.is_dir {
         let mut children = if is_macos_metadata_path(&t.path) {
             Vec::new()
@@ -371,7 +418,7 @@ where
         children.retain(|c| !is_macos_metadata_name(&c.name));
         children.extend(ctx.meta.children(&t.path));
         for c in &children {
-            out.push_str(&prop_response(c, ctx.locks.active_on(&c.path).as_ref(), None, &wanted));
+            out.push_str(&prop_response(c, ctx.locks.active_on(&c.path).as_ref(), None, &wanted, &ctx.prefix));
         }
     }
     out.push_str("</D:multistatus>");
@@ -680,7 +727,7 @@ fn copy_tree<'a>(
 
 /// Shared MOVE/COPY preconditions. Returns `(destination, destination existed)`.
 async fn prepare_transfer(ctx: &Ctx, req: &Request, src: &Target, is_move: bool) -> Result<(Target, bool), u16> {
-    let dest = destination(req)?;
+    let dest = destination(req, &ctx.prefix)?;
     if dest.path == src.path {
         return Err(403);
     }
@@ -830,10 +877,10 @@ fn owner_text(body: &str) -> String {
     out.trim().chars().take(256).collect()
 }
 
-fn lock_reply(status: u16, l: &Lock) -> Reply {
+fn lock_reply(status: u16, l: &Lock, prefix: &str) -> Reply {
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:prop xmlns:D=\"DAV:\"><D:lockdiscovery>{}</D:lockdiscovery></D:prop>",
-        active_lock(l)
+        active_lock(l, prefix)
     );
     xml(status, body, vec![("Lock-Token", format!("<{}>", l.token))])
 }
@@ -853,7 +900,7 @@ where
         // Refresh: the token comes in the If header.
         let token = if_header(req).map(tokens_in).and_then(|t| t.first().map(|s| (*s).to_owned()));
         return Ok(match token.map(|tk| ctx.locks.refresh(&tk, timeout)) {
-            Some(Ok(l)) => lock_reply(200, &l),
+            Some(Ok(l)) => lock_reply(200, &l, &ctx.prefix),
             Some(Err(_)) => simple(412),
             None => simple(400),
         });
@@ -881,7 +928,7 @@ where
         Err(e) => return Ok(simple(status_of(&e))),
     };
     Ok(match ctx.locks.lock(&t.path, infinite, &owner_text(&text), timeout) {
-        Ok(l) => lock_reply(if created { 201 } else { 200 }, &l),
+        Ok(l) => lock_reply(if created { 201 } else { 200 }, &l, &ctx.prefix),
         Err(LockError::Locked) => simple(423),
         Err(_) => simple(503),
     })
@@ -919,14 +966,40 @@ mod tests {
 
     #[test]
     fn resolves_targets() {
-        let t = resolve("http://127.0.0.1:8080/My%20Docs/a.txt?x=1").expect("t");
+        let t = resolve("http://127.0.0.1:8080/My%20Docs/a.txt?x=1", "").expect("t");
         assert_eq!(t.path, "/My Docs/a.txt");
-        assert_eq!(resolve("/sdcard/").expect("t").path, "/");
-        assert_eq!(resolve("/a/%2e%2e/etc").err(), Some(403));
-        assert_eq!(resolve("/a/../etc").err(), Some(403));
-        assert_eq!(resolve("/a%00b").err(), Some(400));
-        assert_eq!(resolve("/%zz").err(), Some(400));
-        assert_eq!(resolve("ftp://x/").err(), Some(400));
+        assert_eq!(resolve("/sdcard/", "").expect("t").path, "/");
+        assert_eq!(resolve("/a/%2e%2e/etc", "").err(), Some(403));
+        assert_eq!(resolve("/a/../etc", "").err(), Some(403));
+        assert_eq!(resolve("/a%00b", "").err(), Some(400));
+        assert_eq!(resolve("/%zz", "").err(), Some(400));
+        assert_eq!(resolve("ftp://x/", "").err(), Some(400));
+
+        let p = "/Pixel 8";
+        assert_eq!(resolve("/Pixel%208/", p).expect("root").path, "/");
+        assert_eq!(resolve("/Pixel%208", p).expect("root").path, "/");
+        assert_eq!(resolve("http://localhost:1/Pixel%208/DCIM/a.jpg", p).expect("t").path, "/DCIM/a.jpg");
+        assert_eq!(resolve("/Pixel%208/sdcard", p).expect("t").raw, "/sdcard");
+        assert_eq!(resolve("/Pixel%2089/x", p).err(), Some(404), "prefix must end at a segment");
+        assert_eq!(resolve("/DCIM", p).err(), Some(404));
+        assert_eq!(resolve("/Pixel%208/%2e%2e/x", p).err(), Some(403));
+        assert_eq!(href(p, "/"), "/Pixel%208/");
+        assert_eq!(href(p, "/a b"), "/Pixel%208/a%20b");
+        assert_eq!(href("", "/"), "/");
+    }
+
+    #[test]
+    fn detects_macos_webdavfs() {
+        let req = |ua: Option<&str>| Request {
+            method: "PROPFIND".into(),
+            target: "/".into(),
+            http11: true,
+            headers: ua.map(|u| vec![("user-agent".to_owned(), u.to_owned())]).unwrap_or_default(),
+        };
+        assert!(is_macos_webdavfs(&req(Some("WebDAVFS/3.0.0 (03008000) Darwin/27.2.0 (arm64)"))));
+        for ua in [None, Some("WebDAVLib/1.3"), Some("Cyberduck/9.1"), Some("curl/8.7.1"), Some("Mozilla WebDAVFS/1")] {
+            assert!(!is_macos_webdavfs(&req(ua)), "{ua:?}");
+        }
     }
 
     #[test]
@@ -951,7 +1024,7 @@ mod tests {
         assert_eq!(n[2].1, r#"A:x xmlns:A="urn:a""#);
 
         let e = FileEntry { path: "/a b".into(), name: "a b".into(), is_dir: false, size: 3, mtime_ms: 0, mime: String::new() };
-        let x = prop_response(&e, None, None, &PropRequest::Named(n));
+        let x = prop_response(&e, None, None, &PropRequest::Named(n), "");
         assert!(x.contains("<D:getcontentlength>3</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK"), "{x}");
         assert!(x.contains(r#"<D:quota/><A:x xmlns:A="urn:a"/></D:prop><D:status>HTTP/1.1 404 Not Found"#), "{x}");
         assert!(!x.contains("displayname"));

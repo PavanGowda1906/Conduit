@@ -13,6 +13,7 @@ let package = Package(
             path: "Conduit",
             exclude: ["Info.plist"],
             linkerSettings: [
+                .linkedFramework("NetFS"),
                 .unsafeFlags(["-L", Context.packageDirectory + "/Libs", "-lconduit_ffi"]),
             ]
         ),

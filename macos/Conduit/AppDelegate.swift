@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         statusItem = item
         model.onChange = { [weak self] in
             guard let self else { return }
-            self.mounts.tunnelStateChanged(self.model.state, deviceModel: self.model.deviceModel)
+            self.mounts.tunnelStateChanged(self.model.state)
             self.refresh()
         }
         model.onClientCreated = { [weak self] client in
@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         notifications.onChange = { [weak self] in self?.refresh() }
         mounts.onChange = { [weak self] in self?.refresh() }
+        mounts.deviceName = { [weak self] in self?.model.deviceModel }
         refresh()
     }
 

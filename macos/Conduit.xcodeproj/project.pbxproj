@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0C1EDBC5578BDC4DE9EEFB4D /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CBB12AC11898A0F7347FBB9 /* main.swift */; };
 		0D11671E414CAFAD89135B76 /* MountManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D99ABD3B757782E1098D9902 /* MountManager.swift */; };
+		271E144FD6BFB3B9A3ADD147 /* NetFS.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7D959FFEE708902EF842A03 /* NetFS.framework */; };
 		618420C051F7B023E86C94DE /* NotificationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0F27E5FA7DF91D713FAC2C /* NotificationStore.swift */; };
 		61E74B3809E644A75B37E94C /* SessionSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35FF26CC2AF65C56E596BE90 /* SessionSecretStore.swift */; };
 		9957C401DEE0843B1BB73812 /* conduit_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44155812900102DF2173EDA /* conduit_ffi.swift */; };
@@ -28,16 +29,37 @@
 		B19FD6A03F04FA7B8F61C67B /* Conduit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Conduit.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BD0F27E5FA7DF91D713FAC2C /* NotificationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationStore.swift; sourceTree = "<group>"; };
 		D44155812900102DF2173EDA /* conduit_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = conduit_ffi.swift; sourceTree = "<group>"; };
+		D7D959FFEE708902EF842A03 /* NetFS.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetFS.framework; path = System/Library/Frameworks/NetFS.framework; sourceTree = SDKROOT; };
 		D99ABD3B757782E1098D9902 /* MountManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountManager.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		9871CA6F1C231E399653939A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				271E144FD6BFB3B9A3ADD147 /* NetFS.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		10887FC390F5625A3FD2CE82 = {
 			isa = PBXGroup;
 			children = (
 				FCD6DC1CC3CD7B006A48EA54 /* Conduit */,
+				6A2277435386AE835E67DF1C /* Frameworks */,
 				865D1D34D44F8E8D9F942411 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		6A2277435386AE835E67DF1C /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				D7D959FFEE708902EF842A03 /* NetFS.framework */,
+			);
+			name = Frameworks;
 			sourceTree = "<group>";
 		};
 		865D1D34D44F8E8D9F942411 /* Products */ = {
@@ -80,6 +102,7 @@
 			buildConfigurationList = D72AF78C7D9E30B7A1A2B54A /* Build configuration list for PBXNativeTarget "Conduit" */;
 			buildPhases = (
 				D0F6BB0046C6168FBE62CE5B /* Sources */,
+				9871CA6F1C231E399653939A /* Frameworks */,
 			);
 			buildRules = (
 			);
