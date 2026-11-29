@@ -90,6 +90,10 @@ class NotificationRelayService : NotificationListenerService() {
             title = title?.toString().orEmpty(),
             text = text?.toString().orEmpty(),
             actions = actions,
+            isMedia = NotificationFilter.isMediaStyle(
+                extras.getString(Notification.EXTRA_TEMPLATE),
+                extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
+            ),
         )
     }
 

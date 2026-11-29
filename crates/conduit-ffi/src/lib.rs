@@ -14,7 +14,9 @@ use tokio::runtime::Runtime;
 
 uniffi::setup_scaffolding!();
 
+mod device;
 mod files;
+pub use device::*;
 pub use files::*;
 
 /// Port the Android companion listens on (device side) and the default host-side forward.
@@ -191,6 +193,9 @@ pub enum ConduitError {
     Conflict,
     #[error("file system error: {message}")]
     FileSystem { message: String },
+    /// Android blocks background clipboard reads; open the Conduit app on the phone and retry.
+    #[error("clipboard read needs the Conduit app in the foreground on the phone")]
+    FocusRequired,
 }
 
 impl From<TransportError> for ConduitError {
@@ -395,6 +400,10 @@ impl ConduitClient {
 }
 
 impl ConduitClient {
+    pub(crate) fn handle(&self) -> &TransportHandle {
+        &self.handle
+    }
+
     pub(crate) fn runtime(&self) -> Option<&Runtime> {
         self.runtime.as_ref()
     }
@@ -452,6 +461,7 @@ mod tests {
             post_time_ms: 5,
             is_ongoing: false,
             is_sensitive: false,
+            is_media: false,
             title: "Bank".into(),
             text: "Your OTP is 7731".into(),
             actions: vec![],

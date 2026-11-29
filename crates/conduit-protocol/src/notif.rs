@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! Record   key str | package str | app_label str | id i32 | tag opt<str> | post_time_ms i64 |
-//!          flags u8 (bit0 ongoing, bit1 sensitive) | title str | text str | n u8 | Action * n
+//!          flags u8 (bit0 ongoing, bit1 sensitive, bit2 media) | title str | text str | n u8 | Action * n
 //! Action   index u8 | title str | has_reply bool
 //! Ref      key str | package str | id i32 | tag opt<str>
 //!
@@ -54,6 +54,7 @@ pub const MAX_LIST_LEN: usize = 256;
 
 const FLAG_ONGOING: u8 = 0x01;
 const FLAG_SENSITIVE: u8 = 0x02;
+const FLAG_MEDIA: u8 = 0x04;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotificationAction {
@@ -98,6 +99,8 @@ pub struct NotificationRecord {
     pub is_ongoing: bool,
     /// `VISIBILITY_SECRET`, or `VISIBILITY_PRIVATE` with an app-supplied redacted public version.
     pub is_sensitive: bool,
+    /// A `MediaStyle` transport row; `MediaState` already covers Now Playing, so it never toasts.
+    pub is_media: bool,
     pub title: String,
     pub text: String,
     pub actions: Vec<NotificationAction>,
@@ -111,6 +114,7 @@ impl fmt::Debug for NotificationRecord {
             .field("post_time_ms", &self.post_time_ms)
             .field("is_ongoing", &self.is_ongoing)
             .field("is_sensitive", &self.is_sensitive)
+            .field("is_media", &self.is_media)
             .field("actions", &self.actions.len())
             .finish_non_exhaustive()
     }
@@ -156,6 +160,9 @@ impl NotificationRecord {
         if self.is_sensitive {
             flags |= FLAG_SENSITIVE;
         }
+        if self.is_media {
+            flags |= FLAG_MEDIA;
+        }
         out.push(flags);
         put_string(out, &self.title, MAX_TITLE_LEN)?;
         put_string(out, &self.text, MAX_BODY_LEN)?;
@@ -198,6 +205,7 @@ impl NotificationRecord {
             post_time_ms,
             is_ongoing: flags & FLAG_ONGOING != 0,
             is_sensitive: flags & FLAG_SENSITIVE != 0,
+            is_media: flags & FLAG_MEDIA != 0,
             title,
             text,
             actions,
@@ -397,6 +405,7 @@ mod tests {
             post_time_ms: 1_700_000_000_123,
             is_ongoing: false,
             is_sensitive: true,
+            is_media: false,
             title: "Ana".into(),
             text: "Code 482913".into(),
             actions: vec![

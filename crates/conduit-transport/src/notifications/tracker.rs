@@ -222,7 +222,9 @@ impl NotificationTracker {
     fn on_posted(&mut self, r: &NotificationRecord, added: bool) -> Decision {
         let fp = fingerprint(r);
         let prev = self.seen.touch(NotificationSignature::of(r), fp);
-        if !self.primed || r.is_ongoing {
+        // MediaStyle transport rows are covered by `MediaState` (Now Playing); they stay recorded
+        // but never raise a floating alert.
+        if !self.primed || r.is_ongoing || r.is_media {
             return Decision::Silent;
         }
         match prev {
@@ -249,6 +251,7 @@ mod tests {
             post_time_ms: 1_000 + i64::from(id.rem_euclid(1000)),
             is_ongoing: false,
             is_sensitive: false,
+            is_media: false,
             title: "t".into(),
             text: text.into(),
             actions: vec![],
@@ -417,6 +420,19 @@ mod tests {
         for i in 197..200 {
             assert!(t.contains(&NotificationSignature::new("p.q", i, None)));
         }
+    }
+
+    #[test]
+    fn media_style_rows_never_toast_but_regular_alerts_do() {
+        let mut t = NotificationTracker::default();
+        t.apply_snapshot(&snap(true, vec![]));
+        let mut media = rec("music.app", 1, None, "Song A");
+        media.is_media = true;
+        assert_eq!(t.apply_event(&added(&media)), Decision::Silent);
+        media.text = "Song B".into();
+        assert_eq!(t.apply_event(&updated(&media)), Decision::Silent);
+        let chat = rec("chat.app", 2, None, "hello");
+        assert_eq!(t.apply_event(&added(&chat)), Decision::Toast);
     }
 
     #[test]

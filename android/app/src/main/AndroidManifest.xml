@@ -10,6 +10,12 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Opt-in Call Awareness only: coarse idle/ringing/off-hook state and answer/end. Requested
+         at runtime from the app screen, never assumed. No call log, contacts or numbers are read. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
     <!-- File access for the Mac's Finder mount. All Files Access is the one that matters; the
          media permissions let MediaStore queries work on their own where granted. -->
     <uses-permission
@@ -50,6 +56,13 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Serves the clipboard image from memory to the app that pastes it (no file is written). -->
+        <provider
+            android:name=".ClipImageProvider"
+            android:authorities="${applicationId}.clip"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <!-- Exported but guarded by DUMP, which only the adb shell (and system) holds, so the
              Mac can run `am start-foreground-service` while other apps cannot start it. -->

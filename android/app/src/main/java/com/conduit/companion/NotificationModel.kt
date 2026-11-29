@@ -27,6 +27,8 @@ data class NotificationRecord(
     val title: String,
     val text: String,
     val actions: List<NotificationAction>,
+    /** A `MediaStyle` transport row; the Mac shows Now Playing from `MediaState` instead. */
+    val isMedia: Boolean = false,
 ) {
     val ref: NotificationRef get() = NotificationRef(key, packageName, id, tag)
 
@@ -92,6 +94,10 @@ object NotificationFilter {
         return true
     }
 
+    /** `Notification.MediaStyle` rows (template extra) or any row bound to a media session token. */
+    fun isMediaStyle(template: String?, hasMediaSession: Boolean): Boolean =
+        hasMediaSession || template?.endsWith("MediaStyle") == true
+
     /** `VISIBILITY_SECRET`, or `VISIBILITY_PRIVATE` where the app supplied a redacted public version. */
     fun isSensitive(visibility: Int, hasPublicVersion: Boolean): Boolean =
         visibility == VISIBILITY_SECRET || (visibility == VISIBILITY_PRIVATE && hasPublicVersion)
@@ -136,11 +142,13 @@ object NotificationCodec {
 
     private const val FLAG_ONGOING = 0x01
     private const val FLAG_SENSITIVE = 0x02
+    private const val FLAG_MEDIA = 0x04
 
     /** Builds a record with every free-text field clamped to its wire limit. */
     fun record(
         key: String, packageName: String, appLabel: String, id: Int, tag: String?, postTimeMs: Long,
         isOngoing: Boolean, isSensitive: Boolean, title: String, text: String, actions: List<NotificationAction>,
+        isMedia: Boolean = false,
     ) = NotificationRecord(
         key = key,
         packageName = packageName,
@@ -153,6 +161,7 @@ object NotificationCodec {
         title = Utf8.truncate(title, MAX_TITLE_LEN),
         text = Utf8.truncate(text, MAX_BODY_LEN),
         actions = actions.take(MAX_ACTIONS).map { it.copy(title = Utf8.truncate(it.title, MAX_ACTION_TITLE_LEN)) },
+        isMedia = isMedia,
     )
 
     fun encodeEvent(ev: NotificationEvent): ByteArray = when (ev) {
@@ -240,7 +249,10 @@ object NotificationCodec {
             i32(r.id)
             optString(r.tag, MAX_TAG_LEN)
             i64(r.postTimeMs)
-            u8((if (r.isOngoing) FLAG_ONGOING else 0) or (if (r.isSensitive) FLAG_SENSITIVE else 0))
+            u8(
+                (if (r.isOngoing) FLAG_ONGOING else 0) or (if (r.isSensitive) FLAG_SENSITIVE else 0) or
+                    (if (r.isMedia) FLAG_MEDIA else 0),
+            )
             string(r.title, MAX_TITLE_LEN, clamp = true)
             string(r.text, MAX_BODY_LEN, clamp = true)
             val actions = r.actions.take(MAX_ACTIONS)

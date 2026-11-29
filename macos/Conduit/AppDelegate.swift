@@ -5,6 +5,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let model = TunnelModel()
     private let notifications = NotificationStore()
     private let mounts = MountManager()
+    private let telemetry = TelemetryStore()
+    private let clipboard = ClipboardController()
     private var statusItem: NSStatusItem?
     private let stateItem = NSMenuItem(title: "Disconnected", action: nil, keyEquivalent: "")
     private let detailItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -15,6 +17,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var mountItem = makeItem("Mount Phone in Finder", #selector(toggleMount))
     private lazy var openDriveItem = makeItem("Open Mounted Drive", #selector(openDrive))
     private let mountStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    // Temporary Slice 4 entries until the Workspace window exists.
+    private let batteryItem = NSMenuItem(title: "Phone battery: —", action: nil, keyEquivalent: "")
+    private let nowPlayingItem = NSMenuItem(title: "Now Playing: nothing", action: nil, keyEquivalent: "")
+    private lazy var playPauseItem = makeItem("Play", #selector(playPause))
+    private lazy var nextTrackItem = makeItem("Next Track", #selector(nextTrack))
+    private lazy var pushClipItem = makeItem("Push Clipboard to Phone", #selector(pushClipboard))
+    private lazy var pullClipItem = makeItem("Pull Clipboard from Phone", #selector(pullClipboard))
+    private lazy var autoSyncItem = makeItem("Auto-Sync Clipboard (Mac → Phone)", #selector(toggleAutoSync))
+    private let clipStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private lazy var ringItem = makeItem("Ring Phone", #selector(toggleRing))
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -40,18 +52,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         mountStatusItem.isHidden = true
         menu.addItem(mountStatusItem)
         menu.addItem(.separator())
+        menu.addItem(batteryItem)
+        menu.addItem(nowPlayingItem)
+        menu.addItem(playPauseItem)
+        menu.addItem(nextTrackItem)
+        menu.addItem(ringItem)
+        menu.addItem(.separator())
+        menu.addItem(pushClipItem)
+        menu.addItem(pullClipItem)
+        autoSyncItem.toolTip = "Sends what you copy on the Mac to the phone. Passwords and one-time codes "
+            + "marked concealed by their app are never sent. Android only lets Conduit read the phone "
+            + "clipboard while its app is open, so phone to Mac stays manual."
+        menu.addItem(autoSyncItem)
+        clipStatusItem.isHidden = true
+        menu.addItem(clipStatusItem)
+        menu.addItem(.separator())
         menu.addItem(makeItem("Quit Conduit", #selector(quit), key: "q"))
         item.menu = menu
         statusItem = item
         model.onChange = { [weak self] in
             guard let self else { return }
             self.mounts.tunnelStateChanged(self.model.state)
+            self.clipboard.connectionChanged(active: self.model.state == .active)
             self.refresh()
         }
         model.onClientCreated = { [weak self] client in
             self?.notifications.attach(client)
             self?.mounts.attach(client)
+            self?.telemetry.attach(client)
+            self?.clipboard.attach(client)
         }
+        telemetry.onChange = { [weak self] in self?.refresh() }
+        clipboard.onChange = { [weak self] in self?.refresh() }
         notifications.onChange = { [weak self] in self?.refresh() }
         mounts.onChange = { [weak self] in self?.refresh() }
         mounts.deviceName = { [weak self] in self?.model.deviceModel }
@@ -76,6 +108,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         notifStatusItem.title = model.state == .active ? notifications.statusLine : "Phone notifications: not connected"
         floatingAlertsItem.state = notifications.floatingAlertsEnabled ? .on : .off
         hideSensitiveItem.state = notifications.hideSensitiveApps ? .on : .off
+        let active = model.state == .active
+        batteryItem.title = active ? telemetry.batteryLine : "Phone battery: not connected"
+        nowPlayingItem.title = active ? telemetry.nowPlayingLine : "Now Playing: not connected"
+        playPauseItem.title = telemetry.isPlaying ? "Pause" : "Play"
+        ringItem.title = telemetry.isRinging ? "Stop Ringing Phone" : "Ring Phone"
+        autoSyncItem.state = clipboard.autoSyncEnabled ? .on : .off
+        let clipLine = telemetry.lastError ?? clipboard.statusLine
+        clipStatusItem.title = clipLine
+        clipStatusItem.isHidden = clipLine.isEmpty
         switch mounts.state {
         case .unmounted, .failed: mountItem.title = "Mount Phone in Finder"
         case .mounting: mountItem.title = "Mounting…"
@@ -94,6 +135,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(toggleMount): return !mounts.isBusy && (mounts.mountedURL != nil || model.state == .active)
         case #selector(openDrive): return mounts.mountedURL != nil
+        case #selector(playPause): return model.state == .active && telemetry.hasMedia
+        case #selector(nextTrack): return model.state == .active && telemetry.canNext
+        case #selector(toggleRing), #selector(pushClipboard), #selector(pullClipboard): return model.state == .active
         default: return true
         }
     }
@@ -124,5 +168,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if mounts.mountedURL != nil { mounts.unmount() } else { mounts.mount() }
     }
     @objc private func openDrive() { mounts.openInFinder() }
+    @objc private func playPause() { telemetry.togglePlayPause() }
+    @objc private func nextTrack() { telemetry.next() }
+    @objc private func toggleRing() { telemetry.toggleRing() }
+    @objc private func pushClipboard() { clipboard.pushToPhone() }
+    @objc private func pullClipboard() { clipboard.pullFromPhone() }
+    @objc private func toggleAutoSync() { clipboard.autoSyncEnabled.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

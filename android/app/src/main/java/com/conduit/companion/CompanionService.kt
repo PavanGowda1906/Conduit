@@ -1,12 +1,14 @@
 package com.conduit.companion
 
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import java.io.IOException
 import java.net.InetAddress
@@ -28,6 +30,8 @@ class CompanionService : Service() {
     private var running = false
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
+    private var telemetryBridge: TelemetryBridge? = null
+    private var deviceBackend: DeviceBackend = DeviceBackend.Unavailable
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -35,6 +39,15 @@ class CompanionService : Service() {
         super.onCreate()
         running = true
         isRunning = true
+        val telemetry = TelemetryBridge(
+            context = this,
+            push = { event -> currentSession?.pushTelemetry(event) },
+            onRingChanged = ::updateNotification,
+        )
+        telemetryBridge = telemetry
+        telemetryInstance = telemetry
+        deviceBackend = DefaultDeviceBackend(ClipboardBridge(AndroidClipboardPlatform(this)), telemetry)
+        telemetry.start()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -43,8 +56,10 @@ class CompanionService : Service() {
         } else {
             0
         }
+        if (intent?.action == ACTION_STOP_RING) telemetryBridge?.ring?.stop()
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
         startServerIfNeeded()
+        telemetryBridge?.refreshSources()
         NotificationRelayService.requestRebindIfNeeded(this)
         return START_STICKY
     }
@@ -55,17 +70,42 @@ class CompanionService : Service() {
         runCatching { serverSocket?.close() }
         currentSession?.close()
         currentSession = null
+        // Restores the alarm volume if a ring is active.
+        telemetryBridge?.stop()
+        if (telemetryInstance === telemetryBridge) telemetryInstance = null
+        telemetryBridge = null
+        ClipImageProvider.clear()
         super.onDestroy()
     }
 
-    private fun buildNotification(): Notification =
-        NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.notification_title))
-            .setContentText(getString(R.string.notification_text))
+    private fun buildNotification(): Notification {
+        val ringing = telemetryBridge?.ring?.isRinging == true
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(if (ringing) R.string.notification_ringing_title else R.string.notification_title))
+            .setContentText(getString(if (ringing) R.string.notification_ringing_text else R.string.notification_text))
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        if (ringing) {
+            val stop = PendingIntent.getService(
+                this, 0,
+                Intent(this, CompanionService::class.java).setAction(ACTION_STOP_RING),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(0, getString(R.string.action_stop_ringing), stop)
+        }
+        return builder.build()
+    }
+
+    /** Swaps the ongoing row to show (or drop) the "Stop ringing" action. */
+    private fun updateNotification(@Suppress("UNUSED_PARAMETER") ringing: Boolean) {
+        if (!running) return
+        try {
+            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification())
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS revoked; the ring still stops on timeout or from the Mac.
+        }
+    }
 
     @Synchronized
     private fun startServerIfNeeded() {
@@ -130,6 +170,7 @@ class CompanionService : Service() {
             onAuthenticated = ::swapSession,
             backend = NotificationRelayService.backend(this),
             vfs = AndroidVfsBackend.create(this),
+            device = deviceBackend,
         )
         try {
             session.run()
@@ -167,6 +208,7 @@ class CompanionService : Service() {
         const val CHANNEL_ID = "conduit_connection"
         /** Id of the ongoing service row (filtered out of the notification relay). */
         const val NOTIFICATION_ID = 1
+        const val ACTION_STOP_RING = "com.conduit.companion.action.STOP_RING"
         private const val READ_TIMEOUT_MS = 15_000
         private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
@@ -176,6 +218,14 @@ class CompanionService : Service() {
         @Volatile
         var isRunning = false
             private set
+
+        @Volatile
+        private var telemetryInstance: TelemetryBridge? = null
+
+        /** Called by the app screen after the user changes Call Awareness or its permissions. */
+        fun onCallAwarenessChanged() {
+            telemetryInstance?.refreshSources()
+        }
 
         /** An authenticated Mac is attached right now. */
         val isClientConnected: Boolean get() = currentSession?.authenticated == true

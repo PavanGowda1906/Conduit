@@ -49,6 +49,7 @@ fn rec(id: i32, text: &str) -> NotificationRecord {
         post_time_ms: i64::from(id),
         is_ongoing: false,
         is_sensitive: false,
+        is_media: false,
         title: "Ana".into(),
         text: text.into(),
         actions: vec![],

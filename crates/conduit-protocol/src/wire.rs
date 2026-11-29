@@ -47,6 +47,10 @@ impl<'a> Reader<'a> {
         self.take(len)
     }
 
+    pub fn i16(&mut self) -> Result<i16, ProtocolError> {
+        Ok(i16::from_le_bytes(self.array::<2>()?))
+    }
+
     pub fn i32(&mut self) -> Result<i32, ProtocolError> {
         Ok(i32::from_le_bytes(self.array::<4>()?))
     }

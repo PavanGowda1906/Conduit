@@ -3,7 +3,8 @@ use crate::error::ProtocolError;
 pub const MAGIC: u16 = 0x4332;
 pub const HEADER_LEN: usize = 12;
 /// Upper bound on a single frame payload (4 MiB).
-pub const MAX_PAYLOAD: usize = 4 * 1024 * 1024;
+/// Largest frame payload: an 8 MiB clipboard image plus its MIME type and framing slack.
+pub const MAX_PAYLOAD: usize = 9 * 1024 * 1024;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

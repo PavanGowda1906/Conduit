@@ -34,7 +34,8 @@ class Frame(
 object ProtocolCodec {
     const val MAGIC = 0x4332
     const val HEADER_LEN = 12
-    const val MAX_PAYLOAD = 4 * 1024 * 1024
+    /** Fits an 8 MiB clipboard image plus its MIME type; matches Rust `MAX_PAYLOAD`. */
+    const val MAX_PAYLOAD = 9 * 1024 * 1024
 
     fun encode(frame: Frame): ByteArray {
         if (frame.payload.size > MAX_PAYLOAD) throw ProtocolException("payload too large")
@@ -168,6 +169,7 @@ object Rpc {
     const val STATUS_NOT_FOUND = 404
     const val STATUS_CONFLICT = 409
     const val STATUS_GONE = 410
+    const val STATUS_PAYLOAD_TOO_LARGE = 413
     const val STATUS_RANGE_NOT_SATISFIABLE = 416
     const val STATUS_INTERNAL = 500
     const val STATUS_UNAVAILABLE = 503

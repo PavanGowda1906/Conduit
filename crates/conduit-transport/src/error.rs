@@ -19,6 +19,10 @@ pub enum TransportError {
     Aborted,
     #[error("phone answered with status {0}")]
     Remote(u16),
+    /// Android refused a background clipboard read (`403 focus_required`); the Conduit app must
+    /// be in the foreground on the phone.
+    #[error("clipboard read needs the Conduit app in the foreground on the phone")]
+    FocusRequired,
 }
 
 impl From<std::io::Error> for TransportError {

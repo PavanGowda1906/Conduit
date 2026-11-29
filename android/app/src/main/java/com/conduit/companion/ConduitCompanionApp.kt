@@ -9,6 +9,7 @@ import java.security.SecureRandom
 class ConduitCompanionApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        AppForeground.register(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(

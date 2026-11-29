@@ -1,0 +1,337 @@
+//! Clipboard, telemetry, media / call control and Find My Phone exports (Slice 4).
+//! Clipboard text and images only pass through memory: never logged, never written to disk.
+
+use crate::{ConduitClient, ConduitError};
+use conduit_protocol::device::{CallAction as WireCall, MediaAction as WireMedia};
+use conduit_protocol::{BatteryState, CallState, ChargeSource as WireCharge, MediaState, TelemetrySnapshot};
+use conduit_protocol::device::CallPhase as WirePhase;
+use conduit_transport::telemetry::{TelemetryEvent, TelemetryFeed};
+use conduit_transport::TransportError;
+use std::fmt;
+use std::sync::Arc;
+
+impl ConduitError {
+    pub(crate) fn from_clip(e: TransportError) -> Self {
+        match e {
+            TransportError::FocusRequired => Self::FocusRequired,
+            TransportError::Protocol(p) => Self::InvalidArgument { reason: p.to_string() },
+            other => other.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ChargeSource {
+    None,
+    Ac,
+    Usb,
+    Wireless,
+}
+
+impl From<WireCharge> for ChargeSource {
+    fn from(s: WireCharge) -> Self {
+        match s {
+            WireCharge::None => Self::None,
+            WireCharge::Ac => Self::Ac,
+            WireCharge::Usb => Self::Usb,
+            WireCharge::Wireless => Self::Wireless,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct BatteryInfo {
+    pub level_pct: u8,
+    pub is_charging: bool,
+    pub charge_source: ChargeSource,
+    pub temp_tenths_c: i16,
+}
+
+impl From<BatteryState> for BatteryInfo {
+    fn from(b: BatteryState) -> Self {
+        Self {
+            level_pct: b.level_pct,
+            is_charging: b.is_charging,
+            charge_source: b.charge_source.into(),
+            temp_tenths_c: b.temp_tenths_c,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MediaInfo {
+    pub available: bool,
+    pub package: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub is_playing: bool,
+    pub can_next: bool,
+    pub can_prev: bool,
+    /// JPEG, at most 96 KiB; present after a track change once the artwork was fetched.
+    pub artwork_jpeg: Option<Vec<u8>>,
+}
+
+impl fmt::Debug for MediaInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MediaInfo").field("available", &self.available).finish_non_exhaustive()
+    }
+}
+
+impl From<MediaState> for MediaInfo {
+    fn from(m: MediaState) -> Self {
+        Self {
+            available: m.available,
+            package: m.package,
+            title: m.title,
+            artist: m.artist,
+            album: m.album,
+            is_playing: m.is_playing,
+            can_next: m.can_next,
+            can_prev: m.can_prev,
+            artwork_jpeg: m.artwork_jpeg,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CallPhase {
+    Idle,
+    Ringing,
+    OffHook,
+}
+
+impl From<WirePhase> for CallPhase {
+    fn from(p: WirePhase) -> Self {
+        match p {
+            WirePhase::Idle => Self::Idle,
+            WirePhase::Ringing => Self::Ringing,
+            WirePhase::OffHook => Self::OffHook,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CallInfo {
+    pub supported: bool,
+    pub permission_granted: bool,
+    /// The user turned Call Awareness on in the phone app.
+    pub enabled: bool,
+    pub can_control: bool,
+    pub phase: CallPhase,
+    pub is_incoming: bool,
+    pub since_ms: i64,
+}
+
+impl From<CallState> for CallInfo {
+    fn from(c: CallState) -> Self {
+        Self {
+            supported: c.supported,
+            permission_granted: c.permission_granted,
+            enabled: c.enabled,
+            can_control: c.can_control,
+            phase: c.phase.into(),
+            is_incoming: c.is_incoming,
+            since_ms: c.since_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TelemetryInfo {
+    pub battery: BatteryInfo,
+    pub media: MediaInfo,
+    pub call: CallInfo,
+    pub is_ringing_phone: bool,
+}
+
+impl From<TelemetrySnapshot> for TelemetryInfo {
+    fn from(s: TelemetrySnapshot) -> Self {
+        Self {
+            battery: s.battery.into(),
+            media: s.media.into(),
+            call: s.call.into(),
+            is_ringing_phone: s.is_ringing_phone,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum TelemetryUpdate {
+    Snapshot { snapshot: TelemetryInfo },
+    Battery { battery: BatteryInfo },
+    Media { media: MediaInfo },
+    Call { call: CallInfo },
+    Ring { is_ringing: bool },
+    /// The tunnel dropped; values received so far are stale.
+    Offline,
+}
+
+impl From<TelemetryEvent> for TelemetryUpdate {
+    fn from(e: TelemetryEvent) -> Self {
+        match e {
+            TelemetryEvent::Snapshot(s) => Self::Snapshot { snapshot: s.into() },
+            TelemetryEvent::Battery(b) => Self::Battery { battery: b.into() },
+            TelemetryEvent::Media(m) => Self::Media { media: m.into() },
+            TelemetryEvent::Call(c) => Self::Call { call: c.into() },
+            TelemetryEvent::Ring { is_ringing } => Self::Ring { is_ringing },
+            TelemetryEvent::Offline => Self::Offline,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MediaAction {
+    Play,
+    Pause,
+    Next,
+    Prev,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CallAction {
+    Answer,
+    End,
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ClipImageData {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for ClipImageData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClipImageData").field("len", &self.bytes.len()).finish_non_exhaustive()
+    }
+}
+
+/// Receives telemetry updates in order on a background thread.
+#[uniffi::export(with_foreign)]
+pub trait TelemetryListener: Send + Sync {
+    fn on_update(&self, update: TelemetryUpdate);
+}
+
+#[derive(uniffi::Object)]
+pub struct TelemetrySubscription {
+    task: tokio::task::AbortHandle,
+}
+
+#[uniffi::export]
+impl TelemetrySubscription {
+    pub fn cancel(&self) {
+        self.task.abort();
+    }
+}
+
+#[uniffi::export]
+impl ConduitClient {
+    /// Streams live phone telemetry; re-syncs a full snapshot on every (re)connect.
+    pub fn subscribe_telemetry(&self, listener: Arc<dyn TelemetryListener>) -> Arc<TelemetrySubscription> {
+        let feed = TelemetryFeed::run(self.handle().clone(), move |ev| listener.on_update(ev.into()));
+        let task = match self.runtime() {
+            Some(rt) => rt.spawn(feed),
+            None => tokio::spawn(async {}),
+        };
+        Arc::new(TelemetrySubscription { task: task.abort_handle() })
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn get_telemetry(&self, include_artwork: bool) -> Result<TelemetryInfo, ConduitError> {
+        Ok(self.handle().telemetry_get(include_artwork).await?.into())
+    }
+
+    /// Sets the phone clipboard text (UTF-8, at most 256 KiB).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn clip_set_text(&self, text: String) -> Result<(), ConduitError> {
+        self.handle().clip_set_text(&text).await.map_err(ConduitError::from_clip)
+    }
+
+    /// Reads the phone clipboard text; `FocusRequired` when Android blocks background reads.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn clip_get_text(&self) -> Result<String, ConduitError> {
+        self.handle().clip_get_text().await.map_err(ConduitError::from_clip)
+    }
+
+    /// Sets the phone clipboard image (PNG / JPEG / WebP, at most 8 MiB).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn clip_set_image(&self, mime: String, bytes: Vec<u8>) -> Result<(), ConduitError> {
+        self.handle().clip_set_image(&mime, bytes).await.map_err(ConduitError::from_clip)
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn clip_get_image(&self) -> Result<ClipImageData, ConduitError> {
+        let img = self.handle().clip_get_image().await.map_err(ConduitError::from_clip)?;
+        Ok(ClipImageData { mime: img.mime, bytes: img.bytes })
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn media_control(&self, action: MediaAction) -> Result<(), ConduitError> {
+        let a = match action {
+            MediaAction::Play => WireMedia::Play,
+            MediaAction::Pause => WireMedia::Pause,
+            MediaAction::Next => WireMedia::Next,
+            MediaAction::Prev => WireMedia::Prev,
+        };
+        Ok(self.handle().media_control(a).await?)
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn call_control(&self, action: CallAction) -> Result<(), ConduitError> {
+        let a = match action {
+            CallAction::Answer => WireCall::Answer,
+            CallAction::End => WireCall::End,
+        };
+        Ok(self.handle().call_control(a).await?)
+    }
+
+    /// Rings the phone at alarm volume for `duration_ms` (clamped to 1 s ..= 30 s).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn ring_start(&self, duration_ms: u32) -> Result<(), ConduitError> {
+        Ok(self.handle().ring_start(duration_ms).await?)
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn ring_stop(&self) -> Result<(), ConduitError> {
+        Ok(self.handle().ring_stop().await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn exported_types_are_thread_safe() {
+        assert_send_sync::<TelemetrySubscription>();
+        assert_send_sync::<TelemetryUpdate>();
+        assert_send_sync::<TelemetryInfo>();
+        assert_send_sync::<ClipImageData>();
+    }
+
+    #[test]
+    fn clipboard_validates_offline_and_surfaces_not_connected() {
+        let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async {
+            assert!(matches!(
+                c.clip_set_image("image/png".into(), b"nope".to_vec()).await,
+                Err(ConduitError::InvalidArgument { .. })
+            ));
+            assert!(matches!(
+                c.clip_set_text("x".repeat(256 * 1024 + 1)).await,
+                Err(ConduitError::InvalidArgument { .. })
+            ));
+            assert!(matches!(c.clip_get_text().await, Err(ConduitError::NotConnected)));
+            assert!(matches!(c.ring_stop().await, Err(ConduitError::NotConnected)));
+        });
+    }
+
+    #[test]
+    fn focus_required_maps_to_its_own_error() {
+        assert!(matches!(ConduitError::from_clip(TransportError::FocusRequired), ConduitError::FocusRequired));
+        assert!(matches!(ConduitError::from_clip(TransportError::NotConnected), ConduitError::NotConnected));
+    }
+}

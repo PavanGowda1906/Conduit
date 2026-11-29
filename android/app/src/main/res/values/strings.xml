@@ -40,4 +40,17 @@
     <string name="battery_optimized">Battery: optimized. Android may stop Conduit in the background.</string>
     <string name="battery_autostart_hint">Some phones (vivo, Xiaomi, OPPO, Huawei and others) also need Autostart or Background activity allowed for Conduit in their own settings app.</string>
     <string name="action_battery_settings">Battery settings</string>
+
+    <string name="notification_ringing_title">Ringing this phone</string>
+    <string name="notification_ringing_text">Your Mac is playing the Find My Phone alarm</string>
+    <string name="action_stop_ringing">Stop ringing</string>
+
+    <string name="call_title">Call awareness</string>
+    <string name="call_description">Lets your Mac show whether a call is ringing or active, and answer or end it. Only the call state is shared: never numbers, contacts, audio or history. Off by default.</string>
+    <string name="call_switch">Share call state with my Mac</string>
+    <string name="call_unsupported">This device has no telephony hardware.</string>
+    <string name="call_off">Off. Nothing about calls is shared.</string>
+    <string name="call_on_full">On. Your Mac can see call state and answer or end calls.</string>
+    <string name="call_on_state_only">On, view only. Allow \"Phone\" access to also answer or end calls from your Mac.</string>
+    <string name="call_denied">Not allowed. Android did not grant phone state access, so call awareness stays off. You can allow it in App info.</string>
 </resources>

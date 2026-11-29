@@ -3,6 +3,7 @@ package com.conduit.companion
 import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 
 /**
  * Companion control screen: service state, Mac connection and the permissions Conduit needs,
@@ -33,6 +35,22 @@ class MainActivity : AppCompatActivity() {
 
     private val requestPostNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+
+    private val requestCallPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            // Awareness needs READ_PHONE_STATE; ANSWER_PHONE_CALLS only adds answer/end.
+            val granted = result[Manifest.permission.READ_PHONE_STATE] == true || hasPermission(Manifest.permission.READ_PHONE_STATE)
+            callPrefs.enabled = granted
+            callDenied = !granted
+            CompanionService.onCallAwarenessChanged()
+            refresh()
+        }
+
+    private lateinit var callPrefs: CallAwarenessPrefs
+    private var callDenied = false
+    private lateinit var callSwitch: MaterialSwitch
+    private lateinit var callStatus: TextView
+    private lateinit var callAppInfo: View
 
     private lateinit var serviceStatus: TextView
     private lateinit var clientStatus: TextView
@@ -59,6 +77,13 @@ class MainActivity : AppCompatActivity() {
         filesStatus = findViewById(R.id.files_status)
         filesButton = findViewById(R.id.files_button)
         filesButton.setOnClickListener { openAllFilesAccess() }
+
+        callPrefs = CallAwarenessPrefs(this)
+        callSwitch = findViewById(R.id.call_switch)
+        callStatus = findViewById(R.id.call_status)
+        callAppInfo = findViewById(R.id.call_app_info)
+        callAppInfo.setOnClickListener { openAppInfo() }
+        callSwitch.setOnClickListener { onCallSwitchClicked() }
 
         toggleService.setOnClickListener { toggleService() }
         findViewById<View>(R.id.notif_settings).setOnClickListener { openNotificationAccess() }
@@ -116,9 +141,61 @@ class MainActivity : AppCompatActivity() {
         postStatus.setText(if (postGranted) R.string.post_granted else R.string.post_denied)
         postButton.visibility = if (postGranted) View.GONE else View.VISIBLE
 
+        refreshCallCard()
+
         val pm = getSystemService(PowerManager::class.java)
         val unrestricted = pm?.isIgnoringBatteryOptimizations(packageName) == true
         batteryStatus.setText(if (unrestricted) R.string.battery_unrestricted else R.string.battery_optimized)
+    }
+
+    private fun hasPermission(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+    /** Turning on asks Android for the phone permissions first; nothing is enabled until it grants them. */
+    private fun onCallSwitchClicked() {
+        if (callSwitch.isChecked) {
+            callDenied = false
+            if (hasPermission(Manifest.permission.READ_PHONE_STATE)) {
+                callPrefs.enabled = true
+                CompanionService.onCallAwarenessChanged()
+                if (!hasPermission(Manifest.permission.ANSWER_PHONE_CALLS)) {
+                    requestCallPermissions.launch(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS))
+                }
+            } else {
+                // Stay off until the system dialog reports a grant.
+                callPrefs.enabled = false
+                requestCallPermissions.launch(
+                    arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.ANSWER_PHONE_CALLS),
+                )
+            }
+        } else {
+            callPrefs.enabled = false
+            callDenied = false
+            CompanionService.onCallAwarenessChanged()
+        }
+        refresh()
+    }
+
+    private fun refreshCallCard() {
+        val telephony = packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+        val readGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
+        // Permission revoked in system settings turns the feature off, never silently on.
+        if (callPrefs.enabled && !readGranted) {
+            callPrefs.enabled = false
+            CompanionService.onCallAwarenessChanged()
+        }
+        val enabled = callPrefs.enabled
+        callSwitch.isEnabled = telephony
+        callSwitch.isChecked = enabled
+        callStatus.setText(
+            when {
+                !telephony -> R.string.call_unsupported
+                enabled && hasPermission(Manifest.permission.ANSWER_PHONE_CALLS) -> R.string.call_on_full
+                enabled -> R.string.call_on_state_only
+                callDenied -> R.string.call_denied
+                else -> R.string.call_off
+            },
+        )
+        callAppInfo.visibility = if (callDenied || (enabled && !hasPermission(Manifest.permission.ANSWER_PHONE_CALLS))) View.VISIBLE else View.GONE
     }
 
     private fun toggleService() {

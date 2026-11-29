@@ -9,6 +9,7 @@ mod io;
 mod manager;
 pub mod notifications;
 mod state;
+pub mod telemetry;
 
 pub use config::TransportConfig;
 pub use error::TransportError;
@@ -16,6 +17,10 @@ pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
 pub use manager::TransportHandle;
 pub use state::{Backoff, ConnectionState};
 
+pub use conduit_protocol::{
+    BatteryState, CallState, ChargeSource, ClipImage, MediaState, TelemetrySnapshot,
+};
+pub use conduit_protocol::device::{CallAction, CallPhase, MediaAction};
 pub use conduit_protocol::{
     HelloInfo, NotificationAction, NotificationPushEvent, NotificationRecord, NotificationRef,
     NotificationSnapshot, PermissionsState, Push, RpcResponse,

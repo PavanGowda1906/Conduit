@@ -24,6 +24,8 @@ pub const STATUS_CONFLICT: u16 = 409;
 /// The action's `PendingIntent` was cancelled by its app.
 pub const STATUS_GONE: u16 = 410;
 /// Read offset past the end of the file, or a write chunk out of sequence.
+/// Request body exceeds the method's size cap (clipboard text / image).
+pub const STATUS_PAYLOAD_TOO_LARGE: u16 = 413;
 pub const STATUS_RANGE_NOT_SATISFIABLE: u16 = 416;
 pub const STATUS_INTERNAL: u16 = 500;
 /// A required phone capability is unavailable (e.g. notification listener not bound).

@@ -17,6 +17,7 @@ class WireWriter(initial: Int = 64) {
     fun u8(v: Int) = apply { out.write(v and 0xFF) }
     fun bool(v: Boolean) = u8(if (v) 1 else 0)
     fun u16(v: Int) = apply { scratch.clear(); scratch.putShort(v.toShort()); out.write(scratch.array(), 0, 2) }
+    fun i16(v: Int) = u16(v)
     fun u32(v: Long) = apply { scratch.clear(); scratch.putInt(v.toInt()); out.write(scratch.array(), 0, 4) }
     fun u64(v: Long) = apply { scratch.clear(); scratch.putLong(v); out.write(scratch.array(), 0, 8) }
     fun i64(v: Long) = u64(v)
@@ -47,6 +48,7 @@ class WireReader(body: ByteArray) {
     fun u8(): Int { need(1); return buf.get().toInt() and 0xFF }
     fun bool(): Boolean = when (u8()) { 0 -> false; 1 -> true; else -> throw ProtocolException("invalid bool") }
     fun u16(): Int { need(2); return buf.short.toInt() and 0xFFFF }
+    fun i16(): Int { need(2); return buf.short.toInt() }
     fun u32(): Long { need(4); return buf.int.toLong() and 0xFFFFFFFFL }
     fun u64(): Long { need(8); return buf.long }
 

@@ -24,6 +24,7 @@ class CompanionSession(
     private val onAuthenticated: (CompanionSession) -> Unit = {},
     private val backend: NotificationBackend = NotificationBackend.Unavailable,
     private val vfs: VfsBackend = VfsBackend.Unavailable,
+    private val device: DeviceBackend = DeviceBackend.Unavailable,
 ) : Closeable {
     private val writeLock = Any()
     private val rpcQueue = LinkedBlockingQueue<Frame>(RPC_QUEUE)
@@ -77,6 +78,9 @@ class CompanionSession(
             false
         }
     }
+
+    /** Live telemetry push; thread-safe, dropped unless authenticated. Media pushes never carry artwork. */
+    fun pushTelemetry(event: TelemetryPush): Boolean = sendPush(event.topic, DeviceCodec.encodePush(event))
 
     /** Live notification push; thread-safe, dropped unless authenticated. */
     fun pushNotification(event: NotificationEvent): Boolean =
@@ -133,6 +137,8 @@ class CompanionSession(
             dispatch(req)
         } catch (e: VfsException) {
             Reply(e.status)
+        } catch (e: DeviceException) {
+            Reply(e.status, e.body)
         } catch (_: ProtocolException) {
             Reply(Rpc.STATUS_BAD_REQUEST)
         } catch (_: RuntimeException) {
@@ -162,7 +168,49 @@ class CompanionSession(
             Reply(backend.clearAll())
         }
         NotificationCodec.METHOD_PERMISSIONS -> Reply(Rpc.STATUS_OK, NotificationCodec.encodePermissions(backend.permissions()))
-        else -> dispatchVfs(req)
+        else -> dispatchDevice(req)
+    }
+
+    private fun dispatchDevice(req: Rpc.Request): Reply {
+        val b = req.body
+        return when (req.method) {
+            DeviceCodec.METHOD_CLIP_SET_TEXT -> {
+                device.setClipText(DeviceCodec.decodeClipText(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            DeviceCodec.METHOD_CLIP_GET_TEXT -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                Reply(Rpc.STATUS_OK, DeviceCodec.encodeClipText(device.getClipText()))
+            }
+            DeviceCodec.METHOD_CLIP_SET_IMAGE -> DeviceCodec.decodeClipImage(b).let {
+                device.setClipImage(it.mime, it.bytes)
+                Reply(Rpc.STATUS_OK)
+            }
+            DeviceCodec.METHOD_CLIP_GET_IMAGE -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                Reply(Rpc.STATUS_OK, DeviceCodec.encodeClipImage(device.getClipImage()))
+            }
+            DeviceCodec.METHOD_TELEMETRY_GET ->
+                Reply(Rpc.STATUS_OK, DeviceCodec.encodeSnapshot(device.telemetry(DeviceCodec.decodeBoolBody(b))))
+            DeviceCodec.METHOD_MEDIA_CONTROL -> {
+                device.mediaControl(DeviceCodec.decodeActionBody(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            DeviceCodec.METHOD_CALL_CONTROL -> {
+                device.callControl(DeviceCodec.decodeActionBody(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            DeviceCodec.METHOD_RING_START -> {
+                device.ringStart(DeviceCodec.decodeRingStart(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            DeviceCodec.METHOD_RING_STOP -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                device.ringStop()
+                Reply(Rpc.STATUS_OK)
+            }
+            else -> dispatchVfs(req)
+        }
     }
 
     private fun dispatchVfs(req: Rpc.Request): Reply {
