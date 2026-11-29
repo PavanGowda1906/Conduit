@@ -24,6 +24,30 @@ class CompanionSessionTest {
     private lateinit var serverSide: Socket
     private lateinit var session: CompanionSession
     private lateinit var thread: Thread
+    private val backend = FakeBackend()
+
+    private class FakeBackend : NotificationBackend {
+        var snapshot = NotificationSnapshot(false, emptyList())
+        val calls = mutableListOf<String>()
+        override fun snapshot() = snapshot
+        override fun reply(key: String, text: String): Int {
+            calls += "reply:$key:$text"
+            return if (key == "gone") Rpc.STATUS_NOT_FOUND else Rpc.STATUS_OK
+        }
+        override fun action(key: String, index: Int): Int {
+            calls += "action:$key:$index"
+            return Rpc.STATUS_OK
+        }
+        override fun dismiss(key: String): Int {
+            calls += "dismiss:$key"
+            return Rpc.STATUS_CONFLICT
+        }
+        override fun clearAll(): Int {
+            calls += "clear"
+            return Rpc.STATUS_OK
+        }
+        override fun permissions() = PermissionsState(true, true, false, false)
+    }
 
     @Before
     fun setUp() {
@@ -33,6 +57,7 @@ class CompanionSessionTest {
         serverSide = server.accept()
         session = CompanionSession(
             secret, serverSide.getInputStream(), serverSide.getOutputStream(), helloBody, { sn },
+            backend = backend,
         )
         thread = Thread { runCatching { session.run() } }.apply { isDaemon = true; start() }
     }
@@ -111,5 +136,107 @@ class CompanionSessionTest {
         val p = recv()
         assertEquals(FrameKind.Push, p.kind)
         assertEquals(0L, p.streamId)
+    }
+
+    private fun str(s: String): ByteArray {
+        val b = s.toByteArray()
+        return byteArrayOf((b.size and 0xFF).toByte(), (b.size shr 8).toByte()) + b
+    }
+
+    /** Sends an RPC and returns (status, body). */
+    private fun call(id: Long, method: String, body: ByteArray = ByteArray(0)): Pair<Int, ByteArray> {
+        send(Frame(FrameKind.RpcRequest, id, str(method) + body))
+        val r = recv()
+        assertEquals(FrameKind.RpcResponse, r.kind)
+        assertEquals(id, r.streamId)
+        val buf = ByteBuffer.wrap(r.payload).order(ByteOrder.LITTLE_ENDIAN)
+        val status = buf.short.toInt() and 0xFFFF
+        return status to ByteArray(buf.remaining()).also { buf.get(it) }
+    }
+
+    private fun record(id: Int) = NotificationCodec.record(
+        "0|com.chat|$id|null|1", "com.chat", "Chat", id, null, 1L, false, false, "T", "Body", emptyList(),
+    )
+
+    @Test
+    fun notifListReportsSnapshotAndListenerState() {
+        authenticate()
+        val (s1, b1) = call(1, "notif.list")
+        assertEquals(200, s1)
+        assertArrayEquals(byteArrayOf(0, 0, 0), b1) // unbound, empty
+        backend.snapshot = NotificationSnapshot(true, listOf(record(1)))
+        val (s2, b2) = call(2, "notif.list")
+        assertEquals(200, s2)
+        assertArrayEquals(NotificationCodec.encodeSnapshot(backend.snapshot), b2)
+    }
+
+    @Test
+    fun notificationCommandsForwardToBackend() {
+        authenticate()
+        assertEquals(200, call(1, "notif.reply", str("k1") + str("hello")).first)
+        assertEquals(404, call(2, "notif.reply", str("gone") + str("hi")).first)
+        assertEquals(200, call(3, "notif.action", str("k1") + byteArrayOf(2)).first)
+        assertEquals(409, call(4, "notif.dismiss", str("k1")).first)
+        assertEquals(200, call(5, "notif.clear").first)
+        assertEquals(listOf("reply:k1:hello", "reply:gone:hi", "action:k1:2", "dismiss:k1", "clear"), backend.calls)
+        val (s, perms) = call(6, "sys.permissions")
+        assertEquals(200, s)
+        assertArrayEquals(byteArrayOf(1, 1, 0, 0), perms)
+    }
+
+    @Test
+    fun malformedNotificationRequestsAre400() {
+        authenticate()
+        assertEquals(400, call(1, "notif.reply", str("k1")).first)
+        assertEquals(400, call(2, "notif.action", str("k1")).first)
+        assertEquals(400, call(3, "notif.dismiss", str("")).first)
+        assertEquals(400, call(4, "notif.clear", byteArrayOf(1)).first)
+        assertTrue(backend.calls.isEmpty())
+    }
+
+    @Test
+    fun unavailableBackendIs503() {
+        // A session without a listener backend reports it honestly.
+        val lo = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        ServerSocket(0, 1, lo).use { srv ->
+            Socket(lo, srv.localPort).use { c ->
+                c.soTimeout = 5_000
+                srv.accept().use { s ->
+                    val plain = CompanionSession(secret, s.getInputStream(), s.getOutputStream(), helloBody, { sn })
+                    Thread { runCatching { plain.run() } }.apply { isDaemon = true; start() }
+                    ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn))
+                    ProtocolCodec.readFrame(c.getInputStream())
+                    ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF))
+                    ProtocolCodec.readFrame(c.getInputStream())
+                    ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.RpcRequest, 9, str("notif.dismiss") + str("k")))
+                    val r = ProtocolCodec.readFrame(c.getInputStream())
+                    assertEquals(503, ByteBuffer.wrap(r.payload).order(ByteOrder.LITTLE_ENDIAN).short.toInt())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun notificationEventsArePushedImmediately() {
+        assertFalse(session.pushNotification(NotificationEvent.Added(record(1))))
+        authenticate()
+        var waited = 0
+        while (!session.authenticated && waited++ < 100) Thread.sleep(10)
+
+        val events = listOf(
+            NotificationEvent.Added(record(1)),
+            NotificationEvent.Updated(record(1)),
+            NotificationEvent.Removed(record(1).ref),
+            NotificationEvent.ListenerState(false),
+        )
+        for (ev in events) assertTrue(session.pushNotification(ev))
+        for (ev in events) {
+            val p = recv()
+            assertEquals(FrameKind.Push, p.kind)
+            assertEquals(0L, p.streamId)
+            val topic = str(ev.topic)
+            assertArrayEquals(topic, p.payload.copyOfRange(0, topic.size))
+            assertArrayEquals(NotificationCodec.encodeEvent(ev), p.payload.copyOfRange(topic.size, p.payload.size))
+        }
     }
 }

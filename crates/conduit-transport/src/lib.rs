@@ -7,6 +7,7 @@ mod error;
 mod hooks;
 mod io;
 mod manager;
+pub mod notifications;
 mod state;
 
 pub use config::TransportConfig;
@@ -15,4 +16,7 @@ pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
 pub use manager::TransportHandle;
 pub use state::{Backoff, ConnectionState};
 
-pub use conduit_protocol::{HelloInfo, Push, RpcResponse};
+pub use conduit_protocol::{
+    HelloInfo, NotificationAction, NotificationPushEvent, NotificationRecord, NotificationRef,
+    NotificationSnapshot, PermissionsState, Push, RpcResponse,
+};

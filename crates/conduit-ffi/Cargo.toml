@@ -13,6 +13,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
+conduit-protocol.workspace = true
 conduit-transport.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

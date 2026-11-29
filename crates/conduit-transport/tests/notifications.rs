@@ -1,0 +1,168 @@
+//! Notification feed end-to-end against an in-process mock companion on 127.0.0.1.
+
+use conduit_protocol::notif::{METHOD_NOTIF_LIST, METHOD_NOTIF_REPLY, METHOD_SYS_PERMISSIONS};
+use conduit_protocol::{
+    new_nonce, Frame, FrameKind, HelloInfo, NotificationPushEvent, NotificationRecord,
+    NotificationSnapshot, PermissionsState, RpcRequest, RpcResponse, ServerHandshake, HEADER_LEN,
+};
+use conduit_transport::notifications::{run_feed, FeedEvent, NotificationTracker};
+use conduit_transport::{NoopHooks, TransportConfig, TransportError, TransportHandle};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+
+const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
+
+async fn read_frame(s: &mut TcpStream) -> Option<Frame> {
+    let mut head = [0u8; HEADER_LEN];
+    s.read_exact(&mut head).await.ok()?;
+    let h = conduit_protocol::Header::parse(&head).ok()?;
+    let mut payload = vec![0u8; h.payload_len as usize];
+    s.read_exact(&mut payload).await.ok()?;
+    Some(Frame { flags: h.flags, kind: h.kind, stream_id: h.stream_id, payload })
+}
+
+async fn write(s: &mut TcpStream, f: &Frame) {
+    let _ = s.write_all(&f.encode().expect("encode")).await;
+}
+
+async fn handshake(s: &mut TcpStream) -> bool {
+    let Ok(mut hs) = ServerHandshake::new(SECRET, new_nonce().expect("nonce")) else { return false };
+    let Some(hello) = read_frame(s).await else { return false };
+    let Ok(ch) = hs.on_hello(&hello) else { return false };
+    write(s, &ch).await;
+    let Some(proof) = read_frame(s).await else { return false };
+    let Ok(ok) = hs.on_proof(&proof) else { return false };
+    write(s, &ok).await;
+    true
+}
+
+fn rec(id: i32, text: &str) -> NotificationRecord {
+    NotificationRecord {
+        key: format!("0|com.example.chat|{id}|null|10001"),
+        package: "com.example.chat".into(),
+        app_label: "Chat".into(),
+        id,
+        tag: None,
+        post_time_ms: i64::from(id),
+        is_ongoing: false,
+        is_sensitive: false,
+        title: "Ana".into(),
+        text: text.into(),
+        actions: vec![],
+    }
+}
+
+struct Script {
+    snapshot: NotificationSnapshot,
+    after_list: Vec<NotificationPushEvent>,
+}
+
+/// Serves one scripted session per accepted connection. A session closes when `close` fires.
+async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::UnboundedReceiver<()>) {
+    for script in scripts {
+        let Ok((mut s, _)) = listener.accept().await else { return };
+        if !handshake(&mut s).await {
+            return;
+        }
+        loop {
+            tokio::select! {
+                _ = close.recv() => break,
+                f = read_frame(&mut s) => {
+                    let Some(f) = f else { break };
+                    match f.kind {
+                        FrameKind::Ping => write(&mut s, &Frame::pong(f.stream_id)).await,
+                        FrameKind::RpcRequest => {
+                            let Ok(req) = RpcRequest::from_frame(&f) else { return };
+                            let (status, body) = match req.method.as_str() {
+                                "sys.hello" => (200, HelloInfo {
+                                    protocol_version: 1, sdk_int: 35,
+                                    app_version: "t".into(), device_model: "mock".into(),
+                                }.encode().expect("hello")),
+                                METHOD_NOTIF_LIST => (200, script.snapshot.encode().expect("snap")),
+                                METHOD_SYS_PERMISSIONS => (200, PermissionsState {
+                                    notification_listener_granted: true,
+                                    notification_listener_bound: true,
+                                    post_notifications_granted: false,
+                                    all_files_access: false,
+                                }.encode()),
+                                METHOD_NOTIF_REPLY => (404, vec![]),
+                                _ => (404, vec![]),
+                            };
+                            write(&mut s, &RpcResponse { id: req.id, status, body }.to_frame()).await;
+                            if req.method == METHOD_NOTIF_LIST {
+                                for ev in &script.after_list {
+                                    write(&mut s, &ev.to_push().expect("push").to_frame().expect("frame")).await;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn next(rx: &mut mpsc::UnboundedReceiver<FeedEvent>) -> FeedEvent {
+    tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("feed event").expect("open")
+}
+
+#[tokio::test]
+async fn feed_primes_toasts_live_events_and_resyncs_silently() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let a = rec(1, "hello");
+    let a_new = rec(1, "second message");
+    let b = rec(2, "new chat");
+    let c = rec(3, "arrived while disconnected");
+    let d = rec(4, "fresh");
+    let scripts = vec![
+        Script {
+            snapshot: NotificationSnapshot { listener_bound: true, records: vec![a.clone()] },
+            after_list: vec![
+                NotificationPushEvent::Added(b.clone()),
+                NotificationPushEvent::Updated(a.clone()),
+                NotificationPushEvent::Updated(a_new.clone()),
+                NotificationPushEvent::Removed(b.reference()),
+            ],
+        },
+        Script {
+            snapshot: NotificationSnapshot { listener_bound: true, records: vec![a_new.clone(), c.clone()] },
+            after_list: vec![
+                NotificationPushEvent::Updated(c.clone()),
+                NotificationPushEvent::Added(d.clone()),
+            ],
+        },
+    ];
+    let (close_tx, close_rx) = mpsc::unbounded_channel();
+    tokio::spawn(mock(listener, scripts, close_rx));
+
+    let handle = TransportHandle::spawn(TransportConfig::new(port, SECRET.to_vec()), Arc::new(NoopHooks));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(run_feed(handle.clone(), NotificationTracker::default(), move |e| {
+        let _ = tx.send(e);
+    }));
+    handle.connect();
+
+    assert_eq!(next(&mut rx).await, FeedEvent::Synced(NotificationSnapshot { listener_bound: true, records: vec![a.clone()] }));
+    assert_eq!(next(&mut rx).await, FeedEvent::Toast(b.clone()));
+    assert_eq!(next(&mut rx).await, FeedEvent::Changed(a.clone()));
+    assert_eq!(next(&mut rx).await, FeedEvent::Toast(a_new.clone()));
+    assert_eq!(next(&mut rx).await, FeedEvent::Removed(b.reference()));
+
+    assert_eq!(handle.sys_permissions().await.expect("perms").notification_listener_bound, true);
+    assert_eq!(handle.notif_reply(&a.key, "hi").await, Err(TransportError::Remote(404)));
+
+    // Drop the session; the tunnel reconnects and the second snapshot must not alert.
+    close_tx.send(()).expect("close");
+    match next(&mut rx).await {
+        FeedEvent::Synced(s) => assert_eq!(s.records, vec![a_new, c.clone()]),
+        other => panic!("expected silent re-sync, got {other:?}"),
+    }
+    assert_eq!(next(&mut rx).await, FeedEvent::Changed(c));
+    assert_eq!(next(&mut rx).await, FeedEvent::Toast(d));
+    handle.disconnect();
+}

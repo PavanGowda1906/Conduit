@@ -1,9 +1,12 @@
 //! UniFFI bridge exposing the transport to Swift. All exported types are flat and `Send + Sync`.
 
+use conduit_protocol::notif::{MAX_KEY_LEN, MAX_REPLY_LEN};
+use conduit_transport::notifications::{self, FeedEvent, NotificationTracker};
 use conduit_transport::{
-    AdbCliHooks, AdbHooks, ConnectionState, NoopHooks, TransportConfig, TransportError,
-    TransportHandle,
+    AdbCliHooks, AdbHooks, ConnectionState, NoopHooks, NotificationRecord, NotificationSnapshot,
+    TransportConfig, TransportError, TransportHandle,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 
@@ -45,6 +48,121 @@ pub struct PeerInfo {
     pub device_model: String,
 }
 
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NotificationActionItem {
+    pub index: u8,
+    pub title: String,
+    pub has_reply: bool,
+}
+
+/// A phone notification as the Mac may display it. When `redacted` is set, `title`, `text` and
+/// `otp` are empty: the content never crosses into Swift.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NotificationItem {
+    pub key: String,
+    pub package: String,
+    pub app_label: String,
+    pub post_time_ms: i64,
+    pub is_ongoing: bool,
+    pub is_sensitive: bool,
+    pub redacted: bool,
+    pub title: String,
+    pub text: String,
+    pub otp: Option<String>,
+    pub actions: Vec<NotificationActionItem>,
+}
+
+impl NotificationItem {
+    fn from_record(r: NotificationRecord, hide_sensitive_apps: bool) -> Self {
+        let p = notifications::present(&r, hide_sensitive_apps);
+        Self {
+            key: r.key,
+            package: r.package,
+            app_label: r.app_label,
+            post_time_ms: r.post_time_ms,
+            is_ongoing: r.is_ongoing,
+            is_sensitive: r.is_sensitive,
+            redacted: p.redacted,
+            title: p.title,
+            text: p.text,
+            otp: p.otp,
+            actions: r
+                .actions
+                .into_iter()
+                .map(|a| NotificationActionItem { index: a.index, title: a.title, has_reply: a.has_reply })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NotificationList {
+    /// `false` means the phone's listener is not bound and `items` is not authoritative.
+    pub listener_bound: bool,
+    pub items: Vec<NotificationItem>,
+}
+
+impl NotificationList {
+    fn from_snapshot(s: NotificationSnapshot, hide: bool) -> Self {
+        Self {
+            listener_bound: s.listener_bound,
+            items: s.records.into_iter().map(|r| NotificationItem::from_record(r, hide)).collect(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NotificationEvent {
+    /// Show a floating alert.
+    Toast { item: NotificationItem },
+    /// Content recorded without alerting.
+    Changed { item: NotificationItem },
+    Removed { key: String },
+    /// A silent `notif.list` re-sync completed.
+    Synced { list: NotificationList },
+    ListenerChanged { bound: bool },
+}
+
+/// Phone permission status as reported by the companion (never assumed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct PermissionsState {
+    pub notification_listener_granted: bool,
+    pub notification_listener_bound: bool,
+    pub post_notifications_granted: bool,
+    pub all_files_access: bool,
+}
+
+/// Receives notification events in order on a background thread.
+#[uniffi::export(with_foreign)]
+pub trait NotificationListener: Send + Sync {
+    fn on_event(&self, event: NotificationEvent);
+}
+
+#[derive(uniffi::Object)]
+pub struct NotificationSubscription {
+    task: tokio::task::AbortHandle,
+}
+
+#[uniffi::export]
+impl NotificationSubscription {
+    pub fn cancel(&self) {
+        self.task.abort();
+    }
+}
+
+/// Best-effort one-time code from notification text (same rules as the live feed).
+#[uniffi::export]
+pub fn extract_otp(title: String, text: String) -> Option<String> {
+    notifications::extract_otp(&title, &text)
+}
+
+fn check_key(key: &str) -> Result<(), ConduitError> {
+    if key.is_empty() || key.len() > MAX_KEY_LEN {
+        return Err(ConduitError::InvalidArgument { reason: "notification key".into() });
+    }
+    Ok(())
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ConduitError {
     #[error("invalid argument: {reason}")]
@@ -55,6 +173,9 @@ pub enum ConduitError {
     Timeout,
     #[error("transport error: {message}")]
     Transport { message: String },
+    /// The phone rejected the request (`404` gone, `409` not clearable, `503` listener not bound...).
+    #[error("phone answered with status {status}")]
+    Remote { status: u16 },
 }
 
 impl From<TransportError> for ConduitError {
@@ -62,6 +183,7 @@ impl From<TransportError> for ConduitError {
         match e {
             TransportError::NotConnected | TransportError::Aborted => Self::NotConnected,
             TransportError::Timeout => Self::Timeout,
+            TransportError::Remote(status) => Self::Remote { status },
             other => Self::Transport { message: other.to_string() },
         }
     }
@@ -89,6 +211,7 @@ impl StateSubscription {
 pub struct ConduitClient {
     runtime: Option<Runtime>,
     handle: TransportHandle,
+    hide_sensitive_apps: Arc<AtomicBool>,
 }
 
 #[uniffi::export]
@@ -123,7 +246,11 @@ impl ConduitClient {
             let _guard = runtime.enter();
             TransportHandle::spawn(TransportConfig::new(port, secret), hooks)
         };
-        Ok(Arc::new(Self { runtime: Some(runtime), handle }))
+        Ok(Arc::new(Self {
+            runtime: Some(runtime),
+            handle,
+            hide_sensitive_apps: Arc::new(AtomicBool::new(true)),
+        }))
     }
 
     /// Starts maintaining the tunnel (auto-reconnect). Returns immediately.
@@ -171,6 +298,77 @@ impl ConduitClient {
         };
         Arc::new(StateSubscription { task: task.abort_handle() })
     }
+
+    /// Redact banking / wallet / authenticator / password-manager apps (default on). Records the
+    /// phone marks sensitive are always redacted.
+    pub fn set_hide_sensitive_apps(&self, hide: bool) {
+        self.hide_sensitive_apps.store(hide, Ordering::Relaxed);
+    }
+
+    pub fn hide_sensitive_apps(&self) -> bool {
+        self.hide_sensitive_apps.load(Ordering::Relaxed)
+    }
+
+    /// Streams deduplicated notification events. Each subscription keeps its own tracker: it
+    /// re-syncs silently on every (re)connect and only alerts for content posted afterwards.
+    pub fn subscribe_notifications(&self, listener: Arc<dyn NotificationListener>) -> Arc<NotificationSubscription> {
+        let handle = self.handle.clone();
+        let hide = Arc::clone(&self.hide_sensitive_apps);
+        let feed = notifications::run_feed(handle, NotificationTracker::default(), move |ev| {
+            let h = hide.load(Ordering::Relaxed);
+            let out = match ev {
+                FeedEvent::Toast(r) => NotificationEvent::Toast { item: NotificationItem::from_record(r, h) },
+                FeedEvent::Changed(r) => NotificationEvent::Changed { item: NotificationItem::from_record(r, h) },
+                FeedEvent::Removed(r) => NotificationEvent::Removed { key: r.key },
+                FeedEvent::Synced(s) => NotificationEvent::Synced { list: NotificationList::from_snapshot(s, h) },
+                FeedEvent::Listener { bound } => NotificationEvent::ListenerChanged { bound },
+            };
+            listener.on_event(out);
+        });
+        let task = match &self.runtime {
+            Some(rt) => rt.spawn(feed),
+            None => tokio::spawn(async {}),
+        };
+        Arc::new(NotificationSubscription { task: task.abort_handle() })
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn list_notifications(&self) -> Result<NotificationList, ConduitError> {
+        let snap = self.handle.notif_list().await?;
+        Ok(NotificationList::from_snapshot(snap, self.hide_sensitive_apps()))
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn reply_notification(&self, key: String, text: String) -> Result<(), ConduitError> {
+        check_key(&key)?;
+        if text.trim().is_empty() || text.len() > MAX_REPLY_LEN {
+            return Err(ConduitError::InvalidArgument { reason: "reply must be 1-4096 bytes".into() });
+        }
+        Ok(self.handle.notif_reply(&key, &text).await?)
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn invoke_notification_action(&self, key: String, index: u8) -> Result<(), ConduitError> {
+        check_key(&key)?;
+        Ok(self.handle.notif_action(&key, index).await?)
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn dismiss_notification(&self, key: String) -> Result<(), ConduitError> {
+        check_key(&key)?;
+        Ok(self.handle.notif_dismiss(&key).await?)
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn get_permissions(&self) -> Result<PermissionsState, ConduitError> {
+        let p = self.handle.sys_permissions().await?;
+        Ok(PermissionsState {
+            notification_listener_granted: p.notification_listener_granted,
+            notification_listener_bound: p.notification_listener_bound,
+            post_notifications_granted: p.post_notifications_granted,
+            all_files_access: p.all_files_access,
+        })
+    }
 }
 
 impl Drop for ConduitClient {
@@ -207,5 +405,52 @@ mod tests {
         assert_send_sync::<ConduitClient>();
         assert_send_sync::<StateSubscription>();
         assert_send_sync::<ConnState>();
+        assert_send_sync::<NotificationSubscription>();
+        assert_send_sync::<NotificationEvent>();
+        assert_send_sync::<PermissionsState>();
+    }
+
+    fn record(pkg: &str) -> NotificationRecord {
+        NotificationRecord {
+            key: "k".into(),
+            package: pkg.into(),
+            app_label: "App".into(),
+            id: 1,
+            tag: None,
+            post_time_ms: 5,
+            is_ongoing: false,
+            is_sensitive: false,
+            title: "Bank".into(),
+            text: "Your OTP is 7731".into(),
+            actions: vec![],
+        }
+    }
+
+    #[test]
+    fn items_are_redacted_before_crossing_ffi() {
+        let shown = NotificationItem::from_record(record("com.google.android.apps.messaging"), true);
+        assert_eq!(shown.otp.as_deref(), Some("7731"));
+        let hidden = NotificationItem::from_record(record("com.chase.bank"), true);
+        assert!(hidden.redacted && hidden.title.is_empty() && hidden.text.is_empty() && hidden.otp.is_none());
+    }
+
+    #[test]
+    fn notification_calls_validate_and_fail_offline() {
+        let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
+        assert!(c.hide_sensitive_apps());
+        c.set_hide_sensitive_apps(false);
+        assert!(!c.hide_sensitive_apps());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async {
+            assert!(matches!(
+                c.reply_notification(String::new(), "x".into()).await,
+                Err(ConduitError::InvalidArgument { .. })
+            ));
+            assert!(matches!(
+                c.reply_notification("k".into(), "  ".into()).await,
+                Err(ConduitError::InvalidArgument { .. })
+            ));
+            assert!(matches!(c.dismiss_notification("k".into()).await, Err(ConduitError::NotConnected)));
+        });
     }
 }

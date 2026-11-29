@@ -15,6 +15,7 @@ class CompanionSession(
     private val helloBody: ByteArray,
     private val nonce: () -> ByteArray,
     private val onAuthenticated: (CompanionSession) -> Unit = {},
+    private val backend: NotificationBackend = NotificationBackend.Unavailable,
 ) : Closeable {
     private val writeLock = Any()
 
@@ -56,6 +57,10 @@ class CompanionSession(
         }
     }
 
+    /** Live notification push; thread-safe, dropped unless authenticated. */
+    fun pushNotification(event: NotificationEvent): Boolean =
+        sendPush(event.topic, NotificationCodec.encodeEvent(event))
+
     override fun close() {
         closed = true
         runCatching { input.close() }
@@ -83,10 +88,36 @@ class CompanionSession(
             write(Rpc.response(frame.streamId, Rpc.STATUS_BAD_REQUEST))
             return
         }
-        when (req.method) {
-            Rpc.METHOD_SYS_HELLO -> write(Rpc.response(req.id, Rpc.STATUS_OK, helloBody))
-            else -> write(Rpc.response(req.id, Rpc.STATUS_NOT_FOUND))
+        val (status, body) = try {
+            dispatch(req)
+        } catch (_: ProtocolException) {
+            Rpc.STATUS_BAD_REQUEST to EMPTY
+        } catch (_: RuntimeException) {
+            // e.g. SecurityException when the listener is revoked mid-call
+            Rpc.STATUS_INTERNAL to EMPTY
         }
+        write(Rpc.response(req.id, status, body))
+    }
+
+    private fun dispatch(req: Rpc.Request): Pair<Int, ByteArray> = when (req.method) {
+        Rpc.METHOD_SYS_HELLO -> Rpc.STATUS_OK to helloBody
+        NotificationCodec.METHOD_LIST -> Rpc.STATUS_OK to NotificationCodec.encodeSnapshot(backend.snapshot())
+        NotificationCodec.METHOD_REPLY -> {
+            val (key, text) = NotificationCodec.decodeReplyRequest(req.body)
+            backend.reply(key, text) to EMPTY
+        }
+        NotificationCodec.METHOD_ACTION -> {
+            val (key, index) = NotificationCodec.decodeActionRequest(req.body)
+            backend.action(key, index) to EMPTY
+        }
+        NotificationCodec.METHOD_DISMISS -> backend.dismiss(NotificationCodec.decodeKeyRequest(req.body)) to EMPTY
+        NotificationCodec.METHOD_CLEAR -> {
+            if (req.body.isNotEmpty()) throw ProtocolException("unexpected body")
+            backend.clearAll() to EMPTY
+        }
+        NotificationCodec.METHOD_PERMISSIONS ->
+            Rpc.STATUS_OK to NotificationCodec.encodePermissions(backend.permissions())
+        else -> Rpc.STATUS_NOT_FOUND to EMPTY
     }
 
     private fun write(frame: Frame) {
@@ -95,5 +126,6 @@ class CompanionSession(
 
     private companion object {
         const val HANDSHAKE_MAX_PAYLOAD = 256
+        val EMPTY = ByteArray(0)
     }
 }

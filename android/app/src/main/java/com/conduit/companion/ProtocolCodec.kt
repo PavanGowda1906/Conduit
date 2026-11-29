@@ -150,6 +150,10 @@ object Rpc {
     const val STATUS_OK = 200
     const val STATUS_BAD_REQUEST = 400
     const val STATUS_NOT_FOUND = 404
+    const val STATUS_CONFLICT = 409
+    const val STATUS_GONE = 410
+    const val STATUS_INTERNAL = 500
+    const val STATUS_UNAVAILABLE = 503
     const val MAX_NAME_LEN = 128
     const val MAX_TEXT_LEN = 256
 

@@ -17,6 +17,8 @@ pub enum TransportError {
     NotConnected,
     #[error("connection lost before the request completed")]
     Aborted,
+    #[error("phone answered with status {0}")]
+    Remote(u16),
 }
 
 impl From<std::io::Error> for TransportError {

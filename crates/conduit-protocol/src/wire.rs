@@ -34,6 +34,32 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
+    pub fn i32(&mut self) -> Result<i32, ProtocolError> {
+        Ok(i32::from_le_bytes(self.array::<4>()?))
+    }
+
+    pub fn i64(&mut self) -> Result<i64, ProtocolError> {
+        Ok(i64::from_le_bytes(self.array::<8>()?))
+    }
+
+    /// Strict boolean: only `0` and `1` are accepted.
+    pub fn bool(&mut self) -> Result<bool, ProtocolError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(ProtocolError::Malformed("invalid bool")),
+        }
+    }
+
+    /// `u8` presence flag (strict bool) followed by a string when present.
+    pub fn opt_string(&mut self, max: usize) -> Result<Option<String>, ProtocolError> {
+        if self.bool()? {
+            Ok(Some(self.string(max)?))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn array<const N: usize>(&mut self) -> Result<[u8; N], ProtocolError> {
         let b = self.take(N)?;
         let mut out = [0u8; N];
@@ -64,8 +90,25 @@ impl<'a> Reader<'a> {
     }
 }
 
+pub(crate) fn put_opt_string(
+    out: &mut Vec<u8>,
+    s: Option<&str>,
+    max: usize,
+) -> Result<(), ProtocolError> {
+    match s {
+        Some(s) => {
+            out.push(1);
+            put_string(out, s, max)
+        }
+        None => {
+            out.push(0);
+            Ok(())
+        }
+    }
+}
+
 pub(crate) fn put_string(out: &mut Vec<u8>, s: &str, max: usize) -> Result<(), ProtocolError> {
-    if s.len() > max {
+    if s.len() > max || s.len() > usize::from(u16::MAX) {
         return Err(ProtocolError::Malformed("string too long"));
     }
     out.extend_from_slice(&(s.len() as u16).to_le_bytes());

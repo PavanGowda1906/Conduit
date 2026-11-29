@@ -5,4 +5,34 @@
     <string name="channel_description">Shows while your Mac is linked to this phone</string>
     <string name="notification_title">Conduit is running</string>
     <string name="notification_text">Waiting for your Mac over USB</string>
+    <string name="listener_label">Conduit notification relay</string>
+
+    <string name="subtitle">Links this phone to your Mac over USB. Nothing is sent anywhere else.</string>
+    <string name="service_running">Companion service: running</string>
+    <string name="service_stopped">Companion service: stopped</string>
+    <string name="client_connected">Mac: connected</string>
+    <string name="client_waiting">Mac: waiting for connection over USB</string>
+    <string name="client_none">Mac: not available while the service is stopped</string>
+    <string name="action_start">Start service</string>
+    <string name="action_stop">Stop service</string>
+
+    <string name="permissions_header">Permissions</string>
+    <string name="notif_title">Notification access</string>
+    <string name="notif_granted_bound">Granted and connected. Notifications are relayed to your Mac.</string>
+    <string name="notif_granted_unbound">Granted, but Android has not connected the listener yet. Toggle access off and on if this persists.</string>
+    <string name="notif_not_granted">Not granted. Your Mac will not receive notifications.</string>
+    <string name="notif_restricted_hint">If Android shows \"Restricted setting\": open App info, tap the ⋮ menu (top right) and choose \"Allow restricted settings\", then come back and enable Notification access. Android 15 and 16 apply this to apps installed outside an app store, and the ⋮ option only appears after you have tried to enable access once.</string>
+    <string name="action_open_settings">Open settings</string>
+    <string name="action_app_info">App info</string>
+
+    <string name="post_title">Show notifications</string>
+    <string name="post_granted">Allowed. The ongoing \"Conduit is running\" notification is visible.</string>
+    <string name="post_denied">Not allowed. The service still runs, but its status notification is hidden.</string>
+    <string name="action_allow">Allow</string>
+
+    <string name="battery_title">Battery &amp; autostart</string>
+    <string name="battery_unrestricted">Battery: unrestricted</string>
+    <string name="battery_optimized">Battery: optimized. Android may stop Conduit in the background.</string>
+    <string name="battery_autostart_hint">Some phones (vivo, Xiaomi, OPPO, Huawei and others) also need Autostart or Background activity allowed for Conduit in their own settings app.</string>
+    <string name="action_battery_settings">Battery settings</string>
 </resources>

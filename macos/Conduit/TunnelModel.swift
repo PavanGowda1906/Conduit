@@ -8,6 +8,8 @@ final class TunnelModel {
     private(set) var lastError: String?
     private(set) var lastPingMillis: UInt64?
     var onChange: (() -> Void)?
+    /// Called once, when the Rust client is first created.
+    var onClientCreated: ((ConduitClient) -> Void)?
 
     private var client: ConduitClient?
     private var subscription: StateSubscription?
@@ -30,6 +32,7 @@ final class TunnelModel {
                 let adb = Self.locateADB()
                 let c = try ConduitClient(secret: secret, port: 27777, adbPath: adb, adbSerial: nil)
                 client = c
+                onClientCreated?(c)
                 subscription = c.subscribeState(listener: Bridge { [weak self] state in
                     Task { @MainActor in self?.apply(state) }
                 })
@@ -69,7 +72,7 @@ final class TunnelModel {
         onChange?()
     }
 
-    private static func locateADB() -> String? {
+    static func locateADB() -> String? {
         let candidates = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb",
                           NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb"]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }

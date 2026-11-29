@@ -1,0 +1,155 @@
+package com.conduit.companion
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.View
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
+
+/**
+ * Companion control screen: service state, Mac connection and the permissions Conduit needs,
+ * each reported as Android actually sees it (nothing is assumed granted).
+ */
+class MainActivity : AppCompatActivity() {
+    private val handler = Handler(Looper.getMainLooper())
+    private val ticker = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, REFRESH_MS)
+        }
+    }
+
+    private val requestPostNotifications =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+
+    private lateinit var serviceStatus: TextView
+    private lateinit var clientStatus: TextView
+    private lateinit var toggleService: MaterialButton
+    private lateinit var notifStatus: TextView
+    private lateinit var notifHint: TextView
+    private lateinit var postStatus: TextView
+    private lateinit var postButton: MaterialButton
+    private lateinit var batteryStatus: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        serviceStatus = findViewById(R.id.service_status)
+        clientStatus = findViewById(R.id.client_status)
+        toggleService = findViewById(R.id.toggle_service)
+        notifStatus = findViewById(R.id.notif_status)
+        notifHint = findViewById(R.id.notif_hint)
+        postStatus = findViewById(R.id.post_status)
+        postButton = findViewById(R.id.post_button)
+        batteryStatus = findViewById(R.id.battery_status)
+
+        toggleService.setOnClickListener { toggleService() }
+        findViewById<View>(R.id.notif_settings).setOnClickListener { openNotificationAccess() }
+        findViewById<View>(R.id.notif_app_info).setOnClickListener { openAppInfo() }
+        postButton.setOnClickListener { requestPostNotifications() }
+        findViewById<View>(R.id.battery_settings).setOnClickListener { openBatterySettings() }
+        findViewById<View>(R.id.battery_app_info).setOnClickListener { openAppInfo() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NotificationRelayService.requestRebindIfNeeded(this)
+        handler.post(ticker)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(ticker)
+        super.onPause()
+    }
+
+    private fun refresh() {
+        val running = CompanionService.isRunning
+        serviceStatus.setText(if (running) R.string.service_running else R.string.service_stopped)
+        clientStatus.setText(
+            when {
+                !running -> R.string.client_none
+                CompanionService.isClientConnected -> R.string.client_connected
+                else -> R.string.client_waiting
+            },
+        )
+        toggleService.setText(if (running) R.string.action_stop else R.string.action_start)
+
+        val granted = NotificationRelayService.isGranted(this)
+        notifStatus.setText(
+            when {
+                granted && NotificationRelayService.bound -> R.string.notif_granted_bound
+                granted -> R.string.notif_granted_unbound
+                else -> R.string.notif_not_granted
+            },
+        )
+        // Sideloaded apps hit "Restricted setting" on Android 13+, enforced more broadly on 15/16.
+        notifHint.visibility = if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) View.VISIBLE else View.GONE
+
+        val postGranted = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        postStatus.setText(if (postGranted) R.string.post_granted else R.string.post_denied)
+        postButton.visibility = if (postGranted) View.GONE else View.VISIBLE
+
+        val pm = getSystemService(PowerManager::class.java)
+        val unrestricted = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        batteryStatus.setText(if (unrestricted) R.string.battery_unrestricted else R.string.battery_optimized)
+    }
+
+    private fun toggleService() {
+        val intent = Intent(this, CompanionService::class.java)
+        if (CompanionService.isRunning) {
+            stopService(intent)
+        } else {
+            ContextCompat.startForegroundService(this, intent)
+        }
+        handler.postDelayed({ refresh() }, 300)
+    }
+
+    private fun openNotificationAccess() {
+        val component = ComponentName(this, NotificationRelayService::class.java).flattenToString()
+        val detail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, component)
+        } else {
+            null
+        }
+        if (detail == null || !tryStart(detail)) tryStart(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }
+
+    private fun requestPostNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPostNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            // Granted at the permission level but blocked in settings (or pre-13): open app notification settings.
+            tryStart(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        }
+    }
+
+    private fun openBatterySettings() {
+        if (!tryStart(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) openAppInfo()
+    }
+
+    private fun openAppInfo() {
+        tryStart(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+
+    private fun tryStart(intent: Intent): Boolean = runCatching { startActivity(intent) }.isSuccess
+
+    private companion object {
+        const val REFRESH_MS = 1_000L
+    }
+}

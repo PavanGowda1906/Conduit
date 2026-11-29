@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod error;
 pub mod frame;
+pub mod notif;
 pub mod rpc;
 mod wire;
 
@@ -15,4 +16,8 @@ pub use auth::{
 };
 pub use error::ProtocolError;
 pub use frame::{Frame, FrameKind, Header, HEADER_LEN, MAGIC, MAX_PAYLOAD};
+pub use notif::{
+    NotificationAction, NotificationPushEvent, NotificationRecord, NotificationRef,
+    NotificationSnapshot, PermissionsState,
+};
 pub use rpc::{HelloInfo, Push, RpcRequest, RpcResponse, METHOD_SYS_HELLO};

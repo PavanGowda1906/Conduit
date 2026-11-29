@@ -220,6 +220,7 @@ dependencies = [
 name = "conduit-ffi"
 version = "0.1.0"
 dependencies = [
+ "conduit-protocol",
  "conduit-transport",
  "thiserror",
  "tokio",

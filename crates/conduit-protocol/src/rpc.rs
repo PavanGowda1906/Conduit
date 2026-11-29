@@ -17,6 +17,13 @@ pub const MAX_TEXT_LEN: usize = 256;
 pub const STATUS_OK: u16 = 200;
 pub const STATUS_BAD_REQUEST: u16 = 400;
 pub const STATUS_NOT_FOUND: u16 = 404;
+/// The target exists but cannot be acted on (e.g. dismissing a non-clearable notification).
+pub const STATUS_CONFLICT: u16 = 409;
+/// The action's `PendingIntent` was cancelled by its app.
+pub const STATUS_GONE: u16 = 410;
+pub const STATUS_INTERNAL: u16 = 500;
+/// A required phone capability is unavailable (e.g. notification listener not bound).
+pub const STATUS_UNAVAILABLE: u16 = 503;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcRequest {

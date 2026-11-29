@@ -34,6 +34,7 @@ class CompanionService : Service() {
     override fun onCreate() {
         super.onCreate()
         running = true
+        isRunning = true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -44,11 +45,13 @@ class CompanionService : Service() {
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
         startServerIfNeeded()
+        NotificationRelayService.requestRebindIfNeeded(this)
         return START_STICKY
     }
 
     override fun onDestroy() {
         running = false
+        isRunning = false
         runCatching { serverSocket?.close() }
         currentSession?.close()
         currentSession = null
@@ -125,6 +128,7 @@ class CompanionService : Service() {
             nonce = { ByteArray(Auth.NONCE_LEN).also(random::nextBytes) },
             // Replace any previous client only once the new one has authenticated.
             onAuthenticated = ::swapSession,
+            backend = NotificationRelayService.backend(this),
         )
         try {
             session.run()
@@ -160,12 +164,23 @@ class CompanionService : Service() {
     companion object {
         const val PORT = 27777
         const val CHANNEL_ID = "conduit_connection"
-        private const val NOTIFICATION_ID = 1
+        /** Id of the ongoing service row (filtered out of the notification relay). */
+        const val NOTIFICATION_ID = 1
         private const val READ_TIMEOUT_MS = 15_000
         private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
         @Volatile
         private var currentSession: CompanionSession? = null
+
+        @Volatile
+        var isRunning = false
+            private set
+
+        /** An authenticated Mac is attached right now. */
+        val isClientConnected: Boolean get() = currentSession?.authenticated == true
+
+        /** Live notification push to the attached Mac; false when none is attached. */
+        fun pushNotification(event: NotificationEvent): Boolean = currentSession?.pushNotification(event) ?: false
 
         /** Push an event to the connected Mac. Returns false when no authenticated client is attached. */
         fun pushEvent(topic: String, body: ByteArray = ByteArray(0)): Boolean =
