@@ -25,6 +25,11 @@
     <string name="action_open_settings">Open settings</string>
     <string name="action_app_info">App info</string>
 
+    <string name="files_title">All files access</string>
+    <string name="files_granted">Granted. Your Mac can browse and copy files on this phone.</string>
+    <string name="files_denied">Not granted. Your Mac cannot see any files until you allow \"All files access\" for Conduit.</string>
+    <string name="files_unsupported">Not available on this Android version.</string>
+
     <string name="post_title">Show notifications</string>
     <string name="post_granted">Allowed. The ongoing \"Conduit is running\" notification is visible.</string>
     <string name="post_denied">Not allowed. The service still runs, but its status notification is hidden.</string>

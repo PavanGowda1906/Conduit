@@ -129,6 +129,7 @@ class CompanionService : Service() {
             // Replace any previous client only once the new one has authenticated.
             onAuthenticated = ::swapSession,
             backend = NotificationRelayService.backend(this),
+            vfs = AndroidVfsBackend.create(this),
         )
         try {
             session.run()

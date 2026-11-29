@@ -36,6 +36,28 @@ top-right corner (Copy code, Reply, app actions, Open on Phone via `adb shell mo
 On the phone, the Conduit launcher activity shows service/Mac status, Notification access (with Restricted Settings
 guidance), notification permission and battery/autostart.
 
+## Slice 3 status
+Phone file system over the tunnel and a Finder mount.
+- `vfs.*` / `media.*` RPCs (layouts in `crates/conduit-protocol/src/vfs.rs`; `testdata/file_entry.hex` is checked
+  by Rust and Kotlin). Reads and write chunks are capped at 256 KiB per RPC. Paths are virtual: `/` is
+  `/storage/emulated/0`, and `/sdcard/...` / `/storage/emulated/0/...` are accepted aliases.
+- Android: `PathJail` rejects `..`, NUL and symlink escapes (403) and refuses to delete or rename `/`, `/sdcard`,
+  `/storage`, `/storage/emulated/0`. Without All Files Access every file call returns 403, never an empty listing.
+  Uploads are staged in the app's external cache dir and moved into place on `write_commit`; a session's
+  unfinished uploads are discarded when it ends. RPCs run on a per-session worker thread so pings never wait
+  behind file I/O.
+- `crates/conduit-vfs`: `VfsBackend` trait, `TunnelVfsBackend`, 2s directory cache (`CachingVfs`), streaming
+  `download_file` / `upload_file` (at most 4 x 256 KiB in flight), in-memory `TransferHistory`, `MemoryVfs` mock.
+- `crates/conduit-webdav`: HTTP/1.1 WebDAV Class 2 server on `127.0.0.1:0`. Finder metadata (`.DS_Store`, `._*`,
+  `.Spotlight-V100`, `.Trashes`, ...) lives in a 16 MiB in-memory store and never reaches the phone. Requests with
+  an `Origin` header or a non-loopback `Host` are rejected (blocks browsers and DNS rebinding).
+- macOS: menu bar "Mount Phone in Finder" / "Eject Phone" / "Open Mounted Drive". The volume is mounted with
+  `mount_webdav` at `~/Library/Caches/Conduit/Mounts/<device>` and ejected 2s after the tunnel drops and on quit.
+
+Known gaps: the WebDAV server has no authentication, so while the drive is mounted any local process (including
+other macOS users on this Mac) that finds the port can read and write the phone's storage. `df` / Finder report
+0 bytes free because webdavfs has not been seen requesting quota properties on mount.
+
 Wire header (12 bytes, little-endian): `magic u16 | flags u8 | kind u8 | stream_id u32 | payload_len u32`.
 Auth: `AUTH_HELLO(version, cn)` -> `AUTH_CHALLENGE(sn)` -> `AUTH_HELLO|PROOF(HMAC(secret,"conduit-c2s"|cn|sn))`
 -> `AUTH_OK(HMAC(secret,"conduit-s2c"|cn|sn))` or `AUTH_ERR(code)`.

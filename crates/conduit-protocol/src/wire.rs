@@ -34,6 +34,19 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
+    pub fn u64(&mut self) -> Result<u64, ProtocolError> {
+        Ok(u64::from_le_bytes(self.array::<8>()?))
+    }
+
+    /// `u32` length-prefixed byte string.
+    pub fn bytes(&mut self, max: usize) -> Result<&'a [u8], ProtocolError> {
+        let len = self.u32()? as usize;
+        if len > max {
+            return Err(ProtocolError::Malformed("byte string too long"));
+        }
+        self.take(len)
+    }
+
     pub fn i32(&mut self) -> Result<i32, ProtocolError> {
         Ok(i32::from_le_bytes(self.array::<4>()?))
     }
@@ -88,6 +101,15 @@ impl<'a> Reader<'a> {
             Err(ProtocolError::Malformed("trailing bytes"))
         }
     }
+}
+
+pub(crate) fn put_bytes(out: &mut Vec<u8>, b: &[u8], max: usize) -> Result<(), ProtocolError> {
+    if b.len() > max || b.len() > u32::MAX as usize {
+        return Err(ProtocolError::Malformed("byte string too long"));
+    }
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(b);
+    Ok(())
 }
 
 pub(crate) fn put_opt_string(

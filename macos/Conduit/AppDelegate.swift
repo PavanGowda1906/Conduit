@@ -1,15 +1,20 @@
 import AppKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let model = TunnelModel()
     private let notifications = NotificationStore()
+    private let mounts = MountManager()
     private var statusItem: NSStatusItem?
     private let stateItem = NSMenuItem(title: "Disconnected", action: nil, keyEquivalent: "")
     private let detailItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let notifStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private lazy var floatingAlertsItem = makeItem("Floating Alerts", #selector(toggleFloatingAlerts))
     private lazy var hideSensitiveItem = makeItem("Hide Sensitive Apps", #selector(toggleHideSensitive))
+    // Temporary Slice 3 entries until the Workspace window exists.
+    private lazy var mountItem = makeItem("Mount Phone in Finder", #selector(toggleMount))
+    private lazy var openDriveItem = makeItem("Open Mounted Drive", #selector(openDrive))
+    private let mountStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -30,12 +35,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(hideSensitiveItem)
         menu.addItem(makeItem("Test Alert", #selector(testAlert)))
         menu.addItem(.separator())
+        menu.addItem(mountItem)
+        menu.addItem(openDriveItem)
+        mountStatusItem.isHidden = true
+        menu.addItem(mountStatusItem)
+        menu.addItem(.separator())
         menu.addItem(makeItem("Quit Conduit", #selector(quit), key: "q"))
         item.menu = menu
         statusItem = item
-        model.onChange = { [weak self] in self?.refresh() }
-        model.onClientCreated = { [weak self] client in self?.notifications.attach(client) }
+        model.onChange = { [weak self] in
+            guard let self else { return }
+            self.mounts.tunnelStateChanged(self.model.state, deviceModel: self.model.deviceModel)
+            self.refresh()
+        }
+        model.onClientCreated = { [weak self] client in
+            self?.notifications.attach(client)
+            self?.mounts.attach(client)
+        }
         notifications.onChange = { [weak self] in self?.refresh() }
+        mounts.onChange = { [weak self] in self?.refresh() }
         refresh()
     }
 
@@ -57,6 +75,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notifStatusItem.title = model.state == .active ? notifications.statusLine : "Phone notifications: not connected"
         floatingAlertsItem.state = notifications.floatingAlertsEnabled ? .on : .off
         hideSensitiveItem.state = notifications.hideSensitiveApps ? .on : .off
+        switch mounts.state {
+        case .unmounted, .failed: mountItem.title = "Mount Phone in Finder"
+        case .mounting: mountItem.title = "Mounting…"
+        case .mounted: mountItem.title = "Eject Phone"
+        case .unmounting: mountItem.title = "Ejecting…"
+        }
+        if case .failed(let message) = mounts.state {
+            mountStatusItem.title = message
+            mountStatusItem.isHidden = false
+        } else {
+            mountStatusItem.isHidden = true
+        }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggleMount): return !mounts.isBusy && (mounts.mountedURL != nil || model.state == .active)
+        case #selector(openDrive): return mounts.mountedURL != nil
+        default: return true
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        mounts.unmountAll()
     }
 
     private static func label(_ s: ConnState) -> String {
@@ -77,5 +119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleFloatingAlerts() { notifications.floatingAlertsEnabled.toggle() }
     @objc private func toggleHideSensitive() { notifications.hideSensitiveApps.toggle() }
     @objc private func testAlert() { notifications.showTestAlert() }
+    @objc private func toggleMount() {
+        if mounts.mountedURL != nil { mounts.unmount() } else { mounts.mount() }
+    }
+    @objc private func openDrive() { mounts.openInFinder() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

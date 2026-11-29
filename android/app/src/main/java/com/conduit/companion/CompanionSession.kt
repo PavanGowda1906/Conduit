@@ -1,12 +1,19 @@
 package com.conduit.companion
 
 import java.io.Closeable
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.LinkedBlockingQueue
 
 /**
  * One authenticated connection from the Mac. Pure JVM so it can be unit-tested over a socket pair.
  * [run] blocks until the peer disconnects, a protocol error occurs, or [close] is called.
+ *
+ * The reader thread answers `PING` itself and hands RPCs, in order, to one worker thread, so a
+ * slow call (a file commit, a thumbnail) never delays heartbeats.
  */
 class CompanionSession(
     private val secret: ByteArray,
@@ -16,8 +23,15 @@ class CompanionSession(
     private val nonce: () -> ByteArray,
     private val onAuthenticated: (CompanionSession) -> Unit = {},
     private val backend: NotificationBackend = NotificationBackend.Unavailable,
+    private val vfs: VfsBackend = VfsBackend.Unavailable,
 ) : Closeable {
     private val writeLock = Any()
+    private val rpcQueue = LinkedBlockingQueue<Frame>(RPC_QUEUE)
+    private val worker = Thread(::rpcLoop, "conduit-rpc").apply { isDaemon = true }
+
+    private class Reply(val status: Int, val parts: List<ByteArray> = emptyList()) {
+        constructor(status: Int, body: ByteArray) : this(status, listOf(body))
+    }
 
     @Volatile
     var authenticated = false
@@ -31,11 +45,18 @@ class CompanionSession(
             handshake()
             authenticated = true
             onAuthenticated(this)
+            worker.start()
             while (!closed) {
                 val frame = ProtocolCodec.readFrame(input)
                 when (frame.kind) {
                     FrameKind.Ping -> write(Frame(FrameKind.Pong, frame.streamId))
-                    FrameKind.RpcRequest -> handleRpc(frame)
+                    // Blocks when the worker is far behind: back-pressure instead of reordering.
+                    FrameKind.RpcRequest -> try {
+                        rpcQueue.put(frame)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
+                    }
                     FrameKind.Pong, FrameKind.Push, FrameKind.RpcResponse -> Unit
                     else -> throw ProtocolException("unexpected ${frame.kind} after handshake")
                 }
@@ -65,6 +86,26 @@ class CompanionSession(
         closed = true
         runCatching { input.close() }
         runCatching { output.close() }
+        worker.interrupt()
+        rpcQueue.clear()
+        // Staged uploads of this session are discarded.
+        runCatching { vfs.close() }
+    }
+
+    private fun rpcLoop() {
+        while (!closed) {
+            val frame = try {
+                rpcQueue.take()
+            } catch (_: InterruptedException) {
+                return
+            }
+            try {
+                handleRpc(frame)
+            } catch (_: IOException) {
+                close()
+                return
+            }
+        }
     }
 
     private fun handshake() {
@@ -88,36 +129,90 @@ class CompanionSession(
             write(Rpc.response(frame.streamId, Rpc.STATUS_BAD_REQUEST))
             return
         }
-        val (status, body) = try {
+        val reply = try {
             dispatch(req)
+        } catch (e: VfsException) {
+            Reply(e.status)
         } catch (_: ProtocolException) {
-            Rpc.STATUS_BAD_REQUEST to EMPTY
+            Reply(Rpc.STATUS_BAD_REQUEST)
         } catch (_: RuntimeException) {
             // e.g. SecurityException when the listener is revoked mid-call
-            Rpc.STATUS_INTERNAL to EMPTY
+            Reply(Rpc.STATUS_INTERNAL)
         }
-        write(Rpc.response(req.id, status, body))
+        val status = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(reply.status.toShort()).array()
+        synchronized(writeLock) {
+            ProtocolCodec.writeFrameParts(output, FrameKind.RpcResponse, req.id, listOf(status) + reply.parts)
+        }
     }
 
-    private fun dispatch(req: Rpc.Request): Pair<Int, ByteArray> = when (req.method) {
-        Rpc.METHOD_SYS_HELLO -> Rpc.STATUS_OK to helloBody
-        NotificationCodec.METHOD_LIST -> Rpc.STATUS_OK to NotificationCodec.encodeSnapshot(backend.snapshot())
+    private fun dispatch(req: Rpc.Request): Reply = when (req.method) {
+        Rpc.METHOD_SYS_HELLO -> Reply(Rpc.STATUS_OK, helloBody)
+        NotificationCodec.METHOD_LIST -> Reply(Rpc.STATUS_OK, NotificationCodec.encodeSnapshot(backend.snapshot()))
         NotificationCodec.METHOD_REPLY -> {
             val (key, text) = NotificationCodec.decodeReplyRequest(req.body)
-            backend.reply(key, text) to EMPTY
+            Reply(backend.reply(key, text))
         }
         NotificationCodec.METHOD_ACTION -> {
             val (key, index) = NotificationCodec.decodeActionRequest(req.body)
-            backend.action(key, index) to EMPTY
+            Reply(backend.action(key, index))
         }
-        NotificationCodec.METHOD_DISMISS -> backend.dismiss(NotificationCodec.decodeKeyRequest(req.body)) to EMPTY
+        NotificationCodec.METHOD_DISMISS -> Reply(backend.dismiss(NotificationCodec.decodeKeyRequest(req.body)))
         NotificationCodec.METHOD_CLEAR -> {
             if (req.body.isNotEmpty()) throw ProtocolException("unexpected body")
-            backend.clearAll() to EMPTY
+            Reply(backend.clearAll())
         }
-        NotificationCodec.METHOD_PERMISSIONS ->
-            Rpc.STATUS_OK to NotificationCodec.encodePermissions(backend.permissions())
-        else -> Rpc.STATUS_NOT_FOUND to EMPTY
+        NotificationCodec.METHOD_PERMISSIONS -> Reply(Rpc.STATUS_OK, NotificationCodec.encodePermissions(backend.permissions()))
+        else -> dispatchVfs(req)
+    }
+
+    private fun dispatchVfs(req: Rpc.Request): Reply {
+        val b = req.body
+        return when (req.method) {
+            VfsCodec.METHOD_LIST -> VfsCodec.decodeList(b).let {
+                Reply(Rpc.STATUS_OK, VfsCodec.encodeListPage(vfs.list(it.path, it.offset, it.limit)))
+            }
+            VfsCodec.METHOD_STAT -> Reply(Rpc.STATUS_OK, VfsCodec.encodeEntry(vfs.stat(VfsCodec.decodePath(b))))
+            VfsCodec.METHOD_READ -> VfsCodec.decodeRead(b).let {
+                val chunk = vfs.read(it.path, it.offset, it.length)
+                Reply(Rpc.STATUS_OK, listOf(VfsCodec.encodeReadHeader(chunk), chunk.data))
+            }
+            VfsCodec.METHOD_WRITE_OPEN -> VfsCodec.decodeWriteOpen(b).let {
+                Reply(Rpc.STATUS_OK, VfsCodec.encodeWriteId(vfs.writeOpen(it.path, it.expectedSize, it.overwrite)))
+            }
+            VfsCodec.METHOD_WRITE_CHUNK -> VfsCodec.decodeWriteChunk(b).let {
+                vfs.writeChunk(it.writeId, it.offset, it.data)
+                Reply(Rpc.STATUS_OK)
+            }
+            VfsCodec.METHOD_WRITE_COMMIT ->
+                Reply(Rpc.STATUS_OK, VfsCodec.encodeEntry(vfs.writeCommit(VfsCodec.decodeWriteId(b))))
+            VfsCodec.METHOD_WRITE_ABORT -> {
+                vfs.writeAbort(VfsCodec.decodeWriteId(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            VfsCodec.METHOD_MKDIR -> {
+                vfs.mkdir(VfsCodec.decodePath(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            VfsCodec.METHOD_RENAME -> VfsCodec.decodeRename(b).let {
+                vfs.rename(it.from, it.to, it.overwrite)
+                Reply(Rpc.STATUS_OK)
+            }
+            VfsCodec.METHOD_DELETE -> VfsCodec.decodeDelete(b).let {
+                vfs.delete(it.path, it.recursive)
+                Reply(Rpc.STATUS_OK)
+            }
+            VfsCodec.METHOD_STORAGE_SUMMARY -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                Reply(Rpc.STATUS_OK, VfsCodec.encodeStorage(vfs.storageSummary()))
+            }
+            VfsCodec.METHOD_MEDIA_QUERY -> VfsCodec.decodeMediaQuery(b).let {
+                Reply(Rpc.STATUS_OK, VfsCodec.encodeMediaPage(vfs.mediaQuery(it.category, it.search, it.offset, it.limit)))
+            }
+            VfsCodec.METHOD_MEDIA_THUMB -> VfsCodec.decodeThumb(b).let {
+                Reply(Rpc.STATUS_OK, VfsCodec.encodeThumbnail(vfs.mediaThumb(it.path, it.maxPx)))
+            }
+            else -> Reply(Rpc.STATUS_NOT_FOUND)
+        }
     }
 
     private fun write(frame: Frame) {
@@ -126,6 +221,6 @@ class CompanionSession(
 
     private companion object {
         const val HANDSHAKE_MAX_PAYLOAD = 256
-        val EMPTY = ByteArray(0)
+        const val RPC_QUEUE = 64
     }
 }

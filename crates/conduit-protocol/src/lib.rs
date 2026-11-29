@@ -8,6 +8,7 @@ pub mod error;
 pub mod frame;
 pub mod notif;
 pub mod rpc;
+pub mod vfs;
 mod wire;
 
 pub use auth::{
@@ -20,4 +21,5 @@ pub use notif::{
     NotificationAction, NotificationPushEvent, NotificationRecord, NotificationRef,
     NotificationSnapshot, PermissionsState,
 };
+pub use vfs::{FileEntry, MediaCategory, StorageSummary};
 pub use rpc::{HelloInfo, Push, RpcRequest, RpcResponse, METHOD_SYS_HELLO};

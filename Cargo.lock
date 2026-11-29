@@ -222,6 +222,8 @@ version = "0.1.0"
 dependencies = [
  "conduit-protocol",
  "conduit-transport",
+ "conduit-vfs",
+ "conduit-webdav",
  "thiserror",
  "tokio",
  "uniffi",
@@ -250,12 +252,22 @@ dependencies = [
 name = "conduit-vfs"
 version = "0.1.0"
 dependencies = [
+ "conduit-protocol",
+ "conduit-transport",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
 name = "conduit-webdav"
 version = "0.1.0"
+dependencies = [
+ "conduit-protocol",
+ "conduit-vfs",
+ "getrandom 0.2.17",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "cpufeatures"

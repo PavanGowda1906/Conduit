@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		0C1EDBC5578BDC4DE9EEFB4D /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CBB12AC11898A0F7347FBB9 /* main.swift */; };
+		0D11671E414CAFAD89135B76 /* MountManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D99ABD3B757782E1098D9902 /* MountManager.swift */; };
 		618420C051F7B023E86C94DE /* NotificationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0F27E5FA7DF91D713FAC2C /* NotificationStore.swift */; };
 		61E74B3809E644A75B37E94C /* SessionSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35FF26CC2AF65C56E596BE90 /* SessionSecretStore.swift */; };
 		9957C401DEE0843B1BB73812 /* conduit_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44155812900102DF2173EDA /* conduit_ffi.swift */; };
@@ -27,6 +28,7 @@
 		B19FD6A03F04FA7B8F61C67B /* Conduit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Conduit.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BD0F27E5FA7DF91D713FAC2C /* NotificationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationStore.swift; sourceTree = "<group>"; };
 		D44155812900102DF2173EDA /* conduit_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = conduit_ffi.swift; sourceTree = "<group>"; };
+		D99ABD3B757782E1098D9902 /* MountManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountManager.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -60,6 +62,7 @@
 				75696C90C2A1788B4C03609B /* AppDelegate.swift */,
 				4EB9463CE2DB452308C69263 /* FloatingToastController.swift */,
 				5CBB12AC11898A0F7347FBB9 /* main.swift */,
+				D99ABD3B757782E1098D9902 /* MountManager.swift */,
 				BD0F27E5FA7DF91D713FAC2C /* NotificationStore.swift */,
 				71C2AD3D35C13FED92C12512 /* PhoneAppLauncher.swift */,
 				35FF26CC2AF65C56E596BE90 /* SessionSecretStore.swift */,
@@ -126,6 +129,7 @@
 			files = (
 				A7D2CE3CE3AF492C542415DA /* AppDelegate.swift in Sources */,
 				E6D503476F043CE444F0214E /* FloatingToastController.swift in Sources */,
+				0D11671E414CAFAD89135B76 /* MountManager.swift in Sources */,
 				618420C051F7B023E86C94DE /* NotificationStore.swift in Sources */,
 				C7CADC64A9CD4EE7B873C732 /* PhoneAppLauncher.swift in Sources */,
 				61E74B3809E644A75B37E94C /* SessionSecretStore.swift in Sources */,

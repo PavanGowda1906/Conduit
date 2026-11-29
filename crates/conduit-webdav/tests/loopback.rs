@@ -1,0 +1,324 @@
+//! Class 2 WebDAV behavior over real loopback sockets against the in-memory mock phone.
+
+use conduit_vfs::memory::MemoryVfs;
+use conduit_vfs::VfsBackend;
+use conduit_webdav::WebDavServer;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+
+const CHUNK: usize = 256 * 1024;
+
+struct Resp {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Resp {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+struct Client {
+    s: BufReader<TcpStream>,
+}
+
+impl Client {
+    async fn connect(port: u16) -> Self {
+        Self { s: BufReader::new(TcpStream::connect(("127.0.0.1", port)).await.expect("connect")) }
+    }
+
+    async fn send(&mut self, raw: &[u8]) {
+        self.s.get_mut().write_all(raw).await.expect("send");
+    }
+
+    async fn read(&mut self, head_only: bool) -> Resp {
+        let mut line = String::new();
+        self.s.read_line(&mut line).await.expect("status");
+        let status: u16 = line.split(' ').nth(1).and_then(|s| s.parse().ok()).expect("status code");
+        let mut headers = Vec::new();
+        loop {
+            let mut l = String::new();
+            self.s.read_line(&mut l).await.expect("header");
+            let l = l.trim_end();
+            if l.is_empty() {
+                break;
+            }
+            let (k, v) = l.split_once(':').expect("header colon");
+            headers.push((k.to_owned(), v.trim().to_owned()));
+        }
+        let mut r = Resp { status, headers, body: Vec::new() };
+        if status != 100 && !head_only {
+            let len: usize = r.header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let mut body = vec![0; len];
+            self.s.read_exact(&mut body).await.expect("body");
+            r.body = body;
+        }
+        r
+    }
+
+    async fn req(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Resp {
+        let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n", body.len());
+        for (k, v) in headers {
+            raw.push_str(&format!("{k}: {v}\r\n"));
+        }
+        raw.push_str("\r\n");
+        let mut bytes = raw.into_bytes();
+        bytes.extend_from_slice(body);
+        self.send(&bytes).await;
+        self.read(method == "HEAD").await
+    }
+}
+
+fn pattern(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i * 7 % 253) as u8).collect()
+}
+
+fn setup() -> (Arc<MemoryVfs>, WebDavServer) {
+    let mem = Arc::new(MemoryVfs::new());
+    mem.put_file("/DCIM/Camera/My Pic #1.jpg", &pattern(100)).expect("put");
+    mem.put_file("/DCIM/Camera/big.mp4", &pattern(CHUNK * 2 + 10)).expect("put");
+    mem.put_file("/Download/report.pdf", b"%PDF").expect("put");
+    let server = WebDavServer::start(Arc::clone(&mem) as Arc<dyn VfsBackend>, &tokio::runtime::Handle::current()).expect("start");
+    (mem, server)
+}
+
+#[tokio::test]
+async fn options_advertises_class_2() {
+    let (_m, srv) = setup();
+    let mut c = Client::connect(srv.port()).await;
+    let r = c.req("OPTIONS", "/", &[], b"").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("DAV"), Some("1, 2"));
+    assert_eq!(r.header("MS-Author-Via"), Some("DAV"));
+    assert!(r.header("Allow").is_some_and(|a| a.contains("LOCK") && a.contains("PROPFIND")));
+}
+
+#[tokio::test]
+async fn propfind_depth_0_and_1() {
+    let (_m, srv) = setup();
+    let mut c = Client::connect(srv.port()).await;
+    let r = c.req("PROPFIND", "/", &[("Depth", "0")], b"").await;
+    assert_eq!(r.status, 207);
+    let x = r.text();
+    assert!(x.contains("<D:href>/</D:href>") && x.contains("<D:collection/>"), "{x}");
+    assert!(x.contains("quota-available-bytes"), "{x}");
+    assert_eq!(x.matches("<D:response>").count(), 1);
+
+    let body = br#"<?xml version="1.0"?><D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>"#;
+    let r = c.req("PROPFIND", "/DCIM/Camera/", &[("Depth", "1"), ("Content-Type", "application/xml")], body).await;
+    assert_eq!(r.status, 207);
+    let x = r.text();
+    assert_eq!(x.matches("<D:response>").count(), 3, "{x}");
+    assert!(x.contains("<D:href>/DCIM/Camera/</D:href>"));
+    assert!(x.contains("<D:href>/DCIM/Camera/My%20Pic%20%231.jpg</D:href>"), "{x}");
+    assert!(x.contains("<D:displayname>My Pic #1.jpg</D:displayname>"));
+    assert!(x.contains("<D:getcontentlength>100</D:getcontentlength>"));
+    assert!(x.contains("<D:getcontenttype>image/jpeg</D:getcontenttype>"));
+    assert!(x.contains("<D:getlastmodified>") && x.contains("GMT</D:getlastmodified>"));
+
+    assert_eq!(c.req("PROPFIND", "/DCIM", &[("Depth", "infinity")], b"").await.status, 403);
+    assert_eq!(c.req("PROPFIND", "/missing", &[("Depth", "0")], b"").await.status, 404);
+}
+
+#[tokio::test]
+async fn ranged_get_head_and_full_streaming() {
+    let (_m, srv) = setup();
+    let data = pattern(CHUNK * 2 + 10);
+    let mut c = Client::connect(srv.port()).await;
+    let r = c.req("GET", "/DCIM/Camera/big.mp4", &[("Range", "bytes=262140-262150")], b"").await;
+    assert_eq!(r.status, 206);
+    assert_eq!(r.header("Content-Range"), Some(format!("bytes 262140-262150/{}", data.len()).as_str()));
+    assert_eq!(r.body, &data[262_140..=262_150], "range spanning a chunk boundary");
+    assert_eq!(r.header("Accept-Ranges"), Some("bytes"));
+
+    let r = c.req("GET", "/DCIM/Camera/big.mp4", &[("Range", "bytes=-5")], b"").await;
+    assert_eq!((r.status, r.body.as_slice()), (206, &data[data.len() - 5..]));
+
+    let r = c.req("GET", "/DCIM/Camera/big.mp4", &[], b"").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, data, "multi-chunk streaming");
+
+    let r = c.req("HEAD", "/DCIM/Camera/big.mp4", &[], b"").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("Content-Length"), Some(data.len().to_string().as_str()));
+    assert!(r.header("ETag").is_some());
+
+    let r = c.req("GET", "/DCIM/Camera/big.mp4", &[("Range", "bytes=999999999-")], b"").await;
+    assert_eq!(r.status, 416);
+    assert_eq!(r.header("Content-Range"), Some(format!("bytes */{}", data.len()).as_str()));
+    // Connection still usable after all of the above.
+    assert_eq!(c.req("GET", "/Download/report.pdf", &[], b"").await.body, b"%PDF");
+}
+
+#[tokio::test]
+async fn chunked_put_with_100_continue() {
+    let (mem, srv) = setup();
+    let mut c = Client::connect(srv.port()).await;
+    c.send(b"PUT /Download/new%20file.bin HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n").await;
+    assert_eq!(c.read(false).await.status, 100, "server must ask for the body");
+    let payload = pattern(CHUNK + 1000);
+    let mut body = Vec::new();
+    for part in payload.chunks(70_000) {
+        body.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());
+        body.extend_from_slice(part);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"0\r\n\r\n");
+    c.send(&body).await;
+    assert_eq!(c.read(false).await.status, 201);
+    assert_eq!(mem.file("/Download/new file.bin").expect("on phone"), payload);
+    assert_eq!(mem.open_writes(), 0);
+
+    // Content-Length overwrite -> 204; missing parent -> 409; collection -> 405.
+    assert_eq!(c.req("PUT", "/Download/new%20file.bin", &[], b"v2").await.status, 204);
+    assert_eq!(mem.file("/Download/new file.bin").expect("v2"), b"v2");
+    assert_eq!(c.req("PUT", "/Nope/x.txt", &[], b"x").await.status, 409);
+    assert_eq!(c.req("PUT", "/Download", &[], b"x").await.status, 405);
+
+    // Rejected before the body: the server must not wait for (or misparse) it.
+    let mut c2 = Client::connect(srv.port()).await;
+    c2.send(b"PUT /Nope/y.txt HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n").await;
+    let r = c2.read(false).await;
+    assert_eq!(r.status, 409);
+    assert_eq!(r.header("Connection"), Some("close"));
+}
+
+#[tokio::test]
+async fn mkcol_move_copy_delete() {
+    let (mem, srv) = setup();
+    let mut c = Client::connect(srv.port()).await;
+    assert_eq!(c.req("MKCOL", "/Projects", &[], b"").await.status, 201);
+    assert_eq!(c.req("MKCOL", "/Projects", &[], b"").await.status, 405);
+    assert_eq!(c.req("MKCOL", "/A/B", &[], b"").await.status, 409);
+    assert_eq!(c.req("MKCOL", "/X", &[], b"<x/>").await.status, 415);
+
+    let dest = |p: &str| format!("http://127.0.0.1:{}{p}", srv.port());
+    let d = dest("/Projects/report.pdf");
+    assert_eq!(c.req("MOVE", "/Download/report.pdf", &[("Destination", &d)], b"").await.status, 201);
+    assert!(!mem.exists("/Download/report.pdf") && mem.file("/Projects/report.pdf").is_some());
+
+    let d = dest("/Projects/copy.pdf");
+    assert_eq!(c.req("COPY", "/Projects/report.pdf", &[("Destination", &d)], b"").await.status, 201);
+    assert_eq!(mem.file("/Projects/copy.pdf").expect("copy"), b"%PDF");
+    let d = dest("/Projects/copy.pdf");
+    assert_eq!(c.req("COPY", "/Projects/report.pdf", &[("Destination", &d), ("Overwrite", "F")], b"").await.status, 412);
+    assert_eq!(c.req("MOVE", "/Projects/report.pdf", &[("Destination", &d)], b"").await.status, 204, "overwrite");
+
+    let d = dest("/Renamed");
+    assert_eq!(c.req("MOVE", "/Projects", &[("Destination", &d)], b"").await.status, 201);
+    assert!(mem.file("/Renamed/copy.pdf").is_some());
+    let d = "http://evil.example/x";
+    assert_eq!(c.req("MOVE", "/Renamed", &[("Destination", d)], b"").await.status, 502);
+
+    assert_eq!(c.req("DELETE", "/Renamed", &[], b"").await.status, 204);
+    assert!(!mem.exists("/Renamed/copy.pdf"));
+    assert_eq!(c.req("DELETE", "/Renamed", &[], b"").await.status, 404);
+}
+
+#[tokio::test]
+async fn protected_roots_and_traversal_are_403() {
+    let (mem, srv) = setup();
+    let mut c = Client::connect(srv.port()).await;
+    for p in ["/", "/sdcard", "/sdcard/", "/storage", "/storage/emulated/0", "/storage/emulated/0/"] {
+        assert_eq!(c.req("DELETE", p, &[], b"").await.status, 403, "{p}");
+    }
+    let d = format!("http://127.0.0.1:{}/x", srv.port());
+    assert_eq!(c.req("MOVE", "/sdcard", &[("Destination", &d)], b"").await.status, 403);
+    assert_eq!(c.req("GET", "/DCIM/%2e%2e/%2e%2e/etc/passwd", &[], b"").await.status, 403);
+    assert_eq!(c.req("GET", "/DCIM/../etc", &[], b"").await.status, 403);
+    assert!(mem.exists("/DCIM/Camera/big.mp4"));
+}
+
+#[tokio::test]
+async fn lock_unlock_and_enforcement() {
+    let (mem, srv) = setup();
+    let mut c = Client::connect(srv.port()).await;
+    let info = br#"<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner><D:href>finder</D:href></D:owner></D:lockinfo>"#;
+    let r = c.req("LOCK", "/Download/report.pdf", &[("Timeout", "Second-600"), ("Depth", "0")], info).await;
+    assert_eq!(r.status, 200);
+    let token = r.header("Lock-Token").expect("token").trim_matches(['<', '>']).to_owned();
+    assert!(token.starts_with("opaquelocktoken:"));
+    assert!(r.text().contains("<D:timeout>Second-600</D:timeout>") && r.text().contains("finder"));
+    assert_eq!(c.req("LOCK", "/Download/report.pdf", &[], info).await.status, 423, "exclusive");
+
+    assert_eq!(c.req("PUT", "/Download/report.pdf", &[], b"new").await.status, 423);
+    let iff = format!("(<{token}>)");
+    assert_eq!(c.req("PUT", "/Download/report.pdf", &[("If", &iff)], b"new").await.status, 204);
+    assert_eq!(mem.file("/Download/report.pdf").expect("f"), b"new");
+
+    let x = c.req("PROPFIND", "/Download/report.pdf", &[("Depth", "0")], b"").await.text();
+    assert!(x.contains(&token), "lockdiscovery shows the lock");
+    assert_eq!(c.req("LOCK", "/Download/report.pdf", &[("If", &iff), ("Timeout", "Second-30")], b"").await.status, 200, "refresh");
+
+    let lt = format!("<{token}>");
+    assert_eq!(c.req("UNLOCK", "/Download/report.pdf", &[("Lock-Token", &lt)], b"").await.status, 204);
+    assert_eq!(c.req("UNLOCK", "/Download/report.pdf", &[("Lock-Token", &lt)], b"").await.status, 409);
+    assert_eq!(c.req("PUT", "/Download/report.pdf", &[], b"free").await.status, 204);
+
+    // Locking an unmapped URL creates an empty resource.
+    let r = c.req("LOCK", "/Download/fresh.txt", &[], info).await;
+    assert_eq!(r.status, 201);
+    assert_eq!(mem.file("/Download/fresh.txt").expect("created"), b"");
+}
+
+#[tokio::test]
+async fn finder_metadata_never_reaches_the_phone() {
+    let (mem, srv) = setup();
+    let mut c = Client::connect(srv.port()).await;
+    assert_eq!(c.req("PUT", "/DCIM/.DS_Store", &[], b"bud1").await.status, 201);
+    assert_eq!(c.req("PUT", "/DCIM/Camera/._My%20Pic%20%231.jpg", &[], b"appledouble").await.status, 201);
+    assert_eq!(c.req("MKCOL", "/.Trashes", &[], b"").await.status, 201);
+    assert_eq!(c.req("MKCOL", "/.Spotlight-V100", &[], b"").await.status, 201);
+    assert_eq!(c.req("PUT", "/.Spotlight-V100/Store-V2", &[], b"x").await.status, 201);
+    assert_eq!(c.req("GET", "/DCIM/.DS_Store", &[], b"").await.body, b"bud1");
+
+    let x = c.req("PROPFIND", "/DCIM", &[("Depth", "1")], b"").await.text();
+    assert!(x.contains("/DCIM/.DS_Store"), "listed from memory: {x}");
+
+    let d = format!("http://127.0.0.1:{}/DCIM/._renamed", srv.port());
+    assert_eq!(c.req("MOVE", "/DCIM/Camera/._My%20Pic%20%231.jpg", &[("Destination", &d)], b"").await.status, 201);
+    assert_eq!(c.req("DELETE", "/DCIM/.DS_Store", &[], b"").await.status, 204);
+    assert_eq!(c.req("GET", "/DCIM/.DS_Store", &[], b"").await.status, 404);
+
+    let touched = mem.touched_paths();
+    assert!(touched.iter().all(|p| !conduit_vfs::is_macos_metadata_path(p)), "{touched:?}");
+    assert!(!mem.exists("/DCIM/.DS_Store") && !mem.exists("/.Trashes") && !mem.exists("/.Spotlight-V100"));
+}
+
+#[tokio::test]
+async fn metadata_store_is_capped() {
+    let mem = Arc::new(MemoryVfs::new());
+    let srv = WebDavServer::start_with_meta_cap(mem.clone(), &tokio::runtime::Handle::current(), 1024).expect("start");
+    let mut c = Client::connect(srv.port()).await;
+    assert_eq!(c.req("PUT", "/.DS_Store", &[], &[0; 2048]).await.status, 507);
+    assert_eq!(c.req("PUT", "/.DS_Store", &[], &[0; 512]).await.status, 201);
+}
+
+#[tokio::test]
+async fn rejects_browser_and_rebinding_requests() {
+    let (_m, srv) = setup();
+    let mut c = Client::connect(srv.port()).await;
+    c.send(b"GET /Download/report.pdf HTTP/1.1\r\nHost: attacker.example\r\n\r\n").await;
+    assert_eq!(c.read(false).await.status, 400);
+    let mut c = Client::connect(srv.port()).await;
+    c.send(b"GET /Download/report.pdf HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://attacker.example\r\n\r\n").await;
+    assert_eq!(c.read(false).await.status, 403);
+    let mut c = Client::connect(srv.port()).await;
+    c.send(b"GARBAGE\r\n\r\n").await;
+    assert_eq!(c.read(false).await.status, 400);
+}
+
+#[tokio::test]
+async fn stop_closes_the_port() {
+    let (_m, srv) = setup();
+    let port = srv.port();
+    srv.stop();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+}

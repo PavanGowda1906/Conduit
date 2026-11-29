@@ -25,6 +25,10 @@ class CompanionSessionTest {
     private lateinit var session: CompanionSession
     private lateinit var thread: Thread
     private val backend = FakeBackend()
+    private val vfsPlatform = FakePlatform()
+    private lateinit var vfsRoot: java.io.File
+    private lateinit var vfsStaging: java.io.File
+    private lateinit var vfs: AndroidVfsBackend
 
     private class FakeBackend : NotificationBackend {
         var snapshot = NotificationSnapshot(false, emptyList())
@@ -51,6 +55,11 @@ class CompanionSessionTest {
 
     @Before
     fun setUp() {
+        vfsRoot = java.nio.file.Files.createTempDirectory("vfsroot").toFile()
+        vfsStaging = java.nio.file.Files.createTempDirectory("vfsstage").toFile()
+        java.io.File(vfsRoot, "Download").mkdirs()
+        java.io.File(vfsRoot, "Download/a.txt").writeText("hello world")
+        vfs = AndroidVfsBackend(vfsRoot, vfsStaging, vfsPlatform)
         val lo = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         server = ServerSocket(0, 1, lo)
         client = Socket(lo, server.localPort).apply { soTimeout = 5_000 }
@@ -58,6 +67,7 @@ class CompanionSessionTest {
         session = CompanionSession(
             secret, serverSide.getInputStream(), serverSide.getOutputStream(), helloBody, { sn },
             backend = backend,
+            vfs = vfs,
         )
         thread = Thread { runCatching { session.run() } }.apply { isDaemon = true; start() }
     }
@@ -67,6 +77,8 @@ class CompanionSessionTest {
         runCatching { client.close() }
         runCatching { serverSide.close() }
         runCatching { server.close() }
+        vfsRoot.deleteRecursively()
+        vfsStaging.deleteRecursively()
     }
 
     private fun send(f: Frame) = ProtocolCodec.writeFrame(client.getOutputStream(), f)
@@ -238,5 +250,57 @@ class CompanionSessionTest {
             assertArrayEquals(topic, p.payload.copyOfRange(0, topic.size))
             assertArrayEquals(NotificationCodec.encodeEvent(ev), p.payload.copyOfRange(topic.size, p.payload.size))
         }
+    }
+
+    private fun u32(v: Long) = WireWriter().u32(v).bytes()
+    private fun u64(v: Long) = WireWriter().u64(v).bytes()
+
+    @Test
+    fun vfsReadAndStatOverTheWire() {
+        authenticate()
+        val (s, body) = call(1, "vfs.read", str("/sdcard/Download/a.txt") + u64(6) + u32(100))
+        assertEquals(200, s)
+        assertArrayEquals(VfsCodec.encodeReadHeader(ReadChunk(11, true, ByteArray(5))) + "world".toByteArray(), body)
+        val (s2, stat) = call(2, "vfs.stat", str("/Download/a.txt"))
+        assertEquals(200, s2)
+        assertArrayEquals(VfsCodec.encodeEntry(vfs.stat("/Download/a.txt")), stat)
+        assertEquals(404, call(3, "vfs.stat", str("/Download/none")).first)
+        assertEquals(403, call(4, "vfs.stat", str("/Download/../../etc")).first)
+        assertEquals(403, call(5, "vfs.delete", str("/sdcard") + byteArrayOf(1)).first)
+        assertEquals(400, call(6, "vfs.read", str("/Download/a.txt") + u64(0) + u32(VfsCodec.MAX_CHUNK + 1L)).first)
+        assertEquals(416, call(7, "vfs.read", str("/Download/a.txt") + u64(99) + u32(1)).first)
+    }
+
+    @Test
+    fun vfsUploadOverTheWireAndCleanupOnDisconnect() {
+        authenticate()
+        val (s, idBytes) = call(1, "vfs.write_open", str("/Download/up.bin") + u64(3) + byteArrayOf(0))
+        assertEquals(200, s)
+        val id = WireReader(idBytes).u32()
+        assertEquals(200, call(2, "vfs.write_chunk", u32(id) + u64(0) + WireWriter().blob(byteArrayOf(1, 2, 3), 10).bytes()).first)
+        val (s3, entry) = call(3, "vfs.write_commit", u32(id))
+        assertEquals(200, s3)
+        assertEquals("/Download/up.bin", VfsCodec.readEntry(WireReader(entry)).path)
+        assertArrayEquals(byteArrayOf(1, 2, 3), java.io.File(vfsRoot, "Download/up.bin").readBytes())
+
+        // A staged upload left open is discarded when the session ends.
+        assertEquals(200, call(4, "vfs.write_open", str("/Download/left.bin") + u64(0) + byteArrayOf(0)).first)
+        assertEquals(1, vfs.openWrites())
+        client.close()
+        thread.join(3_000)
+        assertEquals(0, vfs.openWrites())
+        assertEquals(0, vfsStaging.listFiles()!!.size)
+    }
+
+    @Test
+    fun vfsWithoutPermissionIs403AndPingsStayResponsive() {
+        vfsPlatform.access = false
+        authenticate()
+        assertEquals(403, call(1, "vfs.list", str("/") + u32(0) + u32(10)).first)
+        val (s, summary) = call(2, "vfs.storage_summary")
+        assertEquals(200, s)
+        assertEquals("summary reports all_files_access = false", 0, summary[24].toInt())
+        send(Frame(FrameKind.Ping, 77))
+        assertEquals(77L, recv().streamId)
     }
 }

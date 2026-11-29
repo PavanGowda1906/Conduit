@@ -1,0 +1,301 @@
+//! File system, media and Finder-mount exports (Slice 3).
+
+use crate::{ConduitClient, ConduitError};
+use conduit_protocol::vfs::{MAX_PAGE_LIMIT, MAX_THUMB_PX};
+use conduit_protocol::{FileEntry, MediaCategory as WireCategory};
+use conduit_vfs::{TransferDirection as VfsDirection, TransferRecord, VfsBackend, VfsError};
+use conduit_webdav::WebDavServer;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+impl From<VfsError> for ConduitError {
+    fn from(e: VfsError) -> Self {
+        match e {
+            VfsError::NotFound => Self::NotFound,
+            VfsError::Forbidden | VfsError::OutsideJail | VfsError::ProtectedRoot => {
+                Self::PermissionDenied { reason: e.to_string() }
+            }
+            VfsError::InvalidPath => Self::InvalidArgument { reason: "invalid path".into() },
+            VfsError::Conflict => Self::Conflict,
+            VfsError::Unavailable => Self::NotConnected,
+            VfsError::Timeout => Self::Timeout,
+            other => Self::FileSystem { message: other.to_string() },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileItem {
+    /// Virtual path; `/` is the phone's shared storage root.
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime_ms: i64,
+    pub mime: String,
+}
+
+impl From<FileEntry> for FileItem {
+    fn from(e: FileEntry) -> Self {
+        Self { path: e.path, name: e.name, is_dir: e.is_dir, size: e.size, mtime_ms: e.mtime_ms, mime: e.mime }
+    }
+}
+
+fn items(entries: Vec<FileEntry>) -> Vec<FileItem> {
+    entries.into_iter().map(FileItem::from).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileListPage {
+    pub entries: Vec<FileItem>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct StorageInfo {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub free_bytes: u64,
+    /// `MANAGE_EXTERNAL_STORAGE` granted on the phone; without it every file call is denied.
+    pub all_files_access: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MediaCategory {
+    Recent,
+    Images,
+    Videos,
+    Audio,
+    Documents,
+    WhatsApp,
+    Downloads,
+}
+
+impl From<MediaCategory> for WireCategory {
+    fn from(c: MediaCategory) -> Self {
+        match c {
+            MediaCategory::Recent => Self::Recent,
+            MediaCategory::Images => Self::Images,
+            MediaCategory::Videos => Self::Videos,
+            MediaCategory::Audio => Self::Audio,
+            MediaCategory::Documents => Self::Documents,
+            MediaCategory::WhatsApp => Self::WhatsApp,
+            MediaCategory::Downloads => Self::Downloads,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MediaPage {
+    pub entries: Vec<FileItem>,
+    pub total_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Thumbnail {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TransferDirection {
+    ToMac,
+    ToPhone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TransferItem {
+    pub direction: TransferDirection,
+    pub remote_path: String,
+    pub local_path: String,
+    pub bytes: u64,
+    pub timestamp_ms: i64,
+    pub succeeded: bool,
+    pub error: Option<String>,
+}
+
+impl From<TransferRecord> for TransferItem {
+    fn from(r: TransferRecord) -> Self {
+        Self {
+            direction: match r.direction {
+                VfsDirection::ToMac => TransferDirection::ToMac,
+                VfsDirection::ToPhone => TransferDirection::ToPhone,
+            },
+            remote_path: r.remote_path,
+            local_path: r.local_path,
+            bytes: r.bytes,
+            timestamp_ms: r.timestamp_ms,
+            succeeded: r.succeeded,
+            error: r.error,
+        }
+    }
+}
+
+fn local_path(p: &str) -> Result<PathBuf, ConduitError> {
+    let path = PathBuf::from(p);
+    if !path.is_absolute() || p.contains('\0') {
+        return Err(ConduitError::InvalidArgument { reason: "local path must be absolute".into() });
+    }
+    Ok(path)
+}
+
+impl ConduitClient {
+    fn backend(&self) -> Arc<dyn VfsBackend> {
+        Arc::clone(&self.vfs) as Arc<dyn VfsBackend>
+    }
+
+    /// Runs `fut` on the client's own runtime (transfers spawn tasks and use `tokio::fs`).
+    async fn on_runtime<T, F>(&self, fut: F) -> Result<T, ConduitError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, ConduitError>> + Send + 'static,
+    {
+        match self.runtime() {
+            Some(rt) => rt.spawn(fut).await.map_err(|_| ConduitError::Transport { message: "task failed".into() })?,
+            None => Err(ConduitError::NotConnected),
+        }
+    }
+}
+
+#[uniffi::export]
+impl ConduitClient {
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_list(&self, path: String, offset: u32, limit: u32) -> Result<FileListPage, ConduitError> {
+        let b = self.backend();
+        self.on_runtime(async move {
+            let page = b.list(&path, offset, limit.clamp(1, MAX_PAGE_LIMIT)).await?;
+            Ok(FileListPage { entries: items(page.entries), has_more: page.has_more })
+        })
+        .await
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_stat(&self, path: String) -> Result<FileItem, ConduitError> {
+        let b = self.backend();
+        self.on_runtime(async move { Ok(b.stat(&path).await?.into()) }).await
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_mkdir(&self, path: String) -> Result<(), ConduitError> {
+        let b = self.backend();
+        self.on_runtime(async move { Ok(b.mkdir(&path).await?) }).await
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_rename(&self, from: String, to: String, overwrite: bool) -> Result<(), ConduitError> {
+        let b = self.backend();
+        self.on_runtime(async move { Ok(b.rename(&from, &to, overwrite).await?) }).await
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_delete(&self, path: String, recursive: bool) -> Result<(), ConduitError> {
+        let b = self.backend();
+        self.on_runtime(async move { Ok(b.delete(&path, recursive).await?) }).await
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_storage_summary(&self) -> Result<StorageInfo, ConduitError> {
+        let b = self.backend();
+        self.on_runtime(async move {
+            let s = b.storage_summary().await?;
+            Ok(StorageInfo {
+                total_bytes: s.total_bytes,
+                used_bytes: s.used_bytes,
+                free_bytes: s.free_bytes,
+                all_files_access: s.all_files_access,
+            })
+        })
+        .await
+    }
+
+    /// Streams phone `remote_path` into Mac `local_path` (absolute; replaced if it exists).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_download_file(&self, remote_path: String, local_path: String) -> Result<u64, ConduitError> {
+        let (b, h, local) = (self.backend(), Arc::clone(&self.transfers), self::local_path(&local_path)?);
+        self.on_runtime(async move { Ok(conduit_vfs::download_file(b, &remote_path, &local, &h).await?) }).await
+    }
+
+    /// Streams Mac `local_path` to phone `remote_path` through a staged, atomic write.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_upload_file(&self, local_path: String, remote_path: String, overwrite: bool) -> Result<FileItem, ConduitError> {
+        let (b, h, local) = (self.backend(), Arc::clone(&self.transfers), self::local_path(&local_path)?);
+        self.on_runtime(async move { Ok(conduit_vfs::upload_file(b, &local, &remote_path, overwrite, &h).await?.into()) })
+            .await
+    }
+
+    /// Recent transfers, newest first (memory only).
+    pub fn vfs_transfer_history(&self) -> Vec<TransferItem> {
+        self.transfers.snapshot().into_iter().map(TransferItem::from).collect()
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn media_query(&self, category: MediaCategory, search: String, offset: u32, limit: u32) -> Result<MediaPage, ConduitError> {
+        let b = self.backend();
+        self.on_runtime(async move {
+            let p = b.media_query(category.into(), &search, offset, limit.clamp(1, MAX_PAGE_LIMIT)).await?;
+            Ok(MediaPage { entries: items(p.entries), total_count: p.total_count })
+        })
+        .await
+    }
+
+    /// JPEG thumbnail, at most `max_px` (<= 256) on the long edge and 64 KiB.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn media_thumbnail(&self, path: String, max_px: u16) -> Result<Thumbnail, ConduitError> {
+        let b = self.backend();
+        self.on_runtime(async move {
+            let t = b.media_thumb(&path, max_px.clamp(16, MAX_THUMB_PX)).await?;
+            Ok(Thumbnail { mime: t.mime, bytes: t.data })
+        })
+        .await
+    }
+
+    /// Starts (or returns) the loopback WebDAV server for Finder. Returns its `127.0.0.1` port.
+    pub fn start_webdav_mount_server(&self) -> Result<u16, ConduitError> {
+        let rt = self.runtime().ok_or(ConduitError::NotConnected)?;
+        let mut slot = self.webdav.lock().map_err(|_| ConduitError::Transport { message: "lock poisoned".into() })?;
+        if let Some(s) = slot.as_ref() {
+            return Ok(s.port());
+        }
+        let server = WebDavServer::start(self.backend(), rt.handle())
+            .map_err(|e| ConduitError::FileSystem { message: format!("webdav bind failed: {}", e.kind()) })?;
+        let port = server.port();
+        *slot = Some(server);
+        Ok(port)
+    }
+
+    /// Stops the WebDAV server and drops its connections (idempotent).
+    pub fn stop_webdav_mount_server(&self) {
+        if let Ok(mut slot) = self.webdav.lock() {
+            slot.take();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webdav_server_lifecycle_and_offline_errors() {
+        let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
+        let port = c.start_webdav_mount_server().expect("start");
+        assert_ne!(port, 0);
+        assert_eq!(c.start_webdav_mount_server().expect("again"), port, "idempotent");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        c.stop_webdav_mount_server();
+        c.stop_webdav_mount_server();
+        assert!(c.vfs_transfer_history().is_empty());
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async {
+            assert!(matches!(c.vfs_list("/".into(), 0, 10).await, Err(ConduitError::NotConnected)));
+            assert!(matches!(c.vfs_stat("/a/../b".into()).await, Err(ConduitError::PermissionDenied { .. })));
+            assert!(matches!(c.vfs_delete("/sdcard".into(), true).await, Err(ConduitError::PermissionDenied { .. })));
+            assert!(matches!(
+                c.vfs_download_file("/a".into(), "relative/path".into()).await,
+                Err(ConduitError::InvalidArgument { .. })
+            ));
+        });
+    }
+}

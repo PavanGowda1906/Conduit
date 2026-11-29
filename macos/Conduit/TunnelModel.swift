@@ -20,6 +20,8 @@ final class TunnelModel {
         func onState(state: ConnState) { forward(state) }
     }
 
+    var deviceModel: String? { client?.peerInfo()?.deviceModel }
+
     var peerDescription: String? {
         guard let info = client?.peerInfo() else { return nil }
         return "\(info.deviceModel) (Android API \(info.sdkInt))"

@@ -1,0 +1,116 @@
+//! [`VfsBackend`] over the authenticated tunnel (`vfs.*` / `media.*` RPCs).
+
+use crate::backend::{VfsBackend, VfsFuture};
+use crate::error::VfsError;
+use crate::path::{ensure_mutable, normalize};
+use conduit_protocol::rpc::STATUS_OK;
+use conduit_protocol::vfs::*;
+use conduit_protocol::{FileEntry, MediaCategory, StorageSummary};
+use conduit_transport::TransportHandle;
+
+#[derive(Clone)]
+pub struct TunnelVfsBackend {
+    handle: TransportHandle,
+}
+
+impl TunnelVfsBackend {
+    pub fn new(handle: TransportHandle) -> Self {
+        Self { handle }
+    }
+
+    async fn call(&self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, VfsError> {
+        let resp = self.handle.call(method, body).await?;
+        if resp.status == STATUS_OK {
+            Ok(resp.body)
+        } else {
+            Err(VfsError::from_status(resp.status))
+        }
+    }
+
+    async fn call_empty(&self, method: &str, body: Vec<u8>) -> Result<(), VfsError> {
+        self.call(method, body).await.map(drop)
+    }
+}
+
+impl VfsBackend for TunnelVfsBackend {
+    fn list<'a>(&'a self, path: &'a str, offset: u32, limit: u32) -> VfsFuture<'a, ListPage> {
+        Box::pin(async move {
+            let req = ListRequest { path: normalize(path)?, offset, limit: limit.min(MAX_PAGE_LIMIT) };
+            Ok(ListPage::decode(&self.call(METHOD_VFS_LIST, req.encode()?).await?)?)
+        })
+    }
+
+    fn stat<'a>(&'a self, path: &'a str) -> VfsFuture<'a, FileEntry> {
+        Box::pin(async move {
+            let body = encode_path_request(&normalize(path)?)?;
+            Ok(FileEntry::decode(&self.call(METHOD_VFS_STAT, body).await?)?)
+        })
+    }
+
+    fn read<'a>(&'a self, path: &'a str, offset: u64, length: u32) -> VfsFuture<'a, ReadChunk> {
+        Box::pin(async move {
+            let req = ReadRequest { path: normalize(path)?, offset, length: length.min(MAX_CHUNK as u32) };
+            Ok(ReadChunk::decode(&self.call(METHOD_VFS_READ, req.encode()?).await?)?)
+        })
+    }
+
+    fn write_open<'a>(&'a self, path: &'a str, expected_size: u64, overwrite: bool) -> VfsFuture<'a, u32> {
+        Box::pin(async move {
+            let req = WriteOpenRequest { path: normalize(path)?, expected_size, overwrite };
+            Ok(decode_write_id(&self.call(METHOD_VFS_WRITE_OPEN, req.encode()?).await?)?)
+        })
+    }
+
+    fn write_chunk<'a>(&'a self, write_id: u32, offset: u64, data: &'a [u8]) -> VfsFuture<'a, ()> {
+        Box::pin(async move {
+            let body = WriteChunkRequest::encode_parts(write_id, offset, data)?;
+            self.call_empty(METHOD_VFS_WRITE_CHUNK, body).await
+        })
+    }
+
+    fn write_commit(&self, write_id: u32) -> VfsFuture<'_, FileEntry> {
+        Box::pin(async move {
+            Ok(FileEntry::decode(&self.call(METHOD_VFS_WRITE_COMMIT, encode_write_id(write_id)).await?)?)
+        })
+    }
+
+    fn write_abort(&self, write_id: u32) -> VfsFuture<'_, ()> {
+        Box::pin(async move { self.call_empty(METHOD_VFS_WRITE_ABORT, encode_write_id(write_id)).await })
+    }
+
+    fn mkdir<'a>(&'a self, path: &'a str) -> VfsFuture<'a, ()> {
+        Box::pin(async move { self.call_empty(METHOD_VFS_MKDIR, encode_path_request(&normalize(path)?)?).await })
+    }
+
+    fn rename<'a>(&'a self, from: &'a str, to: &'a str, overwrite: bool) -> VfsFuture<'a, ()> {
+        Box::pin(async move {
+            let req = RenameRequest { from: ensure_mutable(from)?, to: ensure_mutable(to)?, overwrite };
+            self.call_empty(METHOD_VFS_RENAME, req.encode()?).await
+        })
+    }
+
+    fn delete<'a>(&'a self, path: &'a str, recursive: bool) -> VfsFuture<'a, ()> {
+        Box::pin(async move {
+            let req = DeleteRequest { path: ensure_mutable(path)?, recursive };
+            self.call_empty(METHOD_VFS_DELETE, req.encode()?).await
+        })
+    }
+
+    fn storage_summary(&self) -> VfsFuture<'_, StorageSummary> {
+        Box::pin(async move { Ok(StorageSummary::decode(&self.call(METHOD_VFS_STORAGE_SUMMARY, Vec::new()).await?)?) })
+    }
+
+    fn media_query<'a>(&'a self, category: MediaCategory, search: &'a str, offset: u32, limit: u32) -> VfsFuture<'a, MediaPage> {
+        Box::pin(async move {
+            let req = MediaQueryRequest { category, search: search.to_owned(), offset, limit: limit.min(MAX_PAGE_LIMIT) };
+            Ok(MediaPage::decode(&self.call(METHOD_MEDIA_QUERY, req.encode()?).await?)?)
+        })
+    }
+
+    fn media_thumb<'a>(&'a self, path: &'a str, max_px: u16) -> VfsFuture<'a, Thumbnail> {
+        Box::pin(async move {
+            let req = ThumbRequest { path: normalize(path)?, max_px: max_px.clamp(16, MAX_THUMB_PX) };
+            Ok(Thumbnail::decode(&self.call(METHOD_MEDIA_THUMB, req.encode()?).await?)?)
+        })
+    }
+}

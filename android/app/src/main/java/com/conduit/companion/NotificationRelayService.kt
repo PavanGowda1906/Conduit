@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
@@ -215,7 +214,7 @@ class NotificationRelayService : NotificationListenerService() {
             notificationListenerGranted = isGranted(context),
             notificationListenerBound = bound,
             postNotificationsGranted = NotificationManagerCompat.from(context).areNotificationsEnabled(),
-            allFilesAccess = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager(),
+            allFilesAccess = AndroidVfsBackend.hasAllFilesAccess(),
         )
     }
 }

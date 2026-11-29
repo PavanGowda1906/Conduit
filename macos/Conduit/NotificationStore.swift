@@ -141,6 +141,10 @@ final class NotificationStore {
         case .Timeout: return "Phone did not answer"
         case .InvalidArgument(let reason): return "Invalid request: \(reason)"
         case .Transport: return "Connection error"
+        case .NotFound: return "No longer on the phone"
+        case .PermissionDenied: return "Not allowed on the phone"
+        case .Conflict: return "Conflicts with the phone's current state"
+        case .FileSystem: return "File error on the phone"
         case .Remote(let status):
             switch status {
             case 404: return "No longer on the phone"

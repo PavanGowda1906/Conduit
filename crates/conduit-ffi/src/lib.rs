@@ -6,11 +6,16 @@ use conduit_transport::{
     AdbCliHooks, AdbHooks, ConnectionState, NoopHooks, NotificationRecord, NotificationSnapshot,
     TransportConfig, TransportError, TransportHandle,
 };
+use conduit_vfs::{CachingVfs, TransferHistory, TunnelVfsBackend};
+use conduit_webdav::WebDavServer;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
 
 uniffi::setup_scaffolding!();
+
+mod files;
+pub use files::*;
 
 /// Port the Android companion listens on (device side) and the default host-side forward.
 pub const COMPANION_PORT: u16 = 27777;
@@ -176,6 +181,16 @@ pub enum ConduitError {
     /// The phone rejected the request (`404` gone, `409` not clearable, `503` listener not bound...).
     #[error("phone answered with status {status}")]
     Remote { status: u16 },
+    #[error("not found")]
+    NotFound,
+    /// Storage permission missing on the phone, or a jailed / protected path.
+    #[error("permission denied: {reason}")]
+    PermissionDenied { reason: String },
+    /// Already exists, not empty, not a directory, or changed during the operation.
+    #[error("conflict")]
+    Conflict,
+    #[error("file system error: {message}")]
+    FileSystem { message: String },
 }
 
 impl From<TransportError> for ConduitError {
@@ -212,6 +227,10 @@ pub struct ConduitClient {
     runtime: Option<Runtime>,
     handle: TransportHandle,
     hide_sensitive_apps: Arc<AtomicBool>,
+    /// Phone file system with the 2s directory cache (shared by the FFI calls and WebDAV).
+    pub(crate) vfs: Arc<CachingVfs>,
+    pub(crate) transfers: Arc<TransferHistory>,
+    pub(crate) webdav: Mutex<Option<WebDavServer>>,
 }
 
 #[uniffi::export]
@@ -246,10 +265,14 @@ impl ConduitClient {
             let _guard = runtime.enter();
             TransportHandle::spawn(TransportConfig::new(port, secret), hooks)
         };
+        let vfs = Arc::new(CachingVfs::new(Arc::new(TunnelVfsBackend::new(handle.clone()))));
         Ok(Arc::new(Self {
             runtime: Some(runtime),
             handle,
             hide_sensitive_apps: Arc::new(AtomicBool::new(true)),
+            vfs,
+            transfers: Arc::new(TransferHistory::default()),
+            webdav: Mutex::new(None),
         }))
     }
 
@@ -371,8 +394,17 @@ impl ConduitClient {
     }
 }
 
+impl ConduitClient {
+    pub(crate) fn runtime(&self) -> Option<&Runtime> {
+        self.runtime.as_ref()
+    }
+}
+
 impl Drop for ConduitClient {
     fn drop(&mut self) {
+        if let Ok(mut w) = self.webdav.lock() {
+            w.take();
+        }
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_background();
         }

@@ -53,6 +53,21 @@ object ProtocolCodec {
         out.flush()
     }
 
+    /** Writes one frame whose payload is the concatenation of [parts], without joining them first. */
+    fun writeFrameParts(out: OutputStream, kind: FrameKind, streamId: Long, parts: List<ByteArray>) {
+        val len = parts.sumOf { it.size.toLong() }
+        if (len > MAX_PAYLOAD) throw ProtocolException("payload too large")
+        val head = ByteBuffer.allocate(HEADER_LEN).order(ByteOrder.LITTLE_ENDIAN)
+        head.putShort(MAGIC.toShort())
+        head.put(0)
+        head.put(kind.code.toByte())
+        head.putInt(streamId.toInt())
+        head.putInt(len.toInt())
+        out.write(head.array())
+        for (p in parts) out.write(p)
+        out.flush()
+    }
+
     /** Reads one frame; [maxPayload] bounds allocation (use a small cap before auth completes). */
     fun readFrame(input: InputStream, maxPayload: Int = MAX_PAYLOAD): Frame {
         val head = ByteArray(HEADER_LEN)
@@ -149,11 +164,14 @@ object Rpc {
     const val METHOD_SYS_HELLO = "sys.hello"
     const val STATUS_OK = 200
     const val STATUS_BAD_REQUEST = 400
+    const val STATUS_FORBIDDEN = 403
     const val STATUS_NOT_FOUND = 404
     const val STATUS_CONFLICT = 409
     const val STATUS_GONE = 410
+    const val STATUS_RANGE_NOT_SATISFIABLE = 416
     const val STATUS_INTERNAL = 500
     const val STATUS_UNAVAILABLE = 503
+    const val STATUS_INSUFFICIENT_STORAGE = 507
     const val MAX_NAME_LEN = 128
     const val MAX_TEXT_LEN = 256
 

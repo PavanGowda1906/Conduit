@@ -42,6 +42,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var postStatus: TextView
     private lateinit var postButton: MaterialButton
     private lateinit var batteryStatus: TextView
+    private lateinit var filesStatus: TextView
+    private lateinit var filesButton: MaterialButton
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +56,9 @@ class MainActivity : AppCompatActivity() {
         postStatus = findViewById(R.id.post_status)
         postButton = findViewById(R.id.post_button)
         batteryStatus = findViewById(R.id.battery_status)
+        filesStatus = findViewById(R.id.files_status)
+        filesButton = findViewById(R.id.files_button)
+        filesButton.setOnClickListener { openAllFilesAccess() }
 
         toggleService.setOnClickListener { toggleService() }
         findViewById<View>(R.id.notif_settings).setOnClickListener { openNotificationAccess() }
@@ -97,6 +102,16 @@ class MainActivity : AppCompatActivity() {
         // Sideloaded apps hit "Restricted setting" on Android 13+, enforced more broadly on 15/16.
         notifHint.visibility = if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) View.VISIBLE else View.GONE
 
+        val filesGranted = AndroidVfsBackend.hasAllFilesAccess()
+        filesStatus.setText(
+            when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> R.string.files_unsupported
+                filesGranted -> R.string.files_granted
+                else -> R.string.files_denied
+            },
+        )
+        filesButton.visibility = if (filesGranted || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) View.GONE else View.VISIBLE
+
         val postGranted = NotificationManagerCompat.from(this).areNotificationsEnabled()
         postStatus.setText(if (postGranted) R.string.post_granted else R.string.post_denied)
         postButton.visibility = if (postGranted) View.GONE else View.VISIBLE
@@ -125,6 +140,12 @@ class MainActivity : AppCompatActivity() {
             null
         }
         if (detail == null || !tryStart(detail)) tryStart(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }
+
+    private fun openAllFilesAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val perApp = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", packageName, null))
+        if (!tryStart(perApp) && !tryStart(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))) openAppInfo()
     }
 
     private fun requestPostNotifications() {
