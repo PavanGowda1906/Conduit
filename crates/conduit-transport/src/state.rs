@@ -1,0 +1,84 @@
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConnectionState {
+    Disconnected,
+    EnsuringForward,
+    StartingService,
+    Connecting,
+    Handshaking,
+    Active,
+    Reconnecting,
+}
+
+impl ConnectionState {
+    /// Whether the state machine permits moving from `self` to `next`.
+    pub fn can_transition_to(self, next: ConnectionState) -> bool {
+        use ConnectionState::*;
+        if self == next {
+            return true;
+        }
+        matches!(
+            (self, next),
+            (Disconnected, EnsuringForward)
+                | (EnsuringForward, StartingService)
+                | (StartingService, Connecting)
+                | (Connecting, Handshaking)
+                | (Handshaking, Active)
+                | (EnsuringForward | StartingService | Connecting | Handshaking | Active, Reconnecting)
+                | (Reconnecting, EnsuringForward)
+                | (_, Disconnected)
+        )
+    }
+}
+
+/// Exponential backoff: `min`, `2*min`, ... capped at `max`.
+#[derive(Debug, Clone)]
+pub struct Backoff {
+    min: Duration,
+    max: Duration,
+    current: Duration,
+}
+
+impl Backoff {
+    pub fn new(min: Duration, max: Duration) -> Self {
+        Self { min, max, current: min }
+    }
+
+    pub fn next_delay(&mut self) -> Duration {
+        let out = self.current.min(self.max);
+        self.current = self.current.saturating_mul(2).min(self.max);
+        out
+    }
+
+    pub fn reset(&mut self) {
+        self.current = self.min;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_to_cap_and_resets() {
+        let mut b = Backoff::new(Duration::from_millis(250), Duration::from_secs(5));
+        let got: Vec<u128> = (0..8).map(|_| b.next_delay().as_millis()).collect();
+        assert_eq!(got, [250, 500, 1000, 2000, 4000, 5000, 5000, 5000]);
+        b.reset();
+        assert_eq!(b.next_delay().as_millis(), 250);
+    }
+
+    #[test]
+    fn transitions() {
+        use ConnectionState::*;
+        assert!(Disconnected.can_transition_to(EnsuringForward));
+        assert!(Handshaking.can_transition_to(Active));
+        assert!(Active.can_transition_to(Reconnecting));
+        assert!(Reconnecting.can_transition_to(EnsuringForward));
+        assert!(Active.can_transition_to(Disconnected));
+        assert!(!Disconnected.can_transition_to(Active));
+        assert!(!Reconnecting.can_transition_to(Connecting));
+        assert!(!Connecting.can_transition_to(Active));
+    }
+}

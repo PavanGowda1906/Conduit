@@ -1,0 +1,13 @@
+/target
+.DS_Store
+macos/Libs/
+macos/ConduitFFI/
+macos/Conduit/Generated/
+macos/build/
+macos/DerivedData/
+macos/.build/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.iml

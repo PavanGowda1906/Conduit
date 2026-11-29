@@ -1,0 +1,10 @@
+[package]
+name = "conduit-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+conduit-protocol.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

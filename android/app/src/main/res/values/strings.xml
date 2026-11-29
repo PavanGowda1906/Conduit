@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Conduit</string>
+    <string name="channel_name">Conduit connection</string>
+    <string name="channel_description">Shows while your Mac is linked to this phone</string>
+    <string name="notification_title">Conduit is running</string>
+    <string name="notification_text">Waiting for your Mac over USB</string>
+</resources>

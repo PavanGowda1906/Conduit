@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/conduit-protocol",
+    "crates/conduit-transport",
+    "crates/conduit-vfs",
+    "crates/conduit-webdav",
+    "crates/conduit-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "process"] }
+hmac = "0.12"
+sha2 = "0.10"
+getrandom = "0.2"
+conduit-protocol = { path = "crates/conduit-protocol" }
+conduit-transport = { path = "crates/conduit-transport" }
+
+[profile.release]
+lto = true
+codegen-units = 1

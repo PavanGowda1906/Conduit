@@ -1,0 +1,174 @@
+package com.conduit.companion
+
+import android.app.Notification
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.security.SecureRandom
+
+/**
+ * Foreground (`connectedDevice`) service serving the Conduit protocol on `127.0.0.1:27777`.
+ * The Mac reaches it through `adb forward`. One authenticated client at a time; a new
+ * connection replaces the old one so a reconnecting Mac never gets stuck behind a dead socket.
+ */
+class CompanionService : Service() {
+    private val random = SecureRandom()
+
+    @Volatile
+    private var running = false
+    private var serverSocket: ServerSocket? = null
+    private var acceptThread: Thread? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        running = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+        startServerIfNeeded()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        runCatching { serverSocket?.close() }
+        currentSession?.close()
+        currentSession = null
+        super.onDestroy()
+    }
+
+    private fun buildNotification(): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(getString(R.string.notification_text))
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+    @Synchronized
+    private fun startServerIfNeeded() {
+        if (acceptThread?.isAlive == true) return
+        val secret = SessionKeyStore(filesDir).loadOrCreate()
+        val hello = Rpc.encodeHello(
+            Build.VERSION.SDK_INT,
+            appVersion(),
+            Build.MODEL.orEmpty().take(Rpc.MAX_TEXT_LEN / 2),
+        )
+        acceptThread = Thread({ acceptLoop(secret, hello) }, "conduit-accept").also {
+            it.isDaemon = true
+            it.start()
+        }
+    }
+
+    private fun appVersion(): String =
+        runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "0"
+
+    private fun acceptLoop(secret: ByteArray, hello: ByteArray) {
+        while (running) {
+            val server = try {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(LOOPBACK, PORT), 2)
+                }
+            } catch (_: IOException) {
+                sleepQuietly(1_000)
+                continue
+            }
+            serverSocket = server
+            try {
+                while (running) {
+                    val client = server.accept()
+                    if (!client.inetAddress.isLoopbackAddress) {
+                        client.close()
+                        continue
+                    }
+                    Thread({ serve(client, secret, hello) }, "conduit-session").apply {
+                        isDaemon = true
+                        start()
+                    }
+                }
+            } catch (_: IOException) {
+                // socket closed (service stopping) or accept failed; loop rebinds if still running
+            } finally {
+                runCatching { server.close() }
+            }
+        }
+    }
+
+    private fun serve(socket: Socket, secret: ByteArray, hello: ByteArray) {
+        socket.tcpNoDelay = true
+        socket.soTimeout = READ_TIMEOUT_MS // Mac pings every 5s; silence for 15s means a dead peer
+        val session = CompanionSession(
+            secret = secret,
+            input = socket.getInputStream(),
+            output = socket.getOutputStream(),
+            helloBody = hello,
+            nonce = { ByteArray(Auth.NONCE_LEN).also(random::nextBytes) },
+            // Replace any previous client only once the new one has authenticated.
+            onAuthenticated = ::swapSession,
+        )
+        try {
+            session.run()
+        } catch (_: SocketTimeoutException) {
+        } catch (_: IOException) {
+        } finally {
+            session.close()
+            runCatching { socket.close() }
+            clearSession(session)
+        }
+    }
+
+    @Synchronized
+    private fun swapSession(next: CompanionSession) {
+        val prev = currentSession
+        currentSession = next
+        if (prev !== next) prev?.close()
+    }
+
+    @Synchronized
+    private fun clearSession(s: CompanionSession) {
+        if (currentSession === s) currentSession = null
+    }
+
+    private fun sleepQuietly(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    companion object {
+        const val PORT = 27777
+        const val CHANNEL_ID = "conduit_connection"
+        private const val NOTIFICATION_ID = 1
+        private const val READ_TIMEOUT_MS = 15_000
+        private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+
+        @Volatile
+        private var currentSession: CompanionSession? = null
+
+        /** Push an event to the connected Mac. Returns false when no authenticated client is attached. */
+        fun pushEvent(topic: String, body: ByteArray = ByteArray(0)): Boolean =
+            currentSession?.sendPush(topic, body) ?: false
+    }
+}

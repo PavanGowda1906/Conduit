@@ -1,0 +1,35 @@
+name: Conduit
+options:
+  bundleIdPrefix: com.conduit
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGN_IDENTITY: "-"
+targets:
+  Conduit:
+    type: application
+    platform: macOS
+    sources:
+      - path: Conduit
+        excludes: ["Info.plist"]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.conduit.mac
+        INFOPLIST_FILE: Conduit/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/ConduitFFI
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/Libs
+        OTHER_LDFLAGS: [-lconduit_ffi]
+schemes:
+  Conduit:
+    build:
+      targets:
+        Conduit: all
+    run:
+      config: Debug

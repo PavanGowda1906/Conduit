@@ -1,0 +1,18 @@
+//! Conduit binary wire protocol: framing, challenge-response auth, RPC and push codecs.
+//!
+//! Wire header (12 bytes, all integers little-endian):
+//! `magic:u16 (0x4332) | flags:u8 | kind:u8 | stream_id:u32 | payload_len:u32`
+
+pub mod auth;
+pub mod error;
+pub mod frame;
+pub mod rpc;
+mod wire;
+
+pub use auth::{
+    new_nonce, AuthErrorCode, ClientHandshake, ServerHandshake, MAC_LEN, NONCE_LEN,
+    PROTOCOL_VERSION,
+};
+pub use error::ProtocolError;
+pub use frame::{Frame, FrameKind, Header, HEADER_LEN, MAGIC, MAX_PAYLOAD};
+pub use rpc::{HelloInfo, Push, RpcRequest, RpcResponse, METHOD_SYS_HELLO};
