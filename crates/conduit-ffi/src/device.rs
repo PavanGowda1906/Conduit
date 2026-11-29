@@ -335,3 +335,76 @@ mod tests {
         assert!(matches!(ConduitError::from_clip(TransportError::NotConnected), ConduitError::NotConnected));
     }
 }
+
+// ---- Auto-Sync clipboard (phone -> Mac), Slice 4.5 ----
+
+/// A clipboard change on the phone. Contents live only in memory; `Debug` is redacted.
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ClipboardPushEvent {
+    Text { text: String },
+    Image { mime: String, bytes: Vec<u8> },
+}
+
+impl fmt::Debug for ClipboardPushEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text { text } => write!(f, "ClipboardPushEvent::Text(len={})", text.len()),
+            Self::Image { mime, bytes } => write!(f, "ClipboardPushEvent::Image(mime={mime}, len={})", bytes.len()),
+        }
+    }
+}
+
+impl From<conduit_transport::ClipboardPushEvent> for ClipboardPushEvent {
+    fn from(e: conduit_transport::ClipboardPushEvent) -> Self {
+        match e {
+            conduit_transport::ClipboardPushEvent::Text(text) => Self::Text { text },
+            conduit_transport::ClipboardPushEvent::Image { mime, bytes } => Self::Image { mime, bytes },
+        }
+    }
+}
+
+/// Receives phone clipboard changes in order on a background thread.
+#[uniffi::export(with_foreign)]
+pub trait ClipboardListener: Send + Sync {
+    fn on_clipboard(&self, event: ClipboardPushEvent);
+}
+
+#[derive(uniffi::Object)]
+pub struct ClipboardSubscription {
+    task: tokio::task::AbortHandle,
+}
+
+#[uniffi::export]
+impl ClipboardSubscription {
+    pub fn cancel(&self) {
+        self.task.abort();
+    }
+}
+
+#[uniffi::export]
+impl ConduitClient {
+    /// Turns phone -> Mac clipboard watching on or off. The phone-side watcher only runs while
+    /// this is on and the tunnel is `Active`; turning it off stops it immediately.
+    pub fn set_clipboard_autosync(&self, enabled: bool) {
+        self.handle().set_clipboard_autosync(enabled);
+    }
+
+    /// Streams phone clipboard changes (echoes of Mac -> phone writes are already filtered out).
+    pub fn subscribe_clipboard(&self, listener: Arc<dyn ClipboardListener>) -> Arc<ClipboardSubscription> {
+        let mut rx = self.handle().subscribe_clipboard();
+        let fut = async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => listener.on_clipboard(ev.into()),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        };
+        let task = match self.runtime() {
+            Some(rt) => rt.spawn(fut),
+            None => tokio::spawn(async {}),
+        };
+        Arc::new(ClipboardSubscription { task: task.abort_handle() })
+    }
+}

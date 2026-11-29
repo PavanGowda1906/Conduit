@@ -127,7 +127,7 @@ impl AdbHooks for AdbCliHooks {
     }
 }
 
-fn valid_package(p: &str) -> bool {
+pub(crate) fn valid_package(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 128
         && p.contains('.')

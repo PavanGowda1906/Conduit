@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "conduit-companion"
 include(":app")
+include(":hidden-stubs")

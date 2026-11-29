@@ -11,7 +11,8 @@ use conduit_protocol::device::{
     METHOD_TELEMETRY_GET,
 };
 use conduit_protocol::rpc::{STATUS_FORBIDDEN, STATUS_OK};
-use conduit_protocol::{BatteryState, CallState, ClipImage, MediaState, TelemetrySnapshot};
+use conduit_protocol::{BatteryState, CallState, ClipImage, ClipKind, MediaState, TelemetrySnapshot};
+use std::time::Instant;
 use tokio::sync::broadcast::error::RecvError;
 
 impl TransportHandle {
@@ -35,7 +36,13 @@ impl TransportHandle {
 
     /// Replaces the phone clipboard with `text` (at most 256 KiB).
     pub async fn clip_set_text(&self, text: &str) -> Result<(), TransportError> {
-        self.call_status(METHOD_CLIP_SET_TEXT, encode_clip_text(text)?).await.map(drop)
+        let body = encode_clip_text(text)?;
+        let digest = self.clip.with_guard(|g| g.record_push(ClipKind::Text, text.as_bytes(), Instant::now()));
+        let r = self.call_status(METHOD_CLIP_SET_TEXT, body).await.map(drop);
+        if r.is_err() {
+            self.clip.with_guard(|g| g.revoke(digest));
+        }
+        r
     }
 
     /// Reads the phone clipboard text. [`TransportError::FocusRequired`] when Android blocks it.
@@ -46,8 +53,15 @@ impl TransportHandle {
 
     /// Replaces the phone clipboard with a PNG / JPEG / WebP image (at most 8 MiB).
     pub async fn clip_set_image(&self, mime: &str, bytes: Vec<u8>) -> Result<(), TransportError> {
-        let body = ClipImage { mime: mime.to_owned(), bytes }.encode()?;
-        self.call_status(METHOD_CLIP_SET_IMAGE, body).await.map(drop)
+        let img = ClipImage { mime: mime.to_owned(), bytes };
+        let body = img.encode()?;
+        let digest = self.clip.with_guard(|g| g.record_push(ClipKind::Image, &img.bytes, Instant::now()));
+        drop(img);
+        let r = self.call_status(METHOD_CLIP_SET_IMAGE, body).await.map(drop);
+        if r.is_err() {
+            self.clip.with_guard(|g| g.revoke(digest));
+        }
+        r
     }
 
     pub async fn clip_get_image(&self) -> Result<ClipImage, TransportError> {

@@ -4,9 +4,11 @@ import CryptoKit
 /// Text and image clipboard transfer with the phone.
 ///
 /// Clipboard contents live only in memory: they are never logged, persisted or put in a status
-/// string. Auto-Sync is opt-in, sends Mac -> phone only (Android blocks background clipboard reads,
-/// so phone -> Mac stays a manual Pull), skips concealed / transient pasteboard items such as
-/// password-manager copies and OTPs, and ignores changes it made itself.
+/// string. Auto-Sync is opt-in and duplex: the pasteboard poller pushes Mac -> phone, and while it
+/// is on the Rust client runs a phone-side watcher (ADB shell `app_process`, only while the tunnel
+/// is Active) that pushes phone -> Mac. Concealed / transient pasteboard items such as
+/// password-manager copies and OTPs are never sent, and neither direction bounces our own writes
+/// back. Manual Push / Pull stays available.
 @MainActor
 final class ClipboardController {
     private static let maxTextBytes = 256 * 1024
@@ -24,6 +26,7 @@ final class ClipboardController {
     var autoSyncEnabled: Bool {
         didSet {
             defaults.set(autoSyncEnabled, forKey: Keys.autoSync)
+            client?.setClipboardAutosync(enabled: autoSyncEnabled)
             configurePoller()
             onChange?()
         }
@@ -39,6 +42,14 @@ final class ClipboardController {
     private var handledChangeCount: Int
     private var lastSentDigest: SHA256.Digest?
     private var connected = false
+    private var subscription: ClipboardSubscription?
+
+    /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
+    private final class Bridge: ClipboardListener, @unchecked Sendable {
+        let forward: @Sendable (ClipboardPushEvent) -> Void
+        init(_ forward: @escaping @Sendable (ClipboardPushEvent) -> Void) { self.forward = forward }
+        func onClipboard(event: ClipboardPushEvent) { forward(event) }
+    }
 
     init() {
         autoSyncEnabled = UserDefaults.standard.bool(forKey: Keys.autoSync)
@@ -46,7 +57,17 @@ final class ClipboardController {
         configurePoller()
     }
 
-    func attach(_ client: ConduitClient) { self.client = client }
+    func attach(_ client: ConduitClient) {
+        subscription?.cancel()
+        self.client = client
+        client.setClipboardAutosync(enabled: autoSyncEnabled)
+        subscription = client.subscribeClipboard(listener: Bridge { [weak self] event in
+            // DispatchQueue.main keeps phone copies strictly ordered.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.received(event) }
+            }
+        })
+    }
 
     func connectionChanged(active: Bool) {
         connected = active
@@ -105,6 +126,32 @@ final class ClipboardController {
         handledChangeCount = count
         guard connected, let client, let payload = readPayload(allowConcealed: false) else { return }
         send(payload, with: client, auto: true)
+    }
+
+    // MARK: Auto-Sync (phone -> Mac)
+
+    /// A clip the phone watcher reported. The write happens here, on the main actor, and the
+    /// change count is recorded straight away so `poll()` never sends it back.
+    private func received(_ event: ClipboardPushEvent) {
+        guard autoSyncEnabled else { return }
+        switch event {
+        case .text(let text):
+            guard !text.isEmpty, text.utf8.count <= Self.maxTextBytes else { return }
+            writeText(text)
+        case .image(let mime, let bytes):
+            guard bytes.count <= Self.maxImageBytes else { return }
+            writeImageData(mime: mime, bytes: bytes)
+        }
+    }
+
+    private func writeImageData(mime: String, bytes: Data) {
+        if mime == "image/png" {
+            pasteboard.clearContents()
+            pasteboard.setData(bytes, forType: .png)
+            didWritePasteboard(imageBytes: bytes)
+        } else {
+            writeImage(ClipImageData(mime: mime, bytes: bytes))
+        }
     }
 
     // MARK: Pasteboard <-> payload
@@ -171,13 +218,14 @@ final class ClipboardController {
         guard let image = NSImage(data: img.bytes) else { return set("Phone image could not be read") }
         pasteboard.clearContents()
         pasteboard.writeObjects([image])
-        didWritePasteboard(text: nil)
+        didWritePasteboard(imageBytes: img.bytes)
     }
 
-    private func didWritePasteboard(text: String?) {
+    private func didWritePasteboard(text: String? = nil, imageBytes: Data? = nil) {
         // Our own write must not bounce back to the phone.
         handledChangeCount = pasteboard.changeCount
         if let text { lastSentDigest = SHA256.hash(data: Data(text.utf8)) }
+        if let imageBytes { lastSentDigest = SHA256.hash(data: imageBytes) }
         set("Copied from phone")
     }
 

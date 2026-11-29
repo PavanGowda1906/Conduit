@@ -1,3 +1,4 @@
+use crate::clipboard::{supervise, AgentLauncher, ClipboardShared, ShellClipboardWatcher, SupervisorConfig};
 use crate::config::TransportConfig;
 use crate::error::TransportError;
 use crate::hooks::{AdbHooks, HookError};
@@ -55,12 +56,23 @@ pub struct TransportHandle {
     peer: watch::Receiver<Option<HelloInfo>>,
     push: broadcast::Sender<Push>,
     last_error: watch::Receiver<Option<TransportError>>,
+    pub(crate) clip: Arc<ClipboardShared>,
 }
 
 impl TransportHandle {
     /// Spawns the manager on the current tokio runtime. The tunnel stays idle until `connect`.
     /// The task ends when every handle is dropped.
     pub fn spawn(config: TransportConfig, hooks: Arc<dyn AdbHooks>) -> Self {
+        Self::spawn_with_clipboard(config, hooks, None)
+    }
+
+    /// Like [`spawn`](Self::spawn), plus a supervised phone -> Mac clipboard watcher started with
+    /// `launcher` while the tunnel is `Active` and clipboard Auto-Sync is enabled.
+    pub fn spawn_with_clipboard(
+        config: TransportConfig,
+        hooks: Arc<dyn AdbHooks>,
+        launcher: Option<Arc<dyn AgentLauncher>>,
+    ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (state_tx, state_rx) = watch::channel(ConnectionState::Disconnected);
         let (peer_tx, peer_rx) = watch::channel(None);
@@ -68,7 +80,17 @@ impl TransportHandle {
         let (error_tx, error_rx) = watch::channel(None);
         let shared = Shared { config, hooks, state_tx, peer_tx, error_tx, push_tx: push_tx.clone() };
         tokio::spawn(shared.run(cmd_rx));
-        Self { cmd: cmd_tx, state: state_rx, peer: peer_rx, push: push_tx, last_error: error_rx }
+        let clip = Arc::new(ClipboardShared::new());
+        if let Some(launcher) = launcher {
+            let watcher = ShellClipboardWatcher::new(launcher, Arc::clone(&clip.guard), clip.events.clone());
+            tokio::spawn(supervise(
+                state_rx.clone(),
+                clip.autosync.subscribe(),
+                watcher,
+                SupervisorConfig::default(),
+            ));
+        }
+        Self { cmd: cmd_tx, state: state_rx, peer: peer_rx, push: push_tx, last_error: error_rx, clip }
     }
 
     /// Start (or keep) maintaining the tunnel, reconnecting automatically.

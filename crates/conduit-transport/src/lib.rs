@@ -2,6 +2,7 @@
 //!
 //! All sockets target `127.0.0.1` (the phone is reached through `adb forward`).
 
+mod clipboard;
 mod config;
 mod error;
 mod hooks;
@@ -11,12 +12,17 @@ pub mod notifications;
 mod state;
 pub mod telemetry;
 
+pub use clipboard::{
+    parse_pm_path, pump_frames, valid_apk_path, AdbAgentLauncher, AgentIo, AgentLauncher, ClipboardPushEvent,
+    LaunchFuture, ShellClipboardWatcher, WatcherError, AGENT_CLASS,
+};
 pub use config::TransportConfig;
 pub use error::TransportError;
 pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
 pub use manager::TransportHandle;
 pub use state::{Backoff, ConnectionState};
 
+pub use conduit_protocol::{ClipboardEchoGuard, ClipFrame};
 pub use conduit_protocol::{
     BatteryState, CallState, ChargeSource, ClipImage, MediaState, TelemetrySnapshot,
 };

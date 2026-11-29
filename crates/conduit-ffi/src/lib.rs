@@ -3,7 +3,7 @@
 use conduit_protocol::notif::{MAX_KEY_LEN, MAX_REPLY_LEN};
 use conduit_transport::notifications::{self, FeedEvent, NotificationTracker};
 use conduit_transport::{
-    AdbCliHooks, AdbHooks, ConnectionState, NoopHooks, NotificationRecord, NotificationSnapshot,
+    AdbAgentLauncher, AdbCliHooks, AgentLauncher, AdbHooks, ConnectionState, NoopHooks, NotificationRecord, NotificationSnapshot,
     TransportConfig, TransportError, TransportHandle,
 };
 use conduit_vfs::{CachingVfs, TransferHistory, TunnelVfsBackend};
@@ -253,6 +253,14 @@ impl ConduitClient {
         if secret.len() < 16 {
             return Err(ConduitError::InvalidArgument { reason: "secret must be at least 16 bytes".into() });
         }
+        // The phone clipboard watcher needs adb too; without it Auto-Sync stays inert.
+        let launcher: Option<Arc<dyn AgentLauncher>> = match (&adb_path, &adb_serial) {
+            (Some(path), serial) => Some(Arc::new(
+                AdbAgentLauncher::new(path.clone(), serial.clone(), AdbCliHooks::DEFAULT_PACKAGE)
+                    .map_err(|e| ConduitError::InvalidArgument { reason: e.to_string() })?,
+            )),
+            (None, _) => None,
+        };
         let hooks: Arc<dyn AdbHooks> = match adb_path {
             Some(path) => Arc::new(
                 AdbCliHooks::new(path, adb_serial, AdbCliHooks::DEFAULT_PACKAGE, COMPANION_PORT)
@@ -268,7 +276,7 @@ impl ConduitClient {
             .map_err(|e| ConduitError::Transport { message: e.to_string() })?;
         let handle = {
             let _guard = runtime.enter();
-            TransportHandle::spawn(TransportConfig::new(port, secret), hooks)
+            TransportHandle::spawn_with_clipboard(TransportConfig::new(port, secret), hooks, launcher)
         };
         let vfs = Arc::new(CachingVfs::new(Arc::new(TunnelVfsBackend::new(handle.clone()))));
         Ok(Arc::new(Self {
@@ -432,6 +440,33 @@ mod tests {
         ));
     }
 
+    struct Sink(std::sync::Mutex<Vec<ClipboardPushEvent>>);
+    impl ClipboardListener for Sink {
+        fn on_clipboard(&self, event: ClipboardPushEvent) {
+            if let Ok(mut v) = self.0.lock() {
+                v.push(event);
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_autosync_and_subscription_are_inert_while_disconnected() {
+        let c = ConduitClient::new(vec![7; 32], 27777, Some("/nonexistent/adb".into()), None).expect("client");
+        let sink = Arc::new(Sink(Default::default()));
+        let sub = c.subscribe_clipboard(sink.clone());
+        c.set_clipboard_autosync(true);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(sink.0.lock().map(|v| v.is_empty()).unwrap_or(false));
+        c.set_clipboard_autosync(false);
+        sub.cancel();
+        let dbg = format!("{:?}", ClipboardPushEvent::Text { text: "secret".into() });
+        assert!(!dbg.contains("secret"));
+        assert!(matches!(
+            ConduitClient::new(vec![7; 32], 27777, Some("adb".into()), Some("a; b".into())),
+            Err(ConduitError::InvalidArgument { .. })
+        ));
+    }
+
     #[test]
     fn starts_disconnected() {
         let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
@@ -447,6 +482,8 @@ mod tests {
         assert_send_sync::<StateSubscription>();
         assert_send_sync::<ConnState>();
         assert_send_sync::<NotificationSubscription>();
+        assert_send_sync::<ClipboardSubscription>();
+        assert_send_sync::<ClipboardPushEvent>();
         assert_send_sync::<NotificationEvent>();
         assert_send_sync::<PermissionsState>();
     }

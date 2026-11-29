@@ -60,9 +60,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(.separator())
         menu.addItem(pushClipItem)
         menu.addItem(pullClipItem)
-        autoSyncItem.toolTip = "Sends what you copy on the Mac to the phone. Passwords and one-time codes "
-            + "marked concealed by their app are never sent. Android only lets Conduit read the phone "
-            + "clipboard while its app is open, so phone to Mac stays manual."
+        autoSyncItem.toolTip = "Keeps the Mac and phone clipboards in sync both ways while connected. "
+            + "Passwords and one-time codes marked concealed or sensitive by their app are never sent. "
+            + "Push and Pull below work without Auto-Sync."
         menu.addItem(autoSyncItem)
         clipStatusItem.isHidden = true
         menu.addItem(clipStatusItem)
