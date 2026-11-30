@@ -25,6 +25,8 @@ class CompanionSession(
     private val backend: NotificationBackend = NotificationBackend.Unavailable,
     private val vfs: VfsBackend = VfsBackend.Unavailable,
     private val device: DeviceBackend = DeviceBackend.Unavailable,
+    private val apps: AppsBackend = AppsBackend.Unavailable,
+    private val camera: CameraBackend = CameraBackend.Unavailable,
 ) : Closeable {
     private val writeLock = Any()
     private val rpcQueue = LinkedBlockingQueue<Frame>(RPC_QUEUE)
@@ -86,8 +88,14 @@ class CompanionSession(
     fun pushNotification(event: NotificationEvent): Boolean =
         sendPush(event.topic, NotificationCodec.encodeEvent(event))
 
+    /** `camera.orientation` push; thread-safe, dropped unless authenticated. */
+    fun pushOrientation(event: OrientationEvent): Boolean =
+        sendPush(AppsCameraCodec.TOPIC_ORIENTATION, AppsCameraCodec.encodeOrientation(event))
+
     override fun close() {
         closed = true
+        // Stops the orientation listener if this session was the one watching.
+        runCatching { camera.unwatch(this) }
         runCatching { input.close() }
         runCatching { output.close() }
         worker.interrupt()
@@ -207,6 +215,31 @@ class CompanionSession(
             DeviceCodec.METHOD_RING_STOP -> {
                 if (b.isNotEmpty()) throw ProtocolException("unexpected body")
                 device.ringStop()
+                Reply(Rpc.STATUS_OK)
+            }
+            else -> dispatchAppsCamera(req)
+        }
+    }
+
+    private fun dispatchAppsCamera(req: Rpc.Request): Reply {
+        val b = req.body
+        return when (req.method) {
+            AppsCameraCodec.METHOD_APPS_LIST ->
+                Reply(Rpc.STATUS_OK, AppsCameraCodec.encodeAppList(AppCatalog.sortAndCap(apps.list(AppsCameraCodec.decodeListRequest(b)))))
+            AppsCameraCodec.METHOD_APPS_ICONS ->
+                Reply(Rpc.STATUS_OK, AppsCameraCodec.encodeIcons(apps.icons(AppsCameraCodec.decodeIconsRequest(b))))
+            AppsCameraCodec.METHOD_CAMERA_SENSORS -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                Reply(Rpc.STATUS_OK, AppsCameraCodec.encodeSensors(camera.sensors()))
+            }
+            AppsCameraCodec.METHOD_CAMERA_WATCH -> if (AppsCameraCodec.decodeWatchRequest(b)) {
+                if (closed) return Reply(Rpc.STATUS_UNAVAILABLE)
+                val now = camera.watch(this) { pushOrientation(it) }
+                // close() may have raced with watch(): never leave a listener behind for a dead session.
+                if (closed) camera.unwatch(this)
+                Reply(Rpc.STATUS_OK, AppsCameraCodec.encodeOrientation(now))
+            } else {
+                camera.unwatch(this)
                 Reply(Rpc.STATUS_OK)
             }
             else -> dispatchVfs(req)

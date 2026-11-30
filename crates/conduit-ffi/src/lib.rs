@@ -14,8 +14,10 @@ use tokio::runtime::Runtime;
 
 uniffi::setup_scaffolding!();
 
+mod apps_camera;
 mod device;
 mod files;
+pub use apps_camera::*;
 pub use device::*;
 pub use files::*;
 

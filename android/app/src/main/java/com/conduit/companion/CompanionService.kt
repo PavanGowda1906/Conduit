@@ -32,6 +32,8 @@ class CompanionService : Service() {
     private var acceptThread: Thread? = null
     private var telemetryBridge: TelemetryBridge? = null
     private var deviceBackend: DeviceBackend = DeviceBackend.Unavailable
+    private var appsBridge: AppsBridge? = null
+    private var cameraBridge: CameraOrientationBridge? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -48,6 +50,8 @@ class CompanionService : Service() {
         telemetryInstance = telemetry
         deviceBackend = DefaultDeviceBackend(ClipboardBridge(AndroidClipboardPlatform(this)), telemetry)
         telemetry.start()
+        appsBridge = AppsBridge(this)
+        cameraBridge = CameraOrientationBridge(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -74,6 +78,9 @@ class CompanionService : Service() {
         telemetryBridge?.stop()
         if (telemetryInstance === telemetryBridge) telemetryInstance = null
         telemetryBridge = null
+        cameraBridge?.destroy()
+        cameraBridge = null
+        appsBridge = null
         ClipImageProvider.clear()
         super.onDestroy()
     }
@@ -171,6 +178,8 @@ class CompanionService : Service() {
             backend = NotificationRelayService.backend(this),
             vfs = AndroidVfsBackend.create(this),
             device = deviceBackend,
+            apps = appsBridge ?: AppsBackend.Unavailable,
+            camera = cameraBridge ?: CameraBackend.Unavailable,
         )
         try {
             session.run()

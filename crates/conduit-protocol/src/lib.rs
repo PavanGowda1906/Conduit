@@ -3,6 +3,7 @@
 //! Wire header (12 bytes, all integers little-endian):
 //! `magic:u16 (0x4332) | flags:u8 | kind:u8 | stream_id:u32 | payload_len:u32`
 
+pub mod apps_camera;
 pub mod auth;
 pub mod clipboard;
 pub mod device;
@@ -13,6 +14,9 @@ pub mod rpc;
 pub mod vfs;
 mod wire;
 
+pub use apps_camera::{
+    compute_capture_orientation, is_valid_package, AppEntry, AppIcon, CameraSensorInfo, OrientationEvent,
+};
 pub use auth::{
     new_nonce, AuthErrorCode, ClientHandshake, ServerHandshake, MAC_LEN, NONCE_LEN,
     PROTOCOL_VERSION,

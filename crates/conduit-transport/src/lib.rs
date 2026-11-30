@@ -2,6 +2,7 @@
 //!
 //! All sockets target `127.0.0.1` (the phone is reached through `adb forward`).
 
+pub mod apps_camera;
 mod clipboard;
 mod config;
 mod error;
@@ -22,6 +23,8 @@ pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
 pub use manager::TransportHandle;
 pub use state::{Backoff, ConnectionState};
 
+pub use apps_camera::{CameraOrientationFeed, OrientationUpdate};
+pub use conduit_protocol::{AppEntry, AppIcon, CameraSensorInfo, OrientationEvent};
 pub use conduit_protocol::{ClipboardEchoGuard, ClipFrame};
 pub use conduit_protocol::{
     BatteryState, CallState, ChargeSource, ClipImage, MediaState, TelemetrySnapshot,

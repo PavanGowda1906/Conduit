@@ -1,0 +1,295 @@
+import Foundation
+import ConduitScrcpy
+
+/// Independent scrcpy sessions (screen mirror, PC Mode, camera preview, one window per app).
+/// Each key owns at most one process, so stopping the camera never touches the screen mirror.
+enum ScrcpySessionKey: Hashable, Sendable {
+    case screen
+    case desktop
+    case camera
+    case app(String)
+}
+
+/// One-shot exit signal that any number of tasks can await with a timeout. Completed from the
+/// `Process.terminationHandler` (a background thread).
+final class ProcessExitSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var status: Int32?
+    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+
+    var exitStatus: Int32? {
+        lock.lock()
+        defer { lock.unlock() }
+        return status
+    }
+
+    func complete(_ s: Int32) {
+        lock.lock()
+        status = s
+        let pending = waiters
+        waiters = [:]
+        lock.unlock()
+        pending.values.forEach { $0.resume(returning: true) }
+    }
+
+    /// `true` once the process has exited, `false` if `timeout` elapsed first.
+    func wait(timeout: Duration) async -> Bool {
+        let id = UUID()
+        return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            lock.lock()
+            if status != nil {
+                lock.unlock()
+                cont.resume(returning: true)
+                return
+            }
+            waiters[id] = cont
+            lock.unlock()
+            Task.detached { [weak self] in
+                try? await Task.sleep(for: timeout)
+                self?.expire(id)
+            }
+        }
+    }
+
+    private func expire(_ id: UUID) {
+        lock.lock()
+        let c = waiters.removeValue(forKey: id)
+        lock.unlock()
+        c?.resume(returning: false)
+    }
+}
+
+/// Keeps the last few KiB of scrcpy's stderr in memory to explain a failed launch. scrcpy logs
+/// device and codec state only; nothing here is written to disk.
+final class OutputTail: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    private let limit = 4096
+
+    func append(_ chunk: Data) {
+        lock.lock()
+        data.append(chunk)
+        if data.count > limit { data.removeFirst(data.count - limit) }
+        lock.unlock()
+    }
+
+    /// Last `ERROR:` line if any, otherwise the last non-empty line.
+    var summary: String? {
+        lock.lock()
+        let text = String(decoding: data, as: UTF8.self)
+        lock.unlock()
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        return (lines.last { $0.hasPrefix("ERROR") } ?? lines.last { !$0.isEmpty }).map { String($0.prefix(200)) }
+    }
+}
+
+/// A launched scrcpy process. `Process` is only touched for `terminate()` / `isRunning`.
+final class ScrcpyProcess: @unchecked Sendable {
+    let process: Process
+    let exit = ProcessExitSignal()
+    let stderrTail = OutputTail()
+
+    init(process: Process) { self.process = process }
+
+    var pid: pid_t { process.processIdentifier }
+}
+
+@MainActor
+final class ScrcpySessionManager {
+    enum LaunchError: Error, LocalizedError {
+        case scrcpyNotFound
+        case invalidConfig(ScrcpyConfigError)
+        case spawnFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .scrcpyNotFound: return "scrcpy not found (brew install scrcpy)"
+            case .invalidConfig(let e): return "Invalid scrcpy settings (\(e))"
+            case .spawnFailed(let m): return "Could not start scrcpy: \(m)"
+            }
+        }
+    }
+
+    /// Called on the main actor when a session ends without `stop`/`stopAndWait` (window closed,
+    /// device unplugged, launch error), with scrcpy's exit status and last error line.
+    var onUnexpectedExit: ((ScrcpySessionKey, Int32, String?) -> Void)?
+    var onChange: (() -> Void)?
+
+    private struct Session {
+        let process: ScrcpyProcess
+        var stopping = false
+    }
+
+    private var sessions: [ScrcpySessionKey: Session] = [:]
+    /// Keys whose process is being spawned; `true` once a stop was requested meanwhile.
+    private var launching: [ScrcpySessionKey: Bool] = [:]
+    let scrcpyPath: String? = ScrcpySessionManager.locateScrcpy()
+    let adbPath: String? = TunnelModel.locateADB()
+
+    /// Grace period after exit so the phone's camera HAL is released before a relaunch.
+    private static let settleDelay: Duration = .milliseconds(350)
+
+    static func locateScrcpy() -> String? {
+        let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
+                          NSHomeDirectory() + "/.local/bin/scrcpy"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    var isAvailable: Bool { scrcpyPath != nil }
+
+    /// Running (or being launched) and not being stopped.
+    func isRunning(_ key: ScrcpySessionKey) -> Bool {
+        if let cancelled = launching[key] { return !cancelled }
+        guard let s = sessions[key] else { return false }
+        return !s.stopping
+    }
+
+    /// Launches `config` under `key`; a no-op if that key already runs (stop it first).
+    func start(_ key: ScrcpySessionKey, config: ScrcpyConfig) async throws {
+        guard let scrcpyPath else { throw LaunchError.scrcpyNotFound }
+        guard sessions[key] == nil, launching[key] == nil else { return }
+        let args: [String]
+        do {
+            args = try ScrcpyCommandBuilder.arguments(for: config)
+        } catch let e as ScrcpyConfigError {
+            throw LaunchError.invalidConfig(e)
+        }
+        launching[key] = false
+        onChange?()
+        let env = Self.environment(adbPath: adbPath)
+        let proc: ScrcpyProcess
+        do {
+            proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env) { [weak self] p in
+                Task { @MainActor in self?.exited(key, p) }
+            }
+        } catch {
+            launching[key] = nil
+            onChange?()
+            throw error
+        }
+        let cancelled = launching.removeValue(forKey: key) ?? false
+        sessions[key] = Session(process: proc, stopping: cancelled)
+        // A stop request arrived while spawning: honour it now.
+        if cancelled { proc.process.terminate() }
+        onChange?()
+    }
+
+    /// Sends SIGTERM and returns without waiting.
+    func stop(_ key: ScrcpySessionKey) {
+        if launching[key] != nil {
+            launching[key] = true
+            onChange?()
+            return
+        }
+        guard var s = sessions[key], !s.stopping else { return }
+        s.stopping = true
+        sessions[key] = s
+        if s.process.process.isRunning { s.process.process.terminate() }
+        onChange?()
+    }
+
+    /// Sends SIGTERM and returns only after the process has actually exited (SIGKILL after
+    /// `timeout`), plus a short settle delay. Use before relaunching the same camera.
+    func stopAndWait(sessionKey key: ScrcpySessionKey, timeout: Duration = .seconds(2)) async {
+        if launching[key] != nil {
+            launching[key] = true
+            // Let the in-flight spawn register its process, then wait for that one.
+            for _ in 0..<40 where launching[key] != nil {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        guard var s = sessions[key] else { return }
+        let proc = s.process
+        if !s.stopping {
+            s.stopping = true
+            sessions[key] = s
+            onChange?()
+        }
+        if proc.process.isRunning { proc.process.terminate() }
+        if await !proc.exit.wait(timeout: timeout) {
+            if proc.exit.exitStatus == nil { kill(proc.pid, SIGKILL) }
+            _ = await proc.exit.wait(timeout: .seconds(1))
+        }
+        try? await Task.sleep(for: Self.settleDelay)
+        if sessions[key]?.process === proc { sessions[key] = nil }
+        onChange?()
+    }
+
+    func stopAll() {
+        for key in Array(sessions.keys) + Array(launching.keys) { stop(key) }
+    }
+
+    /// Synchronous best effort for app termination: SIGTERM every child.
+    func terminateAllNow() {
+        for s in sessions.values where s.process.process.isRunning { s.process.process.terminate() }
+    }
+
+    private func exited(_ key: ScrcpySessionKey, _ proc: ScrcpyProcess) {
+        guard let s = sessions[key], s.process === proc else { return }
+        if s.stopping {
+            // stopAndWait clears the entry itself after its settle delay; plain stop() does it here.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.settleDelay)
+                guard let self, self.sessions[key]?.process === proc else { return }
+                self.sessions[key] = nil
+                self.onChange?()
+            }
+            return
+        }
+        sessions[key] = nil
+        onUnexpectedExit?(key, proc.exit.exitStatus ?? -1, proc.stderrTail.summary)
+        onChange?()
+    }
+
+    // MARK: Process plumbing (off the main thread)
+
+    nonisolated private static func environment(adbPath: String?) -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        // No Dock icon / app activation for the SDL window process.
+        env["SDL_MAC_BACKGROUND_APP"] = "1"
+        if let adbPath { env["ADB"] = adbPath }
+        let extra = ["/opt/homebrew/bin", "/usr/local/bin"]
+        let path = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = (extra.filter { !path.contains($0) } + [path]).joined(separator: ":")
+        return env
+    }
+
+    nonisolated private static func spawn(
+        path: String,
+        arguments: [String],
+        environment: [String: String],
+        onExit: @escaping @Sendable (ScrcpyProcess) -> Void
+    ) async throws -> ScrcpyProcess {
+        try await Task.detached(priority: .userInitiated) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: path)
+            p.arguments = arguments
+            p.environment = environment
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = FileHandle.nullDevice
+            let errPipe = Pipe()
+            p.standardError = errPipe
+            let handle = ScrcpyProcess(process: p)
+            errPipe.fileHandleForReading.readabilityHandler = { [tail = handle.stderrTail] fh in
+                let chunk = fh.availableData
+                if chunk.isEmpty {
+                    fh.readabilityHandler = nil
+                } else {
+                    tail.append(chunk)
+                }
+            }
+            p.terminationHandler = { proc in
+                handle.exit.complete(proc.terminationStatus)
+                onExit(handle)
+            }
+            do {
+                try p.run()
+            } catch {
+                p.terminationHandler = nil
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                throw LaunchError.spawnFailed(error.localizedDescription)
+            }
+            return handle
+        }.value
+    }
+}

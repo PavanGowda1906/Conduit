@@ -11,13 +11,20 @@ settings:
     CODE_SIGNING_ALLOWED: "NO"
     CODE_SIGN_IDENTITY: "-"
 targets:
+  # Pure scrcpy config / argument building, shared with `swift test` (Package.swift).
+  ConduitScrcpy:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Conduit/Scrcpy
   Conduit:
     type: application
     platform: macOS
     sources:
       - path: Conduit
-        excludes: ["Info.plist"]
+        excludes: ["Info.plist", "Scrcpy/**"]
     dependencies:
+      - target: ConduitScrcpy
       - sdk: NetFS.framework
     settings:
       base:

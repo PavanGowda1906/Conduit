@@ -1,0 +1,214 @@
+import Foundation
+
+// Pure value types describing one scrcpy 5.0.1 session. No I/O: `ScrcpyCommandBuilder` turns a
+// config into an argument array (never a shell string), and `ScrcpySessionManager` runs it.
+
+public enum ScrcpyVideoCodec: String, Sendable, CaseIterable {
+    case h264
+    case h265
+}
+
+/// SDL render driver hint. Metal is the default on macOS.
+public enum ScrcpyRenderDriver: String, Sendable, CaseIterable {
+    case metal
+    case opengl
+    case software
+}
+
+/// `--capture-orientation` lock for screen mirroring.
+public enum ScrcpyRotationLock: Equatable, Sendable {
+    /// Follows the phone's display rotation (scrcpy default).
+    case unlocked
+    /// Locked to whatever the display orientation is at launch (`@`).
+    case initial
+    /// Locked relative to the natural orientation (`@0`, `@90`, `@180`, `@270`).
+    case locked(degrees: Int)
+}
+
+public enum ScrcpyQualityPreset: String, Sendable, CaseIterable {
+    case balanced
+    case sharp
+    case lowLatency
+}
+
+public struct ScrcpyScreenOptions: Equatable, Sendable {
+    /// Longest side in pixels (`--max-size`); `nil` keeps the native resolution.
+    public var maxSize: Int?
+    public var maxFPS: Int?
+    /// Video bit rate in bits per second.
+    public var bitRate: Int?
+    public var codec: ScrcpyVideoCodec
+    public var renderDriver: ScrcpyRenderDriver
+    public var rotationLock: ScrcpyRotationLock
+    public var flexDisplay: Bool
+    public var audioEnabled: Bool
+    public var stayAwake: Bool
+    public var screenOff: Bool
+    public var alwaysOnTop: Bool
+    public var borderless: Bool
+    /// Absolute `.mp4` / `.mkv` path for `--record`.
+    public var recordPath: String?
+
+    public init(
+        maxSize: Int? = nil,
+        maxFPS: Int? = nil,
+        bitRate: Int? = nil,
+        codec: ScrcpyVideoCodec = .h264,
+        renderDriver: ScrcpyRenderDriver = .metal,
+        rotationLock: ScrcpyRotationLock = .unlocked,
+        flexDisplay: Bool = false,
+        audioEnabled: Bool = true,
+        stayAwake: Bool = false,
+        screenOff: Bool = false,
+        alwaysOnTop: Bool = false,
+        borderless: Bool = false,
+        recordPath: String? = nil
+    ) {
+        self.maxSize = maxSize
+        self.maxFPS = maxFPS
+        self.bitRate = bitRate
+        self.codec = codec
+        self.renderDriver = renderDriver
+        self.rotationLock = rotationLock
+        self.flexDisplay = flexDisplay
+        self.audioEnabled = audioEnabled
+        self.stayAwake = stayAwake
+        self.screenOff = screenOff
+        self.alwaysOnTop = alwaysOnTop
+        self.borderless = borderless
+        self.recordPath = recordPath
+    }
+
+    public static func preset(_ preset: ScrcpyQualityPreset) -> ScrcpyScreenOptions {
+        ScrcpyScreenOptions().applying(preset)
+    }
+
+    /// Replaces only the quality knobs (size, fps, bit rate, codec). The render driver, rotation
+    /// lock and every window / power option are kept, so switching presets never drops a pinned
+    /// Metal renderer or rotation.
+    public func applying(_ preset: ScrcpyQualityPreset) -> ScrcpyScreenOptions {
+        var o = self
+        switch preset {
+        case .balanced:
+            o.maxSize = 1920
+            o.maxFPS = 60
+            o.bitRate = 8_000_000
+            o.codec = .h264
+        case .sharp:
+            o.maxSize = nil
+            o.maxFPS = 60
+            o.bitRate = 16_000_000
+            o.codec = .h265
+        case .lowLatency:
+            o.maxSize = 1280
+            o.maxFPS = 60
+            o.bitRate = 4_000_000
+            o.codec = .h264
+        }
+        return o
+    }
+}
+
+/// 1-Click PC Mode: a separate virtual display sized like a desktop monitor.
+public struct ScrcpyDesktopOptions: Equatable, Sendable {
+    public var width: Int
+    public var height: Int
+    public var dpi: Int
+    public var renderDriver: ScrcpyRenderDriver
+    public var audioEnabled: Bool
+
+    public init(width: Int = 1920, height: Int = 1080, dpi: Int = 160,
+                renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = true) {
+        self.width = width
+        self.height = height
+        self.dpi = dpi
+        self.renderDriver = renderDriver
+        self.audioEnabled = audioEnabled
+    }
+}
+
+public enum ScrcpyCameraFacing: String, Sendable, CaseIterable {
+    case back
+    case front
+
+    public var toggled: ScrcpyCameraFacing { self == .back ? .front : .back }
+}
+
+public enum ScrcpyCameraAspectRatio: Equatable, Sendable {
+    case sensor
+    case ratio(width: Int, height: Int)
+
+    public static let fourByThree = ScrcpyCameraAspectRatio.ratio(width: 4, height: 3)
+    public static let sixteenByNine = ScrcpyCameraAspectRatio.ratio(width: 16, height: 9)
+}
+
+public struct ScrcpyCameraOptions: Equatable, Sendable {
+    public var facing: ScrcpyCameraFacing
+    public var aspectRatio: ScrcpyCameraAspectRatio?
+    /// Initial zoom (1.0 = no zoom); `nil` leaves the camera default.
+    public var zoom: Double?
+    /// Back lens only; ignored for the front camera.
+    public var torch: Bool
+    /// `--capture-orientation` value: "0", "90", "180" or "270".
+    public var captureOrientation: String
+    public var renderDriver: ScrcpyRenderDriver
+    /// Off by default: with a camera source scrcpy captures the phone microphone.
+    public var audioEnabled: Bool
+
+    public init(facing: ScrcpyCameraFacing = .back, aspectRatio: ScrcpyCameraAspectRatio? = nil, zoom: Double? = nil,
+                torch: Bool = false, captureOrientation: String = "0",
+                renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = false) {
+        self.facing = facing
+        self.aspectRatio = aspectRatio
+        self.zoom = zoom
+        self.torch = torch
+        self.captureOrientation = captureOrientation
+        self.renderDriver = renderDriver
+        self.audioEnabled = audioEnabled
+    }
+}
+
+/// One phone app in its own virtual display window.
+public struct ScrcpyAppWindowOptions: Equatable, Sendable {
+    public var package: String
+    public var width: Int?
+    public var height: Int?
+    public var dpi: Int?
+    public var renderDriver: ScrcpyRenderDriver
+
+    public init(package: String, width: Int? = nil, height: Int? = nil, dpi: Int? = nil,
+                renderDriver: ScrcpyRenderDriver = .metal) {
+        self.package = package
+        self.width = width
+        self.height = height
+        self.dpi = dpi
+        self.renderDriver = renderDriver
+    }
+}
+
+public enum ScrcpyMode: Equatable, Sendable {
+    case screen(ScrcpyScreenOptions)
+    case desktop(ScrcpyDesktopOptions)
+    case camera(ScrcpyCameraOptions)
+    case appWindow(ScrcpyAppWindowOptions)
+}
+
+public struct ScrcpyConfig: Equatable, Sendable {
+    public var mode: ScrcpyMode
+    /// adb serial; `nil` lets scrcpy pick the only connected device.
+    public var serial: String?
+    public var windowTitle: String?
+
+    public init(mode: ScrcpyMode, serial: String? = nil, windowTitle: String? = nil) {
+        self.mode = mode
+        self.serial = serial
+        self.windowTitle = windowTitle
+    }
+}
+
+public enum ScrcpyConfigError: Error, Equatable, Sendable {
+    case invalidPackage
+    case invalidSerial
+    case invalidOrientation
+    case invalidValue(String)
+}

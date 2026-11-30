@@ -1,4 +1,5 @@
 import AppKit
+import ConduitScrcpy
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
@@ -7,6 +8,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let mounts = MountManager()
     private let telemetry = TelemetryStore()
     private let clipboard = ClipboardController()
+    private let scrcpy = ScrcpySessionManager()
+    private lazy var camera = CameraController(manager: scrcpy)
+    private let appCatalog = AppCatalogStore()
+    private var wasActive = false
+    private var scrcpyMessage: String?
     private var statusItem: NSStatusItem?
     private let stateItem = NSMenuItem(title: "Disconnected", action: nil, keyEquivalent: "")
     private let detailItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -27,6 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var autoSyncItem = makeItem("Auto-Sync Clipboard (Mac → Phone)", #selector(toggleAutoSync))
     private let clipStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private lazy var ringItem = makeItem("Ring Phone", #selector(toggleRing))
+    // Temporary Slice 5 entries until the Workspace window exists.
+    private lazy var mirrorItem = makeItem("Start Mirror", #selector(toggleMirror))
+    private lazy var pcModeItem = makeItem("Start PC Mode", #selector(togglePCMode))
+    private lazy var cameraItem = makeItem("Start Phone Camera", #selector(toggleCamera))
+    private lazy var switchLensItem = makeItem("Switch Camera Lens", #selector(switchLens))
+    private let scrcpyStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -67,13 +79,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         clipStatusItem.isHidden = true
         menu.addItem(clipStatusItem)
         menu.addItem(.separator())
+        menu.addItem(mirrorItem)
+        pcModeItem.toolTip = "Opens a separate 1920×1080 desktop display from the phone in its own window."
+        menu.addItem(pcModeItem)
+        cameraItem.toolTip = "Shows a phone camera in a window and keeps it upright as you rotate the phone."
+        menu.addItem(cameraItem)
+        menu.addItem(switchLensItem)
+        scrcpyStatusItem.isHidden = true
+        menu.addItem(scrcpyStatusItem)
+        menu.addItem(.separator())
         menu.addItem(makeItem("Quit Conduit", #selector(quit), key: "q"))
         item.menu = menu
         statusItem = item
         model.onChange = { [weak self] in
             guard let self else { return }
             self.mounts.tunnelStateChanged(self.model.state)
-            self.clipboard.connectionChanged(active: self.model.state == .active)
+            let active = self.model.state == .active
+            self.clipboard.connectionChanged(active: active)
+            self.camera.connectionChanged(active: active)
+            if active && !self.wasActive { self.appCatalog.refresh(device: self.model.deviceModel) }
+            self.wasActive = active
             self.refresh()
         }
         model.onClientCreated = { [weak self] client in
@@ -81,12 +106,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.mounts.attach(client)
             self?.telemetry.attach(client)
             self?.clipboard.attach(client)
+            self?.camera.attach(client)
+            self?.appCatalog.attach(client)
         }
         telemetry.onChange = { [weak self] in self?.refresh() }
         clipboard.onChange = { [weak self] in self?.refresh() }
         notifications.onChange = { [weak self] in self?.refresh() }
         mounts.onChange = { [weak self] in self?.refresh() }
         mounts.deviceName = { [weak self] in self?.model.deviceModel }
+        camera.onChange = { [weak self] in self?.refresh() }
+        scrcpy.onChange = { [weak self] in self?.refresh() }
+        scrcpy.onUnexpectedExit = { [weak self] key, status, message in
+            self?.scrcpySessionEnded(key, status: status, message: message)
+        }
         refresh()
     }
 
@@ -123,6 +155,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .mounted: mountItem.title = "Eject Phone"
         case .unmounting: mountItem.title = "Ejecting…"
         }
+        mirrorItem.title = scrcpy.isRunning(.screen) ? "Stop Mirror" : "Start Mirror"
+        pcModeItem.title = scrcpy.isRunning(.desktop) ? "Stop PC Mode" : "Start PC Mode"
+        cameraItem.title = camera.isRunning ? "Stop Phone Camera" : "Start Phone Camera"
+        switchLensItem.toolTip = "Currently the \(camera.facing.rawValue) camera"
+        let scrcpyLine = scrcpy.isAvailable
+            ? (scrcpyMessage ?? camera.statusLine)
+            : (ScrcpySessionManager.LaunchError.scrcpyNotFound.errorDescription ?? "")
+        scrcpyStatusItem.title = scrcpyLine
+        scrcpyStatusItem.isHidden = scrcpyLine.isEmpty
         if case .failed(let message) = mounts.state {
             mountStatusItem.title = message
             mountStatusItem.isHidden = false
@@ -138,12 +179,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(playPause): return model.state == .active && telemetry.hasMedia
         case #selector(nextTrack): return model.state == .active && telemetry.canNext
         case #selector(toggleRing), #selector(pushClipboard), #selector(pullClipboard): return model.state == .active
+        case #selector(toggleMirror), #selector(togglePCMode), #selector(toggleCamera), #selector(switchLens):
+            return scrcpy.isAvailable
         default: return true
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         mounts.unmountAll()
+        scrcpy.terminateAllNow()
+    }
+
+    // MARK: Mirroring (Slice 5)
+
+    private func toggleScrcpy(_ key: ScrcpySessionKey, _ config: ScrcpyConfig) {
+        if scrcpy.isRunning(key) {
+            scrcpy.stop(key)
+            return
+        }
+        scrcpyMessage = nil
+        Task {
+            do {
+                try await scrcpy.start(key, config: config)
+            } catch {
+                scrcpyMessage = error.localizedDescription
+            }
+            refresh()
+        }
+    }
+
+    private func scrcpySessionEnded(_ key: ScrcpySessionKey, status: Int32, message: String?) {
+        switch key {
+        case .camera:
+            camera.sessionEnded(status: status, message: message)
+        case .screen, .desktop, .app:
+            let name = key == .desktop ? "PC Mode" : (key == .screen ? "Mirror" : "App window")
+            scrcpyMessage = status == 0 ? nil : "\(name) stopped: \(message ?? "scrcpy exited with status \(status)")"
+        }
+        refresh()
     }
 
     private static func label(_ s: ConnState) -> String {
@@ -174,5 +247,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func pushClipboard() { clipboard.pushToPhone() }
     @objc private func pullClipboard() { clipboard.pullFromPhone() }
     @objc private func toggleAutoSync() { clipboard.autoSyncEnabled.toggle() }
+    @objc private func toggleMirror() {
+        toggleScrcpy(.screen, ScrcpyConfig(mode: .screen(.preset(.balanced)), windowTitle: "Conduit — Phone"))
+    }
+    @objc private func togglePCMode() {
+        toggleScrcpy(.desktop, ScrcpyConfig(mode: .desktop(ScrcpyDesktopOptions()), windowTitle: "Conduit — PC Mode"))
+    }
+    @objc private func toggleCamera() {
+        scrcpyMessage = nil
+        camera.toggle()
+    }
+    @objc private func switchLens() { camera.switchLens() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

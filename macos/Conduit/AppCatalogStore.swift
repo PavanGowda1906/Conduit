@@ -1,0 +1,165 @@
+import AppKit
+import ConduitScrcpy
+
+/// Phone app catalog with launcher icons cached on disk under
+/// `~/Library/Application Support/Conduit/AppIcons/<device>/<package>.png`.
+///
+/// Each icon file's modification date is set to the app's `lastUpdateMs`, so an app update on the
+/// phone invalidates exactly that icon. Device and package names are sanitized / validated before
+/// they become path components. All disk I/O runs off the main actor.
+@MainActor
+final class AppCatalogStore {
+    private(set) var apps: [AppInfo] = []
+    private(set) var icons: [String: NSImage] = [:]
+    private(set) var isLoading = false
+    private(set) var lastError: String?
+    var onChange: (() -> Void)?
+
+    static let iconBatchSize = 24
+
+    private var client: ConduitClient?
+    private var loadTask: Task<Void, Never>?
+
+    func attach(_ client: ConduitClient) {
+        self.client = client
+    }
+
+    /// Loads the app list, then icons: disk cache first, missing or stale ones from the phone in
+    /// batches of 24. A refresh already in flight is replaced.
+    func refresh(device: String?, includeSystem: Bool = false) {
+        guard let client else { return }
+        loadTask?.cancel()
+        isLoading = true
+        lastError = nil
+        onChange?()
+        let dir = Self.cacheDirectory(device: device)
+        loadTask = Task { [weak self] in
+            do {
+                let list = try await client.listApps(includeSystem: includeSystem)
+                guard let self, !Task.isCancelled else { return }
+                self.apps = list
+                self.icons = self.icons.filter { key, _ in list.contains { $0.package == key } }
+                self.onChange?()
+                await self.loadIcons(for: list, client: client, dir: dir)
+            } catch {
+                self?.lastError = Self.message(for: error)
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.isLoading = false
+            self.onChange?()
+        }
+    }
+
+    private func loadIcons(for list: [AppInfo], client: ConduitClient, dir: URL?) async {
+        let valid = list.filter { ScrcpyCommandBuilder.isValidPackage($0.package) }
+        let cached = await Self.readCached(valid, dir: dir)
+        for (pkg, data) in cached {
+            if let img = NSImage(data: data) { icons[pkg] = img }
+        }
+        if !cached.isEmpty { onChange?() }
+        let missing = valid.filter { cached[$0.package] == nil }
+        let stamps = Dictionary(valid.map { ($0.package, $0.lastUpdateMs) }, uniquingKeysWith: { a, _ in a })
+        var start = 0
+        while start < missing.count, !Task.isCancelled {
+            let batch = missing[start..<min(start + Self.iconBatchSize, missing.count)].map(\.package)
+            start += Self.iconBatchSize
+            do {
+                let fetched = try await client.fetchAppIcons(packages: batch)
+                guard !Task.isCancelled else { return }
+                for icon in fetched where Self.isPNG(icon.pngBytes) {
+                    if let img = NSImage(data: icon.pngBytes) { icons[icon.package] = img }
+                }
+                onChange?()
+                await Self.writeCache(fetched, stamps: stamps, dir: dir)
+            } catch {
+                lastError = Self.message(for: error)
+                return
+            }
+        }
+    }
+
+    // MARK: Disk cache (nonisolated, off the main actor)
+
+    /// `[A-Za-z0-9._-]` only, at most 64 characters; never `.` / `..` / empty.
+    nonisolated static func sanitizedDeviceName(_ raw: String?) -> String {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        let mapped = String((raw ?? "").map { allowed.contains($0) ? $0 : "_" }.prefix(64))
+        let trimmed = mapped.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return trimmed.isEmpty ? "device" : trimmed
+    }
+
+    nonisolated static func cacheDirectory(device: String?) -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return base.appendingPathComponent("Conduit", isDirectory: true)
+            .appendingPathComponent("AppIcons", isDirectory: true)
+            .appendingPathComponent(sanitizedDeviceName(device), isDirectory: true)
+    }
+
+    /// `nil` unless `package` passes the Android package grammar (no `/`, no `..`).
+    nonisolated static func iconURL(package: String, in dir: URL) -> URL? {
+        guard ScrcpyCommandBuilder.isValidPackage(package) else { return nil }
+        let url = dir.appendingPathComponent(package + ".png", isDirectory: false)
+        guard url.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL else { return nil }
+        return url
+    }
+
+    nonisolated static func isPNG(_ data: Data) -> Bool {
+        let magic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        return data.count >= magic.count && data.count <= 128 * 1024 && Array(data.prefix(magic.count)) == magic
+    }
+
+    nonisolated private static func stampDate(_ ms: Int64) -> Date {
+        Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+    }
+
+    nonisolated private static func readCached(_ apps: [AppInfo], dir: URL?) async -> [String: Data] {
+        guard let dir else { return [:] }
+        return await Task.detached(priority: .utility) {
+            var out: [String: Data] = [:]
+            let fm = FileManager.default
+            for app in apps {
+                guard let url = iconURL(package: app.package, in: dir),
+                      let attrs = try? fm.attributesOfItem(atPath: url.path),
+                      let mtime = attrs[.modificationDate] as? Date,
+                      abs(mtime.timeIntervalSince(stampDate(app.lastUpdateMs))) < 1,
+                      let data = try? Data(contentsOf: url), isPNG(data) else { continue }
+                out[app.package] = data
+            }
+            return out
+        }.value
+    }
+
+    nonisolated private static func writeCache(_ icons: [AppIconData], stamps: [String: Int64], dir: URL?) async {
+        guard let dir, !icons.isEmpty else { return }
+        await Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            do {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            } catch {
+                return
+            }
+            for icon in icons where isPNG(icon.pngBytes) {
+                guard let url = iconURL(package: icon.package, in: dir), let stamp = stamps[icon.package] else { continue }
+                do {
+                    try icon.pngBytes.write(to: url, options: .atomic)
+                    try fm.setAttributes([.modificationDate: stampDate(stamp)], ofItemAtPath: url.path)
+                } catch {
+                    // A cache write failure only means the icon is fetched again next time.
+                    try? fm.removeItem(at: url)
+                }
+            }
+        }.value
+    }
+
+    private static func message(for error: Error) -> String {
+        guard let e = error as? ConduitError else { return error.localizedDescription }
+        switch e {
+        case .NotConnected: return "Phone not connected"
+        case .Timeout: return "Phone did not answer"
+        case .Remote(let status): return status == 404 ? "Update the Conduit app on the phone" : "Phone error \(status)"
+        default: return "Could not load phone apps"
+        }
+    }
+}

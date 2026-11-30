@@ -1,5 +1,5 @@
 // swift-tools-version: 6.0
-// Mirrors the Xcode target for `swift build`. Run scripts/build-rust-ffi.sh first.
+// Mirrors the Xcode target for `swift build` / `swift test`. Run scripts/build-rust-ffi.sh first.
 import PackageDescription
 
 let package = Package(
@@ -7,15 +7,18 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .systemLibrary(name: "conduit_ffiFFI", path: "ConduitFFI"),
+        // Pure scrcpy config / argument building (no I/O), unit-tested by `swift test`.
+        .target(name: "ConduitScrcpy", path: "Conduit/Scrcpy"),
         .executableTarget(
             name: "Conduit",
-            dependencies: ["conduit_ffiFFI"],
+            dependencies: ["conduit_ffiFFI", "ConduitScrcpy"],
             path: "Conduit",
-            exclude: ["Info.plist"],
+            exclude: ["Info.plist", "Scrcpy"],
             linkerSettings: [
                 .linkedFramework("NetFS"),
                 .unsafeFlags(["-L", Context.packageDirectory + "/Libs", "-lconduit_ffi"]),
             ]
         ),
+        .testTarget(name: "ConduitScrcpyTests", dependencies: ["ConduitScrcpy"], path: "Tests/ConduitScrcpyTests"),
     ]
 )
