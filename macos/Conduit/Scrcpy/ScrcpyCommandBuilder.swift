@@ -54,6 +54,10 @@ public enum ScrcpyCommandBuilder {
 
     private static func appendDesktop(_ o: ScrcpyDesktopOptions, to args: inout [String]) throws {
         args.append("--new-display=\(try displaySpec(width: o.width, height: o.height, dpi: o.dpi))")
+        if let pkg = o.startApp {
+            guard isValidPackage(pkg) else { throw ScrcpyConfigError.invalidPackage }
+            args.append("--start-app=\(pkg)")
+        }
         args += ["--keep-active", "--video-buffer=100", "--render-driver=\(o.renderDriver.rawValue)"]
         if !o.audioEnabled { args.append("--no-audio") }
     }
@@ -67,6 +71,10 @@ public enum ScrcpyCommandBuilder {
         case .ratio(let w, let h)?:
             guard (1...100).contains(w), (1...100).contains(h) else { throw ScrcpyConfigError.invalidValue("aspectRatio") }
             args.append("--camera-ar=\(w):\(h)")
+        }
+        if let m = o.maxSize {
+            guard (64...8192).contains(m) else { throw ScrcpyConfigError.invalidValue("maxSize") }
+            args.append("--max-size=\(m)")
         }
         if let zoom = o.zoom {
             guard zoom.isFinite, (0.1...100).contains(zoom) else { throw ScrcpyConfigError.invalidValue("zoom") }

@@ -53,4 +53,9 @@
     <string name="call_on_full">On. Your Mac can see call state and answer or end calls.</string>
     <string name="call_on_state_only">On, view only. Allow \"Phone\" access to also answer or end calls from your Mac.</string>
     <string name="call_denied">Not allowed. Android did not grant phone state access, so call awareness stays off. You can allow it in App info.</string>
+
+    <string name="desktop_title">Conduit Desktop</string>
+    <string name="desktop_search_hint">Search apps…</string>
+    <string name="desktop_system_apps">System apps</string>
+    <string name="desktop_resolution">%1$d × %2$d</string>
 </resources>

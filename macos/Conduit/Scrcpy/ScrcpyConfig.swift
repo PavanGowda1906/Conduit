@@ -116,14 +116,17 @@ public struct ScrcpyDesktopOptions: Equatable, Sendable {
     public var dpi: Int
     public var renderDriver: ScrcpyRenderDriver
     public var audioEnabled: Bool
+    public var startApp: String?
 
     public init(width: Int = 1920, height: Int = 1080, dpi: Int = 160,
-                renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = true) {
+                renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = true,
+                startApp: String? = nil) {
         self.width = width
         self.height = height
         self.dpi = dpi
         self.renderDriver = renderDriver
         self.audioEnabled = audioEnabled
+        self.startApp = startApp
     }
 }
 
@@ -145,6 +148,8 @@ public enum ScrcpyCameraAspectRatio: Equatable, Sendable {
 public struct ScrcpyCameraOptions: Equatable, Sendable {
     public var facing: ScrcpyCameraFacing
     public var aspectRatio: ScrcpyCameraAspectRatio?
+    /// Longest side cap (`--max-size`); keeps high-MP phone cameras within hardware encoder limits.
+    public var maxSize: Int?
     /// Initial zoom (1.0 = no zoom); `nil` leaves the camera default.
     public var zoom: Double?
     /// Back lens only; ignored for the front camera.
@@ -155,11 +160,12 @@ public struct ScrcpyCameraOptions: Equatable, Sendable {
     /// Off by default: with a camera source scrcpy captures the phone microphone.
     public var audioEnabled: Bool
 
-    public init(facing: ScrcpyCameraFacing = .back, aspectRatio: ScrcpyCameraAspectRatio? = nil, zoom: Double? = nil,
-                torch: Bool = false, captureOrientation: String = "0",
+    public init(facing: ScrcpyCameraFacing = .back, aspectRatio: ScrcpyCameraAspectRatio? = nil, maxSize: Int? = nil,
+                zoom: Double? = nil, torch: Bool = false, captureOrientation: String = "0",
                 renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = false) {
         self.facing = facing
         self.aspectRatio = aspectRatio
+        self.maxSize = maxSize
         self.zoom = zoom
         self.torch = torch
         self.captureOrientation = captureOrientation

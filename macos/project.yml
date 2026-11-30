@@ -17,14 +17,21 @@ targets:
     platform: macOS
     sources:
       - path: Conduit/Scrcpy
+  # Pure formatting / path helpers, shared with `swift test` (Package.swift).
+  ConduitHelpers:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Conduit/Helpers
   Conduit:
     type: application
     platform: macOS
     sources:
       - path: Conduit
-        excludes: ["Info.plist", "Scrcpy/**"]
+        excludes: ["Info.plist", "Scrcpy/**", "Helpers/**"]
     dependencies:
       - target: ConduitScrcpy
+      - target: ConduitHelpers
       - sdk: NetFS.framework
     settings:
       base:

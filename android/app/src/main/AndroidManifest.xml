@@ -55,6 +55,21 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".DesktopActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation"
+            android:exported="true"
+            android:label="@string/desktop_title"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:taskAffinity="com.conduit.companion.desktop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.SECONDARY_HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- Only the system (holder of BIND_NOTIFICATION_LISTENER_SERVICE) can bind the relay. -->
         <service
             android:name=".NotificationRelayService"

@@ -7,24 +7,36 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0A430EFB265DBF8B28B749BF /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 881C0C9F92A08F67194D3355 /* SettingsView.swift */; };
 		0C1EDBC5578BDC4DE9EEFB4D /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CBB12AC11898A0F7347FBB9 /* main.swift */; };
 		0D11671E414CAFAD89135B76 /* MountManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D99ABD3B757782E1098D9902 /* MountManager.swift */; };
 		271E144FD6BFB3B9A3ADD147 /* NetFS.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7D959FFEE708902EF842A03 /* NetFS.framework */; };
+		2A0822358128EDE0731C59F5 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E95765411723F95EDC1D486A /* WorkspaceView.swift */; };
 		3B641469434C6D991EAB1D79 /* ScrcpySessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9EC46F98E0725DE99876549 /* ScrcpySessionManager.swift */; };
 		52CF08F1D80929A6B6A967DB /* AppCatalogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D2A60F99DE6FBF863B9CCF5 /* AppCatalogStore.swift */; };
+		5FF089786A223B8507070776 /* FileBrowserStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FE3DDD8D9630EE876DFB995 /* FileBrowserStore.swift */; };
 		618420C051F7B023E86C94DE /* NotificationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0F27E5FA7DF91D713FAC2C /* NotificationStore.swift */; };
 		61E74B3809E644A75B37E94C /* SessionSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35FF26CC2AF65C56E596BE90 /* SessionSecretStore.swift */; };
 		70C73AB920A37B273075EE5E /* CameraController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71F160C49D48CD2ED858A7FE /* CameraController.swift */; };
+		7F43AE16D1C097A5444D3ADD /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C3779EA2EF3224D6FE47ACA /* HomeView.swift */; };
+		7FDAD23605FB7E0760117330 /* FormatHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E0B833FBBED54600F5A9F53 /* FormatHelpers.swift */; };
+		80F1D436D5964584A96DE6F7 /* AppEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7F9449F7C2354D7D7BC252E /* AppEnvironment.swift */; };
+		813A06F3F38715C44053CFAB /* AppsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9D2B33354750D29E7039DC3 /* AppsView.swift */; };
 		9957C401DEE0843B1BB73812 /* conduit_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44155812900102DF2173EDA /* conduit_ffi.swift */; };
+		9D631ABC0CFA5A41603C28BD /* FilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F28AEDF584F09A5A6206F49E /* FilesView.swift */; };
 		A1420AA2B8CE04AAEA02B318 /* libConduitScrcpy.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 1FB7673623A28425FDD7CF60 /* libConduitScrcpy.a */; };
+		A191F4EB58A3361A1A5D3847 /* libConduitHelpers.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 63254EA61431D029B3162BE9 /* libConduitHelpers.a */; };
 		A7D2CE3CE3AF492C542415DA /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75696C90C2A1788B4C03609B /* AppDelegate.swift */; };
+		AEA75A07D0336D21FDEB6704 /* MirrorCameraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDCEDEC0A90903F7E6ADB8D5 /* MirrorCameraView.swift */; };
 		C2D9CEB99E859E54B8FACE4D /* ScrcpyConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CAB6A709A901A2623A54F62 /* ScrcpyConfig.swift */; };
 		C7CADC64A9CD4EE7B873C732 /* PhoneAppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71C2AD3D35C13FED92C12512 /* PhoneAppLauncher.swift */; };
 		C8AD8A0B8E26C07F4CA692A2 /* ScrcpyCommandBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = EACE55CC24E5C3DA4DDF2A36 /* ScrcpyCommandBuilder.swift */; };
 		CE546329FE2F0099C8B3FD26 /* TelemetryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF3208CEF517CE44FC080023 /* TelemetryStore.swift */; };
 		E27FEA7591BCE2A73C9E21F4 /* ClipboardController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C763D50321546D9C46902E3 /* ClipboardController.swift */; };
+		E3F45F5C81E1929326B94DD5 /* WorkspaceWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85E6058DD91F4D8E4A74A2B0 /* WorkspaceWindowController.swift */; };
 		E5A2745E862A92A1B284FDD1 /* TunnelModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0E7F42AE9429E32B436577 /* TunnelModel.swift */; };
 		E6D503476F043CE444F0214E /* FloatingToastController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB9463CE2DB452308C69263 /* FloatingToastController.swift */; };
+		F04E65DA87A2928D229FB980 /* AlertsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26CA0254D308EF38F80562D1 /* AlertsView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -35,6 +47,13 @@
 			remoteGlobalIDString = 02819A040B98D0A024843865;
 			remoteInfo = ConduitScrcpy;
 		};
+		FFF2024F56EEFADD01B9E458 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F0F961A36D23892536A0286A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4144F8B9B0A8C96C25915C10;
+			remoteInfo = ConduitHelpers;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
@@ -42,20 +61,32 @@
 		0D0E7F42AE9429E32B436577 /* TunnelModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelModel.swift; sourceTree = "<group>"; };
 		1CAB6A709A901A2623A54F62 /* ScrcpyConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrcpyConfig.swift; sourceTree = "<group>"; };
 		1FB7673623A28425FDD7CF60 /* libConduitScrcpy.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libConduitScrcpy.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		26CA0254D308EF38F80562D1 /* AlertsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertsView.swift; sourceTree = "<group>"; };
+		2C3779EA2EF3224D6FE47ACA /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		2E0B833FBBED54600F5A9F53 /* FormatHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormatHelpers.swift; sourceTree = "<group>"; };
 		35FF26CC2AF65C56E596BE90 /* SessionSecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionSecretStore.swift; sourceTree = "<group>"; };
 		4EB9463CE2DB452308C69263 /* FloatingToastController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingToastController.swift; sourceTree = "<group>"; };
 		5CBB12AC11898A0F7347FBB9 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		5FE3DDD8D9630EE876DFB995 /* FileBrowserStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileBrowserStore.swift; sourceTree = "<group>"; };
+		63254EA61431D029B3162BE9 /* libConduitHelpers.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libConduitHelpers.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		71C2AD3D35C13FED92C12512 /* PhoneAppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneAppLauncher.swift; sourceTree = "<group>"; };
 		71F160C49D48CD2ED858A7FE /* CameraController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraController.swift; sourceTree = "<group>"; };
 		75696C90C2A1788B4C03609B /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		85E6058DD91F4D8E4A74A2B0 /* WorkspaceWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWindowController.swift; sourceTree = "<group>"; };
+		881C0C9F92A08F67194D3355 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		9D2A60F99DE6FBF863B9CCF5 /* AppCatalogStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCatalogStore.swift; sourceTree = "<group>"; };
+		A9D2B33354750D29E7039DC3 /* AppsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsView.swift; sourceTree = "<group>"; };
 		AF3208CEF517CE44FC080023 /* TelemetryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelemetryStore.swift; sourceTree = "<group>"; };
 		B19FD6A03F04FA7B8F61C67B /* Conduit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Conduit.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B7F9449F7C2354D7D7BC252E /* AppEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppEnvironment.swift; sourceTree = "<group>"; };
 		BD0F27E5FA7DF91D713FAC2C /* NotificationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationStore.swift; sourceTree = "<group>"; };
 		D44155812900102DF2173EDA /* conduit_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = conduit_ffi.swift; sourceTree = "<group>"; };
 		D7D959FFEE708902EF842A03 /* NetFS.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetFS.framework; path = System/Library/Frameworks/NetFS.framework; sourceTree = SDKROOT; };
 		D99ABD3B757782E1098D9902 /* MountManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountManager.swift; sourceTree = "<group>"; };
+		DDCEDEC0A90903F7E6ADB8D5 /* MirrorCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorCameraView.swift; sourceTree = "<group>"; };
+		E95765411723F95EDC1D486A /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceView.swift; sourceTree = "<group>"; };
 		EACE55CC24E5C3DA4DDF2A36 /* ScrcpyCommandBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrcpyCommandBuilder.swift; sourceTree = "<group>"; };
+		F28AEDF584F09A5A6206F49E /* FilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesView.swift; sourceTree = "<group>"; };
 		F9EC46F98E0725DE99876549 /* ScrcpySessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrcpySessionManager.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -65,6 +96,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1420AA2B8CE04AAEA02B318 /* libConduitScrcpy.a in Frameworks */,
+				A191F4EB58A3361A1A5D3847 /* libConduitHelpers.a in Frameworks */,
 				271E144FD6BFB3B9A3ADD147 /* NetFS.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -90,6 +122,14 @@
 			path = Scrcpy;
 			sourceTree = "<group>";
 		};
+		6085F8472B7945425BD5DD56 /* Helpers */ = {
+			isa = PBXGroup;
+			children = (
+				2E0B833FBBED54600F5A9F53 /* FormatHelpers.swift */,
+			);
+			path = Helpers;
+			sourceTree = "<group>";
+		};
 		6A2277435386AE835E67DF1C /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
@@ -98,10 +138,25 @@
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
+		6BB77167CE4A66755C93F053 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				26CA0254D308EF38F80562D1 /* AlertsView.swift */,
+				A9D2B33354750D29E7039DC3 /* AppsView.swift */,
+				F28AEDF584F09A5A6206F49E /* FilesView.swift */,
+				2C3779EA2EF3224D6FE47ACA /* HomeView.swift */,
+				DDCEDEC0A90903F7E6ADB8D5 /* MirrorCameraView.swift */,
+				881C0C9F92A08F67194D3355 /* SettingsView.swift */,
+				E95765411723F95EDC1D486A /* WorkspaceView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
 		865D1D34D44F8E8D9F942411 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				B19FD6A03F04FA7B8F61C67B /* Conduit.app */,
+				63254EA61431D029B3162BE9 /* libConduitHelpers.a */,
 				1FB7673623A28425FDD7CF60 /* libConduitScrcpy.a */,
 			);
 			name = Products;
@@ -120,8 +175,10 @@
 			children = (
 				9D2A60F99DE6FBF863B9CCF5 /* AppCatalogStore.swift */,
 				75696C90C2A1788B4C03609B /* AppDelegate.swift */,
+				B7F9449F7C2354D7D7BC252E /* AppEnvironment.swift */,
 				71F160C49D48CD2ED858A7FE /* CameraController.swift */,
 				0C763D50321546D9C46902E3 /* ClipboardController.swift */,
+				5FE3DDD8D9630EE876DFB995 /* FileBrowserStore.swift */,
 				4EB9463CE2DB452308C69263 /* FloatingToastController.swift */,
 				5CBB12AC11898A0F7347FBB9 /* main.swift */,
 				D99ABD3B757782E1098D9902 /* MountManager.swift */,
@@ -131,8 +188,11 @@
 				35FF26CC2AF65C56E596BE90 /* SessionSecretStore.swift */,
 				AF3208CEF517CE44FC080023 /* TelemetryStore.swift */,
 				0D0E7F42AE9429E32B436577 /* TunnelModel.swift */,
+				85E6058DD91F4D8E4A74A2B0 /* WorkspaceWindowController.swift */,
 				9ACB421F0CA8AD552B01BD08 /* Generated */,
+				6085F8472B7945425BD5DD56 /* Helpers */,
 				3E8857EA6DD9267ACC5850D4 /* Scrcpy */,
+				6BB77167CE4A66755C93F053 /* UI */,
 			);
 			path = Conduit;
 			sourceTree = "<group>";
@@ -158,6 +218,24 @@
 			productReference = 1FB7673623A28425FDD7CF60 /* libConduitScrcpy.a */;
 			productType = "com.apple.product-type.library.static";
 		};
+		4144F8B9B0A8C96C25915C10 /* ConduitHelpers */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 59B95DEE49CE6A2B34EC37C3 /* Build configuration list for PBXNativeTarget "ConduitHelpers" */;
+			buildPhases = (
+				FB1637468FD33FEE53441D84 /* Sources */,
+				100345A3ECEEAF35E66A2B5B /* Copy Swift Objective-C Interface Header */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ConduitHelpers;
+			packageProductDependencies = (
+			);
+			productName = ConduitHelpers;
+			productReference = 63254EA61431D029B3162BE9 /* libConduitHelpers.a */;
+			productType = "com.apple.product-type.library.static";
+		};
 		F2F0EF9837007F3B2B0424C4 /* Conduit */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = D72AF78C7D9E30B7A1A2B54A /* Build configuration list for PBXNativeTarget "Conduit" */;
@@ -169,6 +247,7 @@
 			);
 			dependencies = (
 				05660189CB3704281EF95523 /* PBXTargetDependency */,
+				60C49F0FBB5BBCFBC344FC95 /* PBXTargetDependency */,
 			);
 			name = Conduit;
 			packageProductDependencies = (
@@ -203,12 +282,29 @@
 			projectRoot = "";
 			targets = (
 				02819A040B98D0A024843865 /* ConduitScrcpy */,
+				4144F8B9B0A8C96C25915C10 /* ConduitHelpers */,
 				F2F0EF9837007F3B2B0424C4 /* Conduit */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		100345A3ECEEAF35E66A2B5B /* Copy Swift Objective-C Interface Header */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(DERIVED_SOURCES_DIR)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)",
+			);
+			name = "Copy Swift Objective-C Interface Header";
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/include/$(PRODUCT_MODULE_NAME)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "ditto \"${SCRIPT_INPUT_FILE_0}\" \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+		};
 		511E3C5A6B1199304A78C97D /* Copy Swift Objective-C Interface Header */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -232,20 +328,38 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F04E65DA87A2928D229FB980 /* AlertsView.swift in Sources */,
 				52CF08F1D80929A6B6A967DB /* AppCatalogStore.swift in Sources */,
 				A7D2CE3CE3AF492C542415DA /* AppDelegate.swift in Sources */,
+				80F1D436D5964584A96DE6F7 /* AppEnvironment.swift in Sources */,
+				813A06F3F38715C44053CFAB /* AppsView.swift in Sources */,
 				70C73AB920A37B273075EE5E /* CameraController.swift in Sources */,
 				E27FEA7591BCE2A73C9E21F4 /* ClipboardController.swift in Sources */,
+				5FF089786A223B8507070776 /* FileBrowserStore.swift in Sources */,
+				9D631ABC0CFA5A41603C28BD /* FilesView.swift in Sources */,
 				E6D503476F043CE444F0214E /* FloatingToastController.swift in Sources */,
+				7F43AE16D1C097A5444D3ADD /* HomeView.swift in Sources */,
+				AEA75A07D0336D21FDEB6704 /* MirrorCameraView.swift in Sources */,
 				0D11671E414CAFAD89135B76 /* MountManager.swift in Sources */,
 				618420C051F7B023E86C94DE /* NotificationStore.swift in Sources */,
 				C7CADC64A9CD4EE7B873C732 /* PhoneAppLauncher.swift in Sources */,
 				3B641469434C6D991EAB1D79 /* ScrcpySessionManager.swift in Sources */,
 				61E74B3809E644A75B37E94C /* SessionSecretStore.swift in Sources */,
+				0A430EFB265DBF8B28B749BF /* SettingsView.swift in Sources */,
 				CE546329FE2F0099C8B3FD26 /* TelemetryStore.swift in Sources */,
 				E5A2745E862A92A1B284FDD1 /* TunnelModel.swift in Sources */,
+				2A0822358128EDE0731C59F5 /* WorkspaceView.swift in Sources */,
+				E3F45F5C81E1929326B94DD5 /* WorkspaceWindowController.swift in Sources */,
 				9957C401DEE0843B1BB73812 /* conduit_ffi.swift in Sources */,
 				0C1EDBC5578BDC4DE9EEFB4D /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FB1637468FD33FEE53441D84 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7FDAD23605FB7E0760117330 /* FormatHelpers.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -265,6 +379,11 @@
 			isa = PBXTargetDependency;
 			target = 02819A040B98D0A024843865 /* ConduitScrcpy */;
 			targetProxy = 6D67421CA15B88D4850B2204 /* PBXContainerItemProxy */;
+		};
+		60C49F0FBB5BBCFBC344FC95 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4144F8B9B0A8C96C25915C10 /* ConduitHelpers */;
+			targetProxy = FFF2024F56EEFADD01B9E458 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -378,6 +497,20 @@
 			};
 			name = Release;
 		};
+		447929CC89A827D76C9D2BBC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.conduit.ConduitHelpers;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
 		66B70804B4FD7053251E5DAB /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -443,6 +576,20 @@
 			};
 			name = Debug;
 		};
+		867E74D159F78D6C21664522 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.conduit.ConduitHelpers;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 		A4D19AFE2AF73B8F42101EE7 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -474,6 +621,15 @@
 			buildConfigurations = (
 				2A186E7FD5D0D3A0D25FA95C /* Debug */,
 				1CB75BEC0DAF9C904DD69A9C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		59B95DEE49CE6A2B34EC37C3 /* Build configuration list for PBXNativeTarget "ConduitHelpers" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				447929CC89A827D76C9D2BBC /* Debug */,
+				867E74D159F78D6C21664522 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

@@ -1,6 +1,7 @@
 package com.conduit.companion
 
 import android.Manifest
+import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Display
 import android.view.View
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -65,6 +67,22 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.displayId ?: Display.DEFAULT_DISPLAY
+        } else {
+            Display.DEFAULT_DISPLAY
+        }
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            val desktop = Intent(this, DesktopActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val opts = ActivityOptions.makeBasic()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                opts.setLaunchDisplayId(displayId)
+            }
+            startActivity(desktop, opts.toBundle())
+            finish()
+            return
+        }
         setContentView(R.layout.activity_main)
         serviceStatus = findViewById(R.id.service_status)
         clientStatus = findViewById(R.id.client_status)

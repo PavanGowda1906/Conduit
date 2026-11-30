@@ -9,16 +9,19 @@ let package = Package(
         .systemLibrary(name: "conduit_ffiFFI", path: "ConduitFFI"),
         // Pure scrcpy config / argument building (no I/O), unit-tested by `swift test`.
         .target(name: "ConduitScrcpy", path: "Conduit/Scrcpy"),
+        // Pure formatting / path helpers (no I/O), unit-tested by `swift test`.
+        .target(name: "ConduitHelpers", path: "Conduit/Helpers"),
         .executableTarget(
             name: "Conduit",
-            dependencies: ["conduit_ffiFFI", "ConduitScrcpy"],
+            dependencies: ["conduit_ffiFFI", "ConduitScrcpy", "ConduitHelpers"],
             path: "Conduit",
-            exclude: ["Info.plist", "Scrcpy"],
+            exclude: ["Info.plist", "Scrcpy", "Helpers"],
             linkerSettings: [
                 .linkedFramework("NetFS"),
                 .unsafeFlags(["-L", Context.packageDirectory + "/Libs", "-lconduit_ffi"]),
             ]
         ),
         .testTarget(name: "ConduitScrcpyTests", dependencies: ["ConduitScrcpy"], path: "Tests/ConduitScrcpyTests"),
+        .testTarget(name: "ConduitHelpersTests", dependencies: ["ConduitHelpers"], path: "Tests/ConduitHelpersTests"),
     ]
 )

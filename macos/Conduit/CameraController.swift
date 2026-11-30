@@ -32,10 +32,16 @@ final class CameraController {
     private var tunnelActive = false
     private var watching = false
     private var sensors: CameraSensors?
-    private var physicalDeg: UInt16 = 0
+    private(set) var physicalDeg: UInt16 = 0
     /// Options of the scrcpy process that is running right now.
     private var launched: ScrcpyCameraOptions?
     private var reconcileTask: Task<Void, Never>?
+    private var orientationDebounceTask: Task<Void, Never>?
+
+    private static let orientationDebounce: Duration = .milliseconds(500)
+    /// Caps high-MP camera sensors (e.g. 4080×3060 / 3264×2448) to 1920px so MediaCodec/VideoToolbox
+    /// stays on 16/32-aligned frames without encoder retries or torn first frames.
+    private static let defaultMaxSize = 1920
 
     /// Typical phone mounting, used until (or if) the phone answers `camera.sensors`.
     private static let fallbackSensors = CameraSensors(backOrientation: 90, frontOrientation: 270, hasBack: true, hasFront: true)
@@ -95,6 +101,7 @@ final class CameraController {
 
     func stop() {
         guard isRunning else { return }
+        orientationDebounceTask?.cancel()
         isRunning = false
         statusLine = ""
         onChange?()
@@ -105,13 +112,21 @@ final class CameraController {
     }
 
     func switchLens() {
-        let next = facing.toggled
+        setFacing(facing.toggled)
+    }
+
+    func setFacing(_ next: ScrcpyCameraFacing) {
+        guard next != facing else { return }
         if let s = sensors, !(next == .front ? s.hasFront : s.hasBack) {
             statusLine = "This phone has no \(next.rawValue) camera"
             onChange?()
             return
         }
         facing = next
+        if facing == .front && torch {
+            torch = false
+            return
+        }
         optionsChanged()
     }
 
@@ -144,9 +159,21 @@ final class CameraController {
         case .changed(let o):
             guard watching else { return } // late push after we stopped watching
             physicalDeg = o.physicalDeg
-            if isRunning && orientationMode == .auto { scheduleReconcile() }
+            onChange?()
+            if isRunning && orientationMode == .auto {
+                orientationDebounceTask?.cancel()
+                orientationDebounceTask = Task { [weak self] in
+                    try? await Task.sleep(for: Self.orientationDebounce)
+                    guard !Task.isCancelled, let self else { return }
+                    if self.isRunning && self.orientationMode == .auto {
+                        self.scheduleReconcile()
+                    }
+                }
+            }
         case .offline:
+            orientationDebounceTask?.cancel()
             watching = false
+            onChange?()
         }
     }
 
@@ -167,6 +194,7 @@ final class CameraController {
             let now = try await client.setCameraOrientationWatch(enabled: true)
             watching = true
             if let now { physicalDeg = now.physicalDeg }
+            onChange?()
         } catch {
             statusLine = "Auto orientation unavailable; using the last known orientation"
             onChange?()
@@ -199,8 +227,8 @@ final class CameraController {
                 physicalDeg: physicalDeg
             )
         }
-        return ScrcpyCameraOptions(facing: facing, aspectRatio: aspectRatio, zoom: zoom,
-                                   torch: torch && facing == .back, captureOrientation: orientation)
+        return ScrcpyCameraOptions(facing: facing, aspectRatio: aspectRatio, maxSize: Self.defaultMaxSize,
+                                   zoom: zoom, torch: torch && facing == .back, captureOrientation: orientation)
     }
 
     // MARK: Process reconciliation

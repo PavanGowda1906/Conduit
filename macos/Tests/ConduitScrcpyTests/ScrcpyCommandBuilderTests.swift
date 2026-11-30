@@ -91,6 +91,11 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertEqual(try args(.desktop(ScrcpyDesktopOptions(width: 2560, height: 1440, dpi: 200))), [
             "--new-display=2560x1440/200", "--keep-active", "--video-buffer=100", "--render-driver=metal",
         ])
+        XCTAssertEqual(
+            try args(.desktop(ScrcpyDesktopOptions(width: 1920, height: 1080, dpi: 160, startApp: "com.conduit.companion"))),
+            ["--new-display=1920x1080/160", "--start-app=com.conduit.companion", "--keep-active", "--video-buffer=100", "--render-driver=metal"]
+        )
+        XCTAssertThrowsError(try args(.desktop(ScrcpyDesktopOptions(startApp: "bad package"))))
         XCTAssertThrowsError(try args(.desktop(ScrcpyDesktopOptions(width: 10, height: 1080, dpi: 160))))
         XCTAssertThrowsError(try args(.desktop(ScrcpyDesktopOptions(dpi: 5000))))
     }
@@ -114,6 +119,13 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertTrue(a.contains("--camera-facing=front"))
         XCTAssertTrue(a.contains("--capture-orientation=270"))
         XCTAssertEqual(ScrcpyCameraFacing.front.toggled, .back)
+    }
+
+    func testCameraMaxSize() throws {
+        let o = ScrcpyCameraOptions(facing: .front, maxSize: 1920, captureOrientation: "270")
+        let a = try args(.camera(o))
+        XCTAssertTrue(a.contains("--max-size=1920"))
+        XCTAssertThrowsError(try args(.camera(ScrcpyCameraOptions(maxSize: 16))))
     }
 
     func testCameraValidation() {

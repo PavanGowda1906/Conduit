@@ -1,5 +1,6 @@
-import Foundation
+import AppKit
 import ConduitScrcpy
+import Foundation
 
 /// Independent scrcpy sessions (screen mirror, PC Mode, camera preview, one window per app).
 /// Each key owns at most one process, so stopping the camera never touches the screen mirror.
@@ -114,6 +115,17 @@ final class ScrcpySessionManager {
     /// device unplugged, launch error), with scrcpy's exit status and last error line.
     var onUnexpectedExit: ((ScrcpySessionKey, Int32, String?) -> Void)?
     var onChange: (() -> Void)?
+    private(set) var lastError: String?
+
+    var screenOptions: ScrcpyScreenOptions = .preset(.balanced) {
+        didSet { onChange?() }
+    }
+    var desktopOptions: ScrcpyDesktopOptions = ScrcpyDesktopOptions(startApp: "com.conduit.companion") {
+        didSet { onChange?() }
+    }
+    var selectedPreset: ScrcpyQualityPreset? = .balanced {
+        didSet { onChange?() }
+    }
 
     private struct Session {
         let process: ScrcpyProcess
@@ -127,7 +139,7 @@ final class ScrcpySessionManager {
     let adbPath: String? = TunnelModel.locateADB()
 
     /// Grace period after exit so the phone's camera HAL is released before a relaunch.
-    private static let settleDelay: Duration = .milliseconds(350)
+    private static let settleDelay: Duration = .milliseconds(600)
 
     static func locateScrcpy() -> String? {
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
@@ -154,6 +166,7 @@ final class ScrcpySessionManager {
         } catch let e as ScrcpyConfigError {
             throw LaunchError.invalidConfig(e)
         }
+        lastError = nil
         launching[key] = false
         onChange?()
         let env = Self.environment(adbPath: adbPath)
@@ -164,13 +177,28 @@ final class ScrcpySessionManager {
             }
         } catch {
             launching[key] = nil
+            lastError = error.localizedDescription
             onChange?()
             throw error
         }
         let cancelled = launching.removeValue(forKey: key) ?? false
         sessions[key] = Session(process: proc, stopping: cancelled)
         // A stop request arrived while spawning: honour it now.
-        if cancelled { proc.process.terminate() }
+        if cancelled {
+            proc.process.terminate()
+        } else {
+            let pid = proc.pid
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                if let app = NSRunningApplication(processIdentifier: pid) {
+                    if #available(macOS 14.0, *) {
+                        app.activate()
+                    } else {
+                        app.activate(options: .activateIgnoringOtherApps)
+                    }
+                }
+            }
+        }
         onChange?()
     }
 
@@ -237,7 +265,12 @@ final class ScrcpySessionManager {
             return
         }
         sessions[key] = nil
-        onUnexpectedExit?(key, proc.exit.exitStatus ?? -1, proc.stderrTail.summary)
+        let status = proc.exit.exitStatus ?? -1
+        let summary = proc.stderrTail.summary
+        if status != 0 {
+            lastError = summary ?? "scrcpy exited with status \(status)"
+        }
+        onUnexpectedExit?(key, status, summary)
         onChange?()
     }
 
@@ -245,8 +278,9 @@ final class ScrcpySessionManager {
 
     nonisolated private static func environment(adbPath: String?) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
-        // No Dock icon / app activation for the SDL window process.
-        env["SDL_MAC_BACKGROUND_APP"] = "1"
+        // SDL3 leaves unbundled processes at NSApplicationActivationPolicyProhibited when
+        // SDL_MAC_BACKGROUND_APP=1, which hides scrcpy windows behind other apps and blocks focus.
+        env.removeValue(forKey: "SDL_MAC_BACKGROUND_APP")
         if let adbPath { env["ADB"] = adbPath }
         let extra = ["/opt/homebrew/bin", "/usr/local/bin"]
         let path = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"

@@ -9,6 +9,7 @@ final class NotificationStore {
     /// `nil` until the phone has answered once.
     private(set) var listenerBound: Bool?
     private(set) var permissions: PermissionsState?
+    private(set) var isRefreshingPermissions = false
     var onChange: (() -> Void)?
 
     var floatingAlertsEnabled: Bool {
@@ -101,16 +102,20 @@ final class NotificationStore {
         onChange?()
     }
 
-    private func refreshPermissions() {
+    func refreshPermissions() {
         guard let client else { return }
+        isRefreshingPermissions = true
+        onChange?()
         Task { [weak self] in
             let p = try? await client.getPermissions()
-            self?.permissions = p
-            self?.onChange?()
+            guard let self else { return }
+            self.permissions = p
+            self.isRefreshingPermissions = false
+            self.onChange?()
         }
     }
 
-    // MARK: Test alert
+    // MARK: Test alert & inbox management
 
     func showTestAlert() {
         let title = "Test alert"
@@ -131,7 +136,41 @@ final class NotificationStore {
                 NotificationActionItem(index: 1, title: "Mark as read", hasReply: false),
             ]
         )
-        toasts.show(item)
+        active[item.key] = item
+        if floatingAlertsEnabled { toasts.show(item) }
+        onChange?()
+    }
+
+    func copyConcealedOTP(_ otp: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        pb.declareTypes([.string, concealed], owner: nil)
+        pb.setString(otp, forType: .string)
+        pb.setString("", forType: concealed)
+    }
+
+    func clearAll() async -> String? {
+        toasts.dismissAll()
+        let testKeys = active.keys.filter { $0.hasPrefix(Self.testKeyPrefix) }
+        for k in testKeys { active.removeValue(forKey: k) }
+
+        let clearable = active.values.filter { !$0.isOngoing && !$0.key.hasPrefix(Self.testKeyPrefix) }
+        var firstError: String?
+        if let client {
+            for item in clearable {
+                do {
+                    try await client.dismissNotification(key: item.key)
+                    active.removeValue(forKey: item.key)
+                } catch {
+                    if firstError == nil { firstError = Self.message(for: error) }
+                }
+            }
+        } else {
+            active.removeAll()
+        }
+        onChange?()
+        return firstError
     }
 
     private static func message(for error: Error) -> String {
@@ -179,7 +218,13 @@ extension NotificationStore: ToastActionHandler {
     }
 
     func toastDismissOnPhone(key: String) async -> String? {
-        await perform(key) { try await $0.dismissNotification(key: key) }
+        if key.hasPrefix(Self.testKeyPrefix) {
+            active.removeValue(forKey: key)
+            toasts.dismiss(key: key)
+            onChange?()
+            return nil
+        }
+        return await perform(key) { try await $0.dismissNotification(key: key) }
     }
 
     func toastOpenOnPhone(package: String) async -> String? {

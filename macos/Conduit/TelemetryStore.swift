@@ -57,14 +57,19 @@ final class TelemetryStore {
         guard let b = battery else { return "Phone battery: —" }
         var line = "Phone battery: \(b.levelPct)%"
         if b.isCharging {
-            switch b.chargeSource {
-            case .wireless: line += " (charging, wireless)"
-            case .ac: line += " (charging, AC)"
-            case .usb: line += " (charging, USB)"
-            case .none: line += " (charging)"
-            }
+            let source = Self.chargeSourceLabel(b.chargeSource)
+            line += source.isEmpty ? " (charging)" : " (charging, \(source))"
         }
         return line
+    }
+
+    static func chargeSourceLabel(_ source: ChargeSource) -> String {
+        switch source {
+        case .wireless: return "wireless"
+        case .ac: return "AC"
+        case .usb: return "USB"
+        case .none: return ""
+        }
     }
 
     var nowPlayingLine: String {
@@ -75,6 +80,7 @@ final class TelemetryStore {
     var hasMedia: Bool { media?.available == true }
     var isPlaying: Bool { media?.isPlaying == true }
     var canNext: Bool { media?.canNext == true }
+    var canPrev: Bool { media?.canPrev == true }
 
     // MARK: Actions
 
@@ -83,6 +89,30 @@ final class TelemetryStore {
     }
 
     func next() { send { try await $0.mediaControl(action: .next) } }
+
+    func prev() { send { try await $0.mediaControl(action: .prev) } }
+
+    func answerCall() { send { try await $0.callControl(action: .answer) } }
+
+    func endCall() { send { try await $0.callControl(action: .end) } }
+
+    func refreshWithArtwork() {
+        guard let client else { return }
+        Task { [weak self] in
+            do {
+                let info = try await client.getTelemetry(includeArtwork: true)
+                guard let self else { return }
+                self.battery = info.battery
+                self.media = info.media
+                self.call = info.call
+                self.isRinging = info.isRingingPhone
+                self.lastError = nil
+                self.onChange?()
+            } catch {
+                self?.setError(Self.message(for: error))
+            }
+        }
+    }
 
     func toggleRing() {
         let ringing = isRinging
