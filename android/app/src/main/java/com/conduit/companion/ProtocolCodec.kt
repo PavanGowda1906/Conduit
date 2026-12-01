@@ -36,17 +36,25 @@ object ProtocolCodec {
     const val HEADER_LEN = 12
     /** Fits an 8 MiB clipboard image plus its MIME type; matches Rust `MAX_PAYLOAD`. */
     const val MAX_PAYLOAD = 9 * 1024 * 1024
+    /** Post-auth wire payload ceiling: plaintext plus the Poly1305 tag. */
+    const val MAX_WIRE_PAYLOAD = MAX_PAYLOAD + AeadSession.TAG_LEN
 
     fun encode(frame: Frame): ByteArray {
         if (frame.payload.size > MAX_PAYLOAD) throw ProtocolException("payload too large")
-        val buf = ByteBuffer.allocate(HEADER_LEN + frame.payload.size).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putShort(MAGIC.toShort())
-        buf.put(frame.flags.toByte())
-        buf.put(frame.kind.code.toByte())
-        buf.putInt(frame.streamId.toInt())
-        buf.putInt(frame.payload.size)
-        buf.put(frame.payload)
-        return buf.array()
+        val head = headerBytes(frame.flags, frame.kind, frame.streamId, frame.payload.size)
+        return head + frame.payload
+    }
+
+    /** Builds the exact 12-byte wire header. Encrypted frames pass `plaintext + 16`. */
+    fun headerBytes(flags: Int, kind: FrameKind, streamId: Long, payloadLen: Int): ByteArray {
+        if (payloadLen < 0 || payloadLen > MAX_WIRE_PAYLOAD) throw ProtocolException("payload too large")
+        val head = ByteBuffer.allocate(HEADER_LEN).order(ByteOrder.LITTLE_ENDIAN)
+        head.putShort(MAGIC.toShort())
+        head.put(flags.toByte())
+        head.put(kind.code.toByte())
+        head.putInt(streamId.toInt())
+        head.putInt(payloadLen)
+        return head.array()
     }
 
     fun writeFrame(out: OutputStream, frame: Frame) {
@@ -54,23 +62,66 @@ object ProtocolCodec {
         out.flush()
     }
 
-    /** Writes one frame whose payload is the concatenation of [parts], without joining them first. */
+    /** Writes one encrypted post-auth frame. */
+    fun writeEncrypted(out: OutputStream, session: AeadSession, frame: Frame) {
+        out.write(session.sealFrame(frame))
+        out.flush()
+    }
+
+    /** Writes one encrypted frame whose payload is the concatenation of [parts]. */
+    fun writeEncryptedParts(
+        out: OutputStream,
+        session: AeadSession,
+        kind: FrameKind,
+        streamId: Long,
+        parts: List<ByteArray>,
+    ) {
+        out.write(session.sealFrameParts(kind, streamId, parts))
+        out.flush()
+    }
+
+    /** Writes one plaintext frame (handshake only). */
     fun writeFrameParts(out: OutputStream, kind: FrameKind, streamId: Long, parts: List<ByteArray>) {
         val len = parts.sumOf { it.size.toLong() }
         if (len > MAX_PAYLOAD) throw ProtocolException("payload too large")
-        val head = ByteBuffer.allocate(HEADER_LEN).order(ByteOrder.LITTLE_ENDIAN)
-        head.putShort(MAGIC.toShort())
-        head.put(0)
-        head.put(kind.code.toByte())
-        head.putInt(streamId.toInt())
-        head.putInt(len.toInt())
-        out.write(head.array())
+        out.write(headerBytes(0, kind, streamId, len.toInt()))
         for (p in parts) out.write(p)
         out.flush()
     }
 
-    /** Reads one frame; [maxPayload] bounds allocation (use a small cap before auth completes). */
+    /** Reads one plaintext frame; [maxPayload] bounds allocation (use a small cap before auth). */
     fun readFrame(input: InputStream, maxPayload: Int = MAX_PAYLOAD): Frame {
+        val h = readHead(input)
+        if (h.len > maxPayload || h.len > MAX_PAYLOAD) throw ProtocolException("payload too large")
+        val payload = ByteArray(h.len)
+        readFully(input, payload)
+        return Frame(h.kind, h.streamId, payload, h.flags)
+    }
+
+    /** Reads one post-auth frame and authenticates it. */
+    fun readEncrypted(
+        input: InputStream,
+        session: AeadSession,
+        maxPayload: Int = MAX_PAYLOAD,
+    ): Frame {
+        val h = readHead(input)
+        if (h.len > maxPayload + AeadSession.TAG_LEN || h.len > MAX_WIRE_PAYLOAD) {
+            throw ProtocolException("payload too large")
+        }
+        val payload = ByteArray(h.len)
+        readFully(input, payload)
+        return session.openFrame(h.raw, payload)
+    }
+
+    private class Head(
+        val raw: ByteArray,
+        val flags: Int,
+        val kind: FrameKind,
+        val streamId: Long,
+        val len: Int,
+    )
+
+    private fun readHead(input: InputStream): Head {
         val head = ByteArray(HEADER_LEN)
         readFully(input, head)
         val buf = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
@@ -80,10 +131,8 @@ object ProtocolCodec {
         val kind = FrameKind.fromCode(buf.get().toInt() and 0xFF)
         val streamId = buf.int.toLong() and 0xFFFFFFFFL
         val len = buf.int
-        if (len < 0 || len > maxPayload || len > MAX_PAYLOAD) throw ProtocolException("payload too large")
-        val payload = ByteArray(len)
-        readFully(input, payload)
-        return Frame(kind, streamId, payload, flags)
+        if (len < 0 || len > MAX_WIRE_PAYLOAD) throw ProtocolException("payload too large")
+        return Head(head, flags, kind, streamId, len)
     }
 
     private fun readFully(input: InputStream, dst: ByteArray) {
@@ -98,7 +147,8 @@ object ProtocolCodec {
 
 /** Server side of the mutual challenge-response handshake (see Rust `auth.rs`). */
 object Auth {
-    const val VERSION = 1
+    /** Bumped to 2 when post-auth AEAD encryption became mandatory. */
+    const val VERSION = 2
     const val NONCE_LEN = 16
     const val MAC_LEN = 32
     const val FLAG_PROOF = 0x01
@@ -125,6 +175,8 @@ object Auth {
     fun errFrame(code: Int) = Frame(FrameKind.AuthErr, 0, byteArrayOf(code.toByte()))
 }
 
+class ServerAuthResult(val reply: Frame, val aead: AeadSession)
+
 class ServerHandshake(private val secret: ByteArray, private val serverNonce: ByteArray) {
     private var clientNonce: ByteArray? = null
 
@@ -145,8 +197,8 @@ class ServerHandshake(private val secret: ByteArray, private val serverNonce: By
         return Frame(FrameKind.AuthChallenge, 0, serverNonce)
     }
 
-    /** Verifies the client proof in constant time; returns the AUTH_OK frame. */
-    fun onProof(frame: Frame): Frame {
+    /** Verifies the client proof in constant time; returns AUTH_OK plus the AEAD session. */
+    fun onProof(frame: Frame): ServerAuthResult {
         val cn = clientNonce
         if (cn == null || frame.kind != FrameKind.AuthHello || frame.flags and Auth.FLAG_PROOF == 0) {
             throw AuthException(Auth.ERR_MALFORMED, "unexpected frame")
@@ -154,7 +206,10 @@ class ServerHandshake(private val secret: ByteArray, private val serverNonce: By
         if (frame.payload.size != Auth.MAC_LEN) throw AuthException(Auth.ERR_MALFORMED, "bad proof")
         val expected = Auth.clientProof(secret, cn, serverNonce)
         if (!MessageDigest.isEqual(expected, frame.payload)) throw AuthException(Auth.ERR_BAD_PROOF, "bad proof")
-        return Frame(FrameKind.AuthOk, 0, Auth.serverProof(secret, cn, serverNonce))
+        return ServerAuthResult(
+            Frame(FrameKind.AuthOk, 0, Auth.serverProof(secret, cn, serverNonce)),
+            AeadSession.derive(secret, cn, serverNonce, AeadRole.SERVER),
+        )
     }
 }
 

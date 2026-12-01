@@ -8,13 +8,17 @@
 //! ```
 //! The secret never crosses the wire; both sides prove possession of it.
 
+use crate::aead::{derive_session_keys, Role, SessionCipher};
 use crate::error::ProtocolError;
 use crate::frame::{Frame, FrameKind};
 use crate::wire::Reader;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use zeroize::Zeroize;
 
-pub const PROTOCOL_VERSION: u8 = 1;
+/// Bumped to 2 when post-auth AEAD encryption became mandatory. Peers running the old plaintext
+/// protocol are rejected during `AUTH_HELLO` instead of failing later on garbled frames.
+pub const PROTOCOL_VERSION: u8 = 2;
 pub const NONCE_LEN: usize = 16;
 pub const MAC_LEN: usize = 32;
 /// Flag on the second `AUTH_HELLO` marking it as the proof message.
@@ -81,6 +85,9 @@ fn check_secret(secret: &[u8]) -> Result<(), ProtocolError> {
 fn peer_error_or(frame: &Frame, expected: FrameKind) -> Result<(), ProtocolError> {
     if frame.kind == FrameKind::AuthErr {
         let code = frame.payload.first().copied().unwrap_or(0);
+        if code == AuthErrorCode::BadVersion as u8 {
+            return Err(ProtocolError::ProtocolMismatch);
+        }
         return Err(ProtocolError::PeerRejected(code));
     }
     if frame.kind != expected {
@@ -120,13 +127,21 @@ impl ClientHandshake {
         Ok(Frame::new(FrameKind::AuthHello, 0, proof.to_vec()).with_flags(FLAG_PROOF))
     }
 
-    pub fn on_ok(&self, frame: &Frame) -> Result<(), ProtocolError> {
+    /// Verifies the server proof and, on success, returns the established AEAD session.
+    pub fn on_ok(&self, frame: &Frame) -> Result<SessionCipher, ProtocolError> {
         peer_error_or(frame, FrameKind::AuthOk)?;
         let sn = self.sn.ok_or(ProtocolError::UnexpectedFrame)?;
         let got = <[u8; MAC_LEN]>::try_from(frame.payload.as_slice())
             .map_err(|_| ProtocolError::Malformed("bad AUTH_OK length"))?;
         mac(&self.secret, CTX_S2C, &self.cn, &sn)?
-            .verify_slice(&got).map_err(|_| ProtocolError::AuthFailed)
+            .verify_slice(&got).map_err(|_| ProtocolError::AuthFailed)?;
+        derive_session_keys(&self.secret, &self.cn, &sn, Role::Client)
+    }
+}
+
+impl Drop for ClientHandshake {
+    fn drop(&mut self) {
+        self.secret.zeroize();
     }
 }
 
@@ -158,8 +173,9 @@ impl ServerHandshake {
         Ok(Frame::new(FrameKind::AuthChallenge, 0, self.sn.to_vec()))
     }
 
-    /// Verifies the client proof (constant time) and returns the `AUTH_OK` frame.
-    pub fn on_proof(&mut self, frame: &Frame) -> Result<Frame, ProtocolError> {
+    /// Verifies the client proof (constant time) and returns the `AUTH_OK` frame plus the
+    /// established AEAD session. The caller must write `AUTH_OK` before switching to AEAD mode.
+    pub fn on_proof(&mut self, frame: &Frame) -> Result<(Frame, SessionCipher), ProtocolError> {
         if frame.kind != FrameKind::AuthHello || frame.flags & FLAG_PROOF == 0 {
             return Err(ProtocolError::UnexpectedFrame);
         }
@@ -170,7 +186,8 @@ impl ServerHandshake {
             .verify_slice(&got)
             .map_err(|_| ProtocolError::AuthFailed)?;
         let ok = server_proof(&self.secret, &cn, &self.sn)?;
-        Ok(Frame::new(FrameKind::AuthOk, 0, ok.to_vec()))
+        let cipher = derive_session_keys(&self.secret, &cn, &self.sn, Role::Server)?;
+        Ok((Frame::new(FrameKind::AuthOk, 0, ok.to_vec()), cipher))
     }
 
     /// Frame to send to the peer when a handshake step failed.
@@ -180,6 +197,12 @@ impl ServerHandshake {
             ProtocolError::AuthFailed => AuthErrorCode::BadProof,
             _ => AuthErrorCode::Malformed,
         })
+    }
+}
+
+impl Drop for ServerHandshake {
+    fn drop(&mut self) {
+        self.secret.zeroize();
     }
 }
 
@@ -197,7 +220,7 @@ mod tests {
         let mut s = ServerHandshake::new(SECRET, SN).unwrap();
         let challenge = s.on_hello(&hello).unwrap();
         let proof = c.on_challenge(&challenge).unwrap();
-        let ok = s.on_proof(&proof).unwrap();
+        let (ok, _server_cipher) = s.on_proof(&proof).unwrap();
         c.on_ok(&ok).unwrap();
     }
 
@@ -207,9 +230,11 @@ mod tests {
         let mut s = ServerHandshake::new(SECRET, SN).unwrap();
         let challenge = s.on_hello(&hello).unwrap();
         let proof = c.on_challenge(&challenge).unwrap();
-        let err = s.on_proof(&proof).unwrap_err();
-        assert_eq!(err, ProtocolError::AuthFailed);
-        assert_eq!(ServerHandshake::reject_frame(&err).payload, vec![2]);
+        assert!(matches!(s.on_proof(&proof), Err(ProtocolError::AuthFailed)));
+        assert_eq!(
+            ServerHandshake::reject_frame(&ProtocolError::AuthFailed).payload,
+            vec![2]
+        );
     }
 
     #[test]
@@ -221,7 +246,36 @@ mod tests {
         // impostor cannot verify the proof, so it fabricates an OK
         let fake = Frame::new(FrameKind::AuthOk, 0, vec![0; MAC_LEN]);
         assert!(s.on_proof(&proof).is_err());
-        assert_eq!(c.on_ok(&fake), Err(ProtocolError::AuthFailed));
+        assert!(matches!(c.on_ok(&fake), Err(ProtocolError::AuthFailed)));
+    }
+
+    #[test]
+    fn old_peer_is_reported_as_a_protocol_mismatch() {
+        let (mut c, _) = ClientHandshake::start(SECRET, CN).unwrap();
+        let err = c.on_challenge(&auth_err_frame(AuthErrorCode::BadVersion)).unwrap_err();
+        assert_eq!(err, ProtocolError::ProtocolMismatch);
+
+        // A version-1 client is rejected during AUTH_HELLO with the BadVersion code.
+        let mut s = ServerHandshake::new(SECRET, SN).unwrap();
+        let mut payload = vec![1u8];
+        payload.extend_from_slice(&CN);
+        let err = s.on_hello(&Frame::new(FrameKind::AuthHello, 0, payload)).unwrap_err();
+        assert_eq!(err, ProtocolError::UnsupportedVersion(1));
+        assert_eq!(ServerHandshake::reject_frame(&err).payload, vec![1]);
+    }
+
+    #[test]
+    fn handshake_establishes_matching_directional_ciphers() {
+        let (mut c, hello) = ClientHandshake::start(SECRET, CN).unwrap();
+        let mut s = ServerHandshake::new(SECRET, SN).unwrap();
+        let challenge = s.on_hello(&hello).unwrap();
+        let proof = c.on_challenge(&challenge).unwrap();
+        let (ok, mut server) = s.on_proof(&proof).unwrap();
+        let mut client = c.on_ok(&ok).unwrap();
+        let wire = client.encrypt_frame(&Frame::ping(1)).unwrap();
+        let head: [u8; crate::HEADER_LEN] = wire[..crate::HEADER_LEN].try_into().unwrap();
+        let got = server.decrypt_frame(&head, &wire[crate::HEADER_LEN..]).unwrap();
+        assert_eq!(got.kind, FrameKind::Ping);
     }
 
     #[test]

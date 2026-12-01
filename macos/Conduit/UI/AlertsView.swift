@@ -1,115 +1,255 @@
 import SwiftUI
 
-/// Live notification inbox backed by `NotificationStore`.
+/// Live notification inbox matching `Conduit — Alerts`: OTP 1-click Copy pills, inline Reply,
+/// custom notification actions, Open on Phone, Dismiss, Floating Alerts & Sensitive App toggles.
 /// Notification titles, bodies, and OTPs remain in memory only and are never logged or written to disk.
 struct AlertsView: View {
     @EnvironmentObject private var env: AppEnvironment
+    @Environment(\.conduitPalette) private var palette
 
+    enum Filter: String, CaseIterable {
+        case all = "All"
+        case otp = "OTP"
+        case replyable = "Replyable"
+        case ongoing = "Ongoing"
+    }
+
+    @State private var filter: Filter = .all
+    @State private var searchText = ""
     @State private var statusBanner: String?
 
-    private var sortedNotifications: [NotificationItem] {
+    private var allSorted: [NotificationItem] {
         env.notifications.active.values.sorted {
             if $0.postTimeMs != $1.postTimeMs { return $0.postTimeMs > $1.postTimeMs }
             return $0.key < $1.key
         }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-            Divider()
-            if let statusBanner {
-                bannerView(statusBanner)
-                Divider()
+    private var filteredNotifications: [NotificationItem] {
+        allSorted.filter { item in
+            switch filter {
+            case .all: break
+            case .otp:
+                guard item.otp != nil, !item.redacted else { return false }
+            case .replyable:
+                guard item.actions.contains(where: { $0.hasReply }) else { return false }
+            case .ongoing:
+                guard item.isOngoing else { return false }
             }
-            content
+            if !searchText.isEmpty {
+                let q = searchText.lowercased()
+                let appMatch = item.appLabel.lowercased().contains(q) || item.package.lowercased().contains(q)
+                let contentMatch = !item.redacted && (item.title.lowercased().contains(q) || item.text.lowercased().contains(q))
+                return appMatch || contentMatch
+            }
+            return true
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Toolbar
+    var body: some View {
+        VStack(spacing: ConduitTheme.spaceMd) {
+            controlHeaderCard
 
-    @ViewBuilder
-    private var toolbar: some View {
-        HStack(spacing: 12) {
-            Toggle("Floating Alerts", isOn: Binding(
-                get: { env.notifications.floatingAlertsEnabled },
-                set: { env.notifications.floatingAlertsEnabled = $0 }
-            ))
-            Toggle("Hide Sensitive Apps", isOn: Binding(
-                get: { env.notifications.hideSensitiveApps },
-                set: { env.notifications.hideSensitiveApps = $0 }
-            ))
-            .help("Hide content from banking, wallet, authenticator, and password-manager apps.")
-
-            Spacer()
-
-            Button("Test Alert") {
-                env.notifications.showTestAlert()
-            }
-            .controlSize(.small)
-
-            Button("Clear All") {
-                Task {
-                    statusBanner = await env.notifications.clearAll()
+            if let statusBanner {
+                ConduitBanner(message: statusBanner, tone: .info, actionTitle: "Dismiss") {
+                    self.statusBanner = nil
                 }
             }
-            .controlSize(.small)
-            .disabled(sortedNotifications.isEmpty)
+
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(ConduitTheme.spaceXl)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Control Header
+
+    @ViewBuilder
+    private var controlHeaderCard: some View {
+        ConduitCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ConduitSearchField(
+                        placeholder: "Filter alerts…",
+                        text: $searchText,
+                        minWidth: 110,
+                        maxWidth: 250
+                    )
+
+                    StatusPill(
+                        text: compactStatusLabel,
+                        dotColor: listenerDotColor,
+                        tint: listenerDotColor
+                    )
+                    .help(env.notifications.statusLine)
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        env.notifications.showTestAlert()
+                    } label: {
+                        Label("Test Alert", systemImage: "bell.badge")
+                    }
+                    .buttonStyle(ConduitButtonStyle(variant: .secondary, compact: true))
+
+                    Button {
+                        Task { statusBanner = await env.notifications.clearAll() }
+                    } label: {
+                        Label("Clear All", systemImage: "checkmark.circle")
+                    }
+                    .buttonStyle(ConduitButtonStyle(variant: .destructive, compact: true))
+                    .disabled(allSorted.isEmpty)
+                }
+
+                Divider().overlay(palette.borderHairline)
+
+                FlowRowLayout(spacing: 8, rowSpacing: 8) {
+                    ForEach(Filter.allCases, id: \.self) { f in
+                        filterPill(f)
+                    }
+
+                    Toggle("Floating Alerts", isOn: Binding(
+                        get: { env.notifications.floatingAlertsEnabled },
+                        set: { env.notifications.floatingAlertsEnabled = $0 }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(ConduitTheme.bodySubtext)
+                    .fixedSize()
+                    .padding(.leading, 6)
+
+                    Toggle("Hide Sensitive", isOn: Binding(
+                        get: { env.notifications.hideSensitiveApps },
+                        set: { env.notifications.hideSensitiveApps = $0 }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(ConduitTheme.bodySubtext)
+                    .fixedSize()
+                    .help("Hide content from banking, wallet, authenticator, and password-manager apps.")
+                }
+            }
+        }
     }
 
     @ViewBuilder
-    private func bannerView(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "info.circle")
-                .foregroundStyle(.secondary)
-            Text(message)
-                .font(.caption)
-            Spacer()
-            Button("Dismiss") { statusBanner = nil }
-                .controlSize(.small)
-                .buttonStyle(.borderless)
+    private func filterPill(_ f: Filter) -> some View {
+        let count = countForFilter(f)
+        let selected = filter == f
+        Button {
+            filter = f
+        } label: {
+            HStack(spacing: 5) {
+                Text(f.rawValue)
+                    .font(ConduitTheme.labelCaption.weight(selected ? .semibold : .medium))
+                Text("\(count)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.white.opacity(selected ? 0.22 : 0.09), in: Capsule())
+            }
+            .foregroundStyle(selected ? palette.accentForeground : palette.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(height: ConduitTheme.compactControlHeight)
+            .background(
+                selected ? palette.accent : Color.white.opacity(0.05),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().strokeBorder(selected ? Color.white.opacity(0.20) : palette.borderHairline, lineWidth: 0.75)
+            )
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color.secondary.opacity(0.08))
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
+
+    private func countForFilter(_ f: Filter) -> Int {
+        switch f {
+        case .all: return allSorted.count
+        case .otp: return allSorted.filter { $0.otp != nil && !$0.redacted }.count
+        case .replyable: return allSorted.filter { $0.actions.contains(where: { $0.hasReply }) }.count
+        case .ongoing: return allSorted.filter(\.isOngoing).count
+        }
+    }
+
+    private var compactStatusLabel: String {
+        switch env.notifications.listenerBound {
+        case .none: return "Waiting for Phone"
+        case .some(true): return "Listener Active · \(allSorted.count)"
+        case .some(false):
+            if env.notifications.permissions?.notificationListenerGranted == false {
+                return "Access Not Granted"
+            }
+            return "Listener Disconnected"
+        }
+    }
+
+    private var listenerDotColor: Color {
+        switch env.notifications.listenerBound {
+        case .some(true): return palette.accent
+        case .some(false): return ConduitTheme.systemOrange
+        case .none: return palette.textTertiary
+        }
     }
 
     // MARK: - Content
 
     @ViewBuilder
     private var content: some View {
-        if sortedNotifications.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "bell.slash")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                Text("No Active Notifications")
-                    .font(.headline)
-                Text(env.tunnel.state == .active ? env.notifications.statusLine : "Connect your phone to receive live alerts.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            List {
-                ForEach(sortedNotifications, id: \.key) { item in
-                    NotificationRowView(item: item) { msg in
-                        statusBanner = msg
+        if filteredNotifications.isEmpty {
+            ConduitCard {
+                ConduitEmptyState(
+                    icon: allSorted.isEmpty ? "bell.slash" : "line.3.horizontal.decrease.circle",
+                    title: emptyTitle,
+                    message: emptyMessage,
+                    actionTitle: allSorted.isEmpty && env.tunnel.state == .disconnected ? "Connect Phone" : (filter != .all ? "Show All Alerts" : nil)
+                ) {
+                    if allSorted.isEmpty && env.tunnel.state == .disconnected {
+                        env.tunnel.connect()
+                    } else {
+                        filter = .all
+                        searchText = ""
                     }
-                    .padding(.vertical, 4)
                 }
             }
-            .listStyle(.inset)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(filteredNotifications, id: \.key) { item in
+                        NotificationCardRow(item: item) { msg in
+                            statusBanner = msg
+                        }
+                    }
+                }
+                .padding(.bottom, 8)
+            }
         }
+    }
+
+    private var emptyTitle: String {
+        if allSorted.isEmpty { return "No Active Notifications" }
+        switch filter {
+        case .all: return "No Matching Alerts"
+        case .otp: return "No OTP Alerts"
+        case .replyable: return "No Replyable Alerts"
+        case .ongoing: return "No Ongoing Alerts"
+        }
+    }
+
+    private var emptyMessage: String {
+        if allSorted.isEmpty {
+            return env.tunnel.state == .active
+                ? env.notifications.statusLine
+                : "Connect your phone to receive live alerts, inline replies, and 1-click OTP pills."
+        }
+        return "No active notifications match this filter. Clear the filter to view all alerts."
     }
 }
 
-private struct NotificationRowView: View {
+private struct NotificationCardRow: View {
     @EnvironmentObject private var env: AppEnvironment
+    @Environment(\.conduitPalette) private var palette
 
     let item: NotificationItem
     let onError: (String?) -> Void
@@ -120,103 +260,135 @@ private struct NotificationRowView: View {
     @State private var copiedOTP = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(item.appLabel.isEmpty ? item.package : item.appLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                if item.isOngoing {
-                    Text("Ongoing")
-                        .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(Self.timeFormatter.string(from: Date(timeIntervalSince1970: Double(item.postTimeMs) / 1000)))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
+        let hasOTP = item.otp != nil && !item.redacted
+        ConduitCard(
+            borderColor: hasOTP ? palette.accentSecondary.opacity(0.4) : nil,
+            padding: 14
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    StatusPill(
+                        text: item.appLabel.isEmpty ? item.package : item.appLabel,
+                        icon: item.redacted ? "lock.shield.fill" : "app.badge",
+                        tint: item.redacted ? ConduitTheme.systemOrange : palette.accent
+                    )
 
-            if item.redacted {
-                Text("Hidden for privacy")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Text("Content from this app is not shown on the Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            } else {
-                if !item.title.isEmpty {
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                }
-                if !item.text.isEmpty {
-                    Text(item.text)
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack(spacing: 8) {
-                if let otp = item.otp, !item.redacted {
-                    Button {
-                        env.notifications.copyConcealedOTP(otp)
-                        copiedOTP = true
-                    } label: {
-                        Label(copiedOTP ? "Copied \(otp)" : "Copy \(otp)", systemImage: copiedOTP ? "checkmark" : "key.fill")
+                    if item.isOngoing {
+                        StatusPill(text: "Ongoing", tint: palette.textSecondary)
                     }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
-                }
-
-                if item.actions.contains(where: { $0.hasReply }) {
-                    Button(showingReply ? "Cancel Reply" : "Reply") {
-                        showingReply.toggle()
+                    if hasOTP {
+                        StatusPill(text: "OTP Detected", icon: "key.fill", tint: palette.accentSecondary)
                     }
-                    .controlSize(.small)
-                    .disabled(busy)
+
+                    Spacer()
+
+                    Text(Self.timeFormatter.string(from: Date(timeIntervalSince1970: Double(item.postTimeMs) / 1000)))
+                        .font(ConduitTheme.metricMono)
+                        .foregroundStyle(palette.textTertiary)
+                        .monospacedDigit()
                 }
 
-                ForEach(item.actions.filter { !$0.hasReply }, id: \.index) { action in
-                    Button(action.title) {
-                        run {
-                            await env.notifications.toastInvoke(key: item.key, index: action.index)
+                if item.redacted {
+                    ConduitInsetWell(padding: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "eye.slash.fill")
+                                .foregroundStyle(ConduitTheme.systemOrange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Hidden for privacy")
+                                    .font(ConduitTheme.bodyMedium)
+                                    .foregroundStyle(palette.textPrimary)
+                                Text("Content from this sensitive app is not shown on the Mac.")
+                                    .font(ConduitTheme.bodySubtext)
+                                    .foregroundStyle(palette.textSecondary)
+                            }
                         }
                     }
-                    .controlSize(.small)
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if !item.title.isEmpty {
+                            Text(item.title)
+                                .font(ConduitTheme.headlineSm)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        if !item.text.isEmpty {
+                            Text(item.text)
+                                .font(ConduitTheme.bodyDefault)
+                                .lineSpacing(2)
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                    }
+                }
+
+                FlowRowLayout(spacing: 8, rowSpacing: 8) {
+                    if let otp = item.otp, !item.redacted {
+                        Button {
+                            env.notifications.copyConcealedOTP(otp)
+                            copiedOTP = true
+                        } label: {
+                            Label(copiedOTP ? "Copied \(otp)" : "Copy \(otp)", systemImage: copiedOTP ? "checkmark" : "key.fill")
+                        }
+                        .buttonStyle(ConduitButtonStyle(variant: .primary, compact: true))
+                    }
+
+                    if item.actions.contains(where: { $0.hasReply }) {
+                        Button {
+                            showingReply.toggle()
+                        } label: {
+                            Label(showingReply ? "Cancel" : "Reply", systemImage: "arrowshape.turn.up.left")
+                        }
+                        .buttonStyle(ConduitButtonStyle(variant: .secondary, compact: true))
+                        .disabled(busy)
+                    }
+
+                    ForEach(item.actions.filter { !$0.hasReply }.prefix(2), id: \.index) { action in
+                        Button(action.title) {
+                            run {
+                                await env.notifications.toastInvoke(key: item.key, index: action.index)
+                            }
+                        }
+                        .buttonStyle(ConduitButtonStyle(variant: .secondary, compact: true))
+                        .disabled(busy)
+                    }
+
+                    Button {
+                        run {
+                            await env.notifications.toastOpenOnPhone(package: item.package)
+                        }
+                    } label: {
+                        Label("Open", systemImage: "iphone")
+                    }
+                    .buttonStyle(ConduitButtonStyle(variant: .subtle, compact: true))
                     .disabled(busy)
+                    .help("Open on Phone")
+
+                    Button {
+                        run {
+                            await env.notifications.toastDismissOnPhone(key: item.key)
+                        }
+                    } label: {
+                        Label("Dismiss", systemImage: "xmark")
+                    }
+                    .buttonStyle(ConduitButtonStyle(variant: .subtle, compact: true))
+                    .disabled(busy || item.isOngoing)
                 }
 
-                Spacer()
-
-                Button("Open on Phone") {
-                    run {
-                        await env.notifications.toastOpenOnPhone(package: item.package)
+                if showingReply {
+                    ConduitInsetWell(padding: 8) {
+                        HStack(spacing: 8) {
+                            TextField("Type reply to send from Mac…", text: $replyText)
+                                .textFieldStyle(.plain)
+                                .font(ConduitTheme.bodyDefault)
+                                .onSubmit { sendReply() }
+                            Button {
+                                sendReply()
+                            } label: {
+                                Label("Send", systemImage: "paperplane.fill")
+                            }
+                            .buttonStyle(ConduitButtonStyle(variant: .primary, compact: true))
+                            .disabled(busy || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
                     }
                 }
-                .controlSize(.small)
-                .disabled(busy)
-
-                Button("Dismiss") {
-                    run {
-                        await env.notifications.toastDismissOnPhone(key: item.key)
-                    }
-                }
-                .controlSize(.small)
-                .disabled(busy || item.isOngoing)
-            }
-
-            if showingReply {
-                HStack(spacing: 8) {
-                    TextField("Reply…", text: $replyText)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { sendReply() }
-                    Button("Send") { sendReply() }
-                        .controlSize(.small)
-                        .disabled(busy || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .padding(.top, 2)
             }
         }
     }

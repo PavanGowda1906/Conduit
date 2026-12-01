@@ -1,10 +1,12 @@
 import ConduitScrcpy
 import SwiftUI
 
-/// Screen Mirror, PC Mode, and upright Phone Camera controls powered by `ScrcpySessionManager`
-/// and `CameraController`.
+/// Screen Mirror, PC Mode, and upright Phone Camera controls matching `Conduit — Mirror & Camera`,
+/// powered by `ScrcpySessionManager` and `CameraController`. Preserves pinned `metal` renderer
+/// across preset changes and live physical angle orientation tracking.
 struct MirrorCameraView: View {
     @EnvironmentObject private var env: AppEnvironment
+    @Environment(\.conduitPalette) private var palette
 
     @State private var scrcpyError: String?
 
@@ -26,21 +28,66 @@ struct MirrorCameraView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: ConduitTheme.spaceLg) {
+                sessionSummaryStrip
+
                 if !env.scrcpy.isAvailable {
-                    warningBanner(ScrcpySessionManager.LaunchError.scrcpyNotFound.errorDescription ?? "scrcpy not found")
+                    ConduitBanner(
+                        message: ScrcpySessionManager.LaunchError.scrcpyNotFound.errorDescription ?? "scrcpy not found",
+                        tone: .warning
+                    )
                 }
                 if let error = scrcpyError ?? env.scrcpy.lastError {
-                    warningBanner(error)
+                    ConduitBanner(message: error, tone: .error, actionTitle: scrcpyError != nil ? "Dismiss" : nil) {
+                        scrcpyError = nil
+                    }
                 }
 
                 screenMirrorSection
-                pcModeSection
-                phoneCameraSection
+
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 380), spacing: ConduitTheme.spaceMd)],
+                    alignment: .leading,
+                    spacing: ConduitTheme.spaceMd
+                ) {
+                    pcModeSection
+                    phoneCameraSection
+                }
             }
-            .padding(24)
+            .padding(ConduitTheme.spaceXl)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    // MARK: - Session Summary Strip
+
+    @ViewBuilder
+    private var sessionSummaryStrip: some View {
+        ConduitCard(padding: 12) {
+            HStack(spacing: 10) {
+                StatusPill(
+                    text: "Renderer: \(env.scrcpy.screenOptions.renderDriver.rawValue.capitalized) (Pinned)",
+                    icon: "cpu",
+                    tint: palette.accent
+                )
+                StatusPill(
+                    text: env.scrcpy.isRunning(.screen) ? "Mirror Live" : "Mirror Standby",
+                    dotColor: env.scrcpy.isRunning(.screen) ? palette.accent : palette.textTertiary,
+                    tint: env.scrcpy.isRunning(.screen) ? palette.accent : palette.textSecondary
+                )
+                StatusPill(
+                    text: env.scrcpy.isRunning(.desktop) ? "PC Mode Live" : "PC Mode Standby",
+                    dotColor: env.scrcpy.isRunning(.desktop) ? palette.accent : palette.textTertiary,
+                    tint: env.scrcpy.isRunning(.desktop) ? palette.accent : palette.textSecondary
+                )
+                StatusPill(
+                    text: env.camera.isRunning ? "Camera Active" : "Camera Standby",
+                    dotColor: env.camera.isRunning ? palette.accent : palette.textTertiary,
+                    tint: env.camera.isRunning ? palette.accent : palette.textSecondary
+                )
+                Spacer()
+            }
+        }
     }
 
     // MARK: - Screen Mirror
@@ -48,90 +95,118 @@ struct MirrorCameraView: View {
     @ViewBuilder
     private var screenMirrorSection: some View {
         let running = env.scrcpy.isRunning(.screen)
-        sectionCard(title: "Screen Mirror", icon: "rectangle.on.rectangle") {
+        ConduitCard(borderColor: running ? palette.accent.opacity(0.55) : nil) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
+                HStack(spacing: 12) {
+                    Label("Screen Mirror", systemImage: "rectangle.on.rectangle")
+                        .font(ConduitTheme.headlineSm)
+                        .foregroundStyle(palette.textPrimary)
+
                     Picker("Preset", selection: presetBinding) {
                         Text("Balanced").tag(ScrcpyQualityPreset.balanced)
                         Text("Sharp").tag(ScrcpyQualityPreset.sharp)
                         Text("Low Latency").tag(ScrcpyQualityPreset.lowLatency)
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 340)
+                    .frame(maxWidth: 320)
 
                     Spacer()
 
-                    Button(running ? "Stop Mirror" : "Start Mirror") {
+                    Button {
                         toggleSession(.screen, ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+                    } label: {
+                        Label(running ? "Stop Mirror" : "Start Mirror", systemImage: running ? "stop.fill" : "play.fill")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(running ? .red : .accentColor)
+                    .buttonStyle(ConduitButtonStyle(variant: running ? .destructive : .primary))
                     .disabled(!env.scrcpy.isAvailable)
                 }
 
-                Divider()
+                ConduitInsetWell(padding: 12) {
+                    Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 12) {
+                        GridRow {
+                            Text("Max Size")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 68, alignment: .leading)
+                            Picker("", selection: maxSizeBinding) {
+                                Text("Native").tag(Int?.none)
+                                Text("1920 px").tag(Int?.some(1920))
+                                Text("1280 px").tag(Int?.some(1280))
+                                Text("1024 px").tag(Int?.some(1024))
+                                Text("800 px").tag(Int?.some(800))
+                            }
+                            .labelsHidden()
+                            .frame(width: 150)
 
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
-                    GridRow {
-                        Text("Max Size").foregroundStyle(.secondary)
-                        Picker("", selection: maxSizeBinding) {
-                            Text("Native").tag(Int?.none)
-                            Text("1920 px").tag(Int?.some(1920))
-                            Text("1280 px").tag(Int?.some(1280))
-                            Text("1024 px").tag(Int?.some(1024))
-                            Text("800 px").tag(Int?.some(800))
+                            Text("Max FPS")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 64, alignment: .leading)
+                            Picker("", selection: maxFPSBinding) {
+                                Text("Default").tag(Int?.none)
+                                Text("30 fps").tag(Int?.some(30))
+                                Text("60 fps").tag(Int?.some(60))
+                                Text("90 fps").tag(Int?.some(90))
+                                Text("120 fps").tag(Int?.some(120))
+                            }
+                            .labelsHidden()
+                            .frame(width: 150)
                         }
-                        .labelsHidden()
-                        .frame(width: 140)
 
-                        Text("Max FPS").foregroundStyle(.secondary)
-                        Picker("", selection: maxFPSBinding) {
-                            Text("Default").tag(Int?.none)
-                            Text("30 fps").tag(Int?.some(30))
-                            Text("60 fps").tag(Int?.some(60))
-                            Text("90 fps").tag(Int?.some(90))
-                            Text("120 fps").tag(Int?.some(120))
-                        }
-                        .labelsHidden()
-                        .frame(width: 140)
-                    }
+                        GridRow {
+                            Text("Bit Rate")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 68, alignment: .leading)
+                            Picker("", selection: bitRateBinding) {
+                                Text("4 Mbps").tag(Int?.some(4_000_000))
+                                Text("8 Mbps").tag(Int?.some(8_000_000))
+                                Text("16 Mbps").tag(Int?.some(16_000_000))
+                                Text("24 Mbps").tag(Int?.some(24_000_000))
+                            }
+                            .labelsHidden()
+                            .frame(width: 150)
 
-                    GridRow {
-                        Text("Bit Rate").foregroundStyle(.secondary)
-                        Picker("", selection: bitRateBinding) {
-                            Text("4 Mbps").tag(Int?.some(4_000_000))
-                            Text("8 Mbps").tag(Int?.some(8_000_000))
-                            Text("16 Mbps").tag(Int?.some(16_000_000))
-                            Text("24 Mbps").tag(Int?.some(24_000_000))
+                            Text("Codec")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 64, alignment: .leading)
+                            Picker("", selection: codecBinding) {
+                                Text("H.264").tag(ScrcpyVideoCodec.h264)
+                                Text("H.265").tag(ScrcpyVideoCodec.h265)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: 150)
                         }
-                        .labelsHidden()
-                        .frame(width: 140)
-
-                        Text("Codec").foregroundStyle(.secondary)
-                        Picker("", selection: codecBinding) {
-                            Text("H.264").tag(ScrcpyVideoCodec.h264)
-                            Text("H.265").tag(ScrcpyVideoCodec.h265)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 140)
                     }
                 }
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)], spacing: 8) {
-                    Toggle("Audio", isOn: screenToggle(\.audioEnabled))
-                    Toggle("Stay Awake", isOn: screenToggle(\.stayAwake))
-                    Toggle("Turn Screen Off", isOn: screenToggle(\.screenOff))
-                    Toggle("Always on Top", isOn: screenToggle(\.alwaysOnTop))
-                    Toggle("Borderless Window", isOn: screenToggle(\.borderless))
-                    Toggle("Flex Display", isOn: screenToggle(\.flexDisplay))
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), alignment: .leading)], spacing: 10) {
+                    mirrorToggle("Audio", isOn: screenToggle(\.audioEnabled))
+                    mirrorToggle("Stay Awake", isOn: screenToggle(\.stayAwake))
+                    mirrorToggle("Turn Screen Off", isOn: screenToggle(\.screenOff))
+                    mirrorToggle("Always on Top", isOn: screenToggle(\.alwaysOnTop))
+                    mirrorToggle("Borderless Window", isOn: screenToggle(\.borderless))
+                    mirrorToggle("Flex Display", isOn: screenToggle(\.flexDisplay))
                 }
 
                 Text("Renderer: \(env.scrcpy.screenOptions.renderDriver.rawValue.capitalized) (pinned across preset changes)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(ConduitTheme.labelCaption)
+                    .foregroundStyle(palette.textTertiary)
             }
         }
+    }
+
+    @ViewBuilder
+    private func mirrorToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .font(ConduitTheme.bodySubtext)
+            .foregroundStyle(palette.textPrimary)
+            .fixedSize()
     }
 
     // MARK: - PC Mode
@@ -139,29 +214,63 @@ struct MirrorCameraView: View {
     @ViewBuilder
     private var pcModeSection: some View {
         let running = env.scrcpy.isRunning(.desktop)
-        sectionCard(title: "PC Mode (Virtual Display)", icon: "desktopcomputer") {
-            HStack(spacing: 16) {
-                Picker("Display Preset", selection: desktopPresetBinding) {
-                    ForEach(desktopPresets) { preset in
-                        Text(preset.label).tag(preset.id)
+        ConduitCard(borderColor: running ? palette.accent.opacity(0.5) : nil) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Label("PC Mode", systemImage: "desktopcomputer")
+                        .font(ConduitTheme.headlineSm)
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    Button {
+                        toggleSession(.desktop, ScrcpyConfig(mode: .desktop(env.scrcpy.desktopOptions), windowTitle: "Conduit — PC Mode"))
+                    } label: {
+                        Label(running ? "Stop PC Mode" : "Start PC Mode", systemImage: running ? "stop.fill" : "play.fill")
+                    }
+                    .buttonStyle(ConduitButtonStyle(variant: running ? .destructive : .primary, compact: true))
+                    .disabled(!env.scrcpy.isAvailable)
+                }
+
+                Text("Launches a dedicated Android virtual display window scaled like a desktop monitor.")
+                    .font(ConduitTheme.bodySubtext)
+                    .lineSpacing(2)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ConduitInsetWell(padding: 12) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Display Preset")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
+                            Spacer()
+                            Picker("", selection: desktopPresetBinding) {
+                                ForEach(desktopPresets) { preset in
+                                    Text(preset.label).tag(preset.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 210)
+                        }
+
+                        Divider().overlay(palette.borderHairline)
+
+                        HStack {
+                            Text("Forward Device Audio")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { env.scrcpy.desktopOptions.audioEnabled },
+                                set: { env.scrcpy.desktopOptions.audioEnabled = $0 }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        }
                     }
                 }
-                .frame(maxWidth: 320)
-
-                Toggle("Audio", isOn: Binding(
-                    get: { env.scrcpy.desktopOptions.audioEnabled },
-                    set: { env.scrcpy.desktopOptions.audioEnabled = $0 }
-                ))
-
-                Spacer()
-
-                Button(running ? "Stop PC Mode" : "Start PC Mode") {
-                    toggleSession(.desktop, ScrcpyConfig(mode: .desktop(env.scrcpy.desktopOptions), windowTitle: "Conduit — PC Mode"))
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(running ? .red : .accentColor)
-                .disabled(!env.scrcpy.isAvailable)
             }
+            .frame(maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
@@ -170,33 +279,57 @@ struct MirrorCameraView: View {
     @ViewBuilder
     private var phoneCameraSection: some View {
         let running = env.camera.isRunning
-        sectionCard(title: "Phone Camera", icon: "camera") {
+        ConduitCard(borderColor: running ? palette.accent.opacity(0.55) : nil) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Picker("Lens", selection: cameraFacingBinding) {
-                        Text("Back").tag(ScrcpyCameraFacing.back)
-                        Text("Front").tag(ScrcpyCameraFacing.front)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 180)
+                    Label("Phone Camera", systemImage: "camera.fill")
+                        .font(ConduitTheme.headlineSm)
+                        .foregroundStyle(palette.textPrimary)
 
                     Spacer()
 
-                    Button(running ? "Stop Camera Preview" : "Start Camera Preview") {
+                    Button {
                         scrcpyError = nil
                         env.camera.toggle()
+                    } label: {
+                        Label(running ? "Stop Camera" : "Start Camera", systemImage: running ? "stop.fill" : "video.fill")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(running ? .red : .accentColor)
+                    .buttonStyle(ConduitButtonStyle(variant: running ? .destructive : .primary, compact: true))
                     .disabled(!env.scrcpy.isAvailable)
                 }
 
-                Divider()
+                ConduitInsetWell(padding: 12) {
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack {
+                            Text("Lens")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
+                            Spacer()
+                            Picker("", selection: cameraFacingBinding) {
+                                Text("Back").tag(ScrcpyCameraFacing.back)
+                                Text("Front").tag(ScrcpyCameraFacing.front)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: 170)
+                        }
 
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
-                    GridRow {
-                        Text("Orientation").foregroundStyle(.secondary)
-                        HStack(spacing: 10) {
+                        Divider().overlay(palette.borderHairline)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Orientation")
+                                    .font(ConduitTheme.bodySubtext)
+                                    .foregroundStyle(palette.textSecondary)
+                                Spacer()
+                                if env.camera.orientationMode == .auto {
+                                    StatusPill(
+                                        text: "Physical: \(env.camera.physicalDeg)°",
+                                        icon: "gyroscope",
+                                        tint: palette.accentSecondary
+                                    )
+                                }
+                            }
                             Picker("", selection: orientationPickerBinding) {
                                 Text("Auto").tag("auto")
                                 Text("0°").tag("0")
@@ -206,65 +339,70 @@ struct MirrorCameraView: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.segmented)
-                            .frame(width: 260)
+                            Text("Auto keeps the preview upright as the phone rotates; pick a fixed angle to lock.")
+                                .font(ConduitTheme.labelCaption)
+                                .foregroundStyle(palette.textTertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
 
-                            if env.camera.orientationMode == .auto {
-                                Text("Physical: \(env.camera.physicalDeg)°")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
+                        Divider().overlay(palette.borderHairline)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Aspect Ratio")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
+                            Picker("", selection: aspectRatioBinding) {
+                                Text("Default").tag("default")
+                                Text("Sensor").tag("sensor")
+                                Text("4:3").tag("4:3")
+                                Text("16:9").tag("16:9")
                             }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
                         }
-                    }
 
-                    GridRow {
-                        Text("")
-                        Text("Auto tracks phone rotation by restarting scrcpy; pick a fixed angle to lock.")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
+                        Divider().overlay(palette.borderHairline)
 
-                    GridRow {
-                        Text("Aspect Ratio").foregroundStyle(.secondary)
-                        Picker("", selection: aspectRatioBinding) {
-                            Text("Default").tag("default")
-                            Text("Sensor").tag("sensor")
-                            Text("4:3").tag("4:3")
-                            Text("16:9").tag("16:9")
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 260)
-                    }
-
-                    GridRow {
-                        Text("Zoom").foregroundStyle(.secondary)
                         HStack(spacing: 10) {
+                            Text("Zoom")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
                             Slider(value: zoomSliderBinding, in: 1.0...5.0, step: 0.25)
-                                .frame(width: 200)
                             Text(String(format: "%.2fx", env.camera.zoom ?? 1.0))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(ConduitTheme.metricMono)
+                                .foregroundStyle(palette.accentSecondary)
                                 .monospacedDigit()
+                                .frame(width: 46, alignment: .trailing)
                             if env.camera.zoom != nil {
                                 Button("Reset") { env.camera.zoom = nil }
-                                    .controlSize(.small)
+                                    .buttonStyle(ConduitButtonStyle(variant: .subtle, compact: true))
                             }
                         }
+
+                        Divider().overlay(palette.borderHairline)
+
+                        HStack {
+                            Text("Torch (Flashlight)")
+                                .font(ConduitTheme.bodySubtext)
+                                .foregroundStyle(palette.textSecondary)
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { env.camera.torch },
+                                set: { env.camera.torch = $0 }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(env.camera.facing == .front)
+                        }
+                        .help(env.camera.facing == .front ? "Torch is only available on the back camera" : "Toggle camera flash")
                     }
                 }
 
-                Toggle("Torch (Flashlight)", isOn: Binding(
-                    get: { env.camera.torch },
-                    set: { env.camera.torch = $0 }
-                ))
-                .disabled(env.camera.facing == .front)
-                .help(env.camera.facing == .front ? "Torch is only available on the back camera" : "Toggle camera flash")
-
                 if !env.camera.statusLine.isEmpty {
                     Text(env.camera.statusLine)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(ConduitTheme.labelCaption)
+                        .foregroundStyle(palette.accentSecondary)
                 }
             }
         }
@@ -389,29 +527,5 @@ struct MirrorCameraView: View {
                 }
             }
         }
-    }
-
-    private func sectionCard<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: icon)
-                .font(.headline)
-            content()
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    @ViewBuilder
-    private func warningBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            Text(message)
-                .font(.caption)
-            Spacer()
-        }
-        .padding(10)
-        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
     }
 }

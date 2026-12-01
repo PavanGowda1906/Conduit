@@ -8,19 +8,21 @@ import org.junit.Test
 
 class ScreenshotClassifierTest {
     @Test
-    fun onlyFinalizedScreenshotsInKnownFoldersMatch() {
-        assertTrue(ScreenshotClassifier.isScreenshot("DCIM/Screenshots", false))
-        assertTrue(ScreenshotClassifier.isScreenshot("DCIM/Screenshots/", false))
-        assertTrue(ScreenshotClassifier.isScreenshot("Pictures/Screenshots", false))
-        assertTrue(ScreenshotClassifier.isScreenshot("dcim/screenshots", false))
-        assertTrue(ScreenshotClassifier.isScreenshot("Pictures\\Screenshots\\", false))
+    fun onlyFinalizedCapturesInKnownFoldersMatch() {
+        assertTrue(ScreenshotClassifier.isHandoffImage("DCIM/Screenshots", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("DCIM/Screenshots/", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("Pictures/Screenshots", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("dcim/screenshots", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("Pictures\\Screenshots\\", false))
         // OriginOS / Vivo sometimes nests the capture album one level deeper.
-        assertTrue(ScreenshotClassifier.isScreenshot("Pictures/Screenshots/Vivo", false))
-        assertFalse(ScreenshotClassifier.isScreenshot("DCIM/Screenshots", true))
-        assertFalse(ScreenshotClassifier.isScreenshot("DCIM/Camera", false))
-        assertFalse(ScreenshotClassifier.isScreenshot("Pictures/WeChat", false))
-        assertFalse(ScreenshotClassifier.isScreenshot(null, false))
-        assertFalse(ScreenshotClassifier.isScreenshot("", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("Pictures/Screenshots/Vivo", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("DCIM/Camera", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("dcim/camera/", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("Pictures/Camera/2026", false))
+        assertFalse(ScreenshotClassifier.isHandoffImage("DCIM/Screenshots", true))
+        assertFalse(ScreenshotClassifier.isHandoffImage("Pictures/WeChat", false))
+        assertFalse(ScreenshotClassifier.isHandoffImage(null, false))
+        assertFalse(ScreenshotClassifier.isHandoffImage("", false))
     }
 
     @Test

@@ -222,7 +222,7 @@ final class ClipboardController {
         didWritePasteboard(imageBytes: img.bytes)
     }
 
-    /// Puts a full-resolution screenshot on the Mac pasteboard and records the write in the echo
+    /// Puts a full-resolution photo or screenshot on the Mac pasteboard and records the write in the echo
     /// guard, so clipboard Auto-Sync never sends the same screenshot back to the phone.
     @discardableResult
     func copyImageToPasteboard(mime: String, bytes: Data) -> Bool {
@@ -243,7 +243,7 @@ final class ClipboardController {
         pasteboard.setData(png, forType: .png)
         // Records both the pasteboard generation and the PNG digest in the echo guard. The
         // Auto-Sync poller sees this change but drops it instead of sending it to the phone.
-        didWritePasteboard(imageBytes: png, status: "Copied screenshot")
+        didWritePasteboard(imageBytes: png, status: "Copied image")
         return true
     }
 

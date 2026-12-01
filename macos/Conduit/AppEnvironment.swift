@@ -10,6 +10,7 @@ final class AppEnvironment: ObservableObject {
     let notifications: NotificationStore
     let mounts: MountManager
     let clipboard: ClipboardController
+    let screenshotHandoff: ScreenshotHandoffController
     let telemetry: TelemetryStore
     let scrcpy: ScrcpySessionManager
     let camera: CameraController
@@ -22,6 +23,7 @@ final class AppEnvironment: ObservableObject {
          notifications: NotificationStore,
          mounts: MountManager,
          clipboard: ClipboardController,
+         screenshotHandoff: ScreenshotHandoffController,
          telemetry: TelemetryStore,
          scrcpy: ScrcpySessionManager,
          camera: CameraController,
@@ -31,6 +33,7 @@ final class AppEnvironment: ObservableObject {
         self.notifications = notifications
         self.mounts = mounts
         self.clipboard = clipboard
+        self.screenshotHandoff = screenshotHandoff
         self.telemetry = telemetry
         self.scrcpy = scrcpy
         self.camera = camera

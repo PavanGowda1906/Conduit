@@ -31,6 +31,8 @@ data class ScreenshotBaseline(val maxMediaId: Long, val enabledAtMs: Long)
 object ScreenshotClassifier {
     const val DIR_DCIM = "DCIM/Screenshots"
     const val DIR_PICTURES = "Pictures/Screenshots"
+    const val DIR_CAMERA = "DCIM/Camera"
+    const val DIR_PICTURES_CAMERA = "Pictures/Camera"
 
     /** Clock granularity between `DATE_ADDED`/`DATE_TAKEN` and the wall clock, in milliseconds. */
     const val CLOCK_SLACK_MS = 2_000L
@@ -45,15 +47,17 @@ object ScreenshotClassifier {
         return segments.joinToString("/")
     }
 
-    /** True only for a finalized image under `DCIM/Screenshots` or `Pictures/Screenshots` (any case). */
-    fun isScreenshot(relativePath: String?, isPending: Boolean): Boolean {
+    /** True for a finalized screenshot or camera photo in a known capture folder (any case). */
+    fun isHandoffImage(relativePath: String?, isPending: Boolean): Boolean {
         if (isPending) return false
         val normalized = normalizeRelativePath(relativePath)?.lowercase(Locale.ROOT) ?: return false
-        return normalized == DIR_DCIM.lowercase(Locale.ROOT) ||
-            normalized == DIR_PICTURES.lowercase(Locale.ROOT) ||
-            normalized.startsWith(DIR_DCIM.lowercase(Locale.ROOT) + "/") ||
-            normalized.startsWith(DIR_PICTURES.lowercase(Locale.ROOT) + "/")
+        return CAPTURE_DIRS.any { dir ->
+            val lower = dir.lowercase(Locale.ROOT)
+            normalized == lower || normalized.startsWith(lower + "/")
+        }
     }
+
+    private val CAPTURE_DIRS = listOf(DIR_DCIM, DIR_PICTURES, DIR_CAMERA, DIR_PICTURES_CAMERA)
 
     /** Builds `/dcim-or-pictures/.../name` after rejecting a name that could escape the folder. */
     fun canonicalVirtualPath(relativePath: String, name: String): String? {

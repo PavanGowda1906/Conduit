@@ -54,6 +54,7 @@ class DeviceSessionTest {
     private lateinit var serverSide: Socket
     private lateinit var session: CompanionSession
     private lateinit var thread: Thread
+    private var clientAead: AeadSession? = null
 
     @Before
     fun setUp() {
@@ -70,19 +71,30 @@ class DeviceSessionTest {
         assertEquals(FrameKind.AuthChallenge, recv().kind)
         send(Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF))
         assertEquals(FrameKind.AuthOk, recv().kind)
+        clientAead = AeadSession.derive(secret, cn, sn, AeadRole.CLIENT)
         var waited = 0
         while (!session.authenticated && waited++ < 100) Thread.sleep(10)
     }
 
     @After
     fun tearDown() {
+        runCatching { clientAead?.close() }
         runCatching { client.close() }
         runCatching { serverSide.close() }
         runCatching { server.close() }
     }
 
-    private fun send(f: Frame) = ProtocolCodec.writeFrame(client.getOutputStream(), f)
-    private fun recv() = ProtocolCodec.readFrame(client.getInputStream())
+    private fun send(f: Frame) {
+        val session = clientAead
+        if (session == null) ProtocolCodec.writeFrame(client.getOutputStream(), f)
+        else ProtocolCodec.writeEncrypted(client.getOutputStream(), session, f)
+    }
+
+    private fun recv(): Frame {
+        val session = clientAead
+        return if (session == null) ProtocolCodec.readFrame(client.getInputStream())
+        else ProtocolCodec.readEncrypted(client.getInputStream(), session)
+    }
 
     private fun call(id: Long, method: String, body: ByteArray = ByteArray(0)): Pair<Int, ByteArray> {
         send(Frame(FrameKind.RpcRequest, id, WireWriter().string(method, 128).bytes() + body))
@@ -164,9 +176,14 @@ class DeviceSessionTest {
             ProtocolCodec.readFrame(cl.getInputStream())
             ProtocolCodec.writeFrame(cl.getOutputStream(), Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF))
             ProtocolCodec.readFrame(cl.getInputStream())
-            ProtocolCodec.writeFrame(cl.getOutputStream(), Frame(FrameKind.RpcRequest, 1, WireWriter().string("ring.stop", 128).bytes()))
-            val r = ProtocolCodec.readFrame(cl.getInputStream())
-            assertEquals(503, ByteBuffer.wrap(r.payload).order(ByteOrder.LITTLE_ENDIAN).short.toInt())
+            AeadSession.derive(secret, cn, sn, AeadRole.CLIENT).use { aead ->
+                ProtocolCodec.writeEncrypted(
+                    cl.getOutputStream(), aead,
+                    Frame(FrameKind.RpcRequest, 1, WireWriter().string("ring.stop", 128).bytes()),
+                )
+                val r = ProtocolCodec.readEncrypted(cl.getInputStream(), aead)
+                assertEquals(503, ByteBuffer.wrap(r.payload).order(ByteOrder.LITTLE_ENDIAN).short.toInt())
+            }
         } finally {
             cl.close(); sv.close(); srv.close(); t.join(2_000)
         }

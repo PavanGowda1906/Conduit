@@ -1,0 +1,106 @@
+diff --git a/app/src/scrcpy.c b/app/src/scrcpy.c
+index 0967e5d..3ff924c 100644
+--- a/app/src/scrcpy.c
++++ b/app/src/scrcpy.c
+@@ -8,6 +8,12 @@
+ #include <string.h>
+ #include <SDL3/SDL.h>
+ 
++#ifndef _WIN32
++# include <fcntl.h>
++# include <signal.h>
++# include <unistd.h>
++#endif
++
+ #ifdef _WIN32
+ // not needed here, but winsock2.h must never be included AFTER windows.h
+ # include <winsock2.h>
+@@ -117,10 +123,76 @@ sdl_configure_ctrl_c_windows(void) {
+ }
+ #endif // _WIN32
+ 
++#ifndef _WIN32
++// Runtime display rotation for camera mirroring: SIGUSR1 rotates the preview
++// clockwise, SIGUSR2 counterclockwise. The handler only writes a byte to a
++// non-blocking pipe; the event loop applies the rotation on the main thread.
++static int sc_rotation_pipe[2] = {-1, -1};
++
++static void
++sc_rotation_signal_handler(int sig) {
++    char c = sig == SIGUSR1 ? 'R' : 'L';
++    if (sc_rotation_pipe[1] >= 0) {
++        // write() is async-signal-safe. Rotations are debounced, so the pipe
++        // cannot realistically fill; a dropped byte would just skip one step.
++        (void) write(sc_rotation_pipe[1], &c, 1);
++    }
++}
++
++static void
++sc_rotation_pipe_init(void) {
++    if (pipe(sc_rotation_pipe)) {
++        sc_rotation_pipe[0] = -1;
++        sc_rotation_pipe[1] = -1;
++        return;
++    }
++
++    fcntl(sc_rotation_pipe[0], F_SETFL, O_NONBLOCK);
++    fcntl(sc_rotation_pipe[1], F_SETFL, O_NONBLOCK);
++
++    struct sigaction sa;
++    memset(&sa, 0, sizeof(sa));
++    sa.sa_handler = sc_rotation_signal_handler;
++    sigemptyset(&sa.sa_mask);
++    sa.sa_flags = SA_RESTART;
++    sigaction(SIGUSR1, &sa, NULL);
++    sigaction(SIGUSR2, &sa, NULL);
++}
++
++static void
++sc_rotation_drain(struct sc_screen *screen) {
++    if (sc_rotation_pipe[0] < 0) {
++        return;
++    }
++
++    char buf[64];
++    ssize_t r;
++    while ((r = read(sc_rotation_pipe[0], buf, sizeof(buf))) > 0) {
++        for (ssize_t i = 0; i < r; ++i) {
++            enum sc_orientation transform = buf[i] == 'L'
++                                          ? SC_ORIENTATION_270
++                                          : SC_ORIENTATION_90;
++            enum sc_orientation orientation =
++                sc_orientation_apply(screen->orientation, transform);
++            sc_screen_set_orientation(screen, orientation);
++        }
++    }
++}
++#endif
++
+ static enum scrcpy_exit_code
+ event_loop(struct scrcpy *s, bool has_screen) {
+     SDL_Event event;
+-    while (SDL_WaitEvent(&event)) {
++    while (true) {
++        bool got_event = SDL_WaitEventTimeout(&event, 100);
++#ifndef _WIN32
++        if (has_screen) {
++            sc_rotation_drain(&s->screen);
++        }
++#endif
++        if (!got_event) {
++            continue;
++        }
+         switch (event.type) {
+             case SC_EVENT_DEVICE_DISCONNECTED:
+                 LOGW("Device disconnected");
+@@ -390,6 +462,10 @@ scrcpy(struct scrcpy_options *options) {
+ 
+     atexit(SDL_Quit);
+ 
++#ifndef _WIN32
++    sc_rotation_pipe_init();
++#endif
++
+     enum scrcpy_exit_code ret = SCRCPY_EXIT_FAILURE;
+ 
+     bool server_started = false;

@@ -66,13 +66,15 @@ object HandoffCodec {
     fun isJpeg(bytes: ByteArray): Boolean =
         bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
 
-    /** Case-insensitive check for a canonical virtual screenshot path under the two known folders. */
-    fun isScreenshotPath(path: String): Boolean {
+    /** Case-insensitive check for a canonical virtual path under a capture folder. */
+    fun isHandoffImagePath(path: String): Boolean {
         if (!path.startsWith("/") || Utf8.length(path) > MAX_PATH_LEN || path.indexOf('\u0000') >= 0) return false
         val lower = path.lowercase(Locale.ROOT)
         val prefix = when {
             lower.startsWith("/dcim/screenshots/") -> "/dcim/screenshots/".length
             lower.startsWith("/pictures/screenshots/") -> "/pictures/screenshots/".length
+            lower.startsWith("/dcim/camera/") -> "/dcim/camera/".length
+            lower.startsWith("/pictures/camera/") -> "/pictures/camera/".length
             else -> return false
         }
         val rest = lower.substring(prefix)
@@ -122,7 +124,7 @@ object HandoffCodec {
 
     private fun validate(event: ScreenshotEvent) {
         if (event.mediaId <= 0) throw ProtocolException("empty screenshot media id")
-        if (!isScreenshotPath(event.vfsPath)) throw ProtocolException("screenshot path outside the screenshot folders")
+        if (!isHandoffImagePath(event.vfsPath)) throw ProtocolException("image path outside the capture folders")
         if (event.name.isEmpty() || Utf8.length(event.name) > MAX_NAME_LEN) {
             throw ProtocolException("invalid screenshot name")
         }

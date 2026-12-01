@@ -1,6 +1,6 @@
 import AppKit
 
-/// Compact, non-activating screenshot preview that sits in the bottom-right corner.
+/// Compact, non-activating photo/screenshot preview that sits in the bottom-right corner.
 /// Shows the phone's instant JPEG preview; hover pauses the auto-dismiss timer.
 @MainActor
 final class ScreenshotPreviewPanel: NSPanel {
@@ -137,7 +137,7 @@ final class ScreenshotPreviewPanel: NSPanel {
         nameLabel.stringValue = screenshot.name
         detailLabel.stringValue = "\(screenshot.width) × \(screenshot.height)"
         if image == nil {
-            imageView.image = NSImage(systemSymbolName: "photo", accessibilityDescription: "Screenshot preview")
+            imageView.image = NSImage(systemSymbolName: "photo", accessibilityDescription: "Capture preview")
             imageView.contentTintColor = .tertiaryLabelColor
         }
     }

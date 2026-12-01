@@ -71,9 +71,10 @@ class ProtocolCodecTest {
         assertEquals(FrameKind.AuthChallenge, challenge.kind)
         assertArrayEquals(sn, challenge.payload)
         val proof = Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF)
-        val ok = hs.onProof(proof)
-        assertEquals(FrameKind.AuthOk, ok.kind)
-        assertArrayEquals(Auth.serverProof(secret, cn, sn), ok.payload)
+        val result = hs.onProof(proof)
+        assertEquals(FrameKind.AuthOk, result.reply.kind)
+        assertArrayEquals(Auth.serverProof(secret, cn, sn), result.reply.payload)
+        result.aead.close()
     }
 
     @Test
@@ -91,7 +92,7 @@ class ProtocolCodecTest {
     fun helloBodyMatchesRustGolden() {
         val body = Rpc.encodeHello(35, "0.1.0", "V2401")
         assertArrayEquals(
-            byteArrayOf(1, 35, 0, 0, 0, 5, 0, '0'.code.toByte(), '.'.code.toByte(), '1'.code.toByte(), '.'.code.toByte(),
+            byteArrayOf(2, 35, 0, 0, 0, 5, 0, '0'.code.toByte(), '.'.code.toByte(), '1'.code.toByte(), '.'.code.toByte(),
                 '0'.code.toByte(), 5, 0, 'V'.code.toByte(), '2'.code.toByte(), '4'.code.toByte(), '0'.code.toByte(), '1'.code.toByte()),
             body,
         )

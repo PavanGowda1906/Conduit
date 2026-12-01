@@ -10,7 +10,7 @@
 
 use conduit_protocol::rpc::STATUS_OK;
 use conduit_protocol::vfs::*;
-use conduit_protocol::{new_nonce, Frame, FrameKind, HelloInfo, Header, RpcRequest, RpcResponse, ServerHandshake, HEADER_LEN};
+use conduit_protocol::{new_nonce, Frame, FrameKind, HelloInfo, Header, RpcRequest, RpcResponse, ServerHandshake, SessionCipher, HEADER_LEN};
 use conduit_transport::{NoopHooks, TransportConfig, TransportHandle};
 use conduit_vfs::memory::MemoryVfs;
 use conduit_vfs::{CachingVfs, TunnelVfsBackend, VfsBackend, VfsError};
@@ -39,6 +39,19 @@ async fn write_frame(s: &mut TcpStream, f: &Frame) -> Option<()> {
     s.write_all(&f.encode().ok()?).await.ok()
 }
 
+async fn read_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher) -> Option<Frame> {
+    let mut head = [0u8; HEADER_LEN];
+    s.read_exact(&mut head).await.ok()?;
+    let h = Header::parse(&head).ok()?;
+    let mut payload = vec![0u8; h.payload_len as usize];
+    s.read_exact(&mut payload).await.ok()?;
+    cipher.decrypt_frame(&head, &payload).ok()
+}
+
+async fn write_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher, f: &Frame) -> Option<()> {
+    s.write_all(&cipher.encrypt_frame(f).ok()?).await.ok()
+}
+
 fn status_of(e: &VfsError) -> u16 {
     use conduit_protocol::rpc::*;
     match e {
@@ -58,7 +71,7 @@ async fn answer(mem: &MemoryVfs, req: &RpcRequest) -> Result<Vec<u8>, u16> {
     let e = |e: VfsError| status_of(&e);
     let b = &req.body;
     Ok(match req.method.as_str() {
-        "sys.hello" => HelloInfo { protocol_version: 1, sdk_int: 35, app_version: "mock".into(), device_model: "V2437".into() }
+        "sys.hello" => HelloInfo { protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35, app_version: "mock".into(), device_model: "V2437".into() }
             .encode()
             .map_err(bad)?,
         METHOD_VFS_LIST => {
@@ -109,11 +122,12 @@ async fn companion_session(mut s: TcpStream, mem: Arc<MemoryVfs>, latency: Durat
     let hello = read_frame(&mut s).await?;
     write_frame(&mut s, &hs.on_hello(&hello).ok()?).await?;
     let proof = read_frame(&mut s).await?;
-    write_frame(&mut s, &hs.on_proof(&proof).ok()?).await?;
+    let (ok, mut cipher) = hs.on_proof(&proof).ok()?;
+    write_frame(&mut s, &ok).await?;
     loop {
-        let f = read_frame(&mut s).await?;
+        let f = read_encrypted(&mut s, &mut cipher).await?;
         match f.kind {
-            FrameKind::Ping => write_frame(&mut s, &Frame::pong(f.stream_id)).await?,
+            FrameKind::Ping => write_encrypted(&mut s, &mut cipher, &Frame::pong(f.stream_id)).await?,
             FrameKind::RpcRequest => {
                 let req = RpcRequest::from_frame(&f).ok()?;
                 let started = Instant::now();
@@ -127,7 +141,7 @@ async fn companion_session(mut s: TcpStream, mem: Arc<MemoryVfs>, latency: Durat
                 if trace {
                     eprintln!("rpc {} -> {status} in {:?}", req.method, started.elapsed());
                 }
-                write_frame(&mut s, &RpcResponse { id: req.id, status, body }.to_frame()).await?;
+                write_encrypted(&mut s, &mut cipher, &RpcResponse { id: req.id, status, body }.to_frame()).await?;
             }
             _ => {}
         }
