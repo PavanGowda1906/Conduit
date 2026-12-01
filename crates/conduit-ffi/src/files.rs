@@ -1,7 +1,7 @@
 //! File system, media and Finder-mount exports (Slice 3).
 
 use crate::{ConduitClient, ConduitError};
-use conduit_protocol::vfs::{MAX_PAGE_LIMIT, MAX_THUMB_PX};
+use conduit_protocol::vfs::{MAX_CHUNK, MAX_PAGE_LIMIT, MAX_THUMB_PX};
 use conduit_protocol::{FileEntry, MediaCategory as WireCategory};
 use conduit_vfs::{TransferDirection as VfsDirection, TransferRecord, VfsBackend, VfsError};
 use conduit_webdav::WebDavServer;
@@ -156,6 +156,9 @@ impl std::fmt::Debug for WebDavMount {
 
 pub const WEBDAV_USERNAME: &str = conduit_webdav::USERNAME;
 
+/// Upper bound for [`ConduitClient::vfs_read_file`] so a caller cannot ask for arbitrary memory.
+pub const MAX_READ_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Basic-auth user name expected by the WebDAV server.
 #[uniffi::export]
 pub fn webdav_username() -> String {
@@ -244,6 +247,47 @@ impl ConduitClient {
     pub async fn vfs_download_file(&self, remote_path: String, local_path: String) -> Result<u64, ConduitError> {
         let (b, h, local) = (self.backend(), Arc::clone(&self.transfers), self::local_path(&local_path)?);
         self.on_runtime(async move { Ok(conduit_vfs::download_file(b, &remote_path, &local, &h).await?) }).await
+    }
+
+    /// Reads a whole phone file into memory (at most `max_bytes`, capped at 16 MiB). Intended for
+    /// small previews such as a screenshot copied to the Mac pasteboard; never logged.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_read_file(&self, remote_path: String, max_bytes: u32) -> Result<Vec<u8>, ConduitError> {
+        let limit = u64::from(max_bytes).clamp(1, MAX_READ_FILE_BYTES);
+        let b = self.backend();
+        self.on_runtime(async move {
+            let entry = b.stat(&remote_path).await?;
+            if entry.is_dir {
+                return Err(ConduitError::InvalidArgument { reason: "not a file".into() });
+            }
+            if entry.size > limit {
+                return Err(ConduitError::InvalidArgument { reason: "file too large".into() });
+            }
+            let mut out = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
+            let mut offset = 0u64;
+            loop {
+                let chunk = b.read(&remote_path, offset, u32::try_from(MAX_CHUNK).unwrap_or(u32::MAX)).await?;
+                if chunk.total_size != entry.size {
+                    return Err(ConduitError::Conflict);
+                }
+                out.extend_from_slice(&chunk.data);
+                if out.len() as u64 > limit {
+                    return Err(ConduitError::InvalidArgument { reason: "file too large".into() });
+                }
+                if chunk.eof {
+                    break;
+                }
+                if chunk.data.is_empty() {
+                    return Err(ConduitError::FileSystem { message: "short read".into() });
+                }
+                offset = offset.saturating_add(chunk.data.len() as u64);
+            }
+            if out.len() as u64 != entry.size {
+                return Err(ConduitError::Conflict);
+            }
+            Ok(out)
+        })
+        .await
     }
 
     /// Streams Mac `local_path` to phone `remote_path` through a staged, atomic write.

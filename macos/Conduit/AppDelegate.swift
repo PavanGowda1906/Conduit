@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let mounts = MountManager()
     private let telemetry = TelemetryStore()
     private let clipboard = ClipboardController()
+    private lazy var screenshotHandoff = ScreenshotHandoffController(clipboard: clipboard)
     private let scrcpy = ScrcpySessionManager()
     private lazy var camera = CameraController(manager: scrcpy)
     private let appCatalog = AppCatalogStore()
@@ -40,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var ringItem = makeItem("Ring Phone", #selector(toggleRing))
 
     private lazy var autoSyncItem = makeItem("Auto-Sync Clipboard", #selector(toggleAutoSync))
+    private lazy var screenshotHandoffItem = makeItem("Screenshot Handoff", #selector(toggleScreenshotHandoff))
     private lazy var floatingAlertsItem = makeItem("Floating Alerts", #selector(toggleFloatingAlerts))
     private lazy var hideSensitiveItem = makeItem("Hide Sensitive Apps", #selector(toggleHideSensitive))
 
@@ -60,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(ringItem)
         menu.addItem(.separator())
         menu.addItem(autoSyncItem)
+        menu.addItem(screenshotHandoffItem)
         menu.addItem(floatingAlertsItem)
         menu.addItem(hideSensitiveItem)
         menu.addItem(.separator())
@@ -69,12 +72,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         hideSensitiveItem.toolTip = "Hide content from banking, wallet, authenticator, and password-manager apps."
         autoSyncItem.toolTip = "Keeps Mac and phone clipboards in sync while connected."
+        screenshotHandoffItem.toolTip = "Shows a floating preview when you take a screenshot on the phone."
 
         model.onChange = { [weak self] in
             guard let self else { return }
             self.mounts.tunnelStateChanged(self.model.state)
             let active = self.model.state == .active
             self.clipboard.connectionChanged(active: active)
+            self.screenshotHandoff.connectionChanged(active: active)
             self.camera.connectionChanged(active: active)
             self.fileBrowser.connectionChanged(active: active)
             if active && !self.wasActive {
@@ -90,12 +95,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.mounts.attach(client)
             self.telemetry.attach(client)
             self.clipboard.attach(client)
+            self.screenshotHandoff.attach(client)
             self.camera.attach(client)
             self.appCatalog.attach(client)
             self.fileBrowser.attach(client)
         }
         telemetry.onChange = { [weak self] in self?.storeDidChange() }
         clipboard.onChange = { [weak self] in self?.storeDidChange() }
+        screenshotHandoff.onChange = { [weak self] in self?.storeDidChange() }
         notifications.onChange = { [weak self] in self?.storeDidChange() }
         mounts.onChange = { [weak self] in self?.storeDidChange() }
         mounts.deviceName = { [weak self] in self?.model.deviceModel }
@@ -122,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         mounts.unmountAll()
         scrcpy.terminateAllNow()
         camera.stop()
+        screenshotHandoff.shutdown()
         model.disconnect()
     }
 
@@ -202,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         ringItem.title = telemetry.isRinging ? "Stop Ringing Phone" : "Ring Phone"
 
         autoSyncItem.state = clipboard.autoSyncEnabled ? .on : .off
+        screenshotHandoffItem.state = screenshotHandoff.enabled ? .on : .off
         floatingAlertsItem.state = notifications.floatingAlertsEnabled ? .on : .off
         hideSensitiveItem.state = notifications.hideSensitiveApps ? .on : .off
     }
@@ -267,6 +276,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func toggleAutoSync() {
         clipboard.autoSyncEnabled.toggle()
+    }
+
+    @objc private func toggleScreenshotHandoff() {
+        screenshotHandoff.toggle()
     }
 
     @objc private func toggleFloatingAlerts() {

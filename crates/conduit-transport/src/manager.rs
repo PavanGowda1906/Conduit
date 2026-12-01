@@ -56,6 +56,8 @@ pub struct TransportHandle {
     peer: watch::Receiver<Option<HelloInfo>>,
     push: broadcast::Sender<Push>,
     last_error: watch::Receiver<Option<TransportError>>,
+    /// Desired state of the phone screenshot watcher; the feed re-arms it after a reconnect.
+    screenshot_enabled: watch::Sender<bool>,
     pub(crate) clip: Arc<ClipboardShared>,
 }
 
@@ -78,6 +80,7 @@ impl TransportHandle {
         let (peer_tx, peer_rx) = watch::channel(None);
         let (push_tx, _) = broadcast::channel(256);
         let (error_tx, error_rx) = watch::channel(None);
+        let (screenshot_tx, _screenshot_rx) = watch::channel(false);
         let shared = Shared { config, hooks, state_tx, peer_tx, error_tx, push_tx: push_tx.clone() };
         tokio::spawn(shared.run(cmd_rx));
         let clip = Arc::new(ClipboardShared::new());
@@ -90,7 +93,25 @@ impl TransportHandle {
                 SupervisorConfig::default(),
             ));
         }
-        Self { cmd: cmd_tx, state: state_rx, peer: peer_rx, push: push_tx, last_error: error_rx, clip }
+        Self {
+            cmd: cmd_tx,
+            state: state_rx,
+            peer: peer_rx,
+            push: push_tx,
+            last_error: error_rx,
+            screenshot_enabled: screenshot_tx,
+            clip,
+        }
+    }
+
+    /// Whether the phone screenshot watcher should be on. The screenshot feed re-arms it after
+    /// every reconnect.
+    pub fn screenshot_handoff_enabled(&self) -> bool {
+        *self.screenshot_enabled.borrow()
+    }
+
+    pub(crate) fn remember_screenshot_handoff(&self, enabled: bool) {
+        self.screenshot_enabled.send_replace(enabled);
     }
 
     /// Start (or keep) maintaining the tunnel, reconnecting automatically.

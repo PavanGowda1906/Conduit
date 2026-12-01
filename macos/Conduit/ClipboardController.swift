@@ -13,6 +13,7 @@ import CryptoKit
 final class ClipboardController {
     private static let maxTextBytes = 256 * 1024
     private static let maxImageBytes = 8 * 1024 * 1024
+    private static let maxScreenshotBytes = 16 * 1024 * 1024
     private static let pollInterval: TimeInterval = 0.75
     /// Pasteboard types that mark secrets and one-off items (nspasteboard.org conventions).
     private static let skippedTypes: Set<String> = [
@@ -221,12 +222,37 @@ final class ClipboardController {
         didWritePasteboard(imageBytes: img.bytes)
     }
 
-    private func didWritePasteboard(text: String? = nil, imageBytes: Data? = nil) {
+    /// Puts a full-resolution screenshot on the Mac pasteboard and records the write in the echo
+    /// guard, so clipboard Auto-Sync never sends the same screenshot back to the phone.
+    @discardableResult
+    func copyImageToPasteboard(mime: String, bytes: Data) -> Bool {
+        guard bytes.count <= Self.maxScreenshotBytes else { return false }
+        let png: Data
+        if mime == "image/png" {
+            png = bytes
+        } else {
+            guard let image = NSImage(data: bytes),
+                  let tiff = image.tiffRepresentation,
+                  let rep = NSBitmapImageRep(data: tiff),
+                  let converted = rep.representation(using: .png, properties: [:]) else {
+                return false
+            }
+            png = converted
+        }
+        pasteboard.clearContents()
+        pasteboard.setData(png, forType: .png)
+        // Records both the pasteboard generation and the PNG digest in the echo guard. The
+        // Auto-Sync poller sees this change but drops it instead of sending it to the phone.
+        didWritePasteboard(imageBytes: png, status: "Copied screenshot")
+        return true
+    }
+
+    private func didWritePasteboard(text: String? = nil, imageBytes: Data? = nil, status: String = "Copied from phone") {
         // Our own write must not bounce back to the phone.
         handledChangeCount = pasteboard.changeCount
         if let text { lastSentDigest = SHA256.hash(data: Data(text.utf8)) }
         if let imageBytes { lastSentDigest = SHA256.hash(data: imageBytes) }
-        set("Copied from phone")
+        set(status)
     }
 
     private func set(_ line: String) {

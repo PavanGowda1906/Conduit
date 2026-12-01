@@ -17,9 +17,11 @@ uniffi::setup_scaffolding!();
 mod apps_camera;
 mod device;
 mod files;
+mod handoff;
 pub use apps_camera::*;
 pub use device::*;
 pub use files::*;
+pub use handoff::*;
 
 /// Port the Android companion listens on (device side) and the default host-side forward.
 pub const COMPANION_PORT: u16 = 27777;

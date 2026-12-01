@@ -4,6 +4,7 @@
 
 pub mod apps_camera;
 mod clipboard;
+pub mod handoff;
 mod config;
 mod error;
 mod hooks;
@@ -24,7 +25,8 @@ pub use manager::TransportHandle;
 pub use state::{Backoff, ConnectionState};
 
 pub use apps_camera::{CameraOrientationFeed, OrientationUpdate};
-pub use conduit_protocol::{AppEntry, AppIcon, CameraSensorInfo, OrientationEvent};
+pub use handoff::{ScreenshotFeed, ScreenshotUpdate};
+pub use conduit_protocol::{AppEntry, AppIcon, CameraSensorInfo, OrientationEvent, ScreenshotEvent};
 pub use conduit_protocol::{ClipboardEchoGuard, ClipFrame};
 pub use conduit_protocol::{
     BatteryState, CallState, ChargeSource, ClipImage, MediaState, TelemetrySnapshot,

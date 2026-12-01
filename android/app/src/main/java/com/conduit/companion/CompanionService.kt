@@ -6,6 +6,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -34,6 +35,7 @@ class CompanionService : Service() {
     private var deviceBackend: DeviceBackend = DeviceBackend.Unavailable
     private var appsBridge: AppsBridge? = null
     private var cameraBridge: CameraOrientationBridge? = null
+    private var screenshotBridge: ScreenshotObserverBridge? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -52,6 +54,14 @@ class CompanionService : Service() {
         telemetry.start()
         appsBridge = AppsBridge(this)
         cameraBridge = CameraOrientationBridge(this)
+        @Suppress("DEPRECATION") // the canonical root of primary shared storage
+        val storage = Environment.getExternalStorageDirectory()
+        val jail = PathJail(storage)
+        screenshotBridge = ScreenshotObserverBridge(
+            platform = AndroidScreenshotWatchPlatform(this, jail),
+            jail = jail,
+            emit = { event -> currentSession?.pushScreenshot(event) ?: false },
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -80,6 +90,8 @@ class CompanionService : Service() {
         telemetryBridge = null
         cameraBridge?.destroy()
         cameraBridge = null
+        screenshotBridge?.close()
+        screenshotBridge = null
         appsBridge = null
         ClipImageProvider.clear()
         super.onDestroy()
@@ -180,6 +192,7 @@ class CompanionService : Service() {
             device = deviceBackend,
             apps = appsBridge ?: AppsBackend.Unavailable,
             camera = cameraBridge ?: CameraBackend.Unavailable,
+            handoff = screenshotBridge ?: ScreenshotHandoffBackend.Unavailable,
         )
         try {
             session.run()

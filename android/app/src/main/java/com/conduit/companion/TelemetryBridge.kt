@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // Legacy pre-API-31 telephony plus its deprecated import.
+
 package com.conduit.companion
 
 import android.Manifest

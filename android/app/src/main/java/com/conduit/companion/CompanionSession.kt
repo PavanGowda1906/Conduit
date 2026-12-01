@@ -27,6 +27,7 @@ class CompanionSession(
     private val device: DeviceBackend = DeviceBackend.Unavailable,
     private val apps: AppsBackend = AppsBackend.Unavailable,
     private val camera: CameraBackend = CameraBackend.Unavailable,
+    private val handoff: ScreenshotHandoffBackend = ScreenshotHandoffBackend.Unavailable,
 ) : Closeable {
     private val writeLock = Any()
     private val rpcQueue = LinkedBlockingQueue<Frame>(RPC_QUEUE)
@@ -92,10 +93,16 @@ class CompanionSession(
     fun pushOrientation(event: OrientationEvent): Boolean =
         sendPush(AppsCameraCodec.TOPIC_ORIENTATION, AppsCameraCodec.encodeOrientation(event))
 
+    /** `handoff.screenshot` push; thread-safe, dropped unless authenticated. */
+    fun pushScreenshot(event: ScreenshotEvent): Boolean =
+        sendPush(HandoffCodec.TOPIC_SCREENSHOT, HandoffCodec.encodeEvent(event))
+
     override fun close() {
         closed = true
         // Stops the orientation listener if this session was the one watching.
         runCatching { camera.unwatch(this) }
+        // Stops the screenshot observer if this session was the one watching.
+        runCatching { handoff.sessionClosed(this) }
         runCatching { input.close() }
         runCatching { output.close() }
         worker.interrupt()
@@ -182,6 +189,11 @@ class CompanionSession(
     private fun dispatchDevice(req: Rpc.Request): Reply {
         val b = req.body
         return when (req.method) {
+            HandoffCodec.METHOD_SET_SCREENSHOT_WATCH -> {
+                val enabled = HandoffCodec.decodeWatchRequest(b)
+                handoff.setScreenshotWatch(this, enabled)
+                Reply(Rpc.STATUS_OK)
+            }
             DeviceCodec.METHOD_CLIP_SET_TEXT -> {
                 device.setClipText(DeviceCodec.decodeClipText(b))
                 Reply(Rpc.STATUS_OK)

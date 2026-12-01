@@ -269,6 +269,7 @@ object ShellClipboardAgent {
      * system thread, its system context wrapped in [ShellContext], and the clipboard manager's
      * `mContext` pointed at the wrapper. Returns null when the platform rejects any step.
      */
+    @Suppress("DEPRECATION") // app_process needs a main looper before it can create the shell context
     private fun obtainShellContext(): Context? {
         if (Looper.myLooper() == null) Looper.prepareMainLooper()
         val atClass = Class.forName("android.app.ActivityThread")

@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod device;
 pub mod error;
 pub mod frame;
+pub mod handoff;
 pub mod notif;
 pub mod rpc;
 pub mod vfs;
@@ -26,6 +27,10 @@ pub use frame::{Frame, FrameKind, Header, HEADER_LEN, MAGIC, MAX_PAYLOAD};
 pub use clipboard::{ClipDigest, ClipFrame, ClipHeader, ClipKind, ClipboardEchoGuard, CLIP_HEADER_LEN, CLIP_MAGIC};
 pub use device::{
     BatteryState, CallState, ChargeSource, ClipImage, MediaState, TelemetrySnapshot,
+};
+pub use handoff::{
+    decode_screenshot_watch, encode_screenshot_watch, is_jpeg, is_screenshot_vfs_path, ScreenshotEvent,
+    MAX_PREVIEW_JPEG_BYTES, PREVIEW_MAX_EDGE,
 };
 pub use notif::{
     NotificationAction, NotificationPushEvent, NotificationRecord, NotificationRef,
