@@ -68,8 +68,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pairingCountdown: TextView
     private lateinit var pairingUriText: TextView
     private lateinit var copyPairingButton: MaterialButton
+    private lateinit var scanQrButton: MaterialButton
     private lateinit var pairActionButton: MaterialButton
     private lateinit var unpairButton: MaterialButton
+    private lateinit var wirelessSwitch: MaterialSwitch
+    private lateinit var wirelessStatus: TextView
     private lateinit var notifStatus: TextView
     private lateinit var notifHint: TextView
     private lateinit var postStatus: TextView
@@ -106,8 +109,11 @@ class MainActivity : AppCompatActivity() {
         pairingCountdown = findViewById(R.id.pairing_countdown)
         pairingUriText = findViewById(R.id.pairing_uri_text)
         copyPairingButton = findViewById(R.id.copy_pairing_code)
+        scanQrButton = findViewById(R.id.scan_qr_button)
         pairActionButton = findViewById(R.id.pair_action_button)
         unpairButton = findViewById(R.id.unpair_button)
+        wirelessSwitch = findViewById(R.id.wireless_switch)
+        wirelessStatus = findViewById(R.id.wireless_status)
         notifStatus = findViewById(R.id.notif_status)
         notifHint = findViewById(R.id.notif_hint)
         postStatus = findViewById(R.id.post_status)
@@ -125,9 +131,11 @@ class MainActivity : AppCompatActivity() {
         callSwitch.setOnClickListener { onCallSwitchClicked() }
 
         toggleService.setOnClickListener { toggleService() }
+        scanQrButton.setOnClickListener { startActivity(Intent(this, QrPairActivity::class.java)) }
         pairActionButton.setOnClickListener { onPairActionClicked() }
         copyPairingButton.setOnClickListener { copyPairingCode() }
         unpairButton.setOnClickListener { onUnpairClicked() }
+        wirelessSwitch.setOnClickListener { onWirelessSwitchClicked() }
         findViewById<View>(R.id.notif_settings).setOnClickListener { openNotificationAccess() }
         findViewById<View>(R.id.notif_app_info).setOnClickListener { openAppInfo() }
         postButton.setOnClickListener { requestPostNotifications() }
@@ -153,7 +161,10 @@ class MainActivity : AppCompatActivity() {
         clientStatus.setText(
             when {
                 !running -> R.string.client_none
+                CompanionService.isClientConnected && CompanionService.currentSessionRouteIsLan ->
+                    R.string.client_connected_wifi
                 CompanionService.isClientConnected -> R.string.client_connected
+                CompanionService.isLanListening -> R.string.client_waiting_wireless
                 else -> R.string.client_waiting
             },
         )
@@ -191,6 +202,30 @@ class MainActivity : AppCompatActivity() {
         batteryStatus.setText(if (unrestricted) R.string.battery_unrestricted else R.string.battery_optimized)
 
         refreshPairingCard()
+        refreshWirelessCard()
+    }
+
+    private fun refreshWirelessCard() {
+        val snap = PairingSessionManager.currentSnapshot()
+        val wirelessEnabled = CompanionService.isWirelessEnabled(this)
+        wirelessSwitch.isChecked = wirelessEnabled
+        val localIps = NetworkAddressHelper.localCandidateIps().joinToString(", ").ifEmpty { "none" }
+        wirelessStatus.text = when {
+            !wirelessEnabled -> getString(R.string.wireless_status_off)
+            !snap.isPaired -> getString(R.string.wireless_status_unpaired, localIps)
+            !CompanionService.isRunning -> getString(R.string.wireless_status_enabled_stopped)
+            localIps == "none" -> getString(R.string.wireless_status_active_no_ip)
+            else -> getString(R.string.wireless_status_active, localIps)
+        }
+    }
+
+    private fun onWirelessSwitchClicked() {
+        val checked = wirelessSwitch.isChecked
+        CompanionService.setWirelessEnabled(this, checked)
+        if (checked && PairingSessionManager.currentSnapshot().isPaired && !CompanionService.isRunning) {
+            ContextCompat.startForegroundService(this, Intent(this, CompanionService::class.java))
+        }
+        refresh()
     }
 
     private fun refreshPairingCard() {
@@ -236,6 +271,7 @@ class MainActivity : AppCompatActivity() {
                 else -> R.string.action_pair
             },
         )
+        scanQrButton.visibility = if (isListening) View.GONE else View.VISIBLE
         unpairButton.visibility = if (snap.isPaired && !isListening) View.VISIBLE else View.GONE
     }
 

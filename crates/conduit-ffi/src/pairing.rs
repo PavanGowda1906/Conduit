@@ -2,8 +2,12 @@
 
 use crate::ConduitError;
 use conduit_protocol::{PairingUri, ProtocolError};
-use conduit_transport::{pair_with_uri, TransportError};
+use conduit_transport::{pair_with_uri, PairingListener, TransportError};
 use std::fmt;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::task::AbortHandle;
 
 fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -73,6 +77,126 @@ pub fn parse_pairing_uri(uri: String) -> Result<PairingUriInfo, ConduitError> {
     })
 }
 
+/// Completed out-of-band pairing result including the peer's IP observed by the listener.
+/// Debug formatting redacts `session_key`.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LanPairingResult {
+    pub session_key: Vec<u8>,
+    pub peer_id: String,
+    pub device_name: String,
+    pub sas_code: String,
+    pub remote_host: String,
+}
+
+impl fmt::Debug for LanPairingResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LanPairingResult")
+            .field("session_key", &"<redacted>")
+            .field("peer_id", &self.peer_id)
+            .field("device_name", &self.device_name)
+            .field("sas_code", &self.sas_code)
+            .field("remote_host", &self.remote_host)
+            .finish()
+    }
+}
+
+/// Active Mac-hosted pairing listener exposing the `conduit://pair?...` URI and awaiting one
+/// authenticated phone pairing attempt.
+#[derive(uniffi::Object)]
+pub struct PairingSessionHandle {
+    uri: String,
+    result_rx: AsyncMutex<Option<oneshot::Receiver<Result<LanPairingResult, ConduitError>>>>,
+    cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
+    abort: AbortHandle,
+}
+
+impl Drop for PairingSessionHandle {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.cancel_tx.lock() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(());
+            }
+        }
+        self.abort.abort();
+    }
+}
+
+#[uniffi::export]
+impl PairingSessionHandle {
+    pub fn uri(&self) -> String {
+        self.uri.clone()
+    }
+
+    pub fn cancel(&self) {
+        if let Ok(mut guard) = self.cancel_tx.lock() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(());
+            }
+        }
+        self.abort.abort();
+    }
+
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn await_result(&self) -> Result<LanPairingResult, ConduitError> {
+        let rx = {
+            let mut guard = self.result_rx.lock().await;
+            guard.take()
+        }
+        .ok_or_else(|| ConduitError::InvalidArgument {
+            reason: "pairing session already awaited".into(),
+        })?;
+        match rx.await {
+            Ok(res) => res,
+            Err(_) => Err(ConduitError::Transport {
+                message: "pairing session cancelled".into(),
+            }),
+        }
+    }
+}
+
+/// Starts an ephemeral P-256 pairing listener on `bind_host` (private/link-local/loopback IPv4/IPv6)
+/// to display as a QR code or copyable pairing URI on Mac.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn start_pairing_session(
+    bind_host: String,
+    device_name: String,
+) -> Result<Arc<PairingSessionHandle>, ConduitError> {
+    let bind_ip = bind_host
+        .trim()
+        .parse::<IpAddr>()
+        .map_err(|_| ConduitError::InvalidArgument {
+            reason: "bind_host must be a private, link-local, or loopback IP address".into(),
+        })?;
+    let listener = PairingListener::bind_ip(bind_ip, &device_name)
+        .await
+        .map_err(map_pairing_err)?;
+    let uri = listener.uri_string();
+
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let (res_tx, res_rx) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let outcome = listener
+            .serve_until_paired_with_remote(Some(cancel_rx), |_creds, _ip| Ok(()))
+            .await
+            .map_err(map_pairing_err)
+            .map(|out| LanPairingResult {
+                session_key: out.credentials.session_key.to_vec(),
+                peer_id: out.credentials.peer_id.clone(),
+                device_name: out.credentials.device_name.clone(),
+                sas_code: out.credentials.sas_code.clone(),
+                remote_host: out.remote_host.to_string(),
+            });
+        let _ = res_tx.send(outcome);
+    });
+
+    Ok(Arc::new(PairingSessionHandle {
+        uri,
+        result_rx: AsyncMutex::new(Some(res_rx)),
+        cancel_tx: Mutex::new(Some(cancel_tx)),
+        abort: task.abort_handle(),
+    }))
+}
+
 /// Executes the out-of-band P-256 pairing protocol against the responder in `uri`.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn pair_from_uri(uri: String, host_name: String) -> Result<PairedCredentials, ConduitError> {
@@ -120,6 +244,55 @@ mod tests {
     fn exported_types_are_thread_safe() {
         assert_send_sync::<PairingUriInfo>();
         assert_send_sync::<PairedCredentials>();
+        assert_send_sync::<PairingSessionHandle>();
+        assert_send_sync::<LanPairingResult>();
+    }
+
+    #[test]
+    fn start_pairing_session_rejects_public_bind_and_completes_loopback_flow() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async {
+            assert!(matches!(
+                start_pairing_session("8.8.8.8".into(), "Mac".into()).await,
+                Err(ConduitError::InvalidArgument { .. })
+            ));
+
+            let handle = start_pairing_session("127.0.0.1".into(), "Mac Studio".into())
+                .await
+                .expect("start_pairing_session");
+            let uri = handle.uri();
+            let parsed = parse_pairing_uri(uri.clone()).expect("parse");
+            assert_eq!(parsed.host, "127.0.0.1");
+            assert_eq!(parsed.device_name, "Mac Studio");
+
+            let h_wait = Arc::clone(&handle);
+            let await_task = tokio::spawn(async move { h_wait.await_result().await });
+            let client_creds = pair_from_uri(uri, "Pixel 9".into()).await.expect("pair");
+            let server_res = await_task.await.expect("join").expect("server_res");
+
+            assert_eq!(server_res.remote_host, "127.0.0.1");
+            assert_eq!(server_res.session_key, client_creds.session_key);
+            assert_eq!(server_res.peer_id, client_creds.peer_id);
+            assert_eq!(server_res.sas_code, client_creds.sas_code);
+            assert_eq!(server_res.device_name, "Pixel 9");
+            let dbg = format!("{:?}", server_res);
+            assert!(dbg.contains("<redacted>"));
+        });
+    }
+
+    #[test]
+    fn pairing_session_cancel_stops_listener() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async {
+            let handle = start_pairing_session("127.0.0.1".into(), "Mac".into())
+                .await
+                .expect("start");
+            let uri = parse_pairing_uri(handle.uri()).expect("parse");
+            handle.cancel();
+            let err = handle.await_result().await.unwrap_err();
+            assert!(!matches!(err, ConduitError::NotConnected));
+            assert!(tokio::net::TcpStream::connect((uri.host, uri.port)).await.is_err());
+        });
     }
 
     #[test]

@@ -47,8 +47,8 @@ pub use notif::{
     NotificationSnapshot, PermissionsState,
 };
 pub use pairing::{
-    new_pairing_token, pair_err_frame, pubkey_fingerprint, PairErrorCode, PairedCredentials,
-    PairingInitiator, PairingResponder, PairingResponderAttempt, PairingUri,
+    is_allowed_lan_ip, new_pairing_token, pair_err_frame, pubkey_fingerprint, PairErrorCode,
+    PairedCredentials, PairingInitiator, PairingResponder, PairingResponderAttempt, PairingUri,
     PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_MAX_PAYLOAD, PAIRING_PROTOCOL_VERSION,
     PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
 };

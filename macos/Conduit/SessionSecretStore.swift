@@ -9,6 +9,7 @@ enum SessionSecretStore {
         let sessionKey: Data
         let peerId: String
         let deviceName: String?
+        let lastLanHost: String?
     }
 
     enum StoreError: Error, LocalizedError {
@@ -39,7 +40,8 @@ enum SessionSecretStore {
     private static let account = "paired-device"
     private static let legacyPeerId = "legacy-usb"
     private static let payloadMagic: UInt32 = 0x434E4454 // "CNDT"
-    private static let payloadVersion: UInt8 = 1
+    private static let payloadVersionV1: UInt8 = 1
+    private static let payloadVersionV2: UInt8 = 2
     private static let minKeyLen = 16
 
     static var fileURL: URL {
@@ -58,6 +60,33 @@ enum SessionSecretStore {
     ) -> (peerId: String, deviceName: String?)? {
         guard let creds = try? loadCredentials(from: legacyURL, service: service) else { return nil }
         return (creds.peerId, creds.deviceName)
+    }
+
+    static func currentLastLanHost(
+        from legacyURL: URL = fileURL,
+        service: String = defaultService
+    ) -> String? {
+        guard let creds = try? loadCredentials(from: legacyURL, service: service) else { return nil }
+        return creds.lastLanHost
+    }
+
+    static func updateLastLanHost(
+        _ host: String?,
+        legacyURL: URL = fileURL,
+        service: String = defaultService
+    ) throws {
+        let clean = host?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (clean?.isEmpty == false) ? clean : nil
+        let existing = try loadCredentials(from: legacyURL, service: service)
+        if existing.lastLanHost == normalized { return }
+        try save(
+            sessionKey: existing.sessionKey,
+            peerId: existing.peerId,
+            deviceName: existing.deviceName,
+            lastLanHost: normalized,
+            legacyURL: legacyURL,
+            service: service
+        )
     }
 
     static func load(
@@ -86,22 +115,28 @@ enum SessionSecretStore {
         let data = try Data(contentsOf: legacyURL)
         guard data.count >= minKeyLen else { throw StoreError.tooShort }
 
-        try save(sessionKey: data, peerId: legacyPeerId, deviceName: nil, legacyURL: legacyURL, service: service)
+        try save(sessionKey: data, peerId: legacyPeerId, deviceName: nil, lastLanHost: nil, legacyURL: legacyURL, service: service)
         scrubAndRemove(at: legacyURL)
-        return Credentials(sessionKey: data, peerId: legacyPeerId, deviceName: nil)
+        return Credentials(sessionKey: data, peerId: legacyPeerId, deviceName: nil, lastLanHost: nil)
     }
 
     static func save(
         sessionKey: Data,
         peerId: String,
         deviceName: String? = nil,
+        lastLanHost: String? = nil,
         legacyURL: URL = fileURL,
         service: String = defaultService
     ) throws {
         guard sessionKey.count >= minKeyLen else { throw StoreError.tooShort }
         guard !peerId.isEmpty else { throw StoreError.corrupted }
 
-        var encoded = try encodePayload(sessionKey: sessionKey, peerId: peerId, deviceName: deviceName)
+        var encoded = try encodePayload(
+            sessionKey: sessionKey,
+            peerId: peerId,
+            deviceName: deviceName,
+            lastLanHost: lastLanHost
+        )
         defer { zeroize(&encoded) }
 
         let query: [String: Any] = [
@@ -170,24 +205,33 @@ enum SessionSecretStore {
         return try decodePayload(data)
     }
 
-    private static func encodePayload(sessionKey: Data, peerId: String, deviceName: String?) throws -> Data {
+    private static func encodePayload(
+        sessionKey: Data,
+        peerId: String,
+        deviceName: String?,
+        lastLanHost: String?
+    ) throws -> Data {
         let peerBytes = Data(peerId.utf8)
         let nameBytes = Data((deviceName ?? "").utf8)
+        let hostBytes = Data((lastLanHost ?? "").utf8)
         guard sessionKey.count <= Int(UInt16.max),
               peerBytes.count <= Int(UInt16.max),
-              nameBytes.count <= Int(UInt16.max)
+              nameBytes.count <= Int(UInt16.max),
+              hostBytes.count <= Int(UInt16.max)
         else {
             throw StoreError.corrupted
         }
         var out = Data()
         appendLE(payloadMagic, to: &out)
-        out.append(payloadVersion)
+        out.append(payloadVersionV2)
         appendLE(UInt16(sessionKey.count), to: &out)
         out.append(sessionKey)
         appendLE(UInt16(peerBytes.count), to: &out)
         out.append(peerBytes)
         appendLE(UInt16(nameBytes.count), to: &out)
         out.append(nameBytes)
+        appendLE(UInt16(hostBytes.count), to: &out)
+        out.append(hostBytes)
         return out
     }
 
@@ -196,7 +240,7 @@ enum SessionSecretStore {
         let magic = try readUInt32LE(data, offset: &offset)
         guard magic == payloadMagic else { throw StoreError.corrupted }
         let version = try readUInt8(data, offset: &offset)
-        guard version == payloadVersion else { throw StoreError.corrupted }
+        guard version == payloadVersionV1 || version == payloadVersionV2 else { throw StoreError.corrupted }
         let keyLen = Int(try readUInt16LE(data, offset: &offset))
         guard keyLen >= minKeyLen else { throw StoreError.tooShort }
         let key = try readBytes(data, count: keyLen, offset: &offset)
@@ -204,17 +248,26 @@ enum SessionSecretStore {
         let peerData = try readBytes(data, count: peerLen, offset: &offset)
         let nameLen = Int(try readUInt16LE(data, offset: &offset))
         let nameData = try readBytes(data, count: nameLen, offset: &offset)
+        let hostData: Data
+        if version == payloadVersionV2 {
+            let hostLen = Int(try readUInt16LE(data, offset: &offset))
+            hostData = try readBytes(data, count: hostLen, offset: &offset)
+        } else {
+            hostData = Data()
+        }
         guard offset == data.count,
               let peerId = String(data: peerData, encoding: .utf8),
               !peerId.isEmpty,
-              let rawName = String(data: nameData, encoding: .utf8)
+              let rawName = String(data: nameData, encoding: .utf8),
+              let rawHost = String(data: hostData, encoding: .utf8)
         else {
             throw StoreError.corrupted
         }
         return Credentials(
             sessionKey: key,
             peerId: peerId,
-            deviceName: rawName.isEmpty ? nil : rawName
+            deviceName: rawName.isEmpty ? nil : rawName,
+            lastLanHost: rawHost.isEmpty ? nil : rawHost
         )
     }
 

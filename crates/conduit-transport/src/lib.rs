@@ -1,6 +1,7 @@
-//! Persistent loopback tunnel to the Android companion.
+//! Persistent USB-preferred / LAN-failover encrypted tunnel to the Android companion.
 //!
-//! All sockets target `127.0.0.1` (the phone is reached through `adb forward`).
+//! Connects via `127.0.0.1` (`adb forward`) when USB is attached, or directly over private LAN TCP
+//! with Protocol v3 PFS + ChaCha20-Poly1305 encryption when USB is unavailable.
 
 pub mod apps_camera;
 mod clipboard;
@@ -19,13 +20,13 @@ pub use clipboard::{
     parse_pm_path, pump_frames, valid_apk_path, AdbAgentLauncher, AgentIo, AgentLauncher, ClipboardPushEvent,
     LaunchFuture, ShellClipboardWatcher, WatcherError, AGENT_CLASS,
 };
-pub use config::TransportConfig;
+pub use config::{LanEndpoint, TransportConfig, TransportMode, TransportRoute};
 pub use error::TransportError;
 pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
 pub use manager::TransportHandle;
-pub use pairing::{pair_with_uri, PairingListener};
+pub use pairing::{pair_with_uri, PairingListener, PairingOutcome};
 pub use state::{Backoff, ConnectionState};
-pub use conduit_protocol::{PairedCredentials, PairingUri};
+pub use conduit_protocol::{is_allowed_lan_ip, PairedCredentials, PairingUri};
 
 pub use apps_camera::{CameraOrientationFeed, OrientationUpdate};
 pub use handoff::{ScreenshotFeed, ScreenshotUpdate};

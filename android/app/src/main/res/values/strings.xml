@@ -5,13 +5,16 @@
     <string name="channel_description">Shows while your Mac is linked to this phone</string>
     <string name="notification_title">Conduit is running</string>
     <string name="notification_text">Waiting for your Mac over USB</string>
+    <string name="notification_text_wireless">Waiting for your Mac (USB &amp; encrypted Wi-Fi)</string>
     <string name="listener_label">Conduit notification relay</string>
 
-    <string name="subtitle">Links this phone to your Mac over USB. Nothing is sent anywhere else.</string>
+    <string name="subtitle">Links this phone to your Mac over USB or encrypted Wi-Fi/Hotspot. Nothing leaves your local devices.</string>
     <string name="service_running">Companion service: running</string>
     <string name="service_stopped">Companion service: stopped</string>
-    <string name="client_connected">Mac: connected</string>
+    <string name="client_connected">Mac: connected over USB</string>
+    <string name="client_connected_wifi">Mac: connected over encrypted Wi-Fi</string>
     <string name="client_waiting">Mac: waiting for connection over USB</string>
+    <string name="client_waiting_wireless">Mac: waiting on USB or encrypted Wi-Fi (:27777)</string>
     <string name="client_none">Mac: not available while the service is stopped</string>
     <string name="action_start">Start service</string>
     <string name="action_stop">Stop service</string>
@@ -60,7 +63,7 @@
     <string name="desktop_resolution">%1$d × %2$d</string>
 
     <string name="pairing_title">Device pairing</string>
-    <string name="pairing_unpaired">Not paired. Tap Pair device to generate a one-time code for your Mac.</string>
+    <string name="pairing_unpaired">Not paired. Scan your Mac QR code for Wi-Fi pairing, or generate a code for USB.</string>
     <string name="pairing_paired">Paired · ID %1$s</string>
     <string name="pairing_paired_named">Paired with %1$s · ID %2$s</string>
     <string name="pairing_active_ttl">Pairing open (%1$ds left). Paste this one-time code in Conduit on your Mac:</string>
@@ -69,9 +72,37 @@
     <string name="pairing_expired">Pairing window expired after 120 seconds.</string>
     <string name="pairing_cancelled">Pairing cancelled.</string>
     <string name="pairing_copied">Pairing code copied</string>
-    <string name="action_pair">Pair device</string>
+    <string name="action_scan_qr">Scan Mac QR</string>
+    <string name="action_pair">Pair code</string>
     <string name="action_rotate_key">Rotate key</string>
     <string name="action_cancel_pairing">Cancel</string>
     <string name="action_copy_code">Copy code</string>
     <string name="action_unpair">Unpair</string>
+
+    <string name="wireless_title">Encrypted Wi-Fi &amp; Hotspot</string>
+    <string name="wireless_description">Accept encrypted Protocol v3 connections directly on shared Wi-Fi or this phone’s Mobile Hotspot without USB debugging or ADB. Off by default.</string>
+    <string name="wireless_switch">Allow encrypted Wi-Fi connections</string>
+    <string name="wireless_status_active">Listening on private Wi-Fi/Hotspot (:27777, _conduit._tcp). IPs: %1$s</string>
+    <string name="wireless_status_active_no_ip">Listening on Wi-Fi/Hotspot (:27777). Waiting for local IPv4 address.</string>
+    <string name="wireless_status_enabled_stopped">Wireless Mode enabled. Start Companion service to listen on Wi-Fi/Hotspot.</string>
+    <string name="wireless_status_unpaired">Pair with your Mac before Wireless Mode can accept connections. Local IPs: %1$s</string>
+    <string name="wireless_status_off">Off — accepting USB connections only (127.0.0.1:27777).</string>
+
+    <string name="qr_pair_title">Scan Mac QR to pair</string>
+    <string name="qr_pair_instructions">Open \"Pair Phone via QR…\" in Conduit on your Mac and point the camera at the QR code (make sure both are on the same Wi-Fi or this phone’s Hotspot).</string>
+    <string name="qr_pair_scanning">Point camera at Mac QR code…</string>
+    <string name="qr_pair_camera_denied">Camera permission is needed to scan QR codes. You can still paste the pairing code below.</string>
+    <string name="qr_pair_no_camera">No camera available. Paste the pairing code below.</string>
+    <string name="qr_pair_camera_error">Camera error. Paste the pairing code below.</string>
+    <string name="qr_pair_grant_camera">Allow camera</string>
+    <string name="qr_pair_torch_on">Torch: On</string>
+    <string name="qr_pair_torch_off">Torch: Off</string>
+    <string name="qr_pair_manual_label">Or paste pairing code:</string>
+    <string name="qr_pair_manual_hint">conduit://pair?…</string>
+    <string name="qr_pair_manual_submit">Pair</string>
+    <string name="qr_pair_connecting">Verifying Mac identity and deriving encrypted key…</string>
+    <string name="qr_pair_success">Paired with %1$s and enabled encrypted Wi-Fi.</string>
+    <string name="qr_pair_sas">Security code: %1$s</string>
+    <string name="qr_pair_failed">Pairing failed: %1$s</string>
+    <string name="qr_pair_done">Done</string>
 </resources>

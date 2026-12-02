@@ -1,17 +1,19 @@
-use crate::clipboard::{supervise, AgentLauncher, ClipboardShared, ShellClipboardWatcher, SupervisorConfig};
-use crate::config::TransportConfig;
+use crate::clipboard::{
+    supervise_with_route, AgentLauncher, ClipboardShared, ShellClipboardWatcher, SupervisorConfig,
+};
+use crate::config::{LanEndpoint, TransportConfig, TransportMode, TransportRoute};
 use crate::error::TransportError;
 use crate::hooks::{AdbHooks, HookError};
 use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
 use crate::state::{Backoff, ConnectionState};
 use conduit_protocol::{
-    new_nonce, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo, Push, RpcRequest,
-    RpcResponse, SessionCipher, MAX_PAYLOAD, METHOD_SYS_HELLO,
+    is_allowed_lan_ip, new_nonce, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo,
+    ProtocolError, Push, RpcRequest, RpcResponse, SessionCipher, MAX_PAYLOAD, METHOD_SYS_HELLO,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::OwnedWriteHalf;
@@ -28,6 +30,8 @@ type CallReply = oneshot::Sender<Result<RpcResponse, TransportError>>;
 enum Command {
     Connect,
     Disconnect,
+    ModeChanged,
+    EndpointsChanged,
     Ping(PingReply),
     Call { method: String, body: Vec<u8>, reply: CallReply },
 }
@@ -41,6 +45,7 @@ enum Pending {
 enum Interrupt {
     Disconnect,
     Shutdown,
+    RetryRoute,
 }
 
 enum CycleEnd {
@@ -48,11 +53,35 @@ enum CycleEnd {
     Failed(TransportError),
 }
 
+struct RouteSettings {
+    mode: TransportMode,
+    endpoints: Vec<LanEndpoint>,
+}
+
+fn normalize_endpoints(endpoints: Vec<LanEndpoint>) -> Result<Vec<LanEndpoint>, TransportError> {
+    let mut seen = HashSet::with_capacity(endpoints.len());
+    let mut out = Vec::with_capacity(endpoints.len());
+    for ep in endpoints {
+        if ep.port == 0 || !is_allowed_lan_ip(ep.host) {
+            return Err(TransportError::Protocol(ProtocolError::InvalidPairingUri(
+                "LAN endpoint must have non-zero port and loopback/private/link-local IP",
+            )));
+        }
+        if seen.insert((ep.host, ep.port)) {
+            out.push(ep);
+        }
+    }
+    Ok(out)
+}
+
 /// Cheap, cloneable, thread-safe handle to the connection manager task.
 #[derive(Clone)]
 pub struct TransportHandle {
     cmd: mpsc::UnboundedSender<Command>,
     state: watch::Receiver<ConnectionState>,
+    route: watch::Receiver<Option<TransportRoute>>,
+    mode: watch::Sender<TransportMode>,
+    route_settings: Arc<Mutex<RouteSettings>>,
     peer: watch::Receiver<Option<HelloInfo>>,
     push: broadcast::Sender<Push>,
     last_error: watch::Receiver<Option<TransportError>>,
@@ -77,18 +106,44 @@ impl TransportHandle {
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (state_tx, state_rx) = watch::channel(ConnectionState::Disconnected);
+        let (route_tx, route_rx) = watch::channel(None);
+        let initial_mode = config.mode;
+        let (mode_tx, _) = watch::channel(initial_mode);
+        let initial_endpoints = normalize_endpoints(
+            config
+                .lan_endpoints
+                .iter()
+                .filter(|ep| ep.port != 0 && is_allowed_lan_ip(ep.host))
+                .cloned()
+                .collect(),
+        )
+        .unwrap_or_default();
+        let route_settings = Arc::new(Mutex::new(RouteSettings {
+            mode: initial_mode,
+            endpoints: initial_endpoints,
+        }));
         let (peer_tx, peer_rx) = watch::channel(None);
         let (push_tx, _) = broadcast::channel(256);
         let (error_tx, error_rx) = watch::channel(None);
         let (screenshot_tx, _screenshot_rx) = watch::channel(false);
-        let shared = Shared { config, hooks, state_tx, peer_tx, error_tx, push_tx: push_tx.clone() };
+        let shared = Shared {
+            config,
+            hooks,
+            state_tx,
+            route_tx,
+            route_settings: Arc::clone(&route_settings),
+            peer_tx,
+            error_tx,
+            push_tx: push_tx.clone(),
+        };
         tokio::spawn(shared.run(cmd_rx));
         let clip = Arc::new(ClipboardShared::new());
         if let Some(launcher) = launcher {
             let watcher = ShellClipboardWatcher::new(launcher, Arc::clone(&clip.guard), clip.events.clone());
-            tokio::spawn(supervise(
+            tokio::spawn(supervise_with_route(
                 state_rx.clone(),
                 clip.autosync.subscribe(),
+                Some(route_rx.clone()),
                 watcher,
                 SupervisorConfig::default(),
             ));
@@ -96,6 +151,9 @@ impl TransportHandle {
         Self {
             cmd: cmd_tx,
             state: state_rx,
+            route: route_rx,
+            mode: mode_tx,
+            route_settings,
             peer: peer_rx,
             push: push_tx,
             last_error: error_rx,
@@ -132,6 +190,56 @@ impl TransportHandle {
         self.state.clone()
     }
 
+    /// Active transport route while connected (`None` when not `Active`).
+    pub fn active_route(&self) -> Option<TransportRoute> {
+        self.route.borrow().clone()
+    }
+
+    pub fn subscribe_route(&self) -> watch::Receiver<Option<TransportRoute>> {
+        self.route.clone()
+    }
+
+    pub fn transport_mode(&self) -> TransportMode {
+        *self.mode.borrow()
+    }
+
+    /// Replaces the ordered candidate encrypted-LAN endpoints (validated against RFC 1918 /
+    /// link-local / ULA / loopback allowlist). Wakes reconnecting/LAN-connect immediately on change.
+    pub fn set_lan_endpoints(&self, endpoints: Vec<LanEndpoint>) -> Result<(), TransportError> {
+        let normalized = normalize_endpoints(endpoints)?;
+        let changed = {
+            let mut guard = self.route_settings.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.endpoints == normalized {
+                false
+            } else {
+                guard.endpoints = normalized;
+                true
+            }
+        };
+        if changed {
+            let _ = self.cmd.send(Command::EndpointsChanged);
+        }
+        Ok(())
+    }
+
+    /// Updates USB/Wi-Fi/Auto route preference. Switches away cleanly if the current active route
+    /// is incompatible with the new mode.
+    pub fn set_transport_mode(&self, mode: TransportMode) {
+        let changed = {
+            let mut guard = self.route_settings.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.mode == mode {
+                false
+            } else {
+                guard.mode = mode;
+                true
+            }
+        };
+        if changed {
+            self.mode.send_replace(mode);
+            let _ = self.cmd.send(Command::ModeChanged);
+        }
+    }
+
     pub fn subscribe_push(&self) -> broadcast::Receiver<Push> {
         self.push.subscribe()
     }
@@ -162,15 +270,6 @@ impl TransportHandle {
     }
 }
 
-struct Shared {
-    config: TransportConfig,
-    hooks: Arc<dyn AdbHooks>,
-    state_tx: watch::Sender<ConnectionState>,
-    peer_tx: watch::Sender<Option<HelloInfo>>,
-    error_tx: watch::Sender<Option<TransportError>>,
-    push_tx: broadcast::Sender<Push>,
-}
-
 struct AbortOnDrop(JoinHandle<()>);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -186,14 +285,15 @@ fn reject(cmd: Command) {
         Command::Call { reply, .. } => {
             let _ = reply.send(Err(TransportError::NotConnected));
         }
-        Command::Connect | Command::Disconnect => {}
+        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged => {}
     }
 }
 
-/// Runs `fut`, but returns early if the user disconnects or all handles are dropped.
-/// Requests arriving while not `Active` are rejected.
+/// Runs `fut`, returning early on shutdown, disconnect, route mode switch, or (when enabled)
+/// updated LAN endpoints. Requests arriving while not `Active` are rejected.
 async fn interruptible<T>(
     cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
+    interrupt_on_endpoints: bool,
     fut: impl Future<Output = T>,
 ) -> Result<T, Interrupt> {
     tokio::pin!(fut);
@@ -203,6 +303,11 @@ async fn interruptible<T>(
             cmd = cmd_rx.recv() => match cmd {
                 None => return Err(Interrupt::Shutdown),
                 Some(Command::Disconnect) => return Err(Interrupt::Disconnect),
+                Some(Command::ModeChanged) => return Err(Interrupt::RetryRoute),
+                Some(Command::EndpointsChanged) if interrupt_on_endpoints => {
+                    return Err(Interrupt::RetryRoute);
+                }
+                Some(Command::EndpointsChanged) => {}
                 Some(other) => reject(other),
             },
         }
@@ -225,6 +330,17 @@ fn hook_result(r: Result<Result<(), HookError>, tokio::time::error::Elapsed>) ->
     }
 }
 
+struct Shared {
+    config: TransportConfig,
+    hooks: Arc<dyn AdbHooks>,
+    state_tx: watch::Sender<ConnectionState>,
+    route_tx: watch::Sender<Option<TransportRoute>>,
+    route_settings: Arc<Mutex<RouteSettings>>,
+    peer_tx: watch::Sender<Option<HelloInfo>>,
+    error_tx: watch::Sender<Option<TransportError>>,
+    push_tx: broadcast::Sender<Push>,
+}
+
 impl Shared {
     fn set_state(&self, next: ConnectionState) {
         let cur = *self.state_tx.borrow();
@@ -232,10 +348,26 @@ impl Shared {
         self.state_tx.send_replace(next);
     }
 
+    fn route_snapshot(&self) -> (TransportMode, Vec<LanEndpoint>) {
+        let guard = self.route_settings.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.mode, guard.endpoints.clone())
+    }
+
+    fn is_current_route_allowed(&self) -> bool {
+        let mode = self.route_settings.lock().unwrap_or_else(|e| e.into_inner()).mode;
+        match (mode, self.route_tx.borrow().as_ref()) {
+            (TransportMode::UsbOnly, Some(TransportRoute::LanTcp { .. })) => false,
+            (TransportMode::WifiOnly, Some(TransportRoute::UsbLoopback)) => false,
+            _ => true,
+        }
+    }
+
     async fn run(self, mut cmd_rx: mpsc::UnboundedReceiver<Command>) {
         let mut backoff = Backoff::new(self.config.backoff_min, self.config.backoff_max);
         loop {
             // Idle until asked to connect.
+            self.route_tx.send_replace(None);
+            self.peer_tx.send_replace(None);
             self.set_state(ConnectionState::Disconnected);
             loop {
                 match cmd_rx.recv().await {
@@ -250,17 +382,33 @@ impl Shared {
             loop {
                 match self.cycle(&mut cmd_rx, &mut backoff).await {
                     CycleEnd::Interrupted(Interrupt::Shutdown) => return,
-                    CycleEnd::Interrupted(Interrupt::Disconnect) => break,
+                    CycleEnd::Interrupted(Interrupt::Disconnect) => {
+                        self.route_tx.send_replace(None);
+                        self.peer_tx.send_replace(None);
+                        break;
+                    }
+                    CycleEnd::Interrupted(Interrupt::RetryRoute) => {
+                        self.route_tx.send_replace(None);
+                        self.peer_tx.send_replace(None);
+                        self.set_state(ConnectionState::Reconnecting);
+                        backoff.reset();
+                        continue;
+                    }
                     CycleEnd::Failed(e) => {
+                        self.route_tx.send_replace(None);
+                        self.peer_tx.send_replace(None);
                         self.error_tx.send_replace(Some(e));
                     }
                 }
                 self.set_state(ConnectionState::Reconnecting);
                 let delay = backoff.next_delay();
-                match interruptible(&mut cmd_rx, tokio::time::sleep(delay)).await {
+                match interruptible(&mut cmd_rx, true, tokio::time::sleep(delay)).await {
                     Ok(()) => {}
                     Err(Interrupt::Shutdown) => return,
                     Err(Interrupt::Disconnect) => break,
+                    Err(Interrupt::RetryRoute) => {
+                        backoff.reset();
+                    }
                 }
             }
         }
@@ -277,29 +425,28 @@ impl Shared {
         }
     }
 
-    async fn cycle_inner(
+    async fn try_usb(
         &self,
         cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
-        backoff: &mut Backoff,
-    ) -> Result<Infallible, CycleEnd> {
+    ) -> Result<TcpStream, CycleEnd> {
         let cfg = &self.config;
 
         self.set_state(ConnectionState::EnsuringForward);
-        let r = interruptible(cmd_rx, async {
+        let r = interruptible(cmd_rx, false, async {
             hook_result(tokio::time::timeout(cfg.hook_timeout, self.hooks.ensure_forward(cfg.port)).await)
         })
         .await;
         step(r)?;
 
         self.set_state(ConnectionState::StartingService);
-        let r = interruptible(cmd_rx, async {
+        let r = interruptible(cmd_rx, false, async {
             hook_result(tokio::time::timeout(cfg.hook_timeout, self.hooks.start_service()).await)
         })
         .await;
         step(r)?;
 
         self.set_state(ConnectionState::Connecting);
-        let r = interruptible(cmd_rx, async {
+        let r = interruptible(cmd_rx, false, async {
             let stream = tokio::time::timeout(cfg.connect_timeout, TcpStream::connect(cfg.addr()))
                 .await
                 .map_err(|_| TransportError::Timeout)??;
@@ -307,10 +454,85 @@ impl Shared {
             Ok(stream)
         })
         .await;
-        let mut stream = step(r)?;
+        step(r)
+    }
+
+    async fn try_lan(
+        &self,
+        cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
+        endpoints: &[LanEndpoint],
+    ) -> Result<(TcpStream, TransportRoute), CycleEnd> {
+        let cfg = &self.config;
+        self.set_state(ConnectionState::Connecting);
+        let mut last_err: Option<TransportError> = None;
+        for ep in endpoints {
+            if ep.port == 0 || !is_allowed_lan_ip(ep.host) {
+                continue;
+            }
+            let addr = ep.socket_addr();
+            let timeout = cfg.lan_connect_timeout;
+            let r = interruptible(cmd_rx, true, async {
+                let stream = tokio::time::timeout(timeout, TcpStream::connect(addr))
+                    .await
+                    .map_err(|_| TransportError::Timeout)??;
+                stream.set_nodelay(true)?;
+                Ok(stream)
+            })
+            .await;
+            match r {
+                Err(i) => return Err(CycleEnd::Interrupted(i)),
+                Ok(Ok(stream)) => {
+                    return Ok((
+                        stream,
+                        TransportRoute::LanTcp { host: ep.host, port: ep.port },
+                    ));
+                }
+                Ok(Err(e)) => {
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(CycleEnd::Failed(
+            last_err.unwrap_or(TransportError::Io(std::io::ErrorKind::AddrNotAvailable)),
+        ))
+    }
+
+    async fn cycle_inner(
+        &self,
+        cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
+        backoff: &mut Backoff,
+    ) -> Result<Infallible, CycleEnd> {
+        let cfg = &self.config;
+        let (mode, initial_eps) = self.route_snapshot();
+
+        let (mut stream, route) = match mode {
+            TransportMode::UsbOnly => {
+                let stream = self.try_usb(cmd_rx).await?;
+                (stream, TransportRoute::UsbLoopback)
+            }
+            TransportMode::Auto => match self.try_usb(cmd_rx).await {
+                Ok(stream) => (stream, TransportRoute::UsbLoopback),
+                Err(CycleEnd::Interrupted(i)) => return Err(CycleEnd::Interrupted(i)),
+                Err(CycleEnd::Failed(usb_err)) => {
+                    let (_, latest_eps) = self.route_snapshot();
+                    if latest_eps.is_empty() {
+                        return Err(CycleEnd::Failed(usb_err));
+                    }
+                    self.try_lan(cmd_rx, &latest_eps).await?
+                }
+            },
+            TransportMode::WifiOnly => {
+                if initial_eps.is_empty() {
+                    return Err(CycleEnd::Failed(TransportError::Io(
+                        std::io::ErrorKind::AddrNotAvailable,
+                    )));
+                }
+                self.try_lan(cmd_rx, &initial_eps).await?
+            }
+        };
 
         self.set_state(ConnectionState::Handshaking);
-        let r = interruptible(cmd_rx, async {
+        let r = interruptible(cmd_rx, false, async {
             tokio::time::timeout(cfg.handshake_timeout, client_handshake(&mut stream, &cfg.secret))
                 .await
                 .map_err(|_| TransportError::Timeout)?
@@ -318,7 +540,8 @@ impl Shared {
         .await;
         let cipher = step(r)?;
 
-        let end = self.active(cmd_rx, stream, cipher, backoff).await;
+        let end = self.active(cmd_rx, stream, cipher, route, backoff).await;
+        self.route_tx.send_replace(None);
         self.peer_tx.send_replace(None);
         Err(end)
     }
@@ -328,6 +551,7 @@ impl Shared {
         cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
         stream: TcpStream,
         cipher: SessionCipher,
+        route: TransportRoute,
         backoff: &mut Backoff,
     ) -> CycleEnd {
         let cfg = &self.config;
@@ -351,6 +575,7 @@ impl Shared {
             }
         }));
 
+        self.route_tx.send_replace(Some(route));
         self.set_state(ConnectionState::Active);
         self.error_tx.send_replace(None);
         backoff.reset();
@@ -406,6 +631,14 @@ impl Shared {
                         None => Err(CycleEnd::Interrupted(Interrupt::Shutdown)),
                         Some(Command::Disconnect) => Err(CycleEnd::Interrupted(Interrupt::Disconnect)),
                         Some(Command::Connect) => Ok(()),
+                        Some(Command::ModeChanged) => {
+                            if self.is_current_route_allowed() {
+                                Ok(())
+                            } else {
+                                Err(CycleEnd::Interrupted(Interrupt::RetryRoute))
+                            }
+                        }
+                        Some(Command::EndpointsChanged) => Ok(()),
                         Some(Command::Ping(reply)) => {
                             let id = alloc();
                             pending.insert(id, Pending::Ping { sent: Instant::now(), reply: Some(reply) });

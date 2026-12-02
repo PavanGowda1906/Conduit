@@ -1,25 +1,45 @@
-//! Async out-of-band pairing client (`pair_with_uri`) and bounded-TTL loopback listener.
+//! Async out-of-band pairing client (`pair_with_uri`) and bounded-TTL LAN/loopback listener.
 
 use crate::error::TransportError;
 use crate::io::{read_frame, write_frame};
 use conduit_protocol::{
-    new_nonce, new_pairing_token, pair_err_frame, PairErrorCode, PairedCredentials,
-    PairingInitiator, PairingResponder, PairingUri, ProtocolError, PAIRING_MAX_FAILED_ATTEMPTS,
-    PAIRING_MAX_PAYLOAD, PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
+    is_allowed_lan_ip, new_nonce, new_pairing_token, pair_err_frame, PairErrorCode,
+    PairedCredentials, PairingInitiator, PairingResponder, PairingUri, ProtocolError,
+    PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_MAX_PAYLOAD, PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
 };
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Completed pairing result along with the peer's IP learned from the accepted pairing socket.
+#[derive(Debug, Clone)]
+pub struct PairingOutcome {
+    pub credentials: PairedCredentials,
+    pub remote_host: IpAddr,
+}
+
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    }
+}
 
 /// Connects to the responder described by `uri`, runs the authenticated P-256 pairing exchange
 /// (pinning `SHA-256(responder_pub) == fp`), and returns the derived `(session_key, peer_id,
 /// device_name, sas_code)`.
 pub async fn pair_with_uri(uri: &str, host_name: &str) -> Result<PairedCredentials, TransportError> {
     let parsed = PairingUri::parse(uri)?;
+    if !is_allowed_lan_ip(parsed.host) {
+        return Err(TransportError::Protocol(ProtocolError::InvalidPairingUri(
+            "host IP must be loopback, private, or link-local",
+        )));
+    }
     let addr = SocketAddr::new(parsed.host, parsed.port);
     let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
@@ -50,8 +70,8 @@ pub async fn pair_with_uri(uri: &str, host_name: &str) -> Result<PairedCredentia
     Ok(creds)
 }
 
-/// Ephemeral loopback pairing listener enforcing strict TTL, max 1 success, max 3 failures, and
-/// a per-read timeout.
+/// Ephemeral LAN/loopback pairing listener enforcing strict TTL, max 1 success, max 3 failures,
+/// private/link-local source IP allowlist, and a per-read timeout.
 pub struct PairingListener {
     listener: TcpListener,
     responder: PairingResponder,
@@ -60,10 +80,22 @@ pub struct PairingListener {
 impl PairingListener {
     /// Binds strictly to `127.0.0.1:0` and generates an ephemeral P-256 keypair + 32-byte token.
     pub async fn bind_loopback(device_name: &str) -> Result<Self, TransportError> {
-        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?;
+        Self::bind_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), device_name).await
+    }
+
+    /// Binds to `bind_ip:0` (must be loopback, RFC 1918 private, IPv4 link-local, or IPv6 ULA/link-local)
+    /// and generates an ephemeral P-256 keypair + 32-byte token advertised in the pairing URI.
+    pub async fn bind_ip(bind_ip: IpAddr, device_name: &str) -> Result<Self, TransportError> {
+        let bind_ip = canonical_ip(bind_ip);
+        if !is_allowed_lan_ip(bind_ip) {
+            return Err(TransportError::Protocol(ProtocolError::InvalidPairingUri(
+                "bind IP must be loopback, private, or link-local",
+            )));
+        }
+        let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).await?;
         let port = listener.local_addr()?.port();
         let token = new_pairing_token()?;
-        let responder = PairingResponder::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port, device_name, token)?;
+        let responder = PairingResponder::new(bind_ip, port, device_name, token)?;
         Ok(Self { listener, responder })
     }
 
@@ -93,6 +125,25 @@ impl PairingListener {
         .await
     }
 
+    /// Runs the listener with production limits and returns both credentials and peer IP.
+    pub async fn serve_until_paired_with_remote<F>(
+        self,
+        cancel_rx: Option<oneshot::Receiver<()>>,
+        on_paired: F,
+    ) -> Result<PairingOutcome, TransportError>
+    where
+        F: FnMut(&PairedCredentials, IpAddr) -> Result<(), TransportError>,
+    {
+        self.serve_with_limits_cancellable(
+            Duration::from_secs(PAIRING_TTL_SECS),
+            Duration::from_secs(PAIRING_READ_TIMEOUT_SECS),
+            PAIRING_MAX_FAILED_ATTEMPTS,
+            cancel_rx,
+            on_paired,
+        )
+        .await
+    }
+
     /// Same as [`serve_until_paired`](Self::serve_until_paired) with explicit timeouts for tests.
     pub async fn serve_with_limits<F>(
         self,
@@ -104,6 +155,26 @@ impl PairingListener {
     where
         F: FnMut(&PairedCredentials) -> Result<(), TransportError>,
     {
+        let outcome = self
+            .serve_with_limits_cancellable(ttl, read_timeout, max_failed, None, |creds, _ip| {
+                on_paired(creds)
+            })
+            .await?;
+        Ok(outcome.credentials)
+    }
+
+    /// Runs the listener enforcing private/link-local source IP filtering, TTL, failure lockout, and cancellation.
+    pub async fn serve_with_limits_cancellable<F>(
+        self,
+        ttl: Duration,
+        read_timeout: Duration,
+        max_failed: usize,
+        mut cancel_rx: Option<oneshot::Receiver<()>>,
+        mut on_paired: F,
+    ) -> Result<PairingOutcome, TransportError>
+    where
+        F: FnMut(&PairedCredentials, IpAddr) -> Result<(), TransportError>,
+    {
         let deadline = Instant::now() + ttl;
         let mut failed_attempts = 0usize;
 
@@ -113,18 +184,32 @@ impl PairingListener {
                 return Err(TransportError::Timeout);
             }
             let remaining = deadline - now;
-            let accept_res = tokio::time::timeout(remaining, self.listener.accept()).await;
-            let (mut stream, _) = match accept_res {
-                Err(_) => return Err(TransportError::Timeout),
-                Ok(res) => res?,
+            let (mut stream, peer_addr) = match &mut cancel_rx {
+                Some(rx) => tokio::select! {
+                    _ = &mut *rx => return Err(TransportError::Aborted),
+                    res = tokio::time::timeout(remaining, self.listener.accept()) => match res {
+                        Err(_) => return Err(TransportError::Timeout),
+                        Ok(inner) => inner?,
+                    }
+                },
+                None => match tokio::time::timeout(remaining, self.listener.accept()).await {
+                    Err(_) => return Err(TransportError::Timeout),
+                    Ok(inner) => inner?,
+                },
             };
+
+            let remote_host = canonical_ip(peer_addr.ip());
+            if !is_allowed_lan_ip(remote_host) {
+                drop(stream);
+                continue;
+            }
             let _ = stream.set_nodelay(true);
 
-            match handle_attempt(&self.responder, &mut stream, read_timeout, &mut on_paired).await {
-                Ok(creds) => {
+            match handle_attempt(&self.responder, &mut stream, remote_host, read_timeout, &mut on_paired).await {
+                Ok(credentials) => {
                     let _ = stream.shutdown().await;
                     drop(self.listener);
-                    return Ok(creds);
+                    return Ok(PairingOutcome { credentials, remote_host });
                 }
                 Err(err) => {
                     failed_attempts += 1;
@@ -153,11 +238,12 @@ impl PairingListener {
 async fn handle_attempt<F>(
     responder: &PairingResponder,
     stream: &mut TcpStream,
+    remote_host: IpAddr,
     read_timeout: Duration,
     on_paired: &mut F,
 ) -> Result<PairedCredentials, TransportError>
 where
-    F: FnMut(&PairedCredentials) -> Result<(), TransportError>,
+    F: FnMut(&PairedCredentials, IpAddr) -> Result<(), TransportError>,
 {
     let mut attempt = responder.accept_random()?;
     let hello = tokio::time::timeout(read_timeout, read_frame(stream, PAIRING_MAX_PAYLOAD))
@@ -172,7 +258,7 @@ where
         .await
         .map_err(|_| TransportError::Timeout)??;
     let (ok, creds) = attempt.on_confirm(&confirm)?;
-    on_paired(&creds)?;
+    on_paired(&creds, remote_host)?;
     tokio::time::timeout(read_timeout, write_frame(stream, &ok))
         .await
         .map_err(|_| TransportError::Timeout)??;

@@ -289,7 +289,13 @@ class PairingUri(
                         if (pv != PairingProtocol.VERSION) throw AuthException(PairingProtocol.ERR_BAD_VERSION, "unsupported pairing version $pv")
                         version = pv
                     }
-                    "host" -> host = PairingProtocol.parseIpLiteral(PairingProtocol.percentDecode(v))
+                    "host" -> {
+                        val parsedHost = PairingProtocol.parseIpLiteral(PairingProtocol.percentDecode(v))
+                        if (!LanAccessGuard.isAllowedSource(parsedHost)) {
+                            throw ProtocolException("pairing host IP must be loopback, private, or link-local")
+                        }
+                        host = parsedHost
+                    }
                     "port" -> {
                         val p = v.toIntOrNull() ?: throw ProtocolException("invalid port")
                         if (p !in 1..65535) throw ProtocolException("port out of range")
@@ -347,6 +353,12 @@ class PairingResponder(
         fingerprint = PairingProtocol.pubkeyFingerprint(ephemeral.publicBytes),
         name = name,
     )
+
+    init {
+        if (!LanAccessGuard.isAllowedSource(host)) {
+            throw ProtocolException("pairing host IP must be loopback, private, or link-local")
+        }
+    }
 
     fun uriString(): String = uri.encode()
 
@@ -643,7 +655,9 @@ class PairingServer(
                     break
                 }
 
-                if (bindAddress.isLoopbackAddress && !client.inetAddress.isLoopbackAddress) {
+                if ((bindAddress.isLoopbackAddress && !client.inetAddress.isLoopbackAddress) ||
+                    !LanAccessGuard.isAllowedSource(client.inetAddress)
+                ) {
                     runCatching { client.close() }
                     continue
                 }

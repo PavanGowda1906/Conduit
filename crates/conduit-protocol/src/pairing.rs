@@ -28,8 +28,33 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use zeroize::{Zeroize, Zeroizing};
+
+/// Returns `true` iff `ip` is safe for direct local/tunnel communication:
+/// loopback (`127.0.0.0/8`, `::1`), RFC 1918 private IPv4 (`10/8`, `172.16/12`, `192.168/16`),
+/// IPv4 link-local (`169.254/16`), or IPv6 ULA (`fc00::/7`) / link-local (`fe80::/10`).
+/// Unspecified, multicast, broadcast, CGNAT, and public/routable addresses return `false`.
+pub fn is_allowed_lan_ip(ip: IpAddr) -> bool {
+    fn is_allowed_v4(v4: Ipv4Addr) -> bool {
+        v4.is_loopback() || v4.is_private() || v4.is_link_local()
+    }
+
+    match ip {
+        IpAddr::V4(v4) => is_allowed_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_allowed_v4(v4);
+            }
+            if v6.is_loopback() {
+                return true;
+            }
+            let seg0 = v6.segments()[0];
+            // fc00::/7 (ULA) or fe80::/10 (unicast link-local)
+            (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
 
 pub const PAIRING_PROTOCOL_VERSION: u8 = 1;
 pub const PAIRING_TOKEN_LEN: usize = 32;
@@ -148,8 +173,10 @@ impl PairingUri {
                     let ip = clean
                         .parse::<IpAddr>()
                         .map_err(|_| ProtocolError::InvalidPairingUri("host must be an IP literal"))?;
-                    if ip.is_unspecified() {
-                        return Err(ProtocolError::InvalidPairingUri("unspecified host IP"));
+                    if !is_allowed_lan_ip(ip) {
+                        return Err(ProtocolError::InvalidPairingUri(
+                            "host IP must be loopback, private, or link-local",
+                        ));
                     }
                     host = Some(ip);
                 }
@@ -520,8 +547,10 @@ impl PairingResponder {
         token: [u8; PAIRING_TOKEN_LEN],
         ephemeral: EphemeralKeypair,
     ) -> Result<Self, ProtocolError> {
-        if host.is_unspecified() {
-            return Err(ProtocolError::InvalidPairingUri("unspecified host IP"));
+        if !is_allowed_lan_ip(host) {
+            return Err(ProtocolError::InvalidPairingUri(
+                "host IP must be loopback, private, or link-local",
+            ));
         }
         if port == 0 {
             return Err(ProtocolError::InvalidPairingUri("port must be non-zero"));
@@ -656,7 +685,7 @@ impl Drop for PairingResponderAttempt<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::Ipv6Addr;
 
     const TOK: [u8; 32] = [0xAB; 32];
     const INONCE: [u8; 16] = [0x12; 16];
@@ -802,5 +831,47 @@ mod tests {
         let err = attempt.on_hello(&bad_hello).unwrap_err();
         assert_eq!(err, ProtocolError::UnsupportedVersion(99));
         assert_eq!(PairingResponder::reject_frame(&err).payload, vec![1]);
+    }
+
+    #[test]
+    fn allowed_lan_ip_validation_rejects_public_and_bad_ranges() {
+        for ok in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.43.1",
+            "169.254.1.2",
+            "::1",
+            "fc00::1",
+            "fd12:3456:789a::1",
+            "fe80::1",
+            "::ffff:192.168.1.5",
+        ] {
+            let ip: IpAddr = ok.parse().unwrap();
+            assert!(is_allowed_lan_ip(ip), "expected allowed: {ok}");
+        }
+
+        for bad in [
+            "0.0.0.0",
+            "255.255.255.255",
+            "8.8.8.8",
+            "172.15.255.255",
+            "172.32.0.1",
+            "100.64.0.1",
+            "224.0.0.1",
+            "::",
+            "2001:4860:4860::8888",
+            "ff02::1",
+            "::ffff:8.8.8.8",
+        ] {
+            let ip: IpAddr = bad.parse().unwrap();
+            assert!(!is_allowed_lan_ip(ip), "expected rejected: {bad}");
+            assert!(PairingResponder::new(ip, 5000, "Bad", TOK).is_err());
+        }
+
+        let responder = PairingResponder::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5000, "Phone", TOK).unwrap();
+        let valid = responder.uri_string();
+        assert!(PairingUri::parse(&valid.replace("host=127.0.0.1", "host=8.8.8.8")).is_err());
     }
 }

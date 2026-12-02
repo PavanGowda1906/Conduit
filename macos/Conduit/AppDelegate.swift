@@ -17,7 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         self?.mounts.unmountAll()
         self?.scrcpy.terminateAllNow()
         self?.camera.stop()
+        self?.lanDiscovery.updatePairing(peerId: nil, lastKnownHost: nil)
     }
+    private lazy var lanDiscovery = LanDiscoveryController(tunnel: model)
 
     private lazy var environment = AppEnvironment(
         tunnel: model,
@@ -38,8 +40,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var statusItem: NSStatusItem?
 
     private let statusHeaderItem = NSMenuItem(title: "Disconnected", action: nil, keyEquivalent: "")
+    private let localNetworkHintItem = NSMenuItem(
+        title: "Local Network access denied (check System Settings)",
+        action: nil,
+        keyEquivalent: ""
+    )
     private lazy var openWorkspaceItem = makeItem("Open Conduit Workspace", #selector(openWorkspace))
     private lazy var connectToggleItem = makeItem("Connect", #selector(toggleConnection))
+    private lazy var modeAutoItem = makeItem("Auto (USB Preferred)", #selector(setModeAuto))
+    private lazy var modeUsbItem = makeItem("USB Only", #selector(setModeUsbOnly))
+    private lazy var modeWifiItem = makeItem("Wi-Fi Only", #selector(setModeWifiOnly))
+    private lazy var modeMenuItem: NSMenuItem = {
+        let item = NSMenuItem(title: "Connection Mode", action: nil, keyEquivalent: "")
+        let sub = NSMenu(title: "Connection Mode")
+        sub.addItem(modeAutoItem)
+        sub.addItem(modeUsbItem)
+        sub.addItem(modeWifiItem)
+        item.submenu = sub
+        return item
+    }()
+    private lazy var pairQrItem = makeItem("Pair Phone via QR…", #selector(pairViaQR))
     private lazy var pairItem = makeItem("Pair via Code…", #selector(pairViaCode))
     private lazy var unpairItem = makeItem("Unpair Device", #selector(unpairDevice))
 
@@ -62,8 +82,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         let menu = NSMenu()
         menu.addItem(statusHeaderItem)
+        localNetworkHintItem.isHidden = true
+        menu.addItem(localNetworkHintItem)
         menu.addItem(openWorkspaceItem)
         menu.addItem(connectToggleItem)
+        menu.addItem(modeMenuItem)
+        menu.addItem(pairQrItem)
         menu.addItem(pairItem)
         menu.addItem(unpairItem)
         menu.addItem(.separator())
@@ -103,6 +127,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.wasActive = active
             self.storeDidChange()
         }
+        model.onLanRouteConnected = { [weak self] host in
+            self?.lanDiscovery.updateLastKnownHost(host)
+            Task.detached(priority: .utility) {
+                try? SessionSecretStore.updateLastLanHost(host)
+            }
+        }
         model.onClientCreated = { [weak self] client in
             guard let self else { return }
             self.notifications.attach(client)
@@ -116,6 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         telemetry.onChange = { [weak self] in self?.storeDidChange() }
         pairing.onChange = { [weak self] in self?.storeDidChange() }
+        pairing.onPairingCompleted = { [weak self] peerId, lastHost in
+            self?.lanDiscovery.updatePairing(peerId: peerId, lastKnownHost: lastHost)
+        }
+        pairing.onRequestPairViaCode = { [weak self] in
+            self?.pairViaCode()
+        }
+        lanDiscovery.onChange = { [weak self] in self?.storeDidChange() }
+        lanDiscovery.start()
         clipboard.onChange = { [weak self] in self?.storeDidChange() }
         screenshotHandoff.onChange = { [weak self] in self?.storeDidChange() }
         notifications.onChange = { [weak self] in self?.storeDidChange() }
@@ -141,6 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        lanDiscovery.stop()
         mounts.unmountAll()
         scrcpy.terminateAllNow()
         camera.stop()
@@ -203,6 +242,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         if model.state == .active {
             var parts: [String] = [model.deviceModel ?? "Phone"]
+            switch model.activeRoute {
+            case .usb: parts.append("USB")
+            case .wifi: parts.append("Wi-Fi")
+            case .disconnected: break
+            }
             if let bat = telemetry.battery { parts.append("\(bat.levelPct)%") }
             if let ms = model.lastPingMillis { parts.append("\(ms) ms") }
             statusHeaderItem.title = parts.joined(separator: " · ")
@@ -210,7 +254,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             statusHeaderItem.title = Self.label(model.state)
         }
 
+        localNetworkHintItem.isHidden = !lanDiscovery.localNetworkDenied
+        modeAutoItem.state = model.transportMode == .auto ? .on : .off
+        modeUsbItem.state = model.transportMode == .usbOnly ? .on : .off
+        modeWifiItem.state = model.transportMode == .wifiOnly ? .on : .off
+
         connectToggleItem.title = model.state == .disconnected ? "Connect" : "Disconnect"
+        pairQrItem.title = pairing.isPairing ? "QR Pairing Open…" : "Pair Phone via QR…"
         pairItem.title = pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Rotate Pairing Key…" : "Pair via Code…")
 
         switch mounts.state {
@@ -240,6 +290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return model.state == .active
         case #selector(toggleMirror), #selector(togglePCMode), #selector(toggleCamera):
             return scrcpy.isAvailable
+        case #selector(pairViaQR):
+            return true
         case #selector(pairViaCode):
             return !pairing.isPairing
         case #selector(unpairDevice):
@@ -272,6 +324,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             model.connect()
         } else {
             model.disconnect()
+        }
+    }
+
+    @objc private func setModeAuto() {
+        model.setTransportMode(.auto)
+    }
+
+    @objc private func setModeUsbOnly() {
+        model.setTransportMode(.usbOnly)
+    }
+
+    @objc private func setModeWifiOnly() {
+        model.setTransportMode(.wifiOnly)
+    }
+
+    @objc private func pairViaQR() {
+        if pairing.isQrPanelVisible {
+            pairing.focusQrPanel()
+        } else {
+            pairing.startQrPairing()
         }
     }
 

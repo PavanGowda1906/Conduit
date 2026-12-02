@@ -19,17 +19,23 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground (`connectedDevice`) service serving the Conduit protocol on `127.0.0.1:27777`.
- * The Mac reaches it through `adb forward`. One authenticated client at a time; a new
+ * Foreground (`connectedDevice`) service serving the Conduit protocol on port `27777`.
+ * Binds strictly to `127.0.0.1:27777` by default (`adb forward`). When Wireless Mode is enabled
+ * AND paired credentials exist, binds `0.0.0.0:27777` guarded by [LanAccessGuard] and
+ * advertises `_conduit._tcp` via [NsdAdvertiser]. One authenticated client at a time; a new
  * connection replaces the old one so a reconnecting Mac never gets stuck behind a dead socket.
  */
 class CompanionService : Service() {
     private val random = SecureRandom()
+    private val accessGuard = LanAccessGuard()
+    private var nsdAdvertiser: NsdAdvertiser? = null
 
     @Volatile
     private var running = false
+    @Volatile
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var telemetryBridge: TelemetryBridge? = null
@@ -44,6 +50,9 @@ class CompanionService : Service() {
         super.onCreate()
         running = true
         isRunning = true
+        activeInstance = this
+        accessGuard.clear()
+        nsdAdvertiser = NsdAdvertiser(this)
         val telemetry = TelemetryBridge(
             context = this,
             push = { event -> currentSession?.pushTelemetry(event) },
@@ -82,9 +91,13 @@ class CompanionService : Service() {
     override fun onDestroy() {
         running = false
         isRunning = false
+        isLanListening = false
+        if (activeInstance === this) activeInstance = null
+        nsdAdvertiser?.stop()
+        nsdAdvertiser = null
+        accessGuard.clear()
         runCatching { serverSocket?.close() }
-        currentSession?.close()
-        currentSession = null
+        disconnectActiveSession()
         // Restores the alarm volume if a ring is active.
         telemetryBridge?.stop()
         if (telemetryInstance === telemetryBridge) telemetryInstance = null
@@ -100,9 +113,14 @@ class CompanionService : Service() {
 
     private fun buildNotification(): Notification {
         val ringing = telemetryBridge?.ring?.isRinging == true
+        val contentRes = when {
+            ringing -> R.string.notification_ringing_text
+            isLanListening -> R.string.notification_text_wireless
+            else -> R.string.notification_text
+        }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(if (ringing) R.string.notification_ringing_title else R.string.notification_title))
-            .setContentText(getString(if (ringing) R.string.notification_ringing_text else R.string.notification_text))
+            .setContentText(getString(contentRes))
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -149,10 +167,22 @@ class CompanionService : Service() {
 
     private fun acceptLoop(keyStore: SecureKeyStore, hello: ByteArray) {
         while (running) {
+            val creds = keyStore.load()
+            val peerId = creds?.peerId
+            creds?.wipe()
+            val lanEnabled = isWirelessEnabled(this) && !peerId.isNullOrBlank()
+            isLanListening = lanEnabled
+            nsdAdvertiser?.sync(enabled = lanEnabled, peerId = peerId, port = PORT)
+            updateNotification(telemetryBridge?.ring?.isRinging == true)
+
             val server = try {
                 ServerSocket().apply {
                     reuseAddress = true
-                    bind(InetSocketAddress(LOOPBACK, PORT), 2)
+                    if (lanEnabled) {
+                        bind(InetSocketAddress(PORT), 8)
+                    } else {
+                        bind(InetSocketAddress(LOOPBACK, PORT), 2)
+                    }
                 }
             } catch (_: IOException) {
                 sleepQuietly(1_000)
@@ -162,64 +192,126 @@ class CompanionService : Service() {
             try {
                 while (running) {
                     val client = server.accept()
-                    if (!client.inetAddress.isLoopbackAddress) {
-                        client.close()
+                    val remoteAddr = client.inetAddress
+                    if (!lanEnabled && remoteAddr?.isLoopbackAddress != true) {
+                        runCatching { client.close() }
                         continue
                     }
-                    Thread({ serve(client, keyStore, hello) }, "conduit-session").apply {
+                    val admit = accessGuard.tryAdmit(remoteAddr)
+                    if (admit != LanAccessGuard.AdmitResult.LOOPBACK &&
+                        admit != LanAccessGuard.AdmitResult.LAN_PERMIT
+                    ) {
+                        runCatching { client.close() }
+                        continue
+                    }
+                    Thread({ serve(client, keyStore, hello, remoteAddr, admit) }, "conduit-session").apply {
                         isDaemon = true
                         start()
                     }
                 }
             } catch (_: IOException) {
-                // socket closed (service stopping) or accept failed; loop rebinds if still running
+                // socket closed (service stopping or rebinding LAN <-> loopback); loop rebinds if still running
             } finally {
+                if (serverSocket === server) serverSocket = null
                 runCatching { server.close() }
             }
         }
+        isLanListening = false
+        nsdAdvertiser?.stop()
     }
 
-    private fun serve(socket: Socket, keyStore: SecureKeyStore, hello: ByteArray) {
+    private fun serve(
+        socket: Socket,
+        keyStore: SecureKeyStore,
+        hello: ByteArray,
+        remoteAddr: InetAddress?,
+        admit: LanAccessGuard.AdmitResult,
+    ) {
+        val slotReleased = AtomicBoolean(false)
+        fun releaseSlotOnce() {
+            if (slotReleased.compareAndSet(false, true)) {
+                accessGuard.releaseUnauthSlot(admit)
+            }
+        }
+
         val creds = keyStore.load()
         if (creds == null) {
+            releaseSlotOnce()
             runCatching { socket.close() }
             return
         }
         val secret = creds.sessionKey.copyOf()
         creds.wipe()
-        socket.tcpNoDelay = true
-        socket.soTimeout = READ_TIMEOUT_MS // Mac pings every 5s; silence for 15s means a dead peer
-        val session = CompanionSession(
-            secret = secret,
-            input = socket.getInputStream(),
-            output = socket.getOutputStream(),
-            helloBody = hello,
-            nonce = { ByteArray(Auth.NONCE_LEN).also(random::nextBytes) },
-            // Replace any previous client only once the new one has authenticated.
-            onAuthenticated = ::swapSession,
-            backend = NotificationRelayService.backend(this),
-            vfs = AndroidVfsBackend.create(this),
-            device = deviceBackend,
-            apps = appsBridge ?: AppsBackend.Unavailable,
-            camera = cameraBridge ?: CameraBackend.Unavailable,
-            handoff = screenshotBridge ?: ScreenshotHandoffBackend.Unavailable,
-        )
+
+        val isLanSocket = admit == LanAccessGuard.AdmitResult.LAN_PERMIT
+        var authCompleted = false
         try {
-            session.run()
+            socket.tcpNoDelay = true
+            // Strict 3s pre-auth read deadline; elevated to 15s only after Protocol v3 mutual auth succeeds.
+            socket.soTimeout = PRE_AUTH_TIMEOUT_MS
+            val session = CompanionSession(
+                secret = secret,
+                input = socket.getInputStream(),
+                output = socket.getOutputStream(),
+                helloBody = hello,
+                nonce = { ByteArray(Auth.NONCE_LEN).also(random::nextBytes) },
+                // Replace any previous client only once the new one has authenticated.
+                onAuthenticated = { next -> swapSession(next, isLanSocket) },
+                onPostAuthSocketReady = {
+                    authCompleted = true
+                    releaseSlotOnce()
+                    accessGuard.recordSuccess(remoteAddr)
+                    runCatching { socket.soTimeout = READ_TIMEOUT_MS }
+                },
+                backend = NotificationRelayService.backend(this),
+                vfs = AndroidVfsBackend.create(this),
+                device = deviceBackend,
+                apps = appsBridge ?: AppsBackend.Unavailable,
+                camera = cameraBridge ?: CameraBackend.Unavailable,
+                handoff = screenshotBridge ?: ScreenshotHandoffBackend.Unavailable,
+            )
+            try {
+                session.run()
+            } finally {
+                session.close()
+                clearSession(session)
+            }
         } catch (_: SocketTimeoutException) {
+            if (!authCompleted && running) {
+                accessGuard.recordFailure(remoteAddr)
+            }
+        } catch (_: AuthException) {
+            if (!authCompleted && running) {
+                accessGuard.recordFailure(remoteAddr)
+            }
+        } catch (_: ProtocolException) {
+            if (!authCompleted && running) {
+                accessGuard.recordFailure(remoteAddr)
+            }
         } catch (_: IOException) {
+            if (!authCompleted && running) {
+                accessGuard.recordFailure(remoteAddr)
+            }
         } finally {
+            releaseSlotOnce()
             java.util.Arrays.fill(secret, 0)
-            session.close()
             runCatching { socket.close() }
-            clearSession(session)
         }
     }
 
-    private fun swapSession(next: CompanionSession) {
+    private fun triggerRebind(disconnectLanSessions: Boolean) {
+        if (disconnectLanSessions) {
+            disconnectLanSession()
+        }
+        runCatching { serverSocket?.close() }
+    }
+
+    private fun swapSession(next: CompanionSession, isLan: Boolean) {
         val prev = synchronized(sessionLock) {
             val p = currentSession
             currentSession = next
+            currentSessionIsLan = isLan
+            currentSessionRouteIsLan = isLan
             p
         }
         if (prev !== next) prev?.close()
@@ -227,7 +319,11 @@ class CompanionService : Service() {
 
     private fun clearSession(s: CompanionSession) {
         synchronized(sessionLock) {
-            if (currentSession === s) currentSession = null
+            if (currentSession === s) {
+                currentSession = null
+                currentSessionIsLan = false
+                currentSessionRouteIsLan = false
+            }
         }
     }
 
@@ -245,13 +341,30 @@ class CompanionService : Service() {
         /** Id of the ongoing service row (filtered out of the notification relay). */
         const val NOTIFICATION_ID = 1
         const val ACTION_STOP_RING = "com.conduit.companion.action.STOP_RING"
+        private const val PREFS_NAME = "conduit_prefs"
+        private const val KEY_WIRELESS_ENABLED = "wireless_enabled"
+        private const val PRE_AUTH_TIMEOUT_MS = 3_000
         private const val READ_TIMEOUT_MS = 15_000
         private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
         private val sessionLock = Any()
 
         @Volatile
+        private var activeInstance: CompanionService? = null
+
+        @Volatile
         private var currentSession: CompanionSession? = null
+
+        @Volatile
+        private var currentSessionIsLan: Boolean = false
+
+        @Volatile
+        var currentSessionRouteIsLan: Boolean = false
+            private set
+
+        @Volatile
+        var isLanListening: Boolean = false
+            private set
 
         @Volatile
         var isRunning = false
@@ -259,6 +372,30 @@ class CompanionService : Service() {
 
         @Volatile
         private var telemetryInstance: TelemetryBridge? = null
+
+        fun isWirelessEnabled(context: Context): Boolean =
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_WIRELESS_ENABLED, false)
+
+        fun setWirelessEnabled(context: Context, enabled: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_WIRELESS_ENABLED, enabled)
+                .apply()
+            onWirelessSettingsChanged(context)
+        }
+
+        fun onWirelessSettingsChanged(context: Context) {
+            val enabled = isWirelessEnabled(context)
+            activeInstance?.let { instance ->
+                if (!enabled) {
+                    instance.nsdAdvertiser?.stop()
+                }
+                instance.triggerRebind(disconnectLanSessions = !enabled)
+            }
+        }
 
         /** Called by the app screen after the user changes Call Awareness or its permissions. */
         fun onCallAwarenessChanged() {
@@ -280,16 +417,35 @@ class CompanionService : Service() {
             val prev = synchronized(sessionLock) {
                 val p = currentSession
                 currentSession = null
+                currentSessionIsLan = false
+                currentSessionRouteIsLan = false
                 p
             }
             prev?.close()
         }
 
-        /** Immediately severs active sessions and wipes hardware-backed credentials. */
+        private fun disconnectLanSession() {
+            val prev = synchronized(sessionLock) {
+                if (!currentSessionIsLan) return
+                val p = currentSession
+                currentSession = null
+                currentSessionIsLan = false
+                currentSessionRouteIsLan = false
+                p
+            }
+            prev?.close()
+        }
+
+        /** Immediately severs active sessions, stops LAN listener & NSD, and wipes credentials. */
         fun unpair(context: Context) {
             PairingSessionManager.cancel()
             disconnectActiveSession()
             SecureKeyStore(context.filesDir).wipe()
+            activeInstance?.let { instance ->
+                instance.nsdAdvertiser?.stop()
+                instance.accessGuard.clear()
+                instance.triggerRebind(disconnectLanSessions = true)
+            }
         }
     }
 }

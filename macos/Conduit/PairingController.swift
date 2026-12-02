@@ -12,10 +12,17 @@ final class PairingController: ObservableObject {
     @Published private(set) var lastError: String?
 
     var isPaired: Bool { pairedPeerId != nil }
+    var isQrPanelVisible: Bool { qrPanel.isVisible }
     var onChange: (() -> Void)?
+    var onPairingCompleted: ((_ peerId: String, _ lastLanHost: String?) -> Void)?
+    var onRequestPairViaCode: (() -> Void)?
 
     private let tunnel: TunnelModel
     private let onBeforeUnpair: () -> Void
+    private let qrPanel = PairingQRPanelController()
+    private var activeQrSession: PairingSessionHandle?
+    private var qrCancelledByUser = false
+    private var qrGeneration: UInt64 = 0
 
     init(tunnel: TunnelModel, onBeforeUnpair: @escaping () -> Void = {}) {
         self.tunnel = tunnel
@@ -56,7 +63,7 @@ final class PairingController: ObservableObject {
         let hostName = ProcessInfo.processInfo.hostName.isEmpty ? "Mac" : ProcessInfo.processInfo.hostName
         let adbPath = TunnelModel.locateADB()
 
-        let result: Result<PairedCredentials, Error> = await Task.detached(priority: .userInitiated) {
+        let result: Result<(creds: PairedCredentials, lastLanHost: String?), Error> = await Task.detached(priority: .userInitiated) {
             do {
                 let parsed = try parsePairingUri(uri: trimmed)
                 var forwardedPort: UInt16?
@@ -72,12 +79,14 @@ final class PairingController: ObservableObject {
                 }
 
                 let creds = try await pairFromUri(uri: trimmed, hostName: hostName)
+                let lanHost = parsed.host == "127.0.0.1" ? nil : parsed.host
                 try SessionSecretStore.save(
                     sessionKey: creds.sessionKey,
                     peerId: creds.peerId,
-                    deviceName: creds.deviceName
+                    deviceName: creds.deviceName,
+                    lastLanHost: lanHost
                 )
-                return .success(creds)
+                return .success((creds, lanHost))
             } catch {
                 return .failure(error)
             }
@@ -85,20 +94,143 @@ final class PairingController: ObservableObject {
 
         isPairing = false
         switch result {
-        case .success(let creds):
-            pairedPeerId = creds.peerId
-            pairedDeviceName = creds.deviceName
-            lastSasCode = creds.sasCode
+        case .success(let outcome):
+            pairedPeerId = outcome.creds.peerId
+            pairedDeviceName = outcome.creds.deviceName
+            lastSasCode = outcome.creds.sasCode
             lastError = nil
+            onPairingCompleted?(outcome.creds.peerId, outcome.lastLanHost)
             tunnel.reconnectAfterPairing()
+            onChange?()
+            return .success(outcome.creds)
         case .failure(let error):
             lastError = error.localizedDescription
+            onChange?()
+            return .failure(error)
         }
+    }
+
+    func focusQrPanel() {
+        qrPanel.bringToFront()
+    }
+
+    /// Immediately opens `PairingQRPanel` in loading state, binds an ephemeral P-256 listener on
+    /// the highest-priority active private IPv4 interface, and surfaces actionable Retry / USB
+    /// fallback UI if binding or interface detection fails.
+    func startQrPairing() {
+        if qrPanel.isVisible && isPairing {
+            qrPanel.bringToFront()
+            return
+        }
+        guard !isPairing else { return }
+
+        isPairing = true
+        qrCancelledByUser = false
+        qrGeneration &+= 1
+        let gen = qrGeneration
+        lastError = nil
         onChange?()
-        return result
+
+        qrPanel.showLoading(
+            onCancel: { [weak self] in self?.cancelQrPairing() },
+            onRetry: { [weak self] in self?.retryQrPairing() },
+            onPairViaCode: { [weak self] in
+                self?.cancelQrPairing()
+                self?.qrPanel.dismiss()
+                self?.onRequestPairViaCode?()
+            }
+        )
+
+        let hostName = ProcessInfo.processInfo.hostName.isEmpty ? "Mac" : ProcessInfo.processInfo.hostName
+        Task { [weak self] in
+            guard let self else { return }
+            let bindIface = await Task.detached(priority: .userInitiated) {
+                LanHostInspector.preferredPrivateInterface()
+            }.value
+            guard gen == self.qrGeneration, !self.qrCancelledByUser else { return }
+
+            guard let bindIface else {
+                self.isPairing = false
+                let msg = "No active local network interface found (checked Wi-Fi en0, Ethernet en*, bridge*, and USB tether)."
+                self.lastError = msg
+                self.onChange?()
+                self.qrPanel.showError(msg)
+                return
+            }
+
+            do {
+                let session = try await startPairingSession(bindHost: bindIface.ip, deviceName: hostName)
+                guard gen == self.qrGeneration, !self.qrCancelledByUser else {
+                    session.cancel()
+                    return
+                }
+                self.activeQrSession = session
+                let uri = session.uri()
+                let parsed = try? parsePairingUri(uri: uri)
+                self.qrPanel.showListening(
+                    uri: uri,
+                    host: parsed?.host ?? bindIface.ip,
+                    interfaceName: bindIface.name,
+                    port: parsed?.port ?? 0,
+                    ttlSeconds: 120
+                )
+
+                let res = try await Task.detached(priority: .userInitiated) { () -> LanPairingResult in
+                    let paired = try await session.awaitResult()
+                    try SessionSecretStore.save(
+                        sessionKey: paired.sessionKey,
+                        peerId: paired.peerId,
+                        deviceName: paired.deviceName,
+                        lastLanHost: paired.remoteHost
+                    )
+                    return paired
+                }.value
+
+                guard gen == self.qrGeneration, !self.qrCancelledByUser else { return }
+                self.activeQrSession = nil
+                self.isPairing = false
+                self.pairedPeerId = res.peerId
+                self.pairedDeviceName = res.deviceName
+                self.lastSasCode = res.sasCode
+                self.lastError = nil
+                self.qrPanel.showCompleted(deviceName: res.deviceName, sasCode: res.sasCode)
+                self.onPairingCompleted?(res.peerId, res.remoteHost)
+                self.tunnel.reconnectAfterPairing()
+                self.onChange?()
+            } catch {
+                guard gen == self.qrGeneration else { return }
+                self.activeQrSession = nil
+                self.isPairing = false
+                if !self.qrCancelledByUser {
+                    self.lastError = error.localizedDescription
+                    self.qrPanel.showError(error.localizedDescription)
+                }
+                self.onChange?()
+            }
+        }
+    }
+
+    private func retryQrPairing() {
+        qrGeneration &+= 1
+        qrCancelledByUser = false
+        activeQrSession?.cancel()
+        activeQrSession = nil
+        isPairing = false
+        startQrPairing()
+    }
+
+    func cancelQrPairing() {
+        qrCancelledByUser = true
+        qrGeneration &+= 1
+        activeQrSession?.cancel()
+        activeQrSession = nil
+        isPairing = false
+        onChange?()
     }
 
     func unpair() {
+        cancelQrPairing()
+        qrPanel.dismiss()
         guard !isPairing else { return }
         onBeforeUnpair()
         tunnel.resetClient()
