@@ -44,14 +44,24 @@ class CompanionSession(
     @Volatile
     private var closed = false
 
+    @Volatile
+    private var aead: AeadSession? = null
+
     fun run() {
         try {
-            handshake()
+            val session = handshake()
+            synchronized(writeLock) {
+                if (closed) {
+                    session.close()
+                    return
+                }
+                aead = session
+            }
             authenticated = true
             onAuthenticated(this)
             worker.start()
             while (!closed) {
-                val frame = ProtocolCodec.readFrame(input)
+                val frame = ProtocolCodec.readEncrypted(input, session)
                 when (frame.kind) {
                     FrameKind.Ping -> write(Frame(FrameKind.Pong, frame.streamId))
                     // Blocks when the worker is far behind: back-pressure instead of reordering.
@@ -103,6 +113,10 @@ class CompanionSession(
         runCatching { camera.unwatch(this) }
         // Stops the screenshot observer if this session was the one watching.
         runCatching { handoff.sessionClosed(this) }
+        synchronized(writeLock) {
+            runCatching { aead?.close() }
+            aead = null
+        }
         runCatching { input.close() }
         runCatching { output.close() }
         worker.interrupt()
@@ -127,16 +141,18 @@ class CompanionSession(
         }
     }
 
-    private fun handshake() {
+    private fun handshake(): AeadSession {
         val hs = ServerHandshake(secret, nonce())
         try {
-            write(hs.onHello(ProtocolCodec.readFrame(input, HANDSHAKE_MAX_PAYLOAD)))
-            write(hs.onProof(ProtocolCodec.readFrame(input, HANDSHAKE_MAX_PAYLOAD)))
+            writePlain(hs.onHello(ProtocolCodec.readFrame(input, HANDSHAKE_MAX_PAYLOAD)))
+            val result = hs.onProof(ProtocolCodec.readFrame(input, HANDSHAKE_MAX_PAYLOAD))
+            writePlain(result.reply)
+            return result.aead
         } catch (e: AuthException) {
-            runCatching { write(Auth.errFrame(e.code)) }
+            runCatching { writePlain(Auth.errFrame(e.code)) }
             throw e
         } catch (e: ProtocolException) {
-            runCatching { write(Auth.errFrame(Auth.ERR_MALFORMED)) }
+            runCatching { writePlain(Auth.errFrame(Auth.ERR_MALFORMED)) }
             throw e
         }
     }
@@ -161,8 +177,11 @@ class CompanionSession(
             Reply(Rpc.STATUS_INTERNAL)
         }
         val status = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(reply.status.toShort()).array()
+        val session = aead ?: return
         synchronized(writeLock) {
-            ProtocolCodec.writeFrameParts(output, FrameKind.RpcResponse, req.id, listOf(status) + reply.parts)
+            ProtocolCodec.writeEncryptedParts(
+                output, session, FrameKind.RpcResponse, req.id, listOf(status) + reply.parts,
+            )
         }
     }
 
@@ -309,6 +328,11 @@ class CompanionSession(
     }
 
     private fun write(frame: Frame) {
+        val session = aead ?: throw ProtocolException("session is not authenticated")
+        synchronized(writeLock) { ProtocolCodec.writeEncrypted(output, session, frame) }
+    }
+
+    private fun writePlain(frame: Frame) {
         synchronized(writeLock) { ProtocolCodec.writeFrame(output, frame) }
     }
 

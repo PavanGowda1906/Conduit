@@ -1,0 +1,231 @@
+package com.conduit.companion
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+class AeadSessionTest {
+    private val secret = ByteArray(32) { it.toByte() }
+    private val cn = ByteArray(16) { 0x11 }
+    private val sn = ByteArray(16) { 0x22 }
+
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+
+    private fun unhex(s: String): ByteArray {
+        require(s.length % 2 == 0) { "odd hex length" }
+        return ByteArray(s.length / 2) { i -> s.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+    }
+
+    private fun session(role: AeadRole) = AeadSession.derive(secret, cn, sn, role)
+
+    private fun headerOf(wire: ByteArray) = wire.copyOfRange(0, ProtocolCodec.HEADER_LEN)
+    private fun payloadOf(wire: ByteArray) = wire.copyOfRange(ProtocolCodec.HEADER_LEN, wire.size)
+
+    private fun open(session: AeadSession, wire: ByteArray) = session.openFrame(headerOf(wire), payloadOf(wire))
+
+    /** Same vector the Rust `aead::tests::golden_vector_matches_android` test checks. */
+    @Test
+    fun goldenVectorMatchesRust() {
+        val raw = unhex(File("../../crates/conduit-protocol/testdata/aead_session.hex").readText().trim())
+        val key = raw.copyOfRange(0, 32)
+        val clientNonce = raw.copyOfRange(32, 48)
+        val serverNonce = raw.copyOfRange(48, 64)
+        val header = raw.copyOfRange(64, 76)
+        val plaintextLen = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(76)
+        val plaintext = raw.copyOfRange(80, 80 + plaintextLen)
+        val expectedC2s = raw.copyOfRange(80 + plaintextLen, 112 + plaintextLen)
+        val expectedS2c = raw.copyOfRange(112 + plaintextLen, 144 + plaintextLen)
+        val expectedFrame = raw.copyOfRange(144 + plaintextLen, raw.size)
+
+        val (c2s, s2c) = AeadSession.deriveDirectionalKeys(key, clientNonce, serverNonce)
+        assertEquals(hex(expectedC2s), hex(c2s))
+        assertEquals(hex(expectedS2c), hex(s2c))
+        assertFalse(c2s.contentEquals(s2c))
+
+        val client = AeadSession.derive(key, clientNonce, serverNonce, AeadRole.CLIENT)
+        val server = AeadSession.derive(key, clientNonce, serverNonce, AeadRole.SERVER)
+        try {
+            val kind = FrameKind.fromCode(header[3].toInt() and 0xFF)
+            val streamId =
+                ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(4).toLong() and 0xFFFFFFFFL
+            val frame = Frame(kind, streamId, plaintext, header[2].toInt() and AeadSession.FLAG_ENCRYPTED.inv())
+            val sealed = client.sealFrame(frame)
+            assertEquals(hex(expectedFrame), hex(sealed))
+
+            val opened = server.openFrame(header, payloadOf(sealed))
+            assertEquals(kind, opened.kind)
+            assertEquals(streamId, opened.streamId)
+            assertArrayEquals(plaintext, opened.payload)
+        } finally {
+            client.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun tamperedCiphertextIsRejected() {
+        session(AeadRole.CLIENT).use { client ->
+            session(AeadRole.SERVER).use { server ->
+                val wire = client.sealFrame(Frame(FrameKind.Push, 1, "secret".toByteArray()))
+                val bad = wire.copyOf()
+                bad[bad.size - 1] = (bad[bad.size - 1].toInt() xor 0x01).toByte()
+                assertThrows(ProtocolException::class.java) { open(server, bad) }
+            }
+        }
+    }
+
+    @Test
+    fun tamperedHeaderAadIsRejected() {
+        session(AeadRole.CLIENT).use { client ->
+            session(AeadRole.SERVER).use { server ->
+                val wire = client.sealFrame(Frame(FrameKind.Push, 1, "secret".toByteArray()))
+                val header = headerOf(wire)
+                val payload = payloadOf(wire)
+                for (offset in intArrayOf(2, 3, 4, 8)) {
+                    val bad = header.copyOf()
+                    bad[offset] = (bad[offset].toInt() xor 0x01).toByte()
+                    assertThrows("header byte $offset", ProtocolException::class.java) {
+                        server.openFrame(bad, payload)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun missingEncryptedFlagIsRejected() {
+        session(AeadRole.CLIENT).use { client ->
+            session(AeadRole.SERVER).use { server ->
+                val wire = client.sealFrame(Frame(FrameKind.Push, 1, "x".toByteArray()))
+                val header = headerOf(wire)
+                header[2] = (header[2].toInt() and AeadSession.FLAG_ENCRYPTED.inv()).toByte()
+                assertThrows(ProtocolException::class.java) { server.openFrame(header, payloadOf(wire)) }
+            }
+        }
+    }
+
+    @Test
+    fun replayAndOutOfOrderFramesAreRejected() {
+        session(AeadRole.CLIENT).use { client ->
+            session(AeadRole.SERVER).use { server ->
+                val first = client.sealFrame(Frame(FrameKind.Push, 1, "one".toByteArray()))
+                val second = client.sealFrame(Frame(FrameKind.Push, 2, "two".toByteArray()))
+                assertEquals("one", String(open(server, first).payload))
+                assertThrows(ProtocolException::class.java) { open(server, first) }
+                assertEquals("two", String(open(server, second).payload))
+                assertThrows(ProtocolException::class.java) { open(server, second) }
+            }
+        }
+    }
+
+    @Test
+    fun crossDirectionReflectionIsRejected() {
+        session(AeadRole.CLIENT).use { client ->
+            session(AeadRole.SERVER).use { server ->
+                val wire = client.sealFrame(Frame(FrameKind.Push, 1, "reflect".toByteArray()))
+                assertThrows(ProtocolException::class.java) { open(client, wire) }
+                val reply = server.sealFrame(Frame(FrameKind.Push, 2, "reply".toByteArray()))
+                assertThrows(ProtocolException::class.java) { open(server, reply) }
+            }
+        }
+    }
+
+    @Test
+    fun emptyPayloadEncryptsToTagOnlyAndRoundTrips() {
+        session(AeadRole.CLIENT).use { client ->
+            session(AeadRole.SERVER).use { server ->
+                val wire = client.sealFrame(Frame(FrameKind.Ping, 7))
+                assertEquals(ProtocolCodec.HEADER_LEN + AeadSession.TAG_LEN, wire.size)
+                val header = headerOf(wire)
+                assertEquals(
+                    AeadSession.TAG_LEN,
+                    ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(8),
+                )
+                val opened = open(server, wire)
+                assertEquals(FrameKind.Ping, opened.kind)
+                assertEquals(7L, opened.streamId)
+                assertEquals(0, opened.payload.size)
+            }
+        }
+    }
+
+    @Test
+    fun counterOverflowFailsClosed() {
+        AeadSession(ByteArray(32) { 1 }, ByteArray(32) { 2 }, sendCounter = -1L).use { session ->
+            val header = ProtocolCodec.headerBytes(AeadSession.FLAG_ENCRYPTED, FrameKind.Ping, 1, AeadSession.TAG_LEN)
+            assertThrows(ProtocolException::class.java) { session.seal(header, ByteArray(0)) }
+        }
+        AeadSession(ByteArray(32) { 1 }, ByteArray(32) { 2 }, recvCounter = -1L).use { session ->
+            val header = ProtocolCodec.headerBytes(AeadSession.FLAG_ENCRYPTED, FrameKind.Ping, 1, AeadSession.TAG_LEN)
+            assertThrows(ProtocolException::class.java) { session.open(header, ByteArray(AeadSession.TAG_LEN)) }
+        }
+    }
+
+    @Test
+    fun closeZeroizesAndRejectsFurtherUse() {
+        val session = session(AeadRole.CLIENT)
+        val header = ProtocolCodec.headerBytes(AeadSession.FLAG_ENCRYPTED, FrameKind.Ping, 1, AeadSession.TAG_LEN)
+        session.close()
+        session.close() // idempotent
+        assertThrows(ProtocolException::class.java) { session.seal(header, ByteArray(0)) }
+        assertThrows(ProtocolException::class.java) { session.open(header, ByteArray(AeadSession.TAG_LEN)) }
+    }
+
+    /** Full CompanionSession integration: encrypted PING/PONG, then a tampered frame drops it. */
+    @Test
+    fun companionSessionSpeaksEncryptedFramesAndDropsOnTamper() {
+        val helloBody = Rpc.encodeHello(35, "0.1.0", "Test")
+        val lo = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        ServerSocket(0, 1, lo).use { srv ->
+            Socket(lo, srv.localPort).use { client ->
+                client.soTimeout = 5_000
+                srv.accept().use { server ->
+                    val session = CompanionSession(
+                        secret, server.getInputStream(), server.getOutputStream(), helloBody, { sn },
+                    )
+                    val thread = Thread { runCatching { session.run() } }.apply {
+                        isDaemon = true
+                        start()
+                    }
+
+                    ProtocolCodec.writeFrame(
+                        client.getOutputStream(),
+                        Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn),
+                    )
+                    assertEquals(FrameKind.AuthChallenge, ProtocolCodec.readFrame(client.getInputStream()).kind)
+                    ProtocolCodec.writeFrame(
+                        client.getOutputStream(),
+                        Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF),
+                    )
+                    assertEquals(FrameKind.AuthOk, ProtocolCodec.readFrame(client.getInputStream()).kind)
+
+                    AeadSession.derive(secret, cn, sn, AeadRole.CLIENT).use { aead ->
+                        ProtocolCodec.writeEncrypted(client.getOutputStream(), aead, Frame(FrameKind.Ping, 42))
+                        val pong = ProtocolCodec.readEncrypted(client.getInputStream(), aead)
+                        assertEquals(FrameKind.Pong, pong.kind)
+                        assertEquals(42L, pong.streamId)
+
+                        val tampered = aead.sealFrame(Frame(FrameKind.Ping, 43))
+                        tampered[tampered.size - 1] = (tampered[tampered.size - 1].toInt() xor 0x01).toByte()
+                        client.getOutputStream().write(tampered)
+                        client.getOutputStream().flush()
+                    }
+
+                    val deadline = System.currentTimeMillis() + 3_000
+                    while (session.authenticated && System.currentTimeMillis() < deadline) Thread.sleep(10)
+                    assertFalse("tampered frame must close the session", session.authenticated)
+                    thread.join(2_000)
+                    assertFalse(thread.isAlive)
+                }
+            }
+        }
+    }
+}

@@ -52,11 +52,14 @@ class HandoffCodecTest {
             "/dcim/screenshots/a.png",
             "/PICTURES/SCREENSHOTS/nested/a.jpg",
             "/Pictures/Screenshots/截图.png",
+            "/DCIM/Camera/IMG_20261201_120000.jpg",
+            "/dcim/camera/nested/a.jpg",
+            "/Pictures/Camera/a.jpg",
         )) {
-            assertTrue(good, HandoffCodec.isScreenshotPath(good))
+            assertTrue(good, HandoffCodec.isHandoffImagePath(good))
         }
         for (bad in listOf(
-            "/DCIM/Camera/a.jpg",
+            "/DCIM/WhatsApp/a.jpg",
             "/DCIM/Screenshots/",
             "/DCIM/Screenshots",
             "/Pictures/Screenshots//a.png",
@@ -66,7 +69,7 @@ class HandoffCodecTest {
             "/storage/emulated/0/DCIM/Screenshots/a.png",
             "/sdcard/DCIM/Screenshots/a.png",
         )) {
-            assertFalse(bad, HandoffCodec.isScreenshotPath(bad))
+            assertFalse(bad, HandoffCodec.isHandoffImagePath(bad))
         }
     }
 
@@ -76,7 +79,7 @@ class HandoffCodecTest {
             assertThrows(ProtocolException::class.java) { HandoffCodec.encodeEvent(event) }
         }
         assertBad(sample().copy(mediaId = 0))
-        assertBad(sample().copy(vfsPath = "/DCIM/Camera/a.png"))
+        assertBad(sample().copy(vfsPath = "/DCIM/WhatsApp/a.png"))
         assertBad(sample().copy(name = "a/b.png"))
         assertBad(sample().copy(name = ".."))
         assertBad(sample().copy(name = "."))

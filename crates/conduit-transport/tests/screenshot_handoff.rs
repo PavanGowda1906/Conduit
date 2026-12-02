@@ -4,8 +4,8 @@ use conduit_protocol::handoff::{
     decode_screenshot_watch, is_jpeg, MAX_PREVIEW_JPEG_BYTES, METHOD_HANDOFF_SET_SCREENSHOT_WATCH,
 };
 use conduit_protocol::{
-    new_nonce, Frame, FrameKind, HelloInfo, RpcRequest, RpcResponse, ScreenshotEvent, ServerHandshake,
-    HEADER_LEN,
+    new_nonce, Frame, FrameKind, Header, HelloInfo, RpcRequest, RpcResponse, ScreenshotEvent,
+    ServerHandshake, SessionCipher, HEADER_LEN,
 };
 use conduit_transport::{
     NoopHooks, ScreenshotFeed, ScreenshotUpdate, TransportConfig, TransportHandle,
@@ -31,15 +31,30 @@ async fn write(s: &mut TcpStream, f: &Frame) {
     let _ = s.write_all(&f.encode().expect("encode")).await;
 }
 
-async fn handshake(s: &mut TcpStream) -> bool {
-    let Ok(mut hs) = ServerHandshake::new(SECRET, new_nonce().expect("nonce")) else { return false };
-    let Some(hello) = read_frame(s).await else { return false };
-    let Ok(ch) = hs.on_hello(&hello) else { return false };
+async fn handshake(s: &mut TcpStream) -> Option<SessionCipher> {
+    let mut hs = ServerHandshake::new(SECRET, new_nonce().expect("nonce")).ok()?;
+    let hello = read_frame(s).await?;
+    let ch = hs.on_hello(&hello).ok()?;
     write(s, &ch).await;
-    let Some(proof) = read_frame(s).await else { return false };
-    let Ok(ok) = hs.on_proof(&proof) else { return false };
+    let proof = read_frame(s).await?;
+    let (ok, cipher) = hs.on_proof(&proof).ok()?;
     write(s, &ok).await;
-    true
+    Some(cipher)
+}
+
+async fn read_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher) -> Option<Frame> {
+    let mut head = [0u8; HEADER_LEN];
+    s.read_exact(&mut head).await.ok()?;
+    let h = Header::parse(&head).ok()?;
+    let mut payload = vec![0u8; h.payload_len as usize];
+    s.read_exact(&mut payload).await.ok()?;
+    cipher.decrypt_frame(&head, &payload).ok()
+}
+
+async fn write_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher, f: &Frame) {
+    if let Ok(bytes) = cipher.encrypt_frame(f) {
+        let _ = s.write_all(&bytes).await;
+    }
 }
 
 fn sample() -> ScreenshotEvent {
@@ -62,16 +77,21 @@ struct MockState {
     watches: Vec<bool>,
 }
 
-async fn serve(s: &mut TcpStream, state: Arc<Mutex<MockState>>, watch_tx: mpsc::UnboundedSender<usize>) {
+async fn serve(
+    s: &mut TcpStream,
+    cipher: &mut SessionCipher,
+    state: Arc<Mutex<MockState>>,
+    watch_tx: mpsc::UnboundedSender<usize>,
+) {
     loop {
-        let Some(f) = read_frame(s).await else { return };
+        let Some(f) = read_encrypted(s, cipher).await else { return };
         match f.kind {
-            FrameKind::Ping => write(s, &Frame::pong(f.stream_id)).await,
+            FrameKind::Ping => write_encrypted(s, cipher, &Frame::pong(f.stream_id)).await,
             FrameKind::RpcRequest => {
                 let Ok(req) = RpcRequest::from_frame(&f) else { return };
                 let (status, body) = match req.method.as_str() {
                     "sys.hello" => (200, HelloInfo {
-                        protocol_version: 1,
+                        protocol_version: conduit_protocol::PROTOCOL_VERSION,
                         sdk_int: 35,
                         app_version: "t".into(),
                         device_model: "mock".into(),
@@ -86,16 +106,19 @@ async fn serve(s: &mut TcpStream, state: Arc<Mutex<MockState>>, watch_tx: mpsc::
                         let _ = watch_tx.send(n);
                         if enabled {
                             let push = sample().to_push().expect("push").to_frame().expect("frame");
-                            write(s, &RpcResponse { id: req.id, status: 200, body: Vec::new() }.to_frame()).await;
-                            write(s, &push).await;
+                            let reply = RpcResponse { id: req.id, status: 200, body: Vec::new() }.to_frame();
+                            write_encrypted(s, cipher, &reply).await;
+                            write_encrypted(s, cipher, &push).await;
                         } else {
-                            write(s, &RpcResponse { id: req.id, status: 200, body: Vec::new() }.to_frame()).await;
+                            let reply = RpcResponse { id: req.id, status: 200, body: Vec::new() }.to_frame();
+                            write_encrypted(s, cipher, &reply).await;
                         }
                         continue;
                     }
                     _ => (404, Vec::new()),
                 };
-                write(s, &RpcResponse { id: req.id, status, body }.to_frame()).await;
+                let reply = RpcResponse { id: req.id, status, body }.to_frame();
+                write_encrypted(s, cipher, &reply).await;
             }
             _ => {}
         }
@@ -110,21 +133,19 @@ async fn mock(
 ) {
     for connection in 1..=2 {
         let Ok((mut s, _)) = listener.accept().await else { return };
-        if !handshake(&mut s).await {
-            return;
-        }
+        let Some(mut cipher) = handshake(&mut s).await else { return };
         {
             let mut st = state.lock().expect("lock");
             st.connection = connection;
         }
         if connection == 1 {
-            let mut serve = Box::pin(serve(&mut s, Arc::clone(&state), watch_tx.clone()));
+            let mut serve = Box::pin(serve(&mut s, &mut cipher, Arc::clone(&state), watch_tx.clone()));
             tokio::select! {
                 _ = serve.as_mut() => {}
                 _ = close_first.recv() => {}
             }
         } else {
-            serve(&mut s, Arc::clone(&state), watch_tx.clone()).await;
+            serve(&mut s, &mut cipher, Arc::clone(&state), watch_tx.clone()).await;
         }
     }
 }

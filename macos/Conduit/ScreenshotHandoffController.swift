@@ -1,6 +1,6 @@
 import AppKit
 
-/// Owns the instant screenshot handoff: subscribes to the Rust feed while a client exists,
+/// Owns instant photo/screenshot handoff: subscribes to the Rust feed while a client exists,
 /// forwards the enable toggle, and presents a floating preview with Copy / Save / Dismiss.
 /// Screenshot paths, names and bytes are never logged.
 @MainActor
@@ -39,6 +39,10 @@ final class ScreenshotHandoffController {
 
     init(clipboard: ClipboardController) {
         self.clipboard = clipboard
+        // Handoff is the point of the feature: show the preview and copy it straight away unless
+        // the user has explicitly turned either behavior off.
+        let defaults = UserDefaults.standard
+        defaults.register(defaults: [Keys.enabled: true, Keys.autoCopy: true])
         enabled = defaults.bool(forKey: Keys.enabled)
         autoCopyEnabled = defaults.bool(forKey: Keys.autoCopy)
     }
@@ -154,7 +158,7 @@ final class ScreenshotHandoffController {
             return
         }
         guard screenshot.sizeBytes <= UInt64(Self.maxImageBytes) else {
-            preview.showStatus("Screenshot is too large to copy")
+            preview.showStatus("Image is too large to copy")
             return
         }
         preview.setBusy(true)
@@ -175,7 +179,7 @@ final class ScreenshotHandoffController {
                 preview.setBusy(false)
             } catch {
                 guard let preview, preview === self?.panel else { return }
-                preview.showStatus("Could not copy screenshot")
+                preview.showStatus("Could not copy image")
                 preview.setBusy(false)
             }
         }
@@ -205,7 +209,7 @@ final class ScreenshotHandoffController {
                 NSWorkspace.shared.activateFileViewerSelecting([destination])
             } catch {
                 guard let preview, preview === self?.panel else { return }
-                preview.showStatus("Could not save screenshot")
+                preview.showStatus("Could not save image")
                 preview.setBusy(false)
             }
         }

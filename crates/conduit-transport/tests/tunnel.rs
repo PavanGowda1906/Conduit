@@ -1,8 +1,8 @@
 //! End-to-end tests against an in-process mock companion on 127.0.0.1.
 
 use conduit_protocol::{
-    new_nonce, Frame, FrameKind, HelloInfo, Push, RpcRequest, RpcResponse, ServerHandshake,
-    HEADER_LEN,
+    new_nonce, Frame, FrameKind, Header, HelloInfo, Push, RpcRequest, RpcResponse, ServerHandshake,
+    SessionCipher, HEADER_LEN,
 };
 use conduit_transport::{
     AdbHooks, ConnectionState, HookFuture, NoopHooks, TransportConfig, TransportHandle,
@@ -28,56 +28,71 @@ async fn write(s: &mut TcpStream, f: &Frame) {
     let _ = s.write_all(&f.encode().expect("encode")).await;
 }
 
-/// Returns true when the handshake completed.
-async fn server_handshake(s: &mut TcpStream, secret: &[u8]) -> bool {
-    let Ok(mut hs) = ServerHandshake::new(secret, new_nonce().expect("nonce")) else { return false };
-    let Some(hello) = read_frame(s).await else { return false };
+async fn read_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher) -> Option<Frame> {
+    let mut head = [0u8; HEADER_LEN];
+    s.read_exact(&mut head).await.ok()?;
+    let h = Header::parse(&head).ok()?;
+    let mut payload = vec![0u8; h.payload_len as usize];
+    s.read_exact(&mut payload).await.ok()?;
+    cipher.decrypt_frame(&head, &payload).ok()
+}
+
+async fn write_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher, f: &Frame) {
+    if let Ok(bytes) = cipher.encrypt_frame(f) {
+        let _ = s.write_all(&bytes).await;
+    }
+}
+
+/// Returns the established session cipher when the handshake completed.
+async fn server_handshake(s: &mut TcpStream, secret: &[u8]) -> Option<SessionCipher> {
+    let mut hs = ServerHandshake::new(secret, new_nonce().expect("nonce")).ok()?;
+    let hello = read_frame(s).await?;
     match hs.on_hello(&hello) {
         Ok(ch) => write(s, &ch).await,
         Err(e) => {
             write(s, &ServerHandshake::reject_frame(&e)).await;
-            return false;
+            return None;
         }
     }
-    let Some(proof) = read_frame(s).await else { return false };
+    let proof = read_frame(s).await?;
     match hs.on_proof(&proof) {
-        Ok(ok) => {
+        Ok((ok, cipher)) => {
             write(s, &ok).await;
-            true
+            Some(cipher)
         }
         Err(e) => {
             write(s, &ServerHandshake::reject_frame(&e)).await;
-            false
+            None
         }
     }
 }
 
 /// Behaves like the Android CompanionService.
 async fn serve_normal(mut s: TcpStream, push_after_hello: bool) {
-    if !server_handshake(&mut s, SECRET).await {
-        return;
-    }
-    while let Some(f) = read_frame(&mut s).await {
+    let Some(mut cipher) = server_handshake(&mut s, SECRET).await else { return };
+    while let Some(f) = read_encrypted(&mut s, &mut cipher).await {
         match f.kind {
-            FrameKind::Ping => write(&mut s, &Frame::pong(f.stream_id)).await,
+            FrameKind::Ping => write_encrypted(&mut s, &mut cipher, &Frame::pong(f.stream_id)).await,
             FrameKind::RpcRequest => {
                 let Ok(req) = RpcRequest::from_frame(&f) else { return };
                 if req.method == "sys.hello" {
                     let info = HelloInfo {
-                        protocol_version: 1,
+                        protocol_version: conduit_protocol::PROTOCOL_VERSION,
                         sdk_int: 35,
                         app_version: "test".into(),
                         device_model: "mock".into(),
                     };
                     let body = info.encode().expect("hello");
-                    write(&mut s, &RpcResponse { id: req.id, status: 200, body }.to_frame()).await;
+                    let reply = RpcResponse { id: req.id, status: 200, body }.to_frame();
+                    write_encrypted(&mut s, &mut cipher, &reply).await;
                     if push_after_hello {
                         let p = Push { topic: "test.event".into(), body: vec![1, 2, 3] };
-                        write(&mut s, &p.to_frame().expect("push")).await;
+                        write_encrypted(&mut s, &mut cipher, &p.to_frame().expect("push")).await;
                     }
                 } else {
                     let body = req.body.clone();
-                    write(&mut s, &RpcResponse { id: req.id, status: 200, body }.to_frame()).await;
+                    let reply = RpcResponse { id: req.id, status: 200, body }.to_frame();
+                    write_encrypted(&mut s, &mut cipher, &reply).await;
                 }
             }
             _ => {}
@@ -162,7 +177,7 @@ async fn wrong_secret_never_becomes_active() {
     let r2 = rejections.clone();
     tokio::spawn(async move {
         while let Ok((mut s, _)) = l.accept().await {
-            if !server_handshake(&mut s, SECRET).await {
+            if server_handshake(&mut s, SECRET).await.is_none() {
                 r2.fetch_add(1, Ordering::SeqCst);
             }
         }
@@ -183,7 +198,7 @@ async fn reconnects_after_drop_and_reruns_hooks() {
             n += 1;
             if n == 1 {
                 // authenticate, then hang up
-                server_handshake(&mut s, SECRET).await;
+                let _ = server_handshake(&mut s, SECRET).await;
                 drop(s);
             } else {
                 tokio::spawn(serve_normal(s, false));
@@ -237,7 +252,7 @@ async fn silent_peer_trips_heartbeat_timeout() {
         let mut keep = Vec::new();
         while let Ok((mut s, _)) = l.accept().await {
             a2.fetch_add(1, Ordering::SeqCst);
-            if server_handshake(&mut s, SECRET).await {
+            if server_handshake(&mut s, SECRET).await.is_some() {
                 // authenticated but never answers anything (hung phone)
                 keep.push(s);
             }

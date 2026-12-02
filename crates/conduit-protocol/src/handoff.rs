@@ -1,4 +1,4 @@
-//! Phone -> Mac screenshot handoff payloads (Slice 7.1).
+//! Phone -> Mac screenshot / camera-photo handoff payloads (Slice 7.1).
 //!
 //! Little-endian; `str` = `u16` length + UTF-8; `blob` = `u32` length + raw bytes.
 //!
@@ -11,11 +11,12 @@
 //! ```
 //!
 //! `vfs_path` is the canonical virtual path inside `/storage/emulated/0` (for example
-//! `/DCIM/Screenshots/Screenshot_20261130_142530.png`) and is restricted to the two screenshot
-//! folders Android and OriginOS use. `preview_jpeg` is a bounded, signature-checked JPEG so the
-//! Mac can render a preview without another round trip.
+//! `/DCIM/Screenshots/Screenshot_20261130_142530.png` or
+//! `/DCIM/Camera/IMG_20261201_120000.jpg`) and is restricted to the screenshot and camera folders
+//! Android, OriginOS and common OEM galleries use. `preview_jpeg` is a bounded,
+//! signature-checked JPEG so the Mac can render a preview without another round trip.
 //!
-//! A screenshot can contain private content, so `Debug` output never includes the path, file name,
+//! A capture can contain private content, so `Debug` output never includes the path, file name,
 //! MIME type or image bytes.
 
 use crate::error::ProtocolError;
@@ -34,21 +35,27 @@ pub const MAX_PREVIEW_JPEG_BYTES: usize = 64 * 1024;
 /// Long edge of the preview the phone encodes.
 pub const PREVIEW_MAX_EDGE: u32 = 360;
 
-const SCREENSHOT_DIRS: [&str; 2] = ["/dcim/screenshots/", "/pictures/screenshots/"];
+const HANDOFF_IMAGE_DIRS: [&str; 4] = [
+    "/dcim/screenshots/",
+    "/pictures/screenshots/",
+    "/dcim/camera/",
+    "/pictures/camera/",
+];
 
 /// JPEG SOI plus the first marker byte (always `0xE0`, `0xDB` or similar).
 pub fn is_jpeg(bytes: &[u8]) -> bool {
     bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF
 }
 
-/// Case-insensitive check for a canonical virtual screenshot path. The two known folders cover
-/// stock Android (`Pictures/Screenshots`), Pixel (`DCIM/Screenshots`) and OriginOS / Vivo.
-pub fn is_screenshot_vfs_path(path: &str) -> bool {
+/// Case-insensitive check for a canonical virtual path inside a known capture folder. The four
+/// folders cover screenshots and camera photos from stock Android (`Pictures/...`), Pixel
+/// (`DCIM/Screenshots`), OriginOS / Vivo and the common `DCIM/Camera` layout.
+pub fn is_handoff_image_path(path: &str) -> bool {
     if !path.starts_with('/') || path.len() > MAX_SCREENSHOT_PATH_LEN || path.contains('\u{0}') {
         return false;
     }
     let lower = path.to_ascii_lowercase();
-    let Some(rest) = SCREENSHOT_DIRS.iter().find_map(|dir| lower.strip_prefix(dir)) else {
+    let Some(rest) = HANDOFF_IMAGE_DIRS.iter().find_map(|dir| lower.strip_prefix(dir)) else {
         return false;
     };
     if rest.is_empty() || rest.ends_with('/') {
@@ -57,7 +64,7 @@ pub fn is_screenshot_vfs_path(path: &str) -> bool {
     !rest.split('/').any(|segment| segment.is_empty() || segment == "." || segment == "..")
 }
 
-/// A finalized screenshot discovered on the phone.
+/// A finalized screenshot or camera photo discovered on the phone.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ScreenshotEvent {
     /// `MediaStore.Images.Media._ID` of the full-resolution file.
@@ -93,8 +100,8 @@ impl ScreenshotEvent {
         if self.media_id == 0 {
             return Err(ProtocolError::Malformed("empty screenshot media id"));
         }
-        if !is_screenshot_vfs_path(&self.vfs_path) {
-            return Err(ProtocolError::Malformed("screenshot path outside the screenshot folders"));
+        if !is_handoff_image_path(&self.vfs_path) {
+            return Err(ProtocolError::Malformed("image path outside the capture folders"));
         }
         if self.name.is_empty()
             || self.name == "."
@@ -237,11 +244,14 @@ mod tests {
             "/dcim/screenshots/a.png",
             "/PICTURES/SCREENSHOTS/nested/a.jpg",
             "/Pictures/Screenshots/截图.png",
+            "/DCIM/Camera/IMG_20261201_120000.jpg",
+            "/dcim/camera/nested/a.jpg",
+            "/Pictures/Camera/a.jpg",
         ] {
-            assert!(is_screenshot_vfs_path(good), "{good}");
+            assert!(is_handoff_image_path(good), "{good}");
         }
         for bad in [
-            "/DCIM/Camera/a.jpg",
+            "/DCIM/WhatsApp/a.jpg",
             "/DCIM/Screenshots/",
             "/DCIM/Screenshots",
             "/Pictures/Screenshots//a.png",
@@ -251,7 +261,7 @@ mod tests {
             "/storage/emulated/0/DCIM/Screenshots/a.png",
             "/sdcard/DCIM/Screenshots/a.png",
         ] {
-            assert!(!is_screenshot_vfs_path(bad), "{bad}");
+            assert!(!is_handoff_image_path(bad), "{bad}");
         }
     }
 
@@ -262,7 +272,7 @@ mod tests {
         oversized.resize(MAX_PREVIEW_JPEG_BYTES + 1, 0);
         let cases: Vec<ScreenshotEvent> = vec![
             ScreenshotEvent { media_id: 0, ..good.clone() },
-            ScreenshotEvent { vfs_path: "/DCIM/Camera/a.jpg".into(), ..good.clone() },
+            ScreenshotEvent { vfs_path: "/DCIM/WhatsApp/a.jpg".into(), ..good.clone() },
             ScreenshotEvent { name: "a/b.png".into(), ..good.clone() },
             ScreenshotEvent { name: "..".into(), ..good.clone() },
             ScreenshotEvent { name: ".".into(), ..good.clone() },

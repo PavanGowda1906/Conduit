@@ -28,7 +28,9 @@ targets:
     platform: macOS
     sources:
       - path: Conduit
-        excludes: ["Info.plist", "Scrcpy/**", "Helpers/**"]
+        excludes: ["Info.plist", "Scrcpy/**", "Helpers/**", "Resources/**"]
+      - path: Conduit/Resources/Fonts
+        buildPhase: resources
     dependencies:
       - target: ConduitScrcpy
       - target: ConduitHelpers

@@ -2,9 +2,13 @@ use crate::error::ProtocolError;
 
 pub const MAGIC: u16 = 0x4332;
 pub const HEADER_LEN: usize = 12;
-/// Upper bound on a single frame payload (4 MiB).
+/// Upper bound on a single plaintext frame payload.
 /// Largest frame payload: an 8 MiB clipboard image plus its MIME type and framing slack.
 pub const MAX_PAYLOAD: usize = 9 * 1024 * 1024;
+/// Poly1305 authentication tag appended to every post-auth frame.
+pub const TAG_LEN: usize = 16;
+/// Upper bound on a post-auth wire payload: plaintext plus the AEAD tag.
+pub const MAX_WIRE_PAYLOAD: usize = MAX_PAYLOAD + TAG_LEN;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,7 +58,9 @@ impl Header {
         }
         let kind = FrameKind::try_from(buf[3])?;
         let payload_len = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-        if payload_len as usize > MAX_PAYLOAD {
+        // Post-auth frames carry `plaintext_len + TAG_LEN`; the pre-auth cap is enforced by the
+        // transport reader before any payload is allocated.
+        if payload_len as usize > MAX_WIRE_PAYLOAD {
             return Err(ProtocolError::PayloadTooLarge(payload_len as usize));
         }
         Ok(Self {
@@ -92,16 +98,27 @@ impl Frame {
         Self::new(FrameKind::Pong, stream_id, Vec::new())
     }
 
+    /// Builds the exact 12-byte wire header for this frame.
+    ///
+    /// `payload_len` is the on-wire payload length, which for encrypted frames is
+    /// `plaintext.len() + TAG_LEN`. The AEAD authenticates these exact bytes as AAD.
+    pub fn wire_header(&self, flags: u8, payload_len: u32) -> [u8; HEADER_LEN] {
+        let mut head = [0u8; HEADER_LEN];
+        head[0..2].copy_from_slice(&MAGIC.to_le_bytes());
+        head[2] = flags;
+        head[3] = self.kind as u8;
+        head[4..8].copy_from_slice(&self.stream_id.to_le_bytes());
+        head[8..12].copy_from_slice(&payload_len.to_le_bytes());
+        head
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
         if self.payload.len() > MAX_PAYLOAD {
             return Err(ProtocolError::PayloadTooLarge(self.payload.len()));
         }
+        let head = self.wire_header(self.flags, self.payload.len() as u32);
         let mut out = Vec::with_capacity(HEADER_LEN + self.payload.len());
-        out.extend_from_slice(&MAGIC.to_le_bytes());
-        out.push(self.flags);
-        out.push(self.kind as u8);
-        out.extend_from_slice(&self.stream_id.to_le_bytes());
-        out.extend_from_slice(&(self.payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&head);
         out.extend_from_slice(&self.payload);
         Ok(out)
     }
@@ -115,6 +132,11 @@ impl Frame {
         let mut head = [0u8; HEADER_LEN];
         head.copy_from_slice(&buf[..HEADER_LEN]);
         let header = Header::parse(&head)?;
+        // `Frame::decode` only handles plaintext frames; encrypted payloads are opened by
+        // `aead::DirectionalCipher::open_frame`.
+        if header.payload_len as usize > MAX_PAYLOAD {
+            return Err(ProtocolError::PayloadTooLarge(header.payload_len as usize));
+        }
         let total = HEADER_LEN + header.payload_len as usize;
         if buf.len() < total {
             return Ok(None);
@@ -171,6 +193,16 @@ mod tests {
         assert!(matches!(Frame::decode(&b), Err(ProtocolError::PayloadTooLarge(_))));
         let big = Frame::new(FrameKind::Push, 1, vec![0; MAX_PAYLOAD + 1]);
         assert!(big.encode().is_err());
+    }
+
+    #[test]
+    fn header_allows_the_aead_tag_but_plaintext_decode_does_not() {
+        let f = Frame::ping(1);
+        let head = f.wire_header(0x02, MAX_WIRE_PAYLOAD as u32);
+        assert!(Header::parse(&head).is_ok());
+        let mut too_big = head;
+        too_big[8..12].copy_from_slice(&((MAX_WIRE_PAYLOAD as u32) + 1).to_le_bytes());
+        assert!(matches!(Header::parse(&too_big), Err(ProtocolError::PayloadTooLarge(_))));
     }
 
     #[test]

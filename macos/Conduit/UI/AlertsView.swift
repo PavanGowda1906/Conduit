@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Live notification inbox backed by `NotificationStore`.
+/// PixelOS Alerts inbox backed strictly by `NotificationStore`.
 /// Notification titles, bodies, and OTPs remain in memory only and are never logged or written to disk.
 struct AlertsView: View {
     @EnvironmentObject private var env: AppEnvironment
+    @Environment(\.pixelPalette) private var palette
 
     @State private var statusBanner: String?
 
@@ -15,67 +16,128 @@ struct AlertsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-            Divider()
-            if let statusBanner {
-                bannerView(statusBanner)
-                Divider()
+        ZStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 16) {
+                headerBar
+                filterChipsRow
+
+                if let statusBanner {
+                    bannerView(statusBanner)
+                }
+
+                content
             }
-            content
+            .padding(.horizontal, 28)
+            .padding(.top, 20)
+            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            // Floating bottom bar with summary & Clear all pill
+            HStack {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(env.tunnel.state == .active ? palette.primaryContainer : palette.outline)
+                        .frame(width: 8, height: 8)
+                    Text("\(sortedNotifications.count) active notifications")
+                        .font(PixelTypography.numeric(12, weight: .medium))
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 40)
+                .background(palette.surfaceContainerHigh, in: Capsule())
+
+                Spacer()
+
+                PixelPillButton(
+                    "Clear all",
+                    icon: "clear_all",
+                    role: sortedNotifications.isEmpty ? .tonal : .primary,
+                    height: 44
+                ) {
+                    Task {
+                        statusBanner = await env.notifications.clearAll()
+                    }
+                }
+                .disabled(sortedNotifications.isEmpty)
+            }
+            .padding(.horizontal, 28)
+            .padding(.bottom, 22)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Toolbar
+    // MARK: - Header & Filter Chips
 
     @ViewBuilder
-    private var toolbar: some View {
-        HStack(spacing: 12) {
-            Toggle("Floating Alerts", isOn: Binding(
-                get: { env.notifications.floatingAlertsEnabled },
-                set: { env.notifications.floatingAlertsEnabled = $0 }
-            ))
-            Toggle("Hide Sensitive Apps", isOn: Binding(
-                get: { env.notifications.hideSensitiveApps },
-                set: { env.notifications.hideSensitiveApps = $0 }
-            ))
+    private var headerBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Text("Alerts")
+                    .font(PixelTypography.headlineMedium)
+                    .foregroundStyle(palette.onSurface)
+
+                Text("\(sortedNotifications.count) Active")
+                    .font(PixelTypography.numeric(12, weight: .semibold))
+                    .foregroundStyle(palette.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(palette.surfaceContainerHigh, in: Capsule())
+            }
+
+            Text(env.tunnel.state == .active ? env.notifications.statusLine : "Connect your phone to receive live notifications.")
+                .font(PixelTypography.bodyMedium)
+                .foregroundStyle(palette.onSurfaceVariant)
+        }
+    }
+
+    @ViewBuilder
+    private var filterChipsRow: some View {
+        HStack(spacing: 8) {
+            PixelFilterChip(
+                "Floating Alerts",
+                icon: "flip_to_front",
+                isSelected: env.notifications.floatingAlertsEnabled
+            ) {
+                env.notifications.floatingAlertsEnabled.toggle()
+            }
+
+            PixelFilterChip(
+                "Hide Sensitive",
+                icon: "visibility_off",
+                isSelected: env.notifications.hideSensitiveApps
+            ) {
+                env.notifications.hideSensitiveApps.toggle()
+            }
             .help("Hide content from banking, wallet, authenticator, and password-manager apps.")
 
-            Spacer()
-
-            Button("Test Alert") {
+            PixelFilterChip(
+                "Test Alert",
+                icon: "notifications_active",
+                isSelected: false,
+                showCheckmarkWhenSelected: false
+            ) {
                 env.notifications.showTestAlert()
             }
-            .controlSize(.small)
 
-            Button("Clear All") {
-                Task {
-                    statusBanner = await env.notifications.clearAll()
-                }
-            }
-            .controlSize(.small)
-            .disabled(sortedNotifications.isEmpty)
+            Spacer()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
     }
 
     @ViewBuilder
     private func bannerView(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "info.circle")
-                .foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            PixelIcon("info", size: 18)
+                .foregroundStyle(palette.primary)
             Text(message)
-                .font(.caption)
+                .font(PixelTypography.bodyMedium)
+                .foregroundStyle(palette.onSurface)
             Spacer()
-            Button("Dismiss") { statusBanner = nil }
-                .controlSize(.small)
-                .buttonStyle(.borderless)
+            PixelPillButton("Dismiss", role: .surface, height: 30) {
+                statusBanner = nil
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color.secondary.opacity(0.08))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     // MARK: - Content
@@ -83,33 +145,33 @@ struct AlertsView: View {
     @ViewBuilder
     private var content: some View {
         if sortedNotifications.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "bell.slash")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                Text("No Active Notifications")
-                    .font(.headline)
-                Text(env.tunnel.state == .active ? env.notifications.statusLine : "Connect your phone to receive live alerts.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            PixelEmptyState(
+                icon: "notifications_off",
+                title: "No Active Notifications",
+                message: env.tunnel.state == .active ? env.notifications.statusLine : "Connect your phone to receive live alerts."
+            )
+            .padding(.bottom, 64)
         } else {
-            List {
-                ForEach(sortedNotifications, id: \.key) { item in
-                    NotificationRowView(item: item) { msg in
-                        statusBanner = msg
+            ScrollView {
+                PixelSegmentedGroup {
+                    ForEach(Array(sortedNotifications.enumerated()), id: \.element.key) { index, item in
+                        let pos = PixelSegmentPosition.position(index: index, count: sortedNotifications.count)
+                        PixelGroupRow(position: pos, padding: EdgeInsets(top: 16, leading: 18, bottom: 16, trailing: 18)) {
+                            NotificationRowView(item: item) { msg in
+                                statusBanner = msg
+                            }
+                        }
                     }
-                    .padding(.vertical, 4)
                 }
+                .padding(.bottom, 84)
             }
-            .listStyle(.inset)
         }
     }
 }
 
 private struct NotificationRowView: View {
     @EnvironmentObject private var env: AppEnvironment
+    @Environment(\.pixelPalette) private var palette
 
     let item: NotificationItem
     let onError: (String?) -> Void
@@ -120,101 +182,142 @@ private struct NotificationRowView: View {
     @State private var copiedOTP = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(item.appLabel.isEmpty ? item.package : item.appLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                if item.isOngoing {
-                    Text("Ongoing")
-                        .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(Self.timeFormatter.string(from: Date(timeIntervalSince1970: Double(item.postTimeMs) / 1000)))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+        HStack(alignment: .top, spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.surfaceContainerLow)
+                    .frame(width: 42, height: 42)
+                PixelIcon(item.redacted ? "lock" : (item.otp != nil ? "security" : "notifications_active"),
+                          size: 20, isFilled: true)
+                    .foregroundStyle(item.otp != nil ? palette.primaryContainer : palette.onSurfaceVariant)
             }
 
-            if item.redacted {
-                Text("Hidden for privacy")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Text("Content from this app is not shown on the Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            } else {
-                if !item.title.isEmpty {
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                }
-                if !item.text.isEmpty {
-                    Text(item.text)
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(item.appLabel.isEmpty ? item.package : item.appLabel)
+                        .font(PixelTypography.titleMedium)
+                        .foregroundStyle(palette.onSurface)
+                        .lineLimit(1)
 
-            HStack(spacing: 8) {
-                if let otp = item.otp, !item.redacted {
-                    Button {
-                        env.notifications.copyConcealedOTP(otp)
-                        copiedOTP = true
-                    } label: {
-                        Label(copiedOTP ? "Copied \(otp)" : "Copy \(otp)", systemImage: copiedOTP ? "checkmark" : "key.fill")
+                    if item.isOngoing {
+                        Text("Ongoing")
+                            .font(PixelTypography.labelSmall)
+                            .foregroundStyle(palette.onSurfaceVariant)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(palette.surfaceContainerLow, in: Capsule())
                     }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
+
+                    Text("·")
+                        .foregroundStyle(palette.outline)
+
+                    Text(Self.timeFormatter.string(from: Date(timeIntervalSince1970: Double(item.postTimeMs) / 1000)))
+                        .font(PixelTypography.numeric(11, weight: .medium))
+                        .foregroundStyle(palette.onSurfaceVariant)
+
+                    Spacer()
                 }
 
-                if item.actions.contains(where: { $0.hasReply }) {
-                    Button(showingReply ? "Cancel Reply" : "Reply") {
-                        showingReply.toggle()
+                if item.redacted {
+                    Text("Hidden for privacy")
+                        .font(PixelTypography.labelLarge)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                    Text("Content from this app is not shown on the Mac.")
+                        .font(PixelTypography.bodyMedium)
+                        .foregroundStyle(palette.outline)
+                } else {
+                    if !item.title.isEmpty {
+                        Text(item.title)
+                            .font(PixelTypography.labelLarge)
+                            .foregroundStyle(palette.onSurface)
                     }
-                    .controlSize(.small)
-                    .disabled(busy)
+                    if !item.text.isEmpty {
+                        Text(item.text)
+                            .font(PixelTypography.bodyMedium)
+                            .foregroundStyle(palette.onSurfaceVariant)
+                    }
                 }
 
-                ForEach(item.actions.filter { !$0.hasReply }, id: \.index) { action in
-                    Button(action.title) {
-                        run {
-                            await env.notifications.toastInvoke(key: item.key, index: action.index)
+                if showingReply {
+                    HStack(spacing: 8) {
+                        TextField("Reply…", text: $replyText)
+                            .textFieldStyle(.plain)
+                            .font(PixelTypography.bodyMedium)
+                            .foregroundStyle(palette.onSurface)
+                            .onSubmit { sendReply() }
+
+                        Button {
+                            sendReply()
+                        } label: {
+                            Circle()
+                                .fill(palette.primaryContainer)
+                                .frame(width: 30, height: 30)
+                                .overlay {
+                                    PixelIcon("arrow_upward", size: 16, weight: .bold)
+                                        .foregroundStyle(palette.onPrimaryContainer)
+                                }
+                        }
+                        .buttonStyle(PixelTactileButtonStyle())
+                        .disabled(busy || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .opacity(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 6)
+                    .frame(height: 40)
+                    .background(palette.surfaceContainerLow, in: Capsule())
+                }
+
+                HStack(spacing: 8) {
+                    if let otp = item.otp, !item.redacted {
+                        PixelPillButton(
+                            copiedOTP ? "Copied \(otp)" : "Copy \(otp)",
+                            icon: copiedOTP ? "check" : "content_copy",
+                            role: .primary,
+                            height: 32
+                        ) {
+                            env.notifications.copyConcealedOTP(otp)
+                            copiedOTP = true
                         }
                     }
-                    .controlSize(.small)
+
+                    if item.actions.contains(where: { $0.hasReply }) {
+                        PixelPillButton(
+                            showingReply ? "Cancel Reply" : "Reply",
+                            icon: "reply",
+                            role: showingReply ? .primary : .surface,
+                            height: 32
+                        ) {
+                            withAnimation(PixelMotion.effects) {
+                                showingReply.toggle()
+                            }
+                        }
+                        .disabled(busy)
+                    }
+
+                    ForEach(item.actions.filter { !$0.hasReply }, id: \.index) { action in
+                        PixelPillButton(action.title, role: .surface, height: 32) {
+                            run {
+                                await env.notifications.toastInvoke(key: item.key, index: action.index)
+                            }
+                        }
+                        .disabled(busy)
+                    }
+
+                    Spacer()
+
+                    PixelPillButton("Open on Phone", icon: "open_in_new", role: .surface, height: 32) {
+                        run {
+                            await env.notifications.toastOpenOnPhone(package: item.package)
+                        }
+                    }
                     .disabled(busy)
-                }
 
-                Spacer()
-
-                Button("Open on Phone") {
-                    run {
-                        await env.notifications.toastOpenOnPhone(package: item.package)
+                    PixelPillButton("Dismiss", icon: "close", role: .surface, height: 32) {
+                        run {
+                            await env.notifications.toastDismissOnPhone(key: item.key)
+                        }
                     }
-                }
-                .controlSize(.small)
-                .disabled(busy)
-
-                Button("Dismiss") {
-                    run {
-                        await env.notifications.toastDismissOnPhone(key: item.key)
-                    }
-                }
-                .controlSize(.small)
-                .disabled(busy || item.isOngoing)
-            }
-
-            if showingReply {
-                HStack(spacing: 8) {
-                    TextField("Reply…", text: $replyText)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { sendReply() }
-                    Button("Send") { sendReply() }
-                        .controlSize(.small)
-                        .disabled(busy || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy || item.isOngoing)
                 }
                 .padding(.top, 2)
             }

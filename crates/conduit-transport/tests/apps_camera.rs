@@ -7,8 +7,8 @@ use conduit_protocol::apps_camera::{
 };
 use conduit_protocol::device::decode_bool_body;
 use conduit_protocol::{
-    new_nonce, AppEntry, AppIcon, CameraSensorInfo, Frame, FrameKind, HelloInfo, OrientationEvent, RpcRequest,
-    RpcResponse, ServerHandshake, HEADER_LEN,
+    new_nonce, AppEntry, AppIcon, CameraSensorInfo, Frame, FrameKind, Header, HelloInfo, OrientationEvent,
+    RpcRequest, RpcResponse, ServerHandshake, SessionCipher, HEADER_LEN,
 };
 use conduit_transport::{
     CameraOrientationFeed, NoopHooks, OrientationUpdate, TransportConfig, TransportError, TransportHandle,
@@ -35,15 +35,30 @@ async fn write(s: &mut TcpStream, f: &Frame) {
     let _ = s.write_all(&f.encode().expect("encode")).await;
 }
 
-async fn handshake(s: &mut TcpStream) -> bool {
-    let Ok(mut hs) = ServerHandshake::new(SECRET, new_nonce().expect("nonce")) else { return false };
-    let Some(hello) = read_frame(s).await else { return false };
-    let Ok(ch) = hs.on_hello(&hello) else { return false };
+async fn handshake(s: &mut TcpStream) -> Option<SessionCipher> {
+    let mut hs = ServerHandshake::new(SECRET, new_nonce().expect("nonce")).ok()?;
+    let hello = read_frame(s).await?;
+    let ch = hs.on_hello(&hello).ok()?;
     write(s, &ch).await;
-    let Some(proof) = read_frame(s).await else { return false };
-    let Ok(ok) = hs.on_proof(&proof) else { return false };
+    let proof = read_frame(s).await?;
+    let (ok, cipher) = hs.on_proof(&proof).ok()?;
     write(s, &ok).await;
-    true
+    Some(cipher)
+}
+
+async fn read_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher) -> Option<Frame> {
+    let mut head = [0u8; HEADER_LEN];
+    s.read_exact(&mut head).await.ok()?;
+    let h = Header::parse(&head).ok()?;
+    let mut payload = vec![0u8; h.payload_len as usize];
+    s.read_exact(&mut payload).await.ok()?;
+    cipher.decrypt_frame(&head, &payload).ok()
+}
+
+async fn write_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher, f: &Frame) {
+    if let Ok(bytes) = cipher.encrypt_frame(f) {
+        let _ = s.write_all(&bytes).await;
+    }
 }
 
 fn apps() -> Vec<AppEntry> {
@@ -73,23 +88,21 @@ type Seen = Arc<Mutex<Vec<String>>>;
 
 async fn mock(listener: TcpListener, mut close: mpsc::UnboundedReceiver<()>, seen: Seen) {
     let Ok((mut s, _)) = listener.accept().await else { return };
-    if !handshake(&mut s).await {
-        return;
-    }
+    let Some(mut cipher) = handshake(&mut s).await else { return };
     let mut watching = false;
     loop {
         tokio::select! {
             _ = close.recv() => return,
-            f = read_frame(&mut s) => {
+            f = read_encrypted(&mut s, &mut cipher) => {
                 let Some(f) = f else { return };
                 match f.kind {
-                    FrameKind::Ping => write(&mut s, &Frame::pong(f.stream_id)).await,
+                    FrameKind::Ping => write_encrypted(&mut s, &mut cipher, &Frame::pong(f.stream_id)).await,
                     FrameKind::RpcRequest => {
                         let Ok(req) = RpcRequest::from_frame(&f) else { return };
                         let mut pushes = Vec::new();
                         let (status, body) = match req.method.as_str() {
                             "sys.hello" => (200, HelloInfo {
-                                protocol_version: 1, sdk_int: 35,
+                                protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35,
                                 app_version: "t".into(), device_model: "mock".into(),
                             }.encode().expect("hello")),
                             METHOD_APPS_LIST => {
@@ -126,9 +139,11 @@ async fn mock(listener: TcpListener, mut close: mpsc::UnboundedReceiver<()>, see
                             }
                             _ => (404, vec![]),
                         };
-                        write(&mut s, &RpcResponse { id: req.id, status, body }.to_frame()).await;
+                        let reply = RpcResponse { id: req.id, status, body }.to_frame();
+                        write_encrypted(&mut s, &mut cipher, &reply).await;
                         for p in pushes.into_iter().filter(|_| watching) {
-                            write(&mut s, &p.to_push().expect("push").to_frame().expect("frame")).await;
+                            let push = p.to_push().expect("push").to_frame().expect("frame");
+                            write_encrypted(&mut s, &mut cipher, &push).await;
                         }
                     }
                     _ => {}

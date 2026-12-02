@@ -3,8 +3,8 @@
 
 use conduit_protocol::device::MAX_CLIP_TEXT_BYTES;
 use conduit_protocol::{
-    new_nonce, ClipFrame, ClipboardEchoGuard, Frame, FrameKind, HelloInfo, RpcRequest, RpcResponse,
-    ServerHandshake, HEADER_LEN,
+    new_nonce, ClipFrame, ClipboardEchoGuard, Frame, FrameKind, Header, HelloInfo, RpcRequest,
+    RpcResponse, ServerHandshake, SessionCipher, HEADER_LEN,
 };
 use conduit_transport::{
     pump_frames, AdbAgentLauncher, AgentIo, AgentLauncher, ClipboardPushEvent, ConnectionState, LaunchFuture,
@@ -35,6 +35,21 @@ async fn write(s: &mut TcpStream, f: &Frame) {
     let _ = s.write_all(&f.encode().expect("encode")).await;
 }
 
+async fn read_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher) -> Option<Frame> {
+    let mut head = [0u8; HEADER_LEN];
+    s.read_exact(&mut head).await.ok()?;
+    let h = Header::parse(&head).ok()?;
+    let mut payload = vec![0u8; h.payload_len as usize];
+    s.read_exact(&mut payload).await.ok()?;
+    cipher.decrypt_frame(&head, &payload).ok()
+}
+
+async fn write_encrypted(s: &mut TcpStream, cipher: &mut SessionCipher, f: &Frame) {
+    if let Ok(bytes) = cipher.encrypt_frame(f) {
+        let _ = s.write_all(&bytes).await;
+    }
+}
+
 async fn serve(listener: TcpListener) {
     while let Ok((mut s, _)) = listener.accept().await {
         let Ok(mut hs) = ServerHandshake::new(SECRET, new_nonce().expect("nonce")) else { return };
@@ -42,22 +57,23 @@ async fn serve(listener: TcpListener) {
         let Ok(ch) = hs.on_hello(&hello) else { continue };
         write(&mut s, &ch).await;
         let Some(proof) = read_frame(&mut s).await else { continue };
-        let Ok(ok) = hs.on_proof(&proof) else { continue };
+        let Ok((ok, mut cipher)) = hs.on_proof(&proof) else { continue };
         write(&mut s, &ok).await;
         tokio::spawn(async move {
-            while let Some(f) = read_frame(&mut s).await {
+            while let Some(f) = read_encrypted(&mut s, &mut cipher).await {
                 match f.kind {
-                    FrameKind::Ping => write(&mut s, &Frame::pong(f.stream_id)).await,
+                    FrameKind::Ping => write_encrypted(&mut s, &mut cipher, &Frame::pong(f.stream_id)).await,
                     FrameKind::RpcRequest => {
                         let Ok(req) = RpcRequest::from_frame(&f) else { return };
                         let body = if req.method == "sys.hello" {
-                            HelloInfo { protocol_version: 1, sdk_int: 35, app_version: "t".into(), device_model: "m".into() }
+                            HelloInfo { protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35, app_version: "t".into(), device_model: "m".into() }
                                 .encode()
                                 .unwrap_or_default()
                         } else {
                             Vec::new()
                         };
-                        write(&mut s, &RpcResponse { id: req.id, status: 200, body }.to_frame()).await;
+                        let reply = RpcResponse { id: req.id, status: 200, body }.to_frame();
+                        write_encrypted(&mut s, &mut cipher, &reply).await;
                     }
                     _ => {}
                 }

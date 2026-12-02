@@ -1,6 +1,7 @@
 import AppKit
+import Combine
 
-/// Compact, non-activating screenshot preview that sits in the bottom-right corner.
+/// Compact, non-activating PixelOS screenshot preview that sits in the bottom-right corner.
 /// Shows the phone's instant JPEG preview; hover pauses the auto-dismiss timer.
 @MainActor
 final class ScreenshotPreviewPanel: NSPanel {
@@ -10,24 +11,31 @@ final class ScreenshotPreviewPanel: NSPanel {
     var onDismiss: (() -> Void)?
 
     private let background = HoverEffectView()
+    private let tonalTintView = NSView()
     private let stack = NSStackView()
+    private let badgeView = NSView()
+    private let badgeImageView = NSImageView()
     private let imageView = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
-    private let copyButton = NSButton(title: "Copy", target: nil, action: nil)
-    private let saveButton = NSButton(title: "Save to Desktop", target: nil, action: nil)
+    private let closeBtn = PreviewPillButton(title: "✕", target: nil, action: #selector(dismissTapped), style: .ghost)
+    private let copyButton = PreviewPillButton(title: "Copy", target: nil, action: #selector(copyTapped), style: .primary)
+    private let saveButton = PreviewPillButton(title: "Save to Desktop", target: nil, action: #selector(saveTapped), style: .tonal)
+    private let dismissButton = PreviewPillButton(title: "Dismiss", target: nil, action: #selector(dismissTapped), style: .tonal)
     private var dismissTask: Task<Void, Never>?
+    private var themeCancellable: AnyCancellable?
     private var busy = false
     private var hovering = false
 
-    private static let width: CGFloat = 340
-    private static let margin: CGFloat = 12
+    private static let width: CGFloat = 356
+    private static let margin: CGFloat = 14
 
     init(screenshot: ScreenshotInfo, image: NSImage?) {
         self.screenshot = screenshot
+        PixelFonts.registerIfNeeded()
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 370),
+            contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 392),
             styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
             defer: false
@@ -44,6 +52,13 @@ final class ScreenshotPreviewPanel: NSPanel {
         animationBehavior = .none
         buildViews()
         render(image: image)
+        applyTheme()
+
+        themeCancellable = PixelThemeStore.shared.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applyTheme()
+            }
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -56,17 +71,27 @@ final class ScreenshotPreviewPanel: NSPanel {
     // MARK: Construction
 
     private func buildViews() {
-        background.material = .popover
+        background.material = .hudWindow
         background.blendingMode = .behindWindow
         background.state = .active
-        background.maskImage = Self.roundedMask(radius: 16)
+        background.maskImage = Self.roundedMask(radius: 28)
         background.onHover = { [weak self] inside in self?.hoverChanged(inside) }
         contentView = background
 
+        tonalTintView.wantsLayer = true
+        tonalTintView.translatesAutoresizingMaskIntoConstraints = false
+        background.addSubview(tonalTintView)
+        NSLayoutConstraint.activate([
+            tonalTintView.leadingAnchor.constraint(equalTo: background.leadingAnchor),
+            tonalTintView.trailingAnchor.constraint(equalTo: background.trailingAnchor),
+            tonalTintView.topAnchor.constraint(equalTo: background.topAnchor),
+            tonalTintView.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+        ])
+
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
         stack.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -76,60 +101,62 @@ final class ScreenshotPreviewPanel: NSPanel {
             stack.bottomAnchor.constraint(equalTo: background.bottomAnchor),
         ])
 
-        let titleRow = NSStackView(views: [nameLabel, NSView(), closeButton()])
-        titleRow.orientation = .horizontal
-        titleRow.spacing = 6
-        stack.addArrangedSubview(titleRow)
-        titleRow.widthAnchor.constraint(equalToConstant: Self.width - 28).isActive = true
+        badgeView.wantsLayer = true
+        badgeView.layer?.cornerRadius = 12
+        badgeView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            badgeView.widthAnchor.constraint(equalToConstant: 24),
+            badgeView.heightAnchor.constraint(equalToConstant: 24),
+        ])
+        badgeImageView.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.addSubview(badgeImageView)
+        NSLayoutConstraint.activate([
+            badgeImageView.centerXAnchor.constraint(equalTo: badgeView.centerXAnchor),
+            badgeImageView.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
+            badgeImageView.widthAnchor.constraint(equalToConstant: 14),
+            badgeImageView.heightAnchor.constraint(equalToConstant: 14),
+        ])
 
-        nameLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        closeBtn.target = self
+        closeBtn.toolTip = "Dismiss"
+        let titleRow = NSStackView(views: [badgeView, nameLabel, NSView(), closeBtn])
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 8
+        stack.addArrangedSubview(titleRow)
+        titleRow.widthAnchor.constraint(equalToConstant: Self.width - 36).isActive = true
+
+        nameLabel.font = PixelFonts.uiNSFont(size: 13, weight: .semibold)
         nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.wantsLayer = true
-        imageView.layer?.cornerRadius = 8
+        imageView.layer?.cornerRadius = 18
         imageView.layer?.masksToBounds = true
         imageView.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(imageView)
         NSLayoutConstraint.activate([
-            imageView.widthAnchor.constraint(equalToConstant: Self.width - 28),
+            imageView.widthAnchor.constraint(equalToConstant: Self.width - 36),
             imageView.heightAnchor.constraint(equalToConstant: 238),
         ])
 
-        detailLabel.font = .systemFont(ofSize: 11)
-        detailLabel.textColor = .secondaryLabelColor
+        detailLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         detailLabel.lineBreakMode = .byTruncatingTail
         stack.addArrangedSubview(detailLabel)
 
-        for button in [copyButton, saveButton] {
-            button.bezelStyle = .rounded
-            button.target = self
-            button.controlSize = .small
-        }
-        copyButton.action = #selector(copyTapped)
-        saveButton.action = #selector(saveTapped)
-        let dismiss = NSButton(title: "Dismiss", target: self, action: #selector(dismissTapped))
-        dismiss.bezelStyle = .rounded
-        dismiss.controlSize = .small
-        let buttons = NSStackView(views: [copyButton, saveButton, NSView(), dismiss])
+        copyButton.target = self
+        saveButton.target = self
+        dismissButton.target = self
+        let buttons = NSStackView(views: [copyButton, saveButton, NSView(), dismissButton])
         buttons.orientation = .horizontal
         buttons.spacing = 8
         stack.addArrangedSubview(buttons)
-        buttons.widthAnchor.constraint(equalToConstant: Self.width - 28).isActive = true
+        buttons.widthAnchor.constraint(equalToConstant: Self.width - 36).isActive = true
 
-        statusLabel.font = .systemFont(ofSize: 11)
-        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.font = PixelFonts.uiNSFont(size: 11, weight: .medium)
         statusLabel.isHidden = true
         stack.addArrangedSubview(statusLabel)
-    }
-
-    private func closeButton() -> NSButton {
-        let button = NSButton(title: "✕", target: self, action: #selector(dismissTapped))
-        button.isBordered = false
-        button.font = .systemFont(ofSize: 12, weight: .medium)
-        button.toolTip = "Dismiss"
-        return button
     }
 
     private func render(image: NSImage?) {
@@ -138,13 +165,33 @@ final class ScreenshotPreviewPanel: NSPanel {
         detailLabel.stringValue = "\(screenshot.width) × \(screenshot.height)"
         if image == nil {
             imageView.image = NSImage(systemSymbolName: "photo", accessibilityDescription: "Screenshot preview")
-            imageView.contentTintColor = .tertiaryLabelColor
         }
+    }
+
+    func applyTheme() {
+        let theme = PixelThemeStore.shared
+        appearance = theme.nsAppearance
+        let p = theme.currentAppKitPalette
+
+        tonalTintView.layer?.backgroundColor = p.nsSurfaceContainerHigh.withAlphaComponent(0.95).cgColor
+        badgeView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
+        badgeImageView.image = PixelIcon.nsImage("screenshot", size: 14, filled: true, color: p.nsPrimaryContainer)
+        imageView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
+
+        nameLabel.textColor = p.nsOnSurface
+        detailLabel.textColor = p.nsOnSurfaceVariant
+        statusLabel.textColor = p.nsOnSurfaceVariant
+
+        closeBtn.applyPalette(p)
+        copyButton.applyPalette(p)
+        saveButton.applyPalette(p)
+        dismissButton.applyPalette(p)
     }
 
     // MARK: Positioning and lifetime
 
     func show() {
+        applyTheme()
         positionBottomRight()
         orderFrontRegardless()
         restartTimer(seconds: 8)
@@ -215,11 +262,15 @@ final class ScreenshotPreviewPanel: NSPanel {
     }
 
     private static func roundedMask(radius: CGFloat) -> NSImage {
-        NSImage(size: NSSize(width: width, height: 370), flipped: false) { rect in
+        let edge = 2 * radius + 1
+        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
             NSColor.black.setFill()
             NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
             return true
         }
+        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        image.resizingMode = .stretch
+        return image
     }
 }
 
@@ -248,5 +299,67 @@ private final class HoverEffectView: NSVisualEffectView {
 
     override func mouseExited(with event: NSEvent) {
         onHover?(false)
+    }
+}
+
+/// Material 3 pill button styled with the active `PixelPalette`.
+private final class PreviewPillButton: NSButton {
+    enum Style {
+        case primary
+        case tonal
+        case ghost
+    }
+
+    private let buttonStyle: Style
+
+    init(title: String, target: AnyObject?, action: Selector, style: Style) {
+        self.buttonStyle = style
+        super.init(frame: .zero)
+        self.title = title
+        self.target = target
+        self.action = action
+        isBordered = false
+        wantsLayer = true
+        font = PixelFonts.uiNSFont(size: 12, weight: .semibold)
+        setContentHuggingPriority(.required, for: .horizontal)
+        applyPalette(PixelThemeStore.shared.currentAppKitPalette)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func applyPalette(_ palette: PixelPalette) {
+        let h = intrinsicContentSize.height
+        layer?.cornerRadius = h / 2.0
+        switch buttonStyle {
+        case .primary:
+            layer?.backgroundColor = palette.nsPrimaryContainer.cgColor
+            attributedTitle = NSAttributedString(string: title, attributes: [
+                .font: font ?? NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: palette.nsOnPrimaryContainer,
+            ])
+        case .tonal:
+            layer?.backgroundColor = palette.nsSurfaceContainerLow.cgColor
+            attributedTitle = NSAttributedString(string: title, attributes: [
+                .font: font ?? NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: palette.nsOnSurface,
+            ])
+        case .ghost:
+            layer?.backgroundColor = palette.nsSurfaceContainerLow.withAlphaComponent(0.75).cgColor
+            attributedTitle = NSAttributedString(string: title, attributes: [
+                .font: font ?? NSFont.systemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: palette.nsOnSurfaceVariant,
+            ])
+        }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let s = super.intrinsicContentSize
+        if buttonStyle == .ghost {
+            return NSSize(width: 26, height: 26)
+        }
+        return NSSize(width: s.width + 22, height: max(s.height + 10, 28))
     }
 }

@@ -152,10 +152,10 @@ class ScreenshotObserverBridge(
         var newestId = baseline.maxMediaId
         for (candidate in candidates) {
             newestId = maxOf(newestId, candidate.mediaId)
-            if (!ScreenshotClassifier.isScreenshot(candidate.relativePath, candidate.isPending)) continue
+            if (!ScreenshotClassifier.isHandoffImage(candidate.relativePath, candidate.isPending)) continue
             if (!ScreenshotClassifier.isNewerThanBaseline(candidate.mediaId, candidate.takenMs, baseline)) continue
             val vfsPath = candidate.vfsPath ?: continue
-            if (!HandoffCodec.isScreenshotPath(vfsPath)) continue
+            if (!HandoffCodec.isHandoffImagePath(vfsPath)) continue
             try {
                 jail.resolve(vfsPath)
             } catch (_: VfsException) {

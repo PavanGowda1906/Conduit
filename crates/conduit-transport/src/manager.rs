@@ -2,11 +2,11 @@ use crate::clipboard::{supervise, AgentLauncher, ClipboardShared, ShellClipboard
 use crate::config::TransportConfig;
 use crate::error::TransportError;
 use crate::hooks::{AdbHooks, HookError};
-use crate::io::{read_frame, write_frame};
+use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
 use crate::state::{Backoff, ConnectionState};
 use conduit_protocol::{
-    new_nonce, ClientHandshake, Frame, FrameKind, HelloInfo, Push, RpcRequest, RpcResponse,
-    MAX_PAYLOAD, METHOD_SYS_HELLO,
+    new_nonce, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo, Push, RpcRequest,
+    RpcResponse, SessionCipher, MAX_PAYLOAD, METHOD_SYS_HELLO,
 };
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -316,9 +316,9 @@ impl Shared {
                 .map_err(|_| TransportError::Timeout)?
         })
         .await;
-        step(r)?;
+        let cipher = step(r)?;
 
-        let end = self.active(cmd_rx, stream, backoff).await;
+        let end = self.active(cmd_rx, stream, cipher, backoff).await;
         self.peer_tx.send_replace(None);
         Err(end)
     }
@@ -327,14 +327,17 @@ impl Shared {
         &self,
         cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
         stream: TcpStream,
+        cipher: SessionCipher,
         backoff: &mut Backoff,
     ) -> CycleEnd {
         let cfg = &self.config;
         let (mut rd, mut wr) = stream.into_split();
+        // Reader and writer own independent directions so they never contend on a lock.
+        let (mut send_cipher, mut recv_cipher) = cipher.split();
         let (frame_tx, mut frame_rx) = mpsc::channel::<Result<Frame, TransportError>>(64);
         let _reader = AbortOnDrop(tokio::spawn(async move {
             loop {
-                match read_frame(&mut rd, MAX_PAYLOAD).await {
+                match read_encrypted_frame(&mut rd, &mut recv_cipher, MAX_PAYLOAD).await {
                     Ok(f) => {
                         if frame_tx.send(Ok(f)).await.is_err() {
                             break;
@@ -370,7 +373,7 @@ impl Shared {
         pending.insert(hello_id, Pending::Hello);
         let hello = RpcRequest { id: hello_id, method: METHOD_SYS_HELLO.into(), body: Vec::new() };
         let first = match hello.to_frame() {
-            Ok(f) => self.send(&mut wr, &f).await,
+            Ok(f) => self.send(&mut wr, &mut send_cipher, &f).await,
             Err(e) => Err(e.into()),
         };
 
@@ -383,7 +386,9 @@ impl Shared {
                         Some(Err(e)) => Err(CycleEnd::Failed(e)),
                         Some(Ok(f)) => {
                             last_rx = Instant::now();
-                            self.handle_frame(f, &mut pending, &mut wr).await.map_err(CycleEnd::Failed)
+                            self.handle_frame(f, &mut pending, &mut wr, &mut send_cipher)
+                                .await
+                                .map_err(CycleEnd::Failed)
                         }
                     },
                     _ = ticker.tick() => {
@@ -392,7 +397,9 @@ impl Shared {
                         } else {
                             let id = alloc();
                             pending.insert(id, Pending::Ping { sent: Instant::now(), reply: None });
-                            self.send(&mut wr, &Frame::ping(id)).await.map_err(CycleEnd::Failed)
+                            self.send(&mut wr, &mut send_cipher, &Frame::ping(id))
+                                .await
+                                .map_err(CycleEnd::Failed)
                         }
                     },
                     cmd = cmd_rx.recv() => match cmd {
@@ -402,7 +409,9 @@ impl Shared {
                         Some(Command::Ping(reply)) => {
                             let id = alloc();
                             pending.insert(id, Pending::Ping { sent: Instant::now(), reply: Some(reply) });
-                            self.send(&mut wr, &Frame::ping(id)).await.map_err(CycleEnd::Failed)
+                            self.send(&mut wr, &mut send_cipher, &Frame::ping(id))
+                                .await
+                                .map_err(CycleEnd::Failed)
                         }
                         Some(Command::Call { method, body, reply }) => {
                             let id = alloc();
@@ -413,7 +422,9 @@ impl Shared {
                                 }
                                 Ok(f) => {
                                     pending.insert(id, Pending::Call(reply));
-                                    self.send(&mut wr, &f).await.map_err(CycleEnd::Failed)
+                                    self.send(&mut wr, &mut send_cipher, &f)
+                                        .await
+                                        .map_err(CycleEnd::Failed)
                                 }
                             }
                         }
@@ -440,10 +451,18 @@ impl Shared {
         end
     }
 
-    async fn send(&self, wr: &mut OwnedWriteHalf, frame: &Frame) -> Result<(), TransportError> {
-        tokio::time::timeout(self.config.ping_timeout, write_frame(wr, frame))
-            .await
-            .map_err(|_| TransportError::Timeout)?
+    async fn send(
+        &self,
+        wr: &mut OwnedWriteHalf,
+        cipher: &mut DirectionalCipher,
+        frame: &Frame,
+    ) -> Result<(), TransportError> {
+        tokio::time::timeout(
+            self.config.ping_timeout,
+            write_encrypted_frame(wr, cipher, frame),
+        )
+        .await
+        .map_err(|_| TransportError::Timeout)?
     }
 
     async fn handle_frame(
@@ -451,9 +470,10 @@ impl Shared {
         frame: Frame,
         pending: &mut HashMap<u32, Pending>,
         wr: &mut OwnedWriteHalf,
+        cipher: &mut DirectionalCipher,
     ) -> Result<(), TransportError> {
         match frame.kind {
-            FrameKind::Ping => self.send(wr, &Frame::pong(frame.stream_id)).await,
+            FrameKind::Ping => self.send(wr, cipher, &Frame::pong(frame.stream_id)).await,
             FrameKind::Pong => {
                 if let Some(Pending::Ping { sent, reply }) = pending.remove(&frame.stream_id) {
                     if let Some(r) = reply {
@@ -490,7 +510,7 @@ impl Shared {
                     status: conduit_protocol::rpc::STATUS_NOT_FOUND,
                     body: Vec::new(),
                 };
-                self.send(wr, &resp.to_frame()).await
+                self.send(wr, cipher, &resp.to_frame()).await
             }
             FrameKind::AuthHello | FrameKind::AuthChallenge | FrameKind::AuthOk | FrameKind::AuthErr => {
                 Err(conduit_protocol::ProtocolError::UnexpectedFrame.into())
@@ -499,13 +519,15 @@ impl Shared {
     }
 }
 
-async fn client_handshake(stream: &mut TcpStream, secret: &[u8]) -> Result<(), TransportError> {
+async fn client_handshake(
+    stream: &mut TcpStream,
+    secret: &[u8],
+) -> Result<SessionCipher, TransportError> {
     let (mut hs, hello) = ClientHandshake::start(secret, new_nonce()?)?;
     write_frame(stream, &hello).await?;
     let challenge = read_frame(stream, HANDSHAKE_MAX_PAYLOAD).await?;
     let proof = hs.on_challenge(&challenge)?;
     write_frame(stream, &proof).await?;
     let ok = read_frame(stream, HANDSHAKE_MAX_PAYLOAD).await?;
-    hs.on_ok(&ok)?;
-    Ok(())
+    Ok(hs.on_ok(&ok)?)
 }

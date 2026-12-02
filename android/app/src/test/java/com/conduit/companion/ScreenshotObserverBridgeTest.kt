@@ -76,9 +76,10 @@ class ScreenshotObserverBridgeTest {
             candidates = listOf(
                 candidate(11),
                 candidate(12, pending = true),
-                candidate(13, relative = "DCIM/Camera"),
+                candidate(13, relative = "DCIM/Camera", name = "IMG_1.jpg"),
                 candidate(5),
                 candidate(14, relative = "Pictures/Screenshots", name = "vivo.png"),
+                candidate(15, relative = "DCIM/WhatsApp", name = "chat.png"),
             )
         }
         val events = java.util.Collections.synchronizedList(mutableListOf<ScreenshotEvent>())
@@ -93,12 +94,13 @@ class ScreenshotObserverBridgeTest {
             assertTrue(bridge.isEnabledFor(owner))
             assertEquals(1, platform.registrations)
 
-            waitFor("initial scan") { events.size == 2 }
+            waitFor("initial scan") { events.size == 3 }
             platform.fire()
             platform.fire()
             Thread.sleep(150)
-            assertEquals(listOf(11L, 14L), events.map { it.mediaId })
+            assertEquals(listOf(11L, 13L, 14L), events.map { it.mediaId })
             assertEquals("/DCIM/Screenshots/shot11.png", events[0].vfsPath)
+            assertEquals("/DCIM/Camera/IMG_1.jpg", events[1].vfsPath)
             assertEquals(1080, events[0].width)
 
             bridge.setScreenshotWatch(owner, false)
@@ -107,7 +109,7 @@ class ScreenshotObserverBridgeTest {
             // A late callback after stop must not emit.
             platform.fire()
             Thread.sleep(100)
-            assertEquals(2, events.size)
+            assertEquals(3, events.size)
         } finally {
             bridge.close()
             root.deleteRecursively()

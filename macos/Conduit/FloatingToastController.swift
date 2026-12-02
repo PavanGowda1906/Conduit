@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// Callbacks for toast buttons. Each returns `nil` on success or a short, content-free error.
 @MainActor
@@ -9,21 +10,31 @@ protocol ToastActionHandler: AnyObject {
     func toastOpenOnPhone(package: String) async -> String?
 }
 
-/// Stacks non-activating floating panels in the top-right corner of the main screen.
+/// Stacks non-activating PixelOS floating panels in the top-right corner of the main screen.
 /// Panels never activate the app or steal focus unless the user clicks into the reply field.
 @MainActor
 final class FloatingToastController {
     weak var handler: ToastActionHandler?
 
-    static let width: CGFloat = 360
-    private static let margin: CGFloat = 12
-    private static let spacing: CGFloat = 8
+    static let width: CGFloat = 368
+    private static let margin: CGFloat = 14
+    private static let spacing: CGFloat = 10
     private static let maxVisible = 4
 
     /// Top to bottom.
     private var panels: [ToastPanel] = []
+    private var themeCancellable: AnyCancellable?
+
+    init() {
+        themeCancellable = PixelThemeStore.shared.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.panels.forEach { $0.applyTheme() }
+            }
+        }
+    }
 
     func show(_ item: NotificationItem) {
+        PixelFonts.registerIfNeeded()
         if let existing = panels.first(where: { $0.item.key == item.key }) {
             existing.update(item)
         } else {
@@ -108,15 +119,22 @@ private final class ToastPanel: NSPanel {
     private weak var controller: FloatingToastController?
 
     private let background = HoverEffectView()
+    private let tonalTintView = NSView()
     private let stack = NSStackView()
+    private let badgeView = NSView()
+    private let badgeImageView = NSImageView()
     private let appLabel = NSTextField(labelWithString: "")
+    private let closeButton = PillToastButton(title: "✕", target: nil, action: #selector(closeTapped), style: .ghost)
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
     private let actionRow = NSStackView()
     private let phoneRow = NSStackView()
-    private let replyRow = NSStackView()
+    private let replyContainer = NSView()
     private let replyField = NSTextField()
+    private let sendButton = PillToastButton(title: "Send", target: nil, action: #selector(sendReply), style: .primary)
+    private let openPhoneButton = PillToastButton(title: "Open on Phone", target: nil, action: #selector(openOnPhone), style: .tonal)
+    private let dismissButton = PillToastButton(title: "Dismiss", target: nil, action: #selector(dismissOnPhone), style: .tonal)
     private var dismissTask: Task<Void, Never>?
     private var busy = false
 
@@ -137,24 +155,35 @@ private final class ToastPanel: NSPanel {
         animationBehavior = .none
         buildViews()
         render()
+        applyTheme()
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    // The only blur in the panel; every inner control is flat.
+    // Single window-level NSVisualEffectView blur + flat Monet 28pt tonal surface.
     private func buildViews() {
-        background.material = .popover
+        background.material = .hudWindow
         background.blendingMode = .behindWindow
         background.state = .active
-        background.maskImage = Self.roundedMask(radius: 14)
+        background.maskImage = Self.roundedMask(radius: 28)
         background.onHover = { [weak self] inside in self?.hoverChanged(inside) }
         contentView = background
 
+        tonalTintView.wantsLayer = true
+        tonalTintView.translatesAutoresizingMaskIntoConstraints = false
+        background.addSubview(tonalTintView)
+        NSLayoutConstraint.activate([
+            tonalTintView.leadingAnchor.constraint(equalTo: background.leadingAnchor),
+            tonalTintView.trailingAnchor.constraint(equalTo: background.trailingAnchor),
+            tonalTintView.topAnchor.constraint(equalTo: background.topAnchor),
+            tonalTintView.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+        ])
+
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 6
-        stack.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
         stack.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -164,49 +193,83 @@ private final class ToastPanel: NSPanel {
             stack.widthAnchor.constraint(equalToConstant: FloatingToastController.width),
         ])
 
-        appLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        appLabel.textColor = .secondaryLabelColor
-        let close = FlatButton(title: "✕", target: self, action: #selector(closeTapped))
-        close.toolTip = "Hide this alert"
-        let header = NSStackView(views: [appLabel, NSView(), close])
-        header.orientation = .horizontal
-        stack.addArrangedSubview(header)
-        header.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28).isActive = true
+        badgeView.wantsLayer = true
+        badgeView.layer?.cornerRadius = 12
+        badgeView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            badgeView.widthAnchor.constraint(equalToConstant: 24),
+            badgeView.heightAnchor.constraint(equalToConstant: 24),
+        ])
+        badgeImageView.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.addSubview(badgeImageView)
+        NSLayoutConstraint.activate([
+            badgeImageView.centerXAnchor.constraint(equalTo: badgeView.centerXAnchor),
+            badgeImageView.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
+            badgeImageView.widthAnchor.constraint(equalToConstant: 14),
+            badgeImageView.heightAnchor.constraint(equalToConstant: 14),
+        ])
 
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        appLabel.font = PixelFonts.uiNSFont(size: 12, weight: .semibold)
+        closeButton.target = self
+        closeButton.toolTip = "Hide this alert"
+        let header = NSStackView(views: [badgeView, appLabel, NSView(), closeButton])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 8
+        stack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -36).isActive = true
+
+        titleLabel.font = PixelFonts.uiNSFont(size: 14, weight: .semibold)
         titleLabel.maximumNumberOfLines = 2
-        bodyLabel.font = .systemFont(ofSize: 12)
+        bodyLabel.font = PixelFonts.uiNSFont(size: 13, weight: .regular)
         bodyLabel.maximumNumberOfLines = 4
         for label in [titleLabel, bodyLabel] {
             label.lineBreakMode = .byTruncatingTail
-            label.preferredMaxLayoutWidth = FloatingToastController.width - 28
+            label.preferredMaxLayoutWidth = FloatingToastController.width - 36
             stack.addArrangedSubview(label)
         }
 
+        // Inline pill reply row
+        replyContainer.wantsLayer = true
+        replyContainer.layer?.cornerRadius = 18
+        replyContainer.translatesAutoresizingMaskIntoConstraints = false
+        replyContainer.isHidden = true
+
         replyField.placeholderString = "Reply…"
-        replyField.font = .systemFont(ofSize: 12)
-        replyField.isBordered = true
-        replyField.bezelStyle = .roundedBezel
+        replyField.font = PixelFonts.uiNSFont(size: 12, weight: .regular)
+        replyField.isBordered = false
+        replyField.drawsBackground = false
         replyField.focusRingType = .none
         replyField.target = self
         replyField.action = #selector(sendReply)
-        let send = FlatButton(title: "Send", target: self, action: #selector(sendReply))
-        replyRow.setViews([replyField, send], in: .leading)
-        replyRow.orientation = .horizontal
-        replyRow.isHidden = true
-        stack.addArrangedSubview(replyRow)
-        replyRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28).isActive = true
+        replyField.translatesAutoresizingMaskIntoConstraints = false
+
+        sendButton.target = self
+        sendButton.translatesAutoresizingMaskIntoConstraints = false
+        replyContainer.addSubview(replyField)
+        replyContainer.addSubview(sendButton)
+        NSLayoutConstraint.activate([
+            replyContainer.heightAnchor.constraint(equalToConstant: 36),
+            replyField.leadingAnchor.constraint(equalTo: replyContainer.leadingAnchor, constant: 14),
+            replyField.centerYAnchor.constraint(equalTo: replyContainer.centerYAnchor),
+            replyField.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -8),
+            sendButton.trailingAnchor.constraint(equalTo: replyContainer.trailingAnchor, constant: -4),
+            sendButton.centerYAnchor.constraint(equalTo: replyContainer.centerYAnchor),
+        ])
+        stack.addArrangedSubview(replyContainer)
+        replyContainer.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -36).isActive = true
 
         for row in [actionRow, phoneRow] {
             row.orientation = .horizontal
-            row.spacing = 6
+            row.spacing = 8
             stack.addArrangedSubview(row)
         }
-        phoneRow.addArrangedSubview(FlatButton(title: "Open on Phone", target: self, action: #selector(openOnPhone)))
-        phoneRow.addArrangedSubview(FlatButton(title: "Dismiss", target: self, action: #selector(dismissOnPhone)))
+        openPhoneButton.target = self
+        dismissButton.target = self
+        phoneRow.addArrangedSubview(openPhoneButton)
+        phoneRow.addArrangedSubview(dismissButton)
 
-        statusLabel.font = .systemFont(ofSize: 11)
-        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.font = PixelFonts.uiNSFont(size: 11, weight: .medium)
         statusLabel.isHidden = true
         stack.addArrangedSubview(statusLabel)
     }
@@ -214,17 +277,47 @@ private final class ToastPanel: NSPanel {
     func update(_ item: NotificationItem) {
         self.item = item
         render()
+        applyTheme()
+    }
+
+    func applyTheme() {
+        let theme = PixelThemeStore.shared
+        appearance = theme.nsAppearance
+        let p = theme.currentAppKitPalette
+
+        tonalTintView.layer?.backgroundColor = p.nsSurfaceContainerHigh.withAlphaComponent(0.94).cgColor
+        badgeView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
+        badgeImageView.image = PixelIcon.nsImage(
+            item.redacted ? "lock" : (item.otp != nil ? "security" : "notifications_active"),
+            size: 14,
+            filled: true,
+            color: item.otp != nil ? p.nsPrimaryContainer : p.nsOnSurfaceVariant
+        )
+
+        appLabel.textColor = p.nsOnSurfaceVariant
+        titleLabel.textColor = item.redacted ? p.nsOnSurfaceVariant : p.nsOnSurface
+        bodyLabel.textColor = p.nsOnSurfaceVariant
+        statusLabel.textColor = p.nsOnSurfaceVariant
+
+        replyContainer.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
+        replyField.textColor = p.nsOnSurface
+
+        closeButton.applyPalette(p)
+        sendButton.applyPalette(p)
+        openPhoneButton.applyPalette(p)
+        dismissButton.applyPalette(p)
+        for view in actionRow.arrangedSubviews {
+            (view as? PillToastButton)?.applyPalette(p)
+        }
     }
 
     private func render() {
         appLabel.stringValue = item.appLabel.isEmpty ? item.package : item.appLabel
         if item.redacted {
             titleLabel.stringValue = "Hidden for privacy"
-            titleLabel.textColor = .secondaryLabelColor
             bodyLabel.stringValue = "Content from this app is not shown on the Mac."
         } else {
             titleLabel.stringValue = item.title
-            titleLabel.textColor = .labelColor
             bodyLabel.stringValue = item.text
         }
         titleLabel.isHidden = titleLabel.stringValue.isEmpty
@@ -232,13 +325,17 @@ private final class ToastPanel: NSPanel {
 
         actionRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if let otp = item.otp {
-            actionRow.addArrangedSubview(FlatButton(title: "Copy \(otp)", target: self, action: #selector(copyOTP), prominent: true))
+            actionRow.addArrangedSubview(
+                PillToastButton(title: "Copy \(otp)", target: self, action: #selector(copyOTP), style: .primary)
+            )
         }
         if item.actions.contains(where: { $0.hasReply }) {
-            actionRow.addArrangedSubview(FlatButton(title: "Reply", target: self, action: #selector(showReply)))
+            actionRow.addArrangedSubview(
+                PillToastButton(title: "Reply", target: self, action: #selector(showReply), style: .tonal)
+            )
         }
         for action in item.actions.filter({ !$0.hasReply }).prefix(2) {
-            let b = FlatButton(title: String(action.title.prefix(18)), target: self, action: #selector(invokeAction(_:)))
+            let b = PillToastButton(title: String(action.title.prefix(18)), target: self, action: #selector(invokeAction(_:)), style: .tonal)
             b.tag = Int(action.index)
             actionRow.addArrangedSubview(b)
         }
@@ -274,7 +371,7 @@ private final class ToastPanel: NSPanel {
 
     private func restartTimer(seconds: Double? = nil) {
         stopTimer()
-        guard !hovering, !busy, replyRow.isHidden else { return }
+        guard !hovering, !busy, replyContainer.isHidden else { return }
         let delay = seconds ?? (item.otp != nil ? 15 : 6)
         dismissTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -303,7 +400,7 @@ private final class ToastPanel: NSPanel {
     }
 
     @objc private func showReply() {
-        replyRow.isHidden = false
+        replyContainer.isHidden = false
         stopTimer()
         resizeToFit()
         makeKey()
@@ -410,25 +507,67 @@ private final class HoverEffectView: NSVisualEffectView {
     override func mouseExited(with event: NSEvent) { onHover?(false) }
 }
 
-/// Flat, borderless button with a static tinted background (no blur, no hover scaling).
-private final class FlatButton: NSButton {
-    convenience init(title: String, target: AnyObject?, action: Selector, prominent: Bool = false) {
-        self.init(frame: .zero)
+/// Material 3 pill button styled with the active `PixelPalette`.
+private final class PillToastButton: NSButton {
+    enum Style {
+        case primary
+        case tonal
+        case ghost
+    }
+
+    private let buttonStyle: Style
+
+    init(title: String, target: AnyObject?, action: Selector, style: Style) {
+        self.buttonStyle = style
+        super.init(frame: .zero)
         self.title = title
         self.target = target
         self.action = action
         isBordered = false
         wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.backgroundColor = (prominent ? NSColor.controlAccentColor.withAlphaComponent(0.22)
-                                            : NSColor.labelColor.withAlphaComponent(0.08)).cgColor
-        font = .systemFont(ofSize: 11, weight: .medium)
-        contentTintColor = .labelColor
+        font = PixelFonts.uiNSFont(size: 12, weight: .semibold)
         setContentHuggingPriority(.required, for: .horizontal)
+        applyPalette(PixelThemeStore.shared.currentAppKitPalette)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func applyPalette(_ palette: PixelPalette) {
+        let h = intrinsicContentSize.height
+        layer?.cornerRadius = h / 2.0
+        switch buttonStyle {
+        case .primary:
+            layer?.backgroundColor = palette.nsPrimaryContainer.cgColor
+            contentTintColor = palette.nsOnPrimaryContainer
+            attributedTitle = NSAttributedString(string: title, attributes: [
+                .font: font ?? NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: palette.nsOnPrimaryContainer,
+            ])
+        case .tonal:
+            layer?.backgroundColor = palette.nsSurfaceContainerLow.cgColor
+            contentTintColor = palette.nsOnSurface
+            attributedTitle = NSAttributedString(string: title, attributes: [
+                .font: font ?? NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: palette.nsOnSurface,
+            ])
+        case .ghost:
+            layer?.backgroundColor = palette.nsSurfaceContainerLow.withAlphaComponent(0.75).cgColor
+            contentTintColor = palette.nsOnSurfaceVariant
+            attributedTitle = NSAttributedString(string: title, attributes: [
+                .font: font ?? NSFont.systemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: palette.nsOnSurfaceVariant,
+            ])
+        }
     }
 
     override var intrinsicContentSize: NSSize {
         let s = super.intrinsicContentSize
-        return NSSize(width: s.width + 14, height: max(s.height + 6, 22))
+        if buttonStyle == .ghost {
+            return NSSize(width: 26, height: 26)
+        }
+        return NSSize(width: s.width + 24, height: max(s.height + 10, 28))
     }
 }

@@ -16,6 +16,7 @@ let package = Package(
             dependencies: ["conduit_ffiFFI", "ConduitScrcpy", "ConduitHelpers"],
             path: "Conduit",
             exclude: ["Info.plist", "Scrcpy", "Helpers"],
+            resources: [.copy("Resources")],
             linkerSettings: [
                 .linkedFramework("NetFS"),
                 .unsafeFlags(["-L", Context.packageDirectory + "/Libs", "-lconduit_ffi"]),

@@ -29,6 +29,7 @@ class CompanionSessionTest {
     private lateinit var vfsRoot: java.io.File
     private lateinit var vfsStaging: java.io.File
     private lateinit var vfs: AndroidVfsBackend
+    private var clientAead: AeadSession? = null
 
     private class FakeBackend : NotificationBackend {
         var snapshot = NotificationSnapshot(false, emptyList())
@@ -74,6 +75,7 @@ class CompanionSessionTest {
 
     @After
     fun tearDown() {
+        runCatching { clientAead?.close() }
         runCatching { client.close() }
         runCatching { serverSide.close() }
         runCatching { server.close() }
@@ -81,8 +83,17 @@ class CompanionSessionTest {
         vfsStaging.deleteRecursively()
     }
 
-    private fun send(f: Frame) = ProtocolCodec.writeFrame(client.getOutputStream(), f)
-    private fun recv() = ProtocolCodec.readFrame(client.getInputStream())
+    private fun send(f: Frame) {
+        val session = clientAead
+        if (session == null) ProtocolCodec.writeFrame(client.getOutputStream(), f)
+        else ProtocolCodec.writeEncrypted(client.getOutputStream(), session, f)
+    }
+
+    private fun recv(): Frame {
+        val session = clientAead
+        return if (session == null) ProtocolCodec.readFrame(client.getInputStream())
+        else ProtocolCodec.readEncrypted(client.getInputStream(), session)
+    }
 
     private fun authenticate() {
         send(Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn))
@@ -91,6 +102,7 @@ class CompanionSessionTest {
         val ok = recv()
         assertEquals(FrameKind.AuthOk, ok.kind)
         assertArrayEquals(Auth.serverProof(secret, cn, sn), ok.payload)
+        clientAead = AeadSession.derive(secret, cn, sn, AeadRole.CLIENT)
     }
 
     @Test
@@ -220,9 +232,14 @@ class CompanionSessionTest {
                     ProtocolCodec.readFrame(c.getInputStream())
                     ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF))
                     ProtocolCodec.readFrame(c.getInputStream())
-                    ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.RpcRequest, 9, str("notif.dismiss") + str("k")))
-                    val r = ProtocolCodec.readFrame(c.getInputStream())
-                    assertEquals(503, ByteBuffer.wrap(r.payload).order(ByteOrder.LITTLE_ENDIAN).short.toInt())
+                    AeadSession.derive(secret, cn, sn, AeadRole.CLIENT).use { aead ->
+                        ProtocolCodec.writeEncrypted(
+                            c.getOutputStream(), aead,
+                            Frame(FrameKind.RpcRequest, 9, str("notif.dismiss") + str("k")),
+                        )
+                        val r = ProtocolCodec.readEncrypted(c.getInputStream(), aead)
+                        assertEquals(503, ByteBuffer.wrap(r.payload).order(ByteOrder.LITTLE_ENDIAN).short.toInt())
+                    }
                 }
             }
         }

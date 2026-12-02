@@ -135,16 +135,54 @@ final class ScrcpySessionManager {
     private var sessions: [ScrcpySessionKey: Session] = [:]
     /// Keys whose process is being spawned; `true` once a stop was requested meanwhile.
     private var launching: [ScrcpySessionKey: Bool] = [:]
-    let scrcpyPath: String? = ScrcpySessionManager.locateScrcpy()
+
+    struct ScrcpyExecutable {
+        let path: String
+        /// True for the bundled client built with runtime display-rotation signals.
+        let supportsRuntimeRotation: Bool
+    }
+
+    private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
+    var scrcpyPath: String? { scrcpyExecutable?.path }
+    /// Whether the running scrcpy can rotate its camera window without a relaunch.
+    var supportsRuntimeRotation: Bool { scrcpyExecutable?.supportsRuntimeRotation ?? false }
+    private let scrcpyServerPath: String? = ScrcpySessionManager.locateServer()
     let adbPath: String? = TunnelModel.locateADB()
 
     /// Grace period after exit so the phone's camera HAL is released before a relaunch.
     private static let settleDelay: Duration = .milliseconds(600)
 
-    static func locateScrcpy() -> String? {
+    static func locateScrcpy() -> ScrcpyExecutable? {
+        if let bundled = Bundle.main.url(forResource: "scrcpy-conduit", withExtension: nil),
+           FileManager.default.isExecutableFile(atPath: bundled.path) {
+            return ScrcpyExecutable(path: bundled.path, supportsRuntimeRotation: true)
+        }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return nil
+        }
+        return ScrcpyExecutable(path: path, supportsRuntimeRotation: false)
+    }
+
+    /// The server jar matching `locateScrcpy()`. The bundled client has no compiled-in install
+    /// prefix, so it relies on `SCRCPY_SERVER_PATH`.
+    static func locateServer() -> String? {
+        if let bundled = Bundle.main.url(forResource: "scrcpy-server", withExtension: nil),
+           FileManager.default.fileExists(atPath: bundled.path) {
+            return bundled.path
+        }
+        let candidates = ["/opt/homebrew/share/scrcpy/scrcpy-server",
+                          "/usr/local/share/scrcpy/scrcpy-server",
+                          "/opt/local/share/scrcpy/scrcpy-server"]
+        if let path = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) {
+            return path
+        }
+        guard let scrcpy = locateScrcpy()?.path else { return nil }
+        let resolved = URL(fileURLWithPath: scrcpy).resolvingSymlinksInPath()
+        let prefix = resolved.deletingLastPathComponent().deletingLastPathComponent()
+        let path = prefix.appendingPathComponent("share/scrcpy/scrcpy-server").path
+        return FileManager.default.fileExists(atPath: path) ? path : nil
     }
 
     var isAvailable: Bool { scrcpyPath != nil }
@@ -154,6 +192,21 @@ final class ScrcpySessionManager {
         if let cancelled = launching[key] { return !cancelled }
         guard let s = sessions[key] else { return false }
         return !s.stopping
+    }
+
+    /// Rotates the live camera preview in place. `steps` is signed (positive is clockwise).
+    /// Returns false when the running scrcpy is not the patched bundled client.
+    @discardableResult
+    func rotateCameraDisplay(clockwise steps: Int) -> Bool {
+        guard supportsRuntimeRotation, steps != 0 else { return false }
+        guard let session = sessions[.camera], session.process.process.isRunning else { return false }
+        let signal = steps > 0 ? SIGUSR1 : SIGUSR2
+        let pid = session.process.pid
+        guard kill(pid, signal) == 0 else { return false }
+        for _ in 1..<abs(steps) {
+            _ = kill(pid, signal)
+        }
+        return true
     }
 
     /// Launches `config` under `key`; a no-op if that key already runs (stop it first).
@@ -169,7 +222,7 @@ final class ScrcpySessionManager {
         lastError = nil
         launching[key] = false
         onChange?()
-        let env = Self.environment(adbPath: adbPath)
+        let env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
         let proc: ScrcpyProcess
         do {
             proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env) { [weak self] p in
@@ -276,12 +329,13 @@ final class ScrcpySessionManager {
 
     // MARK: Process plumbing (off the main thread)
 
-    nonisolated private static func environment(adbPath: String?) -> [String: String] {
+    nonisolated private static func environment(adbPath: String?, serverPath: String?) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         // SDL3 leaves unbundled processes at NSApplicationActivationPolicyProhibited when
         // SDL_MAC_BACKGROUND_APP=1, which hides scrcpy windows behind other apps and blocks focus.
         env.removeValue(forKey: "SDL_MAC_BACKGROUND_APP")
         if let adbPath { env["ADB"] = adbPath }
+        if let serverPath { env["SCRCPY_SERVER_PATH"] = serverPath }
         let extra = ["/opt/homebrew/bin", "/usr/local/bin"]
         let path = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = (extra.filter { !path.contains($0) } + [path]).joined(separator: ":")

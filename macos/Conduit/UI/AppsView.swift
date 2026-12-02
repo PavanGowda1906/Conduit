@@ -1,123 +1,226 @@
 import ConduitScrcpy
 import SwiftUI
 
-/// Adaptive grid of launchable phone apps with cached icons, search, system-app filter,
-/// Open in Window (`scrcpy --new-display --start-app`), and Open on Phone (`PhoneAppLauncher`).
+/// PixelOS Apps catalog: ⌘K search pill, filter chips (All / User Apps / System Apps / Running),
+/// Refresh pill, cached 96×96 icon grid, Open in Window, Open on Phone, and active Stop pill.
 struct AppsView: View {
     @EnvironmentObject private var env: AppEnvironment
+    @Environment(\.pixelPalette) private var palette
+
+    enum Filter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case user = "User Apps"
+        case system = "System Apps"
+        case running = "Running"
+
+        var id: String { rawValue }
+    }
 
     @State private var searchText = ""
-    @State private var showSystemApps = false
+    @State private var filter: Filter = .all
+    @State private var systemAppsRequested = false
     @State private var actionError: String?
+    @FocusState private var searchFocused: Bool
+
+    private var runningCount: Int {
+        env.appCatalog.apps.filter { env.scrcpy.isRunning(.app($0.package)) }.count
+    }
 
     private var filteredApps: [AppInfo] {
-        let list = env.appCatalog.apps
+        var list = env.appCatalog.apps
+        switch filter {
+        case .all:
+            break
+        case .user:
+            list = list.filter { !$0.isSystem }
+        case .system:
+            list = list.filter { $0.isSystem }
+        case .running:
+            list = list.filter { env.scrcpy.isRunning(.app($0.package)) }
+        }
         guard !searchText.isEmpty else { return list }
-        let query = searchText.lowercased()
+        let q = searchText.lowercased()
         return list.filter {
-            $0.label.lowercased().contains(query) || $0.package.lowercased().contains(query)
+            $0.label.lowercased().contains(q) || $0.package.lowercased().contains(q)
         }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-            Divider()
+        VStack(alignment: .leading, spacing: 18) {
+            headerBar
+            searchAndFilterRow
+
             if let error = actionError ?? env.appCatalog.lastError {
                 errorBanner(error)
-                Divider()
             }
+
             content
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 28)
+        .padding(.top, 20)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            Button("") { searchFocused = true }
+                .keyboardShortcut("k", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+        }
         .onAppear {
             if env.appCatalog.apps.isEmpty, env.tunnel.state == .active, !env.appCatalog.isLoading {
-                env.appCatalog.refresh(device: env.tunnel.deviceModel, includeSystem: showSystemApps)
-            }
-        }
-        .onChange(of: showSystemApps) { newValue in
-            if env.tunnel.state == .active {
-                env.appCatalog.refresh(device: env.tunnel.deviceModel, includeSystem: newValue)
+                env.appCatalog.refresh(device: env.tunnel.deviceModel, includeSystem: systemAppsRequested)
             }
         }
     }
 
-    // MARK: - Toolbar
+    // MARK: - Header & Controls
 
     @ViewBuilder
-    private var toolbar: some View {
-        HStack(spacing: 10) {
-            TextField("Search apps", text: $searchText)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 240)
+    private var headerBar: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Apps")
+                    .font(PixelTypography.headlineMedium)
+                    .foregroundStyle(palette.onSurface)
 
-            Toggle("Show System Apps", isOn: $showSystemApps)
-                .toggleStyle(.checkbox)
+                HStack(spacing: 6) {
+                    Text("\(env.appCatalog.apps.count) installed")
+                        .font(PixelTypography.numeric(13, weight: .medium))
+                        .foregroundStyle(palette.onSurfaceVariant)
+                    Text("·")
+                        .foregroundStyle(palette.outline)
+                    Text("\(runningCount) running")
+                        .font(PixelTypography.numeric(13, weight: .medium))
+                        .foregroundStyle(runningCount > 0 ? palette.primary : palette.onSurfaceVariant)
+                }
+            }
 
             Spacer()
 
-            Text("\(filteredApps.count) apps")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-
             if env.appCatalog.isLoading {
-                ProgressView()
-                    .controlSize(.small)
+                ProgressView().controlSize(.small)
             }
 
-            Button {
+            PixelPillButton("Refresh", icon: "refresh", role: .tonal, height: 38) {
                 actionError = nil
-                env.appCatalog.refresh(device: env.tunnel.deviceModel, includeSystem: showSystemApps)
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
+                env.appCatalog.refresh(
+                    device: env.tunnel.deviceModel,
+                    includeSystem: systemAppsRequested || filter == .system
+                )
             }
-            .controlSize(.small)
             .disabled(env.tunnel.state != .active || env.appCatalog.isLoading)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var searchAndFilterRow: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                PixelIcon("search", size: 19)
+                    .foregroundStyle(palette.onSurfaceVariant)
+
+                TextField("Search installed apps or packages…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(PixelTypography.bodyMedium)
+                    .foregroundStyle(palette.onSurface)
+                    .focused($searchFocused)
+
+                if !searchText.isEmpty {
+                    Button { searchText = "" } label: {
+                        PixelIcon("close", size: 16)
+                            .foregroundStyle(palette.onSurfaceVariant)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text("⌘K")
+                    .font(PixelTypography.numeric(11, weight: .semibold))
+                    .foregroundStyle(palette.onSurfaceVariant)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(palette.surfaceContainerLow, in: Capsule())
+
+            HStack(spacing: 8) {
+                ForEach(Filter.allCases) { f in
+                    let badge = chipCount(for: f)
+                    PixelFilterChip(f.rawValue, badge: badge, isSelected: filter == f) {
+                        filter = f
+                        if f == .system && !systemAppsRequested && env.tunnel.state == .active {
+                            systemAppsRequested = true
+                            env.appCatalog.refresh(device: env.tunnel.deviceModel, includeSystem: true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func chipCount(for f: Filter) -> String? {
+        guard !env.appCatalog.apps.isEmpty else { return nil }
+        switch f {
+        case .all: return "\(env.appCatalog.apps.count)"
+        case .user: return "\(env.appCatalog.apps.filter { !$0.isSystem }.count)"
+        case .system:
+            let count = env.appCatalog.apps.filter { $0.isSystem }.count
+            return systemAppsRequested || count > 0 ? "\(count)" : nil
+        case .running: return "\(runningCount)"
+        }
     }
 
     @ViewBuilder
     private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
+        HStack(spacing: 10) {
+            PixelIcon("warning", size: 18, isFilled: true)
+                .foregroundStyle(palette.onErrorContainer)
             Text(message)
-                .font(.caption)
+                .font(PixelTypography.bodyMedium)
+                .foregroundStyle(palette.onErrorContainer)
             Spacer()
-            Button("Dismiss") { actionError = nil }
-                .controlSize(.small)
-                .buttonStyle(.borderless)
+            PixelPillButton("Dismiss", role: .surface, height: 30) {
+                actionError = nil
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.08))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    // MARK: - Content
+    // MARK: - Grid
 
     @ViewBuilder
     private var content: some View {
         if env.tunnel.state != .active && env.appCatalog.apps.isEmpty {
-            emptyState(icon: "cable.connector.slash", title: "Phone Not Connected",
-                       message: "Connect your phone to load installed apps.")
+            PixelEmptyState(
+                icon: "link_off",
+                title: "Phone Not Connected",
+                message: "Connect your phone to load installed apps."
+            )
         } else if env.appCatalog.isLoading && env.appCatalog.apps.isEmpty {
-            ProgressView("Loading phone apps…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Loading phone apps…")
+                    .font(PixelTypography.bodyMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if filteredApps.isEmpty {
-            emptyState(icon: "square.grid.2x2",
-                       title: searchText.isEmpty ? "No Apps Found" : "No Matching Apps",
-                       message: searchText.isEmpty ? "Click Refresh to load phone apps." : "Try a different search term.")
+            PixelEmptyState(
+                icon: "apps",
+                title: searchText.isEmpty ? "No Apps Found" : "No Matching Apps",
+                message: searchText.isEmpty ? "Tap Refresh to load phone apps." : "Try a different search term."
+            )
         } else {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 280), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 320), spacing: 14)], spacing: 14) {
                     ForEach(filteredApps, id: \.package) { app in
                         appCard(app)
                     }
                 }
-                .padding(16)
+                .padding(.bottom, 16)
             }
         }
     }
@@ -128,77 +231,82 @@ struct AppsView: View {
         let running = env.scrcpy.isRunning(sessionKey)
         let validPkg = ScrcpyCommandBuilder.isValidPackage(app.package)
 
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                if let icon = env.appCatalog.icons[app.package] {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: 48, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                } else {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Color.secondary.opacity(0.12))
-                        .frame(width: 48, height: 48)
-                        .overlay {
-                            Image(systemName: "app")
-                                .font(.title2)
-                                .foregroundStyle(.secondary)
-                        }
-                }
+        PixelCard(radius: 24, padding: 18, surfaceColor: palette.surfaceContainer) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 12) {
+                    if let icon = env.appCatalog.icons[app.package] {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 52, height: 52)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(palette.surfaceContainerLowest)
+                            .frame(width: 52, height: 52)
+                            .overlay {
+                                PixelIcon("apps", size: 24, isFilled: true)
+                                    .foregroundStyle(palette.onSurfaceVariant)
+                            }
+                    }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(app.label)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
+                    Spacer(minLength: 0)
+
+                    HStack(spacing: 6) {
                         if running {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 7, height: 7)
-                                .help("App window running")
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(palette.primaryContainer)
+                                    .frame(width: 7, height: 7)
+                                Text("Running")
+                                    .font(PixelTypography.labelSmall)
+                                    .foregroundStyle(palette.primary)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(palette.surfaceContainerLowest, in: Capsule())
+                        }
+                        if app.isSystem {
+                            Text("System")
+                                .font(PixelTypography.labelSmall)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(palette.surfaceContainerHighest, in: Capsule())
                         }
                     }
-                    Text(app.versionName.isEmpty ? app.package : "v\(app.versionName)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(app.label)
+                        .font(PixelTypography.titleMedium)
+                        .foregroundStyle(palette.onSurface)
+                        .lineLimit(1)
+                    Text(app.versionName.isEmpty ? app.package : "v\(app.versionName) · \(app.package)")
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.onSurfaceVariant)
                         .lineLimit(1)
                 }
-                Spacer(minLength: 0)
-            }
 
-            HStack(spacing: 8) {
-                if running {
-                    Button {
-                        env.scrcpy.stop(sessionKey)
-                    } label: {
-                        Label("Stop", systemImage: "stop.fill")
+                HStack(spacing: 8) {
+                    if running {
+                        PixelPillButton("Stop", icon: "close", role: .destructive, height: 34, fillWidth: true) {
+                            env.scrcpy.stop(sessionKey)
+                        }
+                    } else {
+                        PixelPillButton("Open in Window", icon: "desktop_windows", role: .primary, height: 34, fillWidth: true) {
+                            openInWindow(app)
+                        }
+                        .disabled(!env.scrcpy.isAvailable || !validPkg)
                     }
-                    .controlSize(.small)
-                    .tint(.red)
-                } else {
-                    Button {
-                        openInWindow(app)
-                    } label: {
-                        Label("Open in Window", systemImage: "macwindow")
+
+                    PixelPillButton("Phone", icon: "smartphone", role: .surface, height: 34) {
+                        openOnPhone(app)
                     }
-                    .controlSize(.small)
-                    .disabled(!env.scrcpy.isAvailable || !validPkg)
+                    .disabled(!PhoneAppLauncher.isValidPackage(app.package))
                 }
-
-                Spacer(minLength: 0)
-
-                Button {
-                    openOnPhone(app)
-                } label: {
-                    Label("Phone", systemImage: "iphone")
-                }
-                .controlSize(.small)
-                .disabled(!PhoneAppLauncher.isValidPackage(app.package))
             }
         }
-        .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
 
     // MARK: - Actions
@@ -229,20 +337,5 @@ struct AppsView: View {
                 actionError = error.localizedDescription
             }
         }
-    }
-
-    @ViewBuilder
-    private func emptyState(icon: String, title: String, message: String) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.largeTitle)
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.headline)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

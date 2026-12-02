@@ -5,8 +5,9 @@ import ConduitScrcpy
 ///
 /// In Auto orientation it reads the sensor mounting (`get_camera_sensors`) and asks the phone to
 /// watch its physical orientation (`set_camera_orientation_watch(true)`), which works with
-/// Auto-Rotate off. When the phone reports a new quadrant the preview is stopped with
-/// `stopAndWait` (so the camera is really released) and relaunched with the new
+/// Auto-Rotate off. When the phone reports a new quadrant the bundled scrcpy rotates its window
+/// in place (SIGUSR1/SIGUSR2), so the camera is never released and the preview stays open. If the
+/// bundled client is unavailable it falls back to relaunching scrcpy with a new
 /// `--capture-orientation`. Watching is switched off as soon as the preview ends, the mode goes
 /// manual, or the tunnel drops (the phone stops it on its side too).
 @MainActor
@@ -35,7 +36,13 @@ final class CameraController {
     private(set) var physicalDeg: UInt16 = 0
     /// Options of the scrcpy process that is running right now.
     private var launched: ScrcpyCameraOptions?
+    /// Physical orientation the running process captured with. Runtime display rotation is
+    /// applied relative to this angle.
+    private var launchPhysicalDeg: UInt16 = 0
+    /// Clockwise display steps already applied to the running scrcpy window (0...3).
+    private var displaySteps = 0
     private var reconcileTask: Task<Void, Never>?
+    private var reconcileAgain = false
     private var orientationDebounceTask: Task<Void, Never>?
 
     private static let orientationDebounce: Duration = .milliseconds(500)
@@ -138,6 +145,11 @@ final class CameraController {
         guard isRunning else { return }
         Task {
             if mode == .auto { await enableWatch() } else { await disableWatch() }
+            // The capture transform changes with the mode, and any runtime display rotation
+            // from the old mode must be cleared. One clean relaunch does both.
+            launchPhysicalDeg = physicalDeg
+            displaySteps = 0
+            launched = nil
             scheduleReconcile()
         }
     }
@@ -145,6 +157,7 @@ final class CameraController {
     /// The camera scrcpy process ended on its own (window closed, device gone, camera error).
     func sessionEnded(status: Int32, message: String?) {
         launched = nil
+        displaySteps = 0
         guard isRunning else { return }
         isRunning = false
         statusLine = status == 0 ? "" : "Phone camera stopped: \(message ?? "scrcpy exited with status \(status)")"
@@ -221,10 +234,14 @@ final class CameraController {
         case .auto:
             let s = sensors ?? Self.fallbackSensors
             let isFront = facing == .front
+            // With runtime rotation the device-side transform stays pinned to the launch
+            // orientation; the window is rotated later instead. Without it, follow the phone so
+            // the relaunch still produces an upright picture.
+            let physical = manager.supportsRuntimeRotation ? launchPhysicalDeg : physicalDeg
             orientation = computeCameraCaptureOrientation(
                 isFront: isFront,
                 sensorDeg: isFront ? s.frontOrientation : s.backOrientation,
-                physicalDeg: physicalDeg
+                physicalDeg: physical
             )
         }
         return ScrcpyCameraOptions(facing: facing, aspectRatio: aspectRatio, maxSize: Self.defaultMaxSize,
@@ -234,26 +251,50 @@ final class CameraController {
     // MARK: Process reconciliation
 
     /// Brings the scrcpy process in line with the desired options. Only one loop runs at a time;
-    /// changes that arrive while it relaunches are picked up on its next pass, so a burst of
-    /// rotations collapses into a single relaunch.
+    /// changes that arrive while it works are picked up on its next pass, so a burst of rotations
+    /// collapses into one update.
     private func scheduleReconcile() {
-        guard reconcileTask == nil else { return }
+        if reconcileTask != nil {
+            reconcileAgain = true
+            return
+        }
         reconcileTask = Task { [weak self] in
-            await self?.reconcileLoop()
-            self?.reconcileTask = nil
+            guard let self else { return }
+            repeat {
+                self.reconcileAgain = false
+                await self.reconcileLoop()
+            } while self.reconcileAgain
+            self.reconcileTask = nil
         }
     }
 
     private func reconcileLoop() async {
         while true {
-            let want = isRunning ? desiredOptions() : nil
-            if want == launched && (want == nil || manager.isRunning(.camera)) {
-                if want != nil, statusLine.hasPrefix("Starting") || statusLine.hasPrefix("Rotating") {
-                    statusLine = ""
-                    onChange?()
-                }
-                return
+            let running = manager.isRunning(.camera)
+            var want = isRunning ? desiredOptions() : nil
+
+            // A (re)start pins the physical angle used by --capture-orientation. Runtime display
+            // rotation is relative to that angle, so it must not drift while the process lives.
+            if let target = want, launched != target || !running {
+                launchPhysicalDeg = physicalDeg
+                want = desiredOptions()
             }
+
+            if want == launched {
+                if want != nil {
+                    if manager.isRunning(.camera) {
+                        applyDisplayRotationIfNeeded()
+                        if statusLine.hasPrefix("Starting") || statusLine.hasPrefix("Rotating") {
+                            statusLine = ""
+                            onChange?()
+                        }
+                        return
+                    }
+                } else if !manager.isRunning(.camera) {
+                    return
+                }
+            }
+
             if launched != nil || manager.isRunning(.camera) {
                 if want != nil {
                     statusLine = "Rotating phone camera…"
@@ -262,11 +303,14 @@ final class CameraController {
                 // Wait for the real exit so the phone camera is free (no CAMERA_IN_USE on relaunch).
                 await manager.stopAndWait(sessionKey: .camera)
                 launched = nil
+                displaySteps = 0
             }
             guard let want, isRunning else { continue }
             do {
                 try await manager.start(.camera, config: ScrcpyConfig(mode: .camera(want), windowTitle: "Conduit — Phone Camera"))
                 launched = want
+                displaySteps = 0
+                applyDisplayRotationIfNeeded()
             } catch {
                 isRunning = false
                 statusLine = error.localizedDescription
@@ -275,5 +319,19 @@ final class CameraController {
                 return
             }
         }
+    }
+
+    /// Rotates the running scrcpy window by the shortest number of 90° steps that keeps the
+    /// preview upright. No-op for a locked manual angle or the Homebrew scrcpy fallback.
+    private func applyDisplayRotationIfNeeded() {
+        guard isRunning, orientationMode == .auto, manager.supportsRuntimeRotation else { return }
+        let target = CameraDisplayRotation.targetSteps(
+            isFront: facing == .front,
+            launchDegrees: launchPhysicalDeg,
+            currentDegrees: physicalDeg
+        )
+        let delta = CameraDisplayRotation.deltaSteps(from: displaySteps, to: target)
+        guard delta != 0, manager.rotateCameraDisplay(clockwise: delta) else { return }
+        displaySteps = (displaySteps + delta + 4) % 4
     }
 }

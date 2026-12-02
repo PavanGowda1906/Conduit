@@ -19,11 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         notifications: notifications,
         mounts: mounts,
         clipboard: clipboard,
+        screenshotHandoff: screenshotHandoff,
         telemetry: telemetry,
         scrcpy: scrcpy,
         camera: camera,
         appCatalog: appCatalog,
-        fileBrowser: fileBrowser
+        fileBrowser: fileBrowser,
+        theme: PixelThemeStore.shared
     )
     private lazy var workspaceController = WorkspaceWindowController(environment: environment)
 
@@ -41,11 +43,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var ringItem = makeItem("Ring Phone", #selector(toggleRing))
 
     private lazy var autoSyncItem = makeItem("Auto-Sync Clipboard", #selector(toggleAutoSync))
-    private lazy var screenshotHandoffItem = makeItem("Screenshot Handoff", #selector(toggleScreenshotHandoff))
+    private lazy var screenshotHandoffItem = makeItem("Photo & Screenshot Popups", #selector(toggleScreenshotHandoff))
+    private lazy var screenshotAutoCopyItem = makeItem("Auto-Copy Photos & Screenshots", #selector(toggleScreenshotAutoCopy))
     private lazy var floatingAlertsItem = makeItem("Floating Alerts", #selector(toggleFloatingAlerts))
     private lazy var hideSensitiveItem = makeItem("Hide Sensitive Apps", #selector(toggleHideSensitive))
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        PixelFonts.registerIfNeeded()
         setupMainMenu()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.title = "Conduit"
@@ -63,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(.separator())
         menu.addItem(autoSyncItem)
         menu.addItem(screenshotHandoffItem)
+        menu.addItem(screenshotAutoCopyItem)
         menu.addItem(floatingAlertsItem)
         menu.addItem(hideSensitiveItem)
         menu.addItem(.separator())
@@ -72,7 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         hideSensitiveItem.toolTip = "Hide content from banking, wallet, authenticator, and password-manager apps."
         autoSyncItem.toolTip = "Keeps Mac and phone clipboards in sync while connected."
-        screenshotHandoffItem.toolTip = "Shows a floating preview when you take a screenshot on the phone."
+        screenshotHandoffItem.toolTip = "Shows a floating preview when you take a photo or screenshot on the phone."
+        screenshotAutoCopyItem.toolTip = "Copies each new phone photo or screenshot to the Mac clipboard automatically."
 
         model.onChange = { [weak self] in
             guard let self else { return }
@@ -100,7 +106,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.appCatalog.attach(client)
             self.fileBrowser.attach(client)
         }
-        telemetry.onChange = { [weak self] in self?.storeDidChange() }
+        telemetry.onChange = { [weak self] in
+            guard let self else { return }
+            PixelThemeStore.shared.updateFromMedia(
+                isPlaying: self.telemetry.isPlaying,
+                artworkJpeg: self.telemetry.media?.artworkJpeg
+            )
+            self.storeDidChange()
+        }
         clipboard.onChange = { [weak self] in self?.storeDidChange() }
         screenshotHandoff.onChange = { [weak self] in self?.storeDidChange() }
         notifications.onChange = { [weak self] in self?.storeDidChange() }
@@ -211,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         autoSyncItem.state = clipboard.autoSyncEnabled ? .on : .off
         screenshotHandoffItem.state = screenshotHandoff.enabled ? .on : .off
+        screenshotAutoCopyItem.state = screenshotHandoff.autoCopyEnabled ? .on : .off
         floatingAlertsItem.state = notifications.floatingAlertsEnabled ? .on : .off
         hideSensitiveItem.state = notifications.hideSensitiveApps ? .on : .off
     }
@@ -280,6 +294,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func toggleScreenshotHandoff() {
         screenshotHandoff.toggle()
+    }
+
+    @objc private func toggleScreenshotAutoCopy() {
+        screenshotHandoff.autoCopyEnabled.toggle()
     }
 
     @objc private func toggleFloatingAlerts() {
