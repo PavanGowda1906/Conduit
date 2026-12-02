@@ -18,10 +18,12 @@ mod apps_camera;
 mod device;
 mod files;
 mod handoff;
+mod pairing;
 pub use apps_camera::*;
 pub use device::*;
 pub use files::*;
 pub use handoff::*;
+pub use pairing::*;
 
 /// Port the Android companion listens on (device side) and the default host-side forward.
 pub const COMPANION_PORT: u16 = 27777;

@@ -3,6 +3,7 @@ package com.conduit.companion
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -129,13 +130,15 @@ class CompanionService : Service() {
     @Synchronized
     private fun startServerIfNeeded() {
         if (acceptThread?.isAlive == true) return
-        val secret = SessionKeyStore(filesDir).loadOrCreate()
+        val keyStore = SecureKeyStore(filesDir)
+        // Trigger legacy plaintext session.key migration eagerly on service startup if present.
+        keyStore.load()?.wipe()
         val hello = Rpc.encodeHello(
             Build.VERSION.SDK_INT,
             appVersion(),
             Build.MODEL.orEmpty().take(Rpc.MAX_TEXT_LEN / 2),
         )
-        acceptThread = Thread({ acceptLoop(secret, hello) }, "conduit-accept").also {
+        acceptThread = Thread({ acceptLoop(keyStore, hello) }, "conduit-accept").also {
             it.isDaemon = true
             it.start()
         }
@@ -144,7 +147,7 @@ class CompanionService : Service() {
     private fun appVersion(): String =
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "0"
 
-    private fun acceptLoop(secret: ByteArray, hello: ByteArray) {
+    private fun acceptLoop(keyStore: SecureKeyStore, hello: ByteArray) {
         while (running) {
             val server = try {
                 ServerSocket().apply {
@@ -163,7 +166,7 @@ class CompanionService : Service() {
                         client.close()
                         continue
                     }
-                    Thread({ serve(client, secret, hello) }, "conduit-session").apply {
+                    Thread({ serve(client, keyStore, hello) }, "conduit-session").apply {
                         isDaemon = true
                         start()
                     }
@@ -176,7 +179,14 @@ class CompanionService : Service() {
         }
     }
 
-    private fun serve(socket: Socket, secret: ByteArray, hello: ByteArray) {
+    private fun serve(socket: Socket, keyStore: SecureKeyStore, hello: ByteArray) {
+        val creds = keyStore.load()
+        if (creds == null) {
+            runCatching { socket.close() }
+            return
+        }
+        val secret = creds.sessionKey.copyOf()
+        creds.wipe()
         socket.tcpNoDelay = true
         socket.soTimeout = READ_TIMEOUT_MS // Mac pings every 5s; silence for 15s means a dead peer
         val session = CompanionSession(
@@ -199,22 +209,26 @@ class CompanionService : Service() {
         } catch (_: SocketTimeoutException) {
         } catch (_: IOException) {
         } finally {
+            java.util.Arrays.fill(secret, 0)
             session.close()
             runCatching { socket.close() }
             clearSession(session)
         }
     }
 
-    @Synchronized
     private fun swapSession(next: CompanionSession) {
-        val prev = currentSession
-        currentSession = next
+        val prev = synchronized(sessionLock) {
+            val p = currentSession
+            currentSession = next
+            p
+        }
         if (prev !== next) prev?.close()
     }
 
-    @Synchronized
     private fun clearSession(s: CompanionSession) {
-        if (currentSession === s) currentSession = null
+        synchronized(sessionLock) {
+            if (currentSession === s) currentSession = null
+        }
     }
 
     private fun sleepQuietly(ms: Long) {
@@ -233,6 +247,8 @@ class CompanionService : Service() {
         const val ACTION_STOP_RING = "com.conduit.companion.action.STOP_RING"
         private const val READ_TIMEOUT_MS = 15_000
         private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+
+        private val sessionLock = Any()
 
         @Volatile
         private var currentSession: CompanionSession? = null
@@ -258,5 +274,22 @@ class CompanionService : Service() {
         /** Push an event to the connected Mac. Returns false when no authenticated client is attached. */
         fun pushEvent(topic: String, body: ByteArray = ByteArray(0)): Boolean =
             currentSession?.sendPush(topic, body) ?: false
+
+        /** Drops any active tunnel session immediately (e.g. after key rotation or unpair). */
+        fun disconnectActiveSession() {
+            val prev = synchronized(sessionLock) {
+                val p = currentSession
+                currentSession = null
+                p
+            }
+            prev?.close()
+        }
+
+        /** Immediately severs active sessions and wipes hardware-backed credentials. */
+        fun unpair(context: Context) {
+            PairingSessionManager.cancel()
+            disconnectActiveSession()
+            SecureKeyStore(context.filesDir).wipe()
+        }
     }
 }

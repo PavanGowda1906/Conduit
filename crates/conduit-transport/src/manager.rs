@@ -512,7 +512,15 @@ impl Shared {
                 };
                 self.send(wr, cipher, &resp.to_frame()).await
             }
-            FrameKind::AuthHello | FrameKind::AuthChallenge | FrameKind::AuthOk | FrameKind::AuthErr => {
+            FrameKind::AuthHello
+            | FrameKind::AuthChallenge
+            | FrameKind::AuthOk
+            | FrameKind::AuthErr
+            | FrameKind::PairHello
+            | FrameKind::PairChallenge
+            | FrameKind::PairConfirm
+            | FrameKind::PairOk
+            | FrameKind::PairErr => {
                 Err(conduit_protocol::ProtocolError::UnexpectedFrame.into())
             }
         }

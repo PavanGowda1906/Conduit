@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Arrays
 import java.util.concurrent.LinkedBlockingQueue
 
 /**
@@ -154,6 +155,9 @@ class CompanionSession(
         } catch (e: ProtocolException) {
             runCatching { writePlain(Auth.errFrame(Auth.ERR_MALFORMED)) }
             throw e
+        } finally {
+            hs.destroy()
+            Arrays.fill(secret, 0)
         }
     }
 

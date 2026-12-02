@@ -83,15 +83,21 @@ class AppsCameraSessionTest {
         client = Socket(lo, server.localPort).apply { soTimeout = 5_000 }
         serverSide = server.accept()
         session = CompanionSession(
-            secret, serverSide.getInputStream(), serverSide.getOutputStream(),
+            secret.copyOf(), serverSide.getInputStream(), serverSide.getOutputStream(),
             Rpc.encodeHello(35, "0.1.0", "Test"), { sn }, apps = apps, camera = camera,
         )
         thread = Thread { runCatching { session.run() } }.apply { isDaemon = true; start() }
-        send(Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn))
-        assertEquals(FrameKind.AuthChallenge, recv().kind)
-        send(Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF))
+        val kp = EcdhP256.generateKeyPair()
+        send(Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn + kp.publicBytes))
+        val ch = recv()
+        assertEquals(FrameKind.AuthChallenge, ch.kind)
+        val srvPub = ch.payload.copyOfRange(Auth.NONCE_LEN, ch.payload.size)
+        send(Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn, kp.publicBytes, srvPub), Auth.FLAG_PROOF))
         assertEquals(FrameKind.AuthOk, recv().kind)
-        clientAead = AeadSession.derive(secret, cn, sn, AeadRole.CLIENT)
+        val shared = EcdhP256.agree(kp.privateKey, srvPub)
+        clientAead = AeadSession.derive(secret, shared, cn, sn, AeadRole.CLIENT)
+        java.util.Arrays.fill(shared, 0)
+        kp.destroy()
         var waited = 0
         while (!session.authenticated && waited++ < 100) Thread.sleep(10)
     }
@@ -211,14 +217,19 @@ class AppsCameraSessionTest {
         val srv = ServerSocket(0, 1, lo)
         val cl = Socket(lo, srv.localPort).apply { soTimeout = 5_000 }
         val sv = srv.accept()
-        val s = CompanionSession(secret, sv.getInputStream(), sv.getOutputStream(), ByteArray(0), { sn })
+        val s = CompanionSession(secret.copyOf(), sv.getInputStream(), sv.getOutputStream(), ByteArray(0), { sn })
         val t = Thread { runCatching { s.run() } }.apply { isDaemon = true; start() }
         try {
-            ProtocolCodec.writeFrame(cl.getOutputStream(), Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn))
+            val kp = EcdhP256.generateKeyPair()
+            ProtocolCodec.writeFrame(cl.getOutputStream(), Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn + kp.publicBytes))
+            val ch = ProtocolCodec.readFrame(cl.getInputStream())
+            val srvPub = ch.payload.copyOfRange(Auth.NONCE_LEN, ch.payload.size)
+            ProtocolCodec.writeFrame(cl.getOutputStream(), Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn, kp.publicBytes, srvPub), Auth.FLAG_PROOF))
             ProtocolCodec.readFrame(cl.getInputStream())
-            ProtocolCodec.writeFrame(cl.getOutputStream(), Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF))
-            ProtocolCodec.readFrame(cl.getInputStream())
-            AeadSession.derive(secret, cn, sn, AeadRole.CLIENT).use { aead ->
+            val shared = EcdhP256.agree(kp.privateKey, srvPub)
+            AeadSession.derive(secret, shared, cn, sn, AeadRole.CLIENT).use { aead ->
+                java.util.Arrays.fill(shared, 0)
+                kp.destroy()
                 for ((id, m) in listOf(1L to "apps.list", 2L to "camera.watch_orientation")) {
                     ProtocolCodec.writeEncrypted(
                         cl.getOutputStream(), aead,

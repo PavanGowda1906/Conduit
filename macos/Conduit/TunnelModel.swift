@@ -51,6 +51,22 @@ final class TunnelModel {
         client?.disconnect()
     }
 
+    func resetClient() {
+        subscription?.cancel()
+        subscription = nil
+        client?.disconnect()
+        client = nil
+        state = .disconnected
+        lastPingMillis = nil
+        lastError = nil
+        onChange?()
+    }
+
+    func reconnectAfterPairing() {
+        resetClient()
+        connect()
+    }
+
     func ping() {
         guard let client else { return }
         Task { [weak self] in

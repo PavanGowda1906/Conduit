@@ -58,4 +58,20 @@
     <string name="desktop_search_hint">Search apps…</string>
     <string name="desktop_system_apps">System apps</string>
     <string name="desktop_resolution">%1$d × %2$d</string>
+
+    <string name="pairing_title">Device pairing</string>
+    <string name="pairing_unpaired">Not paired. Tap Pair device to generate a one-time code for your Mac.</string>
+    <string name="pairing_paired">Paired · ID %1$s</string>
+    <string name="pairing_paired_named">Paired with %1$s · ID %2$s</string>
+    <string name="pairing_active_ttl">Pairing open (%1$ds left). Paste this one-time code in Conduit on your Mac:</string>
+    <string name="pairing_completed">Paired with %1$s · Security code %2$s</string>
+    <string name="pairing_locked">Pairing closed after 3 failed attempts.</string>
+    <string name="pairing_expired">Pairing window expired after 120 seconds.</string>
+    <string name="pairing_cancelled">Pairing cancelled.</string>
+    <string name="pairing_copied">Pairing code copied</string>
+    <string name="action_pair">Pair device</string>
+    <string name="action_rotate_key">Rotate key</string>
+    <string name="action_cancel_pairing">Cancel</string>
+    <string name="action_copy_code">Copy code</string>
+    <string name="action_unpair">Unpair</string>
 </resources>

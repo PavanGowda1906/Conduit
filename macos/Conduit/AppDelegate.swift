@@ -13,9 +13,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var camera = CameraController(manager: scrcpy)
     private let appCatalog = AppCatalogStore()
     private let fileBrowser = FileBrowserStore()
+    private lazy var pairing = PairingController(tunnel: model) { [weak self] in
+        self?.mounts.unmountAll()
+        self?.scrcpy.terminateAllNow()
+        self?.camera.stop()
+    }
 
     private lazy var environment = AppEnvironment(
         tunnel: model,
+        pairing: pairing,
         notifications: notifications,
         mounts: mounts,
         clipboard: clipboard,
@@ -34,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let statusHeaderItem = NSMenuItem(title: "Disconnected", action: nil, keyEquivalent: "")
     private lazy var openWorkspaceItem = makeItem("Open Conduit Workspace", #selector(openWorkspace))
     private lazy var connectToggleItem = makeItem("Connect", #selector(toggleConnection))
+    private lazy var pairItem = makeItem("Pair via Code…", #selector(pairViaCode))
+    private lazy var unpairItem = makeItem("Unpair Device", #selector(unpairDevice))
 
     private lazy var mountItem = makeItem("Mount in Finder", #selector(toggleMount))
     private lazy var mirrorItem = makeItem("Mirror Screen", #selector(toggleMirror))
@@ -56,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(statusHeaderItem)
         menu.addItem(openWorkspaceItem)
         menu.addItem(connectToggleItem)
+        menu.addItem(pairItem)
+        menu.addItem(unpairItem)
         menu.addItem(.separator())
         menu.addItem(mountItem)
         menu.addItem(mirrorItem)
@@ -105,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.fileBrowser.attach(client)
         }
         telemetry.onChange = { [weak self] in self?.storeDidChange() }
+        pairing.onChange = { [weak self] in self?.storeDidChange() }
         clipboard.onChange = { [weak self] in self?.storeDidChange() }
         screenshotHandoff.onChange = { [weak self] in self?.storeDidChange() }
         notifications.onChange = { [weak self] in self?.storeDidChange() }
@@ -200,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
 
         connectToggleItem.title = model.state == .disconnected ? "Connect" : "Disconnect"
+        pairItem.title = pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Rotate Pairing Key…" : "Pair via Code…")
 
         switch mounts.state {
         case .unmounted, .failed: mountItem.title = "Mount in Finder"
@@ -228,6 +240,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return model.state == .active
         case #selector(toggleMirror), #selector(togglePCMode), #selector(toggleCamera):
             return scrcpy.isAvailable
+        case #selector(pairViaCode):
+            return !pairing.isPairing
+        case #selector(unpairDevice):
+            return pairing.isPaired && !pairing.isPairing
         default:
             return true
         }
@@ -256,6 +272,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             model.connect()
         } else {
             model.disconnect()
+        }
+    }
+
+    @objc private func pairViaCode() {
+        activateForDialog()
+        let alert = NSAlert()
+        alert.messageText = pairing.isPaired ? "Rotate Pairing Key" : "Pair Android Device"
+        alert.informativeText = "Paste the one-time conduit://pair code shown on your phone."
+        alert.addButton(withTitle: "Pair")
+        alert.addButton(withTitle: "Cancel")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        input.placeholderString = "conduit://pair?v=1&..."
+        alert.accessoryView = input
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let code = input.stringValue
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await self.pairing.pair(uri: code)
+            self.activateForDialog()
+            let done = NSAlert()
+            switch result {
+            case .success(let creds):
+                done.messageText = "Paired with \(creds.deviceName)"
+                done.informativeText = "Security code: \(creds.sasCode)\nPeer ID: \(creds.peerId)"
+            case .failure(let error):
+                done.alertStyle = .warning
+                done.messageText = "Pairing Failed"
+                done.informativeText = error.localizedDescription
+            }
+            done.addButton(withTitle: "OK")
+            done.runModal()
+        }
+    }
+
+    @objc private func unpairDevice() {
+        activateForDialog()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Unpair Device?"
+        alert.informativeText = "Removes the stored session key from Keychain and disconnects the tunnel."
+        alert.addButton(withTitle: "Unpair")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            pairing.unpair()
+        }
+    }
+
+    private func activateForDialog() {
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 

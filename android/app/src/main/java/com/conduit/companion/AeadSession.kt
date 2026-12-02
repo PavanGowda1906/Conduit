@@ -17,12 +17,12 @@ import javax.crypto.spec.SecretKeySpec
 enum class AeadRole { CLIENT, SERVER }
 
 /**
- * Mandatory post-auth AEAD session: HKDF-SHA256 key derivation plus directional
+ * Mandatory post-auth AEAD session (Protocol v3 PFS): HKDF-SHA256 key derivation plus directional
  * ChaCha20-Poly1305 frame sealing/opening.
  *
  * Mirrors Rust `conduit-protocol::aead`:
- * `PRK = HMAC-SHA256(salt = client_nonce || server_nonce, session_key)`, then
- * `HKDF-Expand(PRK, "conduit-v2-aead-c2s" | "conduit-v2-aead-s2c", 32)`.
+ * `PRK = HMAC-SHA256(salt = client_nonce || server_nonce, session_key || ecdh_shared_secret)`,
+ * then `HKDF-Expand(PRK, "conduit-v3-aead-c2s" | "conduit-v3-aead-s2c", 32)`.
  *
  * Nonces are `[0, 0, 0, 0] || counter.to_le_bytes()`; counters are per-direction and never
  * wrap. The 12-byte frame header is authenticated as AAD. Keys are zeroed by [close].
@@ -149,19 +149,20 @@ class AeadSession internal constructor(
         const val TAG_LEN = 16
         const val FLAG_ENCRYPTED = 0x02
 
-        private const val INFO_C2S = "conduit-v2-aead-c2s"
-        private const val INFO_S2C = "conduit-v2-aead-s2c"
+        private const val INFO_C2S = "conduit-v3-aead-c2s"
+        private const val INFO_S2C = "conduit-v3-aead-s2c"
 
         /** `u64::MAX` as a signed Long; the guard stops before using it. */
         private const val LAST_COUNTER = -1L
 
         fun derive(
             secret: ByteArray,
+            ecdhShared: ByteArray,
             clientNonce: ByteArray,
             serverNonce: ByteArray,
             role: AeadRole,
         ): AeadSession {
-            val (c2s, s2c) = deriveDirectionalKeys(secret, clientNonce, serverNonce)
+            val (c2s, s2c) = deriveDirectionalKeys(secret, ecdhShared, clientNonce, serverNonce)
             return when (role) {
                 AeadRole.CLIENT -> AeadSession(c2s, s2c)
                 AeadRole.SERVER -> AeadSession(s2c, c2s)
@@ -171,19 +172,26 @@ class AeadSession internal constructor(
         /** Returns `(c2s, s2c)`; the cross-language golden vector asserts these bytes. */
         fun deriveDirectionalKeys(
             secret: ByteArray,
+            ecdhShared: ByteArray,
             clientNonce: ByteArray,
             serverNonce: ByteArray,
         ): Pair<ByteArray, ByteArray> {
             require(secret.isNotEmpty()) { "empty session secret" }
+            require(ecdhShared.size == EcdhP256.SHARED_SECRET_LEN) { "bad ECDH shared secret" }
             require(clientNonce.size == Auth.NONCE_LEN) { "bad client nonce" }
             require(serverNonce.size == Auth.NONCE_LEN) { "bad server nonce" }
             val salt = clientNonce + serverNonce
-            val prk = hkdfExtract(salt, secret)
-            val c2s = hkdfExpand(prk, INFO_C2S.toByteArray(StandardCharsets.US_ASCII), KEY_LEN)
-            val s2c = hkdfExpand(prk, INFO_S2C.toByteArray(StandardCharsets.US_ASCII), KEY_LEN)
-            Arrays.fill(prk, 0)
+            val ikm = secret + ecdhShared
+            val prk = hkdfExtract(salt, ikm)
+            Arrays.fill(ikm, 0)
             Arrays.fill(salt, 0)
-            return c2s to s2c
+            return try {
+                val c2s = hkdfExpand(prk, INFO_C2S.toByteArray(StandardCharsets.US_ASCII), KEY_LEN)
+                val s2c = hkdfExpand(prk, INFO_S2C.toByteArray(StandardCharsets.US_ASCII), KEY_LEN)
+                c2s to s2c
+            } finally {
+                Arrays.fill(prk, 0)
+            }
         }
 
         /** RFC 5869 `HKDF-Extract` with HMAC-SHA256. */
@@ -206,7 +214,9 @@ class AeadSession internal constructor(
                 mac.update(block)
                 mac.update(info)
                 mac.update(counter.toByte())
-                block = mac.doFinal()
+                val next = mac.doFinal()
+                Arrays.fill(block, 0)
+                block = next
                 val n = minOf(block.size, length - pos)
                 System.arraycopy(block, 0, out, pos, n)
                 pos += n

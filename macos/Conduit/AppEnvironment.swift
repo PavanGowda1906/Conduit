@@ -7,6 +7,7 @@ import ConduitScrcpy
 @MainActor
 final class AppEnvironment: ObservableObject {
     let tunnel: TunnelModel
+    let pairing: PairingController
     let notifications: NotificationStore
     let mounts: MountManager
     let clipboard: ClipboardController
@@ -20,6 +21,7 @@ final class AppEnvironment: ObservableObject {
     private var fileBrowserCancellable: AnyCancellable?
 
     init(tunnel: TunnelModel,
+         pairing: PairingController? = nil,
          notifications: NotificationStore,
          mounts: MountManager,
          clipboard: ClipboardController,
@@ -30,6 +32,7 @@ final class AppEnvironment: ObservableObject {
          appCatalog: AppCatalogStore,
          fileBrowser: FileBrowserStore) {
         self.tunnel = tunnel
+        self.pairing = pairing ?? PairingController(tunnel: tunnel)
         self.notifications = notifications
         self.mounts = mounts
         self.clipboard = clipboard

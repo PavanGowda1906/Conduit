@@ -14,8 +14,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
-/// 28-byte AUTH_CHALLENGE frame + 44-byte AUTH_OK frame.
-const SERVER_HANDSHAKE_BYTES: usize = (HEADER_LEN + 16) + (HEADER_LEN + 32);
+/// 93-byte v3 AUTH_CHALLENGE frame (12 + 16 + 65) + 44-byte AUTH_OK frame (12 + 32).
+const SERVER_HANDSHAKE_BYTES: usize = (HEADER_LEN + 81) + (HEADER_LEN + 32);
 
 async fn read_plain(s: &mut TcpStream) -> Option<Frame> {
     let mut head = [0u8; HEADER_LEN];

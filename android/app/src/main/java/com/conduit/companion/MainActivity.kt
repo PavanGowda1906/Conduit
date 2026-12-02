@@ -2,6 +2,9 @@ package com.conduit.companion
 
 import android.Manifest
 import android.app.ActivityOptions
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,11 +13,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Display
 import android.view.View
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
@@ -57,6 +62,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var serviceStatus: TextView
     private lateinit var clientStatus: TextView
     private lateinit var toggleService: MaterialButton
+    private lateinit var pairingStatus: TextView
+    private lateinit var pairingEventStatus: TextView
+    private lateinit var pairingActiveBox: View
+    private lateinit var pairingCountdown: TextView
+    private lateinit var pairingUriText: TextView
+    private lateinit var copyPairingButton: MaterialButton
+    private lateinit var pairActionButton: MaterialButton
+    private lateinit var unpairButton: MaterialButton
     private lateinit var notifStatus: TextView
     private lateinit var notifHint: TextView
     private lateinit var postStatus: TextView
@@ -87,6 +100,14 @@ class MainActivity : AppCompatActivity() {
         serviceStatus = findViewById(R.id.service_status)
         clientStatus = findViewById(R.id.client_status)
         toggleService = findViewById(R.id.toggle_service)
+        pairingStatus = findViewById(R.id.pairing_status)
+        pairingEventStatus = findViewById(R.id.pairing_event_status)
+        pairingActiveBox = findViewById(R.id.pairing_active_box)
+        pairingCountdown = findViewById(R.id.pairing_countdown)
+        pairingUriText = findViewById(R.id.pairing_uri_text)
+        copyPairingButton = findViewById(R.id.copy_pairing_code)
+        pairActionButton = findViewById(R.id.pair_action_button)
+        unpairButton = findViewById(R.id.unpair_button)
         notifStatus = findViewById(R.id.notif_status)
         notifHint = findViewById(R.id.notif_hint)
         postStatus = findViewById(R.id.post_status)
@@ -104,6 +125,9 @@ class MainActivity : AppCompatActivity() {
         callSwitch.setOnClickListener { onCallSwitchClicked() }
 
         toggleService.setOnClickListener { toggleService() }
+        pairActionButton.setOnClickListener { onPairActionClicked() }
+        copyPairingButton.setOnClickListener { copyPairingCode() }
+        unpairButton.setOnClickListener { onUnpairClicked() }
         findViewById<View>(R.id.notif_settings).setOnClickListener { openNotificationAccess() }
         findViewById<View>(R.id.notif_app_info).setOnClickListener { openAppInfo() }
         postButton.setOnClickListener { requestPostNotifications() }
@@ -114,6 +138,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         NotificationRelayService.requestRebindIfNeeded(this)
+        PairingSessionManager.refreshAsync(this) { handler.post { refresh() } }
         handler.post(ticker)
     }
 
@@ -164,6 +189,81 @@ class MainActivity : AppCompatActivity() {
         val pm = getSystemService(PowerManager::class.java)
         val unrestricted = pm?.isIgnoringBatteryOptimizations(packageName) == true
         batteryStatus.setText(if (unrestricted) R.string.battery_unrestricted else R.string.battery_optimized)
+
+        refreshPairingCard()
+    }
+
+    private fun refreshPairingCard() {
+        val snap = PairingSessionManager.currentSnapshot()
+        val peerId = snap.peerId
+        pairingStatus.text = when {
+            peerId == null -> getString(R.string.pairing_unpaired)
+            !snap.deviceName.isNullOrBlank() -> getString(R.string.pairing_paired_named, snap.deviceName, peerId)
+            else -> getString(R.string.pairing_paired, peerId)
+        }
+
+        val serverState = snap.serverState
+        val isListening = serverState is PairingServerState.Listening
+        if (serverState is PairingServerState.Listening) {
+            val remainingSec = ((serverState.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) + 999L) / 1000L
+            pairingActiveBox.visibility = View.VISIBLE
+            pairingCountdown.text = getString(R.string.pairing_active_ttl, remainingSec.toInt())
+            pairingUriText.text = serverState.uri
+        } else {
+            pairingActiveBox.visibility = View.GONE
+            pairingUriText.text = ""
+        }
+
+        val eventMsg: String? = when (serverState) {
+            is PairingServerState.Completed ->
+                getString(R.string.pairing_completed, serverState.peerName, serverState.sasCode)
+            PairingServerState.FailedLocked -> getString(R.string.pairing_locked)
+            PairingServerState.Expired -> getString(R.string.pairing_expired)
+            PairingServerState.Cancelled -> getString(R.string.pairing_cancelled)
+            is PairingServerState.Listening, null -> snap.lastError
+        }
+        if (eventMsg != null) {
+            pairingEventStatus.visibility = View.VISIBLE
+            pairingEventStatus.text = eventMsg
+        } else {
+            pairingEventStatus.visibility = View.GONE
+        }
+
+        pairActionButton.setText(
+            when {
+                isListening -> R.string.action_cancel_pairing
+                snap.isPaired -> R.string.action_rotate_key
+                else -> R.string.action_pair
+            },
+        )
+        unpairButton.visibility = if (snap.isPaired && !isListening) View.VISIBLE else View.GONE
+    }
+
+    private fun onPairActionClicked() {
+        val snap = PairingSessionManager.currentSnapshot()
+        if (snap.serverState is PairingServerState.Listening) {
+            PairingSessionManager.cancel()
+            refresh()
+        } else {
+            PairingSessionManager.startPairing(this) { handler.post { refresh() } }
+        }
+    }
+
+    private fun copyPairingCode() {
+        val uri = pairingUriText.text?.toString()?.takeIf { it.isNotBlank() } ?: return
+        val cm = getSystemService(ClipboardManager::class.java) ?: return
+        val clip = ClipData.newPlainText("Conduit pairing code", uri)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
+        Toast.makeText(this, R.string.pairing_copied, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun onUnpairClicked() {
+        PairingSessionManager.unpairAsync(this) { handler.post { refresh() } }
     }
 
     private fun hasPermission(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED

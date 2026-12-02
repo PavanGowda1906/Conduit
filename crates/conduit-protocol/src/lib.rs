@@ -1,4 +1,4 @@
-//! Conduit binary wire protocol: framing, challenge-response auth, RPC and push codecs.
+//! Conduit binary wire protocol: framing, PFS challenge-response auth, pairing, RPC and push codecs.
 //!
 //! Wire header (12 bytes, all integers little-endian):
 //! `magic:u16 (0x4332) | flags:u8 | kind:u8 | stream_id:u32 | payload_len:u32`
@@ -8,10 +8,12 @@ pub mod apps_camera;
 pub mod auth;
 pub mod clipboard;
 pub mod device;
+pub mod ecdh;
 pub mod error;
 pub mod frame;
 pub mod handoff;
 pub mod notif;
+pub mod pairing;
 pub mod rpc;
 pub mod vfs;
 mod wire;
@@ -27,6 +29,7 @@ pub use auth::{
     new_nonce, AuthErrorCode, ClientHandshake, ServerHandshake, MAC_LEN, NONCE_LEN,
     PROTOCOL_VERSION,
 };
+pub use ecdh::{PUB_KEY_LEN, SHARED_SECRET_LEN};
 pub use error::ProtocolError;
 pub use frame::{
     Frame, FrameKind, Header, HEADER_LEN, MAGIC, MAX_PAYLOAD, MAX_WIRE_PAYLOAD, TAG_LEN,
@@ -42,6 +45,12 @@ pub use handoff::{
 pub use notif::{
     NotificationAction, NotificationPushEvent, NotificationRecord, NotificationRef,
     NotificationSnapshot, PermissionsState,
+};
+pub use pairing::{
+    new_pairing_token, pair_err_frame, pubkey_fingerprint, PairErrorCode, PairedCredentials,
+    PairingInitiator, PairingResponder, PairingResponderAttempt, PairingUri,
+    PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_MAX_PAYLOAD, PAIRING_PROTOCOL_VERSION,
+    PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
 };
 pub use vfs::{FileEntry, MediaCategory, StorageSummary};
 pub use rpc::{HelloInfo, Push, RpcRequest, RpcResponse, METHOD_SYS_HELLO};
