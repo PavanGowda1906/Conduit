@@ -1,6 +1,51 @@
+use conduit_protocol::is_allowed_lan_ip;
 use std::fmt;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
+
+/// Candidate peer-to-peer LAN endpoint (`ip:port`) verified against the private/link-local allowlist.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LanEndpoint {
+    pub host: IpAddr,
+    pub port: u16,
+}
+
+impl LanEndpoint {
+    /// Creates a new LAN endpoint after verifying `host` is a loopback, RFC 1918 private,
+    /// IPv4 link-local, or IPv6 ULA/link-local address and `port != 0`.
+    pub fn new(host: IpAddr, port: u16) -> Result<Self, &'static str> {
+        if port == 0 {
+            return Err("LAN port must be non-zero");
+        }
+        if !is_allowed_lan_ip(host) {
+            return Err("LAN host IP must be loopback, private, or link-local");
+        }
+        Ok(Self { host, port })
+    }
+
+    pub fn socket_addr(&self) -> SocketAddr {
+        SocketAddr::new(self.host, self.port)
+    }
+}
+
+/// User-selectable tunnel route policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransportMode {
+    /// Prefer USB loopback (`127.0.0.1`) first and fall back to encrypted LAN TCP when unavailable.
+    #[default]
+    Auto,
+    /// Require USB (`adb forward` loopback) only.
+    UsbOnly,
+    /// Require peer-to-peer encrypted LAN TCP without touching ADB hooks.
+    WifiOnly,
+}
+
+/// Active transport route currently carrying the encrypted Protocol v3 tunnel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportRoute {
+    UsbLoopback,
+    LanTcp { host: IpAddr, port: u16 },
+}
 
 #[derive(Clone)]
 pub struct TransportConfig {
@@ -11,10 +56,14 @@ pub struct TransportConfig {
     pub ping_interval: Duration,
     pub ping_timeout: Duration,
     pub connect_timeout: Duration,
+    /// Connect timeout per encrypted LAN candidate endpoint.
+    pub lan_connect_timeout: Duration,
     pub handshake_timeout: Duration,
     pub hook_timeout: Duration,
     pub backoff_min: Duration,
     pub backoff_max: Duration,
+    pub mode: TransportMode,
+    pub lan_endpoints: Vec<LanEndpoint>,
 }
 
 impl TransportConfig {
@@ -25,14 +74,17 @@ impl TransportConfig {
             ping_interval: Duration::from_secs(5),
             ping_timeout: Duration::from_secs(10),
             connect_timeout: Duration::from_secs(3),
+            lan_connect_timeout: Duration::from_secs(2),
             handshake_timeout: Duration::from_secs(5),
             hook_timeout: Duration::from_secs(15),
             backoff_min: Duration::from_millis(250),
             backoff_max: Duration::from_secs(5),
+            mode: TransportMode::Auto,
+            lan_endpoints: Vec::new(),
         }
     }
 
-    /// Always loopback; there is deliberately no way to configure another host.
+    /// USB ADB-forwarded loopback socket address (`127.0.0.1:port`).
     pub fn addr(&self) -> SocketAddr {
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port))
     }
@@ -42,6 +94,8 @@ impl fmt::Debug for TransportConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TransportConfig")
             .field("port", &self.port)
+            .field("mode", &self.mode)
+            .field("lan_endpoints", &self.lan_endpoints)
             .field("secret", &"<redacted>")
             .finish_non_exhaustive()
     }

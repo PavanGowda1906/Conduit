@@ -16,10 +16,14 @@ pub enum ProtocolError {
     UnexpectedFrame,
     #[error("unsupported protocol version {0}")]
     UnsupportedVersion(u8),
-    #[error("peer speaks an incompatible protocol version (post-auth AEAD is required)")]
+    #[error("peer speaks an incompatible protocol version (Protocol v3 with PFS is required)")]
     ProtocolMismatch,
     #[error("authentication failed")]
     AuthFailed,
+    #[error("pairing responder public key fingerprint mismatch")]
+    FingerprintMismatch,
+    #[error("invalid pairing URI: {0}")]
+    InvalidPairingUri(&'static str),
     #[error("frame encryption failed")]
     EncryptFailed,
     #[error("frame authentication failed")]

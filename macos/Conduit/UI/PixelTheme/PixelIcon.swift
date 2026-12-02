@@ -168,6 +168,8 @@ public struct PixelIcon: View {
         "bolt": "\u{ea0b}",
         "thermostat": "\u{f076}",
         "wifi": "\u{e63e}",
+        "lan": "\u{eb2f}",
+        "qr_code_2": "\u{e00a}",
         "laptop_mac": "\u{e320}",
         "mic": "\u{e31d}",
         "graphic_eq": "\u{e1b8}",
@@ -262,6 +264,8 @@ public struct PixelIcon: View {
         case "bolt": return "bolt.fill"
         case "thermostat": return "thermometer.medium"
         case "wifi": return "wifi"
+        case "lan": return "network"
+        case "qr_code_2": return "qrcode"
         case "laptop_mac": return "laptopcomputer"
         case "mic": return "mic"
         case "graphic_eq": return "waveform"

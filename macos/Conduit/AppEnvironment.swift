@@ -2,11 +2,13 @@ import AppKit
 import Combine
 import ConduitScrcpy
 
-/// Shared environment holding all live Slice 1–7.3 stores and the PixelOS Monet theme store.
+/// Shared environment holding all live Slice 1–7.5 stores (incl. pairing and LAN discovery) and the PixelOS Monet theme store.
 /// Instantiated once in `AppDelegate` and injected into the workspace window via `.environmentObject()`.
 @MainActor
 final class AppEnvironment: ObservableObject {
     let tunnel: TunnelModel
+    let pairing: PairingController
+    let lanDiscovery: LanDiscoveryController
     let notifications: NotificationStore
     let mounts: MountManager
     let clipboard: ClipboardController
@@ -20,8 +22,12 @@ final class AppEnvironment: ObservableObject {
 
     private var fileBrowserCancellable: AnyCancellable?
     private var themeCancellable: AnyCancellable?
+    private var pairingCancellable: AnyCancellable?
+    private var lanCancellable: AnyCancellable?
 
     init(tunnel: TunnelModel,
+         pairing: PairingController,
+         lanDiscovery: LanDiscoveryController,
          notifications: NotificationStore,
          mounts: MountManager,
          clipboard: ClipboardController,
@@ -33,6 +39,8 @@ final class AppEnvironment: ObservableObject {
          fileBrowser: FileBrowserStore,
          theme: PixelThemeStore) {
         self.tunnel = tunnel
+        self.pairing = pairing
+        self.lanDiscovery = lanDiscovery
         self.notifications = notifications
         self.mounts = mounts
         self.clipboard = clipboard
@@ -48,6 +56,12 @@ final class AppEnvironment: ObservableObject {
             self?.objectWillChange.send()
         }
         themeCancellable = theme.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        pairingCancellable = pairing.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        lanCancellable = lanDiscovery.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
     }

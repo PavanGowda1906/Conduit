@@ -276,3 +276,26 @@ async fn unreachable_port_retries_without_active() {
     h.disconnect();
     wait_for(&h, ConnectionState::Disconnected).await;
 }
+
+#[tokio::test]
+async fn v2_peer_rejection_surfaces_protocol_mismatch() {
+    use conduit_protocol::auth::{auth_err_frame, AuthErrorCode};
+    use conduit_protocol::ProtocolError;
+    use conduit_transport::TransportError;
+    let (l, port) = listener().await;
+    tokio::spawn(async move {
+        if let Ok((mut s, _)) = l.accept().await {
+            let _ = read_frame(&mut s).await;
+            write(&mut s, &auth_err_frame(AuthErrorCode::BadVersion)).await;
+        }
+    });
+    let h = TransportHandle::spawn(fast_config(port, SECRET), Arc::new(NoopHooks));
+    h.connect();
+    wait_for(&h, ConnectionState::Reconnecting).await;
+    assert_eq!(
+        h.last_error(),
+        Some(TransportError::Protocol(ProtocolError::ProtocolMismatch))
+    );
+    h.disconnect();
+    wait_for(&h, ConnectionState::Disconnected).await;
+}

@@ -1,13 +1,16 @@
 //! UniFFI bridge exposing the transport to Swift. All exported types are flat and `Send + Sync`.
 
+use conduit_protocol::is_allowed_lan_ip;
 use conduit_protocol::notif::{MAX_KEY_LEN, MAX_REPLY_LEN};
 use conduit_transport::notifications::{self, FeedEvent, NotificationTracker};
 use conduit_transport::{
-    AdbAgentLauncher, AdbCliHooks, AgentLauncher, AdbHooks, ConnectionState, NoopHooks, NotificationRecord, NotificationSnapshot,
-    TransportConfig, TransportError, TransportHandle,
+    AdbAgentLauncher, AdbCliHooks, AdbHooks, AgentLauncher, ConnectionState, NoopHooks,
+    NotificationRecord, NotificationSnapshot, TransportConfig, TransportError, TransportHandle,
+    TransportRoute,
 };
 use conduit_vfs::{CachingVfs, TransferHistory, TunnelVfsBackend};
 use conduit_webdav::WebDavServer;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
@@ -18,10 +21,12 @@ mod apps_camera;
 mod device;
 mod files;
 mod handoff;
+mod pairing;
 pub use apps_camera::*;
 pub use device::*;
 pub use files::*;
 pub use handoff::*;
+pub use pairing::*;
 
 /// Port the Android companion listens on (device side) and the default host-side forward.
 pub const COMPANION_PORT: u16 = 27777;
@@ -48,6 +53,76 @@ impl From<ConnectionState> for ConnState {
             ConnectionState::Active => Self::Active,
             ConnectionState::Reconnecting => Self::Reconnecting,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TransportMode {
+    Auto,
+    UsbOnly,
+    WifiOnly,
+}
+
+impl From<conduit_transport::TransportMode> for TransportMode {
+    fn from(m: conduit_transport::TransportMode) -> Self {
+        match m {
+            conduit_transport::TransportMode::Auto => Self::Auto,
+            conduit_transport::TransportMode::UsbOnly => Self::UsbOnly,
+            conduit_transport::TransportMode::WifiOnly => Self::WifiOnly,
+        }
+    }
+}
+
+impl From<TransportMode> for conduit_transport::TransportMode {
+    fn from(m: TransportMode) -> Self {
+        match m {
+            TransportMode::Auto => Self::Auto,
+            TransportMode::UsbOnly => Self::UsbOnly,
+            TransportMode::WifiOnly => Self::WifiOnly,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LanEndpoint {
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ActiveRoute {
+    Disconnected,
+    Usb,
+    Wifi { host: String, port: u16 },
+}
+
+impl From<Option<TransportRoute>> for ActiveRoute {
+    fn from(r: Option<TransportRoute>) -> Self {
+        match r {
+            None => Self::Disconnected,
+            Some(TransportRoute::UsbLoopback) => Self::Usb,
+            Some(TransportRoute::LanTcp { host, port }) => Self::Wifi {
+                host: host.to_string(),
+                port,
+            },
+        }
+    }
+}
+
+#[uniffi::export(with_foreign)]
+pub trait RouteListener: Send + Sync {
+    fn on_route(&self, route: ActiveRoute);
+}
+
+#[derive(uniffi::Object)]
+pub struct RouteSubscription {
+    task: tokio::task::AbortHandle,
+}
+
+#[uniffi::export]
+impl RouteSubscription {
+    pub fn cancel(&self) {
+        self.task.abort();
     }
 }
 
@@ -339,6 +414,52 @@ impl ConduitClient {
         Arc::new(StateSubscription { task: task.abort_handle() })
     }
 
+    pub fn set_lan_endpoints(&self, endpoints: Vec<LanEndpoint>) -> Result<(), ConduitError> {
+        let mut parsed = Vec::with_capacity(endpoints.len());
+        for ep in endpoints {
+            let ip = ep.host.trim().parse::<IpAddr>().map_err(|_| ConduitError::InvalidArgument {
+                reason: "LAN endpoint host must be an IP address".into(),
+            })?;
+            if ep.port == 0 || !is_allowed_lan_ip(ip) {
+                return Err(ConduitError::InvalidArgument {
+                    reason: "LAN endpoint must have non-zero port and private/link-local IP".into(),
+                });
+            }
+            let validated = conduit_transport::LanEndpoint::new(ip, ep.port)
+                .map_err(|reason| ConduitError::InvalidArgument { reason: reason.into() })?;
+            parsed.push(validated);
+        }
+        self.handle.set_lan_endpoints(parsed).map_err(ConduitError::from)
+    }
+
+    pub fn set_transport_mode(&self, mode: TransportMode) {
+        self.handle.set_transport_mode(mode.into());
+    }
+
+    pub fn transport_mode(&self) -> TransportMode {
+        self.handle.transport_mode().into()
+    }
+
+    pub fn active_route(&self) -> ActiveRoute {
+        self.handle.active_route().into()
+    }
+
+    pub fn subscribe_route(&self, listener: Arc<dyn RouteListener>) -> Arc<RouteSubscription> {
+        let mut rx = self.handle.subscribe_route();
+        let task = match &self.runtime {
+            Some(rt) => rt.spawn(async move {
+                let first = rx.borrow_and_update().clone();
+                listener.on_route(first.into());
+                while rx.changed().await.is_ok() {
+                    let route = rx.borrow_and_update().clone();
+                    listener.on_route(route.into());
+                }
+            }),
+            None => tokio::spawn(async {}),
+        };
+        Arc::new(RouteSubscription { task: task.abort_handle() })
+    }
+
     /// Redact banking / wallet / authenticator / password-manager apps (default on). Records the
     /// phone marks sensitive are always redacted.
     pub fn set_hide_sensitive_apps(&self, hide: bool) {
@@ -490,6 +611,34 @@ mod tests {
         assert_send_sync::<ClipboardPushEvent>();
         assert_send_sync::<NotificationEvent>();
         assert_send_sync::<PermissionsState>();
+        assert_send_sync::<TransportMode>();
+        assert_send_sync::<LanEndpoint>();
+        assert_send_sync::<ActiveRoute>();
+        assert_send_sync::<RouteSubscription>();
+        assert_send_sync::<PairingSessionHandle>();
+        assert_send_sync::<LanPairingResult>();
+    }
+
+    #[test]
+    fn route_config_validates_endpoints_and_modes() {
+        let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
+        assert_eq!(c.transport_mode(), TransportMode::Auto);
+        assert_eq!(c.active_route(), ActiveRoute::Disconnected);
+
+        assert!(matches!(
+            c.set_lan_endpoints(vec![LanEndpoint { host: "8.8.8.8".into(), port: 27777 }]),
+            Err(ConduitError::InvalidArgument { .. })
+        ));
+        assert!(matches!(
+            c.set_lan_endpoints(vec![LanEndpoint { host: "192.168.1.50".into(), port: 0 }]),
+            Err(ConduitError::InvalidArgument { .. })
+        ));
+        assert!(c
+            .set_lan_endpoints(vec![LanEndpoint { host: "192.168.1.50".into(), port: 27777 }])
+            .is_ok());
+
+        c.set_transport_mode(TransportMode::WifiOnly);
+        assert_eq!(c.transport_mode(), TransportMode::WifiOnly);
     }
 
     fn record(pkg: &str) -> NotificationRecord {

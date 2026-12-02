@@ -20,13 +20,13 @@ impl ConnectionState {
         }
         matches!(
             (self, next),
-            (Disconnected, EnsuringForward)
-                | (EnsuringForward, StartingService)
+            (Disconnected, EnsuringForward | Connecting)
+                | (EnsuringForward, StartingService | Connecting)
                 | (StartingService, Connecting)
                 | (Connecting, Handshaking)
                 | (Handshaking, Active)
                 | (EnsuringForward | StartingService | Connecting | Handshaking | Active, Reconnecting)
-                | (Reconnecting, EnsuringForward)
+                | (Reconnecting, EnsuringForward | Connecting)
                 | (_, Disconnected)
         )
     }
@@ -78,7 +78,9 @@ mod tests {
         assert!(Reconnecting.can_transition_to(EnsuringForward));
         assert!(Active.can_transition_to(Disconnected));
         assert!(!Disconnected.can_transition_to(Active));
-        assert!(!Reconnecting.can_transition_to(Connecting));
+        assert!(Disconnected.can_transition_to(Connecting));
+        assert!(Reconnecting.can_transition_to(Connecting));
+        assert!(EnsuringForward.can_transition_to(Connecting));
         assert!(!Connecting.can_transition_to(Active));
     }
 }

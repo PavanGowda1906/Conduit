@@ -22,6 +22,11 @@ pub enum FrameKind {
     RpcRequest = 7,
     RpcResponse = 8,
     Push = 9,
+    PairHello = 10,
+    PairChallenge = 11,
+    PairConfirm = 12,
+    PairOk = 13,
+    PairErr = 14,
 }
 
 impl TryFrom<u8> for FrameKind {
@@ -37,6 +42,11 @@ impl TryFrom<u8> for FrameKind {
             7 => Self::RpcRequest,
             8 => Self::RpcResponse,
             9 => Self::Push,
+            10 => Self::PairHello,
+            11 => Self::PairChallenge,
+            12 => Self::PairConfirm,
+            13 => Self::PairOk,
+            14 => Self::PairErr,
             other => return Err(ProtocolError::UnknownKind(other)),
         })
     }

@@ -1,12 +1,13 @@
-//! Mandatory post-auth AEAD wire encryption: HKDF-SHA256 + ChaCha20-Poly1305.
+//! Mandatory post-auth AEAD wire encryption: HKDF-SHA256 + ChaCha20-Poly1305 (Protocol v3 PFS).
 //!
 //! Key schedule (RFC 5869):
 //!
 //! ```text
-//! salt  = client_nonce || server_nonce
-//! PRK   = HKDF-Extract(salt, session_key)
-//! c2s   = HKDF-Expand(PRK, "conduit-v2-aead-c2s", 32)
-//! s2c   = HKDF-Expand(PRK, "conduit-v2-aead-s2c", 32)
+//! salt  = client_nonce || server_nonce                  (32 bytes)
+//! IKM   = session_key  || ecdh_shared_secret[32]
+//! PRK   = HKDF-Extract(salt, IKM)
+//! c2s   = HKDF-Expand(PRK, "conduit-v3-aead-c2s", 32)
+//! s2c   = HKDF-Expand(PRK, "conduit-v3-aead-s2c", 32)
 //! ```
 //!
 //! The client encrypts with `c2s` and decrypts with `s2c`; the server does the opposite.
@@ -34,9 +35,9 @@ pub const KEY_LEN: usize = 32;
 /// ChaCha20-Poly1305 nonce length.
 pub const NONCE_LEN: usize = 12;
 
-/// ASCII HKDF `info` labels; changing them is a protocol break.
-pub const INFO_C2S: &[u8] = b"conduit-v2-aead-c2s";
-pub const INFO_S2C: &[u8] = b"conduit-v2-aead-s2c";
+/// ASCII HKDF `info` labels for Protocol v3; changing them is a protocol break.
+pub const INFO_C2S: &[u8] = b"conduit-v3-aead-c2s";
+pub const INFO_S2C: &[u8] = b"conduit-v3-aead-s2c";
 
 /// Which side of the tunnel this process is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,42 +175,57 @@ impl SessionCipher {
     }
 }
 
-/// Derives the raw directional keys `(c2s, s2c)` from the session secret and handshake nonces.
+/// Derives the raw directional keys `(c2s, s2c)` from the session secret, ephemeral ECDH shared
+/// secret, and handshake nonces (`IKM = session_key || ecdh_shared_secret[32]`).
 ///
-/// Callers that build a [`SessionCipher`] should normally use [`derive_session_keys`]; this
-/// helper exists so the cross-language golden vector can assert the HKDF outputs directly.
+/// The combined IKM buffer is zeroized immediately after HKDF-Extract.
 pub fn derive_directional_keys(
     secret: &[u8],
+    ecdh_shared: &[u8; 32],
     client_nonce: &[u8; 16],
     server_nonce: &[u8; 16],
 ) -> Result<([u8; KEY_LEN], [u8; KEY_LEN]), ProtocolError> {
+    if secret.is_empty() {
+        return Err(ProtocolError::Malformed("empty session secret"));
+    }
     let mut salt = [0u8; 32];
     salt[..16].copy_from_slice(client_nonce);
     salt[16..].copy_from_slice(server_nonce);
 
-    let hkdf = Hkdf::<Sha256>::new(Some(&salt), secret);
+    let mut ikm = Vec::with_capacity(secret.len() + ecdh_shared.len());
+    ikm.extend_from_slice(secret);
+    ikm.extend_from_slice(ecdh_shared);
+
+    let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(&salt), &ikm);
+    ikm.zeroize();
+    salt.zeroize();
+
     let mut c2s = [0u8; KEY_LEN];
     let mut s2c = [0u8; KEY_LEN];
-    hkdf.expand(INFO_C2S, &mut c2s)
-        .map_err(|_| ProtocolError::Malformed("hkdf expand failed"))?;
-    hkdf.expand(INFO_S2C, &mut s2c)
-        .map_err(|_| ProtocolError::Malformed("hkdf expand failed"))?;
-    salt.zeroize();
+    let res = hkdf
+        .expand(INFO_C2S, &mut c2s)
+        .and_then(|()| hkdf.expand(INFO_S2C, &mut s2c))
+        .map_err(|_| ProtocolError::Malformed("hkdf expand failed"));
+    prk.zeroize();
+    res?;
     Ok((c2s, s2c))
 }
 
-/// Derives the two directional keys from the session secret and the fresh handshake nonces.
+/// Derives the forward-secret directional AEAD session cipher for `role`.
 pub fn derive_session_keys(
     secret: &[u8],
+    ecdh_shared: &[u8; 32],
     client_nonce: &[u8; 16],
     server_nonce: &[u8; 16],
     role: Role,
 ) -> Result<SessionCipher, ProtocolError> {
-    let (c2s, s2c) = derive_directional_keys(secret, client_nonce, server_nonce)?;
+    let (mut c2s, mut s2c) = derive_directional_keys(secret, ecdh_shared, client_nonce, server_nonce)?;
     let (send, recv) = match role {
         Role::Client => (c2s, s2c),
         Role::Server => (s2c, c2s),
     };
+    c2s.zeroize();
+    s2c.zeroize();
     Ok(SessionCipher {
         send: DirectionalCipher::new(send),
         recv: DirectionalCipher::new(recv),
@@ -219,9 +235,11 @@ pub fn derive_session_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ecdh::EphemeralKeypair;
     use crate::frame::{FrameKind, MAX_WIRE_PAYLOAD};
 
     const SECRET: [u8; 32] = [0x42; 32];
+    const ECDH: [u8; 32] = [0x77; 32];
     const CN: [u8; 16] = [0x11; 16];
     const SN: [u8; 16] = [0x22; 16];
 
@@ -239,38 +257,65 @@ mod tests {
 
     fn client_and_server() -> (SessionCipher, SessionCipher) {
         (
-            derive_session_keys(&SECRET, &CN, &SN, Role::Client).expect("client keys"),
-            derive_session_keys(&SECRET, &CN, &SN, Role::Server).expect("server keys"),
+            derive_session_keys(&SECRET, &ECDH, &CN, &SN, Role::Client).expect("client keys"),
+            derive_session_keys(&SECRET, &ECDH, &CN, &SN, Role::Server).expect("server keys"),
         )
     }
 
-    /// Shared cross-language vector. Layout (little-endian lengths):
+    /// Shared cross-language v3 PFS vector. Layout (little-endian lengths):
     ///
     /// ```text
-    /// session_key[32] client_nonce[16] server_nonce[16] header[12]
-    /// plaintext_len:u32 plaintext[plaintext_len]
-    /// c2s_key[32] s2c_key[32] sealed_counter0_frame[12 + plaintext_len + 16]
+    /// session_key[32] cn[16] sn[16]
+    /// client_pub[65] server_pub[65] ecdh_shared_secret[32]
+    /// header[12] plaintext_len:u32 plaintext[plaintext_len]
+    /// client_proof[32] server_proof[32] c2s_key[32] s2c_key[32]
+    /// sealed_counter0_frame[12 + plaintext_len + 16]
     /// ```
     #[test]
-    fn golden_vector_matches_android() {
-        let raw = unhex(include_str!("../testdata/aead_session.hex").trim());
+    fn golden_v3_vector_matches_android() {
+        let raw = unhex(include_str!("../testdata/pfs_v3_session.hex").trim());
         let key: [u8; 32] = raw[0..32].try_into().expect("key");
         let cn: [u8; 16] = raw[32..48].try_into().expect("cn");
         let sn: [u8; 16] = raw[48..64].try_into().expect("sn");
-        let header: [u8; HEADER_LEN] = raw[64..76].try_into().expect("header");
-        let n = u32::from_le_bytes(raw[76..80].try_into().expect("len")) as usize;
-        let plaintext = &raw[80..80 + n];
-        let expected_c2s = &raw[80 + n..112 + n];
-        let expected_s2c = &raw[112 + n..144 + n];
-        let expected_frame = &raw[144 + n..];
+        let client_pub: [u8; 65] = raw[64..129].try_into().expect("client_pub");
+        let server_pub: [u8; 65] = raw[129..194].try_into().expect("server_pub");
+        let ecdh_shared: [u8; 32] = raw[194..226].try_into().expect("ecdh_shared");
+        let header: [u8; HEADER_LEN] = raw[226..238].try_into().expect("header");
+        let n = u32::from_le_bytes(raw[238..242].try_into().expect("len")) as usize;
+        let off = 242 + n;
+        let plaintext = &raw[242..off];
+        let expected_client_proof = &raw[off..off + 32];
+        let expected_server_proof = &raw[off + 32..off + 64];
+        let expected_c2s = &raw[off + 64..off + 96];
+        let expected_s2c = &raw[off + 96..off + 128];
+        let expected_frame = &raw[off + 128..];
 
-        let (c2s, s2c) = derive_directional_keys(&key, &cn, &sn).expect("hkdf");
+        // Also assert deterministic P-256 scalar derivation matches client_pub / server_pub / shared.
+        let c_kp = EphemeralKeypair::from_scalar_bytes(&[0x11; 32]).expect("client kp");
+        let s_kp = EphemeralKeypair::from_scalar_bytes(&[0x22; 32]).expect("server kp");
+        assert_eq!(c_kp.public_key_bytes(), &client_pub);
+        assert_eq!(s_kp.public_key_bytes(), &server_pub);
+        assert_eq!(c_kp.diffie_hellman(&server_pub).expect("c ecdh"), ecdh_shared);
+        assert_eq!(s_kp.diffie_hellman(&client_pub).expect("s ecdh"), ecdh_shared);
+
+        assert_eq!(
+            hex(&crate::auth::client_proof(&key, &cn, &sn, &client_pub, &server_pub).expect("cp")),
+            hex(expected_client_proof),
+            "client_proof"
+        );
+        assert_eq!(
+            hex(&crate::auth::server_proof(&key, &cn, &sn, &client_pub, &server_pub).expect("sp")),
+            hex(expected_server_proof),
+            "server_proof"
+        );
+
+        let (c2s, s2c) = derive_directional_keys(&key, &ecdh_shared, &cn, &sn).expect("hkdf");
         assert_eq!(hex(&c2s), hex(expected_c2s), "c2s key");
         assert_eq!(hex(&s2c), hex(expected_s2c), "s2c key");
         assert_ne!(c2s, s2c, "directional keys must differ");
 
-        let mut client = derive_session_keys(&key, &cn, &sn, Role::Client).expect("client");
-        let mut server = derive_session_keys(&key, &cn, &sn, Role::Server).expect("server");
+        let mut client = derive_session_keys(&key, &ecdh_shared, &cn, &sn, Role::Client).expect("client");
+        let mut server = derive_session_keys(&key, &ecdh_shared, &cn, &sn, Role::Server).expect("server");
 
         let frame = Frame {
             flags: header[2] & !FLAG_ENCRYPTED,
@@ -282,7 +327,6 @@ mod tests {
         assert_eq!(hex(&sealed), hex(expected_frame), "counter-0 c2s wire frame");
         assert_eq!(server.decrypt_frame(&header, &sealed[HEADER_LEN..]).expect("open"), frame);
 
-        // Counter 0 in the opposite direction authenticates with the s2c key.
         let reply = Frame::new(FrameKind::Push, 9, vec![7, 8, 9]);
         let sealed_reply = server.encrypt_frame(&reply).expect("seal reply");
         let reply_head: [u8; HEADER_LEN] = sealed_reply[..HEADER_LEN].try_into().expect("head");
@@ -387,11 +431,8 @@ mod tests {
         let head1: [u8; HEADER_LEN] = first[..HEADER_LEN].try_into().expect("head");
         let head2: [u8; HEADER_LEN] = second[..HEADER_LEN].try_into().expect("head");
         server.decrypt_frame(&head1, &first[HEADER_LEN..]).expect("first");
-        // Replaying the first frame now maps to counter 1, which fails authentication.
         assert_eq!(server.decrypt_frame(&head1, &first[HEADER_LEN..]), Err(ProtocolError::DecryptFailed));
-        // The second frame is still in order and succeeds.
         server.decrypt_frame(&head2, &second[HEADER_LEN..]).expect("second");
-        // Replaying it after consumption fails too.
         assert_eq!(server.decrypt_frame(&head2, &second[HEADER_LEN..]), Err(ProtocolError::DecryptFailed));
     }
 
@@ -400,21 +441,21 @@ mod tests {
         let (mut client, mut server) = client_and_server();
         let wire = client.encrypt_frame(&Frame::new(FrameKind::Push, 1, b"reflect".to_vec())).expect("seal");
         let head: [u8; HEADER_LEN] = wire[..HEADER_LEN].try_into().expect("head");
-        // Client's receive direction is s2c, so its own c2s frame must not open.
         assert_eq!(client.decrypt_frame(&head, &wire[HEADER_LEN..]), Err(ProtocolError::DecryptFailed));
-        // Feeding a server frame into the server's own receive direction fails the same way.
         let reply = server.encrypt_frame(&Frame::new(FrameKind::Push, 2, b"reply".to_vec())).expect("seal");
         let rhead: [u8; HEADER_LEN] = reply[..HEADER_LEN].try_into().expect("head");
         assert_eq!(server.decrypt_frame(&rhead, &reply[HEADER_LEN..]), Err(ProtocolError::DecryptFailed));
     }
 
     #[test]
-    fn wrong_key_is_rejected() {
-        let mut client = derive_session_keys(&SECRET, &CN, &SN, Role::Client).expect("client");
-        let mut other = derive_session_keys(&[0x43; 32], &CN, &SN, Role::Server).expect("other");
+    fn wrong_key_or_ecdh_is_rejected() {
+        let mut client = derive_session_keys(&SECRET, &ECDH, &CN, &SN, Role::Client).expect("client");
+        let mut other_secret = derive_session_keys(&[0x43; 32], &ECDH, &CN, &SN, Role::Server).expect("other");
+        let mut other_ecdh = derive_session_keys(&SECRET, &[0x78; 32], &CN, &SN, Role::Server).expect("other_ecdh");
         let wire = client.encrypt_frame(&Frame::new(FrameKind::Push, 1, b"x".to_vec())).expect("seal");
         let head: [u8; HEADER_LEN] = wire[..HEADER_LEN].try_into().expect("head");
-        assert_eq!(other.decrypt_frame(&head, &wire[HEADER_LEN..]), Err(ProtocolError::DecryptFailed));
+        assert_eq!(other_secret.decrypt_frame(&head, &wire[HEADER_LEN..]), Err(ProtocolError::DecryptFailed));
+        assert_eq!(other_ecdh.decrypt_frame(&head, &wire[HEADER_LEN..]), Err(ProtocolError::DecryptFailed));
     }
 
     #[test]

@@ -22,6 +22,8 @@ hkdf = "0.12"
 chacha20poly1305 = "0.10"
 zeroize = "1"
 getrandom = "0.2"
+p256 = { version = "0.13", features = ["ecdh"] }
+subtle = "2"
 conduit-protocol = { path = "crates/conduit-protocol" }
 conduit-transport = { path = "crates/conduit-transport" }
 

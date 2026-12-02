@@ -7,6 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.EOFException
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class ProtocolCodecTest {
     private val secret = "0123456789abcdef0123456789abcdef".toByteArray()
@@ -14,6 +17,9 @@ class ProtocolCodecTest {
     private val sn = ByteArray(16) { 2 }
 
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+
+    private fun unhex(s: String): ByteArray =
+        ByteArray(s.length / 2) { i -> s.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
 
     @Test
     fun goldenPingBytesMatchRust() {
@@ -51,48 +57,89 @@ class ProtocolCodecTest {
 
     @Test
     fun authProofsMatchRustGoldenVectors() {
-        assertEquals(
-            "c4b8d61df421a7b1375d6b25e832617dfe2d738fb9eba5bd3d8cc265f2c819e9",
-            hex(Auth.clientProof(secret, cn, sn)),
-        )
-        assertEquals(
-            "4e111e07fcec1f8b092160b6290303a394ce253432a7c6efbb15a140ee02a06d",
-            hex(Auth.serverProof(secret, cn, sn)),
-        )
+        val raw = unhex(File("../../crates/conduit-protocol/testdata/pfs_v3_session.hex").readText().trim())
+        val key = raw.copyOfRange(0, 32)
+        val cNonce = raw.copyOfRange(32, 48)
+        val sNonce = raw.copyOfRange(48, 64)
+        val clientPub = raw.copyOfRange(64, 129)
+        val serverPub = raw.copyOfRange(129, 194)
+        val plaintextLen = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(238)
+        val off = 242 + plaintextLen
+        val expectedCp = raw.copyOfRange(off, off + 32)
+        val expectedSp = raw.copyOfRange(off + 32, off + 64)
+
+        assertEquals(hex(expectedCp), hex(Auth.clientProof(key, cNonce, sNonce, clientPub, serverPub)))
+        assertEquals(hex(expectedSp), hex(Auth.serverProof(key, cNonce, sNonce, clientPub, serverPub)))
     }
 
-    private fun hello(version: Int = Auth.VERSION) =
-        Frame(FrameKind.AuthHello, 0, byteArrayOf(version.toByte()) + cn)
+    private fun hello(version: Int = Auth.VERSION, pubKey: ByteArray = EcdhP256.generateKeyPair().publicBytes) =
+        Frame(FrameKind.AuthHello, 0, byteArrayOf(version.toByte()) + cn + pubKey)
 
     @Test
     fun handshakeSucceedsAndProvesServerToClient() {
+        val clientKp = EcdhP256.generateKeyPair()
         val hs = ServerHandshake(secret, sn)
-        val challenge = hs.onHello(hello())
+        val challenge = hs.onHello(hello(pubKey = clientKp.publicBytes))
         assertEquals(FrameKind.AuthChallenge, challenge.kind)
-        assertArrayEquals(sn, challenge.payload)
-        val proof = Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF)
+        assertEquals(Auth.NONCE_LEN + EcdhP256.PUB_KEY_LEN, challenge.payload.size)
+        val srvNonce = challenge.payload.copyOfRange(0, Auth.NONCE_LEN)
+        val srvPub = challenge.payload.copyOfRange(Auth.NONCE_LEN, Auth.NONCE_LEN + EcdhP256.PUB_KEY_LEN)
+        assertArrayEquals(sn, srvNonce)
+
+        val proof = Frame(
+            FrameKind.AuthHello,
+            0,
+            Auth.clientProof(secret, cn, sn, clientKp.publicBytes, srvPub),
+            Auth.FLAG_PROOF,
+        )
         val result = hs.onProof(proof)
         assertEquals(FrameKind.AuthOk, result.reply.kind)
-        assertArrayEquals(Auth.serverProof(secret, cn, sn), result.reply.payload)
+        assertArrayEquals(Auth.serverProof(secret, cn, sn, clientKp.publicBytes, srvPub), result.reply.payload)
         result.aead.close()
+        clientKp.destroy()
     }
 
     @Test
-    fun handshakeRejectsWrongSecretAndBadVersion() {
+    fun handshakeRejectsWrongSecretBadVersionAndInvalidPublicKeys() {
+        val clientKp = EcdhP256.generateKeyPair()
         val hs = ServerHandshake(secret, sn)
-        hs.onHello(hello())
-        val bad = Frame(FrameKind.AuthHello, 0, Auth.clientProof("x".repeat(32).toByteArray(), cn, sn), Auth.FLAG_PROOF)
+        val ch = hs.onHello(hello(pubKey = clientKp.publicBytes))
+        val srvPub = ch.payload.copyOfRange(Auth.NONCE_LEN, ch.payload.size)
+        val bad = Frame(
+            FrameKind.AuthHello,
+            0,
+            Auth.clientProof("x".repeat(32).toByteArray(), cn, sn, clientKp.publicBytes, srvPub),
+            Auth.FLAG_PROOF,
+        )
         assertEquals(Auth.ERR_BAD_PROOF, assertThrows(AuthException::class.java) { hs.onProof(bad) }.code)
-        val v = assertThrows(AuthException::class.java) { ServerHandshake(secret, sn).onHello(hello(9)) }
-        assertEquals(Auth.ERR_BAD_VERSION, v.code)
+
+        // Old v1/v2 clients send 17-byte AUTH_HELLO and must still receive ERR_BAD_VERSION.
+        for (oldVer in intArrayOf(1, 2, 9)) {
+            val v = assertThrows(AuthException::class.java) {
+                ServerHandshake(secret, sn).onHello(Frame(FrameKind.AuthHello, 0, byteArrayOf(oldVer.toByte()) + cn))
+            }
+            assertEquals(Auth.ERR_BAD_VERSION, v.code)
+        }
+
+        // Invalid public keys: wrong prefix, off-curve, zero point, truncated.
+        val badPrefix = clientKp.publicBytes.copyOf().also { it[0] = 0x02 }
+        val offCurve = ByteArray(65).also { it[0] = 0x04; it[32] = 1; it[64] = 1 }
+        val zeroPoint = ByteArray(65).also { it[0] = 0x04 }
+        for (badPub in listOf(badPrefix, offCurve, zeroPoint, clientKp.publicBytes.copyOf(33))) {
+            val e = assertThrows(AuthException::class.java) {
+                ServerHandshake(secret, sn).onHello(hello(pubKey = badPub))
+            }
+            assertEquals(Auth.ERR_MALFORMED, e.code)
+        }
         assertThrows(AuthException::class.java) { ServerHandshake(secret, sn).onProof(bad) }
+        clientKp.destroy()
     }
 
     @Test
     fun helloBodyMatchesRustGolden() {
         val body = Rpc.encodeHello(35, "0.1.0", "V2401")
         assertArrayEquals(
-            byteArrayOf(2, 35, 0, 0, 0, 5, 0, '0'.code.toByte(), '.'.code.toByte(), '1'.code.toByte(), '.'.code.toByte(),
+            byteArrayOf(3, 35, 0, 0, 0, 5, 0, '0'.code.toByte(), '.'.code.toByte(), '1'.code.toByte(), '.'.code.toByte(),
                 '0'.code.toByte(), 5, 0, 'V'.code.toByte(), '2'.code.toByte(), '4'.code.toByte(), '0'.code.toByte(), '1'.code.toByte()),
             body,
         )

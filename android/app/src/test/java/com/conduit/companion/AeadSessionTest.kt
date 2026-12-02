@@ -11,9 +11,11 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Arrays
 
 class AeadSessionTest {
     private val secret = ByteArray(32) { it.toByte() }
+    private val ecdh = ByteArray(32) { 0x77 }
     private val cn = ByteArray(16) { 0x11 }
     private val sn = ByteArray(16) { 0x22 }
 
@@ -24,34 +26,57 @@ class AeadSessionTest {
         return ByteArray(s.length / 2) { i -> s.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
     }
 
-    private fun session(role: AeadRole) = AeadSession.derive(secret, cn, sn, role)
+    private fun session(role: AeadRole) = AeadSession.derive(secret, ecdh, cn, sn, role)
 
     private fun headerOf(wire: ByteArray) = wire.copyOfRange(0, ProtocolCodec.HEADER_LEN)
     private fun payloadOf(wire: ByteArray) = wire.copyOfRange(ProtocolCodec.HEADER_LEN, wire.size)
 
     private fun open(session: AeadSession, wire: ByteArray) = session.openFrame(headerOf(wire), payloadOf(wire))
 
-    /** Same vector the Rust `aead::tests::golden_vector_matches_android` test checks. */
+    /** Same v3 PFS vector the Rust `aead::tests::golden_v3_vector_matches_android` test checks. */
     @Test
-    fun goldenVectorMatchesRust() {
-        val raw = unhex(File("../../crates/conduit-protocol/testdata/aead_session.hex").readText().trim())
+    fun goldenV3VectorMatchesRust() {
+        val raw = unhex(File("../../crates/conduit-protocol/testdata/pfs_v3_session.hex").readText().trim())
         val key = raw.copyOfRange(0, 32)
         val clientNonce = raw.copyOfRange(32, 48)
         val serverNonce = raw.copyOfRange(48, 64)
-        val header = raw.copyOfRange(64, 76)
-        val plaintextLen = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(76)
-        val plaintext = raw.copyOfRange(80, 80 + plaintextLen)
-        val expectedC2s = raw.copyOfRange(80 + plaintextLen, 112 + plaintextLen)
-        val expectedS2c = raw.copyOfRange(112 + plaintextLen, 144 + plaintextLen)
-        val expectedFrame = raw.copyOfRange(144 + plaintextLen, raw.size)
+        val clientPub = raw.copyOfRange(64, 129)
+        val serverPub = raw.copyOfRange(129, 194)
+        val ecdhShared = raw.copyOfRange(194, 226)
+        val header = raw.copyOfRange(226, 238)
+        val plaintextLen = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(238)
+        val off = 242 + plaintextLen
+        val plaintext = raw.copyOfRange(242, off)
+        val expectedClientProof = raw.copyOfRange(off, off + 32)
+        val expectedServerProof = raw.copyOfRange(off + 32, off + 64)
+        val expectedC2s = raw.copyOfRange(off + 64, off + 96)
+        val expectedS2c = raw.copyOfRange(off + 96, off + 128)
+        val expectedFrame = raw.copyOfRange(off + 128, raw.size)
 
-        val (c2s, s2c) = AeadSession.deriveDirectionalKeys(key, clientNonce, serverNonce)
+        // Verify JCA P-256 ECDH with deterministic scalars [0x11; 32] & [0x22; 32] matches Rust bit-for-bit.
+        val cPriv = EcdhP256.privateKeyFromScalar(ByteArray(32) { 0x11 })
+        val sPriv = EcdhP256.privateKeyFromScalar(ByteArray(32) { 0x22 })
+        val cDerivedShared = EcdhP256.agree(cPriv, serverPub)
+        val sDerivedShared = EcdhP256.agree(sPriv, clientPub)
+        assertEquals(hex(ecdhShared), hex(cDerivedShared))
+        assertEquals(hex(ecdhShared), hex(sDerivedShared))
+
+        assertEquals(
+            hex(expectedClientProof),
+            hex(Auth.clientProof(key, clientNonce, serverNonce, clientPub, serverPub)),
+        )
+        assertEquals(
+            hex(expectedServerProof),
+            hex(Auth.serverProof(key, clientNonce, serverNonce, clientPub, serverPub)),
+        )
+
+        val (c2s, s2c) = AeadSession.deriveDirectionalKeys(key, ecdhShared, clientNonce, serverNonce)
         assertEquals(hex(expectedC2s), hex(c2s))
         assertEquals(hex(expectedS2c), hex(s2c))
         assertFalse(c2s.contentEquals(s2c))
 
-        val client = AeadSession.derive(key, clientNonce, serverNonce, AeadRole.CLIENT)
-        val server = AeadSession.derive(key, clientNonce, serverNonce, AeadRole.SERVER)
+        val client = AeadSession.derive(key, ecdhShared, clientNonce, serverNonce, AeadRole.CLIENT)
+        val server = AeadSession.derive(key, ecdhShared, clientNonce, serverNonce, AeadRole.SERVER)
         try {
             val kind = FrameKind.fromCode(header[3].toInt() and 0xFF)
             val streamId =
@@ -179,7 +204,7 @@ class AeadSessionTest {
         assertThrows(ProtocolException::class.java) { session.open(header, ByteArray(AeadSession.TAG_LEN)) }
     }
 
-    /** Full CompanionSession integration: encrypted PING/PONG, then a tampered frame drops it. */
+    /** Full CompanionSession integration: encrypted PING/PONG over v3 PFS, then a tampered frame drops it. */
     @Test
     fun companionSessionSpeaksEncryptedFramesAndDropsOnTamper() {
         val helloBody = Rpc.encodeHello(35, "0.1.0", "Test")
@@ -189,25 +214,33 @@ class AeadSessionTest {
                 client.soTimeout = 5_000
                 srv.accept().use { server ->
                     val session = CompanionSession(
-                        secret, server.getInputStream(), server.getOutputStream(), helloBody, { sn },
+                        secret.copyOf(), server.getInputStream(), server.getOutputStream(), helloBody, { sn },
                     )
                     val thread = Thread { runCatching { session.run() } }.apply {
                         isDaemon = true
                         start()
                     }
 
+                    val clientKp = EcdhP256.generateKeyPair()
                     ProtocolCodec.writeFrame(
                         client.getOutputStream(),
-                        Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn),
+                        Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn + clientKp.publicBytes),
                     )
-                    assertEquals(FrameKind.AuthChallenge, ProtocolCodec.readFrame(client.getInputStream()).kind)
+                    val ch = ProtocolCodec.readFrame(client.getInputStream())
+                    assertEquals(FrameKind.AuthChallenge, ch.kind)
+                    val srvNonce = ch.payload.copyOfRange(0, Auth.NONCE_LEN)
+                    val srvPub = ch.payload.copyOfRange(Auth.NONCE_LEN, Auth.NONCE_LEN + EcdhP256.PUB_KEY_LEN)
+
                     ProtocolCodec.writeFrame(
                         client.getOutputStream(),
-                        Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF),
+                        Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, srvNonce, clientKp.publicBytes, srvPub), Auth.FLAG_PROOF),
                     )
                     assertEquals(FrameKind.AuthOk, ProtocolCodec.readFrame(client.getInputStream()).kind)
 
-                    AeadSession.derive(secret, cn, sn, AeadRole.CLIENT).use { aead ->
+                    val shared = EcdhP256.agree(clientKp.privateKey, srvPub)
+                    AeadSession.derive(secret, shared, cn, srvNonce, AeadRole.CLIENT).use { aead ->
+                        Arrays.fill(shared, 0)
+                        clientKp.destroy()
                         ProtocolCodec.writeEncrypted(client.getOutputStream(), aead, Frame(FrameKind.Ping, 42))
                         val pong = ProtocolCodec.readEncrypted(client.getInputStream(), aead)
                         assertEquals(FrameKind.Pong, pong.kind)

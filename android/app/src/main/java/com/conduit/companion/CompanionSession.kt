@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Arrays
 import java.util.concurrent.LinkedBlockingQueue
 
 /**
@@ -22,6 +23,7 @@ class CompanionSession(
     private val helloBody: ByteArray,
     private val nonce: () -> ByteArray,
     private val onAuthenticated: (CompanionSession) -> Unit = {},
+    private val onPostAuthSocketReady: () -> Unit = {},
     private val backend: NotificationBackend = NotificationBackend.Unavailable,
     private val vfs: VfsBackend = VfsBackend.Unavailable,
     private val device: DeviceBackend = DeviceBackend.Unavailable,
@@ -58,6 +60,7 @@ class CompanionSession(
                 aead = session
             }
             authenticated = true
+            onPostAuthSocketReady()
             onAuthenticated(this)
             worker.start()
             while (!closed) {
@@ -154,6 +157,9 @@ class CompanionSession(
         } catch (e: ProtocolException) {
             runCatching { writePlain(Auth.errFrame(Auth.ERR_MALFORMED)) }
             throw e
+        } finally {
+            hs.destroy()
+            Arrays.fill(secret, 0)
         }
     }
 

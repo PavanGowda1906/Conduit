@@ -5,6 +5,7 @@
 //! decoded here, echoes of Mac -> phone writes are dropped by [`ClipboardEchoGuard`], and the rest
 //! are broadcast as [`ClipboardPushEvent`]s. Clipboard content is never logged or written to disk.
 
+use crate::config::TransportRoute;
 use crate::hooks::valid_package;
 use crate::manager::TransportHandle;
 use crate::state::{Backoff, ConnectionState};
@@ -318,31 +319,62 @@ impl Default for SupervisorConfig {
     }
 }
 
-fn wanted(st: &watch::Receiver<ConnectionState>, en: &watch::Receiver<bool>) -> bool {
-    *st.borrow() == ConnectionState::Active && *en.borrow()
+fn wanted(
+    st: &watch::Receiver<ConnectionState>,
+    en: &watch::Receiver<bool>,
+    route: Option<&watch::Receiver<Option<TransportRoute>>>,
+) -> bool {
+    let usb_ok = match route {
+        Some(r) => *r.borrow() == Some(TransportRoute::UsbLoopback),
+        None => true,
+    };
+    *st.borrow() == ConnectionState::Active && *en.borrow() && usb_ok
 }
 
-/// Waits for either input to change; `false` once a sender is gone.
-async fn changed(st: &mut watch::Receiver<ConnectionState>, en: &mut watch::Receiver<bool>) -> bool {
-    tokio::select! {
-        r = st.changed() => r.is_ok(),
-        r = en.changed() => r.is_ok(),
+/// Waits for any input to change; `false` once a sender is gone.
+async fn changed(
+    st: &mut watch::Receiver<ConnectionState>,
+    en: &mut watch::Receiver<bool>,
+    route: &mut Option<watch::Receiver<Option<TransportRoute>>>,
+) -> bool {
+    match route {
+        Some(r) => tokio::select! {
+            res = st.changed() => res.is_ok(),
+            res = en.changed() => res.is_ok(),
+            res = r.changed() => res.is_ok(),
+        },
+        None => tokio::select! {
+            res = st.changed() => res.is_ok(),
+            res = en.changed() => res.is_ok(),
+        },
     }
 }
 
-/// Keeps the agent running exactly while the tunnel is `Active` and Auto-Sync is on. Leaving that
-/// condition drops the session at once (stdin closed, process killed); an unexpected exit is
-/// retried with bounded exponential backoff.
+/// Keeps the agent running while `Active` and Auto-Sync is on (ignoring route). Used by unit tests.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) async fn supervise(
+    st: watch::Receiver<ConnectionState>,
+    en: watch::Receiver<bool>,
+    watcher: ShellClipboardWatcher,
+    cfg: SupervisorConfig,
+) {
+    supervise_with_route(st, en, None, watcher, cfg).await;
+}
+
+/// Keeps the agent running exactly while the tunnel is `Active`, Auto-Sync is on, and the active
+/// route is USB loopback (suspended on LAN TCP where ADB `app_process` is unreachable).
+pub(crate) async fn supervise_with_route(
     mut st: watch::Receiver<ConnectionState>,
     mut en: watch::Receiver<bool>,
+    mut route: Option<watch::Receiver<Option<TransportRoute>>>,
     watcher: ShellClipboardWatcher,
     cfg: SupervisorConfig,
 ) {
     let mut backoff = Backoff::new(cfg.backoff_min, cfg.backoff_max);
     loop {
-        while !wanted(&st, &en) {
-            if !changed(&mut st, &mut en).await {
+        while !wanted(&st, &en, route.as_ref()) {
+            if !changed(&mut st, &mut en, &mut route).await {
                 return;
             }
         }
@@ -353,11 +385,11 @@ pub(crate) async fn supervise(
             loop {
                 tokio::select! {
                     _ = &mut session => break true,
-                    alive = changed(&mut st, &mut en) => {
+                    alive = changed(&mut st, &mut en, &mut route) => {
                         if !alive {
                             return;
                         }
-                        if !wanted(&st, &en) {
+                        if !wanted(&st, &en, route.as_ref()) {
                             break false;
                         }
                     }
@@ -376,11 +408,11 @@ pub(crate) async fn supervise(
         loop {
             tokio::select! {
                 _ = &mut sleep => break,
-                alive = changed(&mut st, &mut en) => {
+                alive = changed(&mut st, &mut en, &mut route) => {
                     if !alive {
                         return;
                     }
-                    if !wanted(&st, &en) {
+                    if !wanted(&st, &en, route.as_ref()) {
                         break;
                     }
                 }

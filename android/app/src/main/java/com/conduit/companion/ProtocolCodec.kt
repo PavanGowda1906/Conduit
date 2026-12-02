@@ -8,6 +8,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.Arrays
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -16,7 +17,8 @@ class ProtocolException(message: String) : IOException(message)
 
 enum class FrameKind(val code: Int) {
     AuthHello(1), AuthChallenge(2), AuthOk(3), AuthErr(4),
-    Ping(5), Pong(6), RpcRequest(7), RpcResponse(8), Push(9);
+    Ping(5), Pong(6), RpcRequest(7), RpcResponse(8), Push(9),
+    PairHello(10), PairChallenge(11), PairConfirm(12), PairOk(13), PairErr(14);
 
     companion object {
         fun fromCode(code: Int): FrameKind =
@@ -145,10 +147,10 @@ object ProtocolCodec {
     }
 }
 
-/** Server side of the mutual challenge-response handshake (see Rust `auth.rs`). */
+/** Server side of the v3 mutual challenge-response + P-256 PFS handshake (see Rust `auth.rs`). */
 object Auth {
-    /** Bumped to 2 when post-auth AEAD encryption became mandatory. */
-    const val VERSION = 2
+    /** Bumped to 3 for ephemeral P-256 ECDH PFS and transcript-bound HMAC proofs. */
+    const val VERSION = 3
     const val NONCE_LEN = 16
     const val MAC_LEN = 32
     const val FLAG_PROOF = 0x01
@@ -157,59 +159,111 @@ object Auth {
     const val ERR_BAD_PROOF = 2
     const val ERR_MALFORMED = 3
 
-    private val CTX_C2S = "conduit-c2s".toByteArray(StandardCharsets.US_ASCII)
-    private val CTX_S2C = "conduit-s2c".toByteArray(StandardCharsets.US_ASCII)
+    private val CTX_C2S = "conduit-v3-c2s".toByteArray(StandardCharsets.US_ASCII)
+    private val CTX_S2C = "conduit-v3-s2c".toByteArray(StandardCharsets.US_ASCII)
 
-    private fun mac(secret: ByteArray, ctx: ByteArray, cn: ByteArray, sn: ByteArray): ByteArray {
+    private fun mac(
+        secret: ByteArray,
+        ctx: ByteArray,
+        cn: ByteArray,
+        sn: ByteArray,
+        clientPub: ByteArray,
+        serverPub: ByteArray,
+    ): ByteArray {
         val m = Mac.getInstance("HmacSHA256")
         m.init(SecretKeySpec(secret, "HmacSHA256"))
         m.update(ctx)
         m.update(cn)
         m.update(sn)
+        m.update(clientPub)
+        m.update(serverPub)
         return m.doFinal()
     }
 
-    fun clientProof(secret: ByteArray, cn: ByteArray, sn: ByteArray) = mac(secret, CTX_C2S, cn, sn)
-    fun serverProof(secret: ByteArray, cn: ByteArray, sn: ByteArray) = mac(secret, CTX_S2C, cn, sn)
+    fun clientProof(
+        secret: ByteArray,
+        cn: ByteArray,
+        sn: ByteArray,
+        clientPub: ByteArray,
+        serverPub: ByteArray,
+    ) = mac(secret, CTX_C2S, cn, sn, clientPub, serverPub)
+
+    fun serverProof(
+        secret: ByteArray,
+        cn: ByteArray,
+        sn: ByteArray,
+        clientPub: ByteArray,
+        serverPub: ByteArray,
+    ) = mac(secret, CTX_S2C, cn, sn, clientPub, serverPub)
 
     fun errFrame(code: Int) = Frame(FrameKind.AuthErr, 0, byteArrayOf(code.toByte()))
 }
 
 class ServerAuthResult(val reply: Frame, val aead: AeadSession)
 
-class ServerHandshake(private val secret: ByteArray, private val serverNonce: ByteArray) {
+class ServerHandshake(
+    private val secret: ByteArray,
+    private val serverNonce: ByteArray,
+    private val ephemeral: EcdhP256.KeyPair = EcdhP256.generateKeyPair(),
+) {
     private var clientNonce: ByteArray? = null
+    private var clientPubBytes: ByteArray? = null
 
     init {
         require(secret.size >= Auth.MIN_SECRET_LEN) { "session secret too short" }
         require(serverNonce.size == Auth.NONCE_LEN) { "bad nonce" }
     }
 
-    /** Returns the AUTH_CHALLENGE frame. */
+    /** Returns the AUTH_CHALLENGE frame (`server_nonce[16] || server_pub[65]`). */
     fun onHello(frame: Frame): Frame {
         if (frame.kind != FrameKind.AuthHello || frame.flags and Auth.FLAG_PROOF != 0) {
             throw AuthException(Auth.ERR_MALFORMED, "unexpected frame")
         }
-        if (frame.payload.size != 1 + Auth.NONCE_LEN) throw AuthException(Auth.ERR_MALFORMED, "bad hello")
+        if (frame.payload.isEmpty()) throw AuthException(Auth.ERR_MALFORMED, "bad hello")
         val version = frame.payload[0].toInt() and 0xFF
         if (version != Auth.VERSION) throw AuthException(Auth.ERR_BAD_VERSION, "unsupported version $version")
-        clientNonce = frame.payload.copyOfRange(1, 1 + Auth.NONCE_LEN)
-        return Frame(FrameKind.AuthChallenge, 0, serverNonce)
+        if (frame.payload.size != 1 + Auth.NONCE_LEN + EcdhP256.PUB_KEY_LEN) {
+            throw AuthException(Auth.ERR_MALFORMED, "bad hello")
+        }
+        val cn = frame.payload.copyOfRange(1, 1 + Auth.NONCE_LEN)
+        val cPub = frame.payload.copyOfRange(1 + Auth.NONCE_LEN, 1 + Auth.NONCE_LEN + EcdhP256.PUB_KEY_LEN)
+        try {
+            EcdhP256.validateAndDecodePublicKey(cPub)
+        } catch (_: ProtocolException) {
+            throw AuthException(Auth.ERR_MALFORMED, "invalid client public key")
+        }
+        clientNonce = cn
+        clientPubBytes = cPub
+        return Frame(FrameKind.AuthChallenge, 0, serverNonce + ephemeral.publicBytes)
     }
 
-    /** Verifies the client proof in constant time; returns AUTH_OK plus the AEAD session. */
+    /** Verifies the client proof in constant time; returns AUTH_OK plus the forward-secret AEAD session. */
     fun onProof(frame: Frame): ServerAuthResult {
         val cn = clientNonce
-        if (cn == null || frame.kind != FrameKind.AuthHello || frame.flags and Auth.FLAG_PROOF == 0) {
+        val cPub = clientPubBytes
+        if (cn == null || cPub == null || frame.kind != FrameKind.AuthHello || frame.flags and Auth.FLAG_PROOF == 0) {
             throw AuthException(Auth.ERR_MALFORMED, "unexpected frame")
         }
         if (frame.payload.size != Auth.MAC_LEN) throw AuthException(Auth.ERR_MALFORMED, "bad proof")
-        val expected = Auth.clientProof(secret, cn, serverNonce)
+        val expected = Auth.clientProof(secret, cn, serverNonce, cPub, ephemeral.publicBytes)
         if (!MessageDigest.isEqual(expected, frame.payload)) throw AuthException(Auth.ERR_BAD_PROOF, "bad proof")
-        return ServerAuthResult(
-            Frame(FrameKind.AuthOk, 0, Auth.serverProof(secret, cn, serverNonce)),
-            AeadSession.derive(secret, cn, serverNonce, AeadRole.SERVER),
-        )
+        val shared = EcdhP256.agree(ephemeral.privateKey, cPub)
+        return try {
+            val aead = AeadSession.derive(secret, shared, cn, serverNonce, AeadRole.SERVER)
+            val ok = Frame(
+                FrameKind.AuthOk,
+                0,
+                Auth.serverProof(secret, cn, serverNonce, cPub, ephemeral.publicBytes),
+            )
+            ServerAuthResult(ok, aead)
+        } finally {
+            Arrays.fill(shared, 0)
+            ephemeral.destroy()
+        }
+    }
+
+    fun destroy() {
+        ephemeral.destroy()
     }
 }
 

@@ -66,7 +66,7 @@ class CompanionSessionTest {
         client = Socket(lo, server.localPort).apply { soTimeout = 5_000 }
         serverSide = server.accept()
         session = CompanionSession(
-            secret, serverSide.getInputStream(), serverSide.getOutputStream(), helloBody, { sn },
+            secret.copyOf(), serverSide.getInputStream(), serverSide.getOutputStream(), helloBody, { sn },
             backend = backend,
             vfs = vfs,
         )
@@ -96,13 +96,20 @@ class CompanionSessionTest {
     }
 
     private fun authenticate() {
-        send(Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn))
-        assertEquals(FrameKind.AuthChallenge, recv().kind)
-        send(Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF))
+        val kp = EcdhP256.generateKeyPair()
+        send(Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn + kp.publicBytes))
+        val ch = recv()
+        assertEquals(FrameKind.AuthChallenge, ch.kind)
+        val srvNonce = ch.payload.copyOfRange(0, Auth.NONCE_LEN)
+        val srvPub = ch.payload.copyOfRange(Auth.NONCE_LEN, ch.payload.size)
+        send(Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, srvNonce, kp.publicBytes, srvPub), Auth.FLAG_PROOF))
         val ok = recv()
         assertEquals(FrameKind.AuthOk, ok.kind)
-        assertArrayEquals(Auth.serverProof(secret, cn, sn), ok.payload)
-        clientAead = AeadSession.derive(secret, cn, sn, AeadRole.CLIENT)
+        assertArrayEquals(Auth.serverProof(secret, cn, srvNonce, kp.publicBytes, srvPub), ok.payload)
+        val shared = EcdhP256.agree(kp.privateKey, srvPub)
+        clientAead = AeadSession.derive(secret, shared, cn, srvNonce, AeadRole.CLIENT)
+        java.util.Arrays.fill(shared, 0)
+        kp.destroy()
     }
 
     @Test
@@ -133,9 +140,12 @@ class CompanionSessionTest {
 
     @Test
     fun wrongSecretGetsAuthErrAndClose() {
-        send(Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn))
-        recv()
-        send(Frame(FrameKind.AuthHello, 0, Auth.clientProof(ByteArray(32) { 9 }, cn, sn), Auth.FLAG_PROOF))
+        val kp = EcdhP256.generateKeyPair()
+        send(Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn + kp.publicBytes))
+        val ch = recv()
+        val srvPub = ch.payload.copyOfRange(Auth.NONCE_LEN, ch.payload.size)
+        send(Frame(FrameKind.AuthHello, 0, Auth.clientProof(ByteArray(32) { 9 }, cn, sn, kp.publicBytes, srvPub), Auth.FLAG_PROOF))
+        kp.destroy()
         val err = recv()
         assertEquals(FrameKind.AuthErr, err.kind)
         assertEquals(Auth.ERR_BAD_PROOF, err.payload[0].toInt())
@@ -226,13 +236,18 @@ class CompanionSessionTest {
             Socket(lo, srv.localPort).use { c ->
                 c.soTimeout = 5_000
                 srv.accept().use { s ->
-                    val plain = CompanionSession(secret, s.getInputStream(), s.getOutputStream(), helloBody, { sn })
+                    val plain = CompanionSession(secret.copyOf(), s.getInputStream(), s.getOutputStream(), helloBody, { sn })
                     Thread { runCatching { plain.run() } }.apply { isDaemon = true; start() }
-                    ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn))
+                    val kp = EcdhP256.generateKeyPair()
+                    ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn + kp.publicBytes))
+                    val ch = ProtocolCodec.readFrame(c.getInputStream())
+                    val srvPub = ch.payload.copyOfRange(Auth.NONCE_LEN, ch.payload.size)
+                    ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn, kp.publicBytes, srvPub), Auth.FLAG_PROOF))
                     ProtocolCodec.readFrame(c.getInputStream())
-                    ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.AuthHello, 0, Auth.clientProof(secret, cn, sn), Auth.FLAG_PROOF))
-                    ProtocolCodec.readFrame(c.getInputStream())
-                    AeadSession.derive(secret, cn, sn, AeadRole.CLIENT).use { aead ->
+                    val shared = EcdhP256.agree(kp.privateKey, srvPub)
+                    AeadSession.derive(secret, shared, cn, sn, AeadRole.CLIENT).use { aead ->
+                        java.util.Arrays.fill(shared, 0)
+                        kp.destroy()
                         ProtocolCodec.writeEncrypted(
                             c.getOutputStream(), aead,
                             Frame(FrameKind.RpcRequest, 9, str("notif.dismiss") + str("k")),

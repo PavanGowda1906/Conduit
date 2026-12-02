@@ -89,16 +89,17 @@ mod tests {
     use conduit_protocol::{derive_session_keys, FrameKind, Role, MAX_PAYLOAD};
 
     const SECRET: [u8; 32] = [7; 32];
+    const ECDH: [u8; 32] = [9; 32];
     const CN: [u8; 16] = [1; 16];
     const SN: [u8; 16] = [2; 16];
 
     #[tokio::test]
     async fn encrypted_roundtrip_and_tamper_detection() {
         let (mut writer, mut reader) = tokio::io::duplex(64);
-        let (mut send, _client_recv) = derive_session_keys(&SECRET, &CN, &SN, Role::Client)
+        let (mut send, _client_recv) = derive_session_keys(&SECRET, &ECDH, &CN, &SN, Role::Client)
             .expect("client")
             .split();
-        let (_server_send, mut recv) = derive_session_keys(&SECRET, &CN, &SN, Role::Server)
+        let (_server_send, mut recv) = derive_session_keys(&SECRET, &ECDH, &CN, &SN, Role::Server)
             .expect("server")
             .split();
         write_encrypted_frame(&mut writer, &mut send, &Frame::new(FrameKind::Push, 3, b"hi".to_vec()))
