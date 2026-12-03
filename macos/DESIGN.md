@@ -98,13 +98,16 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
 ## 5. Shape, Spacing & Component Geometry
 
 - **Window:** Min `960 × 640`, default `1120 × 740`, `titlebarAppearsTransparent = true`, `fullSizeContentView`, autosave `"ConduitWorkspaceFrame"`.
-- **Navigation Rail:**
-  - Compact width: `84pt` (`surfaceContainerLow`), top inset clear of macOS traffic lights, app mark at top, 6 stacked destinations (`56 × 32pt` capsule pill with `matchedGeometryEffect` + filled icon when active), live battery/connection pill pinned at bottom, collapse/expand toggle (`84pt <-> 216pt`).
+- **Floating Navigation Pill (`PixelFloatingNavPill`):**
+  - Centered `surfaceContainerHigh` capsule `18pt` above the bottom edge, 1px `outlineVariant @ 0.28` stroke, soft tonal shadow; content scrolls underneath it.
+  - 6 destinations (`⌘1`–`⌘6`): the active one is a gliding `primaryContainer` capsule (`matchedGeometryEffect`, `defaultSpatial`) with filled icon + label; inactive ones are `44pt` icon targets with hover circles and tooltips. Alerts shows a live unread badge (`fastSpatial`).
+  - Detached companion status pill (`10pt` gap): connection dot + `USB · 88%` / `Wi-Fi · 88%` / `Offline`; click toggles Connect / Disconnect or opens QR pairing.
+  - Screens keep `PixelLayout.floatingNavClearance` (`88pt`) of bottom inset; FABs and the Alerts bottom bar sit above it.
 - **Quick Controls Tile (`PixelQuickTile`):**
   - Height `68pt` (comfortable click target), horizontal icon circle (`40pt`) + title + live subtitle.
   - Inactive: `surfaceContainerHigh`, `28pt` stadium radius, outlined icon.
   - Active: `primaryContainer`, `onPrimaryContainer` text/icon, morphed `20pt` squircle radius, filled icon.
-  - Tactile press: `0.97` scale.
+  - Tactile press: `0.96` scale with Force Touch tap; corner morph on `fastSpatial`, fill on `defaultEffects`.
 - **Segmented Group (`PixelSegmentedGroup` / `PixelGroupRow`):**
   - `24pt` outer corners (top of first row, bottom of last row), `6pt` inner corners, `2pt` gap between rows, `surfaceContainerHigh` (or `surfaceContainer`) fill.
 - **Switches (`PixelSwitch`):**
@@ -112,7 +115,7 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
 - **Sliders (`PixelSlider`):**
   - `16pt` thick pill track (`primaryContainer` active fill / `surfaceContainerHighest` remaining track), subtle stop dots, vertical pill handle (`6 × 28pt` with gap notch).
 - **Squiggly Media Progress (`PixelSquigglyProgress`):**
-  - `TimelineView(.animation)` driven only when `isPlaying == true` (zero frames/CPU when paused); sine wave morphs smoothly to a straight horizontal line on pause.
+  - `Canvas` inside `TimelineView(.animation)`; phase comes from wall-clock time only. On pause the amplitude decays to a flat line, then the timeline pauses. Also paused while the Workspace window is hidden; oscillation freezes under Reduce Motion.
 - **Chips & FAB (`PixelFilterChip`, `PixelFAB`):**
   - Stadium filter chips (`36pt` height, checkmark icon on selection, `primaryContainer` when selected, `surfaceContainer` / `surfaceContainerHigh` when resting).
   - `PixelFAB`: `16pt` squircle `primaryContainer` floating button with `onPrimaryContainer` icon & bold label.
@@ -121,9 +124,27 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
 
 ---
 
-## 6. Motion (`PixelMotion`)
+## 6. Motion (`PixelMotion`, `MotionTokens`)
 
-- `spatial`: `Animation.spring(response: 0.36, dampingFraction: 0.78)` (rail pill, tile corner morph, panel resize)
-- `effects`: `Animation.spring(response: 0.24, dampingFraction: 0.96)` (color shifts, opacity, switch check fade)
-- `bouncy`: `Animation.spring(response: 0.42, dampingFraction: 0.68)` (play/pause morph, FAB press)
-- Respects `NSWorkspace.shared.accessibilityDisplayShouldReduceMotion` by substituting fast non-bouncy fades (`easeOut(duration: 0.14)`).
+Springs are `interpolatingSpring(mass: 1, stiffness: k, damping: c)` with `c = 2 * zeta * sqrt(k)` (math lives in `Helpers/MotionMath.swift`, unit-tested).
+
+| Token | k | zeta | c | Used for |
+|---|---|---|---|---|
+| `fastSpatial` | 800 | 0.6 | 33.9 | Tile morph, switch thumb, chips, pill expansion, play/pause morph |
+| `defaultSpatial` | 380 | 0.8 | 31.2 | Nav pill glide, alert insertion/recoil, FAB appear, rolling digits |
+| `slowSpatial` | 200 | 0.8 | 22.6 | Tab content transitions |
+| `fastEffects` | 3800 | 1.0 | 123.3 | Hover overlays, outlined <-> filled icons |
+| `defaultEffects` | 1600 | 1.0 | 80.0 | Active fills, Monet palette transitions, Privacy Blur |
+| `slowEffects` | 800 | 1.0 | 56.6 | Album-art scrim cross-fades |
+
+- Reduce Motion: spatial tokens become critically damped, continuous animations freeze.
+- `DisplayRefreshObserver` tracks the Workspace window's screen `maximumFramesPerSecond`, Reduce Motion, and window visibility. AppKit panels (`FloatingToastController`, `ScreenshotPreviewPanel`, `PairingQRPanel`) enter/exit with `CASpringAnimation` using `CAFrameRateRange(minimum: 60, maximum: maxFPS, preferred: maxFPS)` for their own screen.
+- No frame-counted timers: continuous animation is wall-clock driven and pauses when the Workspace closes to the menu bar.
+
+## 7. Themes (`PixelThemeStore`)
+
+- **Dynamic color** (Settings → Wallpaper & Style): Off, Wallpaper (Mac desktop picture), Phone (Material You palette over `theme.get` / `telemetry.theme`, Android 12+), Now Playing (album art). When the source has nothing to offer, the static theme shows.
+- **Static / fallback theme:** the 5 Monet seeds, ~800 terminal themes bundled from Ghostty (`Resources/Themes/terminal-themes.json`, regenerate with `scripts/import-ghostty-themes.py`), or user theme files.
+- **User themes:** `~/.config/conduit/themes`, `~/.config/ghostty/themes` and pywal's `~/.cache/wal/colors.json`, watched with kernel file events and re-applied live. Parsers (Ghostty, kitty, Alacritty, pywal, base16/base24, Xresources, iTerm2, Windows Terminal) and the role mapping live in `Helpers/` and are unit-tested.
+- Terminal themes set their own light/dark mode from the background; the accent comes from one of their ANSI hues (Auto prefers blue).
+

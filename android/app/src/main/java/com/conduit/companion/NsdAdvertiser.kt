@@ -62,6 +62,12 @@ class NsdAdvertiser(context: Context) {
         }
     }
 
+    /** Drops and re-registers the record so mDNS announces on interfaces that just came up. */
+    fun refresh(enabled: Boolean, peerId: String?, port: Int = CompanionService.PORT) {
+        stop()
+        sync(enabled, peerId, port)
+    }
+
     fun stop() {
         val manager = nsdManager ?: return
         synchronized(lock) {

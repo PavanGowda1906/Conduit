@@ -12,6 +12,8 @@ struct HomeView: View {
     var onOpenAlerts: () -> Void = {}
 
     @State private var copiedAlertKeys: Set<String> = []
+    @State private var showingSendSheet = false
+    @State private var dropTargeted = false
 
     var body: some View {
         ScrollView {
@@ -38,11 +40,32 @@ struct HomeView: View {
             }
             .padding(.horizontal, 28)
             .padding(.top, 20)
-            .padding(.bottom, 28)
+            .padding(.bottom, PixelLayout.floatingNavClearance)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onPreferenceChange(HomeWidthKey.self) { width in
             if width > 0 { containerWidth = width }
+        }
+        .onDrop(of: [.fileURL, .url, .plainText], isTargeted: $dropTargeted) { providers in
+            env.handoff.handleDrop(providers)
+        }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(palette.primary, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .background(palette.primaryContainer.opacity(0.12), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .overlay {
+                        Text(env.handoff.canSend ? "Drop to send to your phone" : "Connect your phone to send")
+                            .font(PixelTypography.titleMedium)
+                            .foregroundStyle(palette.onSurface)
+                    }
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
+        .sheet(isPresented: $showingSendSheet) {
+            SendToPhoneSheet()
+                .environmentObject(env)
         }
         .onAppear {
             env.fileBrowser.loadStorageSummary()
@@ -86,9 +109,11 @@ struct HomeView: View {
                 Circle()
                     .fill(active ? palette.primaryContainer : palette.outline)
                     .frame(width: 7, height: 7)
-                Text(stateLabel(env.tunnel.state))
+                let topLine = env.tunnel.routeBadge.map { "Connected · \($0)" } ?? stateLabel(env.tunnel.state)
+                Text(topLine)
                     .font(PixelTypography.labelSmall)
                     .foregroundStyle(palette.onSurfaceVariant)
+                    .pixelNumericTransition(value: topLine)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -96,39 +121,22 @@ struct HomeView: View {
 
             Spacer()
 
-            // Compact Monet swatch quick-picker
-            HStack(spacing: 7) {
-                ForEach(MonetSeedPreset.allCases) { preset in
-                    let selected = env.theme.preset == preset && !env.theme.dynamicFromNowPlaying
-                    Button {
-                        withAnimation(PixelMotion.effects) {
-                            env.theme.dynamicFromNowPlaying = false
-                            env.theme.preset = preset
-                        }
-                    } label: {
-                        Circle()
-                            .fill(preset.swatchColors.0)
-                            .frame(width: 16, height: 16)
-                            .padding(2)
-                            .overlay {
-                                if selected {
-                                    Circle()
-                                        .strokeBorder(palette.onSurface, lineWidth: 1.5)
-                                }
-                            }
-                    }
-                    .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.92))
-                    .help(preset.displayName)
+            if !active {
+                PixelPillButton(
+                    env.pairing.isPairing ? "Pairing…" : "Pair via QR",
+                    icon: "qr_code_2",
+                    role: env.pairing.isPaired ? .tonal : .primary,
+                    height: 36
+                ) {
+                    env.pairing.presentQrPairing()
                 }
+                .help("Show a QR code to pair your phone over encrypted Wi-Fi")
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(palette.surfaceContainerLow, in: Capsule())
 
             PixelPillButton(
                 env.tunnel.state == .disconnected ? "Connect" : "Disconnect",
                 icon: env.tunnel.state == .disconnected ? "link" : "link_off",
-                role: env.tunnel.state == .disconnected ? .primary : .tonal,
+                role: env.tunnel.state == .disconnected && env.pairing.isPaired ? .primary : .tonal,
                 height: 36
             ) {
                 if env.tunnel.state == .disconnected {
@@ -159,17 +167,23 @@ struct HomeView: View {
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 } else {
-                    Text(active ? "Connected" : "Connect your Pixel over USB to sync")
+                    Text(heroStatusLine)
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
 
-                if let ms = env.tunnel.lastPingMillis, active {
-                    Text("·")
-                        .foregroundStyle(palette.outline)
-                    Text("\(ms) ms")
-                        .font(PixelTypography.numeric(13, weight: .medium))
-                        .foregroundStyle(palette.primary)
+                if let badge = env.tunnel.routeBadge {
+                    HStack(spacing: 5) {
+                        PixelIcon(env.tunnel.routeIconName, size: 14, isFilled: true)
+                        Text(badge)
+                            .font(PixelTypography.numeric(12, weight: .semibold))
+                            .pixelNumericTransition(value: badge)
+                    }
+                    .foregroundStyle(palette.onPrimaryContainer)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(palette.primaryContainer, in: Capsule())
+                    .help(env.tunnel.isWifiRoute ? "Encrypted \(env.tunnel.routeShortName) tunnel (Protocol v3 PFS + AEAD)" : "USB tunnel via adb forward")
                 }
 
                 if let bat = env.telemetry.battery, active {
@@ -181,6 +195,7 @@ struct HomeView: View {
                         Text("\(bat.levelPct)%")
                             .font(PixelTypography.numeric(13, weight: .medium))
                             .foregroundStyle(palette.onSurface)
+                            .pixelNumericTransition(value: bat.levelPct)
                         if bat.isCharging {
                             let src = TelemetryStore.chargeSourceLabel(bat.chargeSource)
                             if !src.isEmpty {
@@ -192,6 +207,7 @@ struct HomeView: View {
                         Text("· \(FormatHelpers.formatTemperature(bat.tempTenthsC))")
                             .font(PixelTypography.numeric(12, weight: .regular))
                             .foregroundStyle(palette.onSurfaceVariant)
+                            .pixelNumericTransition(value: bat.tempTenthsC)
                     }
                 }
             }
@@ -212,9 +228,9 @@ struct HomeView: View {
     @ViewBuilder
     private var quickControlsSection: some View {
         let mounted = env.mounts.mountedURL != nil
-        let mirrorRunning = env.scrcpy.isRunning(.screen)
+        let mirrorRunning = env.isMirroring
         let pcRunning = env.scrcpy.isRunning(.desktop)
-        let camRunning = env.camera.isRunning
+        let camRunning = env.isCameraRunning
         let ringing = env.telemetry.isRinging
         let activeCount = [mounted, env.clipboard.autoSyncEnabled, mirrorRunning, pcRunning, camRunning, ringing]
             .filter { $0 }.count
@@ -228,6 +244,7 @@ struct HomeView: View {
                 Text(activeCount > 0 ? "\(activeCount) active" : "6 controls")
                     .font(PixelTypography.numeric(12, weight: .medium))
                     .foregroundStyle(palette.onSurfaceVariant)
+                    .pixelNumericTransition(value: activeCount)
             }
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
@@ -252,33 +269,33 @@ struct HomeView: View {
 
                 PixelQuickTile(
                     title: "Mirror Screen",
-                    subtitle: mirrorRunning ? "Mirroring active" : (env.scrcpy.isAvailable ? "Ready" : "scrcpy missing"),
+                    subtitle: streamSubtitle(running: mirrorRunning, wireless: env.wireless.isActive(.mirror)),
                     icon: "screen_share",
                     isActive: mirrorRunning
                 ) {
-                    toggleScrcpy(.screen, ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+                    env.toggleMirror(ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
                 }
-                .disabled(!env.scrcpy.isAvailable)
+                .disabled(!mirrorRunning && !streamRouteUsable)
 
                 PixelQuickTile(
                     title: "PC Mode",
-                    subtitle: pcRunning ? "Virtual display active" : (env.scrcpy.isAvailable ? "Desktop window" : "scrcpy missing"),
+                    subtitle: pcRunning ? "Virtual display active" : pcModeSubtitle,
                     icon: "desktop_windows",
                     isActive: pcRunning
                 ) {
                     toggleScrcpy(.desktop, ScrcpyConfig(mode: .desktop(env.scrcpy.desktopOptions), windowTitle: "Conduit — PC Mode"))
                 }
-                .disabled(!env.scrcpy.isAvailable)
+                .disabled(!pcRunning && env.streamRoute != .usbScrcpy)
 
                 PixelQuickTile(
                     title: "Phone Camera",
-                    subtitle: cameraSubtitle,
+                    subtitle: env.camera.isRunning ? cameraSubtitle : streamSubtitle(running: camRunning, wireless: env.wireless.isActive(.camera)),
                     icon: "photo_camera",
                     isActive: camRunning
                 ) {
-                    env.camera.toggle()
+                    env.toggleCamera()
                 }
-                .disabled(!env.scrcpy.isAvailable)
+                .disabled(!camRunning && !streamRouteUsable)
 
                 PixelQuickTile(
                     title: ringing ? "Ringing Phone" : "Ring Phone",
@@ -289,6 +306,16 @@ struct HomeView: View {
                     env.telemetry.toggleRing()
                 }
                 .disabled(env.tunnel.state != .active)
+
+                PixelQuickTile(
+                    title: "Send to Phone",
+                    subtitle: env.handoff.statusLine ?? (env.handoff.canSend ? "Link or file, or drop one here" : "Connect to send"),
+                    icon: "upload_file",
+                    isActive: env.handoff.isSending
+                ) {
+                    showingSendSheet = true
+                }
+                .disabled(!env.handoff.canSend)
             }
         }
     }
@@ -378,9 +405,11 @@ struct HomeView: View {
                             Text("\(FormatHelpers.formatBytes(s.usedBytes)) of \(FormatHelpers.formatBytes(s.totalBytes)) used")
                                 .font(PixelTypography.numeric(15, weight: .semibold))
                                 .foregroundStyle(palette.onSurface)
+                                .pixelNumericTransition(value: s.usedBytes)
                             Text("\(FormatHelpers.formatBytes(s.freeBytes)) free")
                                 .font(PixelTypography.numeric(12, weight: .medium))
                                 .foregroundStyle(palette.onSurfaceVariant)
+                                .pixelNumericTransition(value: s.freeBytes)
                         }
 
                         Spacer()
@@ -404,6 +433,7 @@ struct HomeView: View {
                                 .fill(progress > 0.9 ? palette.error : palette.primaryContainer)
                                 .frame(width: max(geo.size.width * progress, 12), height: 12)
                         }
+                        .animation(PixelMotion.defaultSpatial, value: progress)
                     }
                     .frame(height: 12)
                 } else {
@@ -471,6 +501,8 @@ struct HomeView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .blur(radius: 34)
+                    .id(artworkKey)
+                    .transition(.opacity)
                     .opacity(palette.isDark ? 0.26 : 0.20)
                     .overlay(
                         LinearGradient(
@@ -488,6 +520,7 @@ struct HomeView: View {
                     .frame(width: 180, height: 180)
                     .offset(x: 90, y: -70)
                     .blur(radius: 28)
+                    .transition(.opacity)
             }
 
             VStack(alignment: .leading, spacing: 18) {
@@ -557,16 +590,20 @@ struct HomeView: View {
                         .opacity(m.canPrev ? 1 : 0.4)
 
                         Button { env.telemetry.togglePlayPause() } label: {
-                            RoundedRectangle(cornerRadius: m.isPlaying ? 18 : 28, style: .continuous)
+                            // Circle (paused) <-> 16pt rounded square (playing). Circular corner
+                            // style keeps the 28pt radius an exact circle so the radius can animate.
+                            RoundedRectangle(cornerRadius: m.isPlaying ? 16 : 28, style: .circular)
                                 .fill(palette.primaryContainer)
                                 .frame(width: 56, height: 56)
                                 .overlay {
                                     PixelIcon(m.isPlaying ? "pause" : "play_arrow", size: 28, isFilled: true)
                                         .foregroundStyle(palette.onPrimaryContainer)
+                                        .id(m.isPlaying)
+                                        .transition(.scale(scale: 0.6).combined(with: .opacity))
                                 }
                         }
-                        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94))
-                        .animation(PixelMotion.bouncy, value: m.isPlaying)
+                        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94, haptic: true))
+                        .animation(PixelMotion.fastSpatial, value: m.isPlaying)
 
                         Button { env.telemetry.next() } label: {
                             Circle()
@@ -616,6 +653,13 @@ struct HomeView: View {
             .padding(22)
         }
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .animation(PixelMotion.slowEffects, value: artworkKey)
+    }
+
+    /// Changes when the track or its artwork changes, so the blurred scrim cross-fades.
+    private var artworkKey: String {
+        guard let m = env.telemetry.media, m.available else { return "" }
+        return "\(m.title)|\(m.artist)|\(m.artworkJpeg?.count ?? 0)"
     }
 
     @ViewBuilder
@@ -675,8 +719,10 @@ struct HomeView: View {
                         PixelGroupRow(position: pos) {
                             recentAlertRow(item)
                         }
+                        .transition(PixelAlertTransition.card)
                     }
                 }
+                .animation(PixelMotion.defaultSpatial, value: items.map(\.key))
             }
         }
     }
@@ -735,11 +781,22 @@ struct HomeView: View {
                     if let otp = item.otp {
                         Button {
                             env.notifications.copyConcealedOTP(otp)
-                            copiedAlertKeys.insert(item.key)
+                            let key = item.key
+                            withAnimation(PixelMotion.fastSpatial) {
+                                _ = copiedAlertKeys.insert(key)
+                            }
+                            Task {
+                                try? await Task.sleep(nanoseconds: PixelAlertTransition.copiedRevertNanos)
+                                withAnimation(PixelMotion.fastSpatial) {
+                                    _ = copiedAlertKeys.remove(key)
+                                }
+                            }
                         } label: {
                             HStack(spacing: 6) {
                                 PixelIcon(copied ? "check" : "content_copy", size: 14, weight: .semibold)
-                                Text(copied ? "Copied \(otp)" : "Copy \(otp)")
+                                    .id(copied)
+                                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+                                Text(copied ? "Copied" : "Copy \(otp)")
                                     .font(PixelTypography.numeric(12, weight: .semibold))
                             }
                             .foregroundStyle(palette.onPrimaryContainer)
@@ -747,7 +804,7 @@ struct HomeView: View {
                             .padding(.vertical, 6)
                             .background(palette.primaryContainer, in: Capsule())
                         }
-                        .buttonStyle(PixelTactileButtonStyle())
+                        .buttonStyle(PixelTactileButtonStyle(haptic: true))
                         .padding(.top, 4)
                     }
                 }
@@ -803,6 +860,12 @@ struct HomeView: View {
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onErrorContainer)
             Spacer()
+            if env.tunnel.connectionProblem == .localNetworkBlocked,
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+                PixelPillButton("Open Settings", icon: "open_in_new", role: .surface, height: 32) {
+                    NSWorkspace.shared.open(url)
+                }
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -825,6 +888,48 @@ struct HomeView: View {
         case .unmounting: return "Ejecting…"
         case .failed(let msg): return msg
         case .unmounted: return env.tunnel.state == .active ? "Ready to mount" : "Connect phone"
+        }
+    }
+
+    private var streamRouteUsable: Bool {
+        if case .unavailable = env.streamRoute { return false }
+        return true
+    }
+
+    /// `USB scrcpy` / `Encrypted Wi-Fi H.264`, or what the live wireless stream is doing.
+    private func streamSubtitle(running: Bool, wireless: Bool) -> String {
+        if wireless {
+            switch env.wireless.phase {
+            case .awaitingConsent: return "Allow on phone…"
+            case .starting: return "Starting…"
+            case .streaming: return "Encrypted Wi-Fi H.264 · live"
+            case .idle: break
+            }
+        }
+        if running { return "USB scrcpy · live" }
+        return env.streamRoute.subtitle
+    }
+
+    private var pcModeSubtitle: String {
+        switch env.streamRoute {
+        case .usbScrcpy: return "USB only · desktop window"
+        case .wirelessH264: return "USB only · connect a cable"
+        case .unavailable(let why): return why
+        }
+    }
+
+    private var heroStatusLine: String {
+        if env.pairing.isPairing { return "Waiting for your phone to scan the QR code…" }
+        switch env.tunnel.state {
+        case .active:
+            return "Connected"
+        case .disconnected:
+            if env.pairing.isPaired, let name = env.pairing.pairedDeviceName {
+                return "Paired with \(name) · Connect over encrypted Wi-Fi or USB"
+            }
+            return "Pair via QR to connect over encrypted Wi-Fi or USB"
+        default:
+            return stateLabel(env.tunnel.state)
         }
     }
 

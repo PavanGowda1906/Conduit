@@ -413,6 +413,8 @@ async fn adb_launcher_runs_validated_argument_array_and_kills_on_drop() {
     let body = format!(
         "#!/bin/sh\n\
          echo \"$@\" >> '{log}'\n\
+         if [ \"$1\" = devices ]; then printf 'List of devices attached\\nFAKE1 device usb:1 model:Pixel\\nBOARD2 device usb:2\\n'; exit 0; fi\n\
+         if [ \"$1\" = -s ]; then shift 2; fi\n\
          case \"$1$2\" in\n\
            shellpm) echo 'package:/data/app/~~tok==/com.conduit.companion-x==/base.apk' ;;\n\
            *exec-out*|exec-out*) echo $$ > '{pid}'; printf '\\114\\103\\001\\002\\000\\000\\000hi'; exec cat >/dev/null ;;\n\
@@ -433,7 +435,9 @@ async fn adb_launcher_runs_validated_argument_array_and_kills_on_drop() {
     assert_eq!(ev, ClipboardPushEvent::Text("hi".into()));
 
     let log_text = std::fs::read_to_string(&log).expect("log");
-    assert!(log_text.contains("shell pm path com.conduit.companion"), "{log_text}");
+    // Only the Android phone is targeted; the non-Android adb device is ignored.
+    assert!(log_text.contains("-s FAKE1 shell pm path com.conduit.companion"), "{log_text}");
+    assert!(!log_text.contains("BOARD2 "), "{log_text}");
     assert!(
         log_text.contains(
             "exec-out env CLASSPATH=/data/app/~~tok==/com.conduit.companion-x==/base.apk app_process /system/bin com.conduit.companion.ShellClipboardAgent"

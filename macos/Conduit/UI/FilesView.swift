@@ -45,7 +45,6 @@ struct FilesView: View {
             }
             .padding(.horizontal, 28)
             .padding(.top, 20)
-            .padding(.bottom, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             if isBrowse && env.tunnel.state == .active {
@@ -58,9 +57,15 @@ struct FilesView: View {
                     }
                 }
                 .padding(.trailing, 28)
-                .padding(.bottom, 24)
+                .padding(.bottom, PixelLayout.floatingNavClearance + 4)
+                .transition(PixelMotion.reduceMotion
+                    ? .opacity
+                    : .scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
             }
         }
+        .animation(PixelMotion.defaultSpatial, value: isBrowse && env.tunnel.state == .active)
+        // Privacy Blur cross-fades thumbnails, names and paths on default effects.
+        .animation(PixelMotion.defaultEffects, value: env.fileBrowser.privacyBlurEnabled)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers)
         }
@@ -142,6 +147,7 @@ struct FilesView: View {
                     Text("\(FormatHelpers.formatBytes(s.freeBytes)) free of \(FormatHelpers.formatBytes(s.totalBytes))")
                         .font(PixelTypography.numeric(13, weight: .medium))
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .pixelNumericTransition(value: s.freeBytes)
                 } else {
                     Text(env.tunnel.state == .active ? "Loading storage…" : "Connect your phone to browse storage")
                         .font(PixelTypography.bodyMedium)
@@ -211,23 +217,25 @@ struct FilesView: View {
     @ViewBuilder
     private var filterChipsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                PixelFilterChip("Browse", icon: "folder_open", isSelected: selectedTab == .browse) {
-                    selectedTab = .browse
-                    if env.tunnel.state == .active {
-                        env.fileBrowser.loadDirectory()
+            PixelGlideScope("files.filter") {
+                HStack(spacing: 8) {
+                    PixelFilterChip("Browse", icon: "folder_open", isSelected: selectedTab == .browse) {
+                        selectedTab = .browse
+                        if env.tunnel.state == .active {
+                            env.fileBrowser.loadDirectory()
+                        }
                     }
-                }
 
-                ForEach(mediaCategoryList, id: \.0) { cat, label, icon in
-                    PixelFilterChip(label, icon: icon, isSelected: selectedTab == .media(cat)) {
-                        selectedTab = .media(cat)
-                        env.fileBrowser.mediaCategory = cat
-                        env.fileBrowser.loadMedia()
+                    ForEach(mediaCategoryList, id: \.0) { cat, label, icon in
+                        PixelFilterChip(label, icon: icon, isSelected: selectedTab == .media(cat)) {
+                            selectedTab = .media(cat)
+                            env.fileBrowser.mediaCategory = cat
+                            env.fileBrowser.loadMedia()
+                        }
                     }
                 }
+                .padding(.vertical, 2)
             }
-            .padding(.vertical, 2)
         }
     }
 
@@ -440,7 +448,8 @@ struct FilesView: View {
                         }
                     }
                 }
-                .padding(.bottom, 88)
+                // Clears both the FAB row and the floating nav pill.
+                .padding(.bottom, PixelLayout.floatingNavClearance + 72)
             }
         }
     }
@@ -534,6 +543,7 @@ struct FilesView: View {
                 Text("\(env.fileBrowser.mediaTotalCount) items")
                     .font(PixelTypography.numeric(13, weight: .medium))
                     .foregroundStyle(palette.onSurfaceVariant)
+                    .pixelNumericTransition(value: env.fileBrowser.mediaTotalCount)
             }
             Spacer()
             searchPill
@@ -580,7 +590,7 @@ struct FilesView: View {
                             }
                     }
                 }
-                .padding(.bottom, 24)
+                .padding(.bottom, PixelLayout.floatingNavClearance)
             }
         }
     }

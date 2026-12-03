@@ -226,6 +226,66 @@ public enum LanEndpointHelpers {
         return "\(kind.displayName) (\(endpoint.name)) · \(endpoint.ip)"
     }
 
+    /// A local IPv4 interface with its netmask, for "which interface reaches this host" checks.
+    public struct LocalSubnet: Equatable, Sendable {
+        public let name: String
+        public let ip: String
+        public let netmask: String
+
+        public init(name: String, ip: String, netmask: String) {
+            self.name = name
+            self.ip = ip
+            self.netmask = netmask
+        }
+    }
+
+    /// Name of the interface whose subnet contains `host`, preferring the longest prefix.
+    /// Nil when `host` is not on any directly connected IPv4 subnet (no route to it).
+    public static func interfaceContaining(host: String, in subnets: [LocalSubnet]) -> String? {
+        func v4(_ s: String) -> UInt32? {
+            var a = in_addr()
+            guard inet_pton(AF_INET, s.trimmingCharacters(in: .whitespaces), &a) == 1 else { return nil }
+            return ntohl(a.s_addr)
+        }
+        guard let h = v4(host) else { return nil }
+        var best: (name: String, bits: Int)?
+        for s in subnets {
+            guard let ip = v4(s.ip), let mask = v4(s.netmask), mask != 0, mask != 0xFFFF_FFFF || ip == h else { continue }
+            guard ip & mask == h & mask else { continue }
+            let bits = mask.nonzeroBitCount
+            if best == nil || bits > best!.bits { best = (s.name, bits) }
+        }
+        return best?.name
+    }
+
+    /// What to call a LAN route in the UI, from the Mac interface that carries it.
+    public enum RouteMedium: Equatable, Sendable {
+        case wifi
+        /// Phone USB tethering (USB cable carrying a network, not adb).
+        case usbTether
+        case ethernet
+        case unknown
+
+        public var label: String {
+            switch self {
+            case .wifi: return "Wi-Fi"
+            case .usbTether: return "USB tether"
+            case .ethernet: return "Ethernet"
+            case .unknown: return "LAN"
+            }
+        }
+    }
+
+    /// `utun*`/`bridge*`/`en*` that is not the Wi-Fi radio: Android USB tethering shows up as an
+    /// `en*` (RNDIS/NCM) or `utun*` interface on macOS.
+    public static func routeMedium(interface: String?, wifiInterfaceNames: Set<String>, tetherInterfaceNames: Set<String> = []) -> RouteMedium {
+        guard let name = interface?.lowercased() else { return .unknown }
+        if wifiInterfaceNames.map({ $0.lowercased() }).contains(name) { return .wifi }
+        if tetherInterfaceNames.map({ $0.lowercased() }).contains(name) || name.hasPrefix("utun") { return .usbTether }
+        if name.hasPrefix("en") || name.hasPrefix("bridge") { return .ethernet }
+        return .unknown
+    }
+
     public static func selectPreferredLocalIPv4(
         interfaces: [(name: String, ip: String)],
         wifiInterfaceNames: Set<String> = ["en0"],

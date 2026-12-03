@@ -19,6 +19,23 @@ public enum AdbDeviceList {
         return serials
     }
 
+    /// Android phones only, from `adb devices -l`: USB entries in `device` state that report a
+    /// `model:` field. Other adb devices (Linux boards such as an Arduino UNO Q) have none.
+    public static func androidUsbSerials(fromAdbDevicesLongOutput output: String) -> [String] {
+        var serials: [String] = []
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let fields = rawLine.split(whereSeparator: { $0 == "\t" || $0 == " " }).map(String.init)
+            guard fields.count >= 3, fields[1] == "device", !fields[0].hasPrefix("*") else { continue }
+            let serial = fields[0]
+            if serial.contains(":") || serial.contains("._tcp") { continue }
+            guard serial.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }) else { continue }
+            if fields.dropFirst(2).contains(where: { $0.hasPrefix("model:") }) {
+                serials.append(serial)
+            }
+        }
+        return serials
+    }
+
     public static func hasUsbDevice(adbDevicesOutput output: String) -> Bool {
         !usbDeviceSerials(fromAdbDevicesOutput: output).isEmpty
     }

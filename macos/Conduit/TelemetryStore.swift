@@ -8,11 +8,16 @@ final class TelemetryStore {
     private(set) var media: MediaInfo?
     private(set) var call: CallInfo?
     private(set) var isRinging = false
+    /// Material You palette reported by the phone (Android 12+ companions); nil while offline.
+    private(set) var phoneTheme: PhoneThemeInfo?
     private(set) var lastError: String?
     var onChange: (() -> Void)?
 
     private var client: ConduitClient?
     private var subscription: TelemetrySubscription?
+    /// Track whose artwork was last requested, so a track without art is asked for only once.
+    private var artworkRequestedFor: String?
+    private var artworkTask: Task<Void, Never>?
 
     /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
     private final class Bridge: TelemetryListener, @unchecked Sendable {
@@ -35,20 +40,65 @@ final class TelemetryStore {
         switch update {
         case .snapshot(let s):
             battery = s.battery
-            media = s.media
+            setMedia(s.media)
             call = s.call
             isRinging = s.isRingingPhone
         case .battery(let b): battery = b
-        case .media(let m): media = m
+        case .media(let m): setMedia(m)
         case .call(let c): call = c
         case .ring(let r): isRinging = r
+        case .theme(let t): phoneTheme = t
         case .offline:
             battery = nil
             media = nil
+            artworkRequestedFor = nil
+            artworkTask?.cancel()
+            artworkTask = nil
             call = nil
             isRinging = false
+            phoneTheme = nil
         }
         onChange?()
+    }
+
+    // MARK: Artwork
+
+    /// Live media pushes never carry album art (it would flood the tunnel), so keep the art of
+    /// the track already shown and fetch it once per new track. Works the same over USB or Wi-Fi.
+    private func setMedia(_ incoming: MediaInfo?) {
+        guard var next = incoming else {
+            media = nil
+            return
+        }
+        if next.artworkJpeg == nil, let prev = media, Self.trackKey(prev) == Self.trackKey(next) {
+            next.artworkJpeg = prev.artworkJpeg
+        }
+        media = next
+        guard next.available, next.artworkJpeg == nil else { return }
+        let key = Self.trackKey(next)
+        guard key != artworkRequestedFor else { return }
+        artworkRequestedFor = key
+        fetchArtwork(for: key)
+    }
+
+    private func fetchArtwork(for key: String) {
+        guard let client else { return }
+        artworkTask?.cancel()
+        artworkTask = Task { [weak self] in
+            // Let a burst of pushes for one track change settle before asking.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            guard let info = try? await client.getTelemetry(includeArtwork: true) else { return }
+            let m = info.media
+            guard let self, !Task.isCancelled, Self.trackKey(m) == key else { return }
+            self.media = m
+            self.onChange?()
+        }
+    }
+
+    /// Identity of a track (never logged).
+    private static func trackKey(_ m: MediaInfo) -> String {
+        "\(m.package)\u{1F}\(m.title)\u{1F}\(m.artist)\u{1F}\(m.album)"
     }
 
     // MARK: Menu text

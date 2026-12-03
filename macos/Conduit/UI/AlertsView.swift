@@ -29,10 +29,9 @@ struct AlertsView: View {
             }
             .padding(.horizontal, 28)
             .padding(.top, 20)
-            .padding(.bottom, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            // Floating bottom bar with summary & Clear all pill
+            // Floating bottom bar with summary & Clear all pill, lifted above the nav pill
             HStack {
                 HStack(spacing: 8) {
                     Circle()
@@ -41,6 +40,7 @@ struct AlertsView: View {
                     Text("\(sortedNotifications.count) active notifications")
                         .font(PixelTypography.numeric(12, weight: .medium))
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .pixelNumericTransition(value: sortedNotifications.count)
                 }
                 .padding(.horizontal, 16)
                 .frame(height: 40)
@@ -61,7 +61,7 @@ struct AlertsView: View {
                 .disabled(sortedNotifications.isEmpty)
             }
             .padding(.horizontal, 28)
-            .padding(.bottom, 22)
+            .padding(.bottom, PixelLayout.floatingNavClearance + 4)
         }
     }
 
@@ -78,6 +78,7 @@ struct AlertsView: View {
                 Text("\(sortedNotifications.count) Active")
                     .font(PixelTypography.numeric(12, weight: .semibold))
                     .foregroundStyle(palette.primary)
+                    .pixelNumericTransition(value: sortedNotifications.count)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(palette.surfaceContainerHigh, in: Capsule())
@@ -150,7 +151,7 @@ struct AlertsView: View {
                 title: "No Active Notifications",
                 message: env.tunnel.state == .active ? env.notifications.statusLine : "Connect your phone to receive live alerts."
             )
-            .padding(.bottom, 64)
+            .padding(.bottom, 64 + PixelLayout.floatingNavClearance)
         } else {
             ScrollView {
                 PixelSegmentedGroup {
@@ -161,9 +162,12 @@ struct AlertsView: View {
                                 statusBanner = msg
                             }
                         }
+                        .transition(PixelAlertTransition.card)
                     }
                 }
-                .padding(.bottom, 84)
+                // New alerts push the stack down; dismissals let neighbors recoil into place.
+                .animation(PixelMotion.defaultSpatial, value: sortedNotifications.map(\.key))
+                .padding(.bottom, 84 + PixelLayout.floatingNavClearance)
             }
         }
     }
@@ -270,13 +274,22 @@ private struct NotificationRowView: View {
                 HStack(spacing: 8) {
                     if let otp = item.otp, !item.redacted {
                         PixelPillButton(
-                            copiedOTP ? "Copied \(otp)" : "Copy \(otp)",
+                            copiedOTP ? "Copied" : "Copy \(otp)",
                             icon: copiedOTP ? "check" : "content_copy",
                             role: .primary,
                             height: 32
                         ) {
                             env.notifications.copyConcealedOTP(otp)
-                            copiedOTP = true
+                            PixelHaptics.tap()
+                            withAnimation(PixelMotion.fastSpatial) {
+                                copiedOTP = true
+                            }
+                            Task {
+                                try? await Task.sleep(nanoseconds: PixelAlertTransition.copiedRevertNanos)
+                                withAnimation(PixelMotion.fastSpatial) {
+                                    copiedOTP = false
+                                }
+                            }
                         }
                     }
 
@@ -287,7 +300,7 @@ private struct NotificationRowView: View {
                             role: showingReply ? .primary : .surface,
                             height: 32
                         ) {
-                            withAnimation(PixelMotion.effects) {
+                            withAnimation(PixelMotion.defaultSpatial) {
                                 showingReply.toggle()
                             }
                         }
@@ -353,4 +366,19 @@ private struct NotificationRowView: View {
         f.dateStyle = .none
         return f
     }()
+}
+
+/// Shared notification-shade motion: cards slide in from the top (pushing the stack down on
+/// default spatial) and shrink-fade out so neighbors recoil into the gap.
+enum PixelAlertTransition {
+    static var card: AnyTransition {
+        if PixelMotion.reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .move(edge: .top).combined(with: .opacity),
+            removal: .scale(scale: 0.92).combined(with: .opacity)
+        )
+    }
+
+    /// How long a "Copied" pill stays before morphing back to "Copy".
+    static let copiedRevertNanos: UInt64 = 1_600_000_000
 }

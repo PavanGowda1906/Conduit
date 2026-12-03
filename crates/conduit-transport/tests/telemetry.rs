@@ -4,11 +4,11 @@ use conduit_protocol::device::{
     decode_action_body, decode_bool_body, decode_clip_text, decode_ring_start,
     CallAction, CallPhase, MediaAction, TelemetryPush, FOCUS_REQUIRED_BODY, METHOD_CALL_CONTROL,
     METHOD_CLIP_GET_IMAGE, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_IMAGE, METHOD_CLIP_SET_TEXT,
-    METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET, MIME_PNG,
+    METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET, METHOD_THEME_GET, MIME_PNG,
 };
 use conduit_protocol::{
     new_nonce, BatteryState, CallState, ChargeSource, ClipImage, Frame, FrameKind, Header, HelloInfo,
-    MediaState, RpcRequest, RpcResponse, ServerHandshake, SessionCipher, TelemetrySnapshot, HEADER_LEN,
+    MediaState, PhoneTheme, RpcRequest, RpcResponse, ServerHandshake, SessionCipher, TelemetrySnapshot, HEADER_LEN,
 };
 use conduit_transport::telemetry::{TelemetryEvent, TelemetryFeed};
 use conduit_transport::{NoopHooks, TransportConfig, TransportError, TransportHandle};
@@ -96,6 +96,20 @@ struct Script {
     gets: Vec<TelemetrySnapshot>,
     /// Pushed right after the first `telemetry.get` answer.
     pushes: Vec<TelemetryPush>,
+    /// `theme.get` answer; `None` behaves like an older companion (404).
+    theme: Option<PhoneTheme>,
+}
+
+fn phone_theme(base: u32) -> PhoneTheme {
+    let tones = |b: u32| (0..13u32).map(|i| b + i).collect::<Vec<_>>();
+    PhoneTheme {
+        available: true,
+        accent1: tones(base),
+        accent2: tones(base + 0x100),
+        accent3: tones(base + 0x200),
+        neutral1: tones(base + 0x300),
+        neutral2: tones(base + 0x400),
+    }
 }
 
 type Seen = Arc<Mutex<Vec<String>>>;
@@ -161,6 +175,10 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
                                     seen.lock().expect("lock").push("ring_stop".into());
                                     (200, vec![])
                                 }
+                                METHOD_THEME_GET => match &script.theme {
+                                    Some(t) => (200, t.encode().expect("theme")),
+                                    None => (404, vec![]),
+                                },
                                 _ => (404, vec![]),
                             };
                             let reply = RpcResponse { id: req.id, status, body }.to_frame();
@@ -203,9 +221,13 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
                 // Track change: bare push, then the feed fetches artwork.
                 TelemetryPush::Media(media("Song B", true, false)),
                 TelemetryPush::Ring { is_ringing: true },
+                // Live theme change from a newer companion.
+                TelemetryPush::Theme(phone_theme(0x10_2030)),
             ],
+            // First session acts like an older companion: no theme on resync.
+            theme: None,
         },
-        Script { gets: vec![third.clone()], pushes: vec![] },
+        Script { gets: vec![third.clone()], pushes: vec![], theme: Some(phone_theme(0x40_5060)) },
     ];
     let seen: Seen = Arc::default();
     let (close_tx, close_rx) = mpsc::unbounded_channel();
@@ -226,6 +248,7 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
     assert_eq!(next(&mut rx).await, TelemetryEvent::Media(media("Song B", true, false)));
     assert_eq!(next(&mut rx).await, TelemetryEvent::Media(second.media.clone()));
     assert_eq!(next(&mut rx).await, TelemetryEvent::Ring { is_ringing: true });
+    assert_eq!(next(&mut rx).await, TelemetryEvent::Theme(phone_theme(0x10_2030)));
 
     // Typed RPC helpers.
     assert_eq!(handle.clip_get_text().await, Err(TransportError::FocusRequired));
@@ -248,5 +271,7 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
     close_tx.send(()).expect("close");
     assert_eq!(next(&mut rx).await, TelemetryEvent::Offline);
     assert_eq!(next(&mut rx).await, TelemetryEvent::Snapshot(third));
+    assert_eq!(next(&mut rx).await, TelemetryEvent::Theme(phone_theme(0x40_5060)));
+    assert_eq!(handle.theme_get().await.expect("theme"), phone_theme(0x40_5060));
     handle.disconnect();
 }

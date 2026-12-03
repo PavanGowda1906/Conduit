@@ -139,6 +139,7 @@ public struct PixelIcon: View {
         "flashlight_on": "\u{f00b}",
         "flashlight_off": "\u{f00a}",
         "palette": "\u{e40a}",
+        "wallpaper": "\u{e1bc}",
         "dark_mode": "\u{e51c}",
         "light_mode": "\u{e518}",
         "contrast": "\u{eb37}",
@@ -246,6 +247,7 @@ public struct PixelIcon: View {
         case "flashlight_on": return "flashlight.on.fill"
         case "flashlight_off": return "flashlight.off.fill"
         case "palette": return "paintpalette.fill"
+        case "wallpaper": return "photo.on.rectangle"
         case "dark_mode": return "moon.fill"
         case "light_mode": return "sun.max.fill"
         case "contrast": return "circle.lefthalf.filled"

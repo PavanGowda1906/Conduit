@@ -105,6 +105,63 @@ struct LanEndpointHelpersTests {
         #expect(tetherOnly == [.init(name: "utun4", ip: "10.40.50.245")])
     }
 
+    @Test func wifiEn0OutranksNatGatewayBridgeEvenWhenListedLast() {
+        // Mac Internet Sharing creates bridge100 (192.168.2.1); QR pairing must still pick Wi-Fi.
+        let ranked = LanEndpointHelpers.selectPreferredLocalInterfaces(
+            interfaces: [("bridge100", "192.168.2.1"), ("en5", "10.0.0.7"), ("en0", "192.168.1.15")],
+            wifiInterfaceNames: ["en0"]
+        )
+        #expect(ranked.first == .init(name: "en0", ip: "192.168.1.15"))
+        #expect(ranked.map(\.ip) == ["192.168.1.15", "10.0.0.7", "192.168.2.1"])
+        #expect(LanEndpointHelpers.selectPreferredLocalIPv4(
+            interfaces: [("bridge100", "192.168.2.1"), ("en0", "192.168.1.15")]
+        ).first == "192.168.1.15")
+    }
+
+    @Test func detectedWifiInterfaceBeatsEn0WhenEn0IsEthernet() {
+        // Mac Studio / docked laptops: Wi-Fi can be en1 while en0 is wired.
+        let ranked = LanEndpointHelpers.selectPreferredLocalInterfaces(
+            interfaces: [("en0", "10.1.1.5"), ("en1", "192.168.1.20")],
+            wifiInterfaceNames: ["en1"]
+        )
+        #expect(ranked.first == .init(name: "en1", ip: "192.168.1.20"))
+        let badge = LanEndpointHelpers.interfaceBadge(for: ranked[0], wifiInterfaceNames: ["en1"])
+        #expect(badge == "Wi-Fi (en1) · 192.168.1.20")
+        #expect(LanEndpointHelpers.interfaceBadge(for: .init(name: "bridge100", ip: "192.168.2.1")) == "Bridge (bridge100) · 192.168.2.1")
+    }
+
+    @Test func rejectsPublicCgnatAndLinkLocalInterfaces() {
+        let ranked = LanEndpointHelpers.selectPreferredLocalInterfaces(
+            interfaces: [("en0", "8.8.8.8"), ("en1", "100.64.1.2"), ("en2", "169.254.3.4"), ("en3", "192.168.43.9")]
+        )
+        #expect(ranked == [.init(name: "en3", ip: "192.168.43.9")])
+    }
+
+    @Test func findsTheInterfaceThatReachesAHost() {
+        let subnets: [LanEndpointHelpers.LocalSubnet] = [
+            .init(name: "en0", ip: "10.20.30.198", netmask: "255.255.255.0"),
+            .init(name: "utun4", ip: "10.40.50.125", netmask: "255.255.255.0"),
+            .init(name: "lo0", ip: "127.0.0.1", netmask: "255.0.0.0"),
+        ]
+        #expect(LanEndpointHelpers.interfaceContaining(host: "10.20.30.175", in: subnets) == "en0")
+        #expect(LanEndpointHelpers.interfaceContaining(host: "10.40.50.172", in: subnets) == "utun4")
+        // A saved address from a network the Mac has left has no route at all.
+        #expect(LanEndpointHelpers.interfaceContaining(host: "192.168.2.1", in: subnets) == nil)
+        #expect(LanEndpointHelpers.interfaceContaining(host: "not-an-ip", in: subnets) == nil)
+        #expect(LanEndpointHelpers.interfaceContaining(
+            host: "10.1.2.3",
+            in: [.init(name: "en5", ip: "10.0.0.2", netmask: "255.0.0.0"), .init(name: "en6", ip: "10.1.2.9", netmask: "255.255.255.0")]
+        ) == "en6")
+    }
+
+    @Test func namesTheRouteMediumHonestly() {
+        #expect(LanEndpointHelpers.routeMedium(interface: "en0", wifiInterfaceNames: ["en0"]) == .wifi)
+        #expect(LanEndpointHelpers.routeMedium(interface: "utun4", wifiInterfaceNames: ["en0"]) == .usbTether)
+        #expect(LanEndpointHelpers.routeMedium(interface: "en7", wifiInterfaceNames: ["en0"], tetherInterfaceNames: ["en7"]) == .usbTether)
+        #expect(LanEndpointHelpers.routeMedium(interface: "en5", wifiInterfaceNames: ["en0"]) == .ethernet)
+        #expect(LanEndpointHelpers.routeMedium(interface: nil, wifiInterfaceNames: ["en0"]).label == "LAN")
+    }
+
     @Test func rendersCrispScaledQrCgImage() {
         let uri = "conduit://pair?v=1&host=192.168.1.15&port=54321&tok=" +
             String(repeating: "a", count: 64) +

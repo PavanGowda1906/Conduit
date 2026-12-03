@@ -27,6 +27,8 @@ pub enum FrameKind {
     PairConfirm = 12,
     PairOk = 13,
     PairErr = 14,
+    /// Phone -> Mac H.264 access unit (`media::MediaChunk`), sealed like every post-auth frame.
+    Media = 15,
 }
 
 impl TryFrom<u8> for FrameKind {
@@ -47,6 +49,7 @@ impl TryFrom<u8> for FrameKind {
             12 => Self::PairConfirm,
             13 => Self::PairOk,
             14 => Self::PairErr,
+            15 => Self::Media,
             other => return Err(ProtocolError::UnknownKind(other)),
         })
     }

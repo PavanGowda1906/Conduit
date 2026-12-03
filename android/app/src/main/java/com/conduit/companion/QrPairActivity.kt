@@ -2,7 +2,7 @@ package com.conduit.companion
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.Intent
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Matrix
@@ -16,6 +16,8 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.Image
 import android.media.ImageReader
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -513,7 +515,7 @@ class QrPairActivity : AppCompatActivity() {
         val deviceName = Build.MODEL.orEmpty().ifBlank { "Android" }.take(64)
         pairingExecutor.execute {
             try {
-                val creds = PairingClient.pair(rawUri, deviceName)
+                val creds = PairingClient.pair(rawUri, deviceName, routeBinder = lanRouteBinder(appCtx))
                 val peerName: String
                 val sasCode: String
                 try {
@@ -528,10 +530,10 @@ class QrPairActivity : AppCompatActivity() {
                     creds.wipe()
                 }
 
-                // Auto-enable Wireless Mode and ensure CompanionService runs on LAN immediately.
-                CompanionService.setWirelessEnabled(appCtx, true)
-                ContextCompat.startForegroundService(appCtx, Intent(appCtx, CompanionService::class.java))
-                CompanionService.onWirelessSettingsChanged(appCtx)
+                // Wireless Mode on (durably), then start / reload CompanionService so it drops the
+                // old-key session, rebinds 0.0.0.0:27777 and advertises NSD before the Mac dials in.
+                CompanionService.persistWirelessEnabled(appCtx, enabled = true, commitNow = true)
+                CompanionService.start(appCtx, reloadWireless = true, credentialsChanged = true)
                 PairingSessionManager.refreshAsync(appCtx)
 
                 runOnUiThread {
@@ -595,5 +597,31 @@ class QrPairActivity : AppCompatActivity() {
 
     private companion object {
         const val DECODE_THROTTLE_MS = 120L
+
+        /**
+         * Binds pairing sockets to the Android `Network` that owns the subnet-matched interface
+         * (Wi-Fi client case). A null interface name means "any Wi-Fi or Ethernet network" and is
+         * used only when no local subnet contains the Mac. Hotspot SoftAP interfaces have no
+         * `Network`; for those PairingClient's source-address bind is sufficient.
+         */
+        fun lanRouteBinder(context: Context): PairingClient.RouteBinder {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+                ?: return PairingClient.RouteBinder.NONE
+            return PairingClient.RouteBinder { socket, interfaceName ->
+                @Suppress("DEPRECATION") // allNetworks is the only synchronous enumeration API
+                val networks = runCatching { cm.allNetworks.toList() }.getOrDefault(emptyList())
+                val target = networks.firstOrNull { network ->
+                    val caps = cm.getNetworkCapabilities(network) ?: return@firstOrNull false
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return@firstOrNull false
+                    if (interfaceName != null) {
+                        cm.getLinkProperties(network)?.interfaceName == interfaceName
+                    } else {
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    }
+                } ?: return@RouteBinder false
+                runCatching { target.bindSocket(socket) }.isSuccess
+            }
+        }
     }
 }

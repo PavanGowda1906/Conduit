@@ -9,6 +9,10 @@
 //! CallState     supported bool | permission_granted bool | enabled bool | can_control bool |
 //!               phase u8 | is_incoming bool | since_ms i64
 //! Telemetry     BatteryState | MediaState | CallState | is_ringing_phone bool
+//! PhoneTheme    available bool | [5 palettes × 13 tones × rgb u32]   (only when available)
+//!               palettes: accent1, accent2, accent3, neutral1, neutral2 (Material You)
+//!               tones:    0, 10, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000
+//!               rgb:      0x00RRGGBB (high byte must be 0)
 //!
 //! clip.set_text    text blob (<= 256 KiB)            clip.get_text  -> text blob
 //! clip.set_image   mime str | bytes blob (<= 8 MiB)  clip.get_image -> mime str | bytes blob
@@ -16,9 +20,10 @@
 //! media.control    action u8 (0 play, 1 pause, 2 next, 3 prev)
 //! call.control     action u8 (0 answer, 1 end)
 //! ring.start       duration_ms u32 (clamped 1_000..=30_000)       ring.stop (empty)
+//! theme.get        (empty)                           -> PhoneTheme   (404 on older phones)
 //!
 //! PUSH telemetry.battery BatteryState | telemetry.media MediaState (never artwork) |
-//!      telemetry.call CallState | telemetry.ring is_ringing bool
+//!      telemetry.call CallState | telemetry.ring is_ringing bool | telemetry.theme PhoneTheme
 //! ```
 //!
 //! `403` with body `focus_required` from `clip.get_*` means Android refused a background
@@ -38,11 +43,17 @@ pub const METHOD_MEDIA_CONTROL: &str = "media.control";
 pub const METHOD_CALL_CONTROL: &str = "call.control";
 pub const METHOD_RING_START: &str = "ring.start";
 pub const METHOD_RING_STOP: &str = "ring.stop";
+pub const METHOD_THEME_GET: &str = "theme.get";
 
 pub const TOPIC_TELEMETRY_BATTERY: &str = "telemetry.battery";
 pub const TOPIC_TELEMETRY_MEDIA: &str = "telemetry.media";
 pub const TOPIC_TELEMETRY_CALL: &str = "telemetry.call";
 pub const TOPIC_TELEMETRY_RING: &str = "telemetry.ring";
+pub const TOPIC_TELEMETRY_THEME: &str = "telemetry.theme";
+
+/// Material You tonal palettes in a [`PhoneTheme`] and tones per palette.
+pub const PHONE_THEME_PALETTES: usize = 5;
+pub const PHONE_THEME_TONES: usize = 13;
 
 /// Body of a `403` answer when Android blocks a background clipboard read.
 pub const FOCUS_REQUIRED_BODY: &str = "focus_required";
@@ -353,6 +364,83 @@ impl TelemetrySnapshot {
     }
 }
 
+/// The phone's Material You system palette (Android 12+). `available == false` on older
+/// Android versions; the tone arrays are then empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneTheme {
+    pub available: bool,
+    /// `0x00RRGGBB`, tones 0, 10, 50, 100, 200 … 900, 1000.
+    pub accent1: Vec<u32>,
+    pub accent2: Vec<u32>,
+    pub accent3: Vec<u32>,
+    pub neutral1: Vec<u32>,
+    pub neutral2: Vec<u32>,
+}
+
+impl PhoneTheme {
+    pub fn unavailable() -> Self {
+        Self {
+            available: false,
+            accent1: Vec::new(),
+            accent2: Vec::new(),
+            accent3: Vec::new(),
+            neutral1: Vec::new(),
+            neutral2: Vec::new(),
+        }
+    }
+
+    fn palettes(&self) -> [&Vec<u32>; PHONE_THEME_PALETTES] {
+        [&self.accent1, &self.accent2, &self.accent3, &self.neutral1, &self.neutral2]
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        let mut out = Vec::with_capacity(1 + PHONE_THEME_PALETTES * PHONE_THEME_TONES * 4);
+        put_bool(&mut out, self.available);
+        if self.available {
+            for palette in self.palettes() {
+                if palette.len() != PHONE_THEME_TONES {
+                    return Err(ProtocolError::Malformed("phone theme palette must have 13 tones"));
+                }
+                for &rgb in palette {
+                    if rgb > 0x00FF_FFFF {
+                        return Err(ProtocolError::Malformed("phone theme color out of range"));
+                    }
+                    out.extend_from_slice(&rgb.to_le_bytes());
+                }
+            }
+        } else if self.palettes().iter().any(|p| !p.is_empty()) {
+            return Err(ProtocolError::Malformed("unavailable phone theme carries tones"));
+        }
+        Ok(out)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = Reader::new(buf);
+        let mut theme = Self::unavailable();
+        if r.bool()? {
+            theme.available = true;
+            let read = |r: &mut Reader<'_>| -> Result<Vec<u32>, ProtocolError> {
+                (0..PHONE_THEME_TONES)
+                    .map(|_| {
+                        let rgb = r.u32()?;
+                        if rgb > 0x00FF_FFFF {
+                            return Err(ProtocolError::Malformed("phone theme color out of range"));
+                        }
+                        Ok(rgb)
+                    })
+                    .collect()
+            };
+            theme.accent1 = read(&mut r)?;
+            theme.accent2 = read(&mut r)?;
+            theme.accent3 = read(&mut r)?;
+            theme.neutral1 = read(&mut r)?;
+            theme.neutral2 = read(&mut r)?;
+        }
+        r.finish()?;
+        Ok(theme)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct ClipImage {
     pub mime: String,
@@ -493,6 +581,7 @@ pub enum TelemetryPush {
     Media(MediaState),
     Call(CallState),
     Ring { is_ringing: bool },
+    Theme(PhoneTheme),
 }
 
 impl TelemetryPush {
@@ -506,6 +595,7 @@ impl TelemetryPush {
             }
             Self::Call(c) => (TOPIC_TELEMETRY_CALL, c.encode()),
             Self::Ring { is_ringing } => (TOPIC_TELEMETRY_RING, encode_bool_body(*is_ringing)),
+            Self::Theme(t) => (TOPIC_TELEMETRY_THEME, t.encode()?),
         };
         Ok(Push { topic: topic.to_owned(), body })
     }
@@ -523,6 +613,7 @@ impl TelemetryPush {
             }
             TOPIC_TELEMETRY_CALL => Self::Call(CallState::decode(&p.body)?),
             TOPIC_TELEMETRY_RING => Self::Ring { is_ringing: decode_bool_body(&p.body)? },
+            TOPIC_TELEMETRY_THEME => Self::Theme(PhoneTheme::decode(&p.body)?),
             _ => return Ok(None),
         }))
     }
@@ -624,6 +715,56 @@ mod tests {
         assert_eq!(TelemetryPush::from_push(&other).unwrap(), None);
         let with_art = Push { topic: TOPIC_TELEMETRY_MEDIA.into(), body: sample().media.encode().unwrap() };
         assert!(TelemetryPush::from_push(&with_art).is_err());
+    }
+
+    pub(crate) fn sample_theme() -> PhoneTheme {
+        let tones = |base: u32| -> Vec<u32> { (0..PHONE_THEME_TONES as u32).map(|i| base + i * 0x0101_01).collect() };
+        PhoneTheme {
+            available: true,
+            accent1: tones(0x001A_2B3C),
+            accent2: tones(0x0020_3040),
+            accent3: tones(0x0030_2010),
+            neutral1: tones(0x0010_1010),
+            neutral2: tones(0x0011_1213),
+        }
+    }
+
+    #[test]
+    fn phone_theme_golden_bytes() {
+        let bytes = sample_theme().encode().unwrap();
+        assert_eq!(bytes.len(), 1 + PHONE_THEME_PALETTES * PHONE_THEME_TONES * 4);
+        let golden = include_str!("../testdata/phone_theme.hex").trim();
+        assert_eq!(hex(&bytes), golden);
+        assert_eq!(PhoneTheme::decode(&bytes).unwrap(), sample_theme());
+    }
+
+    #[test]
+    fn phone_theme_validation() {
+        let off = PhoneTheme::unavailable();
+        assert_eq!(off.encode().unwrap(), [0]);
+        assert_eq!(PhoneTheme::decode(&[0]).unwrap(), off);
+        assert!(PhoneTheme::decode(&[0, 0]).is_err(), "trailing bytes");
+        assert!(PhoneTheme::decode(&[2]).is_err(), "strict bool");
+
+        let bytes = sample_theme().encode().unwrap();
+        assert!(PhoneTheme::decode(&bytes[..bytes.len() - 1]).is_err(), "truncated");
+        let mut high = bytes.clone();
+        high[4] = 0x01; // alpha byte of the first color
+        assert!(PhoneTheme::decode(&high).is_err());
+
+        let mut short = sample_theme();
+        short.neutral2.pop();
+        assert!(short.encode().is_err());
+        let mut alpha = sample_theme();
+        alpha.accent1[0] = 0xFF00_0000;
+        assert!(alpha.encode().is_err());
+        let mut stray = PhoneTheme::unavailable();
+        stray.accent1.push(1);
+        assert!(stray.encode().is_err());
+
+        let push = TelemetryPush::Theme(sample_theme()).to_push().unwrap();
+        assert_eq!(push.topic, TOPIC_TELEMETRY_THEME);
+        assert_eq!(TelemetryPush::from_push(&push).unwrap().unwrap(), TelemetryPush::Theme(sample_theme()));
     }
 
     #[test]

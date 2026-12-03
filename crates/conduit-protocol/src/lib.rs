@@ -12,9 +12,11 @@ pub mod ecdh;
 pub mod error;
 pub mod frame;
 pub mod handoff;
+pub mod media;
 pub mod notif;
 pub mod pairing;
 pub mod rpc;
+pub mod share;
 pub mod vfs;
 mod wire;
 
@@ -36,7 +38,7 @@ pub use frame::{
 };
 pub use clipboard::{ClipDigest, ClipFrame, ClipHeader, ClipKind, ClipboardEchoGuard, CLIP_HEADER_LEN, CLIP_MAGIC};
 pub use device::{
-    BatteryState, CallState, ChargeSource, ClipImage, MediaState, TelemetrySnapshot,
+    BatteryState, CallState, ChargeSource, ClipImage, MediaState, PhoneTheme, TelemetrySnapshot,
 };
 pub use handoff::{
     decode_screenshot_watch, encode_screenshot_watch, is_handoff_image_path, is_jpeg, ScreenshotEvent,
@@ -54,3 +56,13 @@ pub use pairing::{
 };
 pub use vfs::{FileEntry, MediaCategory, StorageSummary};
 pub use rpc::{HelloInfo, Push, RpcRequest, RpcResponse, METHOD_SYS_HELLO};
+pub use share::{
+    decode_open_file, decode_open_url, decode_release_shared, encode_open_file, encode_open_url,
+    encode_release_shared, is_allowed_share_url, is_open_file_path, is_safe_share_name, ReadSharedRequest,
+    ShareContent, ShareEvent, SharedFile,
+};
+pub use media::{
+    CameraConfig, CameraLens, CameraUpdate, InputEvent, InputKind, MediaChunk, MediaKind, MediaPhase, StreamState,
+    MediaStopReason, MirrorConfig, StartReply, MAX_MEDIA_AU_BYTES, MEDIA_FLAG_CONFIG, MEDIA_FLAG_EOS, MEDIA_FLAG_KEY,
+    MEDIA_HEADER_LEN, ROTATION_FOLLOW_GRAVITY,
+};

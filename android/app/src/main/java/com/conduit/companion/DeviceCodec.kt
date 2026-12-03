@@ -87,6 +87,38 @@ data class TelemetrySnapshot(
     val isRingingPhone: Boolean,
 )
 
+/**
+ * The Material You system palette (Android 12+): five tonal palettes (accent1, accent2, accent3,
+ * neutral1, neutral2) of 13 tones each (0, 10, 50, 100 … 900, 1000) as `0x00RRGGBB`.
+ */
+class PhoneTheme private constructor(val available: Boolean, private val colors: IntArray) {
+    /** [palette] 0..4, [tone] index 0..12. */
+    fun color(palette: Int, tone: Int): Int = colors[palette * TONES + tone]
+
+    fun rgbValues(): IntArray = colors.copyOf()
+
+    override fun equals(other: Any?) = other is PhoneTheme && other.available == available && other.colors.contentEquals(colors)
+    override fun hashCode() = 31 * available.hashCode() + colors.contentHashCode()
+    override fun toString() = if (available) "PhoneTheme(${colors.size} tones)" else "PhoneTheme(unavailable)"
+
+    companion object {
+        const val PALETTES = 5
+        const val TONES = 13
+        const val COLORS = PALETTES * TONES
+
+        /** Tone levels in wire order, matching `android.R.color.system_<palette>_<tone>`. */
+        val TONE_LEVELS = intArrayOf(0, 10, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000)
+
+        val UNAVAILABLE = PhoneTheme(false, IntArray(0))
+
+        /** [rgb] holds 65 colors, palette-major; the alpha byte is dropped. */
+        fun of(rgb: IntArray): PhoneTheme {
+            if (rgb.size != COLORS) throw ProtocolException("phone theme needs $COLORS colors")
+            return PhoneTheme(true, IntArray(COLORS) { rgb[it] and 0x00FFFFFF })
+        }
+    }
+}
+
 class ClipImage(val mime: String, val bytes: ByteArray) {
     override fun toString() = "ClipImage(mime=$mime, len=${bytes.size})"
 }
@@ -99,6 +131,7 @@ sealed class TelemetryPush(val topic: String) {
     class Media(val state: MediaState) : TelemetryPush(DeviceCodec.TOPIC_MEDIA)
     class Call(val state: CallState) : TelemetryPush(DeviceCodec.TOPIC_CALL)
     class Ring(val isRinging: Boolean) : TelemetryPush(DeviceCodec.TOPIC_RING)
+    class Theme(val theme: PhoneTheme) : TelemetryPush(DeviceCodec.TOPIC_THEME)
 }
 
 object DeviceCodec {
@@ -111,11 +144,13 @@ object DeviceCodec {
     const val METHOD_CALL_CONTROL = "call.control"
     const val METHOD_RING_START = "ring.start"
     const val METHOD_RING_STOP = "ring.stop"
+    const val METHOD_THEME_GET = "theme.get"
 
     const val TOPIC_BATTERY = "telemetry.battery"
     const val TOPIC_MEDIA = "telemetry.media"
     const val TOPIC_CALL = "telemetry.call"
     const val TOPIC_RING = "telemetry.ring"
+    const val TOPIC_THEME = "telemetry.theme"
 
     /** Body of a `403` answer when Android blocks a background clipboard read. */
     const val FOCUS_REQUIRED = "focus_required"
@@ -217,6 +252,33 @@ object DeviceCodec {
         is TelemetryPush.Media -> encodeMedia(p.state.withoutArtwork())
         is TelemetryPush.Call -> encodeCall(p.state)
         is TelemetryPush.Ring -> byteArrayOf(if (p.isRinging) 1 else 0)
+        is TelemetryPush.Theme -> encodeTheme(p.theme)
+    }
+
+    // ---- phone theme ----
+
+    /** `available bool | [65 × rgb u32]` (colors only when available). */
+    fun encodeTheme(t: PhoneTheme): ByteArray {
+        val w = WireWriter(1 + PhoneTheme.COLORS * 4).bool(t.available)
+        if (t.available) t.rgbValues().forEach { w.u32(it.toLong() and 0xFFFFFFFFL) }
+        return w.bytes()
+    }
+
+    fun decodeTheme(body: ByteArray): PhoneTheme {
+        val r = WireReader(body)
+        val theme = if (r.bool()) {
+            PhoneTheme.of(
+                IntArray(PhoneTheme.COLORS) {
+                    val v = r.u32()
+                    if (v > 0x00FFFFFFL) throw ProtocolException("phone theme color out of range")
+                    v.toInt()
+                },
+            )
+        } else {
+            PhoneTheme.UNAVAILABLE
+        }
+        r.finish()
+        return theme
     }
 
     // ---- request bodies ----

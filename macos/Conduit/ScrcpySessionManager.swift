@@ -210,8 +210,12 @@ final class ScrcpySessionManager {
     }
 
     /// Launches `config` under `key`; a no-op if that key already runs (stop it first).
-    func start(_ key: ScrcpySessionKey, config: ScrcpyConfig) async throws {
+    func start(_ key: ScrcpySessionKey, config requested: ScrcpyConfig) async throws {
         guard let scrcpyPath else { throw LaunchError.scrcpyNotFound }
+        var config = requested
+        // Target the Conduit phone explicitly; with another adb device attached scrcpy would
+        // otherwise refuse to start ("multiple ADB devices").
+        if config.serial == nil { config.serial = AdbTarget.shared.serial }
         guard sessions[key] == nil, launching[key] == nil else { return }
         let args: [String]
         do {

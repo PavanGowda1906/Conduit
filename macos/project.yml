@@ -31,6 +31,8 @@ targets:
         excludes: ["Info.plist", "Scrcpy/**", "Helpers/**", "Resources/**"]
       - path: Conduit/Resources/Fonts
         buildPhase: resources
+      - path: Conduit/Resources/Themes
+        buildPhase: resources
     dependencies:
       - target: ConduitScrcpy
       - target: ConduitHelpers

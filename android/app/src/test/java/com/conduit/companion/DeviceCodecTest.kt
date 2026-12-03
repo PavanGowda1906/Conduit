@@ -32,6 +32,35 @@ class DeviceCodecTest {
         assertEquals(sample(), DeviceCodec.decodeSnapshot(bytes))
     }
 
+    /** Same vector the Rust `device::tests::phone_theme_golden_bytes` test checks. */
+    @Test
+    fun phoneThemeMatchesRustGoldenBytes() {
+        val bases = intArrayOf(0x1A2B3C, 0x203040, 0x302010, 0x101010, 0x111213)
+        val theme = PhoneTheme.of(IntArray(PhoneTheme.COLORS) { bases[it / PhoneTheme.TONES] + (it % PhoneTheme.TONES) * 0x010101 })
+        val golden = File("../../crates/conduit-protocol/testdata/phone_theme.hex").readText().trim()
+        val bytes = DeviceCodec.encodeTheme(theme)
+        assertEquals(golden, hex(bytes))
+        assertEquals(theme, DeviceCodec.decodeTheme(bytes))
+        assertEquals(0x1A2B3C, theme.color(0, 0))
+        assertEquals(0x111213 + 12 * 0x010101, theme.color(4, 12))
+        assertEquals(DeviceCodec.TOPIC_THEME, TelemetryPush.Theme(theme).topic)
+        assertArrayEquals(bytes, DeviceCodec.encodePush(TelemetryPush.Theme(theme)))
+    }
+
+    @Test
+    fun phoneThemeValidation() {
+        assertArrayEquals(byteArrayOf(0), DeviceCodec.encodeTheme(PhoneTheme.UNAVAILABLE))
+        assertEquals(PhoneTheme.UNAVAILABLE, DeviceCodec.decodeTheme(byteArrayOf(0)))
+        assertThrows(ProtocolException::class.java) { DeviceCodec.decodeTheme(byteArrayOf(0, 0)) }
+        assertThrows(ProtocolException::class.java) { DeviceCodec.decodeTheme(byteArrayOf(1, 0, 0, 0)) }
+        assertThrows(ProtocolException::class.java) { PhoneTheme.of(IntArray(3)) }
+        // Alpha from Resources.getColor is stripped before it reaches the wire.
+        val opaque = PhoneTheme.of(IntArray(PhoneTheme.COLORS) { 0xFF336699.toInt() })
+        assertEquals(0x336699, opaque.color(2, 5))
+        val tooHigh = DeviceCodec.encodeTheme(opaque).also { it[4] = 1 }
+        assertThrows(ProtocolException::class.java) { DeviceCodec.decodeTheme(tooHigh) }
+    }
+
     @Test
     fun batteryEncodingIsLittleEndianSigned() {
         assertArrayEquals(byteArrayOf(87, 1, 3, 0xE7.toByte(), 0xFF.toByte()), DeviceCodec.encodeBattery(sample().battery))

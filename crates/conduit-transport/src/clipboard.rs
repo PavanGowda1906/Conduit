@@ -116,13 +116,18 @@ impl AdbAgentLauncher {
         Ok(Self { adb_path: adb_path.into(), serial, package: package.to_owned() })
     }
 
-    fn command(&self, args: &[String]) -> Command {
+    /// Targets the configured serial, or the phone resolved from `adb devices -l`, so other
+    /// adb devices on the bus (e.g. an Arduino UNO Q) are never used.
+    async fn command(&self, args: &[String]) -> Result<Command, WatcherError> {
+        let serial = match &self.serial {
+            Some(s) => s.clone(),
+            None => crate::hooks::resolve_phone_serial(&self.adb_path, &self.package)
+                .await
+                .ok_or(WatcherError::Spawn("no Conduit phone attached over USB".into()))?,
+        };
         let mut cmd = Command::new(&self.adb_path);
-        if let Some(s) = &self.serial {
-            cmd.arg("-s").arg(s);
-        }
-        cmd.args(args).kill_on_drop(true);
-        cmd
+        cmd.arg("-s").arg(serial).args(args).kill_on_drop(true);
+        Ok(cmd)
     }
 
     /// `adb shell pm path <package>` arguments.
@@ -143,7 +148,7 @@ impl AdbAgentLauncher {
     }
 
     async fn launch_inner(&self) -> Result<AgentIo, WatcherError> {
-        let mut pm = self.command(&self.pm_path_args());
+        let mut pm = self.command(&self.pm_path_args()).await?;
         pm.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let out = tokio::time::timeout(Duration::from_secs(10), pm.output())
             .await
@@ -154,7 +159,7 @@ impl AdbAgentLauncher {
         }
         let apk = parse_pm_path(&String::from_utf8_lossy(&out.stdout))?;
 
-        let mut cmd = self.command(&Self::agent_args(&apk));
+        let mut cmd = self.command(&Self::agent_args(&apk)).await?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = cmd.spawn().map_err(|e| WatcherError::Spawn(e.kind().to_string()))?;
         let stdout = child.stdout.take().ok_or(WatcherError::Io("stdout".into()))?;

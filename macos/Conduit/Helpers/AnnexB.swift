@@ -1,0 +1,166 @@
+import Foundation
+
+/// Pure H.264 Annex-B parsing for the wireless VideoToolbox viewer (no I/O, no logging).
+///
+/// The phone sends access units in Annex-B form (`00 00 00 01` / `00 00 01` start codes).
+/// VideoToolbox wants SPS/PPS for `CMVideoFormatDescriptionCreateFromH264ParameterSets` and
+/// picture NAL units in AVCC form (each prefixed by a 4-byte big-endian length).
+public enum AnnexB {
+    public enum NalType: UInt8, Sendable {
+        case slice = 1
+        case idr = 5
+        case sei = 6
+        case sps = 7
+        case pps = 8
+        case accessUnitDelimiter = 9
+        case endOfSequence = 10
+        case endOfStream = 11
+        case filler = 12
+    }
+
+    /// One NAL unit: header byte and payload, without the start code.
+    public struct Nal: Equatable, Sendable {
+        public let data: Data
+
+        public init(data: Data) {
+            self.data = data
+        }
+
+        public var typeCode: UInt8 { data.first.map { $0 & 0x1F } ?? 0 }
+        public var type: NalType? { NalType(rawValue: typeCode) }
+    }
+
+    /// Splits an Annex-B byte stream into NAL units. Bytes before the first start code are
+    /// ignored; trailing zero bytes of a unit (the leading zero of a 4-byte start code or
+    /// `trailing_zero_8bits`) are trimmed. Empty units are skipped.
+    public static func split(_ stream: Data) -> [Nal] {
+        let bytes = [UInt8](stream)
+        let n = bytes.count
+        var starts: [(code: Int, payload: Int)] = []
+        var i = 0
+        while i + 2 < n {
+            if bytes[i] == 0, bytes[i + 1] == 0, bytes[i + 2] == 1 {
+                starts.append((i, i + 3))
+                i += 3
+            } else {
+                i += 1
+            }
+        }
+        var out: [Nal] = []
+        out.reserveCapacity(starts.count)
+        for (idx, s) in starts.enumerated() {
+            var end = idx + 1 < starts.count ? starts[idx + 1].code : n
+            while end > s.payload, bytes[end - 1] == 0 { end -= 1 }
+            guard end > s.payload else { continue }
+            out.append(Nal(data: Data(bytes[s.payload..<end])))
+        }
+        return out
+    }
+
+    /// Latest SPS and PPS found in `nals`.
+    public static func parameterSets(in nals: [Nal]) -> (sps: Data, pps: Data)? {
+        guard let sps = nals.last(where: { $0.type == .sps })?.data,
+              let pps = nals.last(where: { $0.type == .pps })?.data
+        else { return nil }
+        return (sps, pps)
+    }
+
+    public static func containsIDR(_ nals: [Nal]) -> Bool {
+        nals.contains { $0.type == .idr }
+    }
+
+    /// Picture data for one `CMSampleBuffer`: every NAL unit except parameter sets, delimiters and
+    /// filler, each prefixed by its 4-byte big-endian length. Empty when nothing decodable remains.
+    public static func avccSample(from nals: [Nal]) -> Data {
+        let skip: Set<UInt8> = [
+            NalType.sps.rawValue, NalType.pps.rawValue, NalType.accessUnitDelimiter.rawValue,
+            NalType.filler.rawValue, NalType.endOfSequence.rawValue, NalType.endOfStream.rawValue,
+        ]
+        var out = Data()
+        for nal in nals where !skip.contains(nal.typeCode) && nal.data.count <= Int(UInt32.max) {
+            var len = UInt32(nal.data.count).bigEndian
+            withUnsafeBytes(of: &len) { out.append(contentsOf: $0) }
+            out.append(nal.data)
+        }
+        return out
+    }
+
+    /// Convenience used by tests: Annex-B access unit -> AVCC sample bytes.
+    public static func avcc(_ stream: Data) -> Data {
+        avccSample(from: split(stream))
+    }
+}
+
+/// Where the video sits inside the viewer and how a click maps to phone coordinates.
+public struct VideoGeometry: Equatable, Sendable {
+    /// Decoded picture size before rotation.
+    public let videoWidth: Double
+    public let videoHeight: Double
+    /// Clockwise display rotation (0 / 90 / 180 / 270).
+    public let rotation: Int
+
+    public init(videoWidth: Double, videoHeight: Double, rotation: Int) {
+        self.videoWidth = max(videoWidth, 1)
+        self.videoHeight = max(videoHeight, 1)
+        let r = ((rotation % 360) + 360) % 360
+        self.rotation = [0, 90, 180, 270].contains(r) ? r : 0
+    }
+
+    public var isQuarterTurn: Bool { rotation == 90 || rotation == 270 }
+
+    /// Upright size as the user sees it.
+    public var displayWidth: Double { isQuarterTurn ? videoHeight : videoWidth }
+    public var displayHeight: Double { isQuarterTurn ? videoWidth : videoHeight }
+    public var aspect: Double { displayWidth / displayHeight }
+
+    /// Aspect-fit rectangle inside a `boundsWidth` x `boundsHeight` view (origin top-left).
+    public func fitted(boundsWidth: Double, boundsHeight: Double) -> (x: Double, y: Double, width: Double, height: Double) {
+        guard boundsWidth > 0, boundsHeight > 0 else { return (0, 0, 0, 0) }
+        let scale = min(boundsWidth / displayWidth, boundsHeight / displayHeight)
+        let w = displayWidth * scale
+        let h = displayHeight * scale
+        return ((boundsWidth - w) / 2, (boundsHeight - h) / 2, w, h)
+    }
+
+    /// Maps a view point (origin top-left) to normalized 0...1 coordinates of the un-rotated
+    /// phone picture. Nil outside the picture.
+    public func normalizedPoint(x: Double, y: Double, boundsWidth: Double, boundsHeight: Double) -> (x: Double, y: Double)? {
+        let r = fitted(boundsWidth: boundsWidth, boundsHeight: boundsHeight)
+        guard r.width > 0, r.height > 0 else { return nil }
+        let u = (x - r.x) / r.width
+        let v = (y - r.y) / r.height
+        guard (0...1).contains(u), (0...1).contains(v) else { return nil }
+        // Undo the clockwise display rotation.
+        switch rotation {
+        case 90: return (v, 1 - u)
+        case 180: return (1 - u, 1 - v)
+        case 270: return (1 - v, u)
+        default: return (u, v)
+        }
+    }
+}
+
+/// Which pipeline a Mirror / Camera click uses.
+public enum PhoneStreamRoute: Equatable, Sendable {
+    /// scrcpy over adb (USB attached): lowest latency, PC Mode virtual displays.
+    case usbScrcpy
+    /// Native H.264 through the encrypted Protocol v3 tunnel (Wi-Fi, no adb device).
+    case wirelessH264
+    case unavailable(String)
+
+    public static func choose(tunnelActive: Bool, wifiRoute: Bool, usbAdbAttached: Bool, scrcpyAvailable: Bool) -> PhoneStreamRoute {
+        if usbAdbAttached || (tunnelActive && !wifiRoute) {
+            return scrcpyAvailable ? .usbScrcpy : .unavailable("scrcpy missing")
+        }
+        if tunnelActive && wifiRoute { return .wirelessH264 }
+        return .unavailable("Connect your phone")
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .usbScrcpy: return "USB scrcpy"
+        case .wirelessH264: return "Encrypted Wi-Fi H.264"
+        case .unavailable(let why): return why
+        }
+    }
+}

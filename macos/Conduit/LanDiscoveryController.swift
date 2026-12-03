@@ -64,6 +64,37 @@ enum LanHostInspector {
         )
     }
 
+    /// Every up, running IPv4 interface with its netmask (loopback included).
+    static func localSubnets() -> [LanEndpointHelpers.LocalSubnet] {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return [] }
+        defer { freeifaddrs(first) }
+        func text(_ sa: UnsafeMutablePointer<sockaddr>?) -> String? {
+            guard let sa, sa.pointee.sa_family == sa_family_t(AF_INET) else { return nil }
+            var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+            let len = buf.firstIndex(of: 0) ?? buf.count
+            return String(decoding: buf[..<len].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        }
+        var out: [LanEndpointHelpers.LocalSubnet] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = cursor {
+            defer { cursor = cur.pointee.ifa_next }
+            let flags = Int32(cur.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0,
+                  let ip = text(cur.pointee.ifa_addr), let mask = text(cur.pointee.ifa_netmask) else { continue }
+            let name = cur.pointee.ifa_name.map { String(cString: $0) } ?? ""
+            out.append(.init(name: name, ip: ip, netmask: mask))
+        }
+        return out
+    }
+
+    /// The Mac interface that reaches `host` directly, if any.
+    static func interface(reaching host: String) -> String? {
+        LanEndpointHelpers.interfaceContaining(host: host, in: localSubnets())
+    }
+
     static func localPrivateIPv4s() -> [String] {
         localPrivateInterfaces().map(\.ip)
     }
@@ -618,7 +649,20 @@ final class LanDiscoveryController: ObservableObject {
             wifiGatewayHost: wifiGatewayHost,
             defaultPort: 27777
         )
-        let ffiEndpoints = candidates.map { LanEndpoint(host: $0.host, port: $0.port) }
+        // The Wi-Fi gateway (the phone when this Mac is on its hotspot) is always worth a try,
+        // even when Bonjour answered: mDNS often goes quiet on Android hotspots.
+        var all = candidates
+        if let gw = wifiGatewayHost, pairedPeerId != nil,
+           LanEndpointHelpers.isAllowedPeerHost(gw, allowLoopback: false),
+           !all.contains(where: { $0.host == gw }) {
+            all.append(.init(host: gw, port: 27777))
+        }
+        // Addresses on a network this Mac is connected to go first; stale ones (an old hotspot,
+        // an unplugged USB tether) are still tried, last.
+        let subnets = LanHostInspector.localSubnets()
+        let routable = all.filter { $0.host.contains(":") || LanEndpointHelpers.interfaceContaining(host: $0.host, in: subnets) != nil }
+        let stale = all.filter { !routable.contains($0) }
+        let ffiEndpoints = (routable + stale).map { LanEndpoint(host: $0.host, port: $0.port) }
         tunnel.setLanEndpoints(ffiEndpoints)
         onChange?()
     }

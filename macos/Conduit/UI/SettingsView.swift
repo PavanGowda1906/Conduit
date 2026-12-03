@@ -1,3 +1,4 @@
+import ConduitHelpers
 import SwiftUI
 
 /// PixelOS Settings: Wallpaper & Style Monet engine, live phone permissions checklist,
@@ -5,6 +6,11 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
+    @State private var confirmingUnpair = false
+
+    private static let localNetworkSettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
+    )
 
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -14,7 +20,8 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 headerBar
-                wallpaperAndStyleCard
+                pairingSection
+                ThemeStudioCard()
                 permissionsSection
                 preferencesSection
                 toolsSection
@@ -22,7 +29,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 28)
             .padding(.top, 20)
-            .padding(.bottom, 28)
+            .padding(.bottom, PixelLayout.floatingNavClearance)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
@@ -40,182 +47,164 @@ struct SettingsView: View {
             Text("Settings")
                 .font(PixelTypography.headlineMedium)
                 .foregroundStyle(palette.onSurface)
-            Text("Wallpaper & style, live phone permissions, continuity toggles & local tools")
+            Text("Pairing & wireless, wallpaper & style, phone permissions, continuity toggles & local tools")
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurfaceVariant)
         }
     }
 
-    // MARK: - Wallpaper & Style
+    // MARK: - Device Pairing & Wireless
 
     @ViewBuilder
-    private var wallpaperAndStyleCard: some View {
-        PixelCard(radius: 28, padding: 22, surfaceColor: palette.surfaceContainerHigh) {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(palette.surfaceContainerLow)
-                            .frame(width: 44, height: 44)
-                        PixelIcon("palette", size: 22, isFilled: true)
-                            .foregroundStyle(palette.primaryContainer)
-                    }
+    private var pairingSection: some View {
+        let pairing = env.pairing
+        VStack(alignment: .leading, spacing: 10) {
+            Text("DEVICE PAIRING & WIRELESS")
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Wallpaper & Style")
-                            .font(PixelTypography.titleLarge)
-                            .foregroundStyle(palette.onSurface)
-                        Text("Single-seed Material 3 Expressive Monet palette")
-                            .font(PixelTypography.bodyMedium)
-                            .foregroundStyle(palette.onSurfaceVariant)
-                    }
-
-                    Spacer()
-
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(palette.primaryContainer)
-                            .frame(width: 8, height: 8)
-                        Text("Seed \(palette.seedHex)")
-                            .font(PixelTypography.numeric(11, weight: .semibold))
-                            .foregroundStyle(palette.primary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(palette.surfaceContainerLow, in: Capsule())
-                }
-
-                HStack(alignment: .top, spacing: 24) {
-                    // Left: 5 Monet Seed Swatches + Light/Dark/System
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Color palette")
-                                .font(PixelTypography.labelLarge)
+            PixelSegmentedGroup {
+                PixelGroupRow(position: .first) {
+                    HStack(spacing: 14) {
+                        circularBadge("smartphone", highlighted: pairing.isPaired)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(pairing.isPaired ? (pairing.pairedDeviceName ?? "Paired phone") : "No phone paired")
+                                .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
-
-                            HStack(spacing: 14) {
-                                ForEach(MonetSeedPreset.allCases) { preset in
-                                    monetSwatchButton(preset)
+                            if let peerId = pairing.pairedPeerId {
+                                HStack(spacing: 10) {
+                                    detailLabel("Peer", AdbDeviceList.truncatedPeerId(peerId))
+                                        .help(peerId)
+                                    detailLabel("Last LAN", pairing.lastLanHost ?? "None yet")
                                 }
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Appearance")
-                                .font(PixelTypography.labelSmall)
-                                .foregroundStyle(palette.onSurfaceVariant)
-
-                            HStack(spacing: 4) {
-                                ForEach(AppearancePreference.allCases) { mode in
-                                    let active = env.theme.appearance == mode
-                                    Button {
-                                        withAnimation(PixelMotion.effects) {
-                                            env.theme.appearance = mode
-                                        }
-                                    } label: {
-                                        Text(mode.displayName)
-                                            .font(PixelTypography.labelMedium)
-                                            .foregroundStyle(active ? palette.onPrimaryContainer : palette.onSurfaceVariant)
-                                            .frame(maxWidth: .infinity)
-                                            .frame(height: 36)
-                                            .background(active ? palette.primaryContainer : Color.clear, in: Capsule())
-                                    }
-                                    .buttonStyle(PixelTactileButtonStyle())
-                                }
-                            }
-                            .padding(4)
-                            .frame(maxWidth: 320)
-                            .background(palette.surfaceContainerLow, in: Capsule())
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    // Right: Dynamic from Now Playing switch
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 14) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Dynamic from Now Playing")
-                                    .font(PixelTypography.titleMedium)
-                                    .foregroundStyle(palette.onSurface)
-                                Text("Extract a muted Monet seed from live album artwork while media is playing.")
+                            } else {
+                                Text("Pair via QR to connect over encrypted Wi-Fi or USB")
                                     .font(PixelTypography.bodyMedium)
                                     .foregroundStyle(palette.onSurfaceVariant)
                             }
-                            Spacer()
-                            PixelSwitch(isOn: Binding(
-                                get: { env.theme.dynamicFromNowPlaying },
-                                set: { enabled in
-                                    withAnimation(PixelMotion.effects) {
-                                        env.theme.dynamicFromNowPlaying = enabled
-                                        if enabled {
-                                            env.theme.updateFromMedia(
-                                                isPlaying: env.telemetry.isPlaying,
-                                                artworkJpeg: env.telemetry.media?.artworkJpeg
-                                            )
-                                        }
-                                    }
-                                }
-                            ))
                         }
-                        .padding(16)
-                        .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        Spacer()
+                        if let route = env.tunnel.routeBadge {
+                            statusChip(route, positive: true, isError: false)
+                        } else {
+                            statusChip(pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Paired" : "Not paired"),
+                                       positive: false, isError: false)
+                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                PixelGroupRow(position: .middle) {
+                    HStack(spacing: 14) {
+                        circularBadge("sync_alt", highlighted: true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Connection Mode")
+                                .font(PixelTypography.titleMedium)
+                                .foregroundStyle(palette.onSurface)
+                            Text(connectionModeSubtitle)
+                                .font(PixelTypography.bodyMedium)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
+                        Spacer()
+                        transportModePicker
+                    }
+                }
+
+                if env.lanDiscovery.localNetworkDenied {
+                    PixelGroupRow(position: .middle, baseColor: palette.errorContainer) {
+                        HStack(spacing: 14) {
+                            PixelIcon("warning", size: 20, isFilled: true)
+                                .foregroundStyle(palette.onErrorContainer)
+                                .frame(width: 40, height: 40)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Local Network access denied")
+                                    .font(PixelTypography.titleMedium)
+                                    .foregroundStyle(palette.onErrorContainer)
+                                Text("Conduit can't discover or reach your phone over Wi-Fi until you allow it.")
+                                    .font(PixelTypography.bodyMedium)
+                                    .foregroundStyle(palette.onErrorContainer)
+                            }
+                            Spacer()
+                            PixelPillButton("Open Settings", icon: "open_in_new", role: .surface, height: 34) {
+                                if let url = Self.localNetworkSettingsURL {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                PixelGroupRow(position: .last) {
+                    HStack(spacing: 10) {
+                        PixelPillButton(pairing.isPairing ? "QR Pairing Open" : "Pair via QR",
+                                        icon: "qr_code_2", role: .primary, height: 38) {
+                            pairing.presentQrPairing()
+                        }
+                        PixelPillButton(pairing.isPaired ? "Rotate via Code" : "Pair via Code",
+                                        icon: "key", role: .tonal, height: 38) {
+                            pairing.requestPairViaCode()
+                        }
+                        .disabled(pairing.isPairing)
+                        Spacer()
+                        if pairing.isPaired {
+                            PixelPillButton("Unpair", icon: "link_off", role: .destructive, height: 38) {
+                                confirmingUnpair = true
+                            }
+                            .disabled(pairing.isPairing)
+                        }
+                    }
                 }
             }
+            if let err = pairing.lastError, !err.isEmpty {
+                Text(err)
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.error)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .alert("Unpair \(pairing.pairedDeviceName ?? "phone")?", isPresented: $confirmingUnpair) {
+            Button("Unpair", role: .destructive) { pairing.unpair() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes the stored session key from Keychain and disconnects the tunnel.")
         }
     }
 
-    @ViewBuilder
-    private func monetSwatchButton(_ preset: MonetSeedPreset) -> some View {
-        let selected = env.theme.preset == preset && !env.theme.dynamicFromNowPlaying
-        let colors = preset.swatchColors
-
-        Button {
-            withAnimation(PixelMotion.effects) {
-                env.theme.dynamicFromNowPlaying = false
-                env.theme.preset = preset
-            }
-        } label: {
-            VStack(spacing: 6) {
-                ZStack {
-                    Circle()
-                        .fill(palette.surfaceContainerLow)
-                        .frame(width: 52, height: 52)
-
-                    ZStack {
-                        VStack(spacing: 0) {
-                            HStack(spacing: 0) {
-                                colors.0
-                                colors.1
-                            }
-                            HStack(spacing: 0) {
-                                colors.2
-                                colors.3
-                            }
-                        }
-                    }
-                    .frame(width: 44, height: 44)
-                    .clipShape(Circle())
-
-                    if selected {
-                        Circle()
-                            .fill(palette.surfaceContainerHighest)
-                            .frame(width: 22, height: 22)
-                            .overlay {
-                                PixelIcon("check", size: 14, weight: .bold)
-                                    .foregroundStyle(palette.primary)
-                            }
-                    }
-                }
-
-                Text(preset.displayName)
-                    .font(PixelTypography.labelSmall)
-                    .foregroundStyle(selected ? palette.primary : palette.onSurfaceVariant)
-                    .lineLimit(1)
-            }
+    private var connectionModeSubtitle: String {
+        switch env.tunnel.transportMode {
+        case .auto: return "USB when plugged in, otherwise encrypted Wi-Fi"
+        case .usbOnly: return "Only connect through adb forward over USB"
+        case .wifiOnly: return "Only connect over the encrypted local network"
         }
-        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94))
+    }
+
+    private var transportModePicker: some View {
+        PixelSegmentedButtons(
+            [
+                PixelSegment(TransportMode.auto, "Auto"),
+                PixelSegment(TransportMode.usbOnly, "USB Only"),
+                PixelSegment(TransportMode.wifiOnly, "Wi-Fi Only"),
+            ],
+            selection: Binding(
+                get: { env.tunnel.transportMode },
+                set: { env.tunnel.setTransportMode($0) }
+            ),
+            fillWidth: false,
+            height: 34,
+            trackColor: palette.surfaceContainerLow
+        )
+    }
+
+    private func detailLabel(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
+            Text(value)
+                .font(PixelTypography.numeric(12, weight: .medium))
+                .foregroundStyle(palette.onSurface)
+                .lineLimit(1)
+                .textSelection(.enabled)
+        }
     }
 
     // MARK: - Permissions
@@ -359,6 +348,7 @@ struct SettingsView: View {
     private func statusChip(_ label: String, positive: Bool, isError: Bool) -> some View {
         Text(label)
             .font(PixelTypography.labelSmall)
+            .pixelNumericTransition(value: label)
             .foregroundStyle(positive ? palette.onPrimaryContainer : (isError ? palette.onErrorContainer : palette.onSurfaceVariant))
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -515,7 +505,7 @@ struct SettingsView: View {
                     HStack(spacing: 6) {
                         PixelIcon("lock", size: 15, isFilled: true)
                             .foregroundStyle(palette.primary)
-                        Text("Loopback Only")
+                        Text("Local Only")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurface)
                     }
@@ -527,7 +517,7 @@ struct SettingsView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
                     aboutCell(label: "APPLICATION", value: "Conduit v2")
                     aboutCell(label: "VERSION", value: appVersion)
-                    aboutCell(label: "ARCHITECTURE", value: "127.0.0.1 local loopback")
+                    aboutCell(label: "TRANSPORT", value: "USB loopback · encrypted LAN (v3 PFS)")
                     aboutCell(label: "CONNECTED PEER", value: env.tunnel.peerDescription ?? "Not connected")
                 }
             }

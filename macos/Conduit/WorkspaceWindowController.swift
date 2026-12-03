@@ -34,6 +34,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
         super.init(window: window)
         window.delegate = self
+        // Follows this window's screen refresh rate and visibility (pauses continuous animation
+        // when the Workspace closes to menu-bar mode).
+        DisplayRefreshObserver.shared.attach(to: window)
     }
 
     @available(*, unavailable)
@@ -52,6 +55,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
+        DisplayRefreshObserver.shared.windowDidShow()
     }
 
     func windowWillClose(_ notification: Notification) {

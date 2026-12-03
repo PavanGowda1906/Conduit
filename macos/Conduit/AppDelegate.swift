@@ -1,4 +1,5 @@
 import AppKit
+import ConduitHelpers
 import ConduitScrcpy
 
 @MainActor
@@ -9,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let telemetry = TelemetryStore()
     private let clipboard = ClipboardController()
     private lazy var screenshotHandoff = ScreenshotHandoffController(clipboard: clipboard)
+    private lazy var handoff = HandoffController(clipboard: clipboard)
+    private lazy var wireless = WirelessMediaController(clipboard: clipboard)
     private let scrcpy = ScrcpySessionManager()
     private lazy var camera = CameraController(manager: scrcpy)
     private let appCatalog = AppCatalogStore()
@@ -29,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         mounts: mounts,
         clipboard: clipboard,
         screenshotHandoff: screenshotHandoff,
+        handoff: handoff,
+        wireless: wireless,
         telemetry: telemetry,
         scrcpy: scrcpy,
         camera: camera,
@@ -121,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             let active = self.model.state == .active
             self.clipboard.connectionChanged(active: active)
             self.screenshotHandoff.connectionChanged(active: active)
+            self.handoff.connectionChanged(active: active)
+            self.wireless.connectionChanged(active: active)
             self.camera.connectionChanged(active: active)
             self.fileBrowser.connectionChanged(active: active)
             if active && !self.wasActive {
@@ -144,6 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.telemetry.attach(client)
             self.clipboard.attach(client)
             self.screenshotHandoff.attach(client)
+            self.handoff.attach(client)
+            self.wireless.attach(client)
             self.camera.attach(client)
             self.appCatalog.attach(client)
             self.fileBrowser.attach(client)
@@ -153,6 +162,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             PixelThemeStore.shared.updateFromMedia(
                 isPlaying: self.telemetry.isPlaying,
                 artworkJpeg: self.telemetry.media?.artworkJpeg
+            )
+            PixelThemeStore.shared.updateFromPhone(
+                self.telemetry.phoneTheme,
+                telemetrySynced: self.telemetry.battery != nil
             )
             self.storeDidChange()
         }
@@ -164,9 +177,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.pairViaCode()
         }
         lanDiscovery.onChange = { [weak self] in self?.storeDidChange() }
+        model.localNetworkDenied = { [weak self] in self?.lanDiscovery.localNetworkDenied ?? false }
         lanDiscovery.start()
         clipboard.onChange = { [weak self] in self?.storeDidChange() }
         screenshotHandoff.onChange = { [weak self] in self?.storeDidChange() }
+        handoff.onChange = { [weak self] in self?.storeDidChange() }
+        wireless.onChange = { [weak self] in self?.storeDidChange() }
         notifications.onChange = { [weak self] in self?.storeDidChange() }
         mounts.onChange = { [weak self] in self?.storeDidChange() }
         mounts.deviceName = { [weak self] in self?.model.deviceModel }
@@ -180,6 +196,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.storeDidChange()
         }
         refresh()
+        connectIfPaired()
+    }
+
+    /// A paired Mac reconnects on launch (USB or encrypted Wi-Fi) without a click.
+    private func connectIfPaired() {
+        Task { [weak self] in
+            let paired = await Task.detached(priority: .utility) {
+                (try? SessionSecretStore.loadCredentials()) != nil
+            }.value
+            guard paired, let self, self.model.state == .disconnected else { return }
+            self.model.connect()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -195,6 +223,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         scrcpy.terminateAllNow()
         camera.stop()
         screenshotHandoff.shutdown()
+        handoff.shutdown()
+        wireless.shutdown()
         model.disconnect()
     }
 
@@ -276,9 +306,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .unmounting: mountItem.title = "Ejecting…"
         }
 
-        mirrorItem.title = scrcpy.isRunning(.screen) ? "Stop Mirror" : "Mirror Screen"
-        pcModeItem.title = scrcpy.isRunning(.desktop) ? "Stop PC Mode" : "PC Mode"
-        cameraItem.title = camera.isRunning ? "Stop Phone Camera" : "Phone Camera"
+        mirrorItem.title = environment.isMirroring ? "Stop Mirror" : "Mirror Screen"
+        pcModeItem.title = scrcpy.isRunning(.desktop) ? "Stop PC Mode" : "PC Mode (USB)"
+        cameraItem.title = environment.isCameraRunning ? "Stop Phone Camera" : "Phone Camera"
         ringItem.title = telemetry.isRinging ? "Stop Ringing Phone" : "Ring Phone"
 
         autoSyncItem.state = clipboard.autoSyncEnabled ? .on : .off
@@ -295,11 +325,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleRing):
             return model.state == .active
         case #selector(toggleMirror):
-            return scrcpy.isAvailable && (scrcpy.isRunning(.screen) || !model.usbStreamingBlocked)
+            return environment.isMirroring || Self.routeUsable(environment.streamRoute)
         case #selector(togglePCMode):
-            return scrcpy.isAvailable && (scrcpy.isRunning(.desktop) || !model.usbStreamingBlocked)
+            return scrcpy.isRunning(.desktop) || environment.streamRoute == .usbScrcpy
         case #selector(toggleCamera):
-            return scrcpy.isAvailable && (camera.isRunning || !model.usbStreamingBlocked)
+            return environment.isCameraRunning || Self.routeUsable(environment.streamRoute)
         case #selector(pairViaQR):
             return true
         case #selector(pairViaCode):
@@ -412,7 +442,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func toggleMirror() {
-        toggleScrcpy(.screen, ScrcpyConfig(mode: .screen(scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+        environment.toggleMirror(ScrcpyConfig(mode: .screen(scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+    }
+
+    private static func routeUsable(_ route: PhoneStreamRoute) -> Bool {
+        if case .unavailable = route { return false }
+        return true
     }
 
     @objc private func togglePCMode() {
@@ -420,7 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func toggleCamera() {
-        camera.toggle()
+        environment.toggleCamera()
     }
 
     @objc private func toggleRing() {

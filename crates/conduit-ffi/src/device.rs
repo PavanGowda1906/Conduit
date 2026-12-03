@@ -3,7 +3,7 @@
 
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::device::{CallAction as WireCall, MediaAction as WireMedia};
-use conduit_protocol::{BatteryState, CallState, ChargeSource as WireCharge, MediaState, TelemetrySnapshot};
+use conduit_protocol::{BatteryState, CallState, ChargeSource as WireCharge, MediaState, PhoneTheme, TelemetrySnapshot};
 use conduit_protocol::device::CallPhase as WirePhase;
 use conduit_transport::telemetry::{TelemetryEvent, TelemetryFeed};
 use conduit_transport::TransportError;
@@ -156,6 +156,31 @@ impl From<TelemetrySnapshot> for TelemetryInfo {
     }
 }
 
+/// The phone's Material You system palette (Android 12+). Each list holds 13 `0x00RRGGBB` tones:
+/// 0, 10, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000. Empty when `available` is false.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneThemeInfo {
+    pub available: bool,
+    pub accent1: Vec<u32>,
+    pub accent2: Vec<u32>,
+    pub accent3: Vec<u32>,
+    pub neutral1: Vec<u32>,
+    pub neutral2: Vec<u32>,
+}
+
+impl From<PhoneTheme> for PhoneThemeInfo {
+    fn from(t: PhoneTheme) -> Self {
+        Self {
+            available: t.available,
+            accent1: t.accent1,
+            accent2: t.accent2,
+            accent3: t.accent3,
+            neutral1: t.neutral1,
+            neutral2: t.neutral2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum TelemetryUpdate {
     Snapshot { snapshot: TelemetryInfo },
@@ -163,6 +188,8 @@ pub enum TelemetryUpdate {
     Media { media: MediaInfo },
     Call { call: CallInfo },
     Ring { is_ringing: bool },
+    /// Phone Material You palette (after each sync and on live theme changes).
+    Theme { theme: PhoneThemeInfo },
     /// The tunnel dropped; values received so far are stale.
     Offline,
 }
@@ -175,6 +202,7 @@ impl From<TelemetryEvent> for TelemetryUpdate {
             TelemetryEvent::Media(m) => Self::Media { media: m.into() },
             TelemetryEvent::Call(c) => Self::Call { call: c.into() },
             TelemetryEvent::Ring { is_ringing } => Self::Ring { is_ringing },
+            TelemetryEvent::Theme(t) => Self::Theme { theme: t.into() },
             TelemetryEvent::Offline => Self::Offline,
         }
     }

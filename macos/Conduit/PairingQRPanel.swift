@@ -24,6 +24,8 @@ final class PairingQRPanelModel: ObservableObject {
     @Published var selectedInterfaceId: String?
     @Published var connection: ConnectionProgress = .connecting
     @Published var copied = false
+    /// False once the panel closes, which removes the 1 s countdown timeline (no idle wakeups).
+    @Published var isPresented = false
     /// Rendered once per URI; the countdown re-evaluates every second.
     @Published var qrImage: NSImage?
 
@@ -50,8 +52,22 @@ final class PairingQRPanelModel: ObservableObject {
         // Mark transient/concealed so clipboard managers don't retain the one-time token.
         pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        copied = true
+        PixelHaptics.tap()
+        withAnimation(PixelMotion.fastSpatial) {
+            copied = true
+        }
+        let uriAtCopy = uri
+        copiedRevertTask?.cancel()
+        copiedRevertTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            guard !Task.isCancelled, let self, self.currentUri == uriAtCopy else { return }
+            withAnimation(PixelMotion.fastSpatial) {
+                self.copied = false
+            }
+        }
     }
+
+    private var copiedRevertTask: Task<Void, Never>?
 }
 
 /// Floating AppKit panel hosting the SwiftUI `PairingQRPanelView`: `CIQRCodeGenerator` bitmap on
@@ -63,6 +79,7 @@ final class PairingQRPanelController: NSObject, NSWindowDelegate {
     private let model = PairingQRPanelModel()
     private var themeCancellable: AnyCancellable?
     private var isTerminalState = false
+    private var isAnimatingClose = false
 
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -130,10 +147,32 @@ final class PairingQRPanelController: NSObject, NSWindowDelegate {
     func dismiss() {
         isTerminalState = true
         model.onCancel = nil
-        panel?.close()
+        animatedClose()
+    }
+
+    /// Title-bar close button: spring the panel out first, then close (which runs `windowWillClose`).
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        animatedClose()
+        return false
+    }
+
+    private func animatedClose() {
+        guard let panel else { return }
+        guard panel.isVisible else {
+            panel.close()
+            return
+        }
+        guard !isAnimatingClose else { return }
+        isAnimatingClose = true
+        PixelPanelMotion.springOut(panel, offset: CGVector(dx: 0, dy: -10), scale: 0.96) { [weak self, weak panel] in
+            guard let self, self.isAnimatingClose else { return }
+            self.isAnimatingClose = false
+            panel?.close()
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
+        model.isPresented = false
         if !isTerminalState {
             isTerminalState = true
             let cancelHandler = model.onCancel
@@ -149,17 +188,24 @@ final class PairingQRPanelController: NSObject, NSWindowDelegate {
             model.onCancel = nil
             cancelHandler?()
         }
-        panel?.close()
+        animatedClose()
     }
 
     private func presentPanel(_ window: NSPanel) {
         applyTheme(to: window)
+        model.isPresented = true
+        let appearing = !window.isVisible || isAnimatingClose
         if !window.isVisible {
             centerOnActiveScreen(window)
         }
         NSApp.activate(ignoringOtherApps: true)
         window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
+        if appearing {
+            isAnimatingClose = false
+            // Native CASpringAnimation enter at the panel screen's refresh rate.
+            PixelPanelMotion.springIn(window, offset: CGVector(dx: 0, dy: -12), scale: 0.96)
+        }
     }
 
     private func applyTheme(to window: NSWindow) {
@@ -288,31 +334,32 @@ private struct PairingQRPanelContent: View {
     private var interfaceRow: some View {
         if let selected = model.selectedInterface {
             let canSwitch = model.interfaces.count > 1 && !isTerminal
-            HStack(spacing: 8) {
-                if canSwitch {
-                    Menu {
-                        ForEach(model.interfaces) { option in
-                            Button {
-                                model.onSelectInterface?(option)
-                            } label: {
-                                if option.id == selected.id {
-                                    Label(option.badge, systemImage: "checkmark")
-                                } else {
-                                    Text(option.badge)
+            if canSwitch {
+                // Connected filter chips: the selected highlight glides between interfaces.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    PixelGlideScope("pairing.interface") {
+                        HStack(spacing: 8) {
+                            ForEach(model.interfaces) { option in
+                                PixelFilterChip(
+                                    option.badge,
+                                    icon: icon(for: option.kind),
+                                    isSelected: option.id == selected.id
+                                ) {
+                                    guard option.id != selected.id else { return }
+                                    model.onSelectInterface?(option)
                                 }
                             }
                         }
-                    } label: {
-                        interfaceBadge(selected, showChevron: true)
+                        .padding(.vertical, 2)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Choose which local network the phone should reach this Mac on")
-                } else {
-                    interfaceBadge(selected, showChevron: false)
                 }
-                Spacer(minLength: 0)
+                .animation(PixelMotion.fastSpatial, value: model.selectedInterfaceId)
+                .help("Choose which local network the phone should reach this Mac on")
+            } else {
+                HStack(spacing: 8) {
+                    interfaceBadge(selected, showChevron: false)
+                    Spacer(minLength: 0)
+                }
             }
         }
     }
@@ -348,6 +395,12 @@ private struct PairingQRPanelContent: View {
 
     @ViewBuilder
     private func listening(port: UInt16, expiresAt: Date) -> some View {
+        if model.isPresented {
+            listeningTimeline(port: port, expiresAt: expiresAt)
+        }
+    }
+
+    private func listeningTimeline(port: UInt16, expiresAt: Date) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let remaining = max(0, Int(ceil(expiresAt.timeIntervalSince(context.date))))
             VStack(spacing: 16) {
@@ -472,7 +525,7 @@ private struct PairingQRPanelContent: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(connectionBackground, in: Capsule())
-        .animation(PixelMotion.effects, value: model.connection)
+        .animation(PixelMotion.defaultEffects, value: model.connection)
     }
 
     private var connectionBackground: Color {
@@ -517,7 +570,7 @@ private struct PairingQRPanelContent: View {
     /// White quiet-zone card: keeps black-on-white contrast in Dark Mode so Camera2/ZXing scans reliably.
     private func qrCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(Color.white)
             content()
                 .padding(22)
@@ -534,11 +587,14 @@ private struct PairingQRPanelContent: View {
             Text(remaining > 0 ? String(format: "%d:%02d", remaining / 60, remaining % 60) : "Expired")
                 .font(PixelTypography.numeric(12, weight: .semibold))
                 .monospacedDigit()
+                .contentTransition(.numericText(countsDown: true))
+                .animation(PixelMotion.defaultSpatial, value: remaining)
         }
         .foregroundStyle(urgent ? palette.onErrorContainer : palette.onPrimaryContainer)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(urgent ? palette.errorContainer : palette.primaryContainer, in: Capsule())
+        .animation(PixelMotion.defaultEffects, value: urgent)
     }
 
     @ViewBuilder

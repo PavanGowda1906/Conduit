@@ -10,7 +10,7 @@ final class ScreenshotPreviewPanel: NSPanel {
     var onSave: (() -> Void)?
     var onDismiss: (() -> Void)?
 
-    private let background = HoverEffectView()
+    private let background = PanelHoverView()
     private let tonalTintView = NSView()
     private let stack = NSStackView()
     private let badgeView = NSView()
@@ -193,13 +193,20 @@ final class ScreenshotPreviewPanel: NSPanel {
     func show() {
         applyTheme()
         positionBottomRight()
+        alphaValue = 0
         orderFrontRegardless()
+        // Native CASpringAnimation: rises from just below its corner slot.
+        PixelPanelMotion.springIn(self, offset: CGVector(dx: 0, dy: -16), scale: 0.95)
         restartTimer(seconds: 8)
     }
 
     func hidePanel() {
         stopTimer()
-        orderOut(nil)
+        guard isVisible else { return }
+        PixelPanelMotion.springOut(self, offset: CGVector(dx: 0, dy: -16), scale: 0.95) {
+            // Strong capture: the owner drops its reference right away; keep alive until hidden.
+            self.orderOut(nil)
+        }
     }
 
     func setBusy(_ busy: Bool) {
@@ -276,7 +283,7 @@ final class ScreenshotPreviewPanel: NSPanel {
 
 // MARK: - Hover tracking
 
-private final class HoverEffectView: NSVisualEffectView {
+final class PanelHoverView: NSVisualEffectView {
     var onHover: ((Bool) -> Void)?
     private var tracking: NSTrackingArea?
 
@@ -303,7 +310,7 @@ private final class HoverEffectView: NSVisualEffectView {
 }
 
 /// Material 3 pill button styled with the active `PixelPalette`.
-private final class PreviewPillButton: NSButton {
+final class PreviewPillButton: NSButton {
     enum Style {
         case primary
         case tonal

@@ -1,5 +1,6 @@
 import ConduitHelpers
 import Foundation
+import os
 
 /// Bridges the Rust tunnel into main-actor UI state. No blocking calls happen here:
 /// `connect`/`disconnect` only enqueue commands and `sendPing` is async.
@@ -15,6 +16,14 @@ final class TunnelModel {
     /// True while an ADB device is attached over USB (not ADB-over-TCP). Refreshed off the main
     /// actor whenever the route changes and periodically while on Wi-Fi.
     private(set) var usbAdbAttached = false
+    /// Why the last connection attempt failed; nil while connected.
+    private(set) var connectionProblem: ConnectionProblem?
+    /// Mac interface carrying the current LAN route (`en0`, `utun4`, ...).
+    private(set) var routeInterface: String?
+    /// Set by `LanDiscoveryController` when Bonjour browsing hits a Local Network policy denial.
+    var localNetworkDenied: () -> Bool = { false }
+    /// LAN addresses the tunnel will dial, in order.
+    var lanEndpointHosts: [String] { pendingEndpoints.map(\.host) }
     var onChange: (() -> Void)?
     /// Called once, when the Rust client is first created.
     var onClientCreated: ((ConduitClient) -> Void)?
@@ -55,6 +64,28 @@ final class TunnelModel {
 
     /// scrcpy-backed features (Mirror, PC Mode, Phone Camera) need an ADB device on USB.
     /// They are blocked only when the tunnel runs over Wi-Fi and no USB device is attached.
+    /// What actually carries a LAN route: Wi-Fi, the phone's USB tethering, or Ethernet.
+    var routeMedium: LanEndpointHelpers.RouteMedium {
+        LanEndpointHelpers.routeMedium(interface: routeInterface, wifiInterfaceNames: LanHostInspector.wifiInterfaceNames())
+    }
+
+    /// Short route name for pills: `USB`, `Wi-Fi`, `USB tether`, `Ethernet`.
+    var routeShortName: String {
+        switch activeRoute {
+        case .usb: return "USB"
+        case .wifi: return routeMedium.label
+        case .disconnected: return "Offline"
+        }
+    }
+
+    var routeIconName: String {
+        switch activeRoute {
+        case .usb: return "usb"
+        case .wifi: return routeMedium == .wifi ? "wifi" : (routeMedium == .usbTether ? "usb" : "lan")
+        case .disconnected: return "link_off"
+        }
+    }
+
     var usbStreamingBlocked: Bool { isWifiRoute && !usbAdbAttached }
 
     /// Live route badge, e.g. `USB · 2 ms` or `Wi-Fi · 4 ms`; nil when not connected.
@@ -63,7 +94,7 @@ final class TunnelModel {
         let name: String
         switch activeRoute {
         case .usb: name = "USB"
-        case .wifi: name = "Wi-Fi"
+        case .wifi: name = routeMedium.label
         case .disconnected: return nil
         }
         guard let ms = lastPingMillis else { return name }
@@ -180,12 +211,15 @@ final class TunnelModel {
         onChange?()
     }
 
+    private static let log = Logger(subsystem: "com.conduit.mac", category: "tunnel")
+
     private func apply(_ newState: ConnState) {
         state = newState
         if newState != .active {
             activeRoute = .disconnected
             lastPingMillis = nil
         }
+        updateConnectionProblem()
         updateLatencyProbe()
         onChange?()
     }
@@ -193,11 +227,64 @@ final class TunnelModel {
     private func applyRoute(_ newRoute: ActiveRoute) {
         activeRoute = newRoute
         if case .wifi(let host, _) = newRoute {
+            routeInterface = LanHostInspector.interface(reaching: host)
+        } else {
+            routeInterface = nil
+        }
+        if case .wifi(let host, _) = newRoute {
             onLanRouteConnected?(host)
         }
         updateLatencyProbe()
         refreshUsbPresence()
         onChange?()
+    }
+
+    /// Reads the transport's last failure so "Reconnecting…" can say why. Contains no secrets.
+    private func updateConnectionProblem() {
+        let problem: ConnectionProblem? = state == .active ? nil : client?.connectionProblem()
+        guard problem != connectionProblem else { return }
+        connectionProblem = problem
+        if let problem {
+            Self.log.notice("connection problem: \(String(describing: problem), privacy: .public)")
+            lastError = describeCurrent(problem)
+        } else if state == .active {
+            lastError = nil
+        }
+    }
+
+    /// `EHOSTUNREACH` means "blocked by Local Network privacy" only when the address is on a
+    /// network the Mac is actually connected to; a saved address from another network is just gone.
+    private func describeCurrent(_ p: ConnectionProblem) -> String {
+        guard p == .localNetworkBlocked else { return Self.describe(p, mode: transportMode) }
+        let hosts = lanEndpointHosts
+        let reachable = hosts.filter { LanHostInspector.interface(reaching: $0) != nil }
+        if localNetworkDenied() || !reachable.isEmpty {
+            return Self.describe(.localNetworkBlocked, mode: transportMode)
+                + " This copy of Conduit is at \(Bundle.main.bundleURL.path)."
+        }
+        let list = hosts.isEmpty ? "none" : hosts.joined(separator: ", ")
+        return "Your phone's saved address (\(list)) isn't on the network this Mac is using. Join the phone's hotspot or Wi-Fi, or Pair via QR again."
+    }
+
+    static func describe(_ p: ConnectionProblem, mode: TransportMode) -> String {
+        switch p {
+        case .localNetworkBlocked:
+            return "macOS is blocking Conduit from your local network. Allow Conduit in System Settings › Privacy & Security › Local Network."
+        case .noLanAddress:
+            return "No Wi-Fi address for your phone yet. Pair via QR on the same Wi-Fi or hotspot."
+        case .phoneUnreachable:
+            return "Your phone isn't answering on Wi-Fi. Check both are on the same network and Conduit is running on the phone."
+        case .connectionRefused:
+            return "Your phone refused the connection. Open Conduit on the phone and turn on Encrypted Wi-Fi."
+        case .authRejected:
+            return "Your phone rejected this Mac's key. Pair again via QR."
+        case .usbUnavailable:
+            return mode == .usbOnly
+                ? "No phone on USB. Plug it in, or switch Connection Mode to Auto."
+                : "Phone isn't on USB and no Wi-Fi address is known yet. Plug in USB or pair via QR."
+        case .other(let message):
+            return message
+        }
     }
 
     // MARK: Latency badge
@@ -264,17 +351,24 @@ final class TunnelModel {
     }
 
     nonisolated private static func probeUsbDevice(adbPath: String) -> Bool {
+        let serial = probePhoneSerial(adbPath: adbPath)
+        AdbTarget.shared.serial = serial
+        return serial != nil
+    }
+
+    /// First USB Android phone from `adb devices -l`; other adb devices are ignored.
+    nonisolated private static func probePhoneSerial(adbPath: String) -> String? {
         let proc = Process()
         let pipe = Pipe()
         proc.executableURL = URL(fileURLWithPath: adbPath)
-        proc.arguments = ["devices"]
+        proc.arguments = ["devices", "-l"]
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
         } catch {
-            return false
+            return nil
         }
         let deadline = Date().addingTimeInterval(3.0)
         while proc.isRunning && Date() < deadline {
@@ -282,11 +376,11 @@ final class TunnelModel {
         }
         if proc.isRunning {
             proc.terminate()
-            return false
+            return nil
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         let output = String(decoding: data, as: UTF8.self)
-        return AdbDeviceList.hasUsbDevice(adbDevicesOutput: output)
+        return AdbDeviceList.androidUsbSerials(fromAdbDevicesLongOutput: output).first
     }
 
     // MARK: Transport mode persistence

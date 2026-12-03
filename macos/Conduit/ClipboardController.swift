@@ -215,6 +215,17 @@ final class ClipboardController {
         didWritePasteboard(text: text)
     }
 
+    /// Writes text the user explicitly sent or copied from a phone handoff toast. Recorded in the
+    /// echo guard so Auto-Sync does not send it straight back. The text is never logged.
+    @discardableResult
+    func writeHandoffText(_ text: String, status: String = "Copied from phone") -> Bool {
+        guard !text.isEmpty, text.utf8.count <= Self.maxTextBytes else { return false }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        didWritePasteboard(text: text, status: status)
+        return true
+    }
+
     private func writeImage(_ img: ClipImageData) {
         guard let image = NSImage(data: img.bytes) else { return set("Phone image could not be read") }
         pasteboard.clearContents()

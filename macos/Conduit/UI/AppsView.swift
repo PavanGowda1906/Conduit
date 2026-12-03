@@ -58,7 +58,6 @@ struct AppsView: View {
         }
         .padding(.horizontal, 28)
         .padding(.top, 20)
-        .padding(.bottom, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             Button("") { searchFocused = true }
@@ -87,11 +86,13 @@ struct AppsView: View {
                     Text("\(env.appCatalog.apps.count) installed")
                         .font(PixelTypography.numeric(13, weight: .medium))
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .pixelNumericTransition(value: env.appCatalog.apps.count)
                     Text("·")
                         .foregroundStyle(palette.outline)
                     Text("\(runningCount) running")
                         .font(PixelTypography.numeric(13, weight: .medium))
                         .foregroundStyle(runningCount > 0 ? palette.primary : palette.onSurfaceVariant)
+                        .pixelNumericTransition(value: runningCount)
                 }
             }
 
@@ -144,14 +145,16 @@ struct AppsView: View {
             .frame(height: 44)
             .background(palette.surfaceContainerLow, in: Capsule())
 
-            HStack(spacing: 8) {
-                ForEach(Filter.allCases) { f in
-                    let badge = chipCount(for: f)
-                    PixelFilterChip(f.rawValue, badge: badge, isSelected: filter == f) {
-                        filter = f
-                        if f == .system && !systemAppsRequested && env.tunnel.state == .active {
-                            systemAppsRequested = true
-                            env.appCatalog.refresh(device: env.tunnel.deviceModel, includeSystem: true)
+            PixelGlideScope("apps.filter") {
+                HStack(spacing: 8) {
+                    ForEach(Filter.allCases) { f in
+                        let badge = chipCount(for: f)
+                        PixelFilterChip(f.rawValue, badge: badge, isSelected: filter == f) {
+                            filter = f
+                            if f == .system && !systemAppsRequested && env.tunnel.state == .active {
+                                systemAppsRequested = true
+                                env.appCatalog.refresh(device: env.tunnel.deviceModel, includeSystem: true)
+                            }
                         }
                     }
                 }
@@ -199,6 +202,7 @@ struct AppsView: View {
                 title: "Phone Not Connected",
                 message: "Connect your phone to load installed apps."
             )
+            .padding(.bottom, PixelLayout.floatingNavClearance)
         } else if env.appCatalog.isLoading && env.appCatalog.apps.isEmpty {
             VStack(spacing: 12) {
                 ProgressView()
@@ -207,12 +211,14 @@ struct AppsView: View {
                     .foregroundStyle(palette.onSurfaceVariant)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.bottom, PixelLayout.floatingNavClearance)
         } else if filteredApps.isEmpty {
             PixelEmptyState(
                 icon: "apps",
                 title: searchText.isEmpty ? "No Apps Found" : "No Matching Apps",
                 message: searchText.isEmpty ? "Tap Refresh to load phone apps." : "Try a different search term."
             )
+            .padding(.bottom, PixelLayout.floatingNavClearance)
         } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 320), spacing: 14)], spacing: 14) {
@@ -220,7 +226,7 @@ struct AppsView: View {
                         appCard(app)
                     }
                 }
-                .padding(.bottom, 16)
+                .padding(.bottom, PixelLayout.floatingNavClearance)
             }
         }
     }
@@ -329,6 +335,10 @@ struct AppsView: View {
 
     private func openOnPhone(_ app: AppInfo) {
         actionError = nil
+        if env.tunnel.usbStreamingBlocked {
+            actionError = "Opening apps on the phone needs USB: Connect USB (Wi-Fi launch coming soon)."
+            return
+        }
         let pkg = app.package
         Task {
             do {

@@ -46,10 +46,8 @@ final class FloatingToastController {
             panel.alphaValue = 0
             layout(animated: false, only: panel)
             panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
-                panel.animator().alphaValue = 1
-            }
+            // Native CASpringAnimation: drops in from just above its slot.
+            PixelPanelMotion.springIn(panel, offset: CGVector(dx: 0, dy: 14), scale: 0.95)
         }
         layout(animated: true)
     }
@@ -57,8 +55,7 @@ final class FloatingToastController {
     /// Removes the toast for `key` without touching the phone (e.g. it was cleared there).
     func dismiss(key: String) {
         guard let panel = panels.first(where: { $0.item.key == key }) else { return }
-        close(panel)
-        layout(animated: true)
+        panelDidFinish(panel)
     }
 
     func dismissAll() {
@@ -67,17 +64,15 @@ final class FloatingToastController {
     }
 
     fileprivate func panelDidFinish(_ panel: ToastPanel) {
-        guard panels.contains(where: { $0 === panel }) else { return }
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.15
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self, weak panel] in
-            MainActor.assumeIsolated {
-                guard let self, let panel else { return }
-                self.close(panel)
-                self.layout(animated: true)
-            }
-        })
+        guard panels.contains(where: { $0 === panel }), !panel.isExiting else { return }
+        panel.isExiting = true
+        panel.stopTimer()
+        // Springs right toward the screen edge, then the remaining toasts recoil upward.
+        PixelPanelMotion.springOut(panel, offset: CGVector(dx: 24, dy: 0), scale: 0.96) { [weak self, weak panel] in
+            guard let self, let panel else { return }
+            self.close(panel)
+            self.layout(animated: true)
+        }
     }
 
     fileprivate func panelDidResize(_ panel: ToastPanel) {
@@ -101,8 +96,11 @@ final class FloatingToastController {
             top = frame.minY - Self.spacing
             if let only, only !== panel { continue }
             if animated && panel.frame.origin != frame.origin {
+                // Window frames can't take CA springs; use an emphasized-decelerate curve sized
+                // from the default spatial token for the stack push-down / recoil.
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.18
+                    ctx.duration = PixelMotion.reduceMotion ? 0.12 : 0.32
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.05, 0.7, 0.1, 1.0)
                     panel.animator().setFrame(frame, display: true)
                 }
             } else {
@@ -116,6 +114,8 @@ final class FloatingToastController {
 
 private final class ToastPanel: NSPanel {
     private(set) var item: NotificationItem
+    /// Set while the exit spring runs so repeated dismissals don't stack animations.
+    var isExiting = false
     private weak var controller: FloatingToastController?
 
     private let background = HoverEffectView()

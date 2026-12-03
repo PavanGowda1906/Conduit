@@ -564,6 +564,7 @@ class TelemetryBridge(
     }
     val media: MediaBridge = MediaBridge(app) { emit(TelemetryPush.Media(media.state(false))) }
     val call: CallStateMonitor = CallStateMonitor(app, prefs) { emit(TelemetryPush.Call(call.state())) }
+    val theme: PhoneThemeBridge = PhoneThemeBridge(app) { emit(TelemetryPush.Theme(it)) }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -599,6 +600,7 @@ class TelemetryBridge(
         }
         media.ensureStarted()
         call.refresh()
+        theme.start()
     }
 
     /** Re-evaluates sources that depend on user grants (called when a Mac attaches or settings change). */
@@ -615,6 +617,7 @@ class TelemetryBridge(
         }
         media.stop()
         call.stop()
+        theme.stop()
         ring.destroy()
         executor.shutdown()
     }

@@ -1,4 +1,5 @@
 import AppKit
+import ConduitHelpers
 import Combine
 import ConduitScrcpy
 
@@ -13,6 +14,8 @@ final class AppEnvironment: ObservableObject {
     let mounts: MountManager
     let clipboard: ClipboardController
     let screenshotHandoff: ScreenshotHandoffController
+    let handoff: HandoffController
+    let wireless: WirelessMediaController
     let telemetry: TelemetryStore
     let scrcpy: ScrcpySessionManager
     let camera: CameraController
@@ -24,6 +27,8 @@ final class AppEnvironment: ObservableObject {
     private var themeCancellable: AnyCancellable?
     private var pairingCancellable: AnyCancellable?
     private var lanCancellable: AnyCancellable?
+    private var handoffCancellable: AnyCancellable?
+    private var wirelessCancellable: AnyCancellable?
 
     init(tunnel: TunnelModel,
          pairing: PairingController,
@@ -32,6 +37,8 @@ final class AppEnvironment: ObservableObject {
          mounts: MountManager,
          clipboard: ClipboardController,
          screenshotHandoff: ScreenshotHandoffController,
+         handoff: HandoffController,
+         wireless: WirelessMediaController,
          telemetry: TelemetryStore,
          scrcpy: ScrcpySessionManager,
          camera: CameraController,
@@ -45,6 +52,8 @@ final class AppEnvironment: ObservableObject {
         self.mounts = mounts
         self.clipboard = clipboard
         self.screenshotHandoff = screenshotHandoff
+        self.handoff = handoff
+        self.wireless = wireless
         self.telemetry = telemetry
         self.scrcpy = scrcpy
         self.camera = camera
@@ -63,6 +72,47 @@ final class AppEnvironment: ObservableObject {
         }
         lanCancellable = lanDiscovery.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        handoffCancellable = handoff.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        wirelessCancellable = wireless.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+    }
+
+    /// USB scrcpy when an adb device is attached, encrypted Wi-Fi H.264 otherwise.
+    var streamRoute: PhoneStreamRoute {
+        PhoneStreamRoute.choose(
+            tunnelActive: tunnel.state == .active,
+            wifiRoute: tunnel.isWifiRoute,
+            usbAdbAttached: tunnel.usbAdbAttached,
+            scrcpyAvailable: scrcpy.isAvailable
+        )
+    }
+
+    var isMirroring: Bool { scrcpy.isRunning(.screen) || wireless.isActive(.mirror) }
+    var isCameraRunning: Bool { camera.isRunning || wireless.isActive(.camera) }
+
+    /// Mirror Screen: stops whatever runs, otherwise starts on the current route.
+    func toggleMirror(_ config: ScrcpyConfig) {
+        if wireless.isActive(.mirror) { return wireless.stop() }
+        if scrcpy.isRunning(.screen) { return scrcpy.stop(.screen) }
+        switch streamRoute {
+        case .wirelessH264: wireless.startMirror()
+        case .usbScrcpy: Task { try? await scrcpy.start(.screen, config: config) }
+        case .unavailable: break
+        }
+    }
+
+    /// Phone Camera: same routing as Mirror Screen.
+    func toggleCamera() {
+        if wireless.isActive(.camera) { return wireless.stop() }
+        if camera.isRunning { return camera.toggle() }
+        switch streamRoute {
+        case .wirelessH264: wireless.startCamera()
+        case .usbScrcpy: camera.toggle()
+        case .unavailable: break
         }
     }
 

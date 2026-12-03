@@ -5,6 +5,7 @@ use crate::config::{LanEndpoint, TransportConfig, TransportMode, TransportRoute}
 use crate::error::TransportError;
 use crate::hooks::{AdbHooks, HookError};
 use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
+use crate::media::MediaQueue;
 use crate::state::{Backoff, ConnectionState};
 use conduit_protocol::{
     is_allowed_lan_ip, new_nonce, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo,
@@ -13,6 +14,7 @@ use conduit_protocol::{
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -88,6 +90,8 @@ pub struct TransportHandle {
     /// Desired state of the phone screenshot watcher; the feed re-arms it after a reconnect.
     screenshot_enabled: watch::Sender<bool>,
     pub(crate) clip: Arc<ClipboardShared>,
+    /// Phone -> Mac video, filled by the session reader without ever blocking it.
+    media: Arc<MediaQueue>,
 }
 
 impl TransportHandle {
@@ -126,7 +130,9 @@ impl TransportHandle {
         let (push_tx, _) = broadcast::channel(256);
         let (error_tx, error_rx) = watch::channel(None);
         let (screenshot_tx, _screenshot_rx) = watch::channel(false);
+        let media = Arc::new(MediaQueue::default());
         let shared = Shared {
+            media: Arc::clone(&media),
             config,
             hooks,
             state_tx,
@@ -159,7 +165,13 @@ impl TransportHandle {
             last_error: error_rx,
             screenshot_enabled: screenshot_tx,
             clip,
+            media,
         }
+    }
+
+    /// The bounded phone -> Mac video queue (one consumer).
+    pub fn media_queue(&self) -> &Arc<MediaQueue> {
+        &self.media
     }
 
     /// Whether the phone screenshot watcher should be on. The screenshot feed re-arms it after
@@ -339,6 +351,7 @@ struct Shared {
     peer_tx: watch::Sender<Option<HelloInfo>>,
     error_tx: watch::Sender<Option<TransportError>>,
     push_tx: broadcast::Sender<Push>,
+    media: Arc<MediaQueue>,
 }
 
 impl Shared {
@@ -464,37 +477,18 @@ impl Shared {
     ) -> Result<(TcpStream, TransportRoute), CycleEnd> {
         let cfg = &self.config;
         self.set_state(ConnectionState::Connecting);
-        let mut last_err: Option<TransportError> = None;
-        for ep in endpoints {
-            if ep.port == 0 || !is_allowed_lan_ip(ep.host) {
-                continue;
-            }
-            let addr = ep.socket_addr();
-            let timeout = cfg.lan_connect_timeout;
-            let r = interruptible(cmd_rx, true, async {
-                let stream = tokio::time::timeout(timeout, TcpStream::connect(addr))
-                    .await
-                    .map_err(|_| TransportError::Timeout)??;
-                stream.set_nodelay(true)?;
-                Ok(stream)
-            })
-            .await;
-            match r {
-                Err(i) => return Err(CycleEnd::Interrupted(i)),
-                Ok(Ok(stream)) => {
-                    return Ok((
-                        stream,
-                        TransportRoute::LanTcp { host: ep.host, port: ep.port },
-                    ));
-                }
-                Ok(Err(e)) => {
-                    last_err = Some(e);
-                }
-            }
+        let candidates: Vec<LanEndpoint> = endpoints
+            .iter()
+            .filter(|ep| ep.port != 0 && is_allowed_lan_ip(ep.host))
+            .cloned()
+            .collect();
+        let timeout = cfg.lan_connect_timeout;
+        let r = interruptible(cmd_rx, true, race_lan(candidates, timeout)).await;
+        match r {
+            Err(i) => Err(CycleEnd::Interrupted(i)),
+            Ok(Ok(won)) => Ok(won),
+            Ok(Err(e)) => Err(CycleEnd::Failed(e)),
         }
-        Err(CycleEnd::Failed(
-            last_err.unwrap_or(TransportError::Io(std::io::ErrorKind::AddrNotAvailable)),
-        ))
     }
 
     async fn cycle_inner(
@@ -559,9 +553,24 @@ impl Shared {
         // Reader and writer own independent directions so they never contend on a lock.
         let (mut send_cipher, mut recv_cipher) = cipher.split();
         let (frame_tx, mut frame_rx) = mpsc::channel::<Result<Frame, TransportError>>(64);
+        // Media frames bypass the control loop: the reader hands them to the drop-oldest queue
+        // and only records that bytes arrived, so video never delays PONGs or RPC responses.
+        let session_start = Instant::now();
+        let media_rx_ms = Arc::new(AtomicU64::new(0));
+        let media_seen = Arc::clone(&media_rx_ms);
+        let media = Arc::clone(&self.media);
+        media.reset();
         let _reader = AbortOnDrop(tokio::spawn(async move {
             loop {
                 match read_encrypted_frame(&mut rd, &mut recv_cipher, MAX_PAYLOAD).await {
+                    Ok(f) if f.kind == FrameKind::Media => {
+                        let ms = u64::try_from(session_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        media_seen.store(ms, Ordering::Relaxed);
+                        // A malformed chunk from the authenticated peer is dropped, not fatal.
+                        if let Ok(chunk) = conduit_protocol::MediaChunk::decode_owned(f.payload) {
+                            media.push(chunk);
+                        }
+                    }
                     Ok(f) => {
                         if frame_tx.send(Ok(f)).await.is_err() {
                             break;
@@ -617,6 +626,10 @@ impl Shared {
                         }
                     },
                     _ = ticker.tick() => {
+                        let media_ms = media_rx_ms.load(Ordering::Relaxed);
+                        if media_ms > 0 {
+                            last_rx = last_rx.max(session_start + Duration::from_millis(media_ms));
+                        }
                         if last_rx.elapsed() >= cfg.ping_timeout {
                             Err(CycleEnd::Failed(TransportError::Timeout))
                         } else {
@@ -681,6 +694,7 @@ impl Shared {
             }
         }
         let _ = wr.shutdown().await;
+        self.media.reset();
         end
     }
 
@@ -745,6 +759,8 @@ impl Shared {
                 };
                 self.send(wr, cipher, &resp.to_frame()).await
             }
+            // Consumed by the reader task; never reaches the control loop.
+            FrameKind::Media => Ok(()),
             FrameKind::AuthHello
             | FrameKind::AuthChallenge
             | FrameKind::AuthOk
@@ -760,6 +776,45 @@ impl Shared {
     }
 }
 
+/// Gap between starting successive LAN dials. Earlier (preferred) endpoints get a head start,
+/// but a stale address (an old USB-tether IP, a previous network) never holds up a reachable one.
+const LAN_DIAL_STAGGER: Duration = Duration::from_millis(250);
+
+/// Dials every endpoint, starting one every [`LAN_DIAL_STAGGER`] in preference order, and returns
+/// the first that connects. The others are dropped (closing their sockets).
+async fn race_lan(
+    endpoints: Vec<LanEndpoint>,
+    timeout: Duration,
+) -> Result<(TcpStream, TransportRoute), TransportError> {
+    if endpoints.is_empty() {
+        return Err(TransportError::Io(std::io::ErrorKind::AddrNotAvailable));
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for (i, ep) in endpoints.into_iter().enumerate() {
+        let delay = LAN_DIAL_STAGGER * u32::try_from(i).unwrap_or(u32::MAX);
+        set.spawn(async move {
+            tokio::time::sleep(delay).await;
+            let stream = tokio::time::timeout(timeout, TcpStream::connect(ep.socket_addr()))
+                .await
+                .map_err(|_| TransportError::Timeout)??;
+            stream.set_nodelay(true)?;
+            Ok::<_, TransportError>((stream, TransportRoute::LanTcp { host: ep.host, port: ep.port }))
+        });
+    }
+    let mut last_err = TransportError::Io(std::io::ErrorKind::AddrNotAvailable);
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(won)) => {
+                set.abort_all();
+                return Ok(won);
+            }
+            Ok(Err(e)) => last_err = e,
+            Err(_) => {}
+        }
+    }
+    Err(last_err)
+}
+
 async fn client_handshake(
     stream: &mut TcpStream,
     secret: &[u8],
@@ -771,4 +826,52 @@ async fn client_handshake(
     write_frame(stream, &proof).await?;
     let ok = read_frame(stream, HANDSHAKE_MAX_PAYLOAD).await?;
     Ok(hs.on_ok(&ok)?)
+}
+
+#[cfg(test)]
+mod race_tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+    use tokio::net::TcpListener;
+
+    fn ep(port: u16) -> LanEndpoint {
+        LanEndpoint { host: IpAddr::V4(Ipv4Addr::LOCALHOST), port }
+    }
+
+    async fn closed_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let p = l.local_addr().expect("addr").port();
+        drop(l);
+        p
+    }
+
+    #[tokio::test]
+    async fn a_dead_first_endpoint_does_not_block_a_live_one() {
+        let live = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let live_port = live.local_addr().expect("addr").port();
+        let dead = closed_port().await;
+        let (_, route) = race_lan(vec![ep(dead), ep(live_port)], Duration::from_secs(2)).await.expect("connect");
+        assert_eq!(route, TransportRoute::LanTcp { host: IpAddr::V4(Ipv4Addr::LOCALHOST), port: live_port });
+    }
+
+    #[tokio::test]
+    async fn preferred_endpoint_wins_when_both_answer() {
+        let a = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let b = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let pa = a.local_addr().expect("addr").port();
+        let pb = b.local_addr().expect("addr").port();
+        let (_, route) = race_lan(vec![ep(pa), ep(pb)], Duration::from_secs(2)).await.expect("connect");
+        assert_eq!(route, TransportRoute::LanTcp { host: IpAddr::V4(Ipv4Addr::LOCALHOST), port: pa });
+    }
+
+    #[tokio::test]
+    async fn reports_the_failure_when_nothing_answers() {
+        let dead = closed_port().await;
+        let err = race_lan(vec![ep(dead)], Duration::from_secs(2)).await.err();
+        assert_eq!(err, Some(TransportError::Io(std::io::ErrorKind::ConnectionRefused)));
+        assert_eq!(
+            race_lan(Vec::new(), Duration::from_secs(1)).await.err(),
+            Some(TransportError::Io(std::io::ErrorKind::AddrNotAvailable))
+        );
+    }
 }

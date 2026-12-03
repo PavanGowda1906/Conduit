@@ -46,6 +46,8 @@ class DeviceSessionTest {
         override fun callControl(action: Int) { throw DeviceException(409, "no ringing call") }
         override fun ringStart(durationMs: Long): Long { calls += "ring:$durationMs"; return durationMs }
         override fun ringStop() { calls += "ring_stop" }
+        var phoneTheme = PhoneTheme.UNAVAILABLE
+        override fun theme() = phoneTheme
     }
 
     private val device = FakeDevice()
@@ -110,6 +112,19 @@ class DeviceSessionTest {
         val buf = ByteBuffer.wrap(r.payload).order(ByteOrder.LITTLE_ENDIAN)
         val status = buf.short.toInt() and 0xFFFF
         return status to ByteArray(buf.remaining()).also { buf.get(it) }
+    }
+
+    @Test
+    fun themeRpcReportsMaterialYouPalette() {
+        val (s0, unavailable) = call(1, "theme.get")
+        assertEquals(200, s0)
+        assertEquals(PhoneTheme.UNAVAILABLE, DeviceCodec.decodeTheme(unavailable))
+
+        device.phoneTheme = PhoneTheme.of(IntArray(PhoneTheme.COLORS) { 0x102030 + it })
+        val (s1, body) = call(2, "theme.get")
+        assertEquals(200, s1)
+        assertEquals(device.phoneTheme, DeviceCodec.decodeTheme(body))
+        assertEquals(400, call(3, "theme.get", byteArrayOf(1)).first)
     }
 
     @Test

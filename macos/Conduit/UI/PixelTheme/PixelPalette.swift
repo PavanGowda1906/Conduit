@@ -1,5 +1,5 @@
 import AppKit
-import CoreGraphics
+import ConduitHelpers
 import SwiftUI
 
 /// Five curated Material You / PixelOS Monet seed presets.
@@ -224,173 +224,32 @@ public struct PixelPalette: Equatable, Sendable {
     public var nsOutlineVariant: NSColor { NSColor(outlineVariant) }
 }
 
-// MARK: - Live Theme Store
-
-@MainActor
-public final class PixelThemeStore: ObservableObject {
-    public static let shared = PixelThemeStore()
-
-    private enum Keys {
-        static let preset = "pixelMonetPreset"
-        static let appearance = "pixelAppearancePreference"
-        static let dynamicMedia = "pixelDynamicFromNowPlaying"
-    }
-
-    private let defaults = UserDefaults.standard
-
-    @Published public var preset: MonetSeedPreset {
-        didSet {
-            defaults.set(preset.rawValue, forKey: Keys.preset)
-        }
-    }
-
-    @Published public var appearance: AppearancePreference {
-        didSet {
-            defaults.set(appearance.rawValue, forKey: Keys.appearance)
-            applyWindowAppearances()
-        }
-    }
-
-    @Published public var dynamicFromNowPlaying: Bool {
-        didSet {
-            defaults.set(dynamicFromNowPlaying, forKey: Keys.dynamicMedia)
-            if !dynamicFromNowPlaying {
-                artworkSeed = nil
-                lastArtworkDigest = nil
-            }
-        }
-    }
-
-    @Published private(set) var artworkSeed: (hue: Double, saturation: Double, hex: String)?
-    private var lastArtworkDigest: Int?
-
-    public init() {
-        let savedPreset = UserDefaults.standard.string(forKey: Keys.preset).flatMap(MonetSeedPreset.init(rawValue:))
-        let savedAppearance = UserDefaults.standard.string(forKey: Keys.appearance).flatMap(AppearancePreference.init(rawValue:))
-        self.preset = savedPreset ?? .pixelBlue
-        self.appearance = savedAppearance ?? .dark
-        self.dynamicFromNowPlaying = UserDefaults.standard.bool(forKey: Keys.dynamicMedia)
-    }
-
-    public func palette(forSystemColorScheme scheme: ColorScheme) -> PixelPalette {
-        let isDark: Bool
-        switch appearance {
-        case .dark: isDark = true
-        case .light: isDark = false
-        case .system: isDark = (scheme == .dark)
-        }
-        if dynamicFromNowPlaying, let seed = artworkSeed {
-            return PixelPalette.derive(hue: seed.hue, saturation: seed.saturation, seedHex: seed.hex, isDark: isDark)
-        }
-        return PixelPalette.forPreset(preset, isDark: isDark)
-    }
-
-    /// Current AppKit palette using NSApp effectiveAppearance when set to `.system`.
-    public var currentAppKitPalette: PixelPalette {
-        let isSystemDark = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return palette(forSystemColorScheme: isSystemDark ? .dark : .light)
-    }
-
-    public var nsAppearance: NSAppearance? {
-        switch appearance {
-        case .dark: return NSAppearance(named: .darkAqua)
-        case .light: return NSAppearance(named: .aqua)
-        case .system: return nil
-        }
-    }
-
-    public func applyWindowAppearances() {
-        let target = nsAppearance
-        for window in NSApp?.windows ?? [] where !(window is NSPanel) {
-            window.appearance = target
-            window.backgroundColor = currentAppKitPalette.nsSurface
-        }
-    }
-
-    /// Updates dynamic seed extraction purely in memory from `MediaInfo`. Never logs or writes to disk.
-    public func updateFromMedia(isPlaying: Bool, artworkJpeg: Data?) {
-        guard dynamicFromNowPlaying, isPlaying, let data = artworkJpeg, !data.isEmpty else {
-            if artworkSeed != nil {
-                artworkSeed = nil
-                lastArtworkDigest = nil
-            }
-            return
-        }
-        let digest = data.hashValue
-        guard digest != lastArtworkDigest else { return }
-        lastArtworkDigest = digest
-        Task.detached(priority: .utility) { [weak self] in
-            let extracted = Self.extractMutedSeed(from: data)
-            await MainActor.run {
-                guard let self, self.dynamicFromNowPlaying, self.lastArtworkDigest == digest else { return }
-                self.artworkSeed = extracted
-            }
-        }
-    }
-
-    /// Downsamples JPEG in memory to 16×16 pixels and picks a muted circular-mean Monet hue.
-    nonisolated private static func extractMutedSeed(from data: Data) -> (hue: Double, saturation: Double, hex: String)? {
-        guard let nsImage = NSImage(data: data),
-              let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return nil
-        }
-        let size = 16
-        var pixels = [UInt8](repeating: 0, count: size * size * 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: size,
-            height: size,
-            bitsPerComponent: 8,
-            bytesPerRow: size * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        ctx.interpolationQuality = .low
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
-
-        var sinSum = 0.0
-        var cosSum = 0.0
-        var weightSum = 0.0
-        var satWeightedSum = 0.0
-
-        for idx in stride(from: 0, to: pixels.count, by: 4) {
-            let r = Double(pixels[idx]) / 255.0
-            let g = Double(pixels[idx + 1]) / 255.0
-            let b = Double(pixels[idx + 2]) / 255.0
-            let maxC = max(r, g, b)
-            let minC = min(r, g, b)
-            let delta = maxC - minC
-            let sat = maxC > 0 ? (delta / maxC) : 0
-            let val = maxC
-            guard sat > 0.14, val > 0.15, val < 0.94 else { continue }
-
-            var hueDeg: Double = 0
-            if delta > 0 {
-                if maxC == r {
-                    hueDeg = 60.0 * (((g - b) / delta).truncatingRemainder(dividingBy: 6.0))
-                } else if maxC == g {
-                    hueDeg = 60.0 * (((b - r) / delta) + 2.0)
-                } else {
-                    hueDeg = 60.0 * (((r - g) / delta) + 4.0)
-                }
-                if hueDeg < 0 { hueDeg += 360.0 }
-            }
-            let rad = hueDeg * .pi / 180.0
-            let w = sat * (0.5 + 0.5 * val)
-            sinSum += sin(rad) * w
-            cosSum += cos(rad) * w
-            satWeightedSum += sat * w
-            weightSum += w
-        }
-
-        guard weightSum > 0 else { return nil }
-        var meanRad = atan2(sinSum / weightSum, cosSum / weightSum)
-        if meanRad < 0 { meanRad += 2.0 * .pi }
-        let hue = meanRad / (2.0 * .pi)
-        let mutedSat = min(max((satWeightedSum / weightSum) * 0.58, 0.24), 0.44)
-        let preview = Color(hsbHue: hue, saturation: mutedSat, brightness: 0.96)
-        return (hue, mutedSat, preview.hexString)
+extension PixelPalette {
+    /// Builds the palette from engine roles (terminal themes, phone Material You palettes).
+    public init(roles r: ThemeRoles) {
+        self.init(
+            isDark: r.isDark,
+            seedHex: r.seed.hex,
+            surface: Color(r.surface),
+            surfaceContainerLowest: Color(r.surfaceContainerLowest),
+            surfaceContainerLow: Color(r.surfaceContainerLow),
+            surfaceContainer: Color(r.surfaceContainer),
+            surfaceContainerHigh: Color(r.surfaceContainerHigh),
+            surfaceContainerHighest: Color(r.surfaceContainerHighest),
+            primary: Color(r.primary),
+            onPrimary: Color(r.onPrimary),
+            primaryContainer: Color(r.primaryContainer),
+            onPrimaryContainer: Color(r.onPrimaryContainer),
+            secondaryContainer: Color(r.secondaryContainer),
+            onSecondaryContainer: Color(r.onSecondaryContainer),
+            onSurface: Color(r.onSurface),
+            onSurfaceVariant: Color(r.onSurfaceVariant),
+            outline: Color(r.outline),
+            outlineVariant: Color(r.outlineVariant),
+            error: Color(r.error),
+            errorContainer: Color(r.errorContainer),
+            onErrorContainer: Color(r.onErrorContainer)
+        )
     }
 }
 
@@ -410,6 +269,10 @@ extension EnvironmentValues {
 // MARK: - Color Hex Helpers
 
 extension Color {
+    init(_ rgb: ThemeRGB) {
+        self.init(.sRGB, red: rgb.r, green: rgb.g, blue: rgb.b, opacity: 1)
+    }
+
     init(hex: UInt32, alpha: Double = 1.0) {
         let r = Double((hex >> 16) & 0xFF) / 255.0
         let g = Double((hex >> 8) & 0xFF) / 255.0

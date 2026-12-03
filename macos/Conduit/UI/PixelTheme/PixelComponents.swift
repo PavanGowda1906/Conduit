@@ -1,25 +1,6 @@
 import AppKit
+import ConduitHelpers
 import SwiftUI
-
-// MARK: - Material 3 Expressive Motion
-
-public enum PixelMotion {
-    public static var reduceMotion: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    }
-
-    public static var spatial: Animation {
-        reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.36, dampingFraction: 0.78)
-    }
-
-    public static var effects: Animation {
-        reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.24, dampingFraction: 0.96)
-    }
-
-    public static var bouncy: Animation {
-        reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.42, dampingFraction: 0.68)
-    }
-}
 
 // MARK: - macOS 13-Compatible Uneven Corner Shape
 
@@ -84,17 +65,60 @@ public struct PixelUnevenRoundedRectangle: Shape {
 
 // MARK: - Tactile Button Styles
 
+/// Press compression on mouse-down (fast effects), springy rebound on release (fast spatial),
+/// and an optional Force Touch micro-tap when the press begins.
 public struct PixelTactileButtonStyle: ButtonStyle {
     public var pressedScale: CGFloat = 0.97
+    public var haptic: Bool = false
 
-    public init(pressedScale: CGFloat = 0.97) {
+    public init(pressedScale: CGFloat = 0.97, haptic: Bool = false) {
         self.pressedScale = pressedScale
+        self.haptic = haptic
     }
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !PixelMotion.reduceMotion ? pressedScale : 1.0)
-            .animation(PixelMotion.effects, value: configuration.isPressed)
+            .animation(configuration.isPressed ? PixelMotion.fastEffects : PixelMotion.fastSpatial, value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { pressed in
+                if pressed && haptic { PixelHaptics.tap() }
+            }
+    }
+}
+
+// MARK: - Morphing Icon & Numeric Text
+
+/// Material Symbol that cross-fades between its outlined and filled forms on fast effects.
+public struct PixelMorphIcon: View {
+    public let name: String
+    public var size: CGFloat
+    public var isFilled: Bool
+    public var weight: Font.Weight
+
+    public init(_ name: String, size: CGFloat = 20, isFilled: Bool, weight: Font.Weight = .regular) {
+        self.name = name
+        self.size = size
+        self.isFilled = isFilled
+        self.weight = weight
+    }
+
+    public var body: some View {
+        ZStack {
+            PixelIcon(name, size: size, isFilled: false, weight: weight)
+                .opacity(isFilled ? 0 : 1)
+            PixelIcon(name, size: size, isFilled: true, weight: weight)
+                .opacity(isFilled ? 1 : 0)
+                .scaleEffect(isFilled || PixelMotion.reduceMotion ? 1 : 0.86)
+        }
+        .animation(PixelMotion.fastEffects, value: isFilled)
+    }
+}
+
+extension View {
+    /// Rolling `.numericText()` digits animated on the default spatial spring whenever `value` changes.
+    public func pixelNumericTransition<V: Equatable>(value: V) -> some View {
+        contentTransition(.numericText())
+            .animation(PixelMotion.defaultSpatial, value: value)
     }
 }
 
@@ -138,6 +162,8 @@ public struct PixelPillButton: View {
             HStack(spacing: 7) {
                 if let icon {
                     PixelIcon(icon, size: 16, isFilled: role == .primary, weight: .medium)
+                        .id(icon)
+                        .transition(.scale(scale: 0.5).combined(with: .opacity))
                 }
                 Text(title)
                     .font(PixelTypography.labelLarge)
@@ -147,7 +173,11 @@ public struct PixelPillButton: View {
             .padding(.horizontal, 16)
             .frame(maxWidth: fillWidth ? .infinity : nil)
             .frame(height: height)
-            .background(backgroundColor, in: Capsule())
+            .background {
+                Capsule()
+                    .fill(backgroundColor)
+                    .animation(PixelMotion.fastEffects, value: hovering)
+            }
             .opacity(isEnabled ? 1.0 : 0.45)
         }
         .buttonStyle(PixelTactileButtonStyle())
@@ -178,6 +208,8 @@ public struct PixelPillButton: View {
 
 // MARK: - Android 16 Quick Settings Tile
 
+/// Quick Settings tile: 0.96 press compression, fast-spatial rebound, 28pt stadium (off) <-> 20pt
+/// squircle (on) corner morph, outlined <-> filled icon swap, default-effects tonal fill, haptic tap.
 public struct PixelQuickTile: View {
     @Environment(\.pixelPalette) private var palette
     @Environment(\.isEnabled) private var isEnabled
@@ -204,13 +236,16 @@ public struct PixelQuickTile: View {
     }
 
     public var body: some View {
-        Button(action: action) {
+        Button {
+            PixelHaptics.tap()
+            action()
+        } label: {
             HStack(spacing: 12) {
                 ZStack {
                     Circle()
                         .fill(isActive ? palette.onPrimaryContainer.opacity(0.14) : palette.surfaceContainerLow)
                         .frame(width: 40, height: 40)
-                    PixelIcon(icon, size: 20, isFilled: isActive, weight: .medium)
+                    PixelMorphIcon(icon, size: 20, isFilled: isActive, weight: .medium)
                         .foregroundStyle(isActive ? palette.onPrimaryContainer : palette.onSurfaceVariant)
                 }
 
@@ -227,18 +262,24 @@ public struct PixelQuickTile: View {
 
                 Spacer(minLength: 0)
             }
+            .animation(PixelMotion.defaultEffects, value: isActive)
             .padding(.horizontal, 14)
             .frame(height: 68)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                tileBackground,
-                in: RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous)
-            )
+            .background {
+                // Tonal fill animates on effects springs; the clip shape morphs on fast spatial.
+                Rectangle()
+                    .fill(tileBackground)
+                    .animation(PixelMotion.fastEffects, value: hovering)
+                    .animation(PixelMotion.defaultEffects, value: isActive)
+                    .clipShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
+                    .animation(PixelMotion.fastSpatial, value: isActive)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
             .opacity(isEnabled ? 1.0 : 0.45)
         }
-        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.97))
+        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96))
         .onHover { hovering = $0 }
-        .animation(PixelMotion.spatial, value: isActive)
     }
 
     private var tileBackground: Color {
@@ -324,7 +365,7 @@ public struct PixelGroupRow<Content: View>: View {
                 .fill(hovering && useHighestOnHover ? hovered : resting)
             )
             .onHover { hovering = $0 }
-            .animation(PixelMotion.effects, value: hovering)
+            .animation(PixelMotion.fastEffects, value: hovering)
     }
 }
 
@@ -345,7 +386,8 @@ public struct PixelSwitch: View {
         let thumbHeight: CGFloat = isOn ? 24 : 20
 
         Button {
-            withAnimation(PixelMotion.bouncy) {
+            PixelHaptics.tap()
+            withAnimation(PixelMotion.fastSpatial) {
                 isOn.toggle()
             }
         } label: {
@@ -372,8 +414,8 @@ public struct PixelSwitch: View {
                 .onChanged { _ in if !isPressed { isPressed = true } }
                 .onEnded { _ in isPressed = false }
         )
-        .animation(PixelMotion.bouncy, value: isOn)
-        .animation(PixelMotion.effects, value: isPressed)
+        .animation(PixelMotion.fastSpatial, value: isOn)
+        .animation(PixelMotion.fastSpatial, value: isPressed)
     }
 }
 
@@ -457,12 +499,27 @@ public struct PixelSlider: View {
 
 // MARK: - Android 16 Squiggly Media Indicator
 
+/// Squiggly media line drawn in a GPU `Canvas`. The wave phase comes strictly from wall-clock
+/// time (`TimelineView(.animation)` + `timeIntervalSinceReferenceDate`), so it moves at the same
+/// speed on 60, 120, 144 or 240 Hz screens. On pause the amplitude decays to a flat line on a
+/// critically damped curve, then the timeline pauses completely. The timeline is also paused
+/// while the window is hidden, and oscillation freezes under Reduce Motion.
 public struct PixelSquigglyProgress: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelMotion) private var motion
     public let isPlaying: Bool
     public var progress: Double? = nil
 
-    @State private var waveAmplitude: CGFloat = 0
+    @State private var amplitudeFrom: Double = 0
+    @State private var amplitudeTarget: Double = 0
+    @State private var amplitudeChangedAt: Date = .distantPast
+    @State private var settling = false
+
+    private static let playingAmplitude: Double = 3.2
+    private static let wavelength: CGFloat = 26.0
+    /// Radians per second of wave travel.
+    private static let phaseSpeed: Double = 3.4
+    private static let amplitudeToken = MotionTokens.slowEffects
 
     public init(isPlaying: Bool, progress: Double? = nil) {
         self.isPlaying = isPlaying
@@ -470,70 +527,222 @@ public struct PixelSquigglyProgress: View {
     }
 
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isPlaying || PixelMotion.reduceMotion)) { timeline in
-            let phase = isPlaying && !PixelMotion.reduceMotion
-                ? timeline.date.timeIntervalSinceReferenceDate * 3.4
-                : 0.0
+        let animating = motion.allowsContinuousAnimation && (isPlaying || settling)
+        TimelineView(.animation(minimumInterval: nil, paused: !animating)) { timeline in
+            let now = timeline.date
+            let amplitude = CGFloat(currentAmplitude(at: now))
+            let phase = motion.allowsContinuousAnimation ? now.timeIntervalSinceReferenceDate * Self.phaseSpeed : 0
+            let strokeColor = isPlaying ? palette.primaryContainer : palette.outline
+            let trackColor = palette.outlineVariant.opacity(0.6)
+            let thumbColor = palette.primaryContainer
+            let progress = self.progress
 
             Canvas { context, size in
-                let midY = size.height / 2.0
-                let activeRatio = CGFloat(min(max(progress ?? 1.0, 0.0), 1.0))
-                let activeEndX = max(min(size.width * activeRatio, size.width), 0)
-
-                // Unplayed flat track (only if a real progress ratio < 1.0 is supplied)
-                if activeRatio < 0.999 {
-                    var rem = Path()
-                    rem.move(to: CGPoint(x: activeEndX + 4, y: midY))
-                    rem.addLine(to: CGPoint(x: size.width, y: midY))
-                    context.stroke(
-                        rem,
-                        with: .color(palette.outlineVariant.opacity(0.6)),
-                        style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
-                    )
-                }
-
-                // Active wave (flattens cleanly when paused)
-                var wave = Path()
-                let step: CGFloat = 2.0
-                let wavelength: CGFloat = 26.0
-                var x: CGFloat = 0
-                while x <= activeEndX {
-                    let angle = (x / wavelength) * .pi * 2.0 - phase
-                    let y = midY + sin(angle) * waveAmplitude
-                    if x == 0 {
-                        wave.move(to: CGPoint(x: x, y: y))
-                    } else {
-                        wave.addLine(to: CGPoint(x: x, y: y))
-                    }
-                    x += step
-                }
-                if x - step < activeEndX {
-                    let angle = (activeEndX / wavelength) * .pi * 2.0 - phase
-                    wave.addLine(to: CGPoint(x: activeEndX, y: midY + sin(angle) * waveAmplitude))
-                }
-
-                context.stroke(
-                    wave,
-                    with: .color(isPlaying ? palette.primaryContainer : palette.outline),
-                    style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round)
+                Self.draw(
+                    in: &context,
+                    size: size,
+                    amplitude: amplitude,
+                    phase: phase,
+                    progress: progress,
+                    strokeColor: strokeColor,
+                    trackColor: trackColor,
+                    thumbColor: thumbColor
                 )
-
-                if progress != nil {
-                    let thumbY = midY + sin((activeEndX / wavelength) * .pi * 2.0 - phase) * waveAmplitude
-                    let dotRect = CGRect(x: activeEndX - 5, y: thumbY - 5, width: 10, height: 10)
-                    context.fill(Path(ellipseIn: dotRect), with: .color(palette.primaryContainer))
-                }
             }
         }
         .frame(height: 18)
         .onAppear {
-            waveAmplitude = isPlaying ? 3.2 : 0.0
+            let target = isPlaying ? Self.playingAmplitude : 0
+            amplitudeFrom = target
+            amplitudeTarget = target
+            amplitudeChangedAt = .distantPast
         }
         .onChange(of: isPlaying) { playing in
-            withAnimation(PixelMotion.effects) {
-                waveAmplitude = playing ? 3.2 : 0.0
+            let now = Date()
+            amplitudeFrom = currentAmplitude(at: now)
+            amplitudeTarget = playing ? Self.playingAmplitude : 0
+            amplitudeChangedAt = now
+            settling = true
+        }
+        .task(id: amplitudeChangedAt) {
+            // One-shot: stop the timeline once the amplitude has settled (no polling loop).
+            let settle = Self.amplitudeToken.settlingDuration * 1.5
+            try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+            if !Task.isCancelled { settling = false }
+        }
+    }
+
+    private func currentAmplitude(at date: Date) -> Double {
+        if motion.reduceMotion { return amplitudeTarget }
+        return PixelWallClock.criticallyDamped(
+            from: amplitudeFrom,
+            to: amplitudeTarget,
+            elapsed: date.timeIntervalSince(amplitudeChangedAt),
+            token: Self.amplitudeToken
+        )
+    }
+
+    private static func draw(
+        in context: inout GraphicsContext,
+        size: CGSize,
+        amplitude: CGFloat,
+        phase: Double,
+        progress: Double?,
+        strokeColor: Color,
+        trackColor: Color,
+        thumbColor: Color
+    ) {
+        let midY = size.height / 2.0
+        let activeRatio = CGFloat(min(max(progress ?? 1.0, 0.0), 1.0))
+        let activeEndX = max(min(size.width * activeRatio, size.width), 0)
+        let phaseValue = CGFloat(phase)
+
+        // Unplayed flat track (only if a real progress ratio < 1.0 is supplied)
+        if activeRatio < 0.999 {
+            var rem = Path()
+            rem.move(to: CGPoint(x: activeEndX + 4, y: midY))
+            rem.addLine(to: CGPoint(x: size.width, y: midY))
+            context.stroke(rem, with: .color(trackColor), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+        }
+
+        func y(at x: CGFloat) -> CGFloat {
+            midY + sin((x / wavelength) * .pi * 2.0 - phaseValue) * amplitude
+        }
+
+        var wave = Path()
+        let step: CGFloat = 2.0
+        var x: CGFloat = 0
+        wave.move(to: CGPoint(x: 0, y: y(at: 0)))
+        while x < activeEndX {
+            x = min(x + step, activeEndX)
+            wave.addLine(to: CGPoint(x: x, y: y(at: x)))
+        }
+        context.stroke(wave, with: .color(strokeColor), style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+
+        if progress != nil {
+            let thumbY = y(at: activeEndX)
+            let dotRect = CGRect(x: activeEndX - 5, y: thumbY - 5, width: 10, height: 10)
+            context.fill(Path(ellipseIn: dotRect), with: .color(thumbColor))
+        }
+    }
+}
+
+// MARK: - Selection Glide (matchedGeometryEffect scope)
+
+/// Shared namespace that lets single-select chips glide one highlight between them.
+public struct PixelGlideGroup {
+    public let namespace: Namespace.ID
+    public let id: String
+}
+
+private struct PixelGlideGroupKey: EnvironmentKey {
+    static var defaultValue: PixelGlideGroup? { nil }
+}
+
+extension EnvironmentValues {
+    public var pixelGlideGroup: PixelGlideGroup? {
+        get { self[PixelGlideGroupKey.self] }
+        set { self[PixelGlideGroupKey.self] = newValue }
+    }
+}
+
+/// Wrap a row of single-select `PixelFilterChip`s so the selected pill glides between them.
+public struct PixelGlideScope<Content: View>: View {
+    @Namespace private var namespace
+    private let id: String
+    private let content: Content
+
+    public init(_ id: String, @ViewBuilder content: () -> Content) {
+        self.id = id
+        self.content = content()
+    }
+
+    public var body: some View {
+        content.environment(\.pixelGlideGroup, PixelGlideGroup(namespace: namespace, id: id))
+    }
+}
+
+// MARK: - Connected Segmented Buttons
+
+public struct PixelSegment<Value: Hashable>: Identifiable {
+    public let value: Value
+    public let title: String
+    public var id: Value { value }
+
+    public init(_ value: Value, _ title: String) {
+        self.value = value
+        self.title = title
+    }
+}
+
+/// M3 Expressive connected segmented control: the selected pill glides between segments
+/// (`matchedGeometryEffect` on fast spatial) and an inline checkmark springs in.
+public struct PixelSegmentedButtons<Value: Hashable>: View {
+    @Environment(\.pixelPalette) private var palette
+    @Namespace private var namespace
+
+    private let segments: [PixelSegment<Value>]
+    @Binding private var selection: Value
+    private let fillWidth: Bool
+    private let height: CGFloat
+    private let trackColor: Color?
+    private let showsCheckmark: Bool
+
+    public init(
+        _ segments: [PixelSegment<Value>],
+        selection: Binding<Value>,
+        fillWidth: Bool = true,
+        height: CGFloat = 36,
+        trackColor: Color? = nil,
+        showsCheckmark: Bool = true
+    ) {
+        self.segments = segments
+        self._selection = selection
+        self.fillWidth = fillWidth
+        self.height = height
+        self.trackColor = trackColor
+        self.showsCheckmark = showsCheckmark
+    }
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            ForEach(segments) { segment in
+                let active = selection == segment.value
+                Button {
+                    guard !active else { return }
+                    PixelHaptics.tap()
+                    withAnimation(PixelMotion.fastSpatial) {
+                        selection = segment.value
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if active && showsCheckmark {
+                            PixelIcon("check", size: 14, weight: .bold)
+                                .transition(.scale(scale: 0.3, anchor: .trailing).combined(with: .opacity))
+                        }
+                        Text(segment.title)
+                            .font(PixelTypography.labelMedium)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(active ? palette.onPrimaryContainer : palette.onSurfaceVariant)
+                    .padding(.horizontal, fillWidth ? 8 : 14)
+                    .frame(maxWidth: fillWidth ? .infinity : nil)
+                    .frame(height: height)
+                    .background {
+                        if active {
+                            Capsule()
+                                .fill(palette.primaryContainer)
+                                .matchedGeometryEffect(id: "segment", in: namespace)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PixelTactileButtonStyle())
             }
         }
+        .padding(4)
+        .background(trackColor ?? palette.surfaceContainer, in: Capsule())
+        .animation(PixelMotion.fastSpatial, value: selection)
     }
 }
 
@@ -542,6 +751,7 @@ public struct PixelSquigglyProgress: View {
 public struct PixelFilterChip: View {
     @Environment(\.pixelPalette) private var palette
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.pixelGlideGroup) private var glide
     @State private var hovering = false
 
     public let title: String
@@ -568,14 +778,20 @@ public struct PixelFilterChip: View {
     }
 
     public var body: some View {
-        Button(action: action) {
+        Button {
+            withAnimation(PixelMotion.fastSpatial) {
+                action()
+            }
+        } label: {
             HStack(spacing: 6) {
                 if isSelected && showCheckmarkWhenSelected {
                     PixelIcon("check", size: 15, isFilled: false, weight: .bold)
                         .foregroundStyle(palette.onPrimaryContainer)
+                        .transition(.scale(scale: 0.3, anchor: .leading).combined(with: .opacity))
                 } else if let icon {
-                    PixelIcon(icon, size: 16, isFilled: isSelected, weight: .medium)
+                    PixelMorphIcon(icon, size: 16, isFilled: isSelected, weight: .medium)
                         .foregroundStyle(isSelected ? palette.onPrimaryContainer : palette.onSurfaceVariant)
+                        .transition(.scale(scale: 0.3, anchor: .leading).combined(with: .opacity))
                 }
 
                 Text(title)
@@ -587,6 +803,7 @@ public struct PixelFilterChip: View {
                     Text(badge)
                         .font(PixelTypography.numeric(11, weight: .semibold))
                         .foregroundStyle(isSelected ? palette.onPrimaryContainer : palette.onSurfaceVariant)
+                        .pixelNumericTransition(value: badge)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
@@ -597,19 +814,40 @@ public struct PixelFilterChip: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 36)
-            .background(chipBackground, in: Capsule())
+            .background {
+                ZStack {
+                    Capsule()
+                        .fill(restingBackground)
+                        .animation(PixelMotion.fastEffects, value: hovering)
+                    if isSelected {
+                        selectedFill
+                    }
+                }
+            }
+            .contentShape(Capsule())
             .opacity(isEnabled ? 1.0 : 0.45)
         }
         .buttonStyle(PixelTactileButtonStyle())
         .onHover { hovering = $0 }
-        .animation(PixelMotion.effects, value: isSelected)
+        .animation(PixelMotion.fastSpatial, value: isSelected)
     }
 
-    private var chipBackground: Color {
-        if isSelected {
-            return hovering && isEnabled ? palette.primary : palette.primaryContainer
+    @ViewBuilder
+    private var selectedFill: some View {
+        let color = hovering && isEnabled ? palette.primary : palette.primaryContainer
+        if let glide {
+            Capsule()
+                .fill(color)
+                .matchedGeometryEffect(id: glide.id, in: glide.namespace)
+        } else {
+            Capsule()
+                .fill(color)
+                .transition(.opacity)
         }
-        return hovering && isEnabled ? palette.surfaceContainerHigh : palette.surfaceContainer
+    }
+
+    private var restingBackground: Color {
+        hovering && isEnabled ? palette.surfaceContainerHigh : palette.surfaceContainer
     }
 }
 
@@ -642,13 +880,14 @@ public struct PixelFAB: View {
             .foregroundStyle(tonal ? palette.onSurface : palette.onPrimaryContainer)
             .padding(.horizontal, title == nil ? 0 : 20)
             .frame(minWidth: 56, minHeight: 56)
-            .background(
-                bgColor,
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(bgColor)
+                    .animation(PixelMotion.fastEffects, value: hovering)
+            }
             .opacity(isEnabled ? 1.0 : 0.45)
         }
-        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96))
+        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96, haptic: true))
         .onHover { hovering = $0 }
     }
 

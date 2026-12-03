@@ -18,7 +18,9 @@ class ProtocolException(message: String) : IOException(message)
 enum class FrameKind(val code: Int) {
     AuthHello(1), AuthChallenge(2), AuthOk(3), AuthErr(4),
     Ping(5), Pong(6), RpcRequest(7), RpcResponse(8), Push(9),
-    PairHello(10), PairChallenge(11), PairConfirm(12), PairOk(13), PairErr(14);
+    PairHello(10), PairChallenge(11), PairConfirm(12), PairOk(13), PairErr(14),
+    /** Phone -> Mac H.264 access unit (`MediaWire`), sealed like every post-auth frame. */
+    Media(15);
 
     companion object {
         fun fromCode(code: Int): FrameKind =

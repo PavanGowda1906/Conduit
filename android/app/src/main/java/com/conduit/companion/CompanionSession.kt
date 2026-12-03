@@ -8,6 +8,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Arrays
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * One authenticated connection from the Mac. Pure JVM so it can be unit-tested over a socket pair.
@@ -30,8 +32,14 @@ class CompanionSession(
     private val apps: AppsBackend = AppsBackend.Unavailable,
     private val camera: CameraBackend = CameraBackend.Unavailable,
     private val handoff: ScreenshotHandoffBackend = ScreenshotHandoffBackend.Unavailable,
-) : Closeable {
-    private val writeLock = Any()
+    private val share: ShareBackend = ShareBackend.Unavailable,
+    private val media: MediaBackend = MediaBackend.Unavailable,
+) : Closeable, MediaSink {
+    /**
+     * Fair, so a control frame (PONG, RPC response, push) waiting behind a video frame always
+     * gets the socket next instead of losing the race to the media sender again and again.
+     */
+    private val writeLock = ReentrantLock(true)
     private val rpcQueue = LinkedBlockingQueue<Frame>(RPC_QUEUE)
     private val worker = Thread(::rpcLoop, "conduit-rpc").apply { isDaemon = true }
 
@@ -52,7 +60,7 @@ class CompanionSession(
     fun run() {
         try {
             val session = handshake()
-            synchronized(writeLock) {
+            writeLock.withLock {
                 if (closed) {
                     session.close()
                     return
@@ -110,18 +118,50 @@ class CompanionSession(
     fun pushScreenshot(event: ScreenshotEvent): Boolean =
         sendPush(HandoffCodec.TOPIC_SCREENSHOT, HandoffCodec.encodeEvent(event))
 
+    /** Seals one H.264 access unit as a `Media` frame (header and bytes as separate AEAD parts). */
+    override fun sendChunk(chunk: EncodedChunk): Boolean {
+        if (!authenticated || closed) return false
+        val session = aead ?: return false
+        val header = MediaWire.header(
+            chunk.streamId, chunk.flags, chunk.ptsUs, chunk.width, chunk.height, chunk.rotation, chunk.data.size,
+        )
+        return try {
+            writeLock.withLock {
+                if (closed) return false
+                ProtocolCodec.writeEncryptedParts(
+                    output, session, FrameKind.Media, chunk.streamId.toLong() and 0xFFFFFFFFL, listOf(header, chunk.data),
+                )
+            }
+            true
+        } catch (_: IOException) {
+            false
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
+
+    /** `media.state` push; thread-safe, false unless authenticated. */
+    override fun sendState(state: StreamState): Boolean = sendPush(MediaWire.TOPIC_STATE, MediaWire.encodeState(state))
+
+    /** `handoff.share` push (share sheet / clipboard); thread-safe, false unless authenticated. */
+    fun pushShare(event: ShareEvent): Boolean = sendPush(ShareCodec.TOPIC_SHARE, ShareCodec.encodeEvent(event))
+
     override fun close() {
         closed = true
         // Stops the orientation listener if this session was the one watching.
         runCatching { camera.unwatch(this) }
         // Stops the screenshot observer if this session was the one watching.
         runCatching { handoff.sessionClosed(this) }
-        synchronized(writeLock) {
+        // Stops a wireless camera / mirror stream this session started.
+        runCatching { media.sessionClosed(this) }
+        // Close the streams first: a writer blocked on a stalled socket fails fast and releases
+        // the write lock, so tearing down never waits on the network.
+        runCatching { input.close() }
+        runCatching { output.close() }
+        writeLock.withLock {
             runCatching { aead?.close() }
             aead = null
         }
-        runCatching { input.close() }
-        runCatching { output.close() }
         worker.interrupt()
         rpcQueue.clear()
         // Staged uploads of this session are discarded.
@@ -184,7 +224,7 @@ class CompanionSession(
         }
         val status = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(reply.status.toShort()).array()
         val session = aead ?: return
-        synchronized(writeLock) {
+        writeLock.withLock {
             ProtocolCodec.writeEncryptedParts(
                 output, session, FrameKind.RpcResponse, req.id, listOf(status) + reply.parts,
             )
@@ -214,6 +254,45 @@ class CompanionSession(
     private fun dispatchDevice(req: Rpc.Request): Reply {
         val b = req.body
         return when (req.method) {
+            MediaWire.METHOD_CAMERA_START -> Reply(Rpc.STATUS_OK, media.cameraStart(this, MediaWire.decodeCameraConfig(b), this))
+            MediaWire.METHOD_CAMERA_UPDATE -> {
+                media.cameraUpdate(this, MediaWire.decodeCameraUpdate(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_CAMERA_STOP -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                media.cameraStop(this)
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_MIRROR_START -> Reply(Rpc.STATUS_OK, media.mirrorStart(this, MediaWire.decodeMirrorConfig(b), this))
+            MediaWire.METHOD_MIRROR_STOP -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                media.mirrorStop(this)
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_INPUT -> {
+                media.input(this, MediaWire.decodeInput(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_REQUEST_KEYFRAME -> {
+                media.requestKeyframe(this, MediaWire.decodeStreamId(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            ShareCodec.METHOD_READ_SHARED -> ShareCodec.decodeReadShared(b).let {
+                Reply(Rpc.STATUS_OK, share.readShared(it.shareId, it.index, it.offset, it.length))
+            }
+            ShareCodec.METHOD_RELEASE_SHARED -> {
+                share.releaseShared(ShareCodec.decodeReleaseShared(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            ShareCodec.METHOD_OPEN_URL -> {
+                share.openUrl(ShareCodec.decodeOpenUrl(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            ShareCodec.METHOD_OPEN_FILE -> {
+                share.openFile(ShareCodec.decodeOpenFile(b))
+                Reply(Rpc.STATUS_OK)
+            }
             HandoffCodec.METHOD_SET_SCREENSHOT_WATCH -> {
                 val enabled = HandoffCodec.decodeWatchRequest(b)
                 handoff.setScreenshotWatch(this, enabled)
@@ -253,6 +332,10 @@ class CompanionSession(
                 if (b.isNotEmpty()) throw ProtocolException("unexpected body")
                 device.ringStop()
                 Reply(Rpc.STATUS_OK)
+            }
+            DeviceCodec.METHOD_THEME_GET -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                Reply(Rpc.STATUS_OK, DeviceCodec.encodeTheme(device.theme()))
             }
             else -> dispatchAppsCamera(req)
         }
@@ -335,11 +418,11 @@ class CompanionSession(
 
     private fun write(frame: Frame) {
         val session = aead ?: throw ProtocolException("session is not authenticated")
-        synchronized(writeLock) { ProtocolCodec.writeEncrypted(output, session, frame) }
+        writeLock.withLock { ProtocolCodec.writeEncrypted(output, session, frame) }
     }
 
     private fun writePlain(frame: Frame) {
-        synchronized(writeLock) { ProtocolCodec.writeFrame(output, frame) }
+        writeLock.withLock { ProtocolCodec.writeFrame(output, frame) }
     }
 
     private companion object {

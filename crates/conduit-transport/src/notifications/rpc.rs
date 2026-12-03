@@ -11,7 +11,7 @@ use conduit_protocol::rpc::STATUS_OK;
 use conduit_protocol::{NotificationSnapshot, PermissionsState};
 
 impl TransportHandle {
-    async fn call_ok(&self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
+    pub(crate) async fn call_ok(&self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
         let resp = self.call(method, body).await?;
         if resp.status == STATUS_OK {
             Ok(resp.body)

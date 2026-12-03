@@ -4,14 +4,24 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -20,6 +30,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground (`connectedDevice`) service serving the Conduit protocol on port `27777`.
@@ -38,8 +49,29 @@ class CompanionService : Service() {
     @Volatile
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
+    /** Bumped on every rebind request; the accept loop rebinds whenever it changes. */
+    private val bindGeneration = AtomicInteger(0)
     private var telemetryBridge: TelemetryBridge? = null
     private var deviceBackend: DeviceBackend = DeviceBackend.Unavailable
+    private var shareBackend: ShareBackend = ShareBackend.Unavailable
+    private var mediaCoordinator: WirelessMediaCoordinator? = null
+    private var cameraStreamer: WirelessCameraStreamer? = null
+    private var mirrorStreamer: WirelessMirrorStreamer? = null
+    /** Extra foreground-service types held only while a wireless stream needs them. */
+    @Volatile
+    private var cameraTypeHeld = false
+
+    @Volatile
+    private var projectionTypeHeld = false
+    private val fgsLock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val networkRebind = Runnable {
+        forceNsdRefresh.set(true)
+        triggerRebind(disconnectLanSessions = false)
+    }
+    private val forceNsdRefresh = AtomicBoolean(false)
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var apStateReceiver: BroadcastReceiver? = null
     private var appsBridge: AppsBridge? = null
     private var cameraBridge: CameraOrientationBridge? = null
     private var screenshotBridge: ScreenshotObserverBridge? = null
@@ -62,27 +94,146 @@ class CompanionService : Service() {
         telemetryInstance = telemetry
         deviceBackend = DefaultDeviceBackend(ClipboardBridge(AndroidClipboardPlatform(this)), telemetry)
         telemetry.start()
+        registerNetworkWatchers()
         appsBridge = AppsBridge(this)
         cameraBridge = CameraOrientationBridge(this)
         @Suppress("DEPRECATION") // the canonical root of primary shared storage
         val storage = Environment.getExternalStorageDirectory()
         val jail = PathJail(storage)
+        // Staged share-sheet files never outlive a service run.
+        val staging = ShareHandoff.staging(this)
+        staging.clear()
+        shareBackend = AndroidShareBackend(this, staging, jail)
         screenshotBridge = ScreenshotObserverBridge(
             platform = AndroidScreenshotWatchPlatform(this, jail),
             jail = jail,
             emit = { event -> currentSession?.pushScreenshot(event) ?: false },
         )
+        val camera = WirelessCameraStreamer(
+            this,
+            promote = { on -> setStreamingType(camera = on) },
+            needsPhoneTap = { postMediaPrompt(MEDIA_CAMERA_PROMPT_ID, CameraStreamActivity::class.java, 0) },
+            clearPhoneTap = { cancelMediaPrompt(MEDIA_CAMERA_PROMPT_ID) },
+        )
+        val mirror = WirelessMirrorStreamer(
+            this,
+            promote = { on -> setStreamingType(projection = on) },
+            requestConsent = { id -> launchMirrorConsent(id) },
+            clearConsentPrompt = { cancelMediaPrompt(MEDIA_MIRROR_PROMPT_ID) },
+        )
+        cameraStreamer = camera
+        mirrorStreamer = mirror
+        mediaCoordinator = WirelessMediaCoordinator(camera, mirror, AccessibilityInputPlatform)
+    }
+
+    /** `connectedDevice` always; `camera` / `mediaProjection` only while a wireless stream runs. */
+    private fun foregroundTypes(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+        var t = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (projectionTypeHeld) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (cameraTypeHeld && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        return t
+    }
+
+    /**
+     * Re-promotes the running foreground service with the extra type turned on or off. Returns
+     * false when Android refuses it (no permission, or a while-in-use type from the background on
+     * Android 14+), in which case the previous types stay in force.
+     */
+    private fun setStreamingType(camera: Boolean? = null, projection: Boolean? = null): Boolean = synchronized(fgsLock) {
+        val prevCamera = cameraTypeHeld
+        val prevProjection = projectionTypeHeld
+        camera?.let { cameraTypeHeld = it }
+        projection?.let { projectionTypeHeld = it }
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), foregroundTypes())
+            true
+        } catch (_: SecurityException) {
+            cameraTypeHeld = prevCamera
+            projectionTypeHeld = prevProjection
+            false
+        } catch (_: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException / InvalidForegroundServiceTypeException.
+            cameraTypeHeld = prevCamera
+            projectionTypeHeld = prevProjection
+            false
+        }
+    }
+
+    /**
+     * Android blocks activity starts from the background, so the consent screen is both started
+     * directly (works while Conduit or its accessibility service is foreground) and offered as a
+     * heads-up notification the user can tap.
+     */
+    private fun launchMirrorConsent(streamId: Int) {
+        val intent = Intent(this, MirrorConsentActivity::class.java)
+            .putExtra(MirrorConsentActivity.EXTRA_STREAM_ID, streamId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        runCatching { startActivity(intent) }
+        postMediaPrompt(MEDIA_MIRROR_PROMPT_ID, MirrorConsentActivity::class.java, streamId)
+    }
+
+    private fun postMediaPrompt(id: Int, activity: Class<*>, streamId: Int) {
+        val nm = NotificationManagerCompat.from(this)
+        if (!nm.areNotificationsEnabled()) return
+        val channel = getSystemService(android.app.NotificationManager::class.java)
+        if (channel?.getNotificationChannel(MEDIA_CHANNEL_ID) == null) {
+            channel?.createNotificationChannel(
+                android.app.NotificationChannel(
+                    MEDIA_CHANNEL_ID, getString(R.string.media_channel_name), android.app.NotificationManager.IMPORTANCE_HIGH,
+                ),
+            )
+        }
+        val open = Intent(this, activity)
+            .putExtra(MirrorConsentActivity.EXTRA_STREAM_ID, streamId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val tap = PendingIntent.getActivity(this, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val camera = id == MEDIA_CAMERA_PROMPT_ID
+        val n = NotificationCompat.Builder(this, MEDIA_CHANNEL_ID)
+            .setSmallIcon(if (camera) android.R.drawable.ic_menu_camera else android.R.drawable.ic_menu_slideshow)
+            .setContentTitle(getString(if (camera) R.string.media_camera_prompt_title else R.string.media_mirror_prompt_title))
+            .setContentText(getString(if (camera) R.string.media_camera_prompt_text else R.string.media_mirror_prompt_text))
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setTimeoutAfter(MEDIA_PROMPT_TIMEOUT_MS)
+            .build()
+        try {
+            nm.notify(id, n)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS revoked; the Mac shows the pending state and can cancel.
+        }
+    }
+
+    private fun cancelMediaPrompt(id: Int) {
+        NotificationManagerCompat.from(this).cancel(id)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-        } else {
-            0
-        }
+        val type = foregroundTypes()
         if (intent?.action == ACTION_STOP_RING) telemetryBridge?.ring?.stop()
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
         startServerIfNeeded()
+        if (intent?.action == ACTION_RELOAD_WIRELESS) {
+            // Fresh pairing: drop any session still keyed to the previous secret, then rebind
+            // :27777 on 0.0.0.0 and (re)advertise NSD so the Mac can dial in immediately.
+            if (intent.getBooleanExtra(EXTRA_CREDENTIALS_CHANGED, false)) {
+                accessGuard.clear()
+                // Detach now so only the stale session is closed; close() can wait on an
+                // in-flight write, so it never runs on the main thread.
+                val stale = detachActiveSession()
+                if (stale != null) {
+                    Thread({ stale.close() }, "conduit-reload").apply {
+                        isDaemon = true
+                        start()
+                    }
+                }
+            }
+            triggerRebind(disconnectLanSessions = false)
+        }
         telemetryBridge?.refreshSources()
         NotificationRelayService.requestRebindIfNeeded(this)
         return START_STICKY
@@ -93,6 +244,7 @@ class CompanionService : Service() {
         isRunning = false
         isLanListening = false
         if (activeInstance === this) activeInstance = null
+        unregisterNetworkWatchers()
         nsdAdvertiser?.stop()
         nsdAdvertiser = null
         accessGuard.clear()
@@ -108,6 +260,14 @@ class CompanionService : Service() {
         screenshotBridge = null
         appsBridge = null
         ClipImageProvider.clear()
+        mediaCoordinator?.stopAll()
+        mediaCoordinator = null
+        cameraStreamer?.release()
+        cameraStreamer = null
+        mirrorStreamer?.release()
+        mirrorStreamer = null
+        ShareHandoff.staging(this).clear()
+        shareBackend = ShareBackend.Unavailable
         super.onDestroy()
     }
 
@@ -132,6 +292,12 @@ class CompanionService : Service() {
             )
             builder.addAction(0, getString(R.string.action_stop_ringing), stop)
         }
+        val sendClipboard = PendingIntent.getActivity(
+            this, 1,
+            Intent(this, ClipboardPushActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        builder.addAction(0, getString(R.string.action_send_clipboard), sendClipboard)
         return builder.build()
     }
 
@@ -167,13 +333,11 @@ class CompanionService : Service() {
 
     private fun acceptLoop(keyStore: SecureKeyStore, hello: ByteArray) {
         while (running) {
+            val generation = bindGeneration.get()
             val creds = keyStore.load()
             val peerId = creds?.peerId
             creds?.wipe()
             val lanEnabled = isWirelessEnabled(this) && !peerId.isNullOrBlank()
-            isLanListening = lanEnabled
-            nsdAdvertiser?.sync(enabled = lanEnabled, peerId = peerId, port = PORT)
-            updateNotification(telemetryBridge?.ring?.isRinging == true)
 
             val server = try {
                 ServerSocket().apply {
@@ -185,10 +349,26 @@ class CompanionService : Service() {
                     }
                 }
             } catch (_: IOException) {
-                sleepQuietly(1_000)
+                isLanListening = false
+                nsdAdvertiser?.stop()
+                sleepQuietly(BIND_RETRY_MS)
                 continue
             }
             serverSocket = server
+            if (bindGeneration.get() != generation) {
+                // A rebind was requested while binding (e.g. credentials just saved): start over.
+                serverSocket = null
+                runCatching { server.close() }
+                continue
+            }
+            // Advertise only once the listener is actually accepting on the LAN.
+            isLanListening = lanEnabled
+            if (forceNsdRefresh.getAndSet(false)) {
+                nsdAdvertiser?.refresh(enabled = lanEnabled, peerId = peerId, port = PORT)
+            } else {
+                nsdAdvertiser?.sync(enabled = lanEnabled, peerId = peerId, port = PORT)
+            }
+            updateNotification(telemetryBridge?.ring?.isRinging == true)
             try {
                 while (running) {
                     val client = server.accept()
@@ -269,6 +449,8 @@ class CompanionService : Service() {
                 apps = appsBridge ?: AppsBackend.Unavailable,
                 camera = cameraBridge ?: CameraBackend.Unavailable,
                 handoff = screenshotBridge ?: ScreenshotHandoffBackend.Unavailable,
+                share = shareBackend,
+                media = mediaCoordinator ?: MediaBackend.Unavailable,
             )
             try {
                 session.run()
@@ -299,10 +481,62 @@ class CompanionService : Service() {
         }
     }
 
+    /**
+     * Wi-Fi joins/leaves, Ethernet, and Mobile Hotspot (SoftAP) changes re-run the LAN bind and
+     * re-announce `_conduit._tcp`, so the Mac can reach the phone without restarting the app.
+     * Bursts of events are collapsed into one rebind.
+     */
+    private fun registerNetworkWatchers() {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        if (cm != null) {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = scheduleNetworkRebind()
+                override fun onLost(network: Network) = scheduleNetworkRebind()
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) =
+                    scheduleNetworkRebind()
+            }
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build()
+            if (runCatching { cm.registerNetworkCallback(request, callback) }.isSuccess) networkCallback = callback
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) = scheduleNetworkRebind()
+        }
+        val filter = IntentFilter().apply {
+            addAction(ACTION_WIFI_AP_STATE_CHANGED)
+            addAction(ACTION_TETHER_STATE_CHANGED)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+        }
+        if (runCatching {
+                ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            }.isSuccess
+        ) {
+            apStateReceiver = receiver
+        }
+    }
+
+    private fun unregisterNetworkWatchers() {
+        mainHandler.removeCallbacks(networkRebind)
+        networkCallback?.let { cb ->
+            runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
+        apStateReceiver?.let { runCatching { unregisterReceiver(it) } }
+        apStateReceiver = null
+    }
+
+    private fun scheduleNetworkRebind() {
+        mainHandler.removeCallbacks(networkRebind)
+        mainHandler.postDelayed(networkRebind, NETWORK_REBIND_DEBOUNCE_MS)
+    }
+
     private fun triggerRebind(disconnectLanSessions: Boolean) {
         if (disconnectLanSessions) {
             disconnectLanSession()
         }
+        bindGeneration.incrementAndGet()
         runCatching { serverSocket?.close() }
     }
 
@@ -341,6 +575,18 @@ class CompanionService : Service() {
         /** Id of the ongoing service row (filtered out of the notification relay). */
         const val NOTIFICATION_ID = 1
         const val ACTION_STOP_RING = "com.conduit.companion.action.STOP_RING"
+        /** Re-reads Wireless Mode + credentials and rebinds the listener / NSD immediately. */
+        const val ACTION_RELOAD_WIRELESS = "com.conduit.companion.action.RELOAD_WIRELESS"
+        const val EXTRA_CREDENTIALS_CHANGED = "com.conduit.companion.extra.CREDENTIALS_CHANGED"
+        private const val BIND_RETRY_MS = 1_000L
+        private const val NETWORK_REBIND_DEBOUNCE_MS = 750L
+        private const val MEDIA_CHANNEL_ID = "conduit_media"
+        private const val MEDIA_MIRROR_PROMPT_ID = 2001
+        private const val MEDIA_CAMERA_PROMPT_ID = 2002
+        private const val MEDIA_PROMPT_TIMEOUT_MS = 2L * 60 * 1000
+        // Protected system broadcasts; the SDK has no public constants for them.
+        private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
+        private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
         private const val PREFS_NAME = "conduit_prefs"
         private const val KEY_WIRELESS_ENABLED = "wireless_enabled"
         private const val PRE_AUTH_TIMEOUT_MS = 3_000
@@ -379,12 +625,35 @@ class CompanionService : Service() {
                 .getBoolean(KEY_WIRELESS_ENABLED, false)
 
         fun setWirelessEnabled(context: Context, enabled: Boolean) {
-            context.applicationContext
+            persistWirelessEnabled(context, enabled, commitNow = false)
+            onWirelessSettingsChanged(context)
+        }
+
+        /**
+         * Writes `wireless_enabled`. [commitNow] blocks on disk (call off the main thread) so the
+         * flag survives the process being killed right after pairing.
+         */
+        fun persistWirelessEnabled(context: Context, enabled: Boolean, commitNow: Boolean) {
+            val editor = context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_WIRELESS_ENABLED, enabled)
-                .apply()
-            onWirelessSettingsChanged(context)
+            if (commitNow) editor.commit() else editor.apply()
+        }
+
+        /**
+         * Starts the foreground service (no-op if running). With [reloadWireless] it also forces an
+         * immediate LAN rebind on `:27777` + NSD re-advertise; [credentialsChanged] additionally
+         * drops sessions authenticated with the previous key.
+         */
+        fun start(context: Context, reloadWireless: Boolean = false, credentialsChanged: Boolean = false) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, CompanionService::class.java)
+            if (reloadWireless) {
+                intent.action = ACTION_RELOAD_WIRELESS
+                intent.putExtra(EXTRA_CREDENTIALS_CHANGED, credentialsChanged)
+            }
+            ContextCompat.startForegroundService(appCtx, intent)
         }
 
         fun onWirelessSettingsChanged(context: Context) {
@@ -412,16 +681,36 @@ class CompanionService : Service() {
         fun pushEvent(topic: String, body: ByteArray = ByteArray(0)): Boolean =
             currentSession?.sendPush(topic, body) ?: false
 
+        /** From [MirrorConsentActivity]: the one-time screen-capture consent for [streamId]. */
+        fun onMirrorConsent(streamId: Int, resultCode: Int, data: Intent?) {
+            activeInstance?.mirrorStreamer?.onConsent(streamId, resultCode, data)
+        }
+
+        /** From [CameraStreamActivity] while Conduit is in the foreground. */
+        fun resumePendingCamera() {
+            activeInstance?.cameraStreamer?.resumePending()
+        }
+
+        /** True while an authenticated Mac session (USB or Wi-Fi) is connected. */
+        fun hasActiveSession(): Boolean = synchronized(sessionLock) { currentSession?.authenticated == true }
+
+        /** Pushes a phone -> Mac share to the active session; false when no Mac is connected. */
+        fun pushShare(event: ShareEvent): Boolean {
+            val session = synchronized(sessionLock) { currentSession } ?: return false
+            return session.pushShare(event)
+        }
+
         /** Drops any active tunnel session immediately (e.g. after key rotation or unpair). */
         fun disconnectActiveSession() {
-            val prev = synchronized(sessionLock) {
-                val p = currentSession
-                currentSession = null
-                currentSessionIsLan = false
-                currentSessionRouteIsLan = false
-                p
-            }
-            prev?.close()
+            detachActiveSession()?.close()
+        }
+
+        private fun detachActiveSession(): CompanionSession? = synchronized(sessionLock) {
+            val p = currentSession
+            currentSession = null
+            currentSessionIsLan = false
+            currentSessionRouteIsLan = false
+            p
         }
 
         private fun disconnectLanSession() {

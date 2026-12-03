@@ -53,6 +53,12 @@ class MainActivity : AppCompatActivity() {
             refresh()
         }
 
+    private val requestCameraPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+    private lateinit var mediaCameraStatus: TextView
+    private lateinit var mediaInputStatus: TextView
+    private lateinit var mediaAllowCamera: View
+
     private lateinit var callPrefs: CallAwarenessPrefs
     private var callDenied = false
     private lateinit var callSwitch: MaterialSwitch
@@ -130,6 +136,13 @@ class MainActivity : AppCompatActivity() {
         callAppInfo.setOnClickListener { openAppInfo() }
         callSwitch.setOnClickListener { onCallSwitchClicked() }
 
+        mediaCameraStatus = findViewById(R.id.media_camera_status)
+        mediaInputStatus = findViewById(R.id.media_input_status)
+        mediaAllowCamera = findViewById(R.id.media_allow_camera)
+        mediaAllowCamera.setOnClickListener { requestCameraPermission.launch(Manifest.permission.CAMERA) }
+        findViewById<View>(R.id.media_input_settings).setOnClickListener {
+            tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
         toggleService.setOnClickListener { toggleService() }
         scanQrButton.setOnClickListener { startActivity(Intent(this, QrPairActivity::class.java)) }
         pairActionButton.setOnClickListener { onPairActionClicked() }
@@ -155,7 +168,16 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    private fun refreshMediaCard() {
+        val camera = hasPermission(Manifest.permission.CAMERA)
+        mediaCameraStatus.setText(if (camera) R.string.wireless_media_camera_granted else R.string.wireless_media_camera_missing)
+        mediaAllowCamera.visibility = if (camera) View.GONE else View.VISIBLE
+        val input = ConduitInputAccessibilityService.instance != null
+        mediaInputStatus.setText(if (input) R.string.wireless_media_input_on else R.string.wireless_media_input_off)
+    }
+
     private fun refresh() {
+        refreshMediaCard()
         val running = CompanionService.isRunning
         serviceStatus.setText(if (running) R.string.service_running else R.string.service_stopped)
         clientStatus.setText(

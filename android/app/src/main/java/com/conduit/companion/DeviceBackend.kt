@@ -14,6 +14,9 @@ interface DeviceBackend {
     fun ringStart(durationMs: Long): Long
     fun ringStop()
 
+    /** Material You palette; [PhoneTheme.UNAVAILABLE] below Android 12 or without a theme source. */
+    fun theme(): PhoneTheme = PhoneTheme.UNAVAILABLE
+
     /** No device features wired (tests, or before the service created them). */
     object Unavailable : DeviceBackend {
         private fun unavailable(): Nothing = throw DeviceException(Rpc.STATUS_UNAVAILABLE, "unavailable")
@@ -50,4 +53,6 @@ class DefaultDeviceBackend(
     override fun ringStop() {
         telemetry.ring.stop()
     }
+
+    override fun theme() = telemetry.theme.current()
 }

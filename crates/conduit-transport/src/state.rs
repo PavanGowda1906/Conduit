@@ -26,6 +26,8 @@ impl ConnectionState {
                 | (Connecting, Handshaking)
                 | (Handshaking, Active)
                 | (EnsuringForward | StartingService | Connecting | Handshaking | Active, Reconnecting)
+                // Wi-Fi Only with no LAN address yet fails before reaching any dial stage.
+                | (Disconnected, Reconnecting)
                 | (Reconnecting, EnsuringForward | Connecting)
                 | (_, Disconnected)
         )

@@ -53,4 +53,38 @@ class PairingClientTest {
         val failed = runCatching { PairingClient.pair(sampleUri, "Pixel") }.isFailure
         assertEquals(true, failed)
     }
+
+    @Test
+    fun pinsSocketToSubnetMatchedLocalAddressAndFailsFastWithoutLanRoute() {
+        val mac = InetAddress.getByName("192.168.43.77")
+        var boundIface: String? = "unset"
+        java.net.Socket().use { socket ->
+            PairingClient.pinToLocalNetwork(
+                socket = socket,
+                host = mac,
+                routeBinder = PairingClient.RouteBinder { _, name -> boundIface = name; false },
+                localMatcher = {
+                    NetworkAddressHelper.LocalMatch("lo", InetAddress.getByName("127.0.0.1") as java.net.Inet4Address, 8)
+                },
+            )
+            assertEquals("lo", boundIface)
+            assertEquals(InetAddress.getByName("127.0.0.1"), socket.localAddress)
+        }
+
+        // No subnet match and no Wi-Fi network to bind: refuse instead of leaking over cellular.
+        val refused = java.net.Socket().use { socket ->
+            runCatching {
+                PairingClient.pinToLocalNetwork(socket, mac, PairingClient.RouteBinder.NONE) { null }
+            }
+        }
+        assertEquals(true, refused.exceptionOrNull() is ProtocolException)
+
+        // Loopback (USB adb reverse) is never pinned.
+        java.net.Socket().use { socket ->
+            PairingClient.pinToLocalNetwork(socket, InetAddress.getByName("127.0.0.1"), PairingClient.RouteBinder.NONE) {
+                error("matcher must not run for loopback")
+            }
+            assertEquals(false, socket.isBound)
+        }
+    }
 }

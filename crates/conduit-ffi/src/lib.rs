@@ -21,7 +21,9 @@ mod apps_camera;
 mod device;
 mod files;
 mod handoff;
+mod media;
 mod pairing;
+mod share;
 pub use apps_camera::*;
 pub use device::*;
 pub use files::*;
@@ -30,6 +32,44 @@ pub use pairing::*;
 
 /// Port the Android companion listens on (device side) and the default host-side forward.
 pub const COMPANION_PORT: u16 = 27777;
+
+/// Why the most recent connection attempt failed, in terms the Mac UI can explain.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ConnectionProblem {
+    /// `EHOSTUNREACH` / `ENETUNREACH` / `EPERM` to a private address: on macOS this is what a
+    /// Local Network privacy denial looks like.
+    LocalNetworkBlocked,
+    /// No Wi-Fi address known yet (not paired, or no network shared with the phone).
+    NoLanAddress,
+    /// The phone did not answer at the known address(es).
+    PhoneUnreachable,
+    /// Reached the phone but it refused the connection (companion not listening).
+    ConnectionRefused,
+    /// The phone rejected the session key: pair again.
+    AuthRejected,
+    /// The USB/adb path failed (no phone on USB) and no Wi-Fi address was available to try.
+    UsbUnavailable,
+    Other { message: String },
+}
+
+impl From<&TransportError> for ConnectionProblem {
+    fn from(e: &TransportError) -> Self {
+        use std::io::ErrorKind as K;
+        match e {
+            TransportError::Io(K::HostUnreachable | K::NetworkUnreachable | K::PermissionDenied) => {
+                Self::LocalNetworkBlocked
+            }
+            TransportError::Io(K::AddrNotAvailable) => Self::NoLanAddress,
+            TransportError::Io(K::ConnectionRefused) => Self::ConnectionRefused,
+            TransportError::Timeout | TransportError::Io(K::TimedOut) => Self::PhoneUnreachable,
+            TransportError::Protocol(
+                conduit_protocol::ProtocolError::AuthFailed | conduit_protocol::ProtocolError::PeerRejected(_),
+            ) => Self::AuthRejected,
+            TransportError::Hook(_) => Self::UsbUnavailable,
+            other => Self::Other { message: other.to_string() },
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ConnState {
@@ -388,6 +428,11 @@ impl ConduitClient {
         self.handle.state().into()
     }
 
+    /// Why the last attempt failed (cleared once the tunnel is `Active`).
+    pub fn connection_problem(&self) -> Option<ConnectionProblem> {
+        self.handle.last_error().as_ref().map(ConnectionProblem::from)
+    }
+
     pub fn peer_info(&self) -> Option<PeerInfo> {
         self.handle.peer_info().map(|i| PeerInfo {
             protocol_version: u32::from(i.protocol_version),
@@ -563,6 +608,22 @@ mod tests {
             ConduitClient::new(vec![0; 4], 27777, None, None),
             Err(ConduitError::InvalidArgument { .. })
         ));
+    }
+
+    #[test]
+    fn classifies_connection_problems() {
+        use std::io::ErrorKind as K;
+        assert_eq!(ConnectionProblem::from(&TransportError::Io(K::HostUnreachable)), ConnectionProblem::LocalNetworkBlocked);
+        assert_eq!(ConnectionProblem::from(&TransportError::Io(K::NetworkUnreachable)), ConnectionProblem::LocalNetworkBlocked);
+        assert_eq!(ConnectionProblem::from(&TransportError::Io(K::AddrNotAvailable)), ConnectionProblem::NoLanAddress);
+        assert_eq!(ConnectionProblem::from(&TransportError::Io(K::ConnectionRefused)), ConnectionProblem::ConnectionRefused);
+        assert_eq!(ConnectionProblem::from(&TransportError::Timeout), ConnectionProblem::PhoneUnreachable);
+        assert_eq!(
+            ConnectionProblem::from(&TransportError::Protocol(conduit_protocol::ProtocolError::AuthFailed)),
+            ConnectionProblem::AuthRejected
+        );
+        assert_eq!(ConnectionProblem::from(&TransportError::Hook("x".into())), ConnectionProblem::UsbUnavailable);
+        assert!(matches!(ConnectionProblem::from(&TransportError::Closed), ConnectionProblem::Other { .. }));
     }
 
     struct Sink(std::sync::Mutex<Vec<ClipboardPushEvent>>);

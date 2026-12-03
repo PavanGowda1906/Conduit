@@ -11,6 +11,7 @@ mod error;
 mod hooks;
 mod io;
 mod manager;
+pub mod media;
 pub mod notifications;
 pub mod pairing;
 mod state;
@@ -29,7 +30,8 @@ pub use state::{Backoff, ConnectionState};
 pub use conduit_protocol::{is_allowed_lan_ip, PairedCredentials, PairingUri};
 
 pub use apps_camera::{CameraOrientationFeed, OrientationUpdate};
-pub use handoff::{ScreenshotFeed, ScreenshotUpdate};
+pub use media::{MediaQueue, MediaQueueStats, MEDIA_QUEUE_BYTES, MEDIA_QUEUE_FRAMES};
+pub use handoff::{ScreenshotFeed, ScreenshotUpdate, ShareFeed, ShareUpdate};
 pub use conduit_protocol::{AppEntry, AppIcon, CameraSensorInfo, OrientationEvent, ScreenshotEvent};
 pub use conduit_protocol::{ClipboardEchoGuard, ClipFrame};
 pub use conduit_protocol::{

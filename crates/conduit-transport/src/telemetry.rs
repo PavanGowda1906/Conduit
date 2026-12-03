@@ -8,10 +8,10 @@ use conduit_protocol::device::{
     CallAction, MediaAction, TelemetryPush, FOCUS_REQUIRED_BODY,
     METHOD_CALL_CONTROL, METHOD_CLIP_GET_IMAGE, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_IMAGE,
     METHOD_CLIP_SET_TEXT, METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP,
-    METHOD_TELEMETRY_GET,
+    METHOD_TELEMETRY_GET, METHOD_THEME_GET,
 };
 use conduit_protocol::rpc::{STATUS_FORBIDDEN, STATUS_OK};
-use conduit_protocol::{BatteryState, CallState, ClipImage, ClipKind, MediaState, TelemetrySnapshot};
+use conduit_protocol::{BatteryState, CallState, ClipImage, ClipKind, MediaState, PhoneTheme, TelemetrySnapshot};
 use std::time::Instant;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -90,6 +90,12 @@ impl TransportHandle {
     pub async fn ring_stop(&self) -> Result<(), TransportError> {
         self.call_status(METHOD_RING_STOP, Vec::new()).await.map(drop)
     }
+
+    /// The phone's Material You palette. Older companions answer `404`.
+    pub async fn theme_get(&self) -> Result<PhoneTheme, TransportError> {
+        let body = self.call_status(METHOD_THEME_GET, Vec::new()).await?;
+        Ok(PhoneTheme::decode(&body)?)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +107,8 @@ pub enum TelemetryEvent {
     Media(MediaState),
     Call(CallState),
     Ring { is_ringing: bool },
+    /// Phone Material You palette: after every (re)sync and whenever the phone's theme changes.
+    Theme(PhoneTheme),
     /// The tunnel left `Active`; previously reported values are stale.
     Offline,
 }
@@ -167,6 +175,7 @@ impl TelemetryFeed {
                             TelemetryPush::Call(c) => sink(TelemetryEvent::Call(c)),
                             TelemetryPush::Ring { is_ringing } => sink(TelemetryEvent::Ring { is_ringing }),
                             TelemetryPush::Media(m) => on_media(&handle, &mut art, m, &mut sink).await,
+                            TelemetryPush::Theme(t) => sink(TelemetryEvent::Theme(t)),
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
@@ -186,6 +195,10 @@ async fn resync<F: FnMut(TelemetryEvent)>(handle: &TransportHandle, art: &mut Ar
     if let Ok(snap) = handle.telemetry_get(true).await {
         art.seed(&snap.media);
         sink(TelemetryEvent::Snapshot(snap));
+    }
+    // Older companions don't know `theme.get` (404): the Mac simply never gets a phone theme.
+    if let Ok(theme) = handle.theme_get().await {
+        sink(TelemetryEvent::Theme(theme));
     }
 }
 

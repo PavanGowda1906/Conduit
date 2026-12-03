@@ -16,6 +16,15 @@ object NetworkAddressHelper {
         val isUp: Boolean,
         val isLoopback: Boolean,
         val addresses: List<InetAddress>,
+        /** `(address, prefixLength)` pairs from `NetworkInterface.getInterfaceAddresses()`. */
+        val prefixes: List<Pair<InetAddress, Int>> = emptyList(),
+    )
+
+    /** A local IPv4 address whose subnet contains a given peer, plus the interface that owns it. */
+    data class LocalMatch(
+        val interfaceName: String,
+        val address: Inet4Address,
+        val prefixLength: Int,
     )
 
     private val EXCLUDED_PREFIXES = listOf(
@@ -26,19 +35,82 @@ object NetworkAddressHelper {
         "ap", "swlan", "softap", "wlan",
     )
 
-    fun localCandidateIps(): List<String> {
-        val interfaces = runCatching {
-            val raw = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
-            Collections.list(raw).map { iface ->
-                InterfaceSnapshot(
-                    name = iface.name.orEmpty(),
-                    isUp = runCatching { iface.isUp }.getOrDefault(false),
-                    isLoopback = runCatching { iface.isLoopback }.getOrDefault(false),
-                    addresses = Collections.list(iface.inetAddresses),
-                )
+    fun localCandidateIps(): List<String> = selectCandidateIps(snapshotInterfaces())
+
+    /**
+     * Returns the local Wi-Fi / hotspot IPv4 address on the same subnet as [target], so pairing
+     * sockets can be bound to it instead of following the default (often cellular) route.
+     */
+    fun findMatchingLocalAddress(target: InetAddress): LocalMatch? =
+        findMatchingLocalAddress(target, snapshotInterfaces())
+
+    private fun snapshotInterfaces(): List<InterfaceSnapshot> = runCatching {
+        val raw = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+        Collections.list(raw).map { iface ->
+            InterfaceSnapshot(
+                name = iface.name.orEmpty(),
+                isUp = runCatching { iface.isUp }.getOrDefault(false),
+                isLoopback = runCatching { iface.isLoopback }.getOrDefault(false),
+                addresses = Collections.list(iface.inetAddresses),
+                prefixes = runCatching {
+                    iface.interfaceAddresses.mapNotNull { ia ->
+                        ia.address?.let { it to ia.networkPrefixLength.toInt() }
+                    }
+                }.getOrDefault(emptyList()),
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    /**
+     * CIDR subnet match: picks the private / link-local IPv4 on an up, non-cellular, non-VPN
+     * interface whose `address/prefixLength` network contains [target]. Longest prefix wins, then
+     * SoftAP / Wi-Fi interface names. Cellular (`rmnet*`, `ccmni*`), CLAT (`v4-*`, e.g. `192.0.0.4`),
+     * and tunnels are always excluded.
+     */
+    internal fun findMatchingLocalAddress(target: InetAddress, interfaces: List<InterfaceSnapshot>): LocalMatch? {
+        if (target !is Inet4Address || target.isLoopbackAddress) return null
+        if (!LanAccessGuard.isAllowedSource(target)) return null
+        val targetBits = ipv4ToInt(target)
+
+        data class Ranked(val match: LocalMatch, val preferred: Boolean)
+
+        val matches = ArrayList<Ranked>()
+        for (iface in interfaces) {
+            if (!iface.isUp || iface.isLoopback) continue
+            val lower = iface.name.lowercase(Locale.US)
+            if (lower.isEmpty() || EXCLUDED_PREFIXES.any { lower.startsWith(it) }) continue
+            val preferred = PREFERRED_LAN_PREFIXES.any { lower.startsWith(it) }
+            for ((addr, prefix) in iface.prefixes) {
+                if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                if (!LanAccessGuard.isAllowedSource(addr)) continue
+                if (prefix !in 1..32) continue
+                if (!sameSubnet(ipv4ToInt(addr), targetBits, prefix)) continue
+                if (addr == target) continue
+                matches.add(Ranked(LocalMatch(iface.name, addr, prefix), preferred))
             }
-        }.getOrDefault(emptyList())
-        return selectCandidateIps(interfaces)
+        }
+        return matches
+            .sortedWith(
+                compareByDescending<Ranked> { it.match.prefixLength }
+                    .thenByDescending { it.preferred }
+                    .thenBy { it.match.interfaceName },
+            )
+            .firstOrNull()
+            ?.match
+    }
+
+    internal fun sameSubnet(a: Int, b: Int, prefixLength: Int): Boolean {
+        if (prefixLength <= 0) return true
+        val mask = if (prefixLength >= 32) -1 else (-1 shl (32 - prefixLength))
+        return (a and mask) == (b and mask)
+    }
+
+    private fun ipv4ToInt(addr: Inet4Address): Int {
+        val b = addr.address
+        return ((b[0].toInt() and 0xFF) shl 24) or
+            ((b[1].toInt() and 0xFF) shl 16) or
+            ((b[2].toInt() and 0xFF) shl 8) or
+            (b[3].toInt() and 0xFF)
     }
 
     internal fun selectCandidateIps(interfaces: List<InterfaceSnapshot>): List<String> {

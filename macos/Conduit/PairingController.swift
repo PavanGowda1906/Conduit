@@ -341,7 +341,7 @@ final class PairingController: ObservableObject {
     nonisolated private static func runAdb(adbPath: String, args: [String]) -> Bool {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: adbPath)
-        proc.arguments = args
+        proc.arguments = AdbTarget.shared.selector + args
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice

@@ -165,7 +165,7 @@ pub fn webdav_username() -> String {
     WEBDAV_USERNAME.to_owned()
 }
 
-fn local_path(p: &str) -> Result<PathBuf, ConduitError> {
+pub(crate) fn local_path(p: &str) -> Result<PathBuf, ConduitError> {
     let path = PathBuf::from(p);
     if !path.is_absolute() || p.contains('\0') {
         return Err(ConduitError::InvalidArgument { reason: "local path must be absolute".into() });
@@ -179,7 +179,7 @@ impl ConduitClient {
     }
 
     /// Runs `fut` on the client's own runtime (transfers spawn tasks and use `tokio::fs`).
-    async fn on_runtime<T, F>(&self, fut: F) -> Result<T, ConduitError>
+    pub(crate) async fn on_runtime<T, F>(&self, fut: F) -> Result<T, ConduitError>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, ConduitError>> + Send + 'static,

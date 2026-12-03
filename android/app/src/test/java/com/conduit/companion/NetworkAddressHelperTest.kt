@@ -1,7 +1,11 @@
 package com.conduit.companion
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.Inet4Address
 import java.net.InetAddress
 
 class NetworkAddressHelperTest {
@@ -65,5 +69,70 @@ class NetworkAddressHelperTest {
             listOf("192.168.43.1", "192.168.1.42", "172.16.5.9", "169.254.1.5"),
             selected,
         )
+    }
+
+    private fun iface(name: String, vararg cidrs: String, isUp: Boolean = true) =
+        NetworkAddressHelper.InterfaceSnapshot(
+            name = name,
+            isUp = isUp,
+            isLoopback = name == "lo",
+            addresses = cidrs.map { InetAddress.getByName(it.substringBefore('/')) },
+            prefixes = cidrs.map { InetAddress.getByName(it.substringBefore('/')) to it.substringAfter('/').toInt() },
+        )
+
+    private val pixelOnHotspotAnd5g = listOf(
+        iface("lo", "127.0.0.1/8"),
+        iface("rmnet_data1", "10.71.4.9/30"),
+        iface("v4-rmnet_data1", "192.0.0.4/32"),
+        iface("tun0", "10.8.0.2/24"),
+        iface("ap0", "192.168.43.1/24"),
+        iface("wlan0", "192.168.1.42/24"),
+    )
+
+    @Test
+    fun cidrMatchPicksHotspotInterfaceForMacOnSoftApSubnet() {
+        val match = NetworkAddressHelper.findMatchingLocalAddress(
+            InetAddress.getByName("192.168.43.77"),
+            pixelOnHotspotAnd5g,
+        )
+        assertEquals("ap0", match?.interfaceName)
+        assertEquals(InetAddress.getByName("192.168.43.1"), match?.address)
+        assertEquals(24, match?.prefixLength)
+    }
+
+    @Test
+    fun cidrMatchPicksWifiClientInterfaceAndNeverCellularOrClat() {
+        val match = NetworkAddressHelper.findMatchingLocalAddress(
+            InetAddress.getByName("192.168.1.20"),
+            pixelOnHotspotAnd5g,
+        )
+        assertEquals("wlan0", match?.interfaceName)
+        // Cellular / CLAT / VPN subnets are never chosen even when they would contain the host.
+        assertNull(NetworkAddressHelper.findMatchingLocalAddress(InetAddress.getByName("10.71.4.10"), pixelOnHotspotAnd5g))
+        assertNull(NetworkAddressHelper.findMatchingLocalAddress(InetAddress.getByName("10.8.0.9"), pixelOnHotspotAnd5g))
+        assertNull(NetworkAddressHelper.findMatchingLocalAddress(InetAddress.getByName("172.20.0.5"), pixelOnHotspotAnd5g))
+    }
+
+    @Test
+    fun cidrMatchPrefersLongestPrefixAndSkipsDownOrPublic() {
+        val interfaces = listOf(
+            iface("eth0", "10.0.0.5/8"),
+            iface("wlan0", "10.0.1.7/24"),
+            iface("wlan1", "10.0.1.8/24", isUp = false),
+        )
+        assertEquals("wlan0", NetworkAddressHelper.findMatchingLocalAddress(InetAddress.getByName("10.0.1.50"), interfaces)?.interfaceName)
+        assertEquals("eth0", NetworkAddressHelper.findMatchingLocalAddress(InetAddress.getByName("10.9.9.9"), interfaces)?.interfaceName)
+        assertNull(NetworkAddressHelper.findMatchingLocalAddress(InetAddress.getByName("8.8.8.8"), interfaces))
+        assertNull(NetworkAddressHelper.findMatchingLocalAddress(InetAddress.getByName("127.0.0.1"), interfaces))
+    }
+
+    @Test
+    fun sameSubnetMasksCorrectly() {
+        fun bits(ip: String): Int = (InetAddress.getByName(ip) as Inet4Address).address
+            .fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
+        assertTrue(NetworkAddressHelper.sameSubnet(bits("192.168.43.1"), bits("192.168.43.254"), 24))
+        assertFalse(NetworkAddressHelper.sameSubnet(bits("192.168.43.1"), bits("192.168.44.1"), 24))
+        assertTrue(NetworkAddressHelper.sameSubnet(bits("172.16.0.1"), bits("172.31.255.255"), 12))
+        assertFalse(NetworkAddressHelper.sameSubnet(bits("10.0.0.1"), bits("10.0.0.2"), 32))
     }
 }
