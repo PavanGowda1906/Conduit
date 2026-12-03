@@ -1,0 +1,275 @@
+package com.conduit.companion.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.conduit.companion.PairingServerState
+import kotlinx.coroutines.delay
+
+@Composable
+fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
+    val p = LocalPixelPalette.current
+    val feedback = LocalFeedback.current
+    var menuOpen by remember { mutableStateOf(false) }
+    val listeningNow = status.pairing is PairingServerState.Listening
+    fun confirmUnpair() = feedback.ask(
+        ConfirmRequest(
+            "link_off", "Unpair ${status.macName ?: "this Mac"}?",
+            "The encryption key is deleted on this phone. You'll need to scan the Mac's QR code again to reconnect over Wi-Fi.",
+            DialogAction("Unpair", PillRole.Destructive, actions::unpair),
+        ),
+    )
+    ScreenHeader("Connect", "Pair with your Mac and choose how it reaches this phone.") {
+        Box {
+            PixelIconButton("more_vert", "More pairing options") { menuOpen = true }
+            PixelMenu(
+                expanded = menuOpen,
+                onDismiss = { menuOpen = false },
+                items = buildList {
+                    if (!listeningNow) {
+                        add(MenuItem(if (status.paired) "Rotate key with code" else "Pair with a code", "key", onClick = actions::startCodePairing))
+                    }
+                    status.peerId?.let { id ->
+                        add(MenuItem("Copy pairing ID", "content_copy") {
+                            actions.copyText("Conduit pairing ID", id, sensitive = false)
+                            feedback.showHint("Pairing ID copied")
+                        })
+                    }
+                    if (status.paired) add(MenuItem("Unpair", "link_off", destructive = true, onClick = ::confirmUnpair))
+                },
+            )
+        }
+    }
+
+    // Pairing
+    PixelCard(radius = 28.dp, padding = PaddingValues(20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            CircleBadge("laptop_mac", highlighted = status.paired, size = 44.dp)
+            Column(Modifier.weight(1f)) {
+                PixelText(
+                    if (status.paired) status.macName ?: "Paired Mac" else "No Mac paired",
+                    PixelType.titleLarge, p.onSurface, maxLines = 1,
+                )
+                PixelText(
+                    status.peerId?.let { "Paired · ID ${shortId(it)}" } ?: "Scan the QR code from Conduit on your Mac",
+                    PixelType.bodySmall, p.onSurfaceVariant, maxLines = 1,
+                )
+            }
+        }
+
+        val listening = status.pairing as? PairingServerState.Listening
+        AnimatedVisibility(
+            visible = listening != null,
+            enter = fadeIn(PixelMotion.defaultEffects()) + expandVertically(PixelMotion.defaultSpatial()),
+            exit = fadeOut(PixelMotion.fastEffects()) + shrinkVertically(PixelMotion.defaultSpatial()),
+        ) {
+            listening?.let { PairingCodeBox(it, actions) }
+        }
+
+        PairingEvent(status)
+
+        Spacer(Modifier.size(16.dp))
+        AnimatedContent(
+            targetState = listening != null,
+            transitionSpec = { fadeIn(PixelMotion.defaultEffects()).togetherWith(fadeOut(PixelMotion.fastEffects())) },
+            label = "pairButtons",
+        ) { isListening ->
+            if (isListening) {
+                PixelPillButton("Cancel pairing", icon = "close", role = PillRole.Tonal, fillWidth = true, onClick = actions::cancelPairing)
+            } else {
+                PixelPillButton(
+                    if (status.paired) "Pair again with QR" else "Scan Mac QR",
+                    icon = "qr_code_scanner",
+                    role = if (status.paired) PillRole.Tonal else PillRole.Primary,
+                    height = 52.dp, fillWidth = true, onClick = actions::scanQr,
+                )
+            }
+        }
+    }
+
+    // Wireless
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionLabel("Wireless")
+        PixelSegmentedGroup {
+            PixelToggleRow(
+                SegmentPosition.First, "wifi", "Encrypted Wi-Fi & Hotspot",
+                "Your Mac can connect over shared Wi-Fi or this phone's hotspot, without a cable.",
+                checked = status.wirelessEnabled,
+                onCheckedChange = actions::setWireless,
+                enabled = status.paired || status.wirelessEnabled,
+                onDisabledClick = { feedback.showHint("Pair with your Mac first, then Wi-Fi can be turned on.") },
+            )
+            PixelGroupRow(SegmentPosition.Last) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PixelText(wirelessLine(status), PixelType.bodySmall, p.onSurfaceVariant)
+                    if (status.localIps.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            status.localIps.take(3).forEach { ip ->
+                                Box(Modifier.clip(CircleShape).background(p.surfaceContainerLow).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                    PixelText(ip, PixelType.numeric(12), p.onSurface)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun wirelessLine(status: CompanionStatus): String = when {
+    !status.wirelessEnabled -> "Off: your Mac connects over USB only (127.0.0.1:27777)."
+    !status.paired -> "Pair with your Mac before Wi-Fi connections are accepted."
+    status.link == LinkState.ServiceStopped -> "Start the companion service to listen on Wi-Fi."
+    status.lanListening -> "Listening on port 27777 as _conduit._tcp."
+    else -> "Waiting for a Wi-Fi or hotspot address."
+}
+
+@Composable
+private fun PairingCodeBox(state: PairingServerState.Listening, actions: CompanionActions) {
+    val p = LocalPixelPalette.current
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.expiresAtMs) {
+        // One tick per second, aligned to the wall clock, only while the code is on screen.
+        while (now < state.expiresAtMs) {
+            delay(1000 - (System.currentTimeMillis() % 1000))
+            now = System.currentTimeMillis()
+        }
+    }
+    val remaining = (((state.expiresAtMs - now).coerceAtLeast(0) + 999) / 1000).toInt()
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1600)
+            copied = false
+        }
+    }
+    Column(
+        Modifier
+            .padding(top = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(p.surfaceContainerLow)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val urgent = remaining <= 15
+            Row(
+                Modifier
+                    .clip(CircleShape)
+                    .background(if (urgent) p.errorContainer else p.primaryContainer)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val fg = if (urgent) p.onErrorContainer else p.onPrimaryContainer
+                PixelIcon("schedule", tint = fg, size = 14.dp, filled = true)
+                RollingText("%d:%02d".format(remaining / 60, remaining % 60), PixelType.numeric(12, 600), fg, countsDown = true)
+            }
+            PixelText("Paste this code in Conduit on your Mac", PixelType.labelMedium, p.onSurfaceVariant)
+        }
+        SelectionContainer {
+            PixelText(state.uri, PixelType.bodySmall.copy(fontFamily = FontFamily.Monospace), p.onSurface)
+        }
+        PixelPillButton(
+            if (copied) "Copied" else "Copy code",
+            icon = if (copied) "check" else "content_copy",
+            role = PillRole.Primary,
+            height = 44.dp,
+        ) {
+            actions.copyText("Conduit pairing code", state.uri, sensitive = true)
+            copied = true
+        }
+    }
+}
+
+@Composable
+private fun PairingEvent(status: CompanionStatus) {
+    val p = LocalPixelPalette.current
+    when (val s = status.pairing) {
+        is PairingServerState.Completed -> Column(
+            Modifier
+                .padding(top = 16.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(p.surfaceContainerLow)
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PixelIcon("check_circle", tint = p.primary, filled = true)
+                PixelText("Paired with ${s.peerName}", PixelType.titleMedium, p.onSurface, maxLines = 1)
+            }
+            PixelText("Confirm this security code matches your Mac", PixelType.labelMedium, p.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                s.sasCode.forEachIndexed { i, ch ->
+                    if (i == 3) Spacer(Modifier.width(6.dp))
+                    Box(
+                        Modifier
+                            .size(36.dp, 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PixelText(ch.toString(), PixelType.numeric(24, 700), p.onPrimaryContainer)
+                    }
+                }
+            }
+        }
+        else -> {
+            val message = when (s) {
+                PairingServerState.FailedLocked -> "Pairing closed after 3 failed attempts."
+                PairingServerState.Expired -> "Pairing window expired after 120 seconds."
+                PairingServerState.Cancelled -> "Pairing cancelled."
+                else -> status.pairingError
+            }
+            if (message != null) {
+                Row(
+                    Modifier
+                        .padding(top = 14.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(p.surfaceContainerLow)
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PixelIcon("info", tint = p.primary, size = 18.dp)
+                    PixelText(message, PixelType.bodySmall, p.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}

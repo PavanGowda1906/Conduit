@@ -306,6 +306,30 @@ public final class PixelThemeStore: ObservableObject {
         }
     }
 
+    /// The palette the Mac is painting with right now, for the phone companion's "Match Mac" theme.
+    var companionThemeInfo: MacThemeInfo {
+        let p = currentAppKitPalette
+        let name: String
+        if isDynamicActive {
+            name = "\(dynamicSource.displayName) colors"
+        } else {
+            name = staticThemeDisplayName
+        }
+        let roles: [Color] = [
+            p.surface, p.surfaceContainerLowest, p.surfaceContainerLow, p.surfaceContainer, p.surfaceContainerHigh,
+            p.surfaceContainerHighest, p.primary, p.onPrimary, p.primaryContainer, p.onPrimaryContainer,
+            p.secondaryContainer, p.onSecondaryContainer, p.onSurface, p.onSurfaceVariant, p.outline, p.outlineVariant,
+            p.error, p.errorContainer, p.onErrorContainer, p.primaryContainer,
+        ]
+        return MacThemeInfo(name: String(name.prefix(128)), isDark: p.isDark, colors: roles.map(Self.rgb24))
+    }
+
+    private static func rgb24(_ color: Color) -> UInt32 {
+        let ns = NSColor(color).usingColorSpace(.sRGB) ?? .black
+        func c(_ v: CGFloat) -> UInt32 { UInt32((min(max(v, 0), 1) * 255).rounded()) }
+        return (c(ns.redComponent) << 16) | (c(ns.greenComponent) << 8) | c(ns.blueComponent)
+    }
+
     public func applyWindowAppearances() {
         let target = nsAppearance
         let surface = currentAppKitPalette.nsSurface

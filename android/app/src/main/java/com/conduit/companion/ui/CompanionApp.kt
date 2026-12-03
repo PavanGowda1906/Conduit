@@ -1,0 +1,273 @@
+package com.conduit.companion.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+
+/**
+ * Actions the screens can trigger; implemented by [com.conduit.companion.MainActivity].
+ * Marked stable so screens skip recomposition when only the selected tab changes.
+ */
+@Stable
+interface CompanionActions {
+    fun toggleService()
+    fun disconnectMac()
+    fun setWireless(enabled: Boolean)
+    fun scanQr()
+    fun startCodePairing()
+    fun cancelPairing()
+    fun unpair()
+    fun copyText(label: String, text: String, sensitive: Boolean)
+    fun sendClipboard()
+    fun setCallAwareness(enabled: Boolean)
+    fun openAccess(id: String)
+    fun openAppInfo()
+    fun openBatterySettings()
+}
+
+/** A destructive or disruptive action waiting for the user to confirm it. */
+data class ConfirmRequest(
+    val icon: String,
+    val title: String,
+    val message: String,
+    val action: DialogAction,
+)
+
+/** App-wide feedback: transient hints (snackbar) and confirmations (dialog). */
+class CompanionFeedback {
+    var hint by mutableStateOf<String?>(null)
+        private set
+    var hintId by mutableIntStateOf(0)
+        private set
+    var confirm by mutableStateOf<ConfirmRequest?>(null)
+
+    fun showHint(message: String) {
+        hint = message
+        hintId++
+    }
+
+    fun dismissHint() {
+        hint = null
+    }
+
+    fun ask(request: ConfirmRequest) {
+        confirm = request
+    }
+}
+
+val LocalFeedback = staticCompositionLocalOf { CompanionFeedback() }
+
+/** Bottom inset that keeps content clear of the floating pill (matches the Mac's 88pt). */
+val FloatingNavClearance = 96.dp
+
+@Composable
+fun CompanionApp(
+    status: CompanionStatus,
+    theme: ResolvedTheme,
+    prefs: ThemePrefs,
+    actions: CompanionActions,
+    maxRefreshRate: Float,
+) {
+    val p = LocalPixelPalette.current
+    val feedback = remember { CompanionFeedback() }
+    var selected by rememberSaveable { mutableStateOf(Destination.Home) }
+    val built = remember { mutableStateListOf(selected) }
+    // One scroll position per destination, kept across tab switches.
+    val scrolls = remember { Destination.entries.associateWith { ScrollState(0) } }
+    val shift = with(LocalDensity.current) { 24.dp.roundToPx() }
+
+    val select: (Destination) -> Unit = remember {
+        { target ->
+            if (target != selected) {
+                if (target !in built) built.add(target)
+                selected = target
+            }
+        }
+    }
+
+    // System back returns to Home before leaving the app.
+    BackHandler(enabled = selected != Destination.Home) { select(Destination.Home) }
+
+    CompositionLocalProvider(LocalFeedback provides feedback) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(p.surface)) {
+            // Room for nav pill + labelled status pill; below this the status pill drops its label.
+            val roomy = maxWidth >= 460.dp
+            // Every screen stays composed once built (prewarmed right after launch), so switching
+            // tabs only animates alpha / translation in the draw phase: no first-frame composition.
+            LaunchedEffect(Unit) {
+                delay(350)
+                Destination.entries.forEach { if (it !in built) built.add(it) }
+            }
+            Destination.entries.forEach { dest ->
+                if (dest in built) {
+                    key(dest) {
+                        val active = dest == selected
+                        val shown = animateFloatAsState(if (active) 1f else 0f, PixelMotion.defaultSpatial(), label = "tab")
+                        val dir = if (dest.ordinal >= selected.ordinal) 1f else -1f
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .zIndex(if (active) 1f else 0f)
+                                .graphicsLayer {
+                                    val v = shown.value
+                                    alpha = v.coerceIn(0f, 1f)
+                                    translationX = (1f - v) * shift * dir
+                                    // Fade without a full-screen offscreen buffer per frame.
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                                }
+                                .then(if (active) Modifier else Modifier.blockPointerInput())
+                                .verticalScroll(scrolls.getValue(dest))
+                                .statusBarsPadding()
+                                .padding(horizontal = 20.dp)
+                                .padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
+                        ) {
+                            when (dest) {
+                                Destination.Home -> HomeScreen(status, actions, onOpen = select)
+                                Destination.Connect -> ConnectScreen(status, actions)
+                                Destination.Access -> AccessScreen(status, actions)
+                                Destination.Settings -> SettingsScreen(status, theme, prefs, actions, maxRefreshRate)
+                            }
+                            Spacer(Modifier.height(FloatingNavClearance))
+                            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                        }
+                    }
+                }
+            }
+
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(2f) // above the active screen (zIndex 1)
+                    .navigationBarsPadding()
+                    .padding(bottom = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HintSnackbar(feedback)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FloatingNavPill(selected, status.attentionCount, onSelect = select)
+                    CompanionStatusPill(status, showLabel = roomy, onClick = {
+                        when {
+                            status.link == LinkState.ServiceStopped -> actions.toggleService()
+                            !status.paired -> actions.scanQr()
+                            else -> select(Destination.Connect)
+                        }
+                    })
+                }
+            }
+
+            feedback.confirm?.let { req ->
+                PixelDialog(req.icon, req.title, req.message, req.action, onDismiss = { feedback.confirm = null })
+            }
+        }
+    }
+}
+
+/** Swallows touches for a screen that is composed but not on top. */
+private fun Modifier.blockPointerInput(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+        }
+    }
+}
+
+/** Transient message above the nav pill, sliding up on the default spatial spring. */
+@Composable
+private fun HintSnackbar(feedback: CompanionFeedback) {
+    val p = LocalPixelPalette.current
+    val message = feedback.hint
+    LaunchedEffect(feedback.hintId) {
+        if (feedback.hint != null) {
+            delay(2800)
+            feedback.dismissHint()
+        }
+    }
+    AnimatedVisibility(
+        visible = message != null,
+        enter = slideInVertically(PixelMotion.defaultSpatial()) { it / 2 } + fadeIn(PixelMotion.defaultEffects()) +
+            scaleIn(PixelMotion.defaultSpatial(), initialScale = 0.94f),
+        exit = slideOutVertically(PixelMotion.defaultSpatial()) { it / 2 } + fadeOut(PixelMotion.fastEffects()) +
+            scaleOut(PixelMotion.fastEffects(), targetScale = 0.96f),
+    ) {
+        var last by remember { mutableStateOf("") }
+        if (message != null) last = message
+        Row(
+            Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 460.dp)
+                .pixelElevated(20.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PixelIcon("info", tint = p.primary, size = 20.dp)
+            PixelText(last, PixelType.bodyMedium, p.onSurface)
+        }
+    }
+}
+
+/** Screen title + supporting line, like the Mac's section headers. */
+@Composable
+fun ScreenHeader(title: String, subtitle: String, trailing: (@Composable () -> Unit)? = null) {
+    val p = LocalPixelPalette.current
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            PixelText(title, PixelType.headlineMedium, p.onSurface)
+            Spacer(Modifier.height(4.dp))
+            PixelText(subtitle, PixelType.bodyMedium, p.onSurfaceVariant)
+        }
+        if (trailing != null) {
+            Box(Modifier.padding(start = 12.dp)) { trailing() }
+        }
+    }
+}

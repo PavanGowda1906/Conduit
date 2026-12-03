@@ -57,8 +57,34 @@ final class TelemetryStore {
             call = nil
             isRinging = false
             phoneTheme = nil
+            lastSentMacTheme = nil
+            macThemeTask?.cancel()
+            macThemeTask = nil
         }
         onChange?()
+    }
+
+    // MARK: Companion theme
+
+    private var lastSentMacTheme: MacThemeInfo?
+    private var macThemeTask: Task<Void, Never>?
+
+    /// Sends the Mac's palette so the phone companion UI can match it. Debounced and deduplicated;
+    /// only after the phone has synced telemetry. Older companions answer 404, which is ignored.
+    func syncMacTheme(_ theme: MacThemeInfo) {
+        guard let client, battery != nil, theme != lastSentMacTheme else { return }
+        macThemeTask?.cancel()
+        macThemeTask = Task { [weak self] in
+            // Theme switches animate through several published changes: send the settled one.
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            do {
+                try await client.setMacTheme(theme: theme)
+                self?.lastSentMacTheme = theme
+            } catch {
+                // Older companion or dropped tunnel: the next sync retries.
+            }
+        }
     }
 
     // MARK: Artwork

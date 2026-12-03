@@ -38,7 +38,7 @@ pub use frame::{
 };
 pub use clipboard::{ClipDigest, ClipFrame, ClipHeader, ClipKind, ClipboardEchoGuard, CLIP_HEADER_LEN, CLIP_MAGIC};
 pub use device::{
-    BatteryState, CallState, ChargeSource, ClipImage, MediaState, PhoneTheme, TelemetrySnapshot,
+    BatteryState, CallState, ChargeSource, ClipImage, MacTheme, MediaState, PhoneTheme, TelemetrySnapshot,
 };
 pub use handoff::{
     decode_screenshot_watch, encode_screenshot_watch, is_handoff_image_path, is_jpeg, ScreenshotEvent,

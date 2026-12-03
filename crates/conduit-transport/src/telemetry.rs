@@ -8,10 +8,10 @@ use conduit_protocol::device::{
     CallAction, MediaAction, TelemetryPush, FOCUS_REQUIRED_BODY,
     METHOD_CALL_CONTROL, METHOD_CLIP_GET_IMAGE, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_IMAGE,
     METHOD_CLIP_SET_TEXT, METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP,
-    METHOD_TELEMETRY_GET, METHOD_THEME_GET,
+    METHOD_TELEMETRY_GET, METHOD_THEME_GET, METHOD_THEME_SET,
 };
 use conduit_protocol::rpc::{STATUS_FORBIDDEN, STATUS_OK};
-use conduit_protocol::{BatteryState, CallState, ClipImage, ClipKind, MediaState, PhoneTheme, TelemetrySnapshot};
+use conduit_protocol::{BatteryState, CallState, ClipImage, ClipKind, MacTheme, MediaState, PhoneTheme, TelemetrySnapshot};
 use std::time::Instant;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -95,6 +95,11 @@ impl TransportHandle {
     pub async fn theme_get(&self) -> Result<PhoneTheme, TransportError> {
         let body = self.call_status(METHOD_THEME_GET, Vec::new()).await?;
         Ok(PhoneTheme::decode(&body)?)
+    }
+
+    /// Sends the Mac's active palette so the companion UI matches. Older companions answer `404`.
+    pub async fn theme_set(&self, theme: &MacTheme) -> Result<(), TransportError> {
+        self.call_status(METHOD_THEME_SET, theme.encode()?).await.map(drop)
     }
 }
 

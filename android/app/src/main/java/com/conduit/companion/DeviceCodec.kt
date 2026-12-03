@@ -119,6 +119,39 @@ class PhoneTheme private constructor(val available: Boolean, private val colors:
     }
 }
 
+/**
+ * The Mac's active palette for the companion UI: 20 `0x00RRGGBB` colors in [ROLES] order
+ * (same order as the Rust `MAC_THEME_ROLE_NAMES`).
+ */
+class MacTheme(val name: String, val isDark: Boolean, colors: IntArray) {
+    private val rgb: IntArray = colors.copyOf()
+
+    init {
+        if (rgb.size != ROLES.size) throw ProtocolException("mac theme needs ${ROLES.size} colors")
+        if (rgb.any { it !in 0..0xFFFFFF }) throw ProtocolException("mac theme color out of range")
+    }
+
+    fun color(role: Int): Int = rgb[role]
+
+    fun rgbValues(): IntArray = rgb.copyOf()
+
+    override fun equals(other: Any?) =
+        other is MacTheme && other.name == name && other.isDark == isDark && other.rgb.contentEquals(rgb)
+    override fun hashCode() = (name.hashCode() * 31 + isDark.hashCode()) * 31 + rgb.contentHashCode()
+    override fun toString() = "MacTheme($name, dark=$isDark)"
+
+    companion object {
+        const val MAX_NAME_LEN = 128
+        val ROLES = listOf(
+            "surface", "surfaceContainerLowest", "surfaceContainerLow", "surfaceContainer",
+            "surfaceContainerHigh", "surfaceContainerHighest", "primary", "onPrimary",
+            "primaryContainer", "onPrimaryContainer", "secondaryContainer", "onSecondaryContainer",
+            "onSurface", "onSurfaceVariant", "outline", "outlineVariant", "error", "errorContainer",
+            "onErrorContainer", "seed",
+        )
+    }
+}
+
 class ClipImage(val mime: String, val bytes: ByteArray) {
     override fun toString() = "ClipImage(mime=$mime, len=${bytes.size})"
 }
@@ -145,6 +178,7 @@ object DeviceCodec {
     const val METHOD_RING_START = "ring.start"
     const val METHOD_RING_STOP = "ring.stop"
     const val METHOD_THEME_GET = "theme.get"
+    const val METHOD_THEME_SET = "theme.set"
 
     const val TOPIC_BATTERY = "telemetry.battery"
     const val TOPIC_MEDIA = "telemetry.media"
@@ -262,6 +296,28 @@ object DeviceCodec {
         val w = WireWriter(1 + PhoneTheme.COLORS * 4).bool(t.available)
         if (t.available) t.rgbValues().forEach { w.u32(it.toLong() and 0xFFFFFFFFL) }
         return w.bytes()
+    }
+
+    /** `name str | is_dark bool | [20 × rgb u32]`. */
+    fun encodeMacTheme(t: MacTheme): ByteArray {
+        val w = WireWriter(8 + t.name.length + MacTheme.ROLES.size * 4)
+            .string(t.name, MacTheme.MAX_NAME_LEN)
+            .bool(t.isDark)
+        t.rgbValues().forEach { w.u32(it.toLong()) }
+        return w.bytes()
+    }
+
+    fun decodeMacTheme(body: ByteArray): MacTheme {
+        val r = WireReader(body)
+        val name = r.string(MacTheme.MAX_NAME_LEN)
+        val dark = r.bool()
+        val colors = IntArray(MacTheme.ROLES.size) {
+            val v = r.u32()
+            if (v > 0x00FFFFFFL) throw ProtocolException("mac theme color out of range")
+            v.toInt()
+        }
+        r.finish()
+        return MacTheme(name, dark, colors)
     }
 
     fun decodeTheme(body: ByteArray): PhoneTheme {

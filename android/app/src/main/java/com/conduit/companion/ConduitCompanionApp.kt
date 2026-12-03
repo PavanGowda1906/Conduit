@@ -8,6 +8,7 @@ class ConduitCompanionApp : Application() {
     override fun onCreate() {
         super.onCreate()
         AppForeground.register(this)
+        com.conduit.companion.ui.MacThemeStore.init(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(

@@ -48,6 +48,8 @@ class DeviceSessionTest {
         override fun ringStop() { calls += "ring_stop" }
         var phoneTheme = PhoneTheme.UNAVAILABLE
         override fun theme() = phoneTheme
+        var receivedMacTheme: MacTheme? = null
+        override fun setMacTheme(theme: MacTheme) { receivedMacTheme = theme }
     }
 
     private val device = FakeDevice()
@@ -125,6 +127,11 @@ class DeviceSessionTest {
         assertEquals(200, s1)
         assertEquals(device.phoneTheme, DeviceCodec.decodeTheme(body))
         assertEquals(400, call(3, "theme.get", byteArrayOf(1)).first)
+
+        val mac = MacTheme("Nord", true, IntArray(20) { 0x2E3440 })
+        assertEquals(200, call(4, "theme.set", DeviceCodec.encodeMacTheme(mac)).first)
+        assertEquals(mac, device.receivedMacTheme)
+        assertEquals(400, call(5, "theme.set", byteArrayOf(1, 2)).first)
     }
 
     @Test

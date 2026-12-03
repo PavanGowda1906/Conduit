@@ -13,6 +13,7 @@
 //!               palettes: accent1, accent2, accent3, neutral1, neutral2 (Material You)
 //!               tones:    0, 10, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000
 //!               rgb:      0x00RRGGBB (high byte must be 0)
+//! MacTheme      name str (<= 128) | is_dark bool | [20 × rgb u32] in MAC_THEME_ROLE_NAMES order
 //!
 //! clip.set_text    text blob (<= 256 KiB)            clip.get_text  -> text blob
 //! clip.set_image   mime str | bytes blob (<= 8 MiB)  clip.get_image -> mime str | bytes blob
@@ -21,6 +22,7 @@
 //! call.control     action u8 (0 answer, 1 end)
 //! ring.start       duration_ms u32 (clamped 1_000..=30_000)       ring.stop (empty)
 //! theme.get        (empty)                           -> PhoneTheme   (404 on older phones)
+//! theme.set        MacTheme                          (Mac palette for the companion UI; 404 on older phones)
 //!
 //! PUSH telemetry.battery BatteryState | telemetry.media MediaState (never artwork) |
 //!      telemetry.call CallState | telemetry.ring is_ringing bool | telemetry.theme PhoneTheme
@@ -44,6 +46,7 @@ pub const METHOD_CALL_CONTROL: &str = "call.control";
 pub const METHOD_RING_START: &str = "ring.start";
 pub const METHOD_RING_STOP: &str = "ring.stop";
 pub const METHOD_THEME_GET: &str = "theme.get";
+pub const METHOD_THEME_SET: &str = "theme.set";
 
 pub const TOPIC_TELEMETRY_BATTERY: &str = "telemetry.battery";
 pub const TOPIC_TELEMETRY_MEDIA: &str = "telemetry.media";
@@ -361,6 +364,75 @@ impl TelemetrySnapshot {
         };
         r.finish()?;
         Ok(v)
+    }
+}
+
+/// Color roles carried by [`MacTheme`], in wire order.
+pub const MAC_THEME_ROLE_NAMES: [&str; 20] = [
+    "surface",
+    "surfaceContainerLowest",
+    "surfaceContainerLow",
+    "surfaceContainer",
+    "surfaceContainerHigh",
+    "surfaceContainerHighest",
+    "primary",
+    "onPrimary",
+    "primaryContainer",
+    "onPrimaryContainer",
+    "secondaryContainer",
+    "onSecondaryContainer",
+    "onSurface",
+    "onSurfaceVariant",
+    "outline",
+    "outlineVariant",
+    "error",
+    "errorContainer",
+    "onErrorContainer",
+    "seed",
+];
+pub const MAX_MAC_THEME_NAME_LEN: usize = 128;
+
+/// The Mac's active palette, sent so the phone companion UI can match it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacTheme {
+    pub name: String,
+    pub is_dark: bool,
+    /// `0x00RRGGBB` per role in [`MAC_THEME_ROLE_NAMES`] order.
+    pub colors: Vec<u32>,
+}
+
+impl MacTheme {
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        if self.colors.len() != MAC_THEME_ROLE_NAMES.len() {
+            return Err(ProtocolError::Malformed("mac theme must have 20 colors"));
+        }
+        let mut out = Vec::with_capacity(4 + self.name.len() + self.colors.len() * 4);
+        put_string(&mut out, &self.name, MAX_MAC_THEME_NAME_LEN)?;
+        put_bool(&mut out, self.is_dark);
+        for &rgb in &self.colors {
+            if rgb > 0x00FF_FFFF {
+                return Err(ProtocolError::Malformed("mac theme color out of range"));
+            }
+            out.extend_from_slice(&rgb.to_le_bytes());
+        }
+        Ok(out)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = Reader::new(buf);
+        let name = r.string(MAX_MAC_THEME_NAME_LEN)?;
+        let is_dark = r.bool()?;
+        let colors = (0..MAC_THEME_ROLE_NAMES.len())
+            .map(|_| {
+                let rgb = r.u32()?;
+                if rgb > 0x00FF_FFFF {
+                    return Err(ProtocolError::Malformed("mac theme color out of range"));
+                }
+                Ok(rgb)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        r.finish()?;
+        Ok(Self { name, is_dark, colors })
     }
 }
 
@@ -736,6 +808,35 @@ mod tests {
         let golden = include_str!("../testdata/phone_theme.hex").trim();
         assert_eq!(hex(&bytes), golden);
         assert_eq!(PhoneTheme::decode(&bytes).unwrap(), sample_theme());
+    }
+
+    pub(crate) fn sample_mac_theme() -> MacTheme {
+        MacTheme {
+            name: "Catppuccin Mocha".into(),
+            is_dark: true,
+            colors: (0..20u32).map(|i| 0x0010_2030 + i * 0x0001_0101).collect(),
+        }
+    }
+
+    #[test]
+    fn mac_theme_golden_bytes_and_validation() {
+        let bytes = sample_mac_theme().encode().unwrap();
+        let golden = include_str!("../testdata/mac_theme.hex").trim();
+        assert_eq!(hex(&bytes), golden);
+        assert_eq!(MacTheme::decode(&bytes).unwrap(), sample_mac_theme());
+
+        assert!(MacTheme::decode(&bytes[..bytes.len() - 1]).is_err(), "truncated");
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(MacTheme::decode(&trailing).is_err(), "trailing");
+        let mut short = sample_mac_theme();
+        short.colors.pop();
+        assert!(short.encode().is_err());
+        let mut alpha = sample_mac_theme();
+        alpha.colors[3] = 0x0100_0000;
+        assert!(alpha.encode().is_err());
+        let long = MacTheme { name: "x".repeat(MAX_MAC_THEME_NAME_LEN + 1), ..sample_mac_theme() };
+        assert!(long.encode().is_err());
     }
 
     #[test]

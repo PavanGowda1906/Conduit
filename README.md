@@ -95,6 +95,8 @@ bash scripts/build-rust-ffi.sh --dev         # host arch only, debug profile (fa
 (cd macos && xcodegen generate)
 xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO
 . scripts/android-env.sh && (cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug)
+# Judge UI smoothness on a release-code build (R8, AOT Compose, debug-signed so it installs over a debug build):
+. scripts/android-env.sh && (cd android && ./gradlew :app:assembleOptimized) && adb install -r android/app/build/outputs/apk/optimized/app-optimized.apk
 ```
 Android needs JDK 17 and an SDK with `platforms;android-35` and `build-tools;35.0.0`
 (`android/local.properties` holds `sdk.dir`, git-ignored).

@@ -1,5 +1,6 @@
 package com.conduit.companion
 
+import android.annotation.SuppressLint
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
@@ -269,6 +270,9 @@ object ShellClipboardAgent {
      * system thread, its system context wrapped in [ShellContext], and the clipboard manager's
      * `mContext` pointed at the wrapper. Returns null when the platform rejects any step.
      */
+    // Runs under `app_process` as the shell user, never inside the app, so the app's hidden-API
+    // restrictions (and lint's BlockedPrivateApi check) don't apply to this code path.
+    @SuppressLint("BlockedPrivateApi")
     @Suppress("DEPRECATION") // app_process needs a main looper before it can create the shell context
     private fun obtainShellContext(): Context? {
         if (Looper.myLooper() == null) Looper.prepareMainLooper()

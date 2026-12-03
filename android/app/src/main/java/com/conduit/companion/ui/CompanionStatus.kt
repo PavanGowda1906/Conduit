@@ -1,0 +1,133 @@
+package com.conduit.companion.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.PowerManager
+import androidx.compose.runtime.Immutable
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.conduit.companion.AndroidVfsBackend
+import com.conduit.companion.CallAwarenessPrefs
+import com.conduit.companion.CompanionService
+import com.conduit.companion.ConduitInputAccessibilityService
+import com.conduit.companion.NetworkAddressHelper
+import com.conduit.companion.NotificationRelayService
+import com.conduit.companion.PairingServerState
+import com.conduit.companion.PairingSessionManager
+
+/** How the Mac is reaching this phone right now. */
+enum class LinkState { ServiceStopped, Waiting, ConnectedUsb, ConnectedWifi }
+
+/** One permission or system setting Conduit depends on. */
+@Immutable
+data class AccessItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val icon: String,
+    val granted: Boolean,
+    /** Counted in the "needs attention" badge (optional extras are not). */
+    val required: Boolean,
+    val actionLabel: String?,
+)
+
+/**
+ * Everything the companion screens show, read from the service, pairing manager and Android
+ * permission APIs. A plain value: screens recompose only when something actually changed.
+ */
+@Immutable
+data class CompanionStatus(
+    val link: LinkState,
+    val lanListening: Boolean,
+    val wirelessEnabled: Boolean,
+    val paired: Boolean,
+    val peerId: String?,
+    val macName: String?,
+    val pairing: PairingServerState?,
+    val pairingError: String?,
+    val localIps: List<String>,
+    val callAwareness: Boolean,
+    val hasTelephony: Boolean,
+    val access: List<AccessItem>,
+) {
+    val connected get() = link == LinkState.ConnectedUsb || link == LinkState.ConnectedWifi
+    val attentionCount get() = access.count { it.required && !it.granted }
+    fun access(id: String) = access.first { it.id == id }
+
+    companion object {
+        fun read(context: Context): CompanionStatus {
+            val running = CompanionService.isRunning
+            val link = when {
+                !running -> LinkState.ServiceStopped
+                CompanionService.isClientConnected && CompanionService.currentSessionRouteIsLan -> LinkState.ConnectedWifi
+                CompanionService.isClientConnected -> LinkState.ConnectedUsb
+                else -> LinkState.Waiting
+            }
+            val snap = PairingSessionManager.currentSnapshot()
+            fun has(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
+
+            val notifGranted = NotificationRelayService.isGranted(context)
+            val filesGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || AndroidVfsBackend.hasAllFilesAccess()
+            val postGranted = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            val battery = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+            val camera = has(Manifest.permission.CAMERA)
+            val input = ConduitInputAccessibilityService.instance != null
+            val telephony = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+            val callPrefs = CallAwarenessPrefs(context)
+
+            val access = listOf(
+                AccessItem(
+                    "notifications", "Notification access",
+                    when {
+                        notifGranted && NotificationRelayService.bound -> "Relaying notifications to your Mac"
+                        notifGranted -> "Granted, waiting for Android to connect the listener"
+                        else -> "Your Mac won't receive notifications"
+                    },
+                    "notifications_active", notifGranted, required = true, actionLabel = "Open",
+                ),
+                AccessItem(
+                    "files", "All files access",
+                    if (filesGranted) "Your Mac can browse and copy files" else "Your Mac can't see any files yet",
+                    "folder_shared", filesGranted, required = true, actionLabel = "Allow",
+                ),
+                AccessItem(
+                    "post", "Show notifications",
+                    if (postGranted) "Status notification is visible" else "Service runs, but its status is hidden",
+                    "notifications", postGranted, required = true, actionLabel = "Allow",
+                ),
+                AccessItem(
+                    "battery", "Unrestricted battery",
+                    if (battery) "Android won't stop Conduit in the background" else "Android may stop Conduit in the background",
+                    "battery_saver", battery, required = true, actionLabel = "Open",
+                ),
+                AccessItem(
+                    "camera", "Camera",
+                    if (camera) "Wireless Phone Camera and QR pairing can use it" else "Needed for Phone Camera and QR pairing",
+                    "photo_camera", camera, required = false, actionLabel = "Allow",
+                ),
+                AccessItem(
+                    "input", "Conduit Input",
+                    if (input) "Your Mac can tap and swipe while mirroring" else "Optional: lets your Mac control the phone while mirroring",
+                    "touch_app", input, required = false, actionLabel = "Settings",
+                ),
+            )
+
+            return CompanionStatus(
+                link = link,
+                lanListening = CompanionService.isLanListening,
+                wirelessEnabled = CompanionService.isWirelessEnabled(context),
+                paired = snap.isPaired,
+                peerId = snap.peerId,
+                macName = snap.deviceName?.takeIf { it.isNotBlank() },
+                pairing = snap.serverState,
+                pairingError = snap.lastError,
+                localIps = NetworkAddressHelper.localCandidateIps(),
+                callAwareness = callPrefs.enabled && has(Manifest.permission.READ_PHONE_STATE),
+                hasTelephony = telephony,
+                access = access,
+            )
+        }
+    }
+}

@@ -8,103 +8,35 @@
     <string name="notification_text_wireless">Waiting for your Mac (USB &amp; encrypted Wi-Fi)</string>
     <string name="listener_label">Conduit notification relay</string>
 
-    <string name="subtitle">Links this phone to your Mac over USB or encrypted Wi-Fi/Hotspot. Nothing leaves your local devices.</string>
-    <string name="service_running">Companion service: running</string>
-    <string name="service_stopped">Companion service: stopped</string>
-    <string name="client_connected">Mac: connected over USB</string>
-    <string name="client_connected_wifi">Mac: connected over encrypted Wi-Fi</string>
-    <string name="client_waiting">Mac: waiting for connection over USB</string>
-    <string name="client_waiting_wireless">Mac: waiting on USB or encrypted Wi-Fi (:27777)</string>
-    <string name="client_none">Mac: not available while the service is stopped</string>
-    <string name="action_start">Start service</string>
-    <string name="action_stop">Stop service</string>
 
-    <string name="permissions_header">Permissions</string>
-    <string name="notif_title">Notification access</string>
-    <string name="notif_granted_bound">Granted and connected. Notifications are relayed to your Mac.</string>
-    <string name="notif_granted_unbound">Granted, but Android has not connected the listener yet. Toggle access off and on if this persists.</string>
-    <string name="notif_not_granted">Not granted. Your Mac will not receive notifications.</string>
     <string name="notif_restricted_hint">If Android shows \"Restricted setting\": open App info, tap the ⋮ menu (top right) and choose \"Allow restricted settings\", then come back and enable Notification access. Android 15 and 16 apply this to apps installed outside an app store, and the ⋮ option only appears after you have tried to enable access once.</string>
-    <string name="action_open_settings">Open settings</string>
-    <string name="action_app_info">App info</string>
 
-    <string name="files_title">All files access</string>
-    <string name="files_granted">Granted. Your Mac can browse and copy files on this phone.</string>
-    <string name="files_denied">Not granted. Your Mac cannot see any files until you allow \"All files access\" for Conduit.</string>
-    <string name="files_unsupported">Not available on this Android version.</string>
 
-    <string name="post_title">Show notifications</string>
-    <string name="post_granted">Allowed. The ongoing \"Conduit is running\" notification is visible.</string>
-    <string name="post_denied">Not allowed. The service still runs, but its status notification is hidden.</string>
-    <string name="action_allow">Allow</string>
 
-    <string name="battery_title">Battery &amp; autostart</string>
-    <string name="battery_unrestricted">Battery: unrestricted</string>
-    <string name="battery_optimized">Battery: optimized. Android may stop Conduit in the background.</string>
     <string name="battery_autostart_hint">Some phones (vivo, Xiaomi, OPPO, Huawei and others) also need Autostart or Background activity allowed for Conduit in their own settings app.</string>
-    <string name="action_battery_settings">Battery settings</string>
 
     <string name="notification_ringing_title">Ringing this phone</string>
     <string name="notification_ringing_text">Your Mac is playing the Find My Phone alarm</string>
     <string name="action_stop_ringing">Stop ringing</string>
 
-    <string name="call_title">Call awareness</string>
     <string name="call_description">Lets your Mac show whether a call is ringing or active, and answer or end it. Only the call state is shared: never numbers, contacts, audio or history. Off by default.</string>
-    <string name="call_switch">Share call state with my Mac</string>
     <string name="call_unsupported">This device has no telephony hardware.</string>
     <string name="call_off">Off. Nothing about calls is shared.</string>
-    <string name="call_on_full">On. Your Mac can see call state and answer or end calls.</string>
-    <string name="call_on_state_only">On, view only. Allow \"Phone\" access to also answer or end calls from your Mac.</string>
-    <string name="call_denied">Not allowed. Android did not grant phone state access, so call awareness stays off. You can allow it in App info.</string>
 
     <string name="desktop_title">Conduit Desktop</string>
     <string name="desktop_search_hint">Search apps…</string>
     <string name="desktop_system_apps">System apps</string>
     <string name="desktop_resolution">%1$d × %2$d</string>
 
-    <string name="pairing_title">Device pairing</string>
-    <string name="pairing_unpaired">Not paired. Scan your Mac QR code for Wi-Fi pairing, or generate a code for USB.</string>
-    <string name="pairing_paired">Paired · ID %1$s</string>
-    <string name="pairing_paired_named">Paired with %1$s · ID %2$s</string>
-    <string name="pairing_active_ttl">Pairing open (%1$ds left). Paste this one-time code in Conduit on your Mac:</string>
-    <string name="pairing_completed">Paired with %1$s · Security code %2$s</string>
-    <string name="pairing_locked">Pairing closed after 3 failed attempts.</string>
-    <string name="pairing_expired">Pairing window expired after 120 seconds.</string>
-    <string name="pairing_cancelled">Pairing cancelled.</string>
-    <string name="pairing_copied">Pairing code copied</string>
-    <string name="action_scan_qr">Scan Mac QR</string>
-    <string name="action_pair">Pair code</string>
-    <string name="action_rotate_key">Rotate key</string>
-    <string name="action_cancel_pairing">Cancel</string>
-    <string name="action_copy_code">Copy code</string>
-    <string name="action_unpair">Unpair</string>
-
-    <string name="wireless_title">Encrypted Wi-Fi &amp; Hotspot</string>
-    <string name="wireless_description">Accept encrypted Protocol v3 connections directly on shared Wi-Fi or this phone’s Mobile Hotspot without USB debugging or ADB. Off by default.</string>
-    <string name="wireless_switch">Allow encrypted Wi-Fi connections</string>
-    <string name="wireless_status_active">Listening on private Wi-Fi/Hotspot (:27777, _conduit._tcp). IPs: %1$s</string>
-    <string name="wireless_status_active_no_ip">Listening on Wi-Fi/Hotspot (:27777). Waiting for local IPv4 address.</string>
-    <string name="wireless_status_enabled_stopped">Wireless Mode enabled. Start Companion service to listen on Wi-Fi/Hotspot.</string>
-    <string name="wireless_status_unpaired">Pair with your Mac before Wireless Mode can accept connections. Local IPs: %1$s</string>
-    <string name="wireless_status_off">Off — accepting USB connections only (127.0.0.1:27777).</string>
 
     <string name="qr_pair_title">Scan Mac QR to pair</string>
-    <string name="qr_pair_instructions">Open \"Pair Phone via QR…\" in Conduit on your Mac and point the camera at the QR code (make sure both are on the same Wi-Fi or this phone’s Hotspot).</string>
     <string name="qr_pair_scanning">Point camera at Mac QR code…</string>
     <string name="qr_pair_camera_denied">Camera permission is needed to scan QR codes. You can still paste the pairing code below.</string>
     <string name="qr_pair_no_camera">No camera available. Paste the pairing code below.</string>
     <string name="qr_pair_camera_error">Camera error. Paste the pairing code below.</string>
-    <string name="qr_pair_grant_camera">Allow camera</string>
-    <string name="qr_pair_torch_on">Torch: On</string>
-    <string name="qr_pair_torch_off">Torch: Off</string>
-    <string name="qr_pair_manual_label">Or paste pairing code:</string>
-    <string name="qr_pair_manual_hint">conduit://pair?…</string>
-    <string name="qr_pair_manual_submit">Pair</string>
     <string name="qr_pair_connecting">Verifying Mac identity and deriving encrypted key…</string>
     <string name="qr_pair_success">Paired with %1$s and enabled encrypted Wi-Fi.</string>
-    <string name="qr_pair_sas">Security code: %1$s</string>
     <string name="qr_pair_failed">Pairing failed: %1$s</string>
-    <string name="qr_pair_done">Done</string>
     <string name="handoff_channel_name">Handoff from Mac</string>
     <string name="handoff_link_title">Open link from your Mac</string>
     <string name="handoff_file_title">File from your Mac</string>
@@ -128,13 +60,6 @@
     <string name="media_camera_prompt_text">Tap to start encrypted camera streaming to your Mac.</string>
     <string name="input_service_label">Conduit Input</string>
     <string name="input_service_description">Lets your paired Mac tap, swipe and press Back, Home or Recents on this phone, only while it is mirroring this screen over Conduit\u2019s encrypted connection. It cannot read what is on screen. Leave it off for view-only mirroring.</string>
-    <string name="wireless_media_title">Wireless Camera &amp; Screen</string>
     <string name="wireless_media_description">Your Mac can show this phone\u2019s camera or screen over the encrypted tunnel without USB. Android asks you every time screen mirroring starts.</string>
-    <string name="wireless_media_camera_granted">Camera: allowed</string>
-    <string name="wireless_media_camera_missing">Camera: not allowed yet</string>
-    <string name="wireless_media_allow_camera">Allow camera</string>
-    <string name="wireless_media_input_on">Mac control while mirroring: on (Conduit Input is enabled)</string>
-    <string name="wireless_media_input_off">Mac control while mirroring: off (view-only)</string>
-    <string name="wireless_media_input_settings">Accessibility settings</string>
     <string name="wireless_media_input_disclosure">Optional. Turning on Conduit Input lets the Mac send taps, swipes and Back/Home/Recents to this phone while mirroring. It reads no screen content and works only for your paired Mac.</string>
 </resources>

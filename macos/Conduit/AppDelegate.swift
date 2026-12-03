@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ConduitHelpers
 import ConduitScrcpy
 
@@ -44,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var workspaceController = WorkspaceWindowController(environment: environment)
 
     private var wasActive = false
+    private var themeSyncCancellable: AnyCancellable?
     private var statusItem: NSStatusItem?
 
     private let statusHeaderItem = NSMenuItem(title: "Disconnected", action: nil, keyEquivalent: "")
@@ -157,6 +159,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.appCatalog.attach(client)
             self.fileBrowser.attach(client)
         }
+        // Keep the phone companion's "Match Mac" theme in step with every Mac theme change.
+        themeSyncCancellable = PixelThemeStore.shared.objectWillChange.sink { [weak self] _ in
+            // objectWillChange fires before the new value lands: read it on the next main-queue turn.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.telemetry.syncMacTheme(PixelThemeStore.shared.companionThemeInfo)
+                }
+            }
+        }
         telemetry.onChange = { [weak self] in
             guard let self else { return }
             PixelThemeStore.shared.updateFromMedia(
@@ -167,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 self.telemetry.phoneTheme,
                 telemetrySynced: self.telemetry.battery != nil
             )
+            self.telemetry.syncMacTheme(PixelThemeStore.shared.companionThemeInfo)
             self.storeDidChange()
         }
         pairing.onChange = { [weak self] in self?.storeDidChange() }

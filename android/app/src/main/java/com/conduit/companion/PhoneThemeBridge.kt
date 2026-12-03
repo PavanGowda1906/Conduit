@@ -37,10 +37,7 @@ class PhoneThemeBridge(context: Context, private val onChange: (PhoneTheme) -> U
     }
 
     /** Current palette; cheap (65 resource lookups), safe from any thread. */
-    fun current(): PhoneTheme {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return PhoneTheme.UNAVAILABLE
-        return runCatching { read() }.getOrDefault(PhoneTheme.UNAVAILABLE)
-    }
+    fun current(): PhoneTheme = read(app)
 
     fun start() {
         main.post {
@@ -79,18 +76,24 @@ class PhoneThemeBridge(context: Context, private val onChange: (PhoneTheme) -> U
         onChange(now)
     }
 
-    @RequiresApi(Build.VERSION_CODES.S)
-    private fun read(): PhoneTheme {
-        val res = app.resources
-        return PhoneTheme.of(IntArray(PhoneTheme.COLORS) { res.getColor(COLOR_IDS[it], null) })
-    }
+    companion object {
+        /** The phone's palette right now, without registering for changes. */
+        fun read(context: Context): PhoneTheme {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return PhoneTheme.UNAVAILABLE
+            return runCatching { readColors(context) }.getOrDefault(PhoneTheme.UNAVAILABLE)
+        }
 
-    private companion object {
-        const val RECHECK_DELAY_MS = 750L
+        @RequiresApi(Build.VERSION_CODES.S)
+        private fun readColors(context: Context): PhoneTheme {
+            val res = context.resources
+            return PhoneTheme.of(IntArray(PhoneTheme.COLORS) { res.getColor(COLOR_IDS[it], null) })
+        }
+
+        private const val RECHECK_DELAY_MS = 750L
 
         /** Palette-major: accent1, accent2, accent3, neutral1, neutral2 × tones 0…1000. */
         @RequiresApi(Build.VERSION_CODES.S)
-        val COLOR_IDS = intArrayOf(
+        private val COLOR_IDS = intArrayOf(
             android.R.color.system_accent1_0, android.R.color.system_accent1_10, android.R.color.system_accent1_50,
             android.R.color.system_accent1_100, android.R.color.system_accent1_200, android.R.color.system_accent1_300,
             android.R.color.system_accent1_400, android.R.color.system_accent1_500, android.R.color.system_accent1_600,

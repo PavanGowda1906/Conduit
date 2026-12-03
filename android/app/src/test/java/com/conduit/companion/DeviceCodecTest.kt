@@ -47,6 +47,20 @@ class DeviceCodecTest {
         assertArrayEquals(bytes, DeviceCodec.encodePush(TelemetryPush.Theme(theme)))
     }
 
+    /** Same vector the Rust `device::tests::mac_theme_golden_bytes_and_validation` test checks. */
+    @Test
+    fun macThemeMatchesRustGoldenBytes() {
+        val theme = MacTheme("Catppuccin Mocha", true, IntArray(20) { 0x102030 + it * 0x010101 })
+        val golden = File("../../crates/conduit-protocol/testdata/mac_theme.hex").readText().trim()
+        val bytes = DeviceCodec.encodeMacTheme(theme)
+        assertEquals(golden, hex(bytes))
+        assertEquals(theme, DeviceCodec.decodeMacTheme(bytes))
+        assertThrows(ProtocolException::class.java) { DeviceCodec.decodeMacTheme(bytes + 0) }
+        assertThrows(ProtocolException::class.java) { DeviceCodec.decodeMacTheme(bytes.copyOf(bytes.size - 1)) }
+        assertThrows(ProtocolException::class.java) { MacTheme("x", false, IntArray(19)) }
+        assertThrows(ProtocolException::class.java) { MacTheme("x", false, IntArray(20) { 0x1000000 }) }
+    }
+
     @Test
     fun phoneThemeValidation() {
         assertArrayEquals(byteArrayOf(0), DeviceCodec.encodeTheme(PhoneTheme.UNAVAILABLE))

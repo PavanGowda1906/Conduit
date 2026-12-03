@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -20,6 +21,14 @@ android {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        // Release code (R8, not debuggable, ART-compiled Compose) signed with the local debug key,
+        // so it installs over a debug build without losing pairing. Use it to judge smoothness:
+        // debug builds run Compose through the interpreter/JIT and stutter.
+        create("optimized") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
     }
 
     compileOptions {
@@ -27,6 +36,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    buildFeatures { compose = true }
 }
 
 dependencies {
@@ -34,6 +44,15 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.google.zxing:core:3.5.3")
+
+    // PixelOS companion UI (matches the macOS SwiftUI design system).
+    implementation(platform("androidx.compose:compose-bom:2025.04.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.animation:animation")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    // Installs the Compose baseline profiles so first frames are AOT-compiled, not interpreted.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     compileOnly(project(":hidden-stubs"))
     testImplementation("junit:junit:4.13.2")
 }

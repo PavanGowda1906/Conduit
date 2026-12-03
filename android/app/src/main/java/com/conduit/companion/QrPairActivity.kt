@@ -4,10 +4,11 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.ImageFormat
 import android.graphics.Matrix
-import android.graphics.Outline
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.ColorDrawable
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -22,23 +23,24 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
-import android.text.InputType
 import android.util.Size
-import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
-import android.view.View
-import android.view.ViewGroup
-import android.view.ViewOutlineProvider
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
-import com.google.android.material.button.MaterialButton
+import com.conduit.companion.ui.CompanionTheme
+import com.conduit.companion.ui.DisplayMotion
+import com.conduit.companion.ui.QrPairScreen
+import com.conduit.companion.ui.QrPairUi
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -55,21 +57,30 @@ import java.util.concurrent.TimeUnit
  * pure FOSS `com.google.zxing:core` (Apache 2.0, zero Play Services / zero telemetry), plus a
  * manual URI paste fallback.
  */
-class QrPairActivity : AppCompatActivity() {
+class QrPairActivity : ComponentActivity(), QrPairUi {
     private val pairingExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "conduit-qr-pair").apply { isDaemon = true }
     }
     private val cameraOpenCloseLock = Semaphore(1)
 
-    private lateinit var previewFrame: FrameLayout
     private lateinit var textureView: TextureView
-    private lateinit var statusText: TextView
-    private lateinit var sasBanner: TextView
-    private lateinit var grantCameraButton: MaterialButton
-    private lateinit var torchButton: MaterialButton
-    private lateinit var manualUriInput: EditText
-    private lateinit var manualPairButton: MaterialButton
-    private lateinit var doneButton: MaterialButton
+
+    // Compose UI state (main thread only).
+    override var statusMessage by mutableStateOf("")
+        private set
+    override var cameraGranted by mutableStateOf(false)
+        private set
+    override var showTorch by mutableStateOf(false)
+        private set
+    override var torchOn by mutableStateOf(false)
+        private set
+    override var submitting by mutableStateOf(false)
+        private set
+    override var pairedName by mutableStateOf<String?>(null)
+        private set
+    override var pairedSas by mutableStateOf<String?>(null)
+        private set
+    override var manualUri by mutableStateOf("")
 
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
@@ -130,7 +141,32 @@ class QrPairActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = getString(R.string.qr_pair_title)
-        setContentView(buildContentView())
+        DisplayMotion.preferHighRefreshRate(this)
+        statusMessage = getString(R.string.qr_pair_scanning)
+        textureView = TextureView(this).apply {
+            addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val newW = right - left
+                val newH = bottom - top
+                if (newW != oldRight - oldLeft || newH != oldBottom - oldTop) {
+                    configureTransform(newW, newH)
+                }
+            }
+        }
+        var darkBars: Boolean? = null
+        setContent {
+            CompanionTheme {
+                val palette = it.palette
+                LaunchedEffect(palette.isDark, palette.surface) {
+                    if (darkBars != palette.isDark) {
+                        darkBars = palette.isDark
+                        val style = if (palette.isDark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                    }
+                    window.setBackgroundDrawable(ColorDrawable(palette.surface.toArgb()))
+                }
+                QrPairScreen(this, textureView)
+            }
+        }
 
         if (!hasCameraPermission()) {
             requestCameraPermission.launch(Manifest.permission.CAMERA)
@@ -164,136 +200,33 @@ class QrPairActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun buildContentView(): View {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).toInt()
-
-        val root = ScrollView(this).apply {
-            isFillViewport = true
-            fitsSystemWindows = true
-        }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(20))
-        }
-
-        val instructions = TextView(this).apply {
-            text = getString(R.string.qr_pair_instructions)
-            setPadding(0, 0, 0, dp(12))
-        }
-        container.addView(instructions)
-
-        val cornerRadiusPx = dp(12).toFloat()
-        previewFrame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(320),
-            ).apply { bottomMargin = dp(12) }
-            setBackgroundColor(0xFF111111.toInt())
-            clipChildren = true
-            clipToOutline = true
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
-                }
-            }
-        }
-        textureView = TextureView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER,
-            )
-            addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-                val newW = right - left
-                val newH = bottom - top
-                val oldW = oldRight - oldLeft
-                val oldH = oldBottom - oldTop
-                if (newW != oldW || newH != oldH) {
-                    configureTransform(newW, newH)
-                }
-            }
-        }
-        previewFrame.addView(textureView)
-        container.addView(previewFrame)
-
-        statusText = TextView(this).apply {
-            text = getString(R.string.qr_pair_scanning)
-            setPadding(0, 0, 0, dp(8))
-        }
-        container.addView(statusText)
-
-        torchButton = MaterialButton(this).apply {
-            text = getString(R.string.qr_pair_torch_off)
-            visibility = View.GONE
-            setOnClickListener { toggleTorch() }
-        }
-        container.addView(torchButton)
-
-        sasBanner = TextView(this).apply {
-            visibility = View.GONE
-            textSize = 18f
-            typeface = android.graphics.Typeface.MONOSPACE
-            setPadding(0, dp(6), 0, dp(12))
-        }
-        container.addView(sasBanner)
-
-        grantCameraButton = MaterialButton(this).apply {
-            text = getString(R.string.qr_pair_grant_camera)
-            visibility = View.GONE
-            setOnClickListener { requestCameraPermission.launch(Manifest.permission.CAMERA) }
-        }
-        container.addView(grantCameraButton)
-
-        val fallbackLabel = TextView(this).apply {
-            text = getString(R.string.qr_pair_manual_label)
-            setPadding(0, dp(12), 0, dp(6))
-        }
-        container.addView(fallbackLabel)
-
-        manualUriInput = EditText(this).apply {
-            hint = getString(R.string.qr_pair_manual_hint)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            maxLines = 3
-        }
-        container.addView(manualUriInput)
-
-        val buttonRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
-        }
-        manualPairButton = MaterialButton(this).apply {
-            text = getString(R.string.qr_pair_manual_submit)
-            setOnClickListener {
-                val entered = manualUriInput.text?.toString()?.trim().orEmpty()
-                if (entered.isNotEmpty()) {
-                    submitPairingUri(entered)
-                }
-            }
-        }
-        doneButton = MaterialButton(this).apply {
-            text = getString(R.string.qr_pair_done)
-            visibility = View.GONE
-            setOnClickListener { finish() }
-        }
-        buttonRow.addView(manualPairButton)
-        buttonRow.addView(doneButton)
-        container.addView(buttonRow)
-
-        root.addView(container)
-        return root
-    }
-
     private fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     private fun updatePermissionUi() {
         val granted = hasCameraPermission()
-        grantCameraButton.visibility = if (granted || pairedDone) View.GONE else View.VISIBLE
+        cameraGranted = granted
         if (!granted && !pairedDone && !pairingInProgress) {
-            statusText.text = getString(R.string.qr_pair_camera_denied)
+            statusMessage = getString(R.string.qr_pair_camera_denied)
+        } else if (granted && !pairedDone && !pairingInProgress) {
+            statusMessage = getString(R.string.qr_pair_scanning)
         }
     }
+
+    // MARK: QrPairUi
+
+    override fun requestCamera() {
+        requestCameraPermission.launch(Manifest.permission.CAMERA)
+    }
+
+    override fun submitManual() {
+        val entered = manualUri.trim()
+        if (entered.isNotEmpty()) submitPairingUri(entered)
+    }
+
+    override fun toggleTorchClicked() = toggleTorch()
+
+    override fun done() = finish()
 
     private fun startCameraThread() {
         if (cameraThread != null) return
@@ -314,7 +247,7 @@ class QrPairActivity : AppCompatActivity() {
         val handler = cameraHandler ?: return
         val manager = getSystemService(CameraManager::class.java) ?: return
         val cameraId = selectCameraId(manager) ?: run {
-            statusText.text = getString(R.string.qr_pair_no_camera)
+            statusMessage = getString(R.string.qr_pair_no_camera)
             return
         }
         try {
@@ -341,7 +274,7 @@ class QrPairActivity : AppCompatActivity() {
             decodeSize = Size(chosen.decodeSize.width, chosen.decodeSize.height)
 
             runOnUiThread {
-                torchButton.visibility = if (hasFlash && !pairedDone) View.VISIBLE else View.GONE
+                showTorch = hasFlash && !pairedDone
                 configureTransform(textureView.width, textureView.height)
             }
 
@@ -378,7 +311,7 @@ class QrPairActivity : AppCompatActivity() {
                         cameraDevice = null
                         runOnUiThread {
                             if (!pairedDone) {
-                                statusText.text = getString(R.string.qr_pair_camera_error)
+                                statusMessage = getString(R.string.qr_pair_camera_error)
                             }
                         }
                     }
@@ -387,7 +320,7 @@ class QrPairActivity : AppCompatActivity() {
             )
         } catch (_: CameraAccessException) {
             cameraOpenCloseLock.release()
-            statusText.text = getString(R.string.qr_pair_camera_error)
+            statusMessage = getString(R.string.qr_pair_camera_error)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -451,7 +384,7 @@ class QrPairActivity : AppCompatActivity() {
         if (!hasFlash) return
 
         torchEnabled = !torchEnabled
-        torchButton.setText(if (torchEnabled) R.string.qr_pair_torch_on else R.string.qr_pair_torch_off)
+        torchOn = torchEnabled
         runCatching {
             val builder = buildPreviewRequestBuilder(camera, pSurface, imageReader?.surface)
             session.setRepeatingRequest(builder.build(), null, handler)
@@ -508,8 +441,8 @@ class QrPairActivity : AppCompatActivity() {
     private fun submitPairingUri(rawUri: String) {
         if (pairingInProgress || pairedDone) return
         pairingInProgress = true
-        manualPairButton.isEnabled = false
-        statusText.text = getString(R.string.qr_pair_connecting)
+        submitting = true
+        statusMessage = getString(R.string.qr_pair_connecting)
 
         val appCtx = applicationContext
         val deviceName = Build.MODEL.orEmpty().ifBlank { "Android" }.take(64)
@@ -539,22 +472,20 @@ class QrPairActivity : AppCompatActivity() {
                 runOnUiThread {
                     pairedDone = true
                     pairingInProgress = false
+                    submitting = false
                     closeCamera()
-                    torchButton.visibility = View.GONE
-                    statusText.text = getString(R.string.qr_pair_success, peerName)
-                    sasBanner.text = getString(R.string.qr_pair_sas, sasCode)
-                    sasBanner.visibility = View.VISIBLE
-                    grantCameraButton.visibility = View.GONE
-                    manualPairButton.visibility = View.GONE
-                    manualUriInput.isEnabled = false
-                    doneButton.visibility = View.VISIBLE
+                    showTorch = false
+                    torchOn = false
+                    statusMessage = getString(R.string.qr_pair_success, peerName)
+                    pairedName = peerName
+                    pairedSas = sasCode
                     setResult(RESULT_OK)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     pairingInProgress = false
-                    manualPairButton.isEnabled = true
-                    statusText.text = getString(
+                    submitting = false
+                    statusMessage = getString(
                         R.string.qr_pair_failed,
                         e.message?.take(120) ?: "Unable to connect to Mac",
                     )

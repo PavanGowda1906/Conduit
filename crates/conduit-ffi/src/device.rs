@@ -3,7 +3,7 @@
 
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::device::{CallAction as WireCall, MediaAction as WireMedia};
-use conduit_protocol::{BatteryState, CallState, ChargeSource as WireCharge, MediaState, PhoneTheme, TelemetrySnapshot};
+use conduit_protocol::{BatteryState, CallState, ChargeSource as WireCharge, MacTheme, MediaState, PhoneTheme, TelemetrySnapshot};
 use conduit_protocol::device::CallPhase as WirePhase;
 use conduit_transport::telemetry::{TelemetryEvent, TelemetryFeed};
 use conduit_transport::TransportError;
@@ -181,6 +181,15 @@ impl From<PhoneTheme> for PhoneThemeInfo {
     }
 }
 
+/// The Mac's active palette for the phone companion UI: 20 `0x00RRGGBB` colors in role order
+/// (surface, surfaceContainerLowest … onErrorContainer, seed; see `MAC_THEME_ROLE_NAMES`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MacThemeInfo {
+    pub name: String,
+    pub is_dark: bool,
+    pub colors: Vec<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum TelemetryUpdate {
     Snapshot { snapshot: TelemetryInfo },
@@ -267,6 +276,13 @@ impl ConduitClient {
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn get_telemetry(&self, include_artwork: bool) -> Result<TelemetryInfo, ConduitError> {
         Ok(self.handle().telemetry_get(include_artwork).await?.into())
+    }
+
+    /// Sends the Mac's palette to the phone companion UI. Older companions answer `Remote(404)`.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn set_mac_theme(&self, theme: MacThemeInfo) -> Result<(), ConduitError> {
+        let wire = MacTheme { name: theme.name, is_dark: theme.is_dark, colors: theme.colors };
+        self.handle().theme_set(&wire).await.map_err(ConduitError::from_clip)
     }
 
     /// Sets the phone clipboard text (UTF-8, at most 256 KiB).

@@ -337,6 +337,10 @@ class CompanionSession(
                 if (b.isNotEmpty()) throw ProtocolException("unexpected body")
                 Reply(Rpc.STATUS_OK, DeviceCodec.encodeTheme(device.theme()))
             }
+            DeviceCodec.METHOD_THEME_SET -> {
+                device.setMacTheme(DeviceCodec.decodeMacTheme(b))
+                Reply(Rpc.STATUS_OK)
+            }
             else -> dispatchAppsCamera(req)
         }
     }

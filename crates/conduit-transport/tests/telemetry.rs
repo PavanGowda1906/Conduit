@@ -4,11 +4,11 @@ use conduit_protocol::device::{
     decode_action_body, decode_bool_body, decode_clip_text, decode_ring_start,
     CallAction, CallPhase, MediaAction, TelemetryPush, FOCUS_REQUIRED_BODY, METHOD_CALL_CONTROL,
     METHOD_CLIP_GET_IMAGE, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_IMAGE, METHOD_CLIP_SET_TEXT,
-    METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET, METHOD_THEME_GET, MIME_PNG,
+    METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET, METHOD_THEME_GET, METHOD_THEME_SET, MIME_PNG,
 };
 use conduit_protocol::{
     new_nonce, BatteryState, CallState, ChargeSource, ClipImage, Frame, FrameKind, Header, HelloInfo,
-    MediaState, PhoneTheme, RpcRequest, RpcResponse, ServerHandshake, SessionCipher, TelemetrySnapshot, HEADER_LEN,
+    MacTheme, MediaState, PhoneTheme, RpcRequest, RpcResponse, ServerHandshake, SessionCipher, TelemetrySnapshot, HEADER_LEN,
 };
 use conduit_transport::telemetry::{TelemetryEvent, TelemetryFeed};
 use conduit_transport::{NoopHooks, TransportConfig, TransportError, TransportHandle};
@@ -175,6 +175,11 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
                                     seen.lock().expect("lock").push("ring_stop".into());
                                     (200, vec![])
                                 }
+                                METHOD_THEME_SET => {
+                                    let t = MacTheme::decode(&req.body).expect("mac theme");
+                                    seen.lock().expect("lock").push(format!("theme_set:{}:{}", t.name, t.is_dark));
+                                    (200, vec![])
+                                }
                                 METHOD_THEME_GET => match &script.theme {
                                     Some(t) => (200, t.encode().expect("theme")),
                                     None => (404, vec![]),
@@ -261,10 +266,12 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
     assert_eq!(handle.call_control(CallAction::End).await, Err(TransportError::Remote(409)));
     handle.ring_start(999_999).await.expect("ring");
     handle.ring_stop().await.expect("stop");
+    let mac_theme = MacTheme { name: "Nord".into(), is_dark: true, colors: vec![0x2E3440; 20] };
+    handle.theme_set(&mac_theme).await.expect("theme set");
     assert_eq!(handle.telemetry_get(false).await.expect("get").media.artwork_jpeg, None);
     assert_eq!(
         seen.lock().expect("lock").clone(),
-        vec!["set_text:6", "set_image:image/png:10", "media:2", "call:1", "ring:30000", "ring_stop"]
+        vec!["set_text:6", "set_image:image/png:10", "media:2", "call:1", "ring:30000", "ring_stop", "theme_set:Nord:true"]
     );
 
     // Dropping the session goes Offline, then a fresh Active re-syncs.

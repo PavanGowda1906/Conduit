@@ -1,5 +1,7 @@
 package com.conduit.companion
 
+import com.conduit.companion.ui.MacThemeStore
+
 /** What the phone side can do for clipboard, telemetry, media / call control and ringing. Failures throw [DeviceException]. */
 interface DeviceBackend {
     fun setClipText(text: String)
@@ -16,6 +18,9 @@ interface DeviceBackend {
 
     /** Material You palette; [PhoneTheme.UNAVAILABLE] below Android 12 or without a theme source. */
     fun theme(): PhoneTheme = PhoneTheme.UNAVAILABLE
+
+    /** The Mac's palette, so the companion UI can match it. */
+    fun setMacTheme(theme: MacTheme) = Unit
 
     /** No device features wired (tests, or before the service created them). */
     object Unavailable : DeviceBackend {
@@ -55,4 +60,6 @@ class DefaultDeviceBackend(
     }
 
     override fun theme() = telemetry.theme.current()
+
+    override fun setMacTheme(theme: MacTheme) = MacThemeStore.update(theme)
 }

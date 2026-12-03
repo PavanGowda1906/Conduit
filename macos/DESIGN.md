@@ -148,3 +148,10 @@ Springs are `interpolatingSpring(mass: 1, stiffness: k, damping: c)` with `c = 2
 - **User themes:** `~/.config/conduit/themes`, `~/.config/ghostty/themes` and pywal's `~/.cache/wal/colors.json`, watched with kernel file events and re-applied live. Parsers (Ghostty, kitty, Alacritty, pywal, base16/base24, Xresources, iTerm2, Windows Terminal) and the role mapping live in `Helpers/` and are unit-tested.
 - Terminal themes set their own light/dark mode from the background; the accent comes from one of their ANSI hues (Auto prefers blue).
 
+
+## 8. Android companion
+
+- Jetpack Compose UI in `android/.../ui/` built from the same tokens: `PixelPalette` (identical roles and Pixel Blue values), Plus Jakarta Sans, Material Symbols Rounded (subset with `scripts/build-android-symbols.py`, FILL/wght/opsz axes kept), and the same spring tokens in `PixelMotion`.
+- Floating nav pill (Home · Connect · Access · Settings) with a gliding active capsule, companion status pill, Quick Settings tiles, grouped rows, M3 Expressive switch, segmented buttons and rolling digits.
+- Theme: **Match Mac** (the Mac pushes its live palette with `theme.set`, persisted on the phone), **Material You** (mapped exactly like the Mac's "Phone" dynamic color), or **Pixel Blue**.
+- Animations are spring/time based on the vsync clock; activities request the display's fastest refresh rate, and "Remove animations" disables overshoot and pulses.
