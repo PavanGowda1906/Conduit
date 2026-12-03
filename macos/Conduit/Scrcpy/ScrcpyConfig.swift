@@ -29,6 +29,9 @@ public enum ScrcpyQualityPreset: String, Sendable, CaseIterable {
     case balanced
     case sharp
     case lowLatency
+    /// Applied automatically on the Wi-Fi bridge when the user is on untouched Balanced. The
+    /// quality chips list their presets explicitly and do not offer this one.
+    case wifi
 }
 
 public struct ScrcpyScreenOptions: Equatable, Sendable {
@@ -104,8 +107,18 @@ public struct ScrcpyScreenOptions: Equatable, Sendable {
             o.maxFPS = 60
             o.bitRate = 4_000_000
             o.codec = .h264
+        case .wifi:
+            o.maxSize = 1600
+            o.maxFPS = 60
+            o.bitRate = 6_000_000
+            o.codec = .h264
         }
         return o
+    }
+
+    /// The quality knobs are exactly Balanced's, i.e. the user has not chosen anything else.
+    public var isUntouchedBalanced: Bool {
+        applying(.balanced) == self
     }
 }
 
@@ -199,16 +212,57 @@ public enum ScrcpyMode: Equatable, Sendable {
     case appWindow(ScrcpyAppWindowOptions)
 }
 
+/// `--keyboard`: `uhid` simulates a real HID keyboard (full key repeat, shortcuts, IME-free
+/// typing); `sdk` injects Android key events.
+public enum ScrcpyKeyboardMode: String, Sendable, CaseIterable {
+    case sdk
+    case uhid
+}
+
+/// Extra flags for a session that runs over Wi-Fi through the encrypted ADB bridge: a small
+/// jitter buffer and a real HID keyboard. `nil` fields leave scrcpy's defaults.
+public struct ScrcpyWifiTuning: Equatable, Sendable {
+    public var keyboard: ScrcpyKeyboardMode?
+    /// `--video-buffer` in ms: smooths Wi-Fi jitter at the cost of that much latency.
+    public var videoBufferMs: Int?
+    /// `--audio-buffer` in ms (scrcpy's default is 50).
+    public var audioBufferMs: Int?
+
+    public init(keyboard: ScrcpyKeyboardMode? = nil, videoBufferMs: Int? = nil, audioBufferMs: Int? = nil) {
+        self.keyboard = keyboard
+        self.videoBufferMs = videoBufferMs
+        self.audioBufferMs = audioBufferMs
+    }
+
+    /// Defaults for the encrypted Wi-Fi bridge.
+    public static let bridge = ScrcpyWifiTuning(keyboard: .uhid, videoBufferMs: 50, audioBufferMs: 80)
+}
+
 public struct ScrcpyConfig: Equatable, Sendable {
     public var mode: ScrcpyMode
     /// adb serial; `nil` lets scrcpy pick the only connected device.
     public var serial: String?
     public var windowTitle: String?
+    /// Set for Wi-Fi bridge sessions; `nil` on USB keeps today's exact flags.
+    public var wifiTuning: ScrcpyWifiTuning?
 
-    public init(mode: ScrcpyMode, serial: String? = nil, windowTitle: String? = nil) {
+    public init(mode: ScrcpyMode, serial: String? = nil, windowTitle: String? = nil,
+                wifiTuning: ScrcpyWifiTuning? = nil) {
         self.mode = mode
         self.serial = serial
         self.windowTitle = windowTitle
+        self.wifiTuning = wifiTuning
+    }
+
+    /// Bridge defaults: the jitter buffer and HID keyboard, and a gentler picture on the default
+    /// Balanced preset (1600 px, 6 Mbit/s). A preset or bit rate the user picked is kept as is.
+    public func tunedForBridge() -> ScrcpyConfig {
+        var c = self
+        c.wifiTuning = .bridge
+        if case .screen(let o) = mode, o.isUntouchedBalanced {
+            c.mode = .screen(o.applying(.wifi))
+        }
+        return c
     }
 }
 

@@ -288,5 +288,11 @@ mod tests {
         assert_eq!(android_usb_serials(out), vec!["TESTSERIAL00001".to_owned()]);
         assert!(android_usb_serials("List of devices attached\n\n").is_empty());
         assert!(android_usb_serials("* daemon started successfully\nbad;serial device model:x\n").is_empty());
+        // The encrypted Wi-Fi bridge shows up as a loopback TCP device. It must never be taken
+        // for the USB phone, or `adb forward` would route the control tunnel through the bridge.
+        assert!(android_usb_serials(
+            "List of devices attached\n127.0.0.1:51234 device product:V2437i model:V2437 device:V2437 transport_id:9\n"
+        )
+        .is_empty());
     }
 }

@@ -17,6 +17,7 @@ use tokio::runtime::Runtime;
 
 uniffi::setup_scaffolding!();
 
+mod adb_bridge;
 mod apps_camera;
 mod device;
 mod files;
@@ -24,6 +25,7 @@ mod handoff;
 mod media;
 mod pairing;
 mod share;
+pub use adb_bridge::*;
 pub use apps_camera::*;
 pub use device::*;
 pub use files::*;
@@ -363,6 +365,8 @@ pub struct ConduitClient {
     pub(crate) vfs: Arc<CachingVfs>,
     pub(crate) transfers: Arc<TransferHistory>,
     pub(crate) webdav: Mutex<Option<WebDavServer>>,
+    /// Loopback proxy for `adb connect 127.0.0.1:<port>` while on Wi-Fi.
+    pub(crate) adb_bridge: Mutex<Option<conduit_transport::BridgeHandle>>,
 }
 
 #[uniffi::export]
@@ -413,6 +417,7 @@ impl ConduitClient {
             vfs,
             transfers: Arc::new(TransferHistory::default()),
             webdav: Mutex::new(None),
+            adb_bridge: Mutex::new(None),
         }))
     }
 
@@ -599,6 +604,10 @@ impl Drop for ConduitClient {
     fn drop(&mut self) {
         if let Ok(mut w) = self.webdav.lock() {
             w.take();
+        }
+        // Stop the ADB bridge while its runtime still exists.
+        if let Ok(mut b) = self.adb_bridge.lock() {
+            b.take();
         }
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_background();

@@ -177,4 +177,84 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertTrue(title.hasPrefix("--window-title=Phonexx"))
         XCTAssertEqual(title.count, "--window-title=".count + 128)
     }
+
+    // MARK: Wi-Fi bridge tuning
+
+    private func bridged(_ mode: ScrcpyMode) throws -> [String] {
+        try ScrcpyCommandBuilder.arguments(
+            for: ScrcpyConfig(mode: mode, serial: "127.0.0.1:51234", windowTitle: "Phone").tunedForBridge()
+        )
+    }
+
+    /// Untouched Balanced becomes the gentler Wi-Fi picture plus the bridge flags.
+    func testBridgeMirrorUsesTheWifiPictureAndUhidKeyboard() throws {
+        XCTAssertEqual(try bridged(.screen(.preset(.balanced))), [
+            "--serial=127.0.0.1:51234",
+            "--max-size=1600", "--max-fps=60", "--video-bit-rate=6000000", "--video-codec=h264",
+            "--render-driver=metal",
+            "--keyboard=uhid", "--video-buffer=50", "--audio-buffer=80",
+            "--window-title=Phone",
+        ])
+    }
+
+    /// A preset or bit rate the user chose is kept on Wi-Fi.
+    func testBridgeKeepsAChosenPreset() throws {
+        let sharp = try bridged(.screen(.preset(.sharp)))
+        XCTAssertTrue(sharp.contains("--video-codec=h265"))
+        XCTAssertTrue(sharp.contains("--video-bit-rate=16000000"))
+        var custom = ScrcpyScreenOptions.preset(.balanced)
+        custom.bitRate = 12_000_000
+        XCTAssertTrue(try bridged(.screen(custom)).contains("--video-bit-rate=12000000"))
+    }
+
+    /// No audio, no audio buffer.
+    func testBridgeSkipsTheAudioBufferWithoutAudio() throws {
+        var o = ScrcpyScreenOptions.preset(.balanced)
+        o.audioEnabled = false
+        let a = try bridged(.screen(o))
+        XCTAssertTrue(a.contains("--no-audio"))
+        XCTAssertFalse(a.contains { $0.hasPrefix("--audio-buffer") })
+    }
+
+    /// PC Mode keeps one --video-buffer, the larger of its own 100 ms and the tuning.
+    func testBridgePcModeHasExactlyOneVideoBuffer() throws {
+        let a = try bridged(.desktop(ScrcpyDesktopOptions()))
+        XCTAssertEqual(a.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=100"])
+        XCTAssertTrue(a.contains("--keyboard=uhid"))
+        XCTAssertTrue(a.contains("--audio-buffer=80"))
+    }
+
+    func testBridgeAppWindowGetsKeyboardButNoAudioBuffer() throws {
+        let a = try bridged(.appWindow(ScrcpyAppWindowOptions(package: "com.spotify.music")))
+        XCTAssertTrue(a.contains("--keyboard=uhid"))
+        XCTAssertTrue(a.contains("--video-buffer=50"))
+        XCTAssertFalse(a.contains { $0.hasPrefix("--audio-buffer") })
+    }
+
+    /// The camera source has no input, so no keyboard flag.
+    func testBridgeCameraHasNoKeyboard() throws {
+        let a = try bridged(.camera(ScrcpyCameraOptions()))
+        XCTAssertFalse(a.contains { $0.hasPrefix("--keyboard") })
+        XCTAssertTrue(a.contains("--video-buffer=50"))
+    }
+
+    /// USB sessions keep today's flags exactly.
+    func testUsbHasNoTuning() throws {
+        let a = try args(.screen(.preset(.balanced)))
+        XCTAssertFalse(a.contains { $0.hasPrefix("--keyboard") || $0.hasPrefix("--audio-buffer") })
+        XCTAssertFalse(a.contains { $0.hasPrefix("--video-buffer") })
+    }
+
+    func testTuningBuffersAreValidated() {
+        let bad = ScrcpyConfig(mode: .screen(.preset(.balanced)),
+                               wifiTuning: ScrcpyWifiTuning(videoBufferMs: 5000))
+        XCTAssertThrowsError(try ScrcpyCommandBuilder.arguments(for: bad))
+        let badAudio = ScrcpyConfig(mode: .screen(.preset(.balanced)),
+                                    wifiTuning: ScrcpyWifiTuning(audioBufferMs: -1))
+        XCTAssertThrowsError(try ScrcpyCommandBuilder.arguments(for: badAudio))
+    }
+
+    func testBridgeSerialIsAcceptedByTheBuilder() {
+        XCTAssertTrue(ScrcpyCommandBuilder.isValidSerial("127.0.0.1:51234"))
+    }
 }

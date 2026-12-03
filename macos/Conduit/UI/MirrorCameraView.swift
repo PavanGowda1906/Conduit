@@ -35,8 +35,11 @@ struct MirrorCameraView: View {
                 if !env.scrcpy.isAvailable && env.streamRoute != .wirelessH264 {
                     warningBanner(ScrcpySessionManager.LaunchError.scrcpyNotFound.errorDescription ?? "scrcpy not found")
                 }
+                if env.streamRoute == .bridgeScrcpy {
+                    routeBanner("Connected over Wi-Fi: scrcpy runs through the encrypted bridge, with Mirror, PC Mode, App Windows, Camera, audio and a full keyboard.")
+                }
                 if env.streamRoute == .wirelessH264 {
-                    routeBanner("Connected over Wi-Fi: Screen Mirror and Phone Camera stream as encrypted H.264 through the paired tunnel. PC Mode needs a USB cable.")
+                    routeBanner("Connected over Wi-Fi: Screen Mirror and Phone Camera stream as encrypted H.264 through the paired tunnel. Arm Wireless scrcpy in Settings (cable once) for full scrcpy over Wi-Fi.")
                 }
                 if let error = scrcpyError ?? env.scrcpy.lastError {
                     warningBanner(error)
@@ -131,7 +134,7 @@ struct MirrorCameraView: View {
                             .foregroundStyle(palette.onSurface)
                         Text(wireless
                              ? "Encrypted Wi-Fi H.264 · MediaProjection + VideoToolbox"
-                             : "USB scrcpy · pinned \(env.scrcpy.screenOptions.renderDriver.rawValue.capitalized) renderer")
+                             : "\(env.streamRoute == .bridgeScrcpy ? "Encrypted Wi-Fi scrcpy" : "USB scrcpy") · pinned \(env.scrcpy.screenOptions.renderDriver.rawValue.capitalized) renderer")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
                     }
@@ -352,8 +355,8 @@ struct MirrorCameraView: View {
                 ) {
                     toggleSession(.desktop, ScrcpyConfig(mode: .desktop(env.scrcpy.desktopOptions), windowTitle: "Conduit — PC Mode"))
                 }
-                .disabled(!running && env.streamRoute != .usbScrcpy)
-                .help("PC Mode creates a virtual display through adb and needs a USB cable")
+                .disabled(!running && !env.streamRoute.isScrcpy)
+                .help("PC Mode creates a virtual display through adb: USB, or Wireless scrcpy over encrypted Wi-Fi")
             }
         }
     }
@@ -381,7 +384,7 @@ struct MirrorCameraView: View {
                             .foregroundStyle(palette.onSurface)
                         Text(wireless
                              ? "Encrypted Wi-Fi H.264 · Camera2 + VideoToolbox"
-                             : "USB scrcpy · upright preview with auto gravity tracking")
+                             : "\(env.streamRoute == .bridgeScrcpy ? "Encrypted Wi-Fi scrcpy" : "USB scrcpy") · upright preview with auto gravity tracking")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
                     }

@@ -21,6 +21,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 24) {
                 headerBar
                 pairingSection
+                wirelessScrcpySection
                 ThemeStudioCard()
                 permissionsSection
                 preferencesSection
@@ -109,7 +110,7 @@ struct SettingsView: View {
                     }
                 }
 
-                if env.lanDiscovery.localNetworkDenied {
+                if env.lanDiscovery.localNetworkDenied || env.tunnel.localNetworkBlocked {
                     PixelGroupRow(position: .middle, baseColor: palette.errorContainer) {
                         HStack(spacing: 14) {
                             PixelIcon("warning", size: 20, isFilled: true)
@@ -119,7 +120,7 @@ struct SettingsView: View {
                                 Text("Local Network access denied")
                                     .font(PixelTypography.titleMedium)
                                     .foregroundStyle(palette.onErrorContainer)
-                                Text("Conduit can't discover or reach your phone over Wi-Fi until you allow it.")
+                                Text("macOS is refusing Conduit's connections to your phone on this network. Allow Conduit under Privacy & Security › Local Network, then it reconnects by itself.")
                                     .font(PixelTypography.bodyMedium)
                                     .foregroundStyle(palette.onErrorContainer)
                             }
@@ -166,6 +167,101 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Removes the stored session key from Keychain and disconnects the tunnel.")
+        }
+    }
+
+    // MARK: - Wireless scrcpy
+
+    @ViewBuilder
+    private var wirelessScrcpySection: some View {
+        let w = env.wirelessScrcpy
+        VStack(alignment: .leading, spacing: 10) {
+            Text("WIRELESS SCRCPY")
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
+
+            PixelSegmentedGroup {
+                PixelGroupRow(position: .first) {
+                    HStack(spacing: 14) {
+                        circularBadge("wifi_tethering", highlighted: w.isReady)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Wireless scrcpy")
+                                .font(PixelTypography.titleMedium)
+                                .foregroundStyle(palette.onSurface)
+                            Text(w.statusDetail)
+                                .font(PixelTypography.bodyMedium)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
+                        Spacer()
+                        statusChip(w.statusLabel, positive: w.statusIsPositive, isError: w.lastError != nil)
+                        PixelSwitch(isOn: Binding(
+                            get: { w.isEnabled },
+                            set: { w.setEnabled($0) }
+                        ))
+                        .disabled(!w.canToggle)
+                    }
+                }
+
+                PixelGroupRow(position: .middle) {
+                    HStack(spacing: 10) {
+                        PixelPillButton("Arm via USB", icon: "usb", role: .primary, height: 38) {
+                            w.arm()
+                        }
+                        .disabled(!w.canArm)
+                        .help("Moves adb to a random port in 49152–65535 and tells the phone to forward only to it. Needs the cable plugged in.")
+                        PixelPillButton("Disarm (adb usb)", icon: "link_off", role: .tonal, height: 38) {
+                            w.disarm()
+                        }
+                        .disabled(!w.canDisarm)
+                        .help("Closes the phone's adb port. Works over Wi-Fi without the cable.")
+                        Spacer()
+                        if let serial = w.bridgeSerial {
+                            detailLabel("adb", serial)
+                        }
+                    }
+                }
+
+                PixelGroupRow(position: .last) {
+                    HStack(spacing: 14) {
+                        circularBadge("timer", highlighted: w.idleAutoDisarm != .off)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Idle Auto-Disarm")
+                                .font(PixelTypography.titleMedium)
+                                .foregroundStyle(palette.onSurface)
+                            Text("Close the adb port after no scrcpy use. Re-arming needs the cable.")
+                                .font(PixelTypography.bodyMedium)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
+                        Spacer()
+                        PixelSegmentedButtons(
+                            IdleAutoDisarm.allCases.map { PixelSegment($0, $0.label) },
+                            selection: Binding(
+                                get: { w.idleAutoDisarm },
+                                set: { w.idleAutoDisarm = $0 }
+                            ),
+                            fillWidth: false,
+                            height: 34,
+                            trackColor: palette.surfaceContainerLow
+                        )
+                    }
+                }
+            }
+
+            if let err = w.lastError {
+                Text(err)
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.error)
+                    .padding(.horizontal, 4)
+            } else if let notice = w.notice {
+                Text(notice)
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
+                    .padding(.horizontal, 4)
+            }
+            Text("All scrcpy traffic stays inside the encrypted Conduit tunnel. While armed, the phone's adb port is open on every network it joins until you disarm or it restarts; other devices can only ask the phone to approve them for USB debugging.")
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
+                .padding(.horizontal, 4)
         }
     }
 

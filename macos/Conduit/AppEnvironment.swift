@@ -16,6 +16,7 @@ final class AppEnvironment: ObservableObject {
     let screenshotHandoff: ScreenshotHandoffController
     let handoff: HandoffController
     let wireless: WirelessMediaController
+    let wirelessScrcpy: WirelessScrcpyController
     let telemetry: TelemetryStore
     let scrcpy: ScrcpySessionManager
     let camera: CameraController
@@ -29,6 +30,7 @@ final class AppEnvironment: ObservableObject {
     private var lanCancellable: AnyCancellable?
     private var handoffCancellable: AnyCancellable?
     private var wirelessCancellable: AnyCancellable?
+    private var wirelessScrcpyCancellable: AnyCancellable?
 
     init(tunnel: TunnelModel,
          pairing: PairingController,
@@ -39,6 +41,7 @@ final class AppEnvironment: ObservableObject {
          screenshotHandoff: ScreenshotHandoffController,
          handoff: HandoffController,
          wireless: WirelessMediaController,
+         wirelessScrcpy: WirelessScrcpyController,
          telemetry: TelemetryStore,
          scrcpy: ScrcpySessionManager,
          camera: CameraController,
@@ -54,6 +57,7 @@ final class AppEnvironment: ObservableObject {
         self.screenshotHandoff = screenshotHandoff
         self.handoff = handoff
         self.wireless = wireless
+        self.wirelessScrcpy = wirelessScrcpy
         self.telemetry = telemetry
         self.scrcpy = scrcpy
         self.camera = camera
@@ -79,17 +83,25 @@ final class AppEnvironment: ObservableObject {
         wirelessCancellable = wireless.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        wirelessScrcpyCancellable = wirelessScrcpy.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
-    /// USB scrcpy when an adb device is attached, encrypted Wi-Fi H.264 otherwise.
+    /// USB scrcpy, then stock scrcpy through the encrypted Wi-Fi bridge, then the encrypted
+    /// Wi-Fi H.264 fallback (after a phone restart, before the cable has re-armed the bridge).
     var streamRoute: PhoneStreamRoute {
         PhoneStreamRoute.choose(
             tunnelActive: tunnel.state == .active,
             wifiRoute: tunnel.isWifiRoute,
             usbAdbAttached: tunnel.usbAdbAttached,
-            scrcpyAvailable: scrcpy.isAvailable
+            scrcpyAvailable: scrcpy.isAvailable,
+            bridgeReady: wirelessScrcpy.isReady
         )
     }
+
+    /// adb reaches the phone (USB or the verified bridge): app launches and scrcpy work.
+    var adbReachable: Bool { tunnel.usbAdbAttached || wirelessScrcpy.isReady }
 
     var isMirroring: Bool { scrcpy.isRunning(.screen) || wireless.isActive(.mirror) }
     var isCameraRunning: Bool { camera.isRunning || wireless.isActive(.camera) }
@@ -100,7 +112,7 @@ final class AppEnvironment: ObservableObject {
         if scrcpy.isRunning(.screen) { return scrcpy.stop(.screen) }
         switch streamRoute {
         case .wirelessH264: wireless.startMirror()
-        case .usbScrcpy: Task { try? await scrcpy.start(.screen, config: config) }
+        case .usbScrcpy, .bridgeScrcpy: Task { try? await scrcpy.start(.screen, config: config) }
         case .unavailable: break
         }
     }
@@ -111,7 +123,7 @@ final class AppEnvironment: ObservableObject {
         if camera.isRunning { return camera.toggle() }
         switch streamRoute {
         case .wirelessH264: wireless.startCamera()
-        case .usbScrcpy: camera.toggle()
+        case .usbScrcpy, .bridgeScrcpy: camera.toggle()
         case .unavailable: break
         }
     }

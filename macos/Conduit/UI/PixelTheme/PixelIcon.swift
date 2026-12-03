@@ -174,6 +174,8 @@ public struct PixelIcon: View {
         "laptop_mac": "\u{e320}",
         "mic": "\u{e31d}",
         "graphic_eq": "\u{e1b8}",
+        "wifi_tethering": "\u{e1e2}",
+        "timer": "\u{e425}",
     ]
 
     private static func sfFallback(for name: String, filled: Bool) -> String {
@@ -271,6 +273,8 @@ public struct PixelIcon: View {
         case "laptop_mac": return "laptopcomputer"
         case "mic": return "mic"
         case "graphic_eq": return "waveform"
+        case "wifi_tethering": return "dot.radiowaves.left.and.right"
+        case "timer": return "timer"
         default: return "circle"
         }
     }

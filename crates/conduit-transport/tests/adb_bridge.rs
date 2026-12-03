@@ -384,3 +384,27 @@ async fn stopping_the_bridge_releases_the_port() {
     }
     panic!("bridge port still accepting after stop");
 }
+
+/// Stop must also end live connections, so `adb` sees the device go away instead of a socket
+/// that hangs open with nothing behind it.
+#[tokio::test]
+async fn stopping_the_bridge_closes_live_connections() {
+    let h = harness().await;
+    let mut client = TcpStream::connect(("127.0.0.1", h.bridge.local_port()))
+        .await
+        .expect("connect");
+    client.write_all(b"ping").await.expect("write");
+    let mut got = vec![0u8; 4];
+    tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut got))
+        .await
+        .expect("reply")
+        .expect("read");
+    assert_eq!(&got, b"PING");
+
+    h.bridge.stop();
+    let mut buf = [0u8; 16];
+    let read = tokio::time::timeout(Duration::from_secs(5), client.read(&mut buf))
+        .await
+        .expect("a live connection must end when the bridge stops");
+    assert!(matches!(read, Ok(0) | Err(_)), "expected EOF, read {read:?}");
+}

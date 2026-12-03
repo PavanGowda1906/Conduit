@@ -723,6 +723,9 @@ public struct PixelSegmentedButtons<Value: Hashable>: View {
                         Text(segment.title)
                             .font(PixelTypography.labelMedium)
                             .lineLimit(1)
+                            // A compact control keeps its natural width: neighbours wrap instead
+                            // of the label truncating ("Wi-Fi O…").
+                            .fixedSize(horizontal: !fillWidth, vertical: false)
                     }
                     .foregroundStyle(active ? palette.onPrimaryContainer : palette.onSurfaceVariant)
                     .padding(.horizontal, fillWidth ? 8 : 14)
@@ -742,6 +745,7 @@ public struct PixelSegmentedButtons<Value: Hashable>: View {
         }
         .padding(4)
         .background(trackColor ?? palette.surfaceContainer, in: Capsule())
+        .fixedSize(horizontal: !fillWidth, vertical: false)
         .animation(PixelMotion.fastSpatial, value: selection)
     }
 }

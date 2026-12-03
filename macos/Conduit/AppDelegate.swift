@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var screenshotHandoff = ScreenshotHandoffController(clipboard: clipboard)
     private lazy var handoff = HandoffController(clipboard: clipboard)
     private lazy var wireless = WirelessMediaController(clipboard: clipboard)
+    private let wirelessScrcpy = WirelessScrcpyController()
     private let scrcpy = ScrcpySessionManager()
     private lazy var camera = CameraController(manager: scrcpy)
     private let appCatalog = AppCatalogStore()
@@ -21,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         self?.mounts.unmountAll()
         self?.scrcpy.terminateAllNow()
         self?.camera.stop()
+        self?.wirelessScrcpy.forgetPairing()
         self?.lanDiscovery.updatePairing(peerId: nil, lastKnownHost: nil)
     }
     private lazy var lanDiscovery = LanDiscoveryController(tunnel: model)
@@ -35,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         screenshotHandoff: screenshotHandoff,
         handoff: handoff,
         wireless: wireless,
+        wirelessScrcpy: wirelessScrcpy,
         telemetry: telemetry,
         scrcpy: scrcpy,
         camera: camera,
@@ -75,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var mountItem = makeItem("Mount in Finder", #selector(toggleMount))
     private lazy var mirrorItem = makeItem("Mirror Screen", #selector(toggleMirror))
     private lazy var pcModeItem = makeItem("PC Mode", #selector(togglePCMode))
+    private lazy var wirelessScrcpyItem = makeItem("Arm Wireless scrcpy (via USB)", #selector(toggleWirelessScrcpyArm))
     private lazy var cameraItem = makeItem("Phone Camera", #selector(toggleCamera))
     private lazy var ringItem = makeItem("Ring Phone", #selector(toggleRing))
 
@@ -105,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(mirrorItem)
         menu.addItem(pcModeItem)
         menu.addItem(cameraItem)
+        menu.addItem(wirelessScrcpyItem)
         menu.addItem(ringItem)
         menu.addItem(.separator())
         menu.addItem(autoSyncItem)
@@ -119,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         hideSensitiveItem.toolTip = "Hide content from banking, wallet, authenticator, and password-manager apps."
         autoSyncItem.toolTip = "Keeps Mac and phone clipboards in sync while connected."
+        wirelessScrcpyItem.toolTip = "Stock scrcpy over Wi-Fi through the encrypted bridge. Arming needs the cable once; disarming works without it."
         screenshotHandoffItem.toolTip = "Shows a floating preview when you take a photo or screenshot on the phone."
         screenshotAutoCopyItem.toolTip = "Copies each new phone photo or screenshot to the Mac clipboard automatically."
 
@@ -130,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.screenshotHandoff.connectionChanged(active: active)
             self.handoff.connectionChanged(active: active)
             self.wireless.connectionChanged(active: active)
+            self.updateWirelessScrcpy()
             self.camera.connectionChanged(active: active)
             self.fileBrowser.connectionChanged(active: active)
             if active && !self.wasActive {
@@ -155,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.screenshotHandoff.attach(client)
             self.handoff.attach(client)
             self.wireless.attach(client)
+            self.wirelessScrcpy.attach(client)
             self.camera.attach(client)
             self.appCatalog.attach(client)
             self.fileBrowser.attach(client)
@@ -195,11 +203,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         screenshotHandoff.onChange = { [weak self] in self?.storeDidChange() }
         handoff.onChange = { [weak self] in self?.storeDidChange() }
         wireless.onChange = { [weak self] in self?.storeDidChange() }
+        wirelessScrcpy.onChange = { [weak self] in self?.storeDidChange() }
+        wirelessScrcpy.activityProbe = { [weak self] in self?.scrcpy.hasActiveSessions ?? false }
+        wirelessScrcpy.cleanupStaleEntry()
         notifications.onChange = { [weak self] in self?.storeDidChange() }
         mounts.onChange = { [weak self] in self?.storeDidChange() }
         mounts.deviceName = { [weak self] in self?.model.deviceModel }
         camera.onChange = { [weak self] in self?.storeDidChange() }
-        scrcpy.onChange = { [weak self] in self?.storeDidChange() }
+        scrcpy.onChange = { [weak self] in
+            guard let self else { return }
+            self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions)
+            self.storeDidChange()
+        }
         appCatalog.onChange = { [weak self] in self?.storeDidChange() }
         scrcpy.onUnexpectedExit = { [weak self] key, status, message in
             if key == .camera {
@@ -233,6 +248,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         lanDiscovery.stop()
         mounts.unmountAll()
         scrcpy.terminateAllNow()
+        // adb disconnect before the bridge goes, so no offline 127.0.0.1 entry is left behind.
+        wirelessScrcpy.shutdownNow()
         camera.stop()
         screenshotHandoff.shutdown()
         handoff.shutdown()
@@ -302,7 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             statusHeaderItem.title = Self.label(model.state)
         }
 
-        localNetworkHintItem.isHidden = !lanDiscovery.localNetworkDenied
+        localNetworkHintItem.isHidden = !(lanDiscovery.localNetworkDenied || model.localNetworkBlocked)
         modeAutoItem.state = model.transportMode == .auto ? .on : .off
         modeUsbItem.state = model.transportMode == .usbOnly ? .on : .off
         modeWifiItem.state = model.transportMode == .wifiOnly ? .on : .off
@@ -319,7 +336,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
 
         mirrorItem.title = environment.isMirroring ? "Stop Mirror" : "Mirror Screen"
-        pcModeItem.title = scrcpy.isRunning(.desktop) ? "Stop PC Mode" : "PC Mode (USB)"
+        pcModeItem.title = scrcpy.isRunning(.desktop) ? "Stop PC Mode" : "PC Mode"
+        wirelessScrcpyItem.title = wirelessScrcpy.isArmed
+            ? "Disarm Wireless scrcpy (adb usb)"
+            : "Arm Wireless scrcpy (via USB)"
         cameraItem.title = environment.isCameraRunning ? "Stop Phone Camera" : "Phone Camera"
         ringItem.title = telemetry.isRinging ? "Stop Ringing Phone" : "Ring Phone"
 
@@ -339,7 +359,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleMirror):
             return environment.isMirroring || Self.routeUsable(environment.streamRoute)
         case #selector(togglePCMode):
-            return scrcpy.isRunning(.desktop) || environment.streamRoute == .usbScrcpy
+            return scrcpy.isRunning(.desktop) || environment.streamRoute.isScrcpy
+        case #selector(toggleWirelessScrcpyArm):
+            return wirelessScrcpy.isArmed ? wirelessScrcpy.canDisarm : wirelessScrcpy.canArm
         case #selector(toggleCamera):
             return environment.isCameraRunning || Self.routeUsable(environment.streamRoute)
         case #selector(pairViaQR):
@@ -468,6 +490,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func toggleCamera() {
         environment.toggleCamera()
+    }
+
+    @objc private func toggleWirelessScrcpyArm() {
+        if wirelessScrcpy.isArmed { wirelessScrcpy.disarm() } else { wirelessScrcpy.arm() }
+    }
+
+    /// Feeds tunnel route and USB presence to Wireless scrcpy, which starts or stops the bridge.
+    private func updateWirelessScrcpy() {
+        var host: String?
+        if case .wifi(let h, _) = model.activeRoute { host = h }
+        wirelessScrcpy.update(
+            tunnelActive: model.state == .active,
+            wifiHost: host,
+            usbSerial: model.usbAdbAttached ? AdbTarget.shared.serial : nil
+        )
     }
 
     @objc private func toggleRing() {

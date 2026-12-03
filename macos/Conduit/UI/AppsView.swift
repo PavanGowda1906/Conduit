@@ -335,8 +335,8 @@ struct AppsView: View {
 
     private func openOnPhone(_ app: AppInfo) {
         actionError = nil
-        if env.tunnel.usbStreamingBlocked {
-            actionError = "Opening apps on the phone needs USB: Connect USB (Wi-Fi launch coming soon)."
+        if env.tunnel.isWifiRoute && !env.adbReachable {
+            actionError = "Opening apps on the phone needs USB or Wireless scrcpy (arm it in Settings)."
             return
         }
         let pkg = app.package

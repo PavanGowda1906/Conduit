@@ -14,14 +14,57 @@ public enum ScrcpyCommandBuilder {
         }
         switch config.mode {
         case .screen(let o): try appendScreen(o, to: &args)
-        case .desktop(let o): try appendDesktop(o, to: &args)
+        case .desktop(let o): try appendDesktop(o, tuning: config.wifiTuning, to: &args)
         case .camera(let o): try appendCamera(o, to: &args)
         case .appWindow(let o): try appendAppWindow(o, to: &args)
+        }
+        if let tuning = config.wifiTuning {
+            try appendWifiTuning(tuning, mode: config.mode, to: &args)
         }
         if let title = config.windowTitle.map(sanitizedTitle), !title.isEmpty {
             args.append("--window-title=\(title)")
         }
         return args
+    }
+
+    // MARK: Wi-Fi bridge tuning
+
+    private static let bufferRange = 0...1000
+
+    private static func appendWifiTuning(_ t: ScrcpyWifiTuning, mode: ScrcpyMode, to args: inout [String]) throws {
+        // The camera source has no input to control.
+        if let keyboard = t.keyboard, !isCamera(mode) {
+            args.append("--keyboard=\(keyboard.rawValue)")
+        }
+        // PC Mode already sets its own (larger) video buffer in appendDesktop.
+        if let ms = t.videoBufferMs, !isDesktop(mode) {
+            guard bufferRange.contains(ms) else { throw ScrcpyConfigError.invalidValue("videoBuffer") }
+            args.append("--video-buffer=\(ms)")
+        }
+        if let ms = t.audioBufferMs, audioEnabled(mode) {
+            guard bufferRange.contains(ms) else { throw ScrcpyConfigError.invalidValue("audioBuffer") }
+            args.append("--audio-buffer=\(ms)")
+        }
+    }
+
+    private static func isCamera(_ mode: ScrcpyMode) -> Bool {
+        if case .camera = mode { return true }
+        return false
+    }
+
+    private static func isDesktop(_ mode: ScrcpyMode) -> Bool {
+        if case .desktop = mode { return true }
+        return false
+    }
+
+    /// Only add an audio buffer when the session actually forwards audio.
+    private static func audioEnabled(_ mode: ScrcpyMode) -> Bool {
+        switch mode {
+        case .screen(let o): return o.audioEnabled
+        case .desktop(let o): return o.audioEnabled
+        case .camera(let o): return o.audioEnabled
+        case .appWindow: return false
+        }
     }
 
     // MARK: Modes
@@ -52,13 +95,16 @@ public enum ScrcpyCommandBuilder {
         }
     }
 
-    private static func appendDesktop(_ o: ScrcpyDesktopOptions, to args: inout [String]) throws {
+    private static func appendDesktop(_ o: ScrcpyDesktopOptions, tuning: ScrcpyWifiTuning?, to args: inout [String]) throws {
         args.append("--new-display=\(try displaySpec(width: o.width, height: o.height, dpi: o.dpi))")
         if let pkg = o.startApp {
             guard isValidPackage(pkg) else { throw ScrcpyConfigError.invalidPackage }
             args.append("--start-app=\(pkg)")
         }
-        args += ["--keep-active", "--video-buffer=100", "--render-driver=\(o.renderDriver.rawValue)"]
+        // One --video-buffer only: the larger of PC Mode's 100 ms and any Wi-Fi tuning.
+        let buffer = max(100, tuning?.videoBufferMs ?? 0)
+        guard bufferRange.contains(buffer) else { throw ScrcpyConfigError.invalidValue("videoBuffer") }
+        args += ["--keep-active", "--video-buffer=\(buffer)", "--render-driver=\(o.renderDriver.rawValue)"]
         if !o.audioEnabled { args.append("--no-audio") }
     }
 

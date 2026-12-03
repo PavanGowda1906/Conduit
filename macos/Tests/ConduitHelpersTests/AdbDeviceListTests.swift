@@ -35,6 +35,10 @@ struct AdbDeviceListTests {
         """
         #expect(AdbDeviceList.androidUsbSerials(fromAdbDevicesLongOutput: output) == ["TESTSERIAL00001"])
         #expect(AdbDeviceList.androidUsbSerials(fromAdbDevicesLongOutput: "List of devices attached\n9876543210 device usb:1 transport_id:4\n").isEmpty)
+        // The Wi-Fi bridge is a loopback TCP device: never the USB phone, so plugging the
+        // cable in (not the bridge) is what switches routes back to USB.
+        #expect(AdbDeviceList.androidUsbSerials(fromAdbDevicesLongOutput:
+            "List of devices attached\n127.0.0.1:51234 device product:V2437i model:V2437 device:V2437 transport_id:9\n").isEmpty)
     }
 
     @Test func truncatesLongPeerIdsOnly() {

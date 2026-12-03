@@ -16,13 +16,20 @@
 //!
 //! Stream bytes are never logged: they carry ADB traffic, which includes keystrokes and files.
 
+use crate::config::TransportRoute;
 use crate::error::TransportError;
 use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
+use crate::manager::TransportHandle;
+use conduit_protocol::adb_bridge::{
+    encode_arm, encode_set_enabled, METHOD_ADB_BRIDGE_ARM, METHOD_ADB_BRIDGE_DISARM,
+    METHOD_ADB_BRIDGE_SET_ENABLED, TOPIC_ADB_BRIDGE_STATE,
+};
 use conduit_protocol::stream::{
     StreamCloseReason, StreamMessage, INITIAL_STREAM_WINDOW, MAX_STREAM_CHUNK, MIN_STREAM_ID,
 };
 use conduit_protocol::{
-    new_nonce, ClientHandshake, DirectionalCipher, Frame, FrameKind, SessionRole,
+    new_nonce, AdbBridgeStatus, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo, Push,
+    SessionRole,
 };
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -32,8 +39,8 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Notify};
-use tokio::task::JoinHandle;
+use tokio::sync::{broadcast, mpsc, watch, Notify};
+use tokio::task::{JoinHandle, JoinSet};
 
 /// `adb`'s own server port; a listener here would collide with the ADB host.
 const ADB_SERVER_PORT: u16 = 5037;
@@ -64,6 +71,12 @@ const CREDIT_GRANT_THRESHOLD: u32 = INITIAL_STREAM_WINDOW / 2;
 pub enum BridgeError {
     #[error("no usable loopback port outside the ports adb and scrcpy reserve")]
     NoLocalPort,
+    /// The control tunnel is not on a LAN route, so there is no phone address to dial.
+    #[error("the phone is not connected over Wi-Fi")]
+    NotOnLan,
+    /// The phone did not advertise `CAP_SESSION_ROLES | CAP_ADB_BRIDGE` in `sys.hello`.
+    #[error("the phone app does not support the encrypted ADB bridge yet")]
+    Unsupported,
     #[error("the phone refused the bridge: {0:?}")]
     Refused(StreamCloseReason),
     #[error("too many bridge streams are open")]
@@ -205,6 +218,7 @@ impl BridgeConfig {
 /// A bound, running bridge. Dropping the handle stops the listener and every stream.
 pub struct BridgeHandle {
     local_port: u16,
+    phone: SocketAddr,
     stop: Arc<AtomicBool>,
     notify_stop: Arc<Notify>,
     task: JoinHandle<()>,
@@ -214,6 +228,11 @@ impl BridgeHandle {
     /// The loopback port to hand to `adb connect` and `scrcpy --serial=127.0.0.1:<port>`.
     pub fn local_port(&self) -> u16 {
         self.local_port
+    }
+
+    /// The phone endpoint this bridge dials; a different LAN address means a restart.
+    pub fn phone(&self) -> SocketAddr {
+        self.phone
     }
 
     pub fn stop(&self) {
@@ -249,10 +268,11 @@ pub async fn bind_loopback_listener() -> Result<TcpListener, BridgeError> {
 pub async fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
     let listener = bind_loopback_listener().await?;
     let local_port = listener.local_addr()?.port();
+    let phone = config.phone;
     let stop = Arc::new(AtomicBool::new(false));
     let notify_stop = Arc::new(Notify::new());
     let task = tokio::spawn(serve(listener, Arc::new(config), stop.clone(), notify_stop.clone()));
-    Ok(BridgeHandle { local_port, stop, notify_stop, task })
+    Ok(BridgeHandle { local_port, phone, stop, notify_stop, task })
 }
 
 /// One authenticated bridge session shared by every live stream.
@@ -365,18 +385,24 @@ impl Session {
     }
 }
 
+/// Accepts local ADB connections. Owns every task the bridge spawns through `tasks`: aborting
+/// this task (via [`BridgeHandle::stop`] or drop) drops the `JoinSet`, which aborts the pumps
+/// and session loops and closes every socket, local and phone side alike.
 async fn serve(
     listener: TcpListener,
     config: Arc<BridgeConfig>,
     stop: Arc<AtomicBool>,
     notify_stop: Arc<Notify>,
 ) {
+    let mut tasks = JoinSet::new();
     let mut session: Option<Arc<Session>> = None;
     while !stop.load(Ordering::SeqCst) {
         let accepted = tokio::select! {
             res = listener.accept() => res,
             _ = notify_stop.notified() => return,
         };
+        // Reap finished pumps so a long-lived bridge does not accumulate them.
+        while tasks.try_join_next().is_some() {}
         let Ok((local, _)) = accepted else { continue };
         let _ = local.set_nodelay(true);
 
@@ -384,7 +410,7 @@ async fn serve(
             session = None;
         }
         if session.is_none() {
-            session = match connect_session(&config).await {
+            session = match connect_session(&config, &mut tasks).await {
                 Ok(s) => Some(s),
                 Err(_) => {
                     // Nothing to tunnel through: let adb see the connection close and retry.
@@ -415,13 +441,17 @@ async fn serve(
             continue;
         }
         let (rd, wr) = local.into_split();
-        tokio::spawn(pump_local_to_phone(rd, id, active.clone(), credit));
-        tokio::spawn(pump_phone_to_local(wr, id, active, inbound));
+        tasks.spawn(pump_local_to_phone(rd, id, active.clone(), credit));
+        tasks.spawn(pump_phone_to_local(wr, id, active, inbound));
     }
 }
 
-/// Connects to the phone and completes the `AdbBridge` handshake.
-async fn connect_session(config: &BridgeConfig) -> Result<Arc<Session>, BridgeError> {
+/// Connects to the phone and completes the `AdbBridge` handshake. The session's tasks join
+/// `tasks`, so stopping the bridge tears them down with everything else.
+async fn connect_session(
+    config: &BridgeConfig,
+    tasks: &mut JoinSet<()>,
+) -> Result<Arc<Session>, BridgeError> {
     let socket = tokio::time::timeout(config.connect_timeout, TcpStream::connect(config.phone))
         .await
         .map_err(|_| BridgeError::Transport(TransportError::Timeout))??;
@@ -446,9 +476,9 @@ async fn connect_session(config: &BridgeConfig) -> Result<Arc<Session>, BridgeEr
         next_id: AtomicU32::new(MIN_STREAM_ID),
         closed: closed.clone(),
     });
-    tokio::spawn(write_loop(wr, send, out_rx, session.clone()));
-    tokio::spawn(read_loop(rd, recv, session.clone(), config.ping_timeout));
-    tokio::spawn(heartbeat(out_tx, closed, config.ping_interval));
+    tasks.spawn(write_loop(wr, send, out_rx, session.clone()));
+    tasks.spawn(read_loop(rd, recv, session.clone(), config.ping_timeout));
+    tasks.spawn(heartbeat(out_tx, closed, config.ping_interval));
     Ok(session)
 }
 
@@ -595,6 +625,99 @@ async fn pump_phone_to_local(
     }
     let _ = wr.shutdown().await;
     session.remove(id);
+}
+
+// MARK: Phone-side control (adb.bridge.* on the Control session)
+
+/// Keeps `status` current from `sys.hello` (via `peer`) and `adb.bridge.state` pushes.
+/// `biased` so a hello and a push queued together apply in arrival order, hello first.
+pub(crate) fn track_status(
+    mut peer: watch::Receiver<Option<HelloInfo>>,
+    mut pushes: broadcast::Receiver<Push>,
+    status: Arc<watch::Sender<Option<AdbBridgeStatus>>>,
+) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                changed = peer.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let next = peer.borrow_and_update().as_ref().and_then(|info| {
+                        info.features.filter(|f| f.supports_adb_bridge()).map(|f| f.adb_bridge)
+                    });
+                    // A disconnect clears peer info; keep the last known status for the UI.
+                    if next.is_some() {
+                        status.send_replace(next);
+                    }
+                }
+                push = pushes.recv() => match push {
+                    Ok(p) if p.topic == TOPIC_ADB_BRIDGE_STATE => {
+                        // A malformed push is ignored; the next hello or reply corrects it.
+                        if let Ok(s) = AdbBridgeStatus::decode(&p.body) {
+                            status.send_replace(Some(s));
+                        }
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+            }
+        }
+    });
+}
+
+impl TransportHandle {
+    /// Latest known phone bridge status; `None` until a phone that supports it says hello.
+    pub fn adb_bridge_status(&self) -> Option<AdbBridgeStatus> {
+        *self.adb_bridge.borrow()
+    }
+
+    pub fn subscribe_adb_bridge(&self) -> watch::Receiver<Option<AdbBridgeStatus>> {
+        self.adb_bridge.subscribe()
+    }
+
+    /// True once the connected phone advertised both bridge capability bits.
+    pub fn peer_supports_adb_bridge(&self) -> bool {
+        self.peer_info().and_then(|i| i.features).is_some_and(|f| f.supports_adb_bridge())
+    }
+
+    async fn adb_bridge_call(&self, method: &str, body: Vec<u8>) -> Result<AdbBridgeStatus, TransportError> {
+        let resp = self.call(method, body).await?;
+        if resp.status != conduit_protocol::rpc::STATUS_OK {
+            return Err(TransportError::Remote(resp.status));
+        }
+        let status = AdbBridgeStatus::decode(&resp.body)?;
+        self.adb_bridge.send_replace(Some(status));
+        Ok(status)
+    }
+
+    /// The phone's `wireless_scrcpy_enabled` switch. Off also forgets the armed port.
+    pub async fn adb_bridge_set_enabled(&self, enabled: bool) -> Result<AdbBridgeStatus, TransportError> {
+        self.adb_bridge_call(METHOD_ADB_BRIDGE_SET_ENABLED, encode_set_enabled(enabled)).await
+    }
+
+    /// Stores the `adb tcpip` port the phone forwards to. `Remote(409)` while the switch is off.
+    pub async fn adb_bridge_arm(&self, port: u16) -> Result<AdbBridgeStatus, TransportError> {
+        self.adb_bridge_call(METHOD_ADB_BRIDGE_ARM, encode_arm(port)?).await
+    }
+
+    /// Forgets the armed port; the phone closes every bridge session.
+    pub async fn adb_bridge_disarm(&self) -> Result<AdbBridgeStatus, TransportError> {
+        self.adb_bridge_call(METHOD_ADB_BRIDGE_DISARM, Vec::new()).await
+    }
+
+    /// Starts a loopback bridge to the phone on the current LAN route. Must run inside the
+    /// runtime that should own the bridge tasks.
+    pub async fn start_adb_bridge(&self) -> Result<BridgeHandle, BridgeError> {
+        let Some(TransportRoute::LanTcp { host, port }) = self.active_route() else {
+            return Err(BridgeError::NotOnLan);
+        };
+        if !self.peer_supports_adb_bridge() {
+            return Err(BridgeError::Unsupported);
+        }
+        start(BridgeConfig::new(self.secret.as_ref().clone(), SocketAddr::new(host, port))).await
+    }
 }
 
 #[cfg(test)]

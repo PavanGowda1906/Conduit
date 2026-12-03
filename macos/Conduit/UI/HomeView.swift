@@ -285,7 +285,7 @@ struct HomeView: View {
                 ) {
                     toggleScrcpy(.desktop, ScrcpyConfig(mode: .desktop(env.scrcpy.desktopOptions), windowTitle: "Conduit — PC Mode"))
                 }
-                .disabled(!pcRunning && env.streamRoute != .usbScrcpy)
+                .disabled(!pcRunning && !env.streamRoute.isScrcpy)
 
                 PixelQuickTile(
                     title: "Phone Camera",
@@ -896,7 +896,8 @@ struct HomeView: View {
         return true
     }
 
-    /// `USB scrcpy` / `Encrypted Wi-Fi H.264`, or what the live wireless stream is doing.
+    /// The active route (`USB scrcpy`, `Encrypted Wi-Fi scrcpy`, `Encrypted Wi-Fi H.264`), or
+    /// what the live wireless stream is doing.
     private func streamSubtitle(running: Bool, wireless: Bool) -> String {
         if wireless {
             switch env.wireless.phase {
@@ -906,14 +907,15 @@ struct HomeView: View {
             case .idle: break
             }
         }
-        if running { return "USB scrcpy · live" }
+        if running { return "\(env.streamRoute.subtitle) · live" }
         return env.streamRoute.subtitle
     }
 
     private var pcModeSubtitle: String {
         switch env.streamRoute {
-        case .usbScrcpy: return "USB only · desktop window"
-        case .wirelessH264: return "USB only · connect a cable"
+        case .usbScrcpy: return "USB · desktop window"
+        case .bridgeScrcpy: return "Encrypted Wi-Fi · desktop window"
+        case .wirelessH264: return "Arm Wireless scrcpy, or connect a cable"
         case .unavailable(let why): return why
         }
     }

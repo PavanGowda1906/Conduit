@@ -256,14 +256,23 @@ final class TunnelModel {
     /// network the Mac is actually connected to; a saved address from another network is just gone.
     private func describeCurrent(_ p: ConnectionProblem) -> String {
         guard p == .localNetworkBlocked else { return Self.describe(p, mode: transportMode) }
-        let hosts = lanEndpointHosts
-        let reachable = hosts.filter { LanHostInspector.interface(reaching: $0) != nil }
-        if localNetworkDenied() || !reachable.isEmpty {
+        if localNetworkBlocked {
             return Self.describe(.localNetworkBlocked, mode: transportMode)
                 + " This copy of Conduit is at \(Bundle.main.bundleURL.path)."
         }
+        let hosts = lanEndpointHosts
         let list = hosts.isEmpty ? "none" : hosts.joined(separator: ", ")
         return "Your phone's saved address (\(list)) isn't on the network this Mac is using. Join the phone's hotspot or Wi-Fi, or Pair via QR again."
+    }
+
+    /// macOS Local Network privacy is refusing the phone: the dial failed with `EHOSTUNREACH`
+    /// (or `ENETUNREACH` / `EPERM`) to an address on a network this Mac is connected to, or
+    /// Bonjour reported a policy denial. Drives the "Local Network access denied" banners, so a
+    /// blocked app explains itself instead of sitting on "Connecting…".
+    var localNetworkBlocked: Bool {
+        if localNetworkDenied() { return true }
+        guard connectionProblem == .localNetworkBlocked else { return false }
+        return lanEndpointHosts.contains { LanHostInspector.interface(reaching: $0) != nil }
     }
 
     static func describe(_ p: ConnectionProblem, mode: TransportMode) -> String {

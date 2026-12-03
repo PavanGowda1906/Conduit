@@ -1,4 +1,5 @@
 import AppKit
+import ConduitHelpers
 import ConduitScrcpy
 import Foundation
 
@@ -194,6 +195,11 @@ final class ScrcpySessionManager {
         return !s.stopping
     }
 
+    /// Any scrcpy window is open or opening: activity for Wireless scrcpy's idle auto-disarm.
+    var hasActiveSessions: Bool {
+        launching.values.contains(false) || sessions.values.contains { !$0.stopping }
+    }
+
     /// Rotates the live camera preview in place. `steps` is signed (positive is clockwise).
     /// Returns false when the running scrcpy is not the patched bundled client.
     @discardableResult
@@ -214,8 +220,12 @@ final class ScrcpySessionManager {
         guard let scrcpyPath else { throw LaunchError.scrcpyNotFound }
         var config = requested
         // Target the Conduit phone explicitly; with another adb device attached scrcpy would
-        // otherwise refuse to start ("multiple ADB devices").
-        if config.serial == nil { config.serial = AdbTarget.shared.serial }
+        // otherwise refuse to start ("multiple ADB devices"). USB first, then the Wi-Fi bridge.
+        if config.serial == nil { config.serial = AdbTarget.shared.streamingSerial }
+        // Over the encrypted bridge: jitter buffer, HID keyboard, gentler default picture.
+        if let serial = config.serial, WirelessScrcpy.isBridgeSerial(serial), config.wifiTuning == nil {
+            config = config.tunedForBridge()
+        }
         guard sessions[key] == nil, launching[key] == nil else { return }
         let args: [String]
         do {

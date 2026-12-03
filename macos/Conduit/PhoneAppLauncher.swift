@@ -13,7 +13,7 @@ enum PhoneAppLauncher {
             switch self {
             case .invalidPackage: return "Invalid app identifier"
             case .adbNotFound: return "adb not found"
-            case .failed(let code): return "Couldn't open the app on the phone. It needs a USB adb connection (adb status \(code))"
+            case .failed(let code): return "Couldn't open the app on the phone. It needs USB or Wireless scrcpy (adb status \(code))"
             }
         }
     }
@@ -36,7 +36,7 @@ enum PhoneAppLauncher {
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: adbPath)
-                p.arguments = AdbTarget.shared.selector + ["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"]
+                p.arguments = AdbTarget.shared.streamingSelector + ["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"]
                 p.standardInput = FileHandle.nullDevice
                 p.standardOutput = FileHandle.nullDevice
                 p.standardError = FileHandle.nullDevice

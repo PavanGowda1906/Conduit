@@ -8,7 +8,7 @@ use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_f
 use crate::media::MediaQueue;
 use crate::state::{Backoff, ConnectionState};
 use conduit_protocol::{
-    is_allowed_lan_ip, new_nonce, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo,
+    is_allowed_lan_ip, new_nonce, AdbBridgeStatus, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo,
     ProtocolError, Push, RpcRequest, RpcResponse, SessionCipher, MAX_PAYLOAD, METHOD_SYS_HELLO,
 };
 use std::collections::{HashMap, HashSet};
@@ -92,6 +92,11 @@ pub struct TransportHandle {
     pub(crate) clip: Arc<ClipboardShared>,
     /// Phone -> Mac video, filled by the session reader without ever blocking it.
     media: Arc<MediaQueue>,
+    /// The session secret, for the separate `AdbBridge` sessions. Never logged or exposed.
+    pub(crate) secret: Arc<Vec<u8>>,
+    /// Latest known phone bridge status: from `sys.hello`, `adb.bridge.state` pushes and
+    /// `adb.bridge.*` replies. `None` until a phone that supports the bridge has said hello.
+    pub(crate) adb_bridge: Arc<watch::Sender<Option<AdbBridgeStatus>>>,
 }
 
 impl TransportHandle {
@@ -131,6 +136,9 @@ impl TransportHandle {
         let (error_tx, error_rx) = watch::channel(None);
         let (screenshot_tx, _screenshot_rx) = watch::channel(false);
         let media = Arc::new(MediaQueue::default());
+        let secret = Arc::new(config.secret.clone());
+        let adb_bridge = Arc::new(watch::channel(None).0);
+        crate::bridge::track_status(peer_rx.clone(), push_tx.subscribe(), Arc::clone(&adb_bridge));
         let shared = Shared {
             media: Arc::clone(&media),
             config,
@@ -166,6 +174,8 @@ impl TransportHandle {
             screenshot_enabled: screenshot_tx,
             clip,
             media,
+            secret,
+            adb_bridge,
         }
     }
 
@@ -808,18 +818,37 @@ async fn race_lan(
             Ok::<_, TransportError>((stream, TransportRoute::LanTcp { host: ep.host, port: ep.port }))
         });
     }
-    let mut last_err = TransportError::Io(std::io::ErrorKind::AddrNotAvailable);
+    let mut best: Option<TransportError> = None;
     while let Some(joined) = set.join_next().await {
         match joined {
             Ok(Ok(won)) => {
                 set.abort_all();
                 return Ok(won);
             }
-            Ok(Err(e)) => last_err = e,
+            Ok(Err(e)) => {
+                if best.as_ref().is_none_or(|b| lan_error_rank(&e) >= lan_error_rank(b)) {
+                    best = Some(e);
+                }
+            }
             Err(_) => {}
         }
     }
-    Err(last_err)
+    Err(best.unwrap_or(TransportError::Io(std::io::ErrorKind::AddrNotAvailable)))
+}
+
+/// How much a failed LAN dial explains, so racing several endpoints reports the most telling
+/// failure instead of whichever finished last. A blocked route (`EHOSTUNREACH`,
+/// `ENETUNREACH`, `EPERM`: how macOS Local Network privacy refuses a private address) beats a
+/// refusal, which beats a timeout. Otherwise a stale address timing out would hide the one
+/// error that tells the user what to fix.
+fn lan_error_rank(e: &TransportError) -> u8 {
+    use std::io::ErrorKind as K;
+    match e {
+        TransportError::Io(K::HostUnreachable | K::NetworkUnreachable | K::PermissionDenied) => 3,
+        TransportError::Io(K::ConnectionRefused) => 2,
+        TransportError::Timeout | TransportError::Io(K::TimedOut) => 1,
+        _ => 0,
+    }
 }
 
 async fn client_handshake(
@@ -879,6 +908,45 @@ mod race_tests {
         assert_eq!(
             race_lan(Vec::new(), Duration::from_secs(1)).await.err(),
             Some(TransportError::Io(std::io::ErrorKind::AddrNotAvailable))
+        );
+    }
+
+    /// The Local Network privacy signal must survive a stale endpoint that merely timed out.
+    #[test]
+    fn a_blocked_route_outranks_refusals_and_timeouts() {
+        use std::io::ErrorKind as K;
+        let blocked = TransportError::Io(K::HostUnreachable);
+        for weaker in [
+            TransportError::Timeout,
+            TransportError::Io(K::TimedOut),
+            TransportError::Io(K::ConnectionRefused),
+            TransportError::Io(K::AddrNotAvailable),
+            TransportError::Closed,
+        ] {
+            assert!(lan_error_rank(&blocked) > lan_error_rank(&weaker), "{weaker:?}");
+        }
+        assert_eq!(lan_error_rank(&TransportError::Io(K::NetworkUnreachable)), lan_error_rank(&blocked));
+        assert_eq!(lan_error_rank(&TransportError::Io(K::PermissionDenied)), lan_error_rank(&blocked));
+        assert!(lan_error_rank(&TransportError::Io(K::ConnectionRefused)) > lan_error_rank(&TransportError::Timeout));
+    }
+
+    /// A timeout finishing last no longer hides a refusal that finished first.
+    #[tokio::test]
+    async fn racing_reports_the_most_telling_failure() {
+        let dead = closed_port().await;
+        // 192.0.2.1 (TEST-NET-1) never answers, so it times out after the refusal.
+        let blackhole = LanEndpoint { host: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), port: 9 };
+        let err = race_lan(vec![ep(dead), blackhole], Duration::from_millis(400)).await.err();
+        assert!(
+            matches!(
+                err,
+                Some(TransportError::Io(
+                    std::io::ErrorKind::ConnectionRefused
+                        | std::io::ErrorKind::HostUnreachable
+                        | std::io::ErrorKind::NetworkUnreachable
+                ))
+            ),
+            "expected the refusal (or a blocked route), got {err:?}"
         );
     }
 }

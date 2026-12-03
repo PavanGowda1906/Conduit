@@ -140,25 +140,41 @@ public struct VideoGeometry: Equatable, Sendable {
     }
 }
 
-/// Which pipeline a Mirror / Camera click uses.
+/// Which pipeline a Mirror / Camera click uses, in priority order.
 public enum PhoneStreamRoute: Equatable, Sendable {
     /// scrcpy over adb (USB attached): lowest latency, PC Mode virtual displays.
     case usbScrcpy
-    /// Native H.264 through the encrypted Protocol v3 tunnel (Wi-Fi, no adb device).
+    /// Stock scrcpy over Wi-Fi through the encrypted ADB bridge: full USB parity.
+    case bridgeScrcpy
+    /// Native H.264 through the encrypted Protocol v3 tunnel (Wi-Fi, no adb device). The fallback
+    /// after a phone restart, before the cable has re-armed Wireless scrcpy.
     case wirelessH264
     case unavailable(String)
 
-    public static func choose(tunnelActive: Bool, wifiRoute: Bool, usbAdbAttached: Bool, scrcpyAvailable: Bool) -> PhoneStreamRoute {
+    public static func choose(
+        tunnelActive: Bool,
+        wifiRoute: Bool,
+        usbAdbAttached: Bool,
+        scrcpyAvailable: Bool,
+        bridgeReady: Bool = false
+    ) -> PhoneStreamRoute {
         if usbAdbAttached || (tunnelActive && !wifiRoute) {
             return scrcpyAvailable ? .usbScrcpy : .unavailable("scrcpy missing")
         }
+        if tunnelActive && wifiRoute && bridgeReady && scrcpyAvailable { return .bridgeScrcpy }
         if tunnelActive && wifiRoute { return .wirelessH264 }
         return .unavailable("Connect your phone")
+    }
+
+    /// Runs stock scrcpy (USB or bridge), so PC Mode and App Windows work.
+    public var isScrcpy: Bool {
+        self == .usbScrcpy || self == .bridgeScrcpy
     }
 
     public var subtitle: String {
         switch self {
         case .usbScrcpy: return "USB scrcpy"
+        case .bridgeScrcpy: return "Encrypted Wi-Fi scrcpy"
         case .wirelessH264: return "Encrypted Wi-Fi H.264"
         case .unavailable(let why): return why
         }
