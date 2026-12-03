@@ -765,7 +765,10 @@ impl Shared {
             }
             // Consumed by the reader task; never reaches the control loop.
             FrameKind::Media => Ok(()),
-            FrameKind::AuthHello
+            // Bridge streams belong to an `AdbBridge` session only. Seeing one here means the
+            // phone crossed the roles, so fail the control session closed rather than pump bytes.
+            FrameKind::Stream
+            | FrameKind::AuthHello
             | FrameKind::AuthChallenge
             | FrameKind::AuthOk
             | FrameKind::AuthErr

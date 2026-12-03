@@ -1,10 +1,10 @@
 //! Mutual challenge-response session auth with ephemeral P-256 ECDH Perfect Forward Secrecy (v3).
 //!
 //! ```text
-//! client -> AUTH_HELLO       { version:u8(3) || client_nonce[16] || client_pub[65] }
+//! client -> AUTH_HELLO       { version:u8(3) || client_nonce[16] || client_pub[65] || role:u8? }
 //! server -> AUTH_CHALLENGE   { server_nonce[16] || server_pub[65] }
-//! client -> AUTH_HELLO|PROOF { HMAC(secret, "conduit-v3-c2s" || cn || sn || client_pub || server_pub) }
-//! server -> AUTH_OK          { HMAC(secret, "conduit-v3-s2c" || cn || sn || client_pub || server_pub) }
+//! client -> AUTH_HELLO|PROOF { HMAC(secret, "conduit-v3-c2s" || cn || sn || client_pub || server_pub || role?) }
+//! server -> AUTH_OK          { HMAC(secret, "conduit-v3-s2c" || cn || sn || client_pub || server_pub || role?) }
 //!                            (or AUTH_ERR { code:u8 })
 //! ```
 //!
@@ -12,6 +12,11 @@
 //! The session secret never crosses the wire; both sides prove possession of it bound to the
 //! full handshake transcript and derive forward-secret AEAD directional keys from
 //! `IKM = session_key || ecdh_shared_secret`.
+//!
+//! The trailing role byte is optional and selects what the session is for ([`SessionRole`]).
+//! When it is absent the transcript is byte-identical to the original v3 handshake, so a peer
+//! that predates roles interoperates unchanged. When it is present it is folded into both
+//! proofs, so a role cannot be stripped, added or flipped in flight without failing auth.
 
 use crate::aead::{derive_session_keys, Role, SessionCipher};
 use crate::ecdh::{validate_public_key_bytes, zeroize_bytes, EphemeralKeypair, PUB_KEY_LEN};
@@ -51,6 +56,36 @@ pub fn new_nonce() -> Result<[u8; NONCE_LEN], ProtocolError> {
     Ok(n)
 }
 
+/// What a client session is for, declared in the optional `AUTH_HELLO` role byte.
+///
+/// `Control` sessions carry RPCs, pushes, telemetry and media. `AdbBridge` sessions carry only
+/// [`FrameKind::Stream`](crate::FrameKind::Stream) frames for the encrypted ADB bridge, so the
+/// phone can keep them separate from the single live control session and bulk bridge traffic
+/// never delays control heartbeats.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum SessionRole {
+    #[default]
+    Control = 0,
+    AdbBridge = 1,
+}
+
+impl SessionRole {
+    /// Strict: only `0` and `1` are accepted. Any other byte is rejected rather than
+    /// treated as `Control`, so an unknown role can never be silently downgraded.
+    pub fn from_code(code: u8) -> Result<Self, ProtocolError> {
+        match code {
+            0 => Ok(Self::Control),
+            1 => Ok(Self::AdbBridge),
+            other => Err(ProtocolError::InvalidSessionRole(other)),
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+}
+
 fn mac(
     secret: &[u8],
     ctx: &[u8],
@@ -58,6 +93,7 @@ fn mac(
     sn: &[u8; NONCE_LEN],
     client_pub: &[u8; PUB_KEY_LEN],
     server_pub: &[u8; PUB_KEY_LEN],
+    role: Option<SessionRole>,
 ) -> Result<HmacSha256, ProtocolError> {
     let mut m = HmacSha256::new_from_slice(secret)
         .map_err(|_| ProtocolError::Malformed("invalid session secret"))?;
@@ -66,6 +102,10 @@ fn mac(
     m.update(sn);
     m.update(client_pub);
     m.update(server_pub);
+    // Absent role keeps the transcript byte-identical to the pre-role v3 handshake.
+    if let Some(role) = role {
+        m.update(&[role.code()]);
+    }
     Ok(m)
 }
 
@@ -76,7 +116,18 @@ pub fn client_proof(
     client_pub: &[u8; PUB_KEY_LEN],
     server_pub: &[u8; PUB_KEY_LEN],
 ) -> Result<[u8; MAC_LEN], ProtocolError> {
-    Ok(mac(secret, CTX_C2S, cn, sn, client_pub, server_pub)?
+    client_proof_with_role(secret, cn, sn, client_pub, server_pub, None)
+}
+
+pub fn client_proof_with_role(
+    secret: &[u8],
+    cn: &[u8; NONCE_LEN],
+    sn: &[u8; NONCE_LEN],
+    client_pub: &[u8; PUB_KEY_LEN],
+    server_pub: &[u8; PUB_KEY_LEN],
+    role: Option<SessionRole>,
+) -> Result<[u8; MAC_LEN], ProtocolError> {
+    Ok(mac(secret, CTX_C2S, cn, sn, client_pub, server_pub, role)?
         .finalize()
         .into_bytes()
         .into())
@@ -89,7 +140,18 @@ pub fn server_proof(
     client_pub: &[u8; PUB_KEY_LEN],
     server_pub: &[u8; PUB_KEY_LEN],
 ) -> Result<[u8; MAC_LEN], ProtocolError> {
-    Ok(mac(secret, CTX_S2C, cn, sn, client_pub, server_pub)?
+    server_proof_with_role(secret, cn, sn, client_pub, server_pub, None)
+}
+
+pub fn server_proof_with_role(
+    secret: &[u8],
+    cn: &[u8; NONCE_LEN],
+    sn: &[u8; NONCE_LEN],
+    client_pub: &[u8; PUB_KEY_LEN],
+    server_pub: &[u8; PUB_KEY_LEN],
+    role: Option<SessionRole>,
+) -> Result<[u8; MAC_LEN], ProtocolError> {
+    Ok(mac(secret, CTX_S2C, cn, sn, client_pub, server_pub, role)?
         .finalize()
         .into_bytes()
         .into())
@@ -132,26 +194,44 @@ pub struct ClientHandshake {
     ephemeral: EphemeralKeypair,
     client_pub: [u8; PUB_KEY_LEN],
     server_pub: Option<[u8; PUB_KEY_LEN]>,
+    /// `None` sends no role byte and keeps the original v3 transcript.
+    role: Option<SessionRole>,
 }
 
 impl ClientHandshake {
-    /// Returns the state machine and the `AUTH_HELLO` frame to send.
+    /// Returns the state machine and the `AUTH_HELLO` frame to send. Sends no role byte, so the
+    /// bytes are identical to the pre-role v3 handshake and any paired phone accepts them.
     pub fn start(secret: &[u8], nonce: [u8; NONCE_LEN]) -> Result<(Self, Frame), ProtocolError> {
         let ephemeral = EphemeralKeypair::generate()?;
-        Self::start_with_keypair(secret, nonce, ephemeral)
+        Self::start_with_keypair(secret, nonce, ephemeral, None)
+    }
+
+    /// Declares `role` in `AUTH_HELLO` and binds it into both proofs. Only use this against a
+    /// phone known to understand roles; older builds reject the extra byte as malformed.
+    pub fn start_with_role(
+        secret: &[u8],
+        nonce: [u8; NONCE_LEN],
+        role: SessionRole,
+    ) -> Result<(Self, Frame), ProtocolError> {
+        let ephemeral = EphemeralKeypair::generate()?;
+        Self::start_with_keypair(secret, nonce, ephemeral, Some(role))
     }
 
     pub(crate) fn start_with_keypair(
         secret: &[u8],
         nonce: [u8; NONCE_LEN],
         ephemeral: EphemeralKeypair,
+        role: Option<SessionRole>,
     ) -> Result<(Self, Frame), ProtocolError> {
         check_secret(secret)?;
         let client_pub = *ephemeral.public_key_bytes();
-        let mut payload = Vec::with_capacity(1 + NONCE_LEN + PUB_KEY_LEN);
+        let mut payload = Vec::with_capacity(1 + NONCE_LEN + PUB_KEY_LEN + 1);
         payload.push(PROTOCOL_VERSION);
         payload.extend_from_slice(&nonce);
         payload.extend_from_slice(&client_pub);
+        if let Some(role) = role {
+            payload.push(role.code());
+        }
         let hs = Self {
             secret: secret.to_vec(),
             cn: nonce,
@@ -159,8 +239,14 @@ impl ClientHandshake {
             ephemeral,
             client_pub,
             server_pub: None,
+            role,
         };
         Ok((hs, Frame::new(FrameKind::AuthHello, 0, payload)))
+    }
+
+    /// The role this client declared, defaulting to [`SessionRole::Control`].
+    pub fn role(&self) -> SessionRole {
+        self.role.unwrap_or_default()
     }
 
     pub fn on_challenge(&mut self, frame: &Frame) -> Result<Frame, ProtocolError> {
@@ -172,7 +258,14 @@ impl ClientHandshake {
         let server_pub = validate_public_key_bytes(&raw_server_pub)?;
         self.sn = Some(sn);
         self.server_pub = Some(server_pub);
-        let proof = client_proof(&self.secret, &self.cn, &sn, &self.client_pub, &server_pub)?;
+        let proof = client_proof_with_role(
+            &self.secret,
+            &self.cn,
+            &sn,
+            &self.client_pub,
+            &server_pub,
+            self.role,
+        )?;
         Ok(Frame::new(FrameKind::AuthHello, 0, proof.to_vec()).with_flags(FLAG_PROOF))
     }
 
@@ -183,7 +276,7 @@ impl ClientHandshake {
         let server_pub = self.server_pub.ok_or(ProtocolError::UnexpectedFrame)?;
         let got = <[u8; MAC_LEN]>::try_from(frame.payload.as_slice())
             .map_err(|_| ProtocolError::Malformed("bad AUTH_OK length"))?;
-        mac(&self.secret, CTX_S2C, &self.cn, &sn, &self.client_pub, &server_pub)?
+        mac(&self.secret, CTX_S2C, &self.cn, &sn, &self.client_pub, &server_pub, self.role)?
             .verify_slice(&got)
             .map_err(|_| ProtocolError::AuthFailed)?;
         let shared = Zeroizing::new(self.ephemeral.diffie_hellman(&server_pub)?);
@@ -209,6 +302,8 @@ pub struct ServerHandshake {
     ephemeral: EphemeralKeypair,
     server_pub: [u8; PUB_KEY_LEN],
     client_pub: Option<[u8; PUB_KEY_LEN]>,
+    /// Exactly what the client sent: `None` when no role byte was present.
+    role: Option<SessionRole>,
 }
 
 impl ServerHandshake {
@@ -231,7 +326,14 @@ impl ServerHandshake {
             ephemeral,
             server_pub,
             client_pub: None,
+            role: None,
         })
+    }
+
+    /// The role the client declared, defaulting to [`SessionRole::Control`] when absent.
+    /// Only meaningful after [`ServerHandshake::on_hello`] has succeeded.
+    pub fn role(&self) -> SessionRole {
+        self.role.unwrap_or_default()
     }
 
     pub fn on_hello(&mut self, frame: &Frame) -> Result<Frame, ProtocolError> {
@@ -245,10 +347,17 @@ impl ServerHandshake {
         }
         let cn = r.array::<NONCE_LEN>()?;
         let raw_client_pub = r.array::<PUB_KEY_LEN>()?;
-        r.finish()?;
+        // Optional trailing role byte. Absent is Control on the pre-role transcript; present is
+        // strictly validated, and anything longer than one byte is malformed.
+        let role = match r.rest() {
+            [] => None,
+            [code] => Some(SessionRole::from_code(*code)?),
+            _ => return Err(ProtocolError::Malformed("trailing bytes")),
+        };
         let client_pub = validate_public_key_bytes(&raw_client_pub)?;
         self.cn = Some(cn);
         self.client_pub = Some(client_pub);
+        self.role = role;
         let mut challenge = Vec::with_capacity(NONCE_LEN + PUB_KEY_LEN);
         challenge.extend_from_slice(&self.sn);
         challenge.extend_from_slice(&self.server_pub);
@@ -265,10 +374,17 @@ impl ServerHandshake {
         let client_pub = self.client_pub.ok_or(ProtocolError::UnexpectedFrame)?;
         let got = <[u8; MAC_LEN]>::try_from(frame.payload.as_slice())
             .map_err(|_| ProtocolError::Malformed("bad proof length"))?;
-        mac(&self.secret, CTX_C2S, &cn, &self.sn, &client_pub, &self.server_pub)?
+        mac(&self.secret, CTX_C2S, &cn, &self.sn, &client_pub, &self.server_pub, self.role)?
             .verify_slice(&got)
             .map_err(|_| ProtocolError::AuthFailed)?;
-        let ok = server_proof(&self.secret, &cn, &self.sn, &client_pub, &self.server_pub)?;
+        let ok = server_proof_with_role(
+            &self.secret,
+            &cn,
+            &self.sn,
+            &client_pub,
+            &self.server_pub,
+            self.role,
+        )?;
         let shared = Zeroizing::new(self.ephemeral.diffie_hellman(&client_pub)?);
         let cipher = derive_session_keys(&self.secret, &shared, &cn, &self.sn, Role::Server)?;
         Ok((Frame::new(FrameKind::AuthOk, 0, ok.to_vec()), cipher))
@@ -376,6 +492,91 @@ mod tests {
         let fake = Frame::new(FrameKind::AuthOk, 0, vec![0; MAC_LEN]);
         assert!(s.on_proof(&proof).is_err());
         assert!(matches!(c.on_ok(&fake), Err(ProtocolError::AuthFailed)));
+    }
+
+    #[test]
+    fn absent_role_keeps_the_pre_role_v3_hello_bytes_and_means_control() {
+        let (_, plain) = ClientHandshake::start(SECRET, CN).unwrap();
+        assert_eq!(plain.payload.len(), 1 + NONCE_LEN + PUB_KEY_LEN);
+        let mut s = ServerHandshake::new(SECRET, SN).unwrap();
+        s.on_hello(&plain).unwrap();
+        assert_eq!(s.role(), SessionRole::Control);
+    }
+
+    #[test]
+    fn declared_role_round_trips_and_is_bound_into_both_proofs() {
+        for role in [SessionRole::Control, SessionRole::AdbBridge] {
+            let (mut c, hello) = ClientHandshake::start_with_role(SECRET, CN, role).unwrap();
+            assert_eq!(hello.payload.len(), 1 + NONCE_LEN + PUB_KEY_LEN + 1);
+            assert_eq!(*hello.payload.last().unwrap(), role.code());
+            let mut s = ServerHandshake::new(SECRET, SN).unwrap();
+            let challenge = s.on_hello(&hello).unwrap();
+            assert_eq!(s.role(), role);
+            assert_eq!(c.role(), role);
+            let proof = c.on_challenge(&challenge).unwrap();
+            let (ok, _) = s.on_proof(&proof).unwrap();
+            // Both proofs verify only because both sides folded the same role byte in.
+            c.on_ok(&ok).unwrap();
+        }
+    }
+
+    /// An explicit `Control` byte and an absent byte are different transcripts, so a stripped or
+    /// injected role byte fails authentication instead of silently downgrading the session.
+    #[test]
+    fn role_byte_cannot_be_stripped_or_injected() {
+        let (mut c, hello) = ClientHandshake::start_with_role(SECRET, CN, SessionRole::AdbBridge).unwrap();
+        let mut stripped = hello.clone();
+        stripped.payload.pop();
+        let mut s = ServerHandshake::new(SECRET, SN).unwrap();
+        let challenge = s.on_hello(&stripped).unwrap();
+        assert_eq!(s.role(), SessionRole::Control);
+        let proof = c.on_challenge(&challenge).unwrap();
+        assert!(matches!(s.on_proof(&proof), Err(ProtocolError::AuthFailed)));
+
+        let (mut c2, plain) = ClientHandshake::start(SECRET, CN).unwrap();
+        let mut injected = plain;
+        injected.payload.push(SessionRole::AdbBridge.code());
+        let mut s2 = ServerHandshake::new(SECRET, SN).unwrap();
+        let challenge2 = s2.on_hello(&injected).unwrap();
+        let proof2 = c2.on_challenge(&challenge2).unwrap();
+        assert!(matches!(s2.on_proof(&proof2), Err(ProtocolError::AuthFailed)));
+    }
+
+    #[test]
+    fn unknown_role_byte_is_rejected_not_defaulted() {
+        for code in [2u8, 3, 0x7F, 0xFF] {
+            let (_, hello) = ClientHandshake::start(SECRET, CN).unwrap();
+            let mut tampered = hello;
+            tampered.payload.push(code);
+            let mut s = ServerHandshake::new(SECRET, SN).unwrap();
+            assert_eq!(
+                s.on_hello(&tampered),
+                Err(ProtocolError::InvalidSessionRole(code)),
+                "role {code} must be rejected"
+            );
+            assert_eq!(
+                ServerHandshake::reject_frame(&ProtocolError::InvalidSessionRole(code)).payload,
+                vec![AuthErrorCode::Malformed as u8]
+            );
+        }
+    }
+
+    #[test]
+    fn more_than_one_trailing_byte_is_malformed() {
+        let (_, hello) = ClientHandshake::start(SECRET, CN).unwrap();
+        let mut tampered = hello;
+        tampered.payload.extend_from_slice(&[0, 0]);
+        let mut s = ServerHandshake::new(SECRET, SN).unwrap();
+        assert_eq!(s.on_hello(&tampered), Err(ProtocolError::Malformed("trailing bytes")));
+    }
+
+    #[test]
+    fn session_role_codes_are_stable() {
+        assert_eq!(SessionRole::Control.code(), 0);
+        assert_eq!(SessionRole::AdbBridge.code(), 1);
+        assert_eq!(SessionRole::from_code(0), Ok(SessionRole::Control));
+        assert_eq!(SessionRole::from_code(1), Ok(SessionRole::AdbBridge));
+        assert_eq!(SessionRole::default(), SessionRole::Control);
     }
 
     #[test]
@@ -504,7 +705,7 @@ mod tests {
 
         let c_kp = EphemeralKeypair::from_scalar_bytes(&[0x11; 32]).unwrap();
         let s_kp = EphemeralKeypair::from_scalar_bytes(&[0x22; 32]).unwrap();
-        let (mut c, hello) = ClientHandshake::start_with_keypair(&key, cn, c_kp).unwrap();
+        let (mut c, hello) = ClientHandshake::start_with_keypair(&key, cn, c_kp, None).unwrap();
         let mut s = ServerHandshake::new_with_keypair(&key, sn, s_kp).unwrap();
 
         assert_eq!(&hello.payload[1 + NONCE_LEN..], &client_pub);

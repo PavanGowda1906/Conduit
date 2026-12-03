@@ -17,6 +17,7 @@ pub mod notif;
 pub mod pairing;
 pub mod rpc;
 pub mod share;
+pub mod stream;
 pub mod vfs;
 mod wire;
 
@@ -28,7 +29,7 @@ pub use aead::{
     FLAG_ENCRYPTED,
 };
 pub use auth::{
-    new_nonce, AuthErrorCode, ClientHandshake, ServerHandshake, MAC_LEN, NONCE_LEN,
+    new_nonce, AuthErrorCode, ClientHandshake, ServerHandshake, SessionRole, MAC_LEN, NONCE_LEN,
     PROTOCOL_VERSION,
 };
 pub use ecdh::{PUB_KEY_LEN, SHARED_SECRET_LEN};
@@ -65,4 +66,8 @@ pub use media::{
     CameraConfig, CameraLens, CameraUpdate, InputEvent, InputKind, MediaChunk, MediaKind, MediaPhase, StreamState,
     MediaStopReason, MirrorConfig, StartReply, MAX_MEDIA_AU_BYTES, MEDIA_FLAG_CONFIG, MEDIA_FLAG_EOS, MEDIA_FLAG_KEY,
     MEDIA_HEADER_LEN, ROTATION_FOLLOW_GRAVITY,
+};
+pub use stream::{
+    StreamCloseReason, StreamMessage, StreamOp, INITIAL_STREAM_WINDOW, MAX_STREAM_CHUNK,
+    MIN_STREAM_ID,
 };

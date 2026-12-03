@@ -29,6 +29,9 @@ pub enum FrameKind {
     PairErr = 14,
     /// Phone -> Mac H.264 access unit (`media::MediaChunk`), sealed like every post-auth frame.
     Media = 15,
+    /// Lossless bidirectional byte stream (`stream::StreamMessage`) for the encrypted ADB bridge.
+    /// Unlike [`FrameKind::Media`] these frames are never dropped; flow is paced by credits.
+    Stream = 16,
 }
 
 impl TryFrom<u8> for FrameKind {
@@ -50,6 +53,7 @@ impl TryFrom<u8> for FrameKind {
             13 => Self::PairOk,
             14 => Self::PairErr,
             15 => Self::Media,
+            16 => Self::Stream,
             other => return Err(ProtocolError::UnknownKind(other)),
         })
     }

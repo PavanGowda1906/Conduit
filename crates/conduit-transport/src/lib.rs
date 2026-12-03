@@ -4,6 +4,7 @@
 //! with Protocol v3 PFS + ChaCha20-Poly1305 encryption when USB is unavailable.
 
 pub mod apps_camera;
+pub mod bridge;
 mod clipboard;
 pub mod handoff;
 mod config;
@@ -22,6 +23,10 @@ pub use clipboard::{
     LaunchFuture, ShellClipboardWatcher, WatcherError, AGENT_CLASS,
 };
 pub use config::{LanEndpoint, TransportConfig, TransportMode, TransportRoute};
+pub use bridge::{
+    bind_loopback_listener, is_reserved_local_port, BridgeConfig, BridgeError, BridgeHandle,
+    RecvWindow, SendWindow,
+};
 pub use error::TransportError;
 pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
 pub use manager::TransportHandle;

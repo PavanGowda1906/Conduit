@@ -20,7 +20,9 @@ enum class FrameKind(val code: Int) {
     Ping(5), Pong(6), RpcRequest(7), RpcResponse(8), Push(9),
     PairHello(10), PairChallenge(11), PairConfirm(12), PairOk(13), PairErr(14),
     /** Phone -> Mac H.264 access unit (`MediaWire`), sealed like every post-auth frame. */
-    Media(15);
+    Media(15),
+    /** Lossless bidirectional ADB bridge bytes (`StreamWire`); never dropped, paced by credits. */
+    Stream(16);
 
     companion object {
         fun fromCode(code: Int): FrameKind =
@@ -173,6 +175,7 @@ object Auth {
         sn: ByteArray,
         clientPub: ByteArray,
         serverPub: ByteArray,
+        role: SessionRole?,
     ): ByteArray {
         val m = Mac.getInstance("HmacSHA256")
         m.init(SecretKeySpec(secret, "HmacSHA256"))
@@ -181,6 +184,8 @@ object Auth {
         m.update(sn)
         m.update(clientPub)
         m.update(serverPub)
+        // Absent role keeps the transcript byte-identical to the pre-role v3 handshake.
+        if (role != null) m.update(byteArrayOf(role.code.toByte()))
         return m.doFinal()
     }
 
@@ -190,7 +195,8 @@ object Auth {
         sn: ByteArray,
         clientPub: ByteArray,
         serverPub: ByteArray,
-    ) = mac(secret, CTX_C2S, cn, sn, clientPub, serverPub)
+        role: SessionRole? = null,
+    ) = mac(secret, CTX_C2S, cn, sn, clientPub, serverPub, role)
 
     fun serverProof(
         secret: ByteArray,
@@ -198,9 +204,29 @@ object Auth {
         sn: ByteArray,
         clientPub: ByteArray,
         serverPub: ByteArray,
-    ) = mac(secret, CTX_S2C, cn, sn, clientPub, serverPub)
+        role: SessionRole? = null,
+    ) = mac(secret, CTX_S2C, cn, sn, clientPub, serverPub, role)
 
     fun errFrame(code: Int) = Frame(FrameKind.AuthErr, 0, byteArrayOf(code.toByte()))
+}
+
+/**
+ * What a Mac session is for, from the optional trailing `AUTH_HELLO` role byte.
+ *
+ * `Control` sessions carry RPCs, pushes, telemetry and media; `AdbBridge` sessions carry only
+ * [FrameKind.Stream] frames for the encrypted ADB bridge. The byte is folded into both proofs,
+ * so a role cannot be stripped, added or flipped in flight without failing authentication.
+ */
+enum class SessionRole(val code: Int) {
+    Control(0),
+    AdbBridge(1);
+
+    companion object {
+        /** Strict: only 0 and 1 exist. Anything else is rejected, never defaulted to Control. */
+        fun fromCode(code: Int): SessionRole =
+            entries.firstOrNull { it.code == code }
+                ?: throw AuthException(Auth.ERR_MALFORMED, "unknown session role $code")
+    }
 }
 
 class ServerAuthResult(val reply: Frame, val aead: AeadSession)
@@ -212,6 +238,12 @@ class ServerHandshake(
 ) {
     private var clientNonce: ByteArray? = null
     private var clientPubBytes: ByteArray? = null
+    /** Exactly what the Mac sent: null when no role byte was present. */
+    private var declaredRole: SessionRole? = null
+
+    /** The role the Mac declared, defaulting to [SessionRole.Control] when absent. */
+    val role: SessionRole
+        get() = declaredRole ?: SessionRole.Control
 
     init {
         require(secret.size >= Auth.MIN_SECRET_LEN) { "session secret too short" }
@@ -226,11 +258,15 @@ class ServerHandshake(
         if (frame.payload.isEmpty()) throw AuthException(Auth.ERR_MALFORMED, "bad hello")
         val version = frame.payload[0].toInt() and 0xFF
         if (version != Auth.VERSION) throw AuthException(Auth.ERR_BAD_VERSION, "unsupported version $version")
-        if (frame.payload.size != 1 + Auth.NONCE_LEN + EcdhP256.PUB_KEY_LEN) {
-            throw AuthException(Auth.ERR_MALFORMED, "bad hello")
+        val base = 1 + Auth.NONCE_LEN + EcdhP256.PUB_KEY_LEN
+        // An optional single trailing role byte; anything longer is malformed.
+        val role = when (frame.payload.size) {
+            base -> null
+            base + 1 -> SessionRole.fromCode(frame.payload[base].toInt() and 0xFF)
+            else -> throw AuthException(Auth.ERR_MALFORMED, "bad hello")
         }
         val cn = frame.payload.copyOfRange(1, 1 + Auth.NONCE_LEN)
-        val cPub = frame.payload.copyOfRange(1 + Auth.NONCE_LEN, 1 + Auth.NONCE_LEN + EcdhP256.PUB_KEY_LEN)
+        val cPub = frame.payload.copyOfRange(1 + Auth.NONCE_LEN, base)
         try {
             EcdhP256.validateAndDecodePublicKey(cPub)
         } catch (_: ProtocolException) {
@@ -238,6 +274,7 @@ class ServerHandshake(
         }
         clientNonce = cn
         clientPubBytes = cPub
+        declaredRole = role
         return Frame(FrameKind.AuthChallenge, 0, serverNonce + ephemeral.publicBytes)
     }
 
@@ -249,7 +286,7 @@ class ServerHandshake(
             throw AuthException(Auth.ERR_MALFORMED, "unexpected frame")
         }
         if (frame.payload.size != Auth.MAC_LEN) throw AuthException(Auth.ERR_MALFORMED, "bad proof")
-        val expected = Auth.clientProof(secret, cn, serverNonce, cPub, ephemeral.publicBytes)
+        val expected = Auth.clientProof(secret, cn, serverNonce, cPub, ephemeral.publicBytes, declaredRole)
         if (!MessageDigest.isEqual(expected, frame.payload)) throw AuthException(Auth.ERR_BAD_PROOF, "bad proof")
         val shared = EcdhP256.agree(ephemeral.privateKey, cPub)
         return try {
@@ -257,7 +294,7 @@ class ServerHandshake(
             val ok = Frame(
                 FrameKind.AuthOk,
                 0,
-                Auth.serverProof(secret, cn, serverNonce, cPub, ephemeral.publicBytes),
+                Auth.serverProof(secret, cn, serverNonce, cPub, ephemeral.publicBytes, declaredRole),
             )
             ServerAuthResult(ok, aead)
         } finally {

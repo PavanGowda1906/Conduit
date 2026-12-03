@@ -1,0 +1,707 @@
+//! Encrypted ADB bridge: loopback ADB sockets tunnelled inside a Protocol v3 session (Slice 8.1).
+//!
+//! `adb connect 127.0.0.1:<local_port>` lands on a listener owned by this module. Every accepted
+//! connection becomes a [`conduit_protocol::stream`] stream inside one
+//! [`SessionRole::AdbBridge`] session to the phone's `:27777`, so the bytes `adb` and `scrcpy`
+//! exchange are sealed with ChaCha20-Poly1305 exactly like every other Conduit frame. Nothing
+//! plaintext crosses the Wi-Fi.
+//!
+//! The bridge session is deliberately separate from the control session: bulk mirror video can
+//! never delay control heartbeats or RPCs, and the phone keeps the two apart so a bridge
+//! connection does not replace the live control session.
+//!
+//! Flow control is credit based and lossless. Each direction of each stream starts with
+//! [`INITIAL_STREAM_WINDOW`] bytes of permission and regains credit only as the receiver drains
+//! bytes to its local socket, so backpressure reaches `adb` instead of growing a queue here.
+//!
+//! Stream bytes are never logged: they carry ADB traffic, which includes keystrokes and files.
+
+use crate::error::TransportError;
+use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
+use conduit_protocol::stream::{
+    StreamCloseReason, StreamMessage, INITIAL_STREAM_WINDOW, MAX_STREAM_CHUNK, MIN_STREAM_ID,
+};
+use conduit_protocol::{
+    new_nonce, ClientHandshake, DirectionalCipher, Frame, FrameKind, SessionRole,
+};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use thiserror::Error;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, Notify};
+use tokio::task::JoinHandle;
+
+/// `adb`'s own server port; a listener here would collide with the ADB host.
+const ADB_SERVER_PORT: u16 = 5037;
+/// `adb` scans this range for emulators and would treat our proxy as one.
+const EMULATOR_PORTS: std::ops::RangeInclusive<u16> = 5554..=5585;
+/// scrcpy's default tunnel ports.
+const SCRCPY_TUNNEL_PORTS: std::ops::RangeInclusive<u16> = 27183..=27199;
+
+/// Largest payload a bridge session will accept, so a hostile peer cannot force a big allocation.
+/// One `DATA` frame is at most an op byte plus [`MAX_STREAM_CHUNK`].
+const BRIDGE_MAX_PAYLOAD: usize = MAX_STREAM_CHUNK + 1;
+
+/// Pre-auth frames are tiny (version, nonces, public keys, proofs).
+const HANDSHAKE_MAX_PAYLOAD: usize = 256;
+
+/// Inbound chunks buffered per stream before a slow local socket is treated as a contract
+/// violation. The credit window admits at most 8 full chunks, so this never fills in practice.
+const INBOUND_CHUNKS: usize = 16;
+
+/// Frames queued toward the phone across all streams.
+const OUTBOUND_FRAMES: usize = 32;
+
+/// Grant fresh credit once the receiver has drained this fraction of the window, which keeps the
+/// sender moving without a Credit frame per chunk.
+const CREDIT_GRANT_THRESHOLD: u32 = INITIAL_STREAM_WINDOW / 2;
+
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
+pub enum BridgeError {
+    #[error("no usable loopback port outside the ports adb and scrcpy reserve")]
+    NoLocalPort,
+    #[error("the phone refused the bridge: {0:?}")]
+    Refused(StreamCloseReason),
+    #[error("too many bridge streams are open")]
+    TooManyStreams,
+    #[error("transport error: {0}")]
+    Transport(#[from] TransportError),
+    #[error("protocol error: {0}")]
+    Protocol(#[from] conduit_protocol::ProtocolError),
+    #[error("i/o error: {0:?}")]
+    Io(io::ErrorKind),
+}
+
+impl From<io::Error> for BridgeError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e.kind())
+    }
+}
+
+/// True for ports the bridge must not bind: `adb`'s server port, the emulator scan range `adb`
+/// probes, and scrcpy's tunnel ports.
+pub fn is_reserved_local_port(port: u16) -> bool {
+    port == 0
+        || port == ADB_SERVER_PORT
+        || EMULATOR_PORTS.contains(&port)
+        || SCRCPY_TUNNEL_PORTS.contains(&port)
+}
+
+/// Sender half of one stream's credit window: bytes this side may still transmit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SendWindow {
+    available: u32,
+}
+
+impl Default for SendWindow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SendWindow {
+    pub fn new() -> Self {
+        Self { available: INITIAL_STREAM_WINDOW }
+    }
+
+    pub fn available(&self) -> u32 {
+        self.available
+    }
+
+    /// Bytes that may be read and sent right now, capped to one chunk.
+    pub fn allowance(&self) -> usize {
+        (self.available as usize).min(MAX_STREAM_CHUNK)
+    }
+
+    /// Spends `n` bytes of credit. `false` when the caller asked for more than it holds, which
+    /// is a bug on this side rather than a peer error.
+    pub fn consume(&mut self, n: usize) -> bool {
+        match u32::try_from(n) {
+            Ok(n) if n <= self.available => {
+                self.available -= n;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Applies a peer `CREDIT`. Rejected when it would push the window above its initial size,
+    /// because a peer can only ever return credit this side already spent. That bounds memory
+    /// even if the phone is compromised or buggy.
+    pub fn grant(&mut self, n: u32) -> bool {
+        match self.available.checked_add(n) {
+            Some(total) if n > 0 && total <= INITIAL_STREAM_WINDOW => {
+                self.available = total;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Receiver half of one stream's credit window: bytes drained but not yet credited back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecvWindow {
+    drained: u32,
+}
+
+impl RecvWindow {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records bytes handed to the local socket.
+    pub fn record_drained(&mut self, n: usize) {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        self.drained = self.drained.saturating_add(n).min(INITIAL_STREAM_WINDOW);
+    }
+
+    /// Returns a grant to send once enough has been drained, and resets the counter.
+    pub fn take_grant(&mut self) -> Option<u32> {
+        if self.drained >= CREDIT_GRANT_THRESHOLD {
+            let n = std::mem::take(&mut self.drained);
+            Some(n)
+        } else {
+            None
+        }
+    }
+
+    /// Returns any outstanding grant regardless of the threshold (used when a stream closes).
+    pub fn flush_grant(&mut self) -> Option<u32> {
+        let n = std::mem::take(&mut self.drained);
+        (n > 0).then_some(n)
+    }
+}
+
+pub struct BridgeConfig {
+    /// Pre-shared session secret, the same one the control session uses.
+    pub secret: Vec<u8>,
+    /// The phone's companion endpoint, `<phone-ip>:27777`.
+    pub phone: SocketAddr,
+    pub connect_timeout: Duration,
+    pub ping_interval: Duration,
+    pub ping_timeout: Duration,
+    /// Concurrent ADB connections carried at once. `adb` keeps one per device.
+    pub max_streams: usize,
+}
+
+impl BridgeConfig {
+    pub fn new(secret: Vec<u8>, phone: SocketAddr) -> Self {
+        Self {
+            secret,
+            phone,
+            connect_timeout: Duration::from_secs(5),
+            ping_interval: Duration::from_secs(10),
+            ping_timeout: Duration::from_secs(30),
+            max_streams: 4,
+        }
+    }
+}
+
+/// A bound, running bridge. Dropping the handle stops the listener and every stream.
+pub struct BridgeHandle {
+    local_port: u16,
+    stop: Arc<AtomicBool>,
+    notify_stop: Arc<Notify>,
+    task: JoinHandle<()>,
+}
+
+impl BridgeHandle {
+    /// The loopback port to hand to `adb connect` and `scrcpy --serial=127.0.0.1:<port>`.
+    pub fn local_port(&self) -> u16 {
+        self.local_port
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.notify_stop.notify_waiters();
+        self.task.abort();
+    }
+}
+
+impl Drop for BridgeHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Binds a loopback listener on a kernel-chosen port that no ADB or scrcpy convention claims.
+pub async fn bind_loopback_listener() -> Result<TcpListener, BridgeError> {
+    let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let mut rejected = Vec::new();
+    for _ in 0..16 {
+        let listener = TcpListener::bind(SocketAddr::new(loopback, 0)).await?;
+        let port = listener.local_addr()?.port();
+        if !is_reserved_local_port(port) {
+            return Ok(listener);
+        }
+        // Hold the reserved one open so the kernel hands out a different port next time.
+        rejected.push(listener);
+    }
+    Err(BridgeError::NoLocalPort)
+}
+
+/// Binds the loopback listener and starts serving. The returned handle carries the port.
+pub async fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
+    let listener = bind_loopback_listener().await?;
+    let local_port = listener.local_addr()?.port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let notify_stop = Arc::new(Notify::new());
+    let task = tokio::spawn(serve(listener, Arc::new(config), stop.clone(), notify_stop.clone()));
+    Ok(BridgeHandle { local_port, stop, notify_stop, task })
+}
+
+/// One authenticated bridge session shared by every live stream.
+struct Session {
+    out: mpsc::Sender<Frame>,
+    streams: Mutex<Vec<StreamEntry>>,
+    next_id: AtomicU32,
+    closed: Arc<AtomicBool>,
+}
+
+struct StreamEntry {
+    id: u32,
+    inbound: mpsc::Sender<StreamMessage>,
+    send: Arc<StreamCredit>,
+}
+
+/// Per-stream send credit plus the wakeup the local reader waits on.
+struct StreamCredit {
+    window: Mutex<SendWindow>,
+    wake: Notify,
+    closed: AtomicBool,
+}
+
+impl StreamCredit {
+    fn new() -> Self {
+        Self {
+            window: Mutex::new(SendWindow::new()),
+            wake: Notify::new(),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    fn allowance(&self) -> usize {
+        self.window.lock().map(|w| w.allowance()).unwrap_or(0)
+    }
+
+    fn consume(&self, n: usize) -> bool {
+        self.window.lock().map(|mut w| w.consume(n)).unwrap_or(false)
+    }
+
+    /// `false` when the peer granted more than it could legitimately owe.
+    fn grant(&self, n: u32) -> bool {
+        let ok = self.window.lock().map(|mut w| w.grant(n)).unwrap_or(false);
+        if ok {
+            // notify_one stores a permit, so a grant that lands before the reader awaits is
+            // not lost.
+            self.wake.notify_one();
+        }
+        ok
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+impl Session {
+    fn register(
+        &self,
+        max_streams: usize,
+    ) -> Option<(u32, mpsc::Receiver<StreamMessage>, Arc<StreamCredit>)> {
+        let mut streams = self.streams.lock().ok()?;
+        if streams.len() >= max_streams {
+            return None;
+        }
+        // Skip zero, which the protocol reserves.
+        let mut id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        if id < MIN_STREAM_ID {
+            id = self.next_id.fetch_add(1, Ordering::SeqCst).max(MIN_STREAM_ID);
+        }
+        let (tx, rx) = mpsc::channel(INBOUND_CHUNKS);
+        let credit = Arc::new(StreamCredit::new());
+        streams.push(StreamEntry { id, inbound: tx, send: credit.clone() });
+        Some((id, rx, credit))
+    }
+
+    fn remove(&self, id: u32) {
+        if let Ok(mut streams) = self.streams.lock() {
+            if let Some(pos) = streams.iter().position(|s| s.id == id) {
+                let entry = streams.remove(pos);
+                entry.send.close();
+            }
+        }
+    }
+
+    fn lookup(&self, id: u32) -> Option<(mpsc::Sender<StreamMessage>, Arc<StreamCredit>)> {
+        let streams = self.streams.lock().ok()?;
+        streams
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| (s.inbound.clone(), s.send.clone()))
+    }
+
+    fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        if let Ok(mut streams) = self.streams.lock() {
+            for entry in streams.drain(..) {
+                entry.send.close();
+            }
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+async fn serve(
+    listener: TcpListener,
+    config: Arc<BridgeConfig>,
+    stop: Arc<AtomicBool>,
+    notify_stop: Arc<Notify>,
+) {
+    let mut session: Option<Arc<Session>> = None;
+    while !stop.load(Ordering::SeqCst) {
+        let accepted = tokio::select! {
+            res = listener.accept() => res,
+            _ = notify_stop.notified() => return,
+        };
+        let Ok((local, _)) = accepted else { continue };
+        let _ = local.set_nodelay(true);
+
+        if session.as_ref().is_some_and(|s| s.is_closed()) {
+            session = None;
+        }
+        if session.is_none() {
+            session = match connect_session(&config).await {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    // Nothing to tunnel through: let adb see the connection close and retry.
+                    drop(local);
+                    continue;
+                }
+            };
+        }
+        let Some(active) = session.clone() else { continue };
+        let Some((id, inbound, credit)) = active.register(config.max_streams) else {
+            drop(local);
+            continue;
+        };
+        if active
+            .out
+            .send(match StreamMessage::Open.to_frame(id) {
+                Ok(f) => f,
+                Err(_) => {
+                    active.remove(id);
+                    continue;
+                }
+            })
+            .await
+            .is_err()
+        {
+            active.remove(id);
+            session = None;
+            continue;
+        }
+        let (rd, wr) = local.into_split();
+        tokio::spawn(pump_local_to_phone(rd, id, active.clone(), credit));
+        tokio::spawn(pump_phone_to_local(wr, id, active, inbound));
+    }
+}
+
+/// Connects to the phone and completes the `AdbBridge` handshake.
+async fn connect_session(config: &BridgeConfig) -> Result<Arc<Session>, BridgeError> {
+    let socket = tokio::time::timeout(config.connect_timeout, TcpStream::connect(config.phone))
+        .await
+        .map_err(|_| BridgeError::Transport(TransportError::Timeout))??;
+    socket.set_nodelay(true)?;
+    let (mut rd, mut wr) = socket.into_split();
+
+    let (mut hs, hello) =
+        ClientHandshake::start_with_role(&config.secret, new_nonce()?, SessionRole::AdbBridge)?;
+    write_frame(&mut wr, &hello).await?;
+    let challenge = read_frame(&mut rd, HANDSHAKE_MAX_PAYLOAD).await?;
+    let proof = hs.on_challenge(&challenge)?;
+    write_frame(&mut wr, &proof).await?;
+    let ok = read_frame(&mut rd, HANDSHAKE_MAX_PAYLOAD).await?;
+    let cipher = hs.on_ok(&ok)?;
+    let (send, recv) = cipher.split();
+
+    let (out_tx, out_rx) = mpsc::channel(OUTBOUND_FRAMES);
+    let closed = Arc::new(AtomicBool::new(false));
+    let session = Arc::new(Session {
+        out: out_tx.clone(),
+        streams: Mutex::new(Vec::new()),
+        next_id: AtomicU32::new(MIN_STREAM_ID),
+        closed: closed.clone(),
+    });
+    tokio::spawn(write_loop(wr, send, out_rx, session.clone()));
+    tokio::spawn(read_loop(rd, recv, session.clone(), config.ping_timeout));
+    tokio::spawn(heartbeat(out_tx, closed, config.ping_interval));
+    Ok(session)
+}
+
+async fn write_loop(
+    mut wr: OwnedWriteHalf,
+    mut send: DirectionalCipher,
+    mut out: mpsc::Receiver<Frame>,
+    session: Arc<Session>,
+) {
+    while let Some(frame) = out.recv().await {
+        if write_encrypted_frame(&mut wr, &mut send, &frame).await.is_err() {
+            break;
+        }
+    }
+    session.shutdown();
+}
+
+async fn read_loop(
+    mut rd: OwnedReadHalf,
+    mut recv: DirectionalCipher,
+    session: Arc<Session>,
+    ping_timeout: Duration,
+) {
+    loop {
+        let frame =
+            match tokio::time::timeout(ping_timeout, read_encrypted_frame(&mut rd, &mut recv, BRIDGE_MAX_PAYLOAD))
+                .await
+            {
+                Ok(Ok(f)) => f,
+                _ => break,
+            };
+        match frame.kind {
+            FrameKind::Pong => continue,
+            FrameKind::Ping => {
+                if session.out.send(Frame::pong(frame.stream_id)).await.is_err() {
+                    break;
+                }
+            }
+            FrameKind::Stream => {
+                let Ok((id, message)) = StreamMessage::from_frame(&frame) else { break };
+                let Some((inbound, credit)) = session.lookup(id) else { continue };
+                match message {
+                    StreamMessage::Credit(n) => {
+                        if !credit.grant(n) {
+                            session.remove(id);
+                        }
+                    }
+                    StreamMessage::Data(_) | StreamMessage::Close(_) => {
+                        // A full queue means the peer ignored its window; drop that stream only.
+                        if inbound.send(message).await.is_err() {
+                            session.remove(id);
+                        }
+                    }
+                    // Only the Mac opens streams.
+                    StreamMessage::Open => session.remove(id),
+                }
+            }
+            _ => continue,
+        }
+    }
+    session.shutdown();
+}
+
+async fn heartbeat(out: mpsc::Sender<Frame>, closed: Arc<AtomicBool>, interval: Duration) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        if closed.load(Ordering::SeqCst) || out.send(Frame::ping(0)).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Local ADB socket -> phone, paced by this stream's send credit.
+async fn pump_local_to_phone(
+    mut rd: OwnedReadHalf,
+    id: u32,
+    session: Arc<Session>,
+    credit: Arc<StreamCredit>,
+) {
+    use tokio::io::AsyncReadExt;
+    let mut reason = StreamCloseReason::Normal;
+    loop {
+        if credit.is_closed() {
+            return;
+        }
+        let allowance = credit.allowance();
+        if allowance == 0 {
+            credit.wake.notified().await;
+            continue;
+        }
+        let mut buf = vec![0u8; allowance];
+        let n = match rd.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if !credit.consume(n) {
+            reason = StreamCloseReason::ProtocolError;
+            break;
+        }
+        buf.truncate(n);
+        let Ok(frame) = StreamMessage::Data(buf).to_frame(id) else {
+            reason = StreamCloseReason::ProtocolError;
+            break;
+        };
+        if session.out.send(frame).await.is_err() {
+            return;
+        }
+    }
+    if let Ok(frame) = StreamMessage::Close(reason).to_frame(id) {
+        let _ = session.out.send(frame).await;
+    }
+    session.remove(id);
+}
+
+/// Phone -> local ADB socket, granting credit back as bytes are drained.
+async fn pump_phone_to_local(
+    mut wr: OwnedWriteHalf,
+    id: u32,
+    session: Arc<Session>,
+    mut inbound: mpsc::Receiver<StreamMessage>,
+) {
+    use tokio::io::AsyncWriteExt;
+    let mut window = RecvWindow::new();
+    while let Some(message) = inbound.recv().await {
+        match message {
+            StreamMessage::Data(bytes) => {
+                if wr.write_all(&bytes).await.is_err() {
+                    break;
+                }
+                window.record_drained(bytes.len());
+                if let Some(grant) = window.take_grant() {
+                    let Ok(frame) = StreamMessage::Credit(grant).to_frame(id) else { break };
+                    if session.out.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            StreamMessage::Close(_) => break,
+            StreamMessage::Credit(_) | StreamMessage::Open => break,
+        }
+    }
+    let _ = wr.shutdown().await;
+    session.remove(id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_ports_cover_adb_and_scrcpy_conventions() {
+        assert!(is_reserved_local_port(0));
+        assert!(is_reserved_local_port(5037));
+        assert!(is_reserved_local_port(5554));
+        assert!(is_reserved_local_port(5570));
+        assert!(is_reserved_local_port(5585));
+        assert!(is_reserved_local_port(27183));
+        assert!(is_reserved_local_port(27199));
+        assert!(!is_reserved_local_port(5553));
+        assert!(!is_reserved_local_port(5586));
+        assert!(!is_reserved_local_port(27182));
+        assert!(!is_reserved_local_port(27200));
+        assert!(!is_reserved_local_port(27777));
+        assert!(!is_reserved_local_port(49152));
+    }
+
+    #[test]
+    fn send_window_starts_full_and_is_capped_to_one_chunk() {
+        let w = SendWindow::new();
+        assert_eq!(w.available(), INITIAL_STREAM_WINDOW);
+        assert_eq!(w.allowance(), MAX_STREAM_CHUNK);
+    }
+
+    #[test]
+    fn send_window_blocks_once_spent_and_resumes_on_credit() {
+        let mut w = SendWindow::new();
+        let chunks = INITIAL_STREAM_WINDOW as usize / MAX_STREAM_CHUNK;
+        for _ in 0..chunks {
+            let n = w.allowance();
+            assert_eq!(n, MAX_STREAM_CHUNK);
+            assert!(w.consume(n));
+        }
+        assert_eq!(w.available(), 0);
+        assert_eq!(w.allowance(), 0, "sender must stop reading its local socket");
+        assert!(w.grant(MAX_STREAM_CHUNK as u32));
+        assert_eq!(w.allowance(), MAX_STREAM_CHUNK);
+    }
+
+    #[test]
+    fn overspending_credit_is_refused() {
+        let mut w = SendWindow::new();
+        assert!(!w.consume(INITIAL_STREAM_WINDOW as usize + 1));
+        assert_eq!(w.available(), INITIAL_STREAM_WINDOW);
+    }
+
+    /// A peer must not be able to inflate the window beyond what it was owed, or inbound memory
+    /// would be unbounded.
+    #[test]
+    fn credit_above_the_initial_window_is_rejected() {
+        let mut w = SendWindow::new();
+        assert!(!w.grant(1), "window is already full");
+        assert!(w.consume(MAX_STREAM_CHUNK));
+        assert!(!w.grant(MAX_STREAM_CHUNK as u32 + 1));
+        assert!(!w.grant(0));
+        assert!(w.grant(MAX_STREAM_CHUNK as u32));
+        assert_eq!(w.available(), INITIAL_STREAM_WINDOW);
+    }
+
+    #[test]
+    fn recv_window_grants_only_after_half_the_window_drains() {
+        let mut r = RecvWindow::new();
+        r.record_drained(MAX_STREAM_CHUNK);
+        assert_eq!(r.take_grant(), None);
+        r.record_drained(CREDIT_GRANT_THRESHOLD as usize);
+        let grant = r.take_grant().expect("grant due");
+        assert!(grant >= CREDIT_GRANT_THRESHOLD);
+        assert!(grant <= INITIAL_STREAM_WINDOW);
+        assert_eq!(r.take_grant(), None, "counter resets after granting");
+    }
+
+    #[test]
+    fn recv_window_flushes_a_partial_grant_on_close() {
+        let mut r = RecvWindow::new();
+        assert_eq!(r.flush_grant(), None);
+        r.record_drained(10);
+        assert_eq!(r.flush_grant(), Some(10));
+        assert_eq!(r.flush_grant(), None);
+    }
+
+    /// Grants are always encodable, so a drained window can never wedge a stream.
+    #[test]
+    fn every_grant_fits_the_wire_format() {
+        let mut r = RecvWindow::new();
+        for _ in 0..64 {
+            r.record_drained(MAX_STREAM_CHUNK);
+            if let Some(g) = r.take_grant() {
+                assert!(StreamMessage::Credit(g).encode().is_ok());
+            }
+        }
+        r.record_drained(INITIAL_STREAM_WINDOW as usize * 4);
+        let g = r.flush_grant().expect("grant");
+        assert_eq!(g, INITIAL_STREAM_WINDOW, "saturates at the window");
+        assert!(StreamMessage::Credit(g).encode().is_ok());
+    }
+
+    #[tokio::test]
+    async fn loopback_listener_avoids_reserved_ports() {
+        let listener = bind_loopback_listener().await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        assert!(addr.ip().is_loopback(), "bridge must never leave loopback");
+        assert!(!is_reserved_local_port(addr.port()));
+    }
+}

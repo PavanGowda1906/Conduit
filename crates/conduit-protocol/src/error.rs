@@ -16,6 +16,10 @@ pub enum ProtocolError {
     UnexpectedFrame,
     #[error("unsupported protocol version {0}")]
     UnsupportedVersion(u8),
+    #[error("unknown session role {0}")]
+    InvalidSessionRole(u8),
+    #[error("unknown stream op {0}")]
+    InvalidStreamOp(u8),
     #[error("peer speaks an incompatible protocol version (Protocol v3 with PFS is required)")]
     ProtocolMismatch,
     #[error("authentication failed")]
