@@ -1,5 +1,6 @@
 use crate::clipboard::{
     supervise_with_route, AgentLauncher, ClipboardShared, ShellClipboardWatcher, SupervisorConfig,
+    SupervisorInputs,
 };
 use crate::config::{LanEndpoint, TransportConfig, TransportMode, TransportRoute};
 use crate::error::TransportError;
@@ -153,11 +154,15 @@ impl TransportHandle {
         tokio::spawn(shared.run(cmd_rx));
         let clip = Arc::new(ClipboardShared::new());
         if let Some(launcher) = launcher {
-            let watcher = ShellClipboardWatcher::new(launcher, Arc::clone(&clip.guard), clip.events.clone());
+            let watcher = ShellClipboardWatcher::new(launcher, Arc::clone(&clip.guard), clip.events.clone())
+                .with_bridge_serial(clip.bridge_serial.subscribe());
             tokio::spawn(supervise_with_route(
-                state_rx.clone(),
-                clip.autosync.subscribe(),
-                Some(route_rx.clone()),
+                SupervisorInputs {
+                    state: state_rx.clone(),
+                    autosync: clip.autosync.subscribe(),
+                    route: Some(route_rx.clone()),
+                    bridge: Some(clip.bridge_serial.subscribe()),
+                },
                 watcher,
                 SupervisorConfig::default(),
             ));

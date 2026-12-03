@@ -95,6 +95,15 @@ impl From<io::Error> for BridgeError {
     }
 }
 
+/// True for the adb serial of a Mac-side bridge proxy: `127.0.0.1:<port>` on a port the bridge
+/// can bind. Anything else (a USB serial, a LAN address, an emulator) is never a bridge.
+pub fn is_bridge_serial(serial: &str) -> bool {
+    serial
+        .strip_prefix("127.0.0.1:")
+        .and_then(|p| p.parse::<u16>().ok())
+        .is_some_and(|p| !is_reserved_local_port(p))
+}
+
 /// True for ports the bridge must not bind: `adb`'s server port, the emulator scan range `adb`
 /// probes, and scrcpy's tunnel ports.
 pub fn is_reserved_local_port(port: u16) -> bool {
@@ -739,6 +748,25 @@ mod tests {
         assert!(!is_reserved_local_port(27200));
         assert!(!is_reserved_local_port(27777));
         assert!(!is_reserved_local_port(49152));
+    }
+
+    #[test]
+    fn bridge_serials_are_loopback_on_a_usable_port() {
+        assert!(is_bridge_serial("127.0.0.1:51234"));
+        for other in [
+            "TESTSERIAL00001",
+            "10.20.30.175:64946",
+            "127.0.0.1:5037",
+            "127.0.0.1:5555",
+            "127.0.0.1:27183",
+            "127.0.0.1:0",
+            "127.0.0.1:",
+            "127.0.0.1:99999",
+            "127.0.0.1:51234; reboot",
+            "localhost:51234",
+        ] {
+            assert!(!is_bridge_serial(other), "{other}");
+        }
     }
 
     #[test]

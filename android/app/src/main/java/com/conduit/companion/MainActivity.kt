@@ -174,6 +174,15 @@ class MainActivity : ComponentActivity(), CompanionActions {
         handler.postDelayed({ refresh() }, 300)
     }
 
+    override fun turnOffWirelessScrcpy() {
+        val app = applicationContext
+        // Revoking commits to disk and closes sockets: never on the main thread.
+        statusReader.execute {
+            CompanionService.revokeAdbBridge(app)
+            handler.post { refresh() }
+        }
+    }
+
     override fun setWireless(enabled: Boolean) {
         CompanionService.setWirelessEnabled(this, enabled)
         if (enabled && PairingSessionManager.currentSnapshot().isPaired && !CompanionService.isRunning) {

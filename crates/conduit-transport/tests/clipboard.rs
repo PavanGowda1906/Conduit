@@ -459,3 +459,64 @@ async fn adb_launcher_runs_validated_argument_array_and_kills_on_drop() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Off the cable, the launcher targets the verified Wi-Fi bridge serial: `pm path` and
+/// `exec-out` both carry `-s 127.0.0.1:<port>`, and a bogus serial is never used.
+#[cfg(unix)]
+#[tokio::test]
+async fn adb_launcher_uses_the_bridge_serial_when_no_phone_is_on_usb() {
+    use conduit_transport::AgentLauncher;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("conduit-fake-adb-{}-{}", std::process::id(), line!()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let log = dir.join("args.log");
+    let script = dir.join("adb");
+    // No USB phone; the bridge device is listed as TCP, which USB resolution must skip.
+    let body = format!(
+        "#!/bin/sh\n\
+         echo \"$@\" >> '{log}'\n\
+         if [ \"$1\" = devices ]; then printf 'List of devices attached\\n127.0.0.1:51234 device product:V2437i model:V2437\\n'; exit 0; fi\n\
+         if [ \"$1\" = -s ]; then shift 2; fi\n\
+         case \"$1$2\" in\n\
+           shellpm) echo 'package:/data/app/~~tok==/com.conduit.companion-x==/base.apk' ;;\n\
+           *exec-out*|exec-out*) printf '\\114\\103\\001\\002\\000\\000\\000hi'; exec cat >/dev/null ;;\n\
+         esac\n",
+        log = log.display(),
+    );
+    std::fs::write(&script, body).expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let launcher = AdbAgentLauncher::new(script.to_string_lossy(), None, "com.conduit.companion").expect("launcher");
+
+    // A non-bridge serial is refused before adb is ever asked to run the agent.
+    assert!(launcher.launch_via(Some("10.20.30.175:64946".into())).await.is_err());
+    assert!(launcher.launch().await.is_err(), "no USB phone and no bridge: nothing to target");
+
+    let mut io = launcher.launch_via(Some("127.0.0.1:51234".into())).await.expect("launch via bridge");
+    // Read the agent's first frame so the fake adb has run (and logged) before it is killed.
+    let mut first = [0u8; 9];
+    tokio::time::timeout(Duration::from_secs(5), io.stdout.read_exact(&mut first))
+        .await
+        .expect("agent output in time")
+        .expect("agent frame");
+    drop(io);
+    let log_text = std::fs::read_to_string(&log).expect("log");
+    assert!(log_text.contains("-s 127.0.0.1:51234 shell pm path com.conduit.companion"), "{log_text}");
+    assert!(log_text.contains("-s 127.0.0.1:51234 exec-out env CLASSPATH="), "{log_text}");
+    assert!(!log_text.contains("10.20.30.175"), "{log_text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn only_bridge_serials_can_be_published() {
+    let h = TransportHandle::spawn(TransportConfig::new(1, b"0123456789abcdef0123456789abcdef".to_vec()), Arc::new(conduit_transport::NoopHooks));
+    assert!(h.set_adb_bridge_serial(Some("127.0.0.1:51234".into())).is_ok());
+    assert_eq!(h.adb_bridge_serial().as_deref(), Some("127.0.0.1:51234"));
+    for bad in ["TESTSERIAL00001", "10.20.30.175:64946", "127.0.0.1:5555", "127.0.0.1:x"] {
+        assert!(h.set_adb_bridge_serial(Some(bad.into())).is_err(), "{bad}");
+    }
+    assert_eq!(h.adb_bridge_serial().as_deref(), Some("127.0.0.1:51234"), "a rejected value changes nothing");
+    assert!(h.set_adb_bridge_serial(None).is_ok());
+    assert_eq!(h.adb_bridge_serial(), None);
+}

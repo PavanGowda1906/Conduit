@@ -42,6 +42,13 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
     val feedback = LocalFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
     val listeningNow = status.pairing is PairingServerState.Listening
+    fun confirmBridgeOff() = feedback.ask(
+        ConfirmRequest(
+            "wifi_tethering", "Turn off Wireless scrcpy?",
+            "Your Mac's scrcpy windows and clipboard sync over Wi-Fi stop right away. To use it again, turn it on from Conduit on your Mac with the cable plugged in.",
+            DialogAction("Turn off", PillRole.Destructive, actions::turnOffWirelessScrcpy),
+        ),
+    )
     fun confirmUnpair() = feedback.ask(
         ConfirmRequest(
             "link_off", "Unpair ${status.macName ?: "this Mac"}?",
@@ -144,6 +151,40 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
                 }
             }
         }
+    }
+
+    // Wireless scrcpy: status and the phone-side kill switch
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionLabel("Wireless scrcpy")
+        PixelSegmentedGroup {
+            PixelToggleRow(
+                SegmentPosition.First, "wifi_tethering", "Wireless scrcpy",
+                bridgeLine(status),
+                checked = status.bridgeEnabled,
+                onCheckedChange = { on -> if (!on) confirmBridgeOff() },
+                enabled = status.bridgeEnabled,
+                onDisabledClick = {
+                    feedback.showHint("Turn it on from Conduit on your Mac (Settings › Wireless scrcpy) with the cable plugged in.")
+                },
+            )
+            PixelGroupRow(SegmentPosition.Last) {
+                PixelText(
+                    "Turning it off here immediately drops active and new bridge connections from your Mac. " +
+                        "adb's TCP port stays open until your Mac disarms it (adb usb) or this phone restarts.",
+                    PixelType.bodySmall, p.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private fun bridgeLine(status: CompanionStatus): String {
+    val port = status.bridgeArmedPort
+    return when {
+        !status.bridgeEnabled -> "Off. Your Mac can turn it on while plugged in."
+        port == null -> "On · waiting for your Mac to arm it over USB (needed once after every restart)."
+        status.bridgeSessions > 0 -> "On · forwarding to adb on port $port · your Mac is connected"
+        else -> "On · forwarding to adb on port $port"
     }
 }
 

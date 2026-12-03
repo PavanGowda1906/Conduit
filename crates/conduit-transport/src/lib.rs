@@ -24,7 +24,7 @@ pub use clipboard::{
 };
 pub use config::{LanEndpoint, TransportConfig, TransportMode, TransportRoute};
 pub use bridge::{
-    bind_loopback_listener, is_reserved_local_port, BridgeConfig, BridgeError, BridgeHandle,
+    bind_loopback_listener, is_bridge_serial, is_reserved_local_port, BridgeConfig, BridgeError, BridgeHandle,
     RecvWindow, SendWindow,
 };
 pub use error::TransportError;

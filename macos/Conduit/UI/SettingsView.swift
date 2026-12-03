@@ -204,7 +204,7 @@ struct SettingsView: View {
 
                 PixelGroupRow(position: .middle) {
                     HStack(spacing: 10) {
-                        PixelPillButton("Arm via USB", icon: "usb", role: .primary, height: 38) {
+                        PixelPillButton(w.needsRearm ? "Re-arm via USB" : "Arm via USB", icon: "usb", role: .primary, height: 38) {
                             w.arm()
                         }
                         .disabled(!w.canArm)

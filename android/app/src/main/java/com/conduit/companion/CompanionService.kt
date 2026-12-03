@@ -18,6 +18,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -707,6 +708,8 @@ class CompanionService : Service() {
         private const val BRIDGE_CONNECT_TIMEOUT_MS = 2_000
         private const val KEY_WIRELESS_SCRCPY_ENABLED = "wireless_scrcpy_enabled"
         private const val KEY_ADB_BRIDGE_ARMED_PORT = "adb_bridge_armed_port"
+        /** `Settings.Global.BOOT_COUNT` when the port was armed. */
+        private const val KEY_ADB_BRIDGE_ARMED_BOOT = "adb_bridge_armed_boot"
         private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
         @Volatile
@@ -714,22 +717,34 @@ class CompanionService : Service() {
 
         /**
          * `wireless_scrcpy_enabled` and the armed port in `conduit_prefs`. Written with commit():
-         * revoking must be on disk before unpair returns. Anything invalid on disk reads as off.
+         * revoking must be on disk before unpair returns. Anything invalid on disk reads as off,
+         * and a port armed during an earlier boot reads as not armed ([AdbBridgeBoot]).
          */
         private class PrefsAdbBridgeStore(context: Context) : AdbBridgeStore {
             private val prefs = prefs(context)
+            private val resolver = context.applicationContext.contentResolver
+
+            private fun currentBoot(): Int? =
+                runCatching { Settings.Global.getInt(resolver, Settings.Global.BOOT_COUNT, -1) }
+                    .getOrNull()?.takeIf { it >= 0 }
 
             override fun load(): AdbBridgeStatus {
                 val enabled = prefs.getBoolean(KEY_WIRELESS_SCRCPY_ENABLED, false)
                 val port = prefs.getInt(KEY_ADB_BRIDGE_ARMED_PORT, 0)
                 val armed = port.takeIf { enabled && AdbBridgeWire.isValidArmedPort(it) }
-                return AdbBridgeStatus(enabled, armed)
+                val stored = AdbBridgeStatus(enabled, armed)
+                val armedBoot = prefs.getInt(KEY_ADB_BRIDGE_ARMED_BOOT, -1).takeIf { it >= 0 }
+                val fresh = AdbBridgeBoot.reconcile(stored, armedBoot, currentBoot())
+                if (fresh != stored) save(fresh)
+                return fresh
             }
 
             override fun save(status: AdbBridgeStatus) {
+                val boot = if (status.armedPort != null) currentBoot() ?: -1 else -1
                 prefs.edit()
                     .putBoolean(KEY_WIRELESS_SCRCPY_ENABLED, status.enabled)
                     .putInt(KEY_ADB_BRIDGE_ARMED_PORT, status.armedPort ?: 0)
+                    .putInt(KEY_ADB_BRIDGE_ARMED_BOOT, boot)
                     .commit()
             }
         }
@@ -746,6 +761,9 @@ class CompanionService : Service() {
         /** Current bridge state for the app's own UI; reads storage when the service is down. */
         fun adbBridgeStatus(context: Context): AdbBridgeStatus =
             bridgeInstance?.status() ?: PrefsAdbBridgeStore(context).load()
+
+        /** Live bridge sessions from the Mac (0 when the service is down). */
+        fun adbBridgeSessionCount(): Int = bridgeInstance?.sessionCount ?: 0
 
         private val sessionLock = Any()
 

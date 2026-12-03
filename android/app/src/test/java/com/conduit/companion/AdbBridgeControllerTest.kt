@@ -161,4 +161,47 @@ class AdbBridgeControllerTest {
         assertEquals(Rpc.STATUS_UNAVAILABLE, e.status)
         assertEquals(AdbBridgeStatus.DISABLED, AdbBridgeBackend.Unavailable.status())
     }
+
+    // MARK: Reboot
+
+    /** adbd's TCP port is gone after a reboot: the phone must stop claiming it is armed. */
+    @Test
+    fun `a port armed during an earlier boot is dropped`() {
+        val armed = AdbBridgeStatus(true, 64946)
+        assertEquals(AdbBridgeStatus(enabled = true), AdbBridgeBoot.reconcile(armed, armedBoot = 41, currentBoot = 42))
+        assertEquals(armed, AdbBridgeBoot.reconcile(armed, armedBoot = 42, currentBoot = 42))
+    }
+
+    @Test
+    fun `the switch survives a reboot, only the port goes`() {
+        val after = AdbBridgeBoot.reconcile(AdbBridgeStatus(true, 50000), armedBoot = 1, currentBoot = 2)
+        assertTrue(after.enabled)
+        assertFalse(after.hasArmedPort)
+    }
+
+    @Test
+    fun `an unknown boot count keeps the port`() {
+        val armed = AdbBridgeStatus(true, 50000)
+        assertEquals(armed, AdbBridgeBoot.reconcile(armed, armedBoot = null, currentBoot = 7))
+        assertEquals(armed, AdbBridgeBoot.reconcile(armed, armedBoot = 7, currentBoot = null))
+    }
+
+    @Test
+    fun `nothing to drop when not armed`() {
+        assertEquals(AdbBridgeStatus.DISABLED, AdbBridgeBoot.reconcile(AdbBridgeStatus.DISABLED, 1, 2))
+        assertEquals(AdbBridgeStatus(enabled = true), AdbBridgeBoot.reconcile(AdbBridgeStatus(enabled = true), 1, 2))
+    }
+
+    /** The phone's kill switch is revoke(): sessions close and the Mac is told, in one call. */
+    @Test
+    fun `the phone kill switch drops sessions and notifies the Mac`() {
+        val c = controller()
+        c.setEnabled(true)
+        c.arm(64946)
+        val live = session().also(c::register)
+        pushes.clear()
+        c.revoke()
+        assertTrue(live.isClosed)
+        assertEquals(listOf(AdbBridgeStatus.DISABLED), pushes)
+    }
 }

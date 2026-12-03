@@ -36,6 +36,23 @@ class InMemoryAdbBridgeStore(private var status: AdbBridgeStatus = AdbBridgeStat
 }
 
 /**
+ * adbd's TCP port does not survive a reboot (`service.adb.tcp.port` is not persistent), so a
+ * port armed during an earlier boot is gone. Dropping it makes the phone report "on, not armed"
+ * and the Mac shows "re-arm with the cable" instead of failing to connect.
+ */
+object AdbBridgeBoot {
+    /**
+     * The stored status, without its port when [armedBoot] differs from [currentBoot]. An unknown
+     * boot count (either side null) keeps the port: an older build armed it, or Android hid
+     * `Settings.Global.BOOT_COUNT`, and a stale port only costs one failed connect.
+     */
+    fun reconcile(stored: AdbBridgeStatus, armedBoot: Int?, currentBoot: Int?): AdbBridgeStatus {
+        if (stored.armedPort == null || armedBoot == null || currentBoot == null) return stored
+        return if (armedBoot == currentBoot) stored else stored.copy(armedPort = null)
+    }
+}
+
+/**
  * Owns the phone's ADB bridge state: the `wireless_scrcpy_enabled` switch, the armed port, and
  * every live [AdbBridgeSession]. Pure JVM so each cleanup path is unit-tested.
  *

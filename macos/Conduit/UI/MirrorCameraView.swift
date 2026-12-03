@@ -39,7 +39,9 @@ struct MirrorCameraView: View {
                     routeBanner("Connected over Wi-Fi: scrcpy runs through the encrypted bridge, with Mirror, PC Mode, App Windows, Camera, audio and a full keyboard.")
                 }
                 if env.streamRoute == .wirelessH264 {
-                    routeBanner("Connected over Wi-Fi: Screen Mirror and Phone Camera stream as encrypted H.264 through the paired tunnel. Arm Wireless scrcpy in Settings (cable once) for full scrcpy over Wi-Fi.")
+                    routeBanner(env.wirelessScrcpy.needsRearm
+                        ? "Your phone restarted, so Wireless scrcpy needs the cable once to re-arm (Settings → Wireless scrcpy). Until then Screen Mirror and Phone Camera stream as encrypted H.264 through the paired tunnel."
+                        : "Connected over Wi-Fi: Screen Mirror and Phone Camera stream as encrypted H.264 through the paired tunnel. Arm Wireless scrcpy in Settings (cable once) for full scrcpy over Wi-Fi.")
                 }
                 if let error = scrcpyError ?? env.scrcpy.lastError {
                     warningBanner(error)

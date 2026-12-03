@@ -1,11 +1,17 @@
-//! Phone -> Mac clipboard push (Slice 4.5).
+//! Phone -> Mac clipboard push (Slice 4.5, cable-free since Slice 8.4).
 //!
 //! While the tunnel is `Active` and Auto-Sync is on, an `app_process` agent runs on the phone as
 //! the ADB shell user (`UID 2000`) and streams `0x434C` frames over `adb exec-out`. Frames are
 //! decoded here, echoes of Mac -> phone writes are dropped by [`ClipboardEchoGuard`], and the rest
 //! are broadcast as [`ClipboardPushEvent`]s. Clipboard content is never logged or written to disk.
+//!
+//! The agent runs over USB, or over Wi-Fi through the encrypted ADB bridge once the Mac has
+//! verified it and published its `127.0.0.1:<port>` serial with
+//! [`TransportHandle::set_adb_bridge_serial`]. `adb exec-out` then travels inside the Protocol v3
+//! session like every other bridge byte.
 
 use crate::config::TransportRoute;
+use crate::error::TransportError;
 use crate::hooks::valid_package;
 use crate::manager::TransportHandle;
 use crate::state::{Backoff, ConnectionState};
@@ -89,6 +95,13 @@ pub type LaunchFuture<'a> = Pin<Box<dyn Future<Output = Result<AgentIo, WatcherE
 /// Starts the on-phone agent. Implemented over `adb` for production and by fakes in tests.
 pub trait AgentLauncher: Send + Sync {
     fn launch(&self) -> LaunchFuture<'_>;
+
+    /// Like [`launch`](Self::launch), with the verified Wi-Fi bridge serial to use when no phone
+    /// is on USB. Launchers that only know one device ignore it.
+    fn launch_via(&self, bridge_serial: Option<String>) -> LaunchFuture<'_> {
+        let _ = bridge_serial;
+        self.launch()
+    }
 }
 
 /// Launches the agent with argument arrays only (never a host or device shell string built from
@@ -116,14 +129,19 @@ impl AdbAgentLauncher {
         Ok(Self { adb_path: adb_path.into(), serial, package: package.to_owned() })
     }
 
-    /// Targets the configured serial, or the phone resolved from `adb devices -l`, so other
-    /// adb devices on the bus (e.g. an Arduino UNO Q) are never used.
-    async fn command(&self, args: &[String]) -> Result<Command, WatcherError> {
+    /// Targets the configured serial, else the USB phone resolved from `adb devices -l`, else
+    /// the verified Wi-Fi bridge, so other adb devices on the bus (e.g. an Arduino UNO Q) are
+    /// never used.
+    async fn command(&self, args: &[String], bridge: Option<&str>) -> Result<Command, WatcherError> {
         let serial = match &self.serial {
             Some(s) => s.clone(),
-            None => crate::hooks::resolve_phone_serial(&self.adb_path, &self.package)
-                .await
-                .ok_or(WatcherError::Spawn("no Conduit phone attached over USB".into()))?,
+            None => match crate::hooks::resolve_phone_serial(&self.adb_path, &self.package).await {
+                Some(usb) => usb,
+                None => bridge
+                    .filter(|b| crate::bridge::is_bridge_serial(b))
+                    .map(str::to_owned)
+                    .ok_or(WatcherError::Spawn("no Conduit phone on USB or the Wi-Fi bridge".into()))?,
+            },
         };
         let mut cmd = Command::new(&self.adb_path);
         cmd.arg("-s").arg(serial).args(args).kill_on_drop(true);
@@ -147,8 +165,9 @@ impl AdbAgentLauncher {
         ]
     }
 
-    async fn launch_inner(&self) -> Result<AgentIo, WatcherError> {
-        let mut pm = self.command(&self.pm_path_args()).await?;
+    async fn launch_inner(&self, bridge: Option<String>) -> Result<AgentIo, WatcherError> {
+        let bridge = bridge.as_deref();
+        let mut pm = self.command(&self.pm_path_args(), bridge).await?;
         pm.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let out = tokio::time::timeout(Duration::from_secs(10), pm.output())
             .await
@@ -159,7 +178,7 @@ impl AdbAgentLauncher {
         }
         let apk = parse_pm_path(&String::from_utf8_lossy(&out.stdout))?;
 
-        let mut cmd = self.command(&Self::agent_args(&apk)).await?;
+        let mut cmd = self.command(&Self::agent_args(&apk), bridge).await?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = cmd.spawn().map_err(|e| WatcherError::Spawn(e.kind().to_string()))?;
         let stdout = child.stdout.take().ok_or(WatcherError::Io("stdout".into()))?;
@@ -170,7 +189,11 @@ impl AdbAgentLauncher {
 
 impl AgentLauncher for AdbAgentLauncher {
     fn launch(&self) -> LaunchFuture<'_> {
-        Box::pin(self.launch_inner())
+        Box::pin(self.launch_inner(None))
+    }
+
+    fn launch_via(&self, bridge_serial: Option<String>) -> LaunchFuture<'_> {
+        Box::pin(self.launch_inner(bridge_serial))
     }
 }
 
@@ -209,13 +232,16 @@ pub(crate) struct ClipboardShared {
     pub(crate) guard: Arc<Mutex<ClipboardEchoGuard>>,
     pub(crate) autosync: watch::Sender<bool>,
     pub(crate) events: broadcast::Sender<ClipboardPushEvent>,
+    /// The Mac's verified Wi-Fi bridge (`127.0.0.1:<port>`), or `None` when there is none.
+    pub(crate) bridge_serial: watch::Sender<Option<String>>,
 }
 
 impl ClipboardShared {
     pub(crate) fn new() -> Self {
         let (autosync, _) = watch::channel(false);
         let (events, _) = broadcast::channel(4);
-        Self { guard: Arc::new(Mutex::new(ClipboardEchoGuard::default())), autosync, events }
+        let (bridge_serial, _) = watch::channel(None);
+        Self { guard: Arc::new(Mutex::new(ClipboardEchoGuard::default())), autosync, events, bridge_serial }
     }
 
     /// Runs `f` on the echo guard (a poisoned lock still holds consistent data).
@@ -239,6 +265,29 @@ impl TransportHandle {
     pub fn subscribe_clipboard(&self) -> broadcast::Receiver<ClipboardPushEvent> {
         self.clip.events.subscribe()
     }
+
+    /// Publishes the verified Wi-Fi bridge serial so the clipboard agent can run cable-free,
+    /// or clears it. Set only after `ro.serialno` matched; clear it before `adb disconnect`.
+    pub fn set_adb_bridge_serial(&self, serial: Option<String>) -> Result<(), TransportError> {
+        if let Some(s) = &serial {
+            if !crate::bridge::is_bridge_serial(s) {
+                return Err(TransportError::Protocol(ProtocolError::Malformed("not a bridge serial")));
+            }
+        }
+        self.clip.bridge_serial.send_if_modified(|cur| {
+            if *cur == serial {
+                false
+            } else {
+                *cur = serial;
+                true
+            }
+        });
+        Ok(())
+    }
+
+    pub fn adb_bridge_serial(&self) -> Option<String> {
+        self.clip.bridge_serial.borrow().clone()
+    }
 }
 
 /// Reads and decodes `0x434C` frames (keepalives are skipped) from the agent's stdout.
@@ -246,6 +295,7 @@ pub struct ShellClipboardWatcher {
     launcher: Arc<dyn AgentLauncher>,
     guard: Arc<Mutex<ClipboardEchoGuard>>,
     events: broadcast::Sender<ClipboardPushEvent>,
+    bridge_serial: Option<watch::Receiver<Option<String>>>,
 }
 
 impl ShellClipboardWatcher {
@@ -254,13 +304,20 @@ impl ShellClipboardWatcher {
         guard: Arc<Mutex<ClipboardEchoGuard>>,
         events: broadcast::Sender<ClipboardPushEvent>,
     ) -> Self {
-        Self { launcher, guard, events }
+        Self { launcher, guard, events, bridge_serial: None }
+    }
+
+    /// Lets sessions run through the Wi-Fi bridge serial published on `rx`.
+    pub(crate) fn with_bridge_serial(mut self, rx: watch::Receiver<Option<String>>) -> Self {
+        self.bridge_serial = Some(rx);
+        self
     }
 
     /// Launches the agent and forwards its frames until the stream ends or fails. Dropping the
     /// future closes the agent's stdin and kills the process.
     pub async fn run_session(&self) -> Result<(), WatcherError> {
-        let mut io = self.launcher.launch().await?;
+        let bridge = self.bridge_serial.as_ref().and_then(|rx| rx.borrow().clone());
+        let mut io = self.launcher.launch_via(bridge).await?;
         let r = pump_frames(&mut io.stdout, &self.guard, &self.events).await;
         drop(io);
         r
@@ -324,34 +381,58 @@ impl Default for SupervisorConfig {
     }
 }
 
-fn wanted(
-    st: &watch::Receiver<ConnectionState>,
-    en: &watch::Receiver<bool>,
-    route: Option<&watch::Receiver<Option<TransportRoute>>>,
-) -> bool {
-    let usb_ok = match route {
-        Some(r) => *r.borrow() == Some(TransportRoute::UsbLoopback),
-        None => true,
-    };
-    *st.borrow() == ConnectionState::Active && *en.borrow() && usb_ok
+/// Everything that decides whether the agent should run.
+pub(crate) struct SupervisorInputs {
+    pub(crate) state: watch::Receiver<ConnectionState>,
+    pub(crate) autosync: watch::Receiver<bool>,
+    /// `None` ignores the route (unit tests).
+    pub(crate) route: Option<watch::Receiver<Option<TransportRoute>>>,
+    /// The verified Wi-Fi bridge serial: with it the agent also runs on a LAN route.
+    pub(crate) bridge: Option<watch::Receiver<Option<String>>>,
 }
 
-/// Waits for any input to change; `false` once a sender is gone.
-async fn changed(
-    st: &mut watch::Receiver<ConnectionState>,
-    en: &mut watch::Receiver<bool>,
-    route: &mut Option<watch::Receiver<Option<TransportRoute>>>,
-) -> bool {
-    match route {
-        Some(r) => tokio::select! {
-            res = st.changed() => res.is_ok(),
-            res = en.changed() => res.is_ok(),
-            res = r.changed() => res.is_ok(),
-        },
-        None => tokio::select! {
-            res = st.changed() => res.is_ok(),
-            res = en.changed() => res.is_ok(),
-        },
+impl SupervisorInputs {
+    /// `Active`, Auto-Sync on, and adb can reach the phone: over USB, or on a LAN route once a
+    /// verified bridge serial exists (adb `app_process` is otherwise unreachable on Wi-Fi).
+    fn wanted(&self) -> bool {
+        let route_ok = match &self.route {
+            None => true,
+            Some(r) => match *r.borrow() {
+                Some(TransportRoute::UsbLoopback) => true,
+                Some(TransportRoute::LanTcp { .. }) => self.bridge_serial().is_some(),
+                None => false,
+            },
+        };
+        *self.state.borrow() == ConnectionState::Active && *self.autosync.borrow() && route_ok
+    }
+
+    fn bridge_serial(&self) -> Option<String> {
+        self.bridge.as_ref().and_then(|b| b.borrow().clone())
+    }
+
+    /// On Wi-Fi the agent runs through the bridge, so a different bridge means a restart.
+    fn on_lan(&self) -> bool {
+        self.route
+            .as_ref()
+            .is_some_and(|r| matches!(*r.borrow(), Some(TransportRoute::LanTcp { .. })))
+    }
+
+    /// Waits for any input to change; `false` once a sender is gone.
+    async fn changed(&mut self) -> bool {
+        tokio::select! {
+            res = self.state.changed() => res.is_ok(),
+            res = self.autosync.changed() => res.is_ok(),
+            res = changed_opt(&mut self.route) => res,
+            res = changed_opt(&mut self.bridge) => res,
+        }
+    }
+}
+
+/// An absent receiver never changes.
+async fn changed_opt<T>(rx: &mut Option<watch::Receiver<T>>) -> bool {
+    match rx {
+        Some(r) => r.changed().await.is_ok(),
+        None => std::future::pending().await,
     }
 }
 
@@ -364,37 +445,38 @@ pub(crate) async fn supervise(
     watcher: ShellClipboardWatcher,
     cfg: SupervisorConfig,
 ) {
-    supervise_with_route(st, en, None, watcher, cfg).await;
+    let inputs = SupervisorInputs { state: st, autosync: en, route: None, bridge: None };
+    supervise_with_route(inputs, watcher, cfg).await;
 }
 
-/// Keeps the agent running exactly while the tunnel is `Active`, Auto-Sync is on, and the active
-/// route is USB loopback (suspended on LAN TCP where ADB `app_process` is unreachable).
+/// Keeps the agent running exactly while [`SupervisorInputs::wanted`] holds, and restarts it
+/// with backoff when it exits: after an adbd restart on the phone, a USB re-plug, or the Wi-Fi
+/// bridge reconnecting. On Wi-Fi a new bridge serial restarts it at once.
 pub(crate) async fn supervise_with_route(
-    mut st: watch::Receiver<ConnectionState>,
-    mut en: watch::Receiver<bool>,
-    mut route: Option<watch::Receiver<Option<TransportRoute>>>,
+    mut inputs: SupervisorInputs,
     watcher: ShellClipboardWatcher,
     cfg: SupervisorConfig,
 ) {
     let mut backoff = Backoff::new(cfg.backoff_min, cfg.backoff_max);
     loop {
-        while !wanted(&st, &en, route.as_ref()) {
-            if !changed(&mut st, &mut en, &mut route).await {
+        while !inputs.wanted() {
+            if !inputs.changed().await {
                 return;
             }
         }
         let started = Instant::now();
+        let launched_bridge = inputs.bridge_serial();
         let exited = {
             let session = watcher.run_session();
             tokio::pin!(session);
             loop {
                 tokio::select! {
                     _ = &mut session => break true,
-                    alive = changed(&mut st, &mut en, &mut route) => {
+                    alive = inputs.changed() => {
                         if !alive {
                             return;
                         }
-                        if !wanted(&st, &en, route.as_ref()) {
+                        if !inputs.wanted() || (inputs.on_lan() && inputs.bridge_serial() != launched_bridge) {
                             break false;
                         }
                     }
@@ -413,11 +495,11 @@ pub(crate) async fn supervise_with_route(
         loop {
             tokio::select! {
                 _ = &mut sleep => break,
-                alive = changed(&mut st, &mut en, &mut route) => {
+                alive = inputs.changed() => {
                     if !alive {
                         return;
                     }
-                    if !wanted(&st, &en, route.as_ref()) {
+                    if !inputs.wanted() {
                         break;
                     }
                 }
@@ -484,5 +566,164 @@ mod tests {
     fn event_debug_is_redacted() {
         let s = format!("{:?}", ClipboardPushEvent::Text("hunter2".into()));
         assert!(!s.contains("hunter2"));
+    }
+
+    // MARK: Cable-free clipboard over the Wi-Fi bridge
+
+    /// Records which bridge serial each launch was given and hands the test the agent's pipes.
+    struct BridgeLauncher {
+        launches: Mutex<Vec<Option<String>>>,
+        agents: tokio::sync::mpsc::UnboundedSender<(tokio::io::DuplexStream, tokio::io::DuplexStream)>,
+    }
+
+    impl AgentLauncher for BridgeLauncher {
+        fn launch(&self) -> LaunchFuture<'_> {
+            self.launch_via(None)
+        }
+
+        fn launch_via(&self, bridge_serial: Option<String>) -> LaunchFuture<'_> {
+            Box::pin(async move {
+                self.launches.lock().expect("launches").push(bridge_serial);
+                let (out_test, out_watcher) = tokio::io::duplex(1 << 16);
+                let (stdin_watcher, stdin_test) = tokio::io::duplex(1 << 10);
+                let _ = self.agents.send((out_test, stdin_test));
+                Ok(AgentIo { stdout: Box::new(out_watcher), stdin: Some(Box::new(stdin_watcher)), child: None })
+            })
+        }
+    }
+
+    struct BridgeRig {
+        state: watch::Sender<ConnectionState>,
+        route: watch::Sender<Option<TransportRoute>>,
+        bridge: watch::Sender<Option<String>>,
+        launcher: Arc<BridgeLauncher>,
+        agents: tokio::sync::mpsc::UnboundedReceiver<(tokio::io::DuplexStream, tokio::io::DuplexStream)>,
+        _autosync: watch::Sender<bool>,
+    }
+
+    fn lan() -> Option<TransportRoute> {
+        Some(TransportRoute::LanTcp { host: "10.20.30.175".parse().expect("ip"), port: 27777 })
+    }
+
+    fn bridge_rig(route: Option<TransportRoute>) -> BridgeRig {
+        let (state, state_rx) = watch::channel(ConnectionState::Active);
+        let (autosync, autosync_rx) = watch::channel(true);
+        let (route_tx, route_rx) = watch::channel(route);
+        let (bridge, bridge_rx) = watch::channel(None);
+        let (agents_tx, agents) = tokio::sync::mpsc::unbounded_channel();
+        let launcher = Arc::new(BridgeLauncher { launches: Mutex::new(Vec::new()), agents: agents_tx });
+        let (events, _) = broadcast::channel(4);
+        let watcher = ShellClipboardWatcher::new(launcher.clone(), Arc::new(Mutex::new(ClipboardEchoGuard::default())), events)
+            .with_bridge_serial(bridge_rx.clone());
+        let inputs = SupervisorInputs {
+            state: state_rx,
+            autosync: autosync_rx,
+            route: Some(route_rx),
+            bridge: Some(bridge_rx),
+        };
+        let cfg = SupervisorConfig {
+            backoff_min: Duration::from_millis(10),
+            backoff_max: Duration::from_millis(40),
+            stable_after: Duration::from_secs(10),
+        };
+        tokio::spawn(supervise_with_route(inputs, watcher, cfg));
+        BridgeRig { state, route: route_tx, bridge, launcher, agents, _autosync: autosync }
+    }
+
+    impl BridgeRig {
+        fn launches(&self) -> Vec<Option<String>> {
+            self.launcher.launches.lock().expect("launches").clone()
+        }
+
+        async fn next_agent(&mut self) -> (tokio::io::DuplexStream, tokio::io::DuplexStream) {
+            tokio::time::timeout(Duration::from_secs(2), self.agents.recv())
+                .await
+                .expect("agent launched in time")
+                .expect("launcher alive")
+        }
+
+        async fn no_launch(&mut self, wait: Duration) {
+            assert!(tokio::time::timeout(wait, self.agents.recv()).await.is_err(), "unexpected launch");
+        }
+    }
+
+    /// True once the watcher closed the agent's stdin (it dropped the session).
+    async fn stdin_closed(stdin: &mut tokio::io::DuplexStream) -> bool {
+        let mut b = [0u8; 8];
+        matches!(tokio::time::timeout(Duration::from_secs(2), stdin.read(&mut b)).await, Ok(Ok(0)))
+    }
+
+    #[tokio::test]
+    async fn on_wifi_the_agent_waits_for_a_verified_bridge() {
+        let mut r = bridge_rig(lan());
+        r.no_launch(Duration::from_millis(150)).await;
+        r.bridge.send_replace(Some("127.0.0.1:51234".into()));
+        let _agent = r.next_agent().await;
+        assert_eq!(r.launches(), vec![Some("127.0.0.1:51234".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn clearing_the_bridge_stops_the_agent_on_wifi() {
+        let mut r = bridge_rig(lan());
+        r.bridge.send_replace(Some("127.0.0.1:51234".into()));
+        let (_out, mut stdin) = r.next_agent().await;
+        r.bridge.send_replace(None);
+        assert!(stdin_closed(&mut stdin).await, "agent must stop once the bridge is gone");
+        r.no_launch(Duration::from_millis(150)).await;
+    }
+
+    /// A new bridge (another local port after a reconnect) restarts the agent on it at once.
+    #[tokio::test]
+    async fn a_new_bridge_serial_restarts_the_agent() {
+        let mut r = bridge_rig(lan());
+        r.bridge.send_replace(Some("127.0.0.1:51234".into()));
+        let (_out, mut stdin) = r.next_agent().await;
+        r.bridge.send_replace(Some("127.0.0.1:52000".into()));
+        assert!(stdin_closed(&mut stdin).await);
+        let _second = r.next_agent().await;
+        assert_eq!(
+            r.launches(),
+            vec![Some("127.0.0.1:51234".to_owned()), Some("127.0.0.1:52000".to_owned())]
+        );
+    }
+
+    /// adbd restarting on the phone ends `exec-out`; the supervisor relaunches through the
+    /// same bridge once adb reconnects, with backoff.
+    #[tokio::test]
+    async fn an_ended_agent_is_relaunched_through_the_bridge() {
+        let mut r = bridge_rig(lan());
+        r.bridge.send_replace(Some("127.0.0.1:51234".into()));
+        let (out, _stdin) = r.next_agent().await;
+        drop(out);
+        let _again = r.next_agent().await;
+        assert_eq!(r.launches().len(), 2);
+        assert!(r.launches().iter().all(|s| s.as_deref() == Some("127.0.0.1:51234")));
+    }
+
+    /// USB is unaffected: the agent runs with or without a bridge, and a bridge change does not
+    /// restart a USB session.
+    #[tokio::test]
+    async fn usb_runs_without_a_bridge_and_ignores_bridge_changes() {
+        let mut r = bridge_rig(Some(TransportRoute::UsbLoopback));
+        let (_out, mut stdin) = r.next_agent().await;
+        r.bridge.send_replace(Some("127.0.0.1:51234".into()));
+        assert!(!stdin_closed_quickly(&mut stdin).await, "a USB session must keep running");
+        r.no_launch(Duration::from_millis(150)).await;
+    }
+
+    async fn stdin_closed_quickly(stdin: &mut tokio::io::DuplexStream) -> bool {
+        let mut b = [0u8; 8];
+        matches!(tokio::time::timeout(Duration::from_millis(150), stdin.read(&mut b)).await, Ok(Ok(0)))
+    }
+
+    #[tokio::test]
+    async fn losing_the_tunnel_stops_the_bridge_agent() {
+        let mut r = bridge_rig(lan());
+        r.bridge.send_replace(Some("127.0.0.1:51234".into()));
+        let (_out, mut stdin) = r.next_agent().await;
+        r.state.send_replace(ConnectionState::Reconnecting);
+        assert!(stdin_closed(&mut stdin).await);
+        r.route.send_replace(None);
+        r.no_launch(Duration::from_millis(150)).await;
     }
 }

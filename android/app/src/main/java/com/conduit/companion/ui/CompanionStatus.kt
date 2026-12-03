@@ -51,6 +51,12 @@ data class CompanionStatus(
     val callAwareness: Boolean,
     val hasTelephony: Boolean,
     val access: List<AccessItem>,
+    /** `wireless_scrcpy_enabled`: the Mac may run scrcpy here through the encrypted bridge. */
+    val bridgeEnabled: Boolean = false,
+    /** adbd's `adb tcpip` port the bridge forwards to; null when not armed this boot. */
+    val bridgeArmedPort: Int? = null,
+    /** Live bridge sessions from the Mac. */
+    val bridgeSessions: Int = 0,
 ) {
     val connected get() = link == LinkState.ConnectedUsb || link == LinkState.ConnectedWifi
     val attentionCount get() = access.count { it.required && !it.granted }
@@ -115,6 +121,7 @@ data class CompanionStatus(
                 ),
             )
 
+            val bridge = CompanionService.adbBridgeStatus(context)
             return CompanionStatus(
                 link = link,
                 lanListening = CompanionService.isLanListening,
@@ -128,6 +135,9 @@ data class CompanionStatus(
                 callAwareness = callPrefs.enabled && has(Manifest.permission.READ_PHONE_STATE),
                 hasTelephony = telephony,
                 access = access,
+                bridgeEnabled = bridge.enabled,
+                bridgeArmedPort = bridge.armedPort,
+                bridgeSessions = CompanionService.adbBridgeSessionCount(),
             )
         }
     }

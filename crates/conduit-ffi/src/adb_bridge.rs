@@ -136,6 +136,15 @@ impl ConduitClient {
     pub fn adb_bridge_local_port(&self) -> Option<u16> {
         self.adb_bridge.lock().ok().and_then(|slot| slot.as_ref().map(|b| b.local_port()))
     }
+
+    /// Publishes the verified bridge serial (`127.0.0.1:<port>`) so phone -> Mac clipboard
+    /// sync runs cable-free; `None` stops it. Set only after `ro.serialno` matched; clear it
+    /// before `adb disconnect`.
+    pub fn set_adb_bridge_serial(&self, serial: Option<String>) -> Result<(), ConduitError> {
+        self.handle
+            .set_adb_bridge_serial(serial)
+            .map_err(|_| ConduitError::InvalidArgument { reason: "not a 127.0.0.1 bridge serial".into() })
+    }
 }
 
 impl ConduitClient {

@@ -339,7 +339,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         pcModeItem.title = scrcpy.isRunning(.desktop) ? "Stop PC Mode" : "PC Mode"
         wirelessScrcpyItem.title = wirelessScrcpy.isArmed
             ? "Disarm Wireless scrcpy (adb usb)"
-            : "Arm Wireless scrcpy (via USB)"
+            : wirelessScrcpy.portMayBeOpen
+                ? "Close Phone adb Port (adb usb)"
+                : wirelessScrcpy.needsRearm ? "Re-arm Wireless scrcpy (via USB)" : "Arm Wireless scrcpy (via USB)"
         cameraItem.title = environment.isCameraRunning ? "Stop Phone Camera" : "Phone Camera"
         ringItem.title = telemetry.isRinging ? "Stop Ringing Phone" : "Ring Phone"
 
@@ -361,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(togglePCMode):
             return scrcpy.isRunning(.desktop) || environment.streamRoute.isScrcpy
         case #selector(toggleWirelessScrcpyArm):
-            return wirelessScrcpy.isArmed ? wirelessScrcpy.canDisarm : wirelessScrcpy.canArm
+            return wirelessScrcpy.isArmed || wirelessScrcpy.portMayBeOpen ? wirelessScrcpy.canDisarm : wirelessScrcpy.canArm
         case #selector(toggleCamera):
             return environment.isCameraRunning || Self.routeUsable(environment.streamRoute)
         case #selector(pairViaQR):
@@ -493,7 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func toggleWirelessScrcpyArm() {
-        if wirelessScrcpy.isArmed { wirelessScrcpy.disarm() } else { wirelessScrcpy.arm() }
+        if wirelessScrcpy.isArmed || wirelessScrcpy.portMayBeOpen { wirelessScrcpy.disarm() } else { wirelessScrcpy.arm() }
     }
 
     /// Feeds tunnel route and USB presence to Wireless scrcpy, which starts or stops the bridge.

@@ -915,7 +915,8 @@ struct HomeView: View {
         switch env.streamRoute {
         case .usbScrcpy: return "USB · desktop window"
         case .bridgeScrcpy: return "Encrypted Wi-Fi · desktop window"
-        case .wirelessH264: return "Arm Wireless scrcpy, or connect a cable"
+        case .wirelessH264:
+            return env.wirelessScrcpy.needsRearm ? "Phone restarted · re-arm with the cable once" : "Arm Wireless scrcpy, or connect a cable"
         case .unavailable(let why): return why
         }
     }

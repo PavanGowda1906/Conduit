@@ -11,6 +11,9 @@ import Foundation
 ///
 /// Every `adb connect` this class makes is `adb disconnect`-ed on stop, mismatch, disarm, unpair
 /// and quit, and a serial left behind by a crash is removed on the next launch.
+///
+/// The verified serial is also published to the Rust transport, so phone -> Mac clipboard sync
+/// runs through the bridge off the cable. It is cleared before every `adb disconnect`.
 @MainActor
 final class WirelessScrcpyController: ObservableObject {
     enum Operation: Equatable {
@@ -59,6 +62,9 @@ final class WirelessScrcpyController: ObservableObject {
     private var retryAfter = Date.distantPast
     private var lastActivity = Date()
     private var idleTask: Task<Void, Never>?
+    /// Consecutive health checks that found the bridge device not in `device` state.
+    private var healthFailures = 0
+    private var healthCheckRunning = false
 
     private enum Keys {
         static let armedSerialNo = "conduit.wirelessScrcpy.armedSerialNo"
@@ -87,9 +93,20 @@ final class WirelessScrcpyController: ObservableObject {
     /// The phone's `sys.hello` has arrived, so "no bridge support" is a real answer.
     private var peerKnown: Bool { client?.peerInfo() != nil }
 
+    /// This Mac armed the phone before, the switch is still on, but the phone no longer has a
+    /// port: it restarted (adbd's TCP port does not survive a reboot) or adb was reset.
+    var needsRearm: Bool { tunnelActive && info.supported && info.enabled && !isArmed && armedPort != nil }
+
+    /// The phone forwards nothing, but adbd may still listen on the port this Mac armed (the
+    /// switch was turned off on the phone). Only `adb usb` or a reboot closes it.
+    var portMayBeOpen: Bool { !isArmed && !info.enabled && armedPort != nil }
+
     var canToggle: Bool { tunnelActive && info.supported && busy == nil }
     var canArm: Bool { tunnelActive && info.supported && usbSerial != nil && busy == nil }
-    var canDisarm: Bool { tunnelActive && info.supported && isArmed && busy == nil }
+    /// Disarm through the phone's armed port, or with the cable when a port may be left open.
+    var canDisarm: Bool {
+        tunnelActive && info.supported && busy == nil && (isArmed || (portMayBeOpen && usbSerial != nil))
+    }
 
     /// Short chip text.
     var statusLabel: String {
@@ -97,8 +114,9 @@ final class WirelessScrcpyController: ObservableObject {
         if !tunnelActive { return "Phone offline" }
         if !info.supported { return peerKnown ? "Update phone app" : "Checking phone…" }
         if bridgeSerial != nil { return "Connected · encrypted" }
-        if !info.enabled { return "Off" }
+        if !info.enabled { return portMayBeOpen ? "Off on phone" : "Off" }
         if let port = info.armedPort { return "Armed · port \(port)" }
+        if needsRearm { return usbSerial != nil ? "Ready to re-arm" : "Re-arm needed" }
         return usbSerial != nil ? "Ready to arm" : "Needs cable once"
     }
 
@@ -113,7 +131,19 @@ final class WirelessScrcpyController: ObservableObject {
         if bridgeSerial != nil {
             return "Mirror, PC Mode, App Windows and Camera run through the encrypted bridge."
         }
-        if !info.enabled { return "Stock scrcpy over Wi-Fi, end-to-end encrypted. Needs the cable once to arm." }
+        if !info.enabled {
+            if portMayBeOpen {
+                return usbSerial != nil
+                    ? "Turned off on the phone. Tap Disarm to close the phone's adb port now."
+                    : "Turned off on the phone. Its adb port stays open until you plug in and disarm, or the phone restarts."
+            }
+            return "Stock scrcpy over Wi-Fi, end-to-end encrypted. Needs the cable once to arm."
+        }
+        if needsRearm {
+            return usbSerial != nil
+                ? "The phone restarted, so its adb port closed. Tap Arm via USB to re-arm."
+                : "The phone restarted, so its adb port closed. Plug in once to re-arm. Until then Mirror and Camera use the encrypted Wi-Fi stream."
+        }
         if isArmed {
             return usbSerial != nil
                 ? "Armed. Unplug the cable and scrcpy continues over encrypted Wi-Fi."
@@ -262,6 +292,7 @@ final class WirelessScrcpyController: ObservableObject {
     func shutdownNow() {
         idleTask?.cancel()
         subscription?.cancel()
+        try? client?.setAdbBridgeSerial(serial: nil)
         if let serial = bridgeSerial, let adb = TunnelModel.locateADB() {
             _ = AdbRunner.runBlocking(adbPath: adb, arguments: ["disconnect", serial], timeout: 1.5)
         }
@@ -322,6 +353,9 @@ final class WirelessScrcpyController: ObservableObject {
         bridgeSerial = serial
         connectedHost = host
         AdbTarget.shared.bridgeSerial = serial
+        // Cable-free phone -> Mac clipboard sync runs through the verified bridge.
+        try? client.setAdbBridgeSerial(serial: serial)
+        healthFailures = 0
         lastActivity = Date()
         retryAfter = .distantPast
     }
@@ -335,10 +369,50 @@ final class WirelessScrcpyController: ObservableObject {
         bridgeSerial = nil
         connectedHost = nil
         AdbTarget.shared.bridgeSerial = nil
+        // Stop the clipboard agent first, so it never outlives the adb device it runs on.
+        try? client?.setAdbBridgeSerial(serial: nil)
         onChange?()
         _ = await AdbRunner.run(["disconnect", serial], timeout: 5)
         client?.stopAdbBridge()
         Self.lastBridgeSerial = nil
+    }
+
+    // MARK: Bridge health
+
+    /// The phone restarts adbd when it locks off the cable with USB tethering as the default
+    /// mode. adb then marks the bridge device offline; if its own retries give up, the device
+    /// disappears while the proxy is still up. Re-attach (`adb connect` is a no-op when already
+    /// connected) and re-verify; after three failed checks, rebuild the bridge from scratch.
+    private func checkBridgeHealth() {
+        guard let serial = bridgeSerial, busy == nil, !healthCheckRunning else { return }
+        healthCheckRunning = true
+        Task { [weak self] in
+            defer { self?.healthCheckRunning = false }
+            guard let self else { return }
+            if await self.bridgeDeviceReady(serial) {
+                self.healthFailures = 0
+                return
+            }
+            _ = await AdbRunner.run(["connect", serial], timeout: 8)
+            if await self.bridgeDeviceReady(serial), await self.bridgeVerified(serial) {
+                self.healthFailures = 0
+                return
+            }
+            self.healthFailures += 1
+            guard self.healthFailures >= 3, self.bridgeSerial == serial else { return }
+            self.healthFailures = 0
+            await self.teardownBridge()
+            self.reconcile()
+        }
+    }
+
+    private func bridgeDeviceReady(_ serial: String) async -> Bool {
+        WirelessScrcpy.parseState(await adbOutput(["-s", serial, "get-state"], timeout: 3)) == "device"
+    }
+
+    private func bridgeVerified(_ serial: String) async -> Bool {
+        guard let expected = armedSerialNo else { return false }
+        return WirelessScrcpy.parseSerialNo(await adbOutput(["-s", serial, "shell", "getprop", "ro.serialno"])) == expected
     }
 
     // MARK: Idle auto-disarm
@@ -350,6 +424,7 @@ final class WirelessScrcpyController: ObservableObject {
                 try? await Task.sleep(for: .seconds(15))
                 self?.reconcile()
                 self?.checkIdle()
+                self?.checkBridgeHealth()
             }
         }
     }
