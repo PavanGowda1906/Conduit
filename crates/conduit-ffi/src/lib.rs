@@ -49,6 +49,10 @@ pub enum ConnectionProblem {
     AuthRejected,
     /// The USB/adb path failed (no phone on USB) and no Wi-Fi address was available to try.
     UsbUnavailable,
+    /// The phone's user disconnected this Mac; it reconnects by itself after Reconnect on the phone.
+    PausedOnPhone,
+    /// Conduit is turned off on the phone; the Mac won't start it.
+    TurnedOffOnPhone,
     Other { message: String },
 }
 
@@ -62,6 +66,10 @@ impl From<&TransportError> for ConnectionProblem {
             TransportError::Io(K::AddrNotAvailable) => Self::NoLanAddress,
             TransportError::Io(K::ConnectionRefused) => Self::ConnectionRefused,
             TransportError::Timeout | TransportError::Io(K::TimedOut) => Self::PhoneUnreachable,
+            TransportError::PhonePaused | TransportError::Protocol(conduit_protocol::ProtocolError::PeerPaused) => {
+                Self::PausedOnPhone
+            }
+            TransportError::PhoneOff => Self::TurnedOffOnPhone,
             TransportError::Protocol(
                 conduit_protocol::ProtocolError::AuthFailed | conduit_protocol::ProtocolError::PeerRejected(_),
             ) => Self::AuthRejected,
@@ -623,6 +631,12 @@ mod tests {
             ConnectionProblem::AuthRejected
         );
         assert_eq!(ConnectionProblem::from(&TransportError::Hook("x".into())), ConnectionProblem::UsbUnavailable);
+        assert_eq!(ConnectionProblem::from(&TransportError::PhonePaused), ConnectionProblem::PausedOnPhone);
+        assert_eq!(
+            ConnectionProblem::from(&TransportError::Protocol(conduit_protocol::ProtocolError::PeerPaused)),
+            ConnectionProblem::PausedOnPhone
+        );
+        assert_eq!(ConnectionProblem::from(&TransportError::PhoneOff), ConnectionProblem::TurnedOffOnPhone);
         assert!(matches!(ConnectionProblem::from(&TransportError::Closed), ConnectionProblem::Other { .. }));
     }
 

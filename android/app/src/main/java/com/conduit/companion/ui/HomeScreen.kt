@@ -25,6 +25,7 @@ fun linkLine(status: CompanionStatus): String = when (status.link) {
     LinkState.ConnectedWifi -> "Connected · Encrypted Wi-Fi"
     LinkState.ConnectedUsb -> "Connected · USB"
     LinkState.Waiting -> if (status.lanListening) "Waiting · USB or Wi-Fi" else "Waiting · USB"
+    LinkState.Paused -> "Paused · Mac can't connect"
     LinkState.ServiceStopped -> "Conduit is off"
 }
 
@@ -37,17 +38,13 @@ fun HomeScreen(status: CompanionStatus, actions: CompanionActions, onOpen: (Dest
     val feedback = LocalFeedback.current
 
     fun stopService() {
-        if (status.connected) {
-            feedback.ask(
-                ConfirmRequest(
-                    "power_settings_new", "Turn off Conduit?",
-                    "Your Mac disconnects and stops receiving notifications until you turn it back on.",
-                    DialogAction("Turn off", PillRole.Destructive, actions::toggleService),
-                ),
-            )
-        } else {
-            actions.toggleService()
-        }
+        feedback.ask(
+            ConfirmRequest(
+                "power_settings_new", "Turn off Conduit?",
+                "Conduit stays off until you turn it back on here. Your Mac can't restart it, even over USB, and won't get notifications meanwhile.",
+                DialogAction("Turn off", PillRole.Destructive, actions::toggleService),
+            ),
+        )
     }
 
     PixelText("Conduit", PixelType.titleMedium, p.onSurface, Modifier.padding(top = 8.dp, start = 4.dp))
@@ -61,12 +58,20 @@ fun HomeScreen(status: CompanionStatus, actions: CompanionActions, onOpen: (Dest
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val running = status.link != LinkState.ServiceStopped
             PixelQuickTile(
-                "Conduit", if (running) "On · port 27777" else "Off", "power_settings_new", running, Modifier.weight(1f),
+                "Conduit",
+                when {
+                    !running -> "Off · stays off"
+                    status.link == LinkState.Paused -> "On · paused"
+                    else -> "On · port 27777"
+                },
+                "power_settings_new", running, Modifier.weight(1f),
             ) { if (running) stopService() else actions.toggleService() }
             PixelQuickTile(
                 "Encrypted Wi-Fi",
                 when {
                     !status.wirelessEnabled -> "Off · USB only"
+                    status.link == LinkState.ServiceStopped -> "On · when Conduit is on"
+                    status.link == LinkState.Paused -> "On · paused"
                     status.lanListening -> "On · listening"
                     else -> "On · waiting"
                 },
@@ -118,6 +123,7 @@ fun HomeScreen(status: CompanionStatus, actions: CompanionActions, onOpen: (Dest
                     LinkState.ConnectedWifi -> "Encrypted Wi-Fi · Protocol v3 PFS + AEAD"
                     LinkState.ConnectedUsb -> "USB tunnel through adb"
                     LinkState.Waiting -> "Waiting for your Mac"
+                    LinkState.Paused -> "Paused: new connections are refused"
                     LinkState.ServiceStopped -> "Conduit is off"
                 },
             )
@@ -188,6 +194,7 @@ private fun HeroCard(status: CompanionStatus, actions: CompanionActions, onOpen:
                 HeroStage.Off -> PixelPillButton("Turn on Conduit", icon = "power_settings_new", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::toggleService)
                 HeroStage.Unpaired -> PixelPillButton("Pair with your Mac", icon = "qr_code_scanner", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::scanQr)
                 HeroStage.Waiting -> PixelPillButton("Connection options", icon = "link", role = PillRole.Tonal, height = 48.dp, fillWidth = true) { onOpen(Destination.Connect) }
+                HeroStage.Paused -> PixelPillButton("Reconnect", icon = "play_arrow", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::resumeMac)
                 HeroStage.Connected -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PixelPillButton("Send clipboard", Modifier.weight(1f), icon = "content_paste", role = PillRole.Primary, height = 48.dp, fillWidth = true) {
                         actions.sendClipboard()
@@ -196,7 +203,7 @@ private fun HeroCard(status: CompanionStatus, actions: CompanionActions, onOpen:
                         feedback.ask(
                             ConfirmRequest(
                                 "link_off", "Disconnect your Mac?",
-                                "The Mac reconnects on its own the next time it reaches this phone. To stop that, turn Conduit off.",
+                                "Your Mac stays disconnected until you tap Reconnect here. Notifications and clipboard sync pause until then.",
                                 DialogAction("Disconnect", PillRole.Destructive, actions::disconnectMac),
                             ),
                         )
@@ -207,10 +214,11 @@ private fun HeroCard(status: CompanionStatus, actions: CompanionActions, onOpen:
     }
 }
 
-private enum class HeroStage { Off, Unpaired, Waiting, Connected }
+private enum class HeroStage { Off, Paused, Unpaired, Waiting, Connected }
 
 private fun heroStage(status: CompanionStatus) = when {
     status.link == LinkState.ServiceStopped -> HeroStage.Off
+    status.link == LinkState.Paused -> HeroStage.Paused
     status.connected -> HeroStage.Connected
     !status.paired -> HeroStage.Unpaired
     else -> HeroStage.Waiting
@@ -220,5 +228,6 @@ private fun heroLine(status: CompanionStatus): String = when (status.link) {
     LinkState.ConnectedWifi -> "Linked over encrypted Wi-Fi"
     LinkState.ConnectedUsb -> "Linked over USB"
     LinkState.Waiting -> if (status.paired) "Open Conduit on your Mac, or plug in USB" else "Scan the QR code from Conduit on your Mac"
+    LinkState.Paused -> "Disconnected by you. Your Mac can't reconnect until you tap Reconnect"
     LinkState.ServiceStopped -> "Turn Conduit on so your Mac can connect"
 }

@@ -157,6 +157,15 @@
             </intent-filter>
         </service>
 
+        <!-- on / paused / off for the Mac's adb hook, so a turned-off or paused companion is never
+             restarted from the Mac. Guarded by DUMP: only the adb shell (and system) can read it. -->
+        <provider
+            android:name=".CompanionStateProvider"
+            android:authorities="${applicationId}.state"
+            android:exported="true"
+            android:readPermission="android.permission.DUMP"
+            android:writePermission="android.permission.DUMP" />
+
         <!-- Serves the clipboard image from memory to the app that pastes it (no file is written). -->
         <provider
             android:name=".ClipImageProvider"

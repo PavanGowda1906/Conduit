@@ -160,6 +160,8 @@ object Auth {
     const val ERR_BAD_VERSION = 1
     const val ERR_BAD_PROOF = 2
     const val ERR_MALFORMED = 3
+    /** The user disconnected the Mac (or turned Conduit off): retry later, don't re-pair. */
+    const val ERR_PAUSED = 4
 
     private val CTX_C2S = "conduit-v3-c2s".toByteArray(StandardCharsets.US_ASCII)
     private val CTX_S2C = "conduit-v3-s2c".toByteArray(StandardCharsets.US_ASCII)

@@ -278,6 +278,10 @@ final class TunnelModel {
             return "Your phone refused the connection. Open Conduit on the phone and turn on Encrypted Wi-Fi."
         case .authRejected:
             return "Your phone rejected this Mac's key. Pair again via QR."
+        case .pausedOnPhone:
+            return "You disconnected this Mac on the phone. Tap Reconnect in Conduit on the phone and it reconnects by itself."
+        case .turnedOffOnPhone:
+            return "Conduit is turned off on the phone. Turn it on in the Conduit app on the phone and it reconnects by itself."
         case .usbUnavailable:
             return mode == .usbOnly
                 ? "No phone on USB. Plug it in, or switch Connection Mode to Auto."

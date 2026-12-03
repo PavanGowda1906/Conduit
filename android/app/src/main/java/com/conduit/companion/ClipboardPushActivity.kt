@@ -30,8 +30,18 @@ class ClipboardPushActivity : AppCompatActivity() {
             Utf8.length(text) > ShareCodec.MAX_TEXT_BYTES -> finishWith(R.string.clipboard_push_too_large)
             else -> {
                 val id = ShareHandoff.staging(this).newShareId()
-                val sent = CompanionService.pushShare(ShareEvent(id, ShareContent.Clipboard(text)))
-                finishWith(if (sent) R.string.clipboard_push_sent else R.string.clipboard_push_not_connected)
+                // The clip had to be read here (focus), but the push writes to the tunnel socket,
+                // which Android forbids on the main thread (NetworkOnMainThreadException).
+                Thread({
+                    val sent = runCatching { CompanionService.pushShare(ShareEvent(id, ShareContent.Clipboard(text))) }
+                        .getOrDefault(false)
+                    runOnUiThread {
+                        finishWith(if (sent) R.string.clipboard_push_sent else R.string.clipboard_push_not_connected)
+                    }
+                }, "conduit-clip-push").apply {
+                    isDaemon = true
+                    start()
+                }
             }
         }
     }

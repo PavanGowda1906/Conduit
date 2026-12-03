@@ -83,6 +83,7 @@ class CompanionService : Service() {
         running = true
         isRunning = true
         activeInstance = this
+        loadPaused(this)
         accessGuard.clear()
         nsdAdvertiser = NsdAdvertiser(this)
         val telemetry = TelemetryBridge(
@@ -215,7 +216,18 @@ class CompanionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val type = foregroundTypes()
         if (intent?.action == ACTION_STOP_RING) telemetryBridge?.ring?.stop()
+        // startForegroundService() requires startForeground() before any stop, even when refusing.
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+        val userStart = intent?.getBooleanExtra(EXTRA_USER_START, false) == true
+        if (userStart) {
+            setUserDisabled(this, false)
+        } else if (isUserDisabled(this)) {
+            // The user turned Conduit off in the app: the Mac's adb `am start-foreground-service`
+            // (or a sticky restart) must not turn it back on.
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         startServerIfNeeded()
         if (intent?.action == ACTION_RELOAD_WIRELESS) {
             // Fresh pairing: drop any session still keyed to the previous secret, then rebind
@@ -275,6 +287,7 @@ class CompanionService : Service() {
         val ringing = telemetryBridge?.ring?.isRinging == true
         val contentRes = when {
             ringing -> R.string.notification_ringing_text
+            paused -> R.string.notification_text_paused
             isLanListening -> R.string.notification_text_wireless
             else -> R.string.notification_text
         }
@@ -384,6 +397,22 @@ class CompanionService : Service() {
                         runCatching { client.close() }
                         continue
                     }
+                    if (paused) {
+                        // Disconnected from the phone: answer the Mac's reconnects with "paused"
+                        // (it waits quietly instead of asking to re-pair) until Reconnect. Admitted
+                        // through the same LAN guard and unauthenticated-slot limit as a session.
+                        Thread({
+                            try {
+                                refusePaused(client)
+                            } finally {
+                                accessGuard.releaseUnauthSlot(admit)
+                            }
+                        }, "conduit-paused").apply {
+                            isDaemon = true
+                            start()
+                        }
+                        continue
+                    }
                     Thread({ serve(client, keyStore, hello, remoteAddr, admit) }, "conduit-session").apply {
                         isDaemon = true
                         start()
@@ -398,6 +427,20 @@ class CompanionService : Service() {
         }
         isLanListening = false
         nsdAdvertiser?.stop()
+    }
+
+    private fun refusePaused(socket: Socket) {
+        try {
+            socket.soTimeout = PRE_AUTH_TIMEOUT_MS
+            val hello = ProtocolCodec.readFrame(socket.getInputStream())
+            if (hello.kind == FrameKind.AuthHello) {
+                ProtocolCodec.writeFrame(socket.getOutputStream(), Auth.errFrame(Auth.ERR_PAUSED))
+            }
+        } catch (_: IOException) {
+        } catch (_: ProtocolException) {
+        } finally {
+            runCatching { socket.close() }
+        }
     }
 
     private fun serve(
@@ -624,6 +667,69 @@ class CompanionService : Service() {
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getBoolean(KEY_WIRELESS_ENABLED, false)
 
+        private const val KEY_USER_DISABLED = "user_disabled"
+        private const val KEY_PAUSED = "connections_paused"
+        const val EXTRA_USER_START = "com.conduit.companion.extra.USER_START"
+
+        /** Connections refused until the user taps Resume (survives restarts). */
+        @Volatile
+        var paused: Boolean = false
+            private set
+        private var pausedLoaded = false
+
+        private fun prefs(context: Context) =
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        fun loadPaused(context: Context): Boolean {
+            if (!pausedLoaded) {
+                paused = prefs(context).getBoolean(KEY_PAUSED, false)
+                pausedLoaded = true
+            }
+            return paused
+        }
+
+        /**
+         * Disconnect that sticks: drops the current Mac session and refuses new ones until
+         * resumed. Closing waits on in-flight writes, so it happens off the main thread.
+         */
+        fun setPaused(context: Context, value: Boolean) {
+            paused = value
+            pausedLoaded = true
+            prefs(context).edit().putBoolean(KEY_PAUSED, value).apply()
+            if (value) {
+                Thread({ disconnectActiveSession() }, "conduit-pause").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+            activeInstance?.let { it.updateNotification(it.telemetryBridge?.ring?.isRinging == true) }
+        }
+
+        /** The user turned Conduit off in the app; only the app (not the Mac) turns it back on. */
+        fun isUserDisabled(context: Context): Boolean = prefs(context).getBoolean(KEY_USER_DISABLED, false)
+
+        fun setUserDisabled(context: Context, value: Boolean) {
+            prefs(context).edit().putBoolean(KEY_USER_DISABLED, value).apply()
+        }
+
+        /** Starts the service on the user's behalf (clears "turned off" and resumes connections). */
+        fun startByUser(context: Context) {
+            setUserDisabled(context, false)
+            if (loadPaused(context)) setPaused(context, false)
+            val appCtx = context.applicationContext
+            ContextCompat.startForegroundService(
+                appCtx,
+                Intent(appCtx, CompanionService::class.java).putExtra(EXTRA_USER_START, true),
+            )
+        }
+
+        /** Stops the service and keeps it off until [startByUser]. */
+        fun stopByUser(context: Context) {
+            setUserDisabled(context, true)
+            val appCtx = context.applicationContext
+            appCtx.stopService(Intent(appCtx, CompanionService::class.java))
+        }
+
         fun setWirelessEnabled(context: Context, enabled: Boolean) {
             persistWirelessEnabled(context, enabled, commitNow = false)
             onWirelessSettingsChanged(context)
@@ -648,7 +754,8 @@ class CompanionService : Service() {
          */
         fun start(context: Context, reloadWireless: Boolean = false, credentialsChanged: Boolean = false) {
             val appCtx = context.applicationContext
-            val intent = Intent(appCtx, CompanionService::class.java)
+            // Only called for user actions (pairing), so it also clears "turned off by you".
+            val intent = Intent(appCtx, CompanionService::class.java).putExtra(EXTRA_USER_START, true)
             if (reloadWireless) {
                 intent.action = ACTION_RELOAD_WIRELESS
                 intent.putExtra(EXTRA_CREDENTIALS_CHANGED, credentialsChanged)

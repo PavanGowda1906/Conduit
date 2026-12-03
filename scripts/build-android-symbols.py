@@ -29,7 +29,7 @@ ICONS = sorted({
     "close", "contrast", "content_copy", "content_paste", "dark_mode", "desktop_windows", "devices",
     "encrypted", "error", "flashlight_off", "flashlight_on", "folder", "folder_open", "folder_shared",
     "home", "hub", "info", "key", "laptop_mac", "light_mode", "more_vert", "link", "link_off", "lock",
-    "notifications", "notifications_active", "notifications_off", "open_in_new", "palette",
+    "notifications", "notifications_active", "notifications_off", "open_in_new", "palette", "pause", "play_arrow",
     "phone_in_talk", "photo_camera", "power_settings_new", "qr_code_2", "qr_code_scanner", "refresh",
     "schedule", "screen_share", "search", "send", "settings", "shield", "shield_lock", "smartphone",
     "sync", "sync_alt", "touch_app", "upload_file", "usb", "verified", "wallpaper", "warning", "wifi",

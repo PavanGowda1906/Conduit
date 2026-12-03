@@ -19,6 +19,35 @@ pub enum HookError {
     /// No USB-attached Android device with the Conduit companion installed.
     #[error("no Conduit phone attached over USB")]
     NoPhone,
+    /// The phone's user turned Conduit off; it must not be started from the Mac.
+    #[error("Conduit is turned off on the phone")]
+    PhoneOff,
+    /// The phone's user disconnected this Mac and has not tapped Reconnect yet.
+    #[error("the phone paused connections")]
+    PhonePaused,
+}
+
+/// What the companion reports through its shell-only `content://<package>.state/state` provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompanionState {
+    On,
+    Paused,
+    Off,
+}
+
+/// Parses `adb shell content query` output (`Row: 0 state=off`). Anything else, including an
+/// older companion without the provider, counts as [`CompanionState::On`].
+pub fn parse_companion_state(output: &str) -> CompanionState {
+    let state = output
+        .lines()
+        .filter_map(|l| l.split("state=").nth(1))
+        .map(|v| v.split(|c: char| c == ',' || c.is_whitespace()).next().unwrap_or(""))
+        .next();
+    match state {
+        Some("off") => CompanionState::Off,
+        Some("paused") => CompanionState::Paused,
+        _ => CompanionState::On,
+    }
 }
 
 /// Serials of USB-attached Android devices from `adb devices -l`. Entries without `model:`
@@ -188,7 +217,29 @@ impl AdbHooks for AdbCliHooks {
             "-n".to_string(),
             self.component.clone(),
         ];
-        Box::pin(async move { self.run(args).await })
+        Box::pin(async move {
+            // Respect the phone user's choice before starting anything: a turned-off companion
+            // stays off, and a paused one is left alone (no service start, no notification).
+            match self.companion_state().await {
+                CompanionState::Off => return Err(HookError::PhoneOff),
+                CompanionState::Paused => return Err(HookError::PhonePaused),
+                CompanionState::On => {}
+            }
+            self.run(args).await
+        })
+    }
+}
+
+impl AdbCliHooks {
+    async fn companion_state(&self) -> CompanionState {
+        let Ok(mut args) = self.base_args().await else { return CompanionState::On };
+        let uri = format!("content://{}.state/state", self.package);
+        args.extend(["shell".to_string(), "content".into(), "query".into(), "--uri".into(), uri]);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        match adb_output(&self.adb_path, &refs).await {
+            Some(out) => parse_companion_state(&String::from_utf8_lossy(&out.stdout)),
+            None => CompanionState::On,
+        }
     }
 }
 
@@ -206,6 +257,16 @@ pub(crate) fn valid_package(p: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_companion_state() {
+        assert_eq!(parse_companion_state("Row: 0 state=off\n"), CompanionState::Off);
+        assert_eq!(parse_companion_state("Row: 0 state=paused"), CompanionState::Paused);
+        assert_eq!(parse_companion_state("Row: 0 state=on"), CompanionState::On);
+        // Older companions have no provider: content prints an error and the phone counts as on.
+        assert_eq!(parse_companion_state("Error while accessing provider:com.conduit.companion.state"), CompanionState::On);
+        assert_eq!(parse_companion_state(""), CompanionState::On);
+    }
 
     #[test]
     fn validates_inputs() {

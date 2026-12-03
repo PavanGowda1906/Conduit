@@ -166,11 +166,10 @@ class MainActivity : ComponentActivity(), CompanionActions {
     // MARK: CompanionActions
 
     override fun toggleService() {
-        val intent = Intent(this, CompanionService::class.java)
         if (CompanionService.isRunning) {
-            stopService(intent)
+            CompanionService.stopByUser(this)
         } else {
-            ContextCompat.startForegroundService(this, intent)
+            CompanionService.startByUser(this)
         }
         handler.postDelayed({ refresh() }, 300)
     }
@@ -178,7 +177,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
     override fun setWireless(enabled: Boolean) {
         CompanionService.setWirelessEnabled(this, enabled)
         if (enabled && PairingSessionManager.currentSnapshot().isPaired && !CompanionService.isRunning) {
-            ContextCompat.startForegroundService(this, Intent(this, CompanionService::class.java))
+            CompanionService.startByUser(this)
         }
         refresh()
         handler.postDelayed({ refresh() }, 400)
@@ -203,8 +202,15 @@ class MainActivity : ComponentActivity(), CompanionActions {
     }
 
     override fun disconnectMac() {
-        CompanionService.disconnectActiveSession()
+        CompanionService.setPaused(this, true)
+        refresh()
         handler.postDelayed({ refresh() }, 300)
+    }
+
+    override fun resumeMac() {
+        CompanionService.setPaused(this, false)
+        if (!CompanionService.isRunning) CompanionService.startByUser(this)
+        refresh()
     }
 
     override fun copyText(label: String, text: String, sensitive: Boolean) {

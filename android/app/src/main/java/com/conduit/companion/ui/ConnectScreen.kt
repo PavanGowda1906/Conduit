@@ -150,7 +150,8 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
 private fun wirelessLine(status: CompanionStatus): String = when {
     !status.wirelessEnabled -> "Off: your Mac connects over USB only (127.0.0.1:27777)."
     !status.paired -> "Pair with your Mac before Wi-Fi connections are accepted."
-    status.link == LinkState.ServiceStopped -> "Start the companion service to listen on Wi-Fi."
+    status.link == LinkState.ServiceStopped -> "Turn Conduit on to listen on Wi-Fi."
+    status.link == LinkState.Paused -> "Paused: your Mac can't connect until you tap Reconnect on Home."
     status.lanListening -> "Listening on port 27777 as _conduit._tcp."
     else -> "Waiting for a Wi-Fi or hotspot address."
 }

@@ -59,7 +59,9 @@ import kotlinx.coroutines.delay
 @Stable
 interface CompanionActions {
     fun toggleService()
+    /** Disconnects and keeps the Mac out until [resumeMac]. */
     fun disconnectMac()
+    fun resumeMac()
     fun setWireless(enabled: Boolean)
     fun scanQr()
     fun startCodePairing()
@@ -198,6 +200,7 @@ fun CompanionApp(
                     CompanionStatusPill(status, showLabel = roomy, onClick = {
                         when {
                             status.link == LinkState.ServiceStopped -> actions.toggleService()
+                            status.link == LinkState.Paused -> actions.resumeMac()
                             !status.paired -> actions.scanQr()
                             else -> select(Destination.Connect)
                         }

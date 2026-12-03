@@ -18,7 +18,7 @@ import com.conduit.companion.PairingServerState
 import com.conduit.companion.PairingSessionManager
 
 /** How the Mac is reaching this phone right now. */
-enum class LinkState { ServiceStopped, Waiting, ConnectedUsb, ConnectedWifi }
+enum class LinkState { ServiceStopped, Paused, Waiting, ConnectedUsb, ConnectedWifi }
 
 /** One permission or system setting Conduit depends on. */
 @Immutable
@@ -61,6 +61,7 @@ data class CompanionStatus(
             val running = CompanionService.isRunning
             val link = when {
                 !running -> LinkState.ServiceStopped
+                CompanionService.loadPaused(context) -> LinkState.Paused
                 CompanionService.isClientConnected && CompanionService.currentSessionRouteIsLan -> LinkState.ConnectedWifi
                 CompanionService.isClientConnected -> LinkState.ConnectedUsb
                 else -> LinkState.Waiting

@@ -20,6 +20,8 @@ pub enum ProtocolError {
     ProtocolMismatch,
     #[error("authentication failed")]
     AuthFailed,
+    #[error("the phone paused connections from this Mac")]
+    PeerPaused,
     #[error("pairing responder public key fingerprint mismatch")]
     FingerprintMismatch,
     #[error("invalid pairing URI: {0}")]

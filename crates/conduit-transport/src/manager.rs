@@ -337,6 +337,8 @@ fn step<T>(r: Result<Result<T, TransportError>, Interrupt>) -> Result<T, CycleEn
 fn hook_result(r: Result<Result<(), HookError>, tokio::time::error::Elapsed>) -> Result<(), TransportError> {
     match r {
         Err(_) => Err(TransportError::Timeout),
+        Ok(Err(HookError::PhoneOff)) => Err(TransportError::PhoneOff),
+        Ok(Err(HookError::PhonePaused)) => Err(TransportError::PhonePaused),
         Ok(Err(e)) => Err(TransportError::Hook(e.to_string())),
         Ok(Ok(())) => Ok(()),
     }
@@ -509,7 +511,9 @@ impl Shared {
                 Err(CycleEnd::Interrupted(i)) => return Err(CycleEnd::Interrupted(i)),
                 Err(CycleEnd::Failed(usb_err)) => {
                     let (_, latest_eps) = self.route_snapshot();
-                    if latest_eps.is_empty() {
+                    // The phone said no over USB: Wi-Fi would only reach the same refusal.
+                    let declined = matches!(usb_err, TransportError::PhoneOff | TransportError::PhonePaused);
+                    if latest_eps.is_empty() || declined {
                         return Err(CycleEnd::Failed(usb_err));
                     }
                     self.try_lan(cmd_rx, &latest_eps).await?

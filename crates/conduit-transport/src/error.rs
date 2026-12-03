@@ -23,6 +23,12 @@ pub enum TransportError {
     /// be in the foreground on the phone.
     #[error("clipboard read needs the Conduit app in the foreground on the phone")]
     FocusRequired,
+    /// The phone's user turned Conduit off (seen over USB before starting the service).
+    #[error("Conduit is turned off on the phone")]
+    PhoneOff,
+    /// The phone's user disconnected this Mac; it reconnects once they tap Reconnect.
+    #[error("the phone paused connections from this Mac")]
+    PhonePaused,
 }
 
 impl From<std::io::Error> for TransportError {

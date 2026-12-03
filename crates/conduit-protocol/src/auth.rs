@@ -41,6 +41,8 @@ pub enum AuthErrorCode {
     BadVersion = 1,
     BadProof = 2,
     Malformed = 3,
+    /// The phone's user disconnected this Mac (or turned Conduit off); retry later, don't re-pair.
+    Paused = 4,
 }
 
 pub fn new_nonce() -> Result<[u8; NONCE_LEN], ProtocolError> {
@@ -106,6 +108,9 @@ fn peer_error_or(frame: &Frame, expected: FrameKind) -> Result<(), ProtocolError
         let code = frame.payload.first().copied().unwrap_or(0);
         if code == AuthErrorCode::BadVersion as u8 {
             return Err(ProtocolError::ProtocolMismatch);
+        }
+        if code == AuthErrorCode::Paused as u8 {
+            return Err(ProtocolError::PeerPaused);
         }
         return Err(ProtocolError::PeerRejected(code));
     }
@@ -371,6 +376,14 @@ mod tests {
         let fake = Frame::new(FrameKind::AuthOk, 0, vec![0; MAC_LEN]);
         assert!(s.on_proof(&proof).is_err());
         assert!(matches!(c.on_ok(&fake), Err(ProtocolError::AuthFailed)));
+    }
+
+    #[test]
+    fn paused_phone_is_reported_distinctly() {
+        let (mut c, _) = ClientHandshake::start(SECRET, CN).unwrap();
+        assert_eq!(c.on_challenge(&auth_err_frame(AuthErrorCode::Paused)).unwrap_err(), ProtocolError::PeerPaused);
+        let (mut c, _) = ClientHandshake::start(SECRET, CN).unwrap();
+        assert_eq!(c.on_challenge(&auth_err_frame(AuthErrorCode::BadProof)).unwrap_err(), ProtocolError::PeerRejected(2));
     }
 
     #[test]
