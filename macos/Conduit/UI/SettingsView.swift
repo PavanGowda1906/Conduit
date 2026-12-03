@@ -25,6 +25,7 @@ struct SettingsView: View {
                 ThemeStudioCard()
                 permissionsSection
                 preferencesSection
+                pcModeSection
                 toolsSection
                 aboutCard
             }
@@ -512,6 +513,63 @@ struct SettingsView: View {
                     )
                 )
             }
+        }
+    }
+
+    // MARK: - PC Mode
+
+    @ViewBuilder
+    private var pcModeSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("PC MODE")
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
+
+            PixelSegmentedGroup {
+                preferenceRow(
+                    "Move Apps to Phone When PC Mode Closes",
+                    subtitle: "Off: apps on the PC Mode desktop close with it and the phone screen is untouched. Applies from the next PC Mode start.",
+                    icon: "desktop_windows",
+                    position: .first,
+                    isOn: Binding(
+                        get: { env.pcMode.settings.moveAppsToPhoneOnClose },
+                        set: { env.pcMode.settings.moveAppsToPhoneOnClose = $0 }
+                    )
+                )
+                PixelGroupRow(position: .last) {
+                    HStack(spacing: 14) {
+                        circularBadge("mouse", highlighted: true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Right-Click")
+                                .font(PixelTypography.titleMedium)
+                                .foregroundStyle(palette.onSurface)
+                            Text(pcModeRightClickSubtitle)
+                                .font(PixelTypography.bodyMedium)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
+                        Spacer()
+                        PixelSegmentedButtons(
+                            PcModeRightClick.allCases.map { PixelSegment($0, $0.title) },
+                            selection: Binding(
+                                get: { env.pcMode.settings.rightClick },
+                                set: { env.pcMode.settings.rightClick = $0 }
+                            ),
+                            fillWidth: false,
+                            height: 34,
+                            trackColor: palette.surfaceContainerLow
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private var pcModeRightClickSubtitle: String {
+        switch env.pcMode.settings.rightClick {
+        case .contextMenu:
+            return "Opens app context menus (Brave, Firefox). Shift-click for Back. Applies from the next PC Mode start."
+        case .back:
+            return "Right-click is Android Back, middle-click Home. Shift-click for context menus. Applies from the next PC Mode start."
         }
     }
 

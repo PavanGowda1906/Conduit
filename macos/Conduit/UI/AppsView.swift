@@ -18,7 +18,6 @@ struct AppsView: View {
 
     @State private var searchText = ""
     @State private var filter: Filter = .all
-    @State private var systemAppsRequested = false
     @State private var actionError: String?
     @FocusState private var searchFocused: Bool
 
@@ -66,8 +65,9 @@ struct AppsView: View {
                 .frame(width: 0, height: 0)
         }
         .onAppear {
-            if env.appCatalog.apps.isEmpty, env.tunnel.state == .active, !env.appCatalog.isLoading {
-                env.appCatalog.refresh(device: env.tunnel.deviceModel, includeSystem: systemAppsRequested)
+            if (env.appCatalog.apps.isEmpty || !env.appCatalog.includesSystemApps), env.tunnel.state == .active,
+               !env.appCatalog.isLoading {
+                env.appCatalog.refresh(device: env.tunnel.deviceModel)
             }
         }
     }
@@ -104,10 +104,7 @@ struct AppsView: View {
 
             PixelPillButton("Refresh", icon: "refresh", role: .tonal, height: 38) {
                 actionError = nil
-                env.appCatalog.refresh(
-                    device: env.tunnel.deviceModel,
-                    includeSystem: systemAppsRequested || filter == .system
-                )
+                env.appCatalog.refresh(device: env.tunnel.deviceModel)
             }
             .disabled(env.tunnel.state != .active || env.appCatalog.isLoading)
         }
@@ -151,10 +148,6 @@ struct AppsView: View {
                         let badge = chipCount(for: f)
                         PixelFilterChip(f.rawValue, badge: badge, isSelected: filter == f) {
                             filter = f
-                            if f == .system && !systemAppsRequested && env.tunnel.state == .active {
-                                systemAppsRequested = true
-                                env.appCatalog.refresh(device: env.tunnel.deviceModel, includeSystem: true)
-                            }
                         }
                     }
                 }
@@ -169,7 +162,7 @@ struct AppsView: View {
         case .user: return "\(env.appCatalog.apps.filter { !$0.isSystem }.count)"
         case .system:
             let count = env.appCatalog.apps.filter { $0.isSystem }.count
-            return systemAppsRequested || count > 0 ? "\(count)" : nil
+            return "\(count)"
         case .running: return "\(runningCount)"
         }
     }

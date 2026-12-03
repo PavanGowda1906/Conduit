@@ -229,7 +229,7 @@ struct HomeView: View {
     private var quickControlsSection: some View {
         let mounted = env.mounts.mountedURL != nil
         let mirrorRunning = env.isMirroring
-        let pcRunning = env.scrcpy.isRunning(.desktop)
+        let pcRunning = env.pcMode.isActive
         let camRunning = env.isCameraRunning
         let ringing = env.telemetry.isRinging
         let activeCount = [mounted, env.clipboard.autoSyncEnabled, mirrorRunning, pcRunning, camRunning, ringing]
@@ -279,11 +279,11 @@ struct HomeView: View {
 
                 PixelQuickTile(
                     title: "PC Mode",
-                    subtitle: pcRunning ? "Virtual display active" : pcModeSubtitle,
+                    subtitle: pcRunning ? (env.pcMode.statusLine ?? "Virtual display active") : pcModeSubtitle,
                     icon: "desktop_windows",
                     isActive: pcRunning
                 ) {
-                    toggleScrcpy(.desktop, ScrcpyConfig(mode: .desktop(env.scrcpy.desktopOptions), windowTitle: "Conduit — PC Mode"))
+                    env.pcMode.toggle()
                 }
                 .disabled(!pcRunning && !env.streamRoute.isScrcpy)
 
@@ -952,14 +952,6 @@ struct HomeView: View {
             return app.label
         }
         return package
-    }
-
-    private func toggleScrcpy(_ key: ScrcpySessionKey, _ config: ScrcpyConfig) {
-        if env.scrcpy.isRunning(key) {
-            env.scrcpy.stop(key)
-        } else {
-            Task { try? await env.scrcpy.start(key, config: config) }
-        }
     }
 
     private func stateLabel(_ s: ConnState) -> String {

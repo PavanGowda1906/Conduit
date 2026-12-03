@@ -1,0 +1,7 @@
+Display 4627039422300187648 (HWC display 0): port=0 pnpId=MTK displayName="MTKDEV"
+Display 11529215047526643762 (Virtual display): displayName="scrcpy"
+Display 4627039422300187648 (active) HWC layers:
+Display 4627039422300187648 (physical, "MTKDEV")
+   layerFilter={layerStack=0 toInternalDisplay=true }
+Display 11529215047526643762 (virtual, "scrcpy")
+   layerFilter={layerStack=91 toInternalDisplay=false }

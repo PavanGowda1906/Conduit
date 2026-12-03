@@ -13,6 +13,8 @@ final class AppCatalogStore {
     private(set) var icons: [String: NSImage] = [:]
     private(set) var isLoading = false
     private(set) var lastError: String?
+    /// `apps` came from a request that included preinstalled (system) apps.
+    private(set) var includesSystemApps = false
     var onChange: (() -> Void)?
 
     static let iconBatchSize = 24
@@ -25,8 +27,9 @@ final class AppCatalogStore {
     }
 
     /// Loads the app list, then icons: disk cache first, missing or stale ones from the phone in
-    /// batches of 24. A refresh already in flight is replaced.
-    func refresh(device: String?, includeSystem: Bool = false) {
+    /// batches of 24. A refresh already in flight is replaced. The list has every launchable app,
+    /// user and system (Settings, File Manager, Camera, ...), unless `includeSystem` is false.
+    func refresh(device: String?, includeSystem: Bool = true) {
         guard let client else { return }
         loadTask?.cancel()
         isLoading = true
@@ -38,6 +41,7 @@ final class AppCatalogStore {
                 let list = try await client.listApps(includeSystem: includeSystem)
                 guard let self, !Task.isCancelled else { return }
                 self.apps = list
+                self.includesSystemApps = includeSystem
                 self.icons = self.icons.filter { key, _ in list.contains { $0.package == key } }
                 self.onChange?()
                 await self.loadIcons(for: list, client: client, dir: dir)

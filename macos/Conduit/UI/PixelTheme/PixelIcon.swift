@@ -176,6 +176,40 @@ public struct PixelIcon: View {
         "graphic_eq": "\u{e1b8}",
         "wifi_tethering": "\u{e1e2}",
         "timer": "\u{e425}",
+        // PC Mode tray and Quick Settings (verified by shaping each ligature name with CoreText
+        // against MaterialSymbolsRounded.ttf).
+        "power_settings_new": "\u{e8ac}",
+        "battery_0_bar": "\u{ebdc}",
+        "battery_1_bar": "\u{ebd9}",
+        "battery_2_bar": "\u{ebe0}",
+        "battery_3_bar": "\u{ebdd}",
+        "battery_4_bar": "\u{ebe2}",
+        "battery_5_bar": "\u{ebd4}",
+        "battery_6_bar": "\u{ebd2}",
+        "mobile_off": "\u{e201}",
+        "auto_awesome_mosaic": "\u{e660}",
+        "add": "\u{e145}",
+        "remove": "\u{e15b}",
+        // PC Mode Quick Settings and window controls (checked against the bundled font's glyph names).
+        "wifi_off": "\u{e648}",
+        "signal_cellular_alt": "\u{e202}",
+        "mobiledata_off": "\u{f034}",
+        "bluetooth": "\u{e1a7}",
+        "bluetooth_disabled": "\u{e1a9}",
+        "airplanemode_active": "\u{e195}",
+        "airplanemode_inactive": "\u{e194}",
+        "vibration": "\u{e62d}",
+        "do_not_disturb_on": "\u{e644}",
+        "location_on": "\u{e0c8}",
+        "location_off": "\u{e0c7}",
+        "qr_code_scanner": "\u{f206}",
+        "minimize": "\u{e931}",
+        "crop_square": "\u{e3c6}",
+        "filter_none": "\u{e3e0}",
+        "open_in_full": "\u{f1ce}",
+        "close_fullscreen": "\u{f1cf}",
+        "vertical_split": "\u{e949}",
+        "mouse": "\u{e323}",
     ]
 
     private static func sfFallback(for name: String, filled: Bool) -> String {
@@ -275,6 +309,32 @@ public struct PixelIcon: View {
         case "graphic_eq": return "waveform"
         case "wifi_tethering": return "dot.radiowaves.left.and.right"
         case "timer": return "timer"
+        case "power_settings_new": return "power"
+        case "battery_0_bar", "battery_1_bar": return "battery.0"
+        case "battery_2_bar", "battery_3_bar": return "battery.25"
+        case "battery_4_bar": return "battery.50"
+        case "battery_5_bar", "battery_6_bar": return "battery.75"
+        case "mobile_off": return "iphone.slash"
+        case "auto_awesome_mosaic": return "rectangle.3.group"
+        case "add": return "plus"
+        case "remove": return "minus"
+        case "wifi_off": return "wifi.slash"
+        case "signal_cellular_alt": return "cellularbars"
+        case "mobiledata_off": return "antenna.radiowaves.left.and.right.slash"
+        case "bluetooth", "bluetooth_disabled": return "dot.radiowaves.left.and.right"
+        case "airplanemode_active", "airplanemode_inactive": return "airplane"
+        case "vibration": return "iphone.radiowaves.left.and.right"
+        case "do_not_disturb_on": return filled ? "moon.fill" : "moon"
+        case "location_on": return filled ? "location.fill" : "location"
+        case "location_off": return "location.slash"
+        case "qr_code_scanner": return "qrcode.viewfinder"
+        case "minimize": return "minus"
+        case "crop_square": return "square"
+        case "filter_none": return "square.on.square"
+        case "open_in_full": return "arrow.up.left.and.arrow.down.right"
+        case "close_fullscreen": return "arrow.down.right.and.arrow.up.left"
+        case "vertical_split": return "rectangle.split.2x1"
+        case "mouse": return "computermouse"
         default: return "circle"
         }
     }

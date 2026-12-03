@@ -87,6 +87,19 @@
             </intent-filter>
         </activity>
 
+        <!-- PC Mode launch-with-bounds trampoline: opens an app on the PC Mode display as a
+             freeform window, then finishes. Exported but guarded by DUMP, which only the adb shell
+             (and system) holds, so the Mac can run `cmd activity start-activity` while other apps
+             cannot start it. -->
+        <activity
+            android:name=".DesktopLaunchActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:permission="android.permission.DUMP"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Conduit.Transparent" />
+
         <!-- Share Sheet target: photos, videos, files, links and text go to the Mac over the
              encrypted tunnel. Nothing is sent when the Mac is not connected. -->
         <activity

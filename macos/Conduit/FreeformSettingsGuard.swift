@@ -1,0 +1,181 @@
+import ConduitHelpers
+import Foundation
+
+/// Applies the global settings a PC Mode session needs (`FreeformSettingsPlan.targets`: freeform
+/// windows on, forced desktop decorations off) and puts the phone's own values back afterwards.
+///
+/// Before the first write, the original values are journaled in UserDefaults per phone
+/// (`ro.serialno`). The journal is replayed when PC Mode stops, after an unexpected exit, at quit,
+/// and on the next launch after a crash. Settings that already have the needed value are never
+/// written and never journaled. Quick Settings' Screen Off is journaled the same way
+/// (`displayPoweredOff`), so the phone's display always comes back on.
+actor FreeformSettingsGuard {
+    enum GuardError: Error, LocalizedError {
+        case unexpectedValue
+        case notApplied
+        case unknownPhone
+
+        var errorDescription: String? {
+            switch self {
+            case .unexpectedValue: return "The phone reported an unexpected window setting; PC Mode left it alone"
+            case .notApplied: return "The phone did not apply the PC Mode window settings"
+            case .unknownPhone: return "Could not identify the phone"
+            }
+        }
+    }
+
+    nonisolated static let journalKey = "conduit.pcMode.settingsJournal"
+
+    /// A journal from an earlier session is waiting to be replayed.
+    nonisolated static var hasPendingRestore: Bool {
+        !loadJournals().isEmpty
+    }
+
+    func prepare(serial: String) async throws {
+        let serialNo = try await phoneSerialNo(serial: serial)
+        var changes: [(PhoneShellCommand.GlobalSetting, Int)] = []
+        var originals: [PhoneShellCommand.GlobalSetting: SettingValue] = [:]
+        for (setting, target) in FreeformSettingsPlan.targets {
+            let current = try await read(setting, serial: serial)
+            guard FreeformSettingsPlan.needsChange(current, target: target) else { continue }
+            changes.append((setting, target))
+            originals[setting] = current
+        }
+        guard !changes.isEmpty else { return }
+        // Written before the first change, so a crash right after a write can still be undone.
+        Self.saveJournals(FreeformSettingsPlan.adding(
+            FreeformSettingsJournal(phoneSerialNo: serialNo, originals: originals), to: Self.loadJournals()))
+        for (setting, target) in changes {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.putGlobal(setting, target))
+            guard try await read(setting, serial: serial) == .int(target) else { throw GuardError.notApplied }
+        }
+    }
+
+    /// Puts back the journaled values for the phone on `serial`, powering its display back on first
+    /// when Screen Off left it off. `true` when nothing is left to undo for that phone.
+    @discardableResult
+    func restore(serial: String) async -> Bool {
+        guard let serialNo = try? await phoneSerialNo(serial: serial) else { return false }
+        guard let journal = Self.loadJournals().first(where: { $0.phoneSerialNo == serialNo }) else { return true }
+        var displayOn = true
+        if journal.displayPoweredOff {
+            do {
+                try await powerOnDisplay(serial: serial)
+                Self.updateJournals { FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
+            } catch {
+                // The flag stays, so the next restore tries again; the settings are still put back.
+                displayOn = false
+            }
+        }
+        guard !journal.originals.isEmpty else { return displayOn }
+        do {
+            for (setting, original) in journal.originals {
+                _ = try await PhoneShell.run(serial: serial, Self.writeCommand(setting, original))
+                guard try await read(setting, serial: serial) == original else { return false }
+            }
+        } catch {
+            return false
+        }
+        Self.updateJournals { FreeformSettingsPlan.removingOriginals(phoneSerialNo: serialNo, in: $0) }
+        return displayOn
+    }
+
+    // MARK: Screen Off
+
+    /// Journals that the phone's display is about to be powered off. Call it before sending
+    /// `cmd display power-off 0`, so a crash right after still gets the display back on.
+    func markDisplayPoweredOff(serial: String) async throws {
+        let serialNo = try await phoneSerialNo(serial: serial)
+        Self.updateJournals { FreeformSettingsPlan.markingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
+    }
+
+    /// The display is on again; forgets the flag (and the journal when nothing else is pending).
+    func clearDisplayPoweredOff(serial: String) async throws {
+        let serialNo = try await phoneSerialNo(serial: serial)
+        Self.updateJournals { FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
+    }
+
+    /// `cmd display power-reset 0`; phones before Android 16 only know `power-on 0` (G9).
+    func powerOnDisplay(serial: String) async throws {
+        do {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerReset)
+        } catch PhoneShellError.failed {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerOnLegacy)
+        }
+    }
+
+    /// App termination: best effort within about five seconds, blocking the calling thread.
+    nonisolated static func restoreBlocking(serial: String) {
+        guard let adb = TunnelModel.locateADB() else { return }
+        guard !loadJournals().isEmpty else { return }
+        let base = ["-s", serial, "shell"]
+        guard let id = AdbRunner.runBlocking(adbPath: adb, arguments: base + PhoneShellCommand.serialNumber, timeout: 1),
+              id.succeeded else { return }
+        let serialNo = id.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let journal = loadJournals().first(where: { $0.phoneSerialNo == serialNo }) else { return }
+        if journal.displayPoweredOff {
+            let accepted = { (command: [String]) -> Bool in
+                guard let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 1) else { return false }
+                return r.succeeded && !isRefusal(r.output)
+            }
+            if accepted(PhoneShellCommand.displayPowerReset) || accepted(PhoneShellCommand.displayPowerOnLegacy) {
+                updateJournals { FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
+            }
+        }
+        guard !journal.originals.isEmpty else { return }
+        for (setting, original) in journal.originals {
+            guard let command = try? writeCommand(setting, original),
+                  let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 1), r.succeeded,
+                  let check = AdbRunner.runBlocking(adbPath: adb, arguments: base + PhoneShellCommand.getGlobal(setting), timeout: 1),
+                  SettingValue.parse(check.output) == original else { return }
+        }
+        updateJournals { FreeformSettingsPlan.removingOriginals(phoneSerialNo: serialNo, in: $0) }
+    }
+
+    // MARK: Helpers
+
+    /// The same refusal lines `PhoneShell.exec` rejects (`Unknown command`, `Error...`, exceptions).
+    nonisolated private static func isRefusal(_ output: String) -> Bool {
+        output.split(whereSeparator: \.isNewline).contains {
+            $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Unknown command")
+        }
+    }
+
+    nonisolated private static func writeCommand(_ setting: PhoneShellCommand.GlobalSetting, _ value: SettingValue) throws -> [String] {
+        switch value {
+        case .unset: return PhoneShellCommand.deleteGlobal(setting)
+        case .int(let v): return try PhoneShellCommand.putGlobal(setting, v)
+        }
+    }
+
+    private func read(_ setting: PhoneShellCommand.GlobalSetting, serial: String) async throws -> SettingValue {
+        let out = try await PhoneShell.run(serial: serial, PhoneShellCommand.getGlobal(setting))
+        guard let value = SettingValue.parse(out) else { throw GuardError.unexpectedValue }
+        return value
+    }
+
+    private func phoneSerialNo(serial: String) async throws -> String {
+        let out = try await PhoneShell.run(serial: serial, PhoneShellCommand.serialNumber)
+        let value = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard FreeformSettingsPlan.isValidSerialNo(value) else { throw GuardError.unknownPhone }
+        return value
+    }
+
+    nonisolated private static func loadJournals() -> [FreeformSettingsJournal] {
+        FreeformSettingsPlan.decodeJournals(UserDefaults.standard.data(forKey: journalKey))
+    }
+
+    /// Load, change and save with no suspension in between, so a write made while another call
+    /// was waiting on the phone is never overwritten with a stale list.
+    nonisolated private static func updateJournals(_ change: ([FreeformSettingsJournal]) -> [FreeformSettingsJournal]) {
+        saveJournals(change(loadJournals()))
+    }
+
+    nonisolated private static func saveJournals(_ list: [FreeformSettingsJournal]) {
+        if list.isEmpty {
+            UserDefaults.standard.removeObject(forKey: journalKey)
+        } else if let data = FreeformSettingsPlan.encodeJournals(list) {
+            UserDefaults.standard.set(data, forKey: journalKey)
+        }
+    }
+}

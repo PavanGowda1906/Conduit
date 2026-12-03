@@ -23,6 +23,7 @@ let package = Package(
             ]
         ),
         .testTarget(name: "ConduitScrcpyTests", dependencies: ["ConduitScrcpy"], path: "Tests/ConduitScrcpyTests"),
-        .testTarget(name: "ConduitHelpersTests", dependencies: ["ConduitHelpers"], path: "Tests/ConduitHelpersTests"),
+        .testTarget(name: "ConduitHelpersTests", dependencies: ["ConduitHelpers"], path: "Tests/ConduitHelpersTests",
+                    resources: [.copy("Fixtures")]),
     ]
 )

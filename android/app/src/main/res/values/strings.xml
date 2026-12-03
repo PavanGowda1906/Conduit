@@ -25,9 +25,7 @@
     <string name="call_off">Off. Nothing about calls is shared.</string>
 
     <string name="desktop_title">Conduit Desktop</string>
-    <string name="desktop_search_hint">Search apps…</string>
-    <string name="desktop_system_apps">System apps</string>
-    <string name="desktop_resolution">%1$d × %2$d</string>
+    <string name="desktop_status_pill">Conduit · %1$s</string>
 
 
     <string name="qr_pair_title">Scan Mac QR to pair</string>

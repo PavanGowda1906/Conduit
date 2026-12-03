@@ -1,0 +1,457 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Conduit PC Mode — Quick Settings Panel</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'surface': '#0C0C0E',
+        'on-surface': '#F4F4F6',
+        'on-surface-variant': '#9A9AA3',
+        'surface-taskbar': '#141417',
+        'surface-container': '#18181B',
+        'surface-container-high': '#242428',
+        'surface-container-hover': '#2E2E34',
+        'outline': '#2F2F35',
+        'outline-taskbar': '#2A2A30',
+        'primary': '#E6E6EA',
+        'on-primary': '#111113',
+        'secondary': '#242428',
+        'on-secondary': '#F4F4F6',
+        'neutral-30': '#47464A',
+        'neutral-50': '#78767A',
+        'neutral-70': '#ACAAAE',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-tile': '10px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'taskbar-h': '48px',
+      },
+      fontFamily: {
+        'display': ['"Mulish"', 'sans-serif'],
+        'headline': ['"Mulish"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['48px', { lineHeight: '52px', letterSpacing: '-1px', fontWeight: '600' }],
+        'display-lg-mobile': ['32px', { lineHeight: '36px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'window-tile': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'window-tile': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'window-tile': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Mulish:wght@500;600;700&amp;family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+
+  <!-- Root Desktop Shell (1440x900 target) -->
+  <div class="min-h-[1024px] w-full flex flex-col justify-between bg-surface relative overflow-hidden" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- 1. Top Desktop Workspace (1440x852) -->
+    <main class="relative flex-1 w-full flex p-gutter-lg gap-gutter-lg overflow-hidden">
+
+      <!-- Monochrome Abstract Wallpaper Layer -->
+      <img src="https://lh3.googleusercontent.com/aida/ALJJyrD_TSpdPTQfnL7M7UtlLOoYtlkbd-au0hHBxKKd0wHev6tVPx4F-XBxRRTUi3_M8pEdK6dFfCvt5hbtLxxWIjWahI9NlrNTCJ9Y8o3cvo8bj3EGjntvjUJxq4kkQ4aiT_qCEAccCuKrVPjlmZmWGpEKybedOsJppQJb2iG19Sg9hXkssStUoIHKwzawH2qBKMjojE9HMhgWbp-sov14y2YvmuPPxdt3jGlkJMv5JUp3kFNbaMSUkqidtAIoBfc" alt="Dark monochrome abstract desktop wallpaper" class="absolute inset-0 w-full h-full object-cover pointer-events-none select-none opacity-65">
+      <div class="absolute inset-0 bg-surface/45 pointer-events-none"></div>
+
+      <!-- Background Tiled Windows (Brave + Files 50/50 Split) -->
+      <section aria-label="Tiled Android app windows" class="relative z-10 flex-1 grid grid-cols-2 gap-gutter-tile min-h-0">
+
+        <!-- Left Window: Brave -->
+        <article class="flex flex-col rounded-lg bg-surface-container border border-outline overflow-hidden min-h-0">
+          <header class="h-9 shrink-0 flex items-center justify-between px-gutter-md bg-surface-container-high border-b border-outline">
+            <div class="flex items-center gap-gutter-sm">
+              <span class="material-symbols-outlined text-[16px] text-on-surface" aria-hidden="true">public</span>
+              <span data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface">Brave</span>
+            </div>
+            <div class="flex items-center gap-gutter-xs text-on-surface-variant">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">arrow_back</span>
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">remove</span>
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">crop_square</span>
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">close</span>
+            </div>
+          </header>
+          <div class="shrink-0 flex items-center gap-gutter-sm px-gutter-md py-gutter-sm border-b border-outline bg-surface-container">
+            <div class="flex-1 flex items-center gap-gutter-sm rounded-full bg-surface-container-high border border-outline px-gutter-md py-gutter-xs">
+              <span class="material-symbols-outlined text-[14px] text-on-surface-variant" aria-hidden="true">lock</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface">developer.android.com/large-screens</span>
+            </div>
+          </div>
+          <div class="flex-1 p-gutter-xl space-y-gutter-lg bg-surface">
+            <h1 data-design-text-token="headline-md" class="font-headline text-headline-md text-on-surface">
+              Adaptive Windowing &amp; Virtual Display Architecture
+            </h1>
+            <p data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">
+              Conduit renders a native Android virtual display over low-latency USB-C or local Wi-Fi, giving desktop pointers and keyboards direct control over resizable Material 3 surfaces.
+            </p>
+          </div>
+        </article>
+
+        <!-- Right Window: Files -->
+        <article class="flex flex-col rounded-lg bg-surface-container border border-outline overflow-hidden min-h-0">
+          <header class="h-9 shrink-0 flex items-center justify-between px-gutter-md bg-surface-container-high border-b border-outline">
+            <div class="flex items-center gap-gutter-sm">
+              <span class="material-symbols-outlined text-[16px] text-on-surface" aria-hidden="true">folder</span>
+              <span data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface">Files</span>
+            </div>
+            <div class="flex items-center gap-gutter-xs text-on-surface-variant">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">arrow_back</span>
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">remove</span>
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">crop_square</span>
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">close</span>
+            </div>
+          </header>
+          <div class="shrink-0 flex items-center justify-between px-gutter-lg py-gutter-sm border-b border-outline bg-surface-container">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Pixel 9 Pro › MacBook Share</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant">5 synced items</span>
+          </div>
+          <div class="flex-1 p-gutter-lg bg-surface">
+            <ul class="divide-y divide-outline rounded-lg bg-surface-container border border-outline">
+              <li class="flex items-center justify-between px-gutter-lg py-gutter-md">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface">Conduit_Bridge_v2.4.apk</span>
+                <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant tabular-nums">18.4 MB</span>
+              </li>
+              <li class="flex items-center justify-between px-gutter-lg py-gutter-md">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface">Q4_Architecture_Notes.pdf</span>
+                <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant tabular-nums">3.2 MB</span>
+              </li>
+              <li class="flex items-center justify-between px-gutter-lg py-gutter-md">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface">Display_Capture_120fps.mp4</span>
+                <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant tabular-nums">64.8 MB</span>
+              </li>
+            </ul>
+          </div>
+        </article>
+
+      </section>
+
+      <!-- FLOATING QUICK SETTINGS PANEL (24px rounded-xl, single subtle frosted surface, anchored 10px above taskbar) -->
+      <aside id="quick-settings-panel" aria-label="Quick Settings Panel" class="absolute right-gutter-lg bottom-gutter-tile z-30 w-96 rounded-xl bg-surface-container/95 backdrop-blur-md border border-outline p-gutter-lg space-y-gutter-md">
+        <!-- Header: Continuity Device Status + Quick Actions -->
+        <header class="flex items-center justify-between">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="w-8 h-8 rounded-full bg-surface-container-high border border-outline flex items-center justify-center text-on-surface">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">smartphone</span>
+            </span>
+            <div class="flex flex-col">
+              <span data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface">Pixel 9 Pro</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">USB-C · 120 Hz · 82%</span>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-gutter-xs">
+            <button type="button" aria-label="Edit tiles" class="w-8 h-8 rounded-full bg-surface-container-high border border-outline flex items-center justify-center text-on-surface-variant hover:bg-surface-container-hover hover:text-on-surface transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">edit</span>
+            </button>
+            <button type="button" aria-label="System settings" class="w-8 h-8 rounded-full bg-surface-container-high border border-outline flex items-center justify-center text-on-surface-variant hover:bg-surface-container-hover hover:text-on-surface transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">settings</span>
+            </button>
+          </div>
+        </header>
+
+        <!-- Top Connectivity Row (2 Pill Tiles: Wi-Fi & Bluetooth) -->
+        <div class="grid grid-cols-2 gap-gutter-sm">
+          <button type="button" class="flex items-center gap-gutter-sm rounded-full bg-surface-container-high border border-outline p-gutter-xs pr-gutter-md text-left hover:bg-surface-container-hover transition-colors duration-state-change">
+            <span class="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">wifi</span>
+            </span>
+            <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Wi-Fi · Home-6E</span>
+          </button>
+
+          <button type="button" class="flex items-center gap-gutter-sm rounded-full bg-surface-container-high border border-outline p-gutter-xs pr-gutter-md text-left hover:bg-surface-container-hover transition-colors duration-state-change">
+            <span class="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">bluetooth</span>
+            </span>
+            <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Bluetooth · 2</span>
+          </button>
+        </div>
+
+        <!-- Middle 4x2 Quick Toggles Grid -->
+        <div class="rounded-lg bg-surface-container-high/70 border border-outline p-gutter-md grid grid-cols-4 gap-y-gutter-md gap-x-gutter-sm">
+          <button type="button" class="flex flex-col items-center gap-gutter-xs">
+            <span class="w-10 h-10 rounded-full bg-primary text-on-primary flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">vibration</span>
+            </span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface">Vibrate</span>
+          </button>
+
+          <button type="button" class="flex flex-col items-center gap-gutter-xs">
+            <span class="w-10 h-10 rounded-full bg-primary text-on-primary flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">swap_vert</span>
+            </span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface">Data</span>
+          </button>
+
+          <button type="button" class="flex flex-col items-center gap-gutter-xs">
+            <span class="w-10 h-10 rounded-full bg-primary text-on-primary flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">desktop_mac</span>
+            </span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface">Conduit</span>
+          </button>
+
+          <button type="button" class="flex flex-col items-center gap-gutter-xs">
+            <span class="w-10 h-10 rounded-full bg-primary text-on-primary flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">dark_mode</span>
+            </span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface">Dark</span>
+          </button>
+
+          <button type="button" class="flex flex-col items-center gap-gutter-xs">
+            <span class="w-10 h-10 rounded-full bg-surface-container border border-outline text-on-surface-variant flex items-center justify-center hover:text-on-surface">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">screen_record</span>
+            </span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant">Record</span>
+          </button>
+
+          <button type="button" class="flex flex-col items-center gap-gutter-xs">
+            <span class="w-10 h-10 rounded-full bg-primary text-on-primary flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">content_paste</span>
+            </span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface">Clipboard</span>
+          </button>
+
+          <button type="button" class="flex flex-col items-center gap-gutter-xs">
+            <span class="w-10 h-10 rounded-full bg-surface-container border border-outline text-on-surface-variant flex items-center justify-center hover:text-on-surface">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">do_not_disturb_on</span>
+            </span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant">Focus</span>
+          </button>
+
+          <button type="button" class="flex flex-col items-center gap-gutter-xs">
+            <span class="w-10 h-10 rounded-full bg-surface-container border border-outline text-on-surface-variant flex items-center justify-center hover:text-on-surface">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">lock</span>
+            </span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant">Lock</span>
+          </button>
+        </div>
+
+        <!-- Sliders: Volume & Display Brightness -->
+        <div class="space-y-gutter-sm">
+          <div class="flex items-center gap-gutter-sm rounded-full bg-surface-container-high border border-outline p-gutter-xs pr-gutter-md">
+            <span class="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">music_note</span>
+            </span>
+            <div class="flex-1 h-2 rounded-full bg-surface-container overflow-hidden">
+              <div class="h-full w-3/5 rounded-full bg-primary"></div>
+            </div>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">60%</span>
+          </div>
+
+          <div class="flex items-center gap-gutter-sm rounded-full bg-surface-container-high border border-outline p-gutter-xs pr-gutter-md">
+            <span class="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">brightness_6</span>
+            </span>
+            <div class="flex-1 h-2 rounded-full bg-surface-container overflow-hidden">
+              <div class="h-full w-4/5 rounded-full bg-primary"></div>
+            </div>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">80%</span>
+          </div>
+        </div>
+
+        <!-- Bottom Action Row: Media Output + Power -->
+        <footer class="flex items-center justify-between pt-gutter-xs">
+          <button type="button" class="inline-flex items-center gap-gutter-sm rounded-full bg-surface-container-high border border-outline px-gutter-md py-gutter-sm text-on-surface hover:bg-surface-container-hover transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[16px] text-on-surface-variant" aria-hidden="true">podcasts</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Media output · MacBook</span>
+          </button>
+
+          <button type="button" aria-label="Disconnect PC Mode" class="w-9 h-9 rounded-full bg-surface-container-high border border-outline flex items-center justify-center text-on-surface-variant hover:bg-surface-container-hover hover:text-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">power_settings_new</span>
+          </button>
+        </footer>
+      </aside>
+
+    </main>
+
+    <!-- 2. Bottom Docked 3-Zone Taskbar (1440x48 px, matching Home Screen & App Drawer shell) -->
+    <footer class="h-taskbar-h shrink-0 w-full bg-surface-taskbar border-t border-outline-taskbar px-gutter-lg flex items-center justify-between z-20">
+
+      <!-- Left Zone: Android Navigation Pill -->
+      <div class="flex items-center gap-gutter-sm">
+        <nav aria-label="Android system navigation" class="flex items-center gap-gutter-md rounded-full bg-surface-container-high px-gutter-md h-8">
+          <button type="button" aria-label="Overview" class="flex items-center justify-center text-on-surface-variant hover:text-on-surface">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <rect x="2" y="2" width="8" height="8" rx="2"></rect>
+            </svg>
+          </button>
+          <button type="button" aria-label="Home" class="flex items-center justify-center text-on-surface-variant hover:text-on-surface">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <circle cx="6" cy="6" r="4"></circle>
+            </svg>
+          </button>
+          <button type="button" aria-label="Back" class="flex items-center justify-center text-on-surface-variant hover:text-on-surface">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2L3.5 6L8 10"></path>
+            </svg>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Center Zone: Search + App Launcher + Pinned Apps + Tiling Switcher -->
+      <div class="flex items-center gap-gutter-sm">
+        <button type="button" aria-label="Search apps" class="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">search</span>
+        </button>
+
+        <button type="button" aria-label="App Launcher" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" class="w-8 h-8 rounded-full bg-surface-container-high flex items-center justify-center text-on-surface hover:bg-surface-container-hover">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+            <circle cx="2.5" cy="2.5" r="1.2"></circle>
+            <circle cx="7" cy="2.5" r="1.2"></circle>
+            <circle cx="11.5" cy="2.5" r="1.2"></circle>
+            <circle cx="2.5" cy="7" r="1.2"></circle>
+            <circle cx="7" cy="7" r="1.2"></circle>
+            <circle cx="11.5" cy="7" r="1.2"></circle>
+            <circle cx="2.5" cy="11.5" r="1.2"></circle>
+            <circle cx="7" cy="11.5" r="1.2"></circle>
+            <circle cx="11.5" cy="11.5" r="1.2"></circle>
+          </svg>
+        </button>
+
+        <nav aria-label="Taskbar applications" class="flex items-center gap-gutter-xs">
+          <button type="button" aria-label="Files (Running)" class="relative w-9 h-8 rounded-full flex items-center justify-center text-on-surface hover:bg-surface-container-high">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">folder</span>
+            <span class="absolute bottom-0.5 w-1 h-1 rounded-full bg-on-surface-variant"></span>
+          </button>
+          <button type="button" aria-label="Brave (Focused)" aria-current="true" class="relative w-9 h-8 rounded-full bg-surface-container-high border border-outline flex items-center justify-center text-on-surface">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">public</span>
+            <span class="absolute bottom-0.5 w-1 h-1 rounded-full bg-primary"></span>
+          </button>
+          <button type="button" aria-label="Notes" class="w-9 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
+          </button>
+          <button type="button" aria-label="Settings" class="w-9 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
+          </button>
+          <button type="button" aria-label="Terminal" class="w-9 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">terminal</span>
+          </button>
+        </nav>
+
+        <div class="w-px h-5 bg-outline" role="separator"></div>
+
+        <div role="group" aria-label="Tiling layout switcher" class="flex items-center gap-gutter-xs rounded-full bg-surface-container-high p-gutter-xs h-8">
+          <button type="button" aria-label="50/50 Split layout" aria-pressed="true" class="w-7 h-6 rounded-full bg-primary text-on-primary flex items-center justify-center">
+            <svg width="14" height="12" viewBox="0 0 14 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <rect x="1" y="1" width="5" height="10" rx="1"></rect>
+              <rect x="8" y="1" width="5" height="10" rx="1"></rect>
+            </svg>
+          </button>
+          <button type="button" aria-label="60/40 Split layout" aria-pressed="false" class="w-7 h-6 rounded-full text-on-surface-variant hover:text-on-surface flex items-center justify-center">
+            <svg width="14" height="12" viewBox="0 0 14 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <rect x="1" y="1" width="7" height="10" rx="1"></rect>
+              <rect x="10" y="1" width="3" height="10" rx="1"></rect>
+            </svg>
+          </button>
+          <button type="button" aria-label="Master and Stack layout" aria-pressed="false" class="w-7 h-6 rounded-full text-on-surface-variant hover:text-on-surface flex items-center justify-center">
+            <svg width="14" height="12" viewBox="0 0 14 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <rect x="1" y="1" width="6" height="10" rx="1"></rect>
+              <rect x="9" y="1" width="4" height="4" rx="1"></rect>
+              <rect x="9" y="7" width="4" height="4" rx="1"></rect>
+            </svg>
+          </button>
+          <button type="button" aria-label="2 by 2 Grid layout" aria-pressed="false" class="w-7 h-6 rounded-full text-on-surface-variant hover:text-on-surface flex items-center justify-center">
+            <svg width="14" height="12" viewBox="0 0 14 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <rect x="1" y="1" width="5" height="4" rx="1"></rect>
+              <rect x="8" y="1" width="5" height="4" rx="1"></rect>
+              <rect x="1" y="7" width="5" height="4" rx="1"></rect>
+              <rect x="8" y="7" width="5" height="4" rx="1"></rect>
+            </svg>
+          </button>
+          <button type="button" aria-label="Monocle layout" aria-pressed="false" class="w-7 h-6 rounded-full text-on-surface-variant hover:text-on-surface flex items-center justify-center">
+            <svg width="14" height="12" viewBox="0 0 14 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <rect x="1" y="1" width="12" height="10" rx="1.5"></rect>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Right Zone (System Tray): Quick Controls Active (#E6E6EA) -->
+      <div class="flex items-center gap-gutter-sm">
+        <button type="button" aria-label="3 unread notifications" class="relative w-8 h-8 rounded-full bg-surface-container-high flex items-center justify-center text-on-surface">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">notifications</span>
+          <span data-design-text-token="label-sm" class="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary font-label text-label-sm flex items-center justify-center tabular-nums">3</span>
+        </button>
+
+        <div class="flex items-center gap-gutter-md rounded-full bg-surface-container-high px-gutter-md h-8">
+          <div class="flex items-center gap-gutter-xs">
+            <span class="material-symbols-outlined text-[15px] text-on-surface" aria-hidden="true">wifi</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface tabular-nums">Wi-Fi · 8 ms</span>
+          </div>
+          <div class="w-px h-3.5 bg-outline"></div>
+          <div class="flex items-center gap-gutter-xs">
+            <span class="material-symbols-outlined text-[15px] text-on-surface" aria-hidden="true">battery_5_bar</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface tabular-nums">82%</span>
+          </div>
+        </div>
+
+        <div class="flex flex-col items-end leading-none px-gutter-xs">
+          <time datetime="2026-12-03T18:38" data-design-text-token="label-md" class="font-label text-label-md text-on-surface tabular-nums">6:38 PM</time>
+          <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant tabular-nums">Thu, 12/3</span>
+        </div>
+
+        <button type="button" aria-label="Quick Controls" aria-expanded="true" class="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">tune</span>
+        </button>
+      </div>
+
+    </footer>
+
+  </div>
+
+
+
+</body></html>

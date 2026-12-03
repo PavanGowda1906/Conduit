@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stitch status pill: rounded-full surface-container/90 with a 1 px outline. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="999dp" />
+    <solid android:color="#E618181B" />
+    <stroke
+        android:width="1dp"
+        android:color="#2F2F35" />
+</shape>

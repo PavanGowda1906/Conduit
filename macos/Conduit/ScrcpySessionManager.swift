@@ -75,13 +75,45 @@ final class OutputTail: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Last `ERROR:` line if any, otherwise the last non-empty line.
+    /// Last `ERROR:` line if any, otherwise the last non-empty line (the bundled client's icon
+    /// warnings are ignored).
     var summary: String? {
         lock.lock()
         let text = String(decoding: data, as: UTF8.self)
         lock.unlock()
-        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-        return (lines.last { $0.hasPrefix("ERROR") } ?? lines.last { !$0.isEmpty }).map { String($0.prefix(200)) }
+        return ScrcpyLog.summary(of: text)
+    }
+}
+
+/// Finds scrcpy's `New display: WxH/dpi (id=N)` line in its stdout / stderr. Only that one parsed
+/// value is kept; every other line is dropped as soon as it is scanned.
+final class DisplayLineWatcher: @unchecked Sendable {
+    private let lock = NSLock()
+    private var scanners: [Int: ScrcpyLineScanner] = [:]
+    private var found: VirtualDisplayInfo?
+
+    var display: VirtualDisplayInfo? {
+        lock.lock()
+        defer { lock.unlock() }
+        return found
+    }
+
+    /// Returns the display the first time its line appears on any stream.
+    func feed(_ chunk: Data, stream: Int) -> VirtualDisplayInfo? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard found == nil else { return nil }
+        var scanner = scanners[stream] ?? ScrcpyLineScanner()
+        let lines = scanner.feed(chunk)
+        scanners[stream] = scanner
+        for line in lines {
+            if let info = VirtualDisplayInfo.parse(line: line) {
+                found = info
+                scanners = [:]
+                return info
+            }
+        }
+        return nil
     }
 }
 
@@ -90,6 +122,7 @@ final class ScrcpyProcess: @unchecked Sendable {
     let process: Process
     let exit = ProcessExitSignal()
     let stderrTail = OutputTail()
+    let displayWatcher = DisplayLineWatcher()
 
     init(process: Process) { self.process = process }
 
@@ -121,9 +154,6 @@ final class ScrcpySessionManager {
     var screenOptions: ScrcpyScreenOptions = .preset(.balanced) {
         didSet { onChange?() }
     }
-    var desktopOptions: ScrcpyDesktopOptions = ScrcpyDesktopOptions(startApp: "com.conduit.companion") {
-        didSet { onChange?() }
-    }
     var selectedPreset: ScrcpyQualityPreset? = .balanced {
         didSet { onChange?() }
     }
@@ -136,6 +166,8 @@ final class ScrcpySessionManager {
     private var sessions: [ScrcpySessionKey: Session] = [:]
     /// Keys whose process is being spawned; `true` once a stop was requested meanwhile.
     private var launching: [ScrcpySessionKey: Bool] = [:]
+    /// Called once per launch when scrcpy reports its virtual display (`--new-display` sessions).
+    private var displayHandlers: [ScrcpySessionKey: (VirtualDisplayInfo) -> Void] = [:]
 
     struct ScrcpyExecutable {
         let path: String
@@ -200,6 +232,12 @@ final class ScrcpySessionManager {
         launching.values.contains(false) || sessions.values.contains { !$0.stopping }
     }
 
+    /// Process id of a running session; `nil` while it is launching, stopping or gone.
+    func pid(for key: ScrcpySessionKey) -> pid_t? {
+        guard launching[key] == nil, let s = sessions[key], !s.stopping, s.process.process.isRunning else { return nil }
+        return s.process.pid
+    }
+
     /// Rotates the live camera preview in place. `steps` is signed (positive is clockwise).
     /// Returns false when the running scrcpy is not the patched bundled client.
     @discardableResult
@@ -216,7 +254,9 @@ final class ScrcpySessionManager {
     }
 
     /// Launches `config` under `key`; a no-op if that key already runs (stop it first).
-    func start(_ key: ScrcpySessionKey, config requested: ScrcpyConfig) async throws {
+    /// `onDisplay` runs on the main actor when scrcpy reports its virtual display.
+    func start(_ key: ScrcpySessionKey, config requested: ScrcpyConfig,
+               onDisplay: ((VirtualDisplayInfo) -> Void)? = nil) async throws {
         guard let scrcpyPath else { throw LaunchError.scrcpyNotFound }
         var config = requested
         // Target the Conduit phone explicitly; with another adb device attached scrcpy would
@@ -235,21 +275,27 @@ final class ScrcpySessionManager {
         }
         lastError = nil
         launching[key] = false
+        if let onDisplay { displayHandlers[key] = onDisplay } else { displayHandlers[key] = nil }
         onChange?()
         let env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
         let proc: ScrcpyProcess
         do {
-            proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env) { [weak self] p in
+            proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, onDisplay: { [weak self] p, info in
+                Task { @MainActor in self?.displayReported(key, p, info) }
+            }, onExit: { [weak self] p in
                 Task { @MainActor in self?.exited(key, p) }
-            }
+            })
         } catch {
             launching[key] = nil
+            displayHandlers[key] = nil
             lastError = error.localizedDescription
             onChange?()
             throw error
         }
         let cancelled = launching.removeValue(forKey: key) ?? false
         sessions[key] = Session(process: proc, stopping: cancelled)
+        // The display line may already have been scanned before the session was registered.
+        if !cancelled, let info = proc.displayWatcher.display { displayReported(key, proc, info) }
         // A stop request arrived while spawning: honour it now.
         if cancelled {
             proc.process.terminate()
@@ -271,6 +317,7 @@ final class ScrcpySessionManager {
 
     /// Sends SIGTERM and returns without waiting.
     func stop(_ key: ScrcpySessionKey) {
+        displayHandlers[key] = nil
         if launching[key] != nil {
             launching[key] = true
             onChange?()
@@ -286,6 +333,7 @@ final class ScrcpySessionManager {
     /// Sends SIGTERM and returns only after the process has actually exited (SIGKILL after
     /// `timeout`), plus a short settle delay. Use before relaunching the same camera.
     func stopAndWait(sessionKey key: ScrcpySessionKey, timeout: Duration = .seconds(2)) async {
+        displayHandlers[key] = nil
         if launching[key] != nil {
             launching[key] = true
             // Let the in-flight spawn register its process, then wait for that one.
@@ -319,8 +367,15 @@ final class ScrcpySessionManager {
         for s in sessions.values where s.process.process.isRunning { s.process.process.terminate() }
     }
 
+    private func displayReported(_ key: ScrcpySessionKey, _ proc: ScrcpyProcess, _ info: VirtualDisplayInfo) {
+        guard let s = sessions[key], s.process === proc, !s.stopping else { return }
+        displayHandlers.removeValue(forKey: key)?(info)
+        onChange?()
+    }
+
     private func exited(_ key: ScrcpySessionKey, _ proc: ScrcpyProcess) {
         guard let s = sessions[key], s.process === proc else { return }
+        displayHandlers[key] = nil
         if s.stopping {
             // stopAndWait clears the entry itself after its settle delay; plain stop() does it here.
             Task { @MainActor [weak self] in
@@ -360,6 +415,7 @@ final class ScrcpySessionManager {
         path: String,
         arguments: [String],
         environment: [String: String],
+        onDisplay: @escaping @Sendable (ScrcpyProcess, VirtualDisplayInfo) -> Void,
         onExit: @escaping @Sendable (ScrcpyProcess) -> Void
     ) async throws -> ScrcpyProcess {
         try await Task.detached(priority: .userInitiated) {
@@ -368,16 +424,27 @@ final class ScrcpySessionManager {
             p.arguments = arguments
             p.environment = environment
             p.standardInput = FileHandle.nullDevice
-            p.standardOutput = FileHandle.nullDevice
+            // The server's `New display ... (id=N)` line arrives on stdout; it is scanned and dropped.
+            let outPipe = Pipe()
+            p.standardOutput = outPipe
             let errPipe = Pipe()
             p.standardError = errPipe
             let handle = ScrcpyProcess(process: p)
-            errPipe.fileHandleForReading.readabilityHandler = { [tail = handle.stderrTail] fh in
+            outPipe.fileHandleForReading.readabilityHandler = { [watcher = handle.displayWatcher] fh in
+                let chunk = fh.availableData
+                if chunk.isEmpty {
+                    fh.readabilityHandler = nil
+                } else if let info = watcher.feed(chunk, stream: 1) {
+                    onDisplay(handle, info)
+                }
+            }
+            errPipe.fileHandleForReading.readabilityHandler = { [tail = handle.stderrTail, watcher = handle.displayWatcher] fh in
                 let chunk = fh.availableData
                 if chunk.isEmpty {
                     fh.readabilityHandler = nil
                 } else {
                     tail.append(chunk)
+                    if let info = watcher.feed(chunk, stream: 2) { onDisplay(handle, info) }
                 }
             }
             p.terminationHandler = { proc in
@@ -388,6 +455,7 @@ final class ScrcpySessionManager {
                 try p.run()
             } catch {
                 p.terminationHandler = nil
+                outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
                 throw LaunchError.spawnFailed(error.localizedDescription)
             }

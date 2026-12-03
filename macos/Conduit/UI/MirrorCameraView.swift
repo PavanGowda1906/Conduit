@@ -302,7 +302,8 @@ struct MirrorCameraView: View {
 
     @ViewBuilder
     private var pcModeCard: some View {
-        let running = env.scrcpy.isRunning(.desktop)
+        let pc = env.pcMode
+        let running = pc.isActive
         PixelCard(radius: 28, padding: 22, surfaceColor: palette.surfaceContainerLow) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
@@ -318,11 +319,30 @@ struct MirrorCameraView: View {
                         Text("PC Mode (Virtual Display)")
                             .font(PixelTypography.titleLarge)
                             .foregroundStyle(palette.onSurface)
-                        Text("Launch an independent desktop-sized virtual display")
+                        Text(pc.statusLine ?? "Desktop-sized virtual display with freeform app windows")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
                     }
                     Spacer()
+
+                    if pc.display != nil {
+                        Text("Live")
+                            .font(PixelTypography.labelSmall)
+                            .foregroundStyle(palette.onPrimaryContainer)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.primaryContainer, in: Capsule())
+                    }
+                }
+
+                if let error = pc.lastError {
+                    Text(error)
+                        .font(PixelTypography.bodyMedium)
+                        .foregroundStyle(palette.onErrorContainer)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -331,11 +351,56 @@ struct MirrorCameraView: View {
                         .foregroundStyle(palette.outline)
 
                     PixelGlideScope("mirror.desktop") {
-                        FlowChipWrap(items: desktopPresets) { preset in
-                            PixelFilterChip(preset.label, isSelected: desktopPresetID == preset.id) {
-                                env.scrcpy.desktopOptions.width = preset.width
-                                env.scrcpy.desktopOptions.height = preset.height
-                                env.scrcpy.desktopOptions.dpi = preset.dpi
+                        FlowChipWrap(items: desktopChoices) { choice in
+                            PixelFilterChip(choice.label, isSelected: pc.settings.resolution == choice.resolution) {
+                                env.pcMode.settings.resolution = choice.resolution
+                            }
+                        }
+                    }
+                }
+
+                if pc.settings.resolution == .matchScreen {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("DENSITY")
+                            .font(PixelTypography.labelSmall)
+                            .foregroundStyle(palette.outline)
+                        PixelGlideScope("mirror.desktopDensity") {
+                            HStack(spacing: 8) {
+                                ForEach([(DesktopDensity.compact, "Compact"), (.standard, "Default"), (.large, "Large")], id: \.1) { value, title in
+                                    PixelFilterChip(title, isSelected: pc.settings.density == value) {
+                                        env.pcMode.settings.density = value
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("WINDOW")
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.outline)
+                    PixelGlideScope("mirror.desktopStyle") {
+                        HStack(spacing: 8) {
+                            ForEach([(DesktopWindowStyle.fullScreen, "Full Screen"), (.windowed, "Windowed")], id: \.1) { value, title in
+                                PixelFilterChip(title, isSelected: pc.settings.style == value) {
+                                    env.pcMode.settings.style = value
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if NSScreen.screens.count > 1 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("SCREEN")
+                            .font(PixelTypography.labelSmall)
+                            .foregroundStyle(palette.outline)
+                        PixelGlideScope("mirror.desktopScreen") {
+                            FlowChipWrap(items: screenChoices) { choice in
+                                PixelFilterChip(choice.name, isSelected: pc.settings.screenID == choice.screenID) {
+                                    env.pcMode.settings.screenID = choice.screenID
+                                }
                             }
                         }
                     }
@@ -343,24 +408,99 @@ struct MirrorCameraView: View {
 
                 PixelSegmentedGroup {
                     switchRow("PC Mode Audio", subtitle: "Forward audio from virtual display", position: .single, isOn: Binding(
-                        get: { env.scrcpy.desktopOptions.audioEnabled },
-                        set: { env.scrcpy.desktopOptions.audioEnabled = $0 }
+                        get: { env.pcMode.settings.audioEnabled },
+                        set: { env.pcMode.settings.audioEnabled = $0 }
                     ))
                 }
 
+                if !pc.windows.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("OPEN WINDOWS")
+                            .font(PixelTypography.labelSmall)
+                            .foregroundStyle(palette.outline)
+                        FlowChipWrap(items: pc.windows.map { PcWindowChip(taskId: $0.taskId, package: $0.package) }) { w in
+                            pcWindowChip(w.package)
+                        }
+                    }
+                }
+
+                if running {
+                    Text("Resolution and window changes apply the next time PC Mode starts.")
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
+
                 PixelPillButton(
-                    running ? "Stop PC Mode" : "Start PC Mode",
+                    pc.phase == .stopping ? "Stopping…" : (running ? "Stop PC Mode" : "Start PC Mode"),
                     icon: running ? "close" : "open_in_new",
                     role: running ? .destructive : .primary,
                     height: 44,
                     fillWidth: true
                 ) {
-                    toggleSession(.desktop, ScrcpyConfig(mode: .desktop(env.scrcpy.desktopOptions), windowTitle: "Conduit — PC Mode"))
+                    env.pcMode.toggle()
                 }
-                .disabled(!running && !env.streamRoute.isScrcpy)
+                .disabled(pc.phase == .stopping || (!running && !env.streamRoute.isScrcpy))
                 .help("PC Mode creates a virtual display through adb: USB, or Wireless scrcpy over encrypted Wi-Fi")
             }
         }
+    }
+
+    private struct DesktopChoice: Identifiable {
+        let id: String
+        let label: String
+        let resolution: PcModeSettings.Resolution
+    }
+
+    private struct ScreenChoice: Identifiable {
+        let id: String
+        let name: String
+        let screenID: UInt32?
+    }
+
+    private struct PcWindowChip: Identifiable {
+        let taskId: Int
+        let package: String
+        var id: Int { taskId }
+    }
+
+    /// "Match Screen" (computed for the chosen screen) followed by the fixed presets.
+    private var desktopChoices: [DesktopChoice] {
+        let match = env.pcMode.previewPlan(resolution: .matchScreen)
+        let matchLabel = match.map { "Match Screen · \($0.width) × \($0.height) · \($0.dpi) dpi" } ?? "Match Screen"
+        return [DesktopChoice(id: "match", label: matchLabel, resolution: .matchScreen)]
+            + desktopPresets.map {
+                DesktopChoice(id: $0.id, label: $0.label, resolution: .fixed(width: $0.width, height: $0.height, dpi: $0.dpi))
+            }
+    }
+
+    private var screenChoices: [ScreenChoice] {
+        [ScreenChoice(id: "main", name: "Main Screen", screenID: nil)]
+            + NSScreen.screens.compactMap { screen in
+                PcModeController.screenID(of: screen).map { ScreenChoice(id: String($0), name: screen.localizedName, screenID: $0) }
+            }
+    }
+
+    @ViewBuilder
+    private func pcWindowChip(_ package: String) -> some View {
+        HStack(spacing: 6) {
+            if let icon = env.appCatalog.icons[package] {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            } else {
+                PixelIcon("apps", size: 16, isFilled: true)
+                    .foregroundStyle(palette.onSurfaceVariant)
+            }
+            Text(env.appCatalog.apps.first { $0.package == package }?.label ?? package)
+                .font(PixelTypography.labelMedium)
+                .foregroundStyle(palette.onSurface)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(palette.surfaceContainer, in: Capsule())
     }
 
     // MARK: - Phone Camera Card
@@ -629,11 +769,6 @@ struct MirrorCameraView: View {
         )
     }
 
-    private var desktopPresetID: String {
-        let d = env.scrcpy.desktopOptions
-        return desktopPresets.first(where: { $0.width == d.width && $0.height == d.height && $0.dpi == d.dpi })?.id ?? "1080p160"
-    }
-
     private var cameraFacingBinding: Binding<ScrcpyCameraFacing> {
         Binding(
             get: { env.camera.facing },
@@ -695,21 +830,6 @@ struct MirrorCameraView: View {
         }
         .padding(14)
         .background(palette.primaryContainer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
-
-    private func toggleSession(_ key: ScrcpySessionKey, _ config: ScrcpyConfig) {
-        scrcpyError = nil
-        if env.scrcpy.isRunning(key) {
-            env.scrcpy.stop(key)
-        } else {
-            Task {
-                do {
-                    try await env.scrcpy.start(key, config: config)
-                } catch {
-                    scrcpyError = error.localizedDescription
-                }
-            }
-        }
     }
 }
 

@@ -42,6 +42,8 @@ final class ClipboardController {
     /// Pasteboard generation we have already handled (or wrote ourselves).
     private var handledChangeCount: Int
     private var lastSentDigest: SHA256.Digest?
+    /// Open `beginExternalPasteboardWrite` brackets.
+    private var externalWrites = 0
     private var connected = false
     private var subscription: ClipboardSubscription?
 
@@ -125,8 +127,23 @@ final class ClipboardController {
         let count = pasteboard.changeCount
         guard count != handledChangeCount else { return }
         handledChangeCount = count
+        // Another Conduit component is writing the pasteboard through a helper (screencapture -c);
+        // that write is Conduit's own and never goes to the phone.
+        guard externalWrites == 0 else { return }
         guard connected, let client, let payload = readPayload(allowConcealed: false) else { return }
         send(payload, with: client, auto: true)
+    }
+
+    /// Brackets a pasteboard write that a helper process makes for Conduit (PC Mode's screencapture
+    /// fallback). Auto-Sync drops every change made in between; `end` records the final state as
+    /// handled, so the poller never sees the write.
+    func beginExternalPasteboardWrite() {
+        externalWrites += 1
+    }
+
+    func endExternalPasteboardWrite() {
+        externalWrites = max(externalWrites - 1, 0)
+        handledChangeCount = pasteboard.changeCount
     }
 
     // MARK: Auto-Sync (phone -> Mac)

@@ -1,0 +1,227 @@
+import ConduitHelpers
+import ConduitScrcpy
+import Foundation
+
+enum PhoneShellError: Error, LocalizedError, Equatable {
+    case adbNotFound
+    case invalidSerial
+    case timedOut
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .adbNotFound: return "adb not found"
+        case .invalidSerial: return "Invalid phone serial"
+        case .timedOut: return "The phone did not answer in time"
+        case .failed(let line): return line.isEmpty ? "The phone refused the command" : line
+        }
+    }
+}
+
+/// Runs one `adb -s <serial> shell <tokens>` off the main actor. Tokens come from
+/// `PhoneShellCommand`, which validates every value it places in a command.
+enum PhoneShell {
+    /// `checkRefusal` treats `Error...`, `Unknown command` and exception lines as failures; turn it off
+    /// for listings, where such words can be part of an app name.
+    static func run(serial: String, _ tokens: [String], timeout: TimeInterval = 4,
+                    outputLimit: Int = AdbRunner.defaultOutputLimit, checkRefusal: Bool = true) async throws -> String {
+        try await exec(serial: serial, ["shell"] + tokens, timeout: timeout, outputLimit: outputLimit, checkRefusal: checkRefusal)
+    }
+
+    /// Full adb arguments after `-s <serial>` (e.g. `exec-out ...`).
+    static func exec(serial: String, _ arguments: [String], timeout: TimeInterval,
+                     outputLimit: Int = AdbRunner.defaultOutputLimit, checkRefusal: Bool = true) async throws -> String {
+        guard ScrcpyCommandBuilder.isValidSerial(serial) else { throw PhoneShellError.invalidSerial }
+        guard let r = await AdbRunner.run(["-s", serial] + arguments, timeout: timeout, outputLimit: outputLimit) else {
+            throw PhoneShellError.adbNotFound
+        }
+        if r.timedOut { throw PhoneShellError.timedOut }
+        let output = r.output
+        let refused = !checkRefusal ? nil : output.split(whereSeparator: \.isNewline).first {
+            $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Unknown command")
+        }
+        guard r.status == 0, refused == nil else {
+            throw PhoneShellError.failed(String((refused ?? "adb exited with status \(r.status)").prefix(160)))
+        }
+        return output
+    }
+}
+
+/// Reads and drives the tasks on a PC Mode / App Window virtual display. Shell calls run off the
+/// main actor; resizes coalesce so only the latest layout is sent.
+actor PhoneTaskClient {
+    private var launcherCache: [String: String] = [:]
+    private var resizeInFlight = false
+    private var pendingResize: (serial: String, entries: [(taskId: Int, bounds: PixelRect)])?
+
+    /// Stack list plus windowing modes in one round trip.
+    func snapshot(serial: String) async throws -> [PhoneTask] {
+        let out = try await PhoneShell.run(serial: serial, PhoneShellCommand.taskSnapshot, timeout: 4,
+                                             outputLimit: 128 * 1024, checkRefusal: false)
+        return PhoneTaskSnapshot.parse(out)
+    }
+
+    func launch(serial: String, package: String, display: Int, mode: DisplayWindowingMode = .freeform) async throws {
+        let component = try await launcherComponent(serial: serial, package: package)
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launch(component: component, display: display, windowingMode: mode))
+    }
+
+    func focus(serial: String, component: String, display: Int) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.focus(component: component, display: display))
+    }
+
+    /// Opens `package` through Conduit's trampoline as a freeform window at `bounds` (or the
+    /// phone's cascade position).
+    func launchWithBounds(serial: String, package: String, display: Int, bounds: PixelRect?) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launchWithBounds(package: package, display: display, bounds: bounds))
+    }
+
+    /// Brings `package`'s window to the front with its launcher intent. Returns `false` (and sends
+    /// nothing) when the package has no launcher activity.
+    func focusLauncher(serial: String, package: String, display: Int) async throws -> Bool {
+        guard let component = try await resolveLauncherComponent(serial: serial, package: package) else { return false }
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.focusLauncher(component: component, display: display))
+        return true
+    }
+
+    /// Brings one window to the front: its app's launcher intent, or, for an app without a
+    /// launcher activity, the same MAIN/LAUNCHER intent on the task's base component. Both match
+    /// the intent the trampoline opened the task with, so Android reuses the task instead of
+    /// stacking a second root activity on it (a plain `-n` start would). The window's bounds are
+    /// sent again in the same call, because OriginOS shifts a window it brings forward.
+    func focusWindow(serial: String, window: PhoneTask, display: Int) async throws {
+        let target = try await raiseTarget(serial: serial, window: window)
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.raise(target, display: display))
+    }
+
+    /// Minimize: the desktop comes to the front (hiding every window, as vivo's caption `–` does
+    /// for one), then `raising` (top first) come back above it at their bounds. One shell call.
+    func minimize(serial: String, display: Int, raising windows: [PhoneTask]) async throws {
+        let targets = try await raiseTargets(serial: serial, windows: windows)
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.desktopToFront(display: display, raising: targets),
+                                     timeout: 8)
+    }
+
+    /// Home ("show desktop"), and the repair when the desktop vanished or came back as a standard
+    /// task: closes any Conduit desktop on `display` that is not the display's home (OriginOS draws
+    /// a full-width maximized caption bar on those), then starts the desktop as the home task and
+    /// raises `raising` (top first) above it again.
+    func restoreDesktop(serial: String, display: Int, raising windows: [PhoneTask] = []) async throws {
+        let strays = Set(try await snapshot(serial: serial)
+            .filter { t in
+                t.component == PcModeTasks.desktopComponent && t.displayId == display
+                    && t.rootActivityType != nil && t.rootActivityType != .home
+            }
+            .map(\.rootTaskId))
+        for root in strays {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.close(rootTaskId: root))
+        }
+        let targets = try await raiseTargets(serial: serial, windows: windows)
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.desktopToFront(display: display, raising: targets),
+                                     timeout: 8)
+    }
+
+    /// Windows to raise, bottom first (`windows` is top first), at most one call's worth.
+    private func raiseTargets(serial: String, windows: [PhoneTask]) async throws -> [PhoneShellCommand.RaiseTarget] {
+        var out: [PhoneShellCommand.RaiseTarget] = []
+        for w in windows.prefix(PhoneShellCommand.maxRaise).reversed() {
+            out.append(try await raiseTarget(serial: serial, window: w))
+        }
+        return out
+    }
+
+    private func raiseTarget(serial: String, window: PhoneTask) async throws -> PhoneShellCommand.RaiseTarget {
+        let package = window.package
+        if AndroidName.isValidPackage(package),
+           let launcher = try await resolveLauncherComponent(serial: serial, package: package) {
+            return .init(component: launcher, taskId: window.taskId, bounds: window.bounds)
+        }
+        guard AndroidName.isValidComponent(window.component) else {
+            throw PhoneShellError.failed("\(package.isEmpty ? "This window" : package) can't be brought to the front")
+        }
+        return .init(component: window.component, taskId: window.taskId, bounds: window.bounds)
+    }
+
+    /// Fallback for a task that ignored `task resize`.
+    func makeResizeable(serial: String, taskId: Int) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.makeResizeable(taskId: taskId))
+    }
+
+    func close(serial: String, rootTaskId: Int) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.close(rootTaskId: rootTaskId))
+    }
+
+    func back(serial: String, display: Int) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.key(.back, display: display))
+    }
+
+    /// Display setup right after scrcpy reports it: locked-orientation apps letterbox instead of
+    /// rotating the display, the display defaults to freeform (only then does vivo honour the
+    /// desktop's launch bounds), and Conduit's desktop starts as the display's home.
+    func prepareDesktop(serial: String, display: Int) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.ignoreOrientationRequests(display: display))
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.setDisplayWindowingMode(display: display, .freeform))
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.startDesktop(display: display))
+    }
+
+    /// Closes Conduit desktop tasks on `display` (all displays when `nil`). Used before PC Mode
+    /// closes, so the desktop never moves onto the phone, and afterwards to clean up strays.
+    func removeDesktops(serial: String, display: Int?) async throws {
+        let roots = Set(try await snapshot(serial: serial)
+            .filter { $0.component == PcModeTasks.desktopComponent && (display == nil || $0.displayId == display) }
+            .map(\.rootTaskId))
+        for root in roots {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.close(rootTaskId: root))
+        }
+    }
+
+    func showDesktop(serial: String, display: Int) async throws {
+        try await restoreDesktop(serial: serial, display: display)
+    }
+
+    // MARK: Quick Settings phone controls
+
+    func systemState(serial: String) async throws -> PhoneSystemState {
+        let out = try await PhoneShell.run(serial: serial, PhoneSystemCommand.read, timeout: 4, checkRefusal: false)
+        return PhoneSystemState.parse(out)
+    }
+
+    func setSystemToggle(serial: String, _ toggle: PhoneSystemToggle, on: Bool) async throws {
+        // Bluetooth and airplane mode answer only once the radios have switched.
+        _ = try await PhoneShell.run(serial: serial, PhoneSystemCommand.set(toggle, on: on), timeout: 10)
+    }
+
+    func setRinger(serial: String, _ mode: PhoneRingerMode) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneSystemCommand.setRinger(mode))
+    }
+
+    /// Sends `entries` as one shell call. While a call is in flight, newer requests replace older
+    /// pending ones, so a burst of layout changes costs at most two round trips.
+    func resize(serial: String, entries: [(taskId: Int, bounds: PixelRect)]) async throws {
+        _ = try PhoneShellCommand.resize(entries)
+        pendingResize = (serial, entries)
+        guard !resizeInFlight else { return }
+        resizeInFlight = true
+        defer { resizeInFlight = false }
+        while let next = pendingResize {
+            pendingResize = nil
+            _ = try await PhoneShell.run(serial: next.serial, PhoneShellCommand.resize(next.entries))
+        }
+    }
+
+    private func launcherComponent(serial: String, package: String) async throws -> String {
+        guard let component = try await resolveLauncherComponent(serial: serial, package: package) else {
+            throw PhoneShellError.failed("\(package) has no launcher activity")
+        }
+        return component
+    }
+
+    /// `nil` when the phone resolves no launcher activity for `package`. Hits are cached.
+    private func resolveLauncherComponent(serial: String, package: String) async throws -> String? {
+        if let cached = launcherCache[package] { return cached }
+        let out = try await PhoneShell.run(serial: serial, PhoneShellCommand.resolveLauncher(package: package))
+        guard let component = LauncherComponent.parse(resolveActivityOutput: out, package: package) else { return nil }
+        launcherCache[package] = component
+        return component
+    }
+}

@@ -7,6 +7,7 @@
 #   SERIAL=<usb serial> APP_B=<pkg> MODE=p4 scripts/probes/pc-mode-probe.sh    interactive P4 checks
 #   SERIAL=<usb serial> APP_B=<pkg> MODE=ime scripts/probes/pc-mode-probe.sh       interactive soft-keyboard-off check
 #   SERIAL=<usb serial> APP_B=<pkg> MODE=desktop scripts/probes/pc-mode-probe.sh   DesktopActivity as the PC Mode desktop (G7)
+#   SERIAL=<usb serial> APP_B=<pkg> MODE=launcher scripts/probes/pc-mode-probe.sh  vivo launcher restarts per display config
 #   SERIAL=127.0.0.1:<port> APP_B=<pkg> MODE=latency scripts/probes/pc-mode-probe.sh   bridge timings
 #
 # Run with Conduit's PC Mode and App Windows stopped. The script waits for the phone to be unlocked.
@@ -359,6 +360,24 @@ EOF
     ask "$id" "Typed text arrived (y/n)?"; stop_vd
   done
   PM=""; restore1 enable_freeform_support "$O1"; }
+# G1/G5 follow-up (Checkpoint 2): how often vivo's launcher restarts while a virtual display
+# exists. Decorated displays (forced by force_desktop_mode_on_external_displays=1) above 1080p put
+# vivo's SecondaryDisplayLauncher in a crash loop, which breaks gesture navigation on the phone.
+launcher_check() { local spec run pids L P i
+  for run in "decorated|1|" "no decorations, force desktop off|0|--no-vd-system-decorations"; do
+    IFS='|' read -r label fd flags <<EOF
+$run
+EOF
+    put force_desktop_mode_on_external_displays "$fd"; sleep 1
+    for spec in 1920x1080/160 2880x1632/320 2560x1504/240; do
+      pids=$(sh1 pidof com.android.launcher3)
+      L="$(mktemp -t vd)"; "$SCRCPY" -s "$S" --new-display="$spec" --no-audio --no-clipboard-autosync --window-title="$TITLE" $flags >"$L" 2>&1 &
+      P=$!; for i in 1 2 3 4 5 6; do sleep 1; pids="$pids $(sh1 pidof com.android.launcher3)"; done
+      killp "$P"; rm -f "$L"; sleep 2
+      echo "  $label $spec: launcher pids $(printf '%s\n' $pids | awk '!s[$0]++' | tr '\n' ' ')"
+    done
+  done
+  restore1 force_desktop_mode_on_external_displays "$O2"; sleep 1; }
 extra_checks() {
   put enable_freeform_support 1; put force_desktop_mode_on_external_displays 1; sleep 1
   hdr "P7b map logical display -> SurfaceFlinger id, raw capture content"
@@ -462,11 +481,12 @@ case "$MODE" in
   p4) p4_checks; exit 0;;
   latency) timing_baseline; scenario L "latency, current flags"; exit 0;;
   toggle) p1_toggle_test; exit 0;;
+  launcher) launcher_check; exit 0;;
   desktop) SF0=$(sfids | tr '\n' ' '); desktop_test; exit 0;;
   ime) ime_checks; exit 0;;
   extra) SF0=$(sfids | tr '\n' ' '); extra_checks; hdr "P8a media volume over adb"; vol_test; exit 0;;
   full) ;;
-  *) echo "MODE must be full, extra, toggle, desktop, ime, p4 or latency"; exit 2;;
+  *) echo "MODE must be full, extra, toggle, desktop, ime, launcher, p4 or latency"; exit 2;;
 esac
 
 SF0=$(sfids | tr '\n' ' ')

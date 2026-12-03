@@ -13,3 +13,5 @@ android/build/
 android/*/build/
 android/local.properties
 *.iml
+# Local agent task notes and review drafts; not part of the product.
+.agents/

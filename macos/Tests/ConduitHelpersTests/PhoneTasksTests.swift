@@ -1,0 +1,200 @@
+import ConduitHelpers
+import Foundation
+import Testing
+
+/// Real Android 16 / OriginOS 6 output captured on the V2437 (scripts/probes/results).
+enum Fixture {
+    static func text(_ name: String) throws -> String {
+        let base = try #require(Bundle.module.resourceURL)
+        let url = base.appendingPathComponent("Fixtures/V2437-OriginOS6/\(name)")
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+}
+
+@Suite struct PhoneTaskParserTests {
+    @Test func parsesStackListWithDisplaysBoundsVisibilityAndZOrder() throws {
+        let tasks = PhoneTaskParser.parse(stackList: try Fixture.text("stack-list-1.txt"))
+        // `unknown` tasks are dropped.
+        #expect(tasks.map(\.taskId) == [1094, 1093, 1092, 655, 1086])
+        let files = try #require(tasks.first)
+        #expect(files.component == "com.android.filemanager/com.android.filemanager.FileManagerActivity")
+        #expect(files.package == "com.android.filemanager")
+        #expect(files.rootTaskId == 1094)
+        #expect(files.displayId == 37)
+        #expect(files.bounds == PixelRect(left: 754, top: 165, right: 1166, bottom: 897))
+        #expect(files.isVisible)
+        #expect(files.zOrder == 0)
+        let launcher = tasks[2]
+        #expect(launcher.rootTaskId == 1091)
+        #expect(launcher.zOrder == 2)
+        // z-order restarts per display.
+        #expect(tasks[3].displayId == 0 && tasks[3].zOrder == 0)
+        #expect(tasks[4].isVisible == false && tasks[4].zOrder == 1)
+    }
+
+    @Test func boundsFollowAResize() throws {
+        let tasks = PhoneTaskParser.parse(stackList: try Fixture.text("stack-list-1-resized.txt"))
+        let settings = try #require(tasks.first { $0.taskId == 1093 })
+        let files = try #require(tasks.first { $0.taskId == 1094 })
+        #expect(settings.bounds == PixelRect(left: 0, top: 0, right: 960, bottom: 1080))
+        #expect(files.bounds == PixelRect(left: 960, top: 0, right: 1920, bottom: 1080))
+    }
+
+    @Test func dumpsysGivesModesAndTypesButOnlyFromDisplaySections() throws {
+        let details = PhoneTaskParser.parse(dumpsysActivities: try Fixture.text("dumpsys-activities-1.txt"))
+        // Display #37 roots and child, then display #0; the deeper repeats are ignored.
+        #expect(details.map(\.taskId) == [1094, 1093, 1091, 1092, 654, 655, 1086, 2, 4, 3, 5])
+        let files = try #require(details.first)
+        #expect(files.displayId == 37)
+        #expect(files.windowingMode == .freeform)
+        #expect(files.activityType == .standard)
+        #expect(files.isVisible == true)
+        #expect(files.rootTaskId == nil)
+        let launcherChild = try #require(details.first { $0.taskId == 1092 })
+        #expect(launcherChild.rootTaskId == 1091)
+        #expect(details.first { $0.taskId == 1091 }?.activityType == .home)
+        #expect(details.first { $0.taskId == 4 }?.windowingMode == .multiWindow)
+    }
+
+    @Test func snapshotMergesModesAndPicksPcModeWindows() throws {
+        let tasks = PhoneTaskSnapshot.parse(try Fixture.text("pc-mode-snapshot.txt"))
+        let onDisplay = tasks.filter { $0.displayId == 91 }
+        #expect(onDisplay.map(\.taskId) == [1289, 1288, 1287, 1285])
+        #expect(onDisplay[0].windowingMode == .freeform)
+        #expect(onDisplay[2].windowingMode == .fullscreen)
+        #expect(onDisplay[3].rootActivityType == .home)
+        // The desktop and vivo's home task are not windows.
+        let windows = PcModeTasks.windows(in: tasks, display: 91)
+        #expect(windows.map(\.package) == ["com.android.filemanager", "com.android.settings"])
+        #expect(PcModeTasks.windows(in: tasks, display: 0).map(\.package) == ["com.example.chat"])
+    }
+
+    @Test func launchTrampolineIsNeverAWindow() throws {
+        // The trampoline task on top of display 91 for one poll, before it finishes. It has no
+        // dumpsys detail, so only the component filter keeps it out.
+        let trampoline = """
+        RootTask id=1290 bounds=[1040,180][1452,912] displayId=91 userId=0
+          taskId=1290: com.conduit.companion/com.conduit.companion.DesktopLaunchActivity bounds=[1040,180][1452,912] userId=0 visible=true topActivity=ComponentInfo{com.conduit.companion/com.conduit.companion.DesktopLaunchActivity}
+
+        """
+        let tasks = PhoneTaskSnapshot.parse(trampoline + (try Fixture.text("pc-mode-snapshot.txt")))
+        let top = try #require(tasks.first { $0.displayId == 91 })
+        #expect(top.component == PcModeTasks.launchTrampolineComponent)
+        #expect(top.zOrder == 0)
+        #expect(top.windowingMode == nil)
+        let windows = PcModeTasks.windows(in: tasks, display: 91)
+        #expect(windows.map(\.package) == ["com.android.filemanager", "com.android.settings"])
+        #expect(!windows.contains { $0.component == PcModeTasks.launchTrampolineComponent })
+    }
+
+    @Test func snapshotWithoutMarkerFallsBackToTheStackList() throws {
+        let tasks = PhoneTaskSnapshot.parse(try Fixture.text("stack-list-1.txt"))
+        #expect(tasks.count == 5)
+        #expect(tasks.allSatisfy { $0.windowingMode == nil })
+    }
+
+    @Test func malformedLinesAreSkipped() {
+        let text = """
+        RootTask id=x bounds=[0,0][10,10] displayId=3 userId=0
+          taskId=9: com.a.b/.Main bounds=[0,0][10,10] userId=0 visible=true
+        RootTask id=7 bounds=[0,0][10,10] displayId=3 userId=0
+          taskId=8: com.a.b/.Main bounds=[0,0][0,10] userId=0 visible=true
+          taskId=10: com.a.b/.Ma$in bounds=[0,0][10,10] userId=0 visible=true
+          taskId=11: com.a.b;reboot/.Main bounds=[0,0][10,10] userId=0 visible=true
+          taskId=12: com.a.b/.Main bounds=[-20,5][300,400] userId=0 visible=false
+        """
+        let tasks = PhoneTaskParser.parse(stackList: text)
+        #expect(tasks.map(\.taskId) == [12])
+        #expect(tasks.first?.bounds.width == 320)
+    }
+}
+
+@Suite struct PhoneOutputParserTests {
+    @Test func parsesScrcpyNewDisplayLines() throws {
+        let lines = try Fixture.text("scrcpy-new-display.txt").split(separator: "\n").map(String.init)
+        #expect(VirtualDisplayInfo.parse(line: lines[0]) == VirtualDisplayInfo(width: 1920, height: 1080, dpi: 160, displayId: 37))
+        #expect(VirtualDisplayInfo.parse(line: lines[2])?.displayId == 41)
+        for bad in ["INFO: New display: 1920x1080 (id=3)", "New display: 0x1080/160 (id=3)",
+                    "New display: 1920x1080/160 (id=)", "Renderer: metal"] {
+            #expect(VirtualDisplayInfo.parse(line: bad) == nil, "\(bad)")
+        }
+    }
+
+    @Test func parsesLauncherComponentsForTheRequestedPackageOnly() throws {
+        let blocks = try Fixture.text("resolve-activity.txt").components(separatedBy: "priority=").dropFirst()
+        let settings = "priority=" + blocks[blocks.startIndex]
+        let files = "priority=" + blocks[blocks.startIndex + 1]
+        #expect(LauncherComponent.parse(resolveActivityOutput: settings, package: "com.android.settings") == "com.android.settings/.Settings")
+        #expect(LauncherComponent.parse(resolveActivityOutput: files, package: "com.android.filemanager")
+            == "com.android.filemanager/.FileManagerActivity")
+        #expect(LauncherComponent.parse(resolveActivityOutput: settings, package: "com.android.filemanager") == nil)
+        #expect(LauncherComponent.parse(resolveActivityOutput: "No activity found", package: "com.a.b") == nil)
+        #expect(LauncherComponent.parse(resolveActivityOutput: "com.a.b/.Main$Inner", package: "com.a.b") == nil)
+    }
+
+    @Test func parsesDisplayWindowingModeReplies() throws {
+        let replies = try Fixture.text("shell-replies.txt")
+        let lines = replies.split(separator: "\n").map(String.init).filter { $0.hasPrefix("display windowing") }
+        #expect(DisplayWindowingMode.parse(reply: lines[0])?.mode == .freeform)
+        #expect(DisplayWindowingMode.parse(reply: lines[0])?.displayId == 50)
+        #expect(DisplayWindowingMode.parse(reply: lines[1])?.mode == .fullscreen)
+        #expect(DisplayWindowingMode.parse(reply: "Unknown command") == nil)
+    }
+
+    @Test func mapsVirtualDisplaysToSurfaceFlingerIds() throws {
+        let map = SurfaceFlingerDisplays.parse(try Fixture.text("sf-layer-filters.txt"))
+        #expect(map[59] == 11_529_215_048_342_103_914)
+        let grep = SurfaceFlingerDisplays.parse(try Fixture.text("sf-displays-grep.txt"))
+        #expect(grep[91] == 11_529_215_047_526_643_762)
+        #expect(grep[0] == 4_627_039_422_300_187_648)
+        #expect(grep.count == 2)
+    }
+
+    @Test func parsesMediaVolume() throws {
+        #expect(MediaVolume.parse(try Fixture.text("volume-get.txt")) == MediaVolume(level: 7, min: 0, max: 15))
+        #expect(MediaVolume.parse("java.lang.IllegalArgumentException: Unknown argument --adjust") == nil)
+        #expect(MediaVolume.parse("[V] volume is 20 in range [0..15]") == nil)
+    }
+}
+
+@Suite struct AndroidNameTests {
+    @Test func validatesPackagesAndComponents() {
+        #expect(AndroidName.isValidComponent("com.android.settings/.Settings"))
+        #expect(AndroidName.isValidComponent("com.conduit.companion/com.conduit.companion.DesktopActivity"))
+        for bad in ["com.android.settings", "com.a/", "/.Main", "com.a.b/.", "com.a.b/..Main", "com.a.b/.Ma in",
+                    "com.a.b/.Main$X", "com.a.b/.Main;reboot", "com.a.b/.Main/x", "com/.Main", "com.a.b/.9Main"] {
+            #expect(!AndroidName.isValidComponent(bad), "\(bad)")
+        }
+        #expect(AndroidName.package(ofComponent: "com.a.b/.Main") == "com.a.b")
+        #expect(AndroidName.isValidPackage("com.spotify.music"))
+        #expect(!AndroidName.isValidPackage("com..a"))
+    }
+}
+
+@Suite struct ScrcpyOutputTests {
+    @Test func scannerJoinsChunksAndStripsLineEndings() {
+        var s = ScrcpyLineScanner()
+        #expect(s.feed(Data("[server] INFO: New disp".utf8)).isEmpty)
+        #expect(s.feed(Data("lay: 1920x1080/160 (id=7)\r\nINFO: x\n".utf8))
+            == ["[server] INFO: New display: 1920x1080/160 (id=7)", "INFO: x"])
+        #expect(s.feed(Data("tail".utf8)).isEmpty)
+    }
+
+    @Test func scannerDropsOversizedLinesWhole() {
+        var s = ScrcpyLineScanner()
+        let long = Data(repeating: 0x41, count: ScrcpyLineScanner.maxLineBytes + 10)
+        #expect(s.feed(long).isEmpty)
+        #expect(s.feed(Data("more\nnext\n".utf8)) == ["next"])
+    }
+
+    @Test func summaryIgnoresIconNoise() {
+        let text = """
+        ERROR: Could not open icon image: /usr/local/share/icons/hicolor/256x256/apps/scrcpy.png
+        ERROR: Could not load icon
+        INFO: Renderer: metal
+        """
+        #expect(ScrcpyLog.summary(of: text) == "INFO: Renderer: metal")
+        #expect(ScrcpyLog.summary(of: text + "\nERROR: Device disconnected\nINFO: bye") == "ERROR: Device disconnected")
+        #expect(ScrcpyLog.summary(of: "ERROR: Could not load icon\n") == nil)
+    }
+}

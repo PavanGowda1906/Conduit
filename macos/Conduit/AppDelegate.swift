@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var wireless = WirelessMediaController(clipboard: clipboard)
     private let wirelessScrcpy = WirelessScrcpyController()
     private let scrcpy = ScrcpySessionManager()
+    private lazy var pcMode = PcModeController(scrcpy: scrcpy)
     private lazy var camera = CameraController(manager: scrcpy)
     private let appCatalog = AppCatalogStore()
     private let fileBrowser = FileBrowserStore()
@@ -40,12 +41,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         wirelessScrcpy: wirelessScrcpy,
         telemetry: telemetry,
         scrcpy: scrcpy,
+        pcMode: pcMode,
         camera: camera,
         appCatalog: appCatalog,
         fileBrowser: fileBrowser,
         theme: PixelThemeStore.shared
     )
     private lazy var workspaceController = WorkspaceWindowController(environment: environment)
+    private lazy var pcModeTiling = PcModeTilingController(pcMode: pcMode)
+    private lazy var pcModeTaskbar = PcModeTaskbarController(environment: environment, tiling: pcModeTiling)
 
     private var wasActive = false
     private var themeSyncCancellable: AnyCancellable?
@@ -137,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.handoff.connectionChanged(active: active)
             self.wireless.connectionChanged(active: active)
             self.updateWirelessScrcpy()
+            self.pcMode.recoverIfNeeded()
             self.camera.connectionChanged(active: active)
             self.fileBrowser.connectionChanged(active: active)
             if active && !self.wasActive {
@@ -203,7 +208,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         screenshotHandoff.onChange = { [weak self] in self?.storeDidChange() }
         handoff.onChange = { [weak self] in self?.storeDidChange() }
         wireless.onChange = { [weak self] in self?.storeDidChange() }
-        wirelessScrcpy.onChange = { [weak self] in self?.storeDidChange() }
+        wirelessScrcpy.onChange = { [weak self] in
+            self?.pcMode.recoverIfNeeded()
+            self?.storeDidChange()
+        }
         wirelessScrcpy.activityProbe = { [weak self] in self?.scrcpy.hasActiveSessions ?? false }
         wirelessScrcpy.cleanupStaleEntry()
         notifications.onChange = { [weak self] in self?.storeDidChange() }
@@ -220,10 +228,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if key == .camera {
                 self?.camera.sessionEnded(status: status, message: message)
             }
+            if key == .desktop {
+                self?.pcMode.sessionEnded()
+            }
             self?.storeDidChange()
         }
+        pcMode.onChange = { [weak self] in self?.storeDidChange() }
+        // Every window poll: tiling bookkeeping, and the windowed taskbar follows scrcpy's window.
+        pcMode.onWindowsChanged = { [weak self] windows, startedAt in
+            guard let self else { return }
+            self.pcModeTiling.windowsChanged(windows, pollStartedAt: startedAt)
+            self.pcModeTaskbar.windowsPolled()
+        }
+        // Quick Settings' Settings button opens the Conduit Workspace.
+        pcModeTaskbar.onOpenSettings = { [weak self] in self?.workspaceController.show() }
         refresh()
         connectIfPaired()
+        pcMode.recoverIfNeeded()
     }
 
     /// A paired Mac reconnects on launch (USB or encrypted Wi-Fi) without a click.
@@ -247,7 +268,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationWillTerminate(_ notification: Notification) {
         lanDiscovery.stop()
         mounts.unmountAll()
+        pcModeTaskbar.tearDown()
         scrcpy.terminateAllNow()
+        // Needs adb (and the bridge), so before Wireless scrcpy shuts down.
+        pcMode.terminateNow()
         // adb disconnect before the bridge goes, so no offline 127.0.0.1 entry is left behind.
         wirelessScrcpy.shutdownNow()
         camera.stop()
@@ -298,6 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func storeDidChange() {
         refresh()
+        pcModeTaskbar.refresh()
         environment.notifyChanged()
     }
 
@@ -336,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
 
         mirrorItem.title = environment.isMirroring ? "Stop Mirror" : "Mirror Screen"
-        pcModeItem.title = scrcpy.isRunning(.desktop) ? "Stop PC Mode" : "PC Mode"
+        pcModeItem.title = pcMode.isActive ? "Stop PC Mode" : "PC Mode"
         wirelessScrcpyItem.title = wirelessScrcpy.isArmed
             ? "Disarm Wireless scrcpy (adb usb)"
             : wirelessScrcpy.portMayBeOpen
@@ -361,7 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleMirror):
             return environment.isMirroring || Self.routeUsable(environment.streamRoute)
         case #selector(togglePCMode):
-            return scrcpy.isRunning(.desktop) || environment.streamRoute.isScrcpy
+            return pcMode.isActive || environment.streamRoute.isScrcpy
         case #selector(toggleWirelessScrcpyArm):
             return wirelessScrcpy.isArmed || wirelessScrcpy.portMayBeOpen ? wirelessScrcpy.canDisarm : wirelessScrcpy.canArm
         case #selector(toggleCamera):
@@ -487,7 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func togglePCMode() {
-        toggleScrcpy(.desktop, ScrcpyConfig(mode: .desktop(scrcpy.desktopOptions), windowTitle: "Conduit — PC Mode"))
+        pcMode.toggle()
     }
 
     @objc private func toggleCamera() {
@@ -531,17 +556,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func toggleHideSensitive() {
         notifications.hideSensitiveApps.toggle()
-    }
-
-    private func toggleScrcpy(_ key: ScrcpySessionKey, _ config: ScrcpyConfig) {
-        if scrcpy.isRunning(key) {
-            scrcpy.stop(key)
-            return
-        }
-        Task {
-            try? await scrcpy.start(key, config: config)
-            storeDidChange()
-        }
     }
 
     @objc private func quit() {

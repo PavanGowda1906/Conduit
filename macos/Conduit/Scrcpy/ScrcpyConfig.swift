@@ -122,7 +122,37 @@ public struct ScrcpyScreenOptions: Equatable, Sendable {
     }
 }
 
-/// 1-Click PC Mode: a separate virtual display sized like a desktop monitor.
+/// `--window-x/-y/-width/-height`: content rect in points, origin at the top-left of the primary screen.
+public struct ScrcpyWindowFrame: Equatable, Sendable {
+    public var x: Int
+    public var y: Int
+    public var width: Int
+    public var height: Int
+
+    public init(x: Int, y: Int, width: Int, height: Int) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
+/// `--mouse`: `sdk` keeps the Mac pointer free (so it can reach Conduit's taskbar); `uhid`
+/// captures it inside the window.
+public enum ScrcpyMouseMode: String, Sendable, CaseIterable {
+    case sdk
+    case uhid
+}
+
+/// `--display-ime-policy` for scrcpy's virtual display.
+public enum ScrcpyDisplayImePolicy: String, Sendable, CaseIterable {
+    case local
+    case fallback
+    case hide
+}
+
+/// 1-Click PC Mode: a separate virtual display sized like a desktop monitor. Optional fields add
+/// their flag only when set.
 public struct ScrcpyDesktopOptions: Equatable, Sendable {
     public var width: Int
     public var height: Int
@@ -130,17 +160,50 @@ public struct ScrcpyDesktopOptions: Equatable, Sendable {
     public var renderDriver: ScrcpyRenderDriver
     public var audioEnabled: Bool
     public var startApp: String?
+    public var codec: ScrcpyVideoCodec?
+    /// Video bit rate in bits per second.
+    public var bitRate: Int?
+    public var maxFPS: Int?
+    public var windowFrame: ScrcpyWindowFrame?
+    public var borderless: Bool
+    public var keyboard: ScrcpyKeyboardMode?
+    public var mouse: ScrcpyMouseMode?
+    /// `--mouse-bind`, e.g. `++++:bhsn` forwards every click and keeps the shortcuts on Shift.
+    public var mouseBind: String?
+    public var imePolicy: ScrcpyDisplayImePolicy?
+    /// `--no-vd-destroy-content`: apps move to the phone screen when PC Mode closes.
+    public var moveAppsToPhoneOnClose: Bool
+    /// `false` adds `--no-vd-system-decorations`: no system bars and no OEM home on the display.
+    public var systemDecorations: Bool
 
     public init(width: Int = 1920, height: Int = 1080, dpi: Int = 160,
                 renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = true,
-                startApp: String? = nil) {
+                startApp: String? = nil, codec: ScrcpyVideoCodec? = nil, bitRate: Int? = nil, maxFPS: Int? = nil,
+                windowFrame: ScrcpyWindowFrame? = nil, borderless: Bool = false,
+                keyboard: ScrcpyKeyboardMode? = nil, mouse: ScrcpyMouseMode? = nil, mouseBind: String? = nil,
+                imePolicy: ScrcpyDisplayImePolicy? = nil, moveAppsToPhoneOnClose: Bool = false,
+                systemDecorations: Bool = true) {
         self.width = width
         self.height = height
         self.dpi = dpi
         self.renderDriver = renderDriver
         self.audioEnabled = audioEnabled
         self.startApp = startApp
+        self.codec = codec
+        self.bitRate = bitRate
+        self.maxFPS = maxFPS
+        self.windowFrame = windowFrame
+        self.borderless = borderless
+        self.keyboard = keyboard
+        self.mouse = mouse
+        self.mouseBind = mouseBind
+        self.imePolicy = imePolicy
+        self.moveAppsToPhoneOnClose = moveAppsToPhoneOnClose
+        self.systemDecorations = systemDecorations
     }
+
+    /// Bit rate cap on the encrypted Wi-Fi bridge.
+    public static let bridgeBitRate = 8_000_000
 }
 
 public enum ScrcpyCameraFacing: String, Sendable, CaseIterable {
@@ -256,11 +319,18 @@ public struct ScrcpyConfig: Equatable, Sendable {
 
     /// Bridge defaults: the jitter buffer and HID keyboard, and a gentler picture on the default
     /// Balanced preset (1600 px, 6 Mbit/s). A preset or bit rate the user picked is kept as is.
+    /// PC Mode is capped at 8 Mbit/s.
     public func tunedForBridge() -> ScrcpyConfig {
         var c = self
         c.wifiTuning = .bridge
-        if case .screen(let o) = mode, o.isUntouchedBalanced {
+        switch mode {
+        case .screen(let o) where o.isUntouchedBalanced:
             c.mode = .screen(o.applying(.wifi))
+        case .desktop(var o):
+            if let b = o.bitRate, b > ScrcpyDesktopOptions.bridgeBitRate { o.bitRate = ScrcpyDesktopOptions.bridgeBitRate }
+            c.mode = .desktop(o)
+        default:
+            break
         }
         return c
     }

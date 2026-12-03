@@ -1,0 +1,133 @@
+import ConduitHelpers
+import Foundation
+import Testing
+
+@Suite struct PhoneShellCommandTests {
+    @Test func launchFocusAndDesktopUseCmdActivity() throws {
+        #expect(try PhoneShellCommand.launch(component: "com.android.settings/.Settings", display: 37, windowingMode: .freeform) == [
+            "cmd", "activity", "start-activity", "--display", "37", "--windowingMode", "5", "-n", "com.android.settings/.Settings",
+        ])
+        #expect(try PhoneShellCommand.focus(component: "com.a.b/.Main", display: 0) == [
+            "cmd", "activity", "start-activity", "--display", "0", "-n", "com.a.b/.Main",
+        ])
+        #expect(try PhoneShellCommand.showDesktop(display: 91).last == "com.conduit.companion/.DesktopActivity")
+    }
+
+    @Test func batchesResizesIntoOneShellCall() throws {
+        let left = try #require(PixelRect(left: 0, top: 0, right: 960, bottom: 1080))
+        let right = try #require(PixelRect(left: 960, top: 0, right: 1920, bottom: 1080))
+        #expect(try PhoneShellCommand.resize([(1093, left), (1094, right)]) == [
+            "cmd", "activity", "task", "resize", "1093", "0", "0", "960", "1080", ";",
+            "cmd", "activity", "task", "resize", "1094", "960", "0", "1920", "1080",
+        ])
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.resize([]) }
+        let many = Array(repeating: (taskId: 5, bounds: left), count: PhoneShellCommand.maxResizeBatch + 1)
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.resize(many) }
+        let offscreen = try #require(PixelRect(left: -10, top: 0, right: 100, bottom: 100))
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.resize([(5, offscreen)]) }
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.resize([(0, left)]) }
+    }
+
+    @Test func rejectsOutOfRangeIdsAndUnsafeNames() {
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.close(rootTaskId: -1) }
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.key(.back, display: -2) }
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.setDisplayWindowingMode(display: Int(Int32.max) + 1, .freeform) }
+        for bad in ["com.a.b/.Main;reboot", "com.a.b/.Main $(id)", "com.a.b", "com.a.b/.Ma$in"] {
+            #expect(throws: PhoneShellCommand.Failure.self, "\(bad)") {
+                try PhoneShellCommand.launch(component: bad, display: 3, windowingMode: .freeform)
+            }
+        }
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.resolveLauncher(package: "com.a;b") }
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.putGlobal(.enableFreeformSupport, -1) }
+    }
+
+    @Test func otherCommandsAreExact() throws {
+        #expect(try PhoneShellCommand.close(rootTaskId: 1094) == ["cmd", "activity", "stack", "remove", "1094"])
+        #expect(try PhoneShellCommand.makeResizeable(taskId: 7) == ["cmd", "activity", "task", "resizeable", "7", "2"])
+        #expect(try PhoneShellCommand.key(.back, display: 37) == ["input", "-d", "37", "keyevent", "4"])
+        #expect(try PhoneShellCommand.setDisplayWindowingMode(display: 51, .fullscreen)
+            == ["cmd", "window", "set-display-windowing-mode", "-d", "51", "1"])
+        #expect(try PhoneShellCommand.getDisplayWindowingMode(display: 51) == ["cmd", "window", "get-display-windowing-mode", "-d", "51"])
+        #expect(try PhoneShellCommand.resolveLauncher(package: "com.android.settings").last == "com.android.settings")
+        #expect(PhoneShellCommand.getGlobal(.enableFreeformSupport) == ["settings", "get", "global", "enable_freeform_support"])
+        #expect(try PhoneShellCommand.putGlobal(.enableFreeformSupport, 1) == ["settings", "put", "global", "enable_freeform_support", "1"])
+        #expect(PhoneShellCommand.deleteGlobal(.enableFreeformSupport) == ["settings", "delete", "global", "enable_freeform_support"])
+        #expect(PhoneShellCommand.screencapExecOut(surfaceFlingerId: 11_529_215_047_526_643_762)
+            == ["exec-out", "screencap", "-d", "11529215047526643762", "-p"])
+        #expect(PhoneShellCommand.volumeKey(up: false) == ["input", "keyevent", "25"])
+        #expect(PhoneShellCommand.displayPowerReset == ["cmd", "display", "power-reset", "0"])
+        #expect(try PhoneShellCommand.startDesktop(display: 137) == [
+            "cmd", "activity", "start-activity", "--display", "137", "--activityType", "2", "-n", "com.conduit.companion/.DesktopActivity",
+        ])
+        #expect(try PhoneShellCommand.ignoreOrientationRequests(display: 137)
+            == ["cmd", "window", "set-ignore-orientation-request", "-d", "137", "true"])
+        #expect(try PhoneShellCommand.putGlobal(.forceDesktopModeOnExternalDisplays, 0)
+            == ["settings", "put", "global", "force_desktop_mode_on_external_displays", "0"])
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.startDesktop(display: -1) }
+    }
+
+    @Test func snapshotCommandCarriesTheParserMarker() {
+        #expect(PhoneShellCommand.taskSnapshot.count == 1)
+        #expect(PhoneShellCommand.taskSnapshot[0].contains(PhoneTaskSnapshot.marker))
+        #expect(!PhoneShellCommand.taskSnapshot[0].contains("am "))
+    }
+
+    @Test func launchWithBoundsUsesTheTrampolineContract() throws {
+        #expect(try PhoneShellCommand.launchWithBounds(package: "com.android.filemanager", display: 139, bounds: nil) == [
+            "cmd", "activity", "start-activity", "--display", "139", "-n", "com.conduit.companion/.DesktopLaunchActivity",
+            "--es", "conduit.package", "com.android.filemanager",
+        ])
+        let bounds = try #require(PixelRect(left: 0, top: 0, right: 1276, bottom: 1504))
+        #expect(try PhoneShellCommand.launchWithBounds(package: "org.mozilla.firefox", display: 139, bounds: bounds) == [
+            "cmd", "activity", "start-activity", "--display", "139", "-n", "com.conduit.companion/.DesktopLaunchActivity",
+            "--es", "conduit.package", "org.mozilla.firefox",
+            "--ei", "conduit.left", "0", "--ei", "conduit.top", "0", "--ei", "conduit.right", "1276", "--ei", "conduit.bottom", "1504",
+        ])
+        // The short component the Mac sends is the full one the task list reports.
+        #expect(PhoneShellCommand.launchTrampolineComponent.replacingOccurrences(of: "/.", with: "/com.conduit.companion.")
+            == PcModeTasks.launchTrampolineComponent)
+    }
+
+    @Test func focusLauncherMatchesTheTrampolineIntentShape() throws {
+        #expect(try PhoneShellCommand.focusLauncher(component: "org.mozilla.firefox/org.mozilla.fenix.HomeActivity", display: 139) == [
+            "cmd", "activity", "start-activity", "--display", "139", "-a", "android.intent.action.MAIN",
+            "-c", "android.intent.category.LAUNCHER", "-n", "org.mozilla.firefox/org.mozilla.fenix.HomeActivity",
+        ])
+        // focus and showDesktop keep their Checkpoint 2 tokens.
+        #expect(try PhoneShellCommand.focus(component: "com.a.b/.Main", display: 5) == [
+            "cmd", "activity", "start-activity", "--display", "5", "-n", "com.a.b/.Main",
+        ])
+        #expect(try PhoneShellCommand.showDesktop(display: 91) == [
+            "cmd", "activity", "start-activity", "--display", "91", "-n", "com.conduit.companion/.DesktopActivity",
+        ])
+    }
+
+    @Test func launchWithBoundsAndFocusLauncherRejectBadInput() throws {
+        for bad in ["com.a;b", "com", "com..a", "com.a/.B", "1com.a", "com.a b", "com.a$(id)", ""] {
+            #expect(throws: PhoneShellCommand.Failure.self, "\(bad)") {
+                try PhoneShellCommand.launchWithBounds(package: bad, display: 139, bounds: nil)
+            }
+        }
+        let negative = try #require(PixelRect(left: -4, top: 0, right: 1276, bottom: 1504))
+        #expect(throws: PhoneShellCommand.Failure.self) {
+            try PhoneShellCommand.launchWithBounds(package: "org.mozilla.firefox", display: 139, bounds: negative)
+        }
+        let above = try #require(PixelRect(left: 0, top: -1, right: 1276, bottom: 1504))
+        #expect(throws: PhoneShellCommand.Failure.self) {
+            try PhoneShellCommand.launchWithBounds(package: "org.mozilla.firefox", display: 139, bounds: above)
+        }
+        for display in [-1, Int(Int32.max) + 1] {
+            #expect(throws: PhoneShellCommand.Failure.self) {
+                try PhoneShellCommand.launchWithBounds(package: "org.mozilla.firefox", display: display, bounds: nil)
+            }
+            #expect(throws: PhoneShellCommand.Failure.self) {
+                try PhoneShellCommand.focusLauncher(component: "com.a.b/.Main", display: display)
+            }
+        }
+        for bad in ["com.a.b", "com.a.b/.Main;reboot", "com.a.b/.Ma$in", "com.a.b/"] {
+            #expect(throws: PhoneShellCommand.Failure.self, "\(bad)") {
+                try PhoneShellCommand.focusLauncher(component: bad, display: 139)
+            }
+        }
+    }
+}

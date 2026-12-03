@@ -32,8 +32,8 @@ public enum ScrcpyCommandBuilder {
     private static let bufferRange = 0...1000
 
     private static func appendWifiTuning(_ t: ScrcpyWifiTuning, mode: ScrcpyMode, to args: inout [String]) throws {
-        // The camera source has no input to control.
-        if let keyboard = t.keyboard, !isCamera(mode) {
+        // The camera source has no input to control, and PC Mode may set its own keyboard.
+        if let keyboard = t.keyboard, !isCamera(mode), ownKeyboard(mode) == nil {
             args.append("--keyboard=\(keyboard.rawValue)")
         }
         // PC Mode already sets its own (larger) video buffer in appendDesktop.
@@ -55,6 +55,11 @@ public enum ScrcpyCommandBuilder {
     private static func isDesktop(_ mode: ScrcpyMode) -> Bool {
         if case .desktop = mode { return true }
         return false
+    }
+
+    private static func ownKeyboard(_ mode: ScrcpyMode) -> ScrcpyKeyboardMode? {
+        if case .desktop(let o) = mode { return o.keyboard }
+        return nil
     }
 
     /// Only add an audio buffer when the session actually forwards audio.
@@ -105,7 +110,45 @@ public enum ScrcpyCommandBuilder {
         let buffer = max(100, tuning?.videoBufferMs ?? 0)
         guard bufferRange.contains(buffer) else { throw ScrcpyConfigError.invalidValue("videoBuffer") }
         args += ["--keep-active", "--video-buffer=\(buffer)", "--render-driver=\(o.renderDriver.rawValue)"]
+        if let f = o.maxFPS {
+            guard (1...240).contains(f) else { throw ScrcpyConfigError.invalidValue("maxFPS") }
+            args.append("--max-fps=\(f)")
+        }
+        if let b = o.bitRate {
+            guard (100_000...200_000_000).contains(b) else { throw ScrcpyConfigError.invalidValue("bitRate") }
+            args.append("--video-bit-rate=\(b)")
+        }
+        if let codec = o.codec { args.append("--video-codec=\(codec.rawValue)") }
+        if let keyboard = o.keyboard { args.append("--keyboard=\(keyboard.rawValue)") }
+        if let mouse = o.mouse { args.append("--mouse=\(mouse.rawValue)") }
+        if let bind = o.mouseBind {
+            guard isValidMouseBind(bind) else { throw ScrcpyConfigError.invalidValue("mouseBind") }
+            args.append("--mouse-bind=\(bind)")
+        }
+        if let ime = o.imePolicy { args.append("--display-ime-policy=\(ime.rawValue)") }
+        if o.moveAppsToPhoneOnClose { args.append("--no-vd-destroy-content") }
+        if !o.systemDecorations { args.append("--no-vd-system-decorations") }
+        if let frame = o.windowFrame { try appendWindowFrame(frame, to: &args) }
+        if o.borderless { args.append("--window-borderless") }
         if !o.audioEnabled { args.append("--no-audio") }
+    }
+
+    static let windowOriginRange = -32_768...32_768
+    static let windowSizeRange = 160...16_384
+
+    private static func appendWindowFrame(_ f: ScrcpyWindowFrame, to args: inout [String]) throws {
+        guard windowOriginRange.contains(f.x), windowOriginRange.contains(f.y),
+              windowSizeRange.contains(f.width), windowSizeRange.contains(f.height) else {
+            throw ScrcpyConfigError.invalidValue("windowFrame")
+        }
+        args += ["--window-x=\(f.x)", "--window-y=\(f.y)", "--window-width=\(f.width)", "--window-height=\(f.height)"]
+    }
+
+    /// One or two groups of exactly four of `+ - b h s n`, separated by `:`.
+    static func isValidMouseBind(_ s: String) -> Bool {
+        let groups = s.split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...2).contains(groups.count) else { return false }
+        return groups.allSatisfy { g in g.count == 4 && g.allSatisfy { "+-bhsn".contains($0) } }
     }
 
     private static func appendCamera(_ o: ScrcpyCameraOptions, to args: inout [String]) throws {

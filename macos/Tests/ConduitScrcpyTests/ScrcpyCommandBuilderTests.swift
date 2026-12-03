@@ -100,6 +100,43 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertThrowsError(try args(.desktop(ScrcpyDesktopOptions(dpi: 5000))))
     }
 
+    func testDesktopPcModeInputWindowAndTeardownFlags() throws {
+        let o = ScrcpyDesktopOptions(
+            width: 2928, height: 1744, dpi: 320, startApp: "com.conduit.companion", codec: .h265,
+            bitRate: 16_000_000, maxFPS: 60, windowFrame: ScrcpyWindowFrame(x: 3, y: 36, width: 1464, height: 872),
+            borderless: true, keyboard: .uhid, mouse: .sdk, mouseBind: "++++:bhsn", imePolicy: .local,
+            moveAppsToPhoneOnClose: true
+        )
+        XCTAssertEqual(try args(.desktop(o), title: "Conduit · PC Mode"), [
+            "--new-display=2928x1744/320", "--start-app=com.conduit.companion",
+            "--keep-active", "--video-buffer=100", "--render-driver=metal",
+            "--max-fps=60", "--video-bit-rate=16000000", "--video-codec=h265",
+            "--keyboard=uhid", "--mouse=sdk", "--mouse-bind=++++:bhsn", "--display-ime-policy=local",
+            "--no-vd-destroy-content",
+            "--window-x=3", "--window-y=36", "--window-width=1464", "--window-height=872", "--window-borderless",
+            "--window-title=Conduit · PC Mode",
+        ])
+        var bare = ScrcpyDesktopOptions()
+        bare.systemDecorations = false
+        XCTAssertTrue(try args(.desktop(bare)).contains("--no-vd-system-decorations"))
+        XCTAssertFalse(try args(.desktop(ScrcpyDesktopOptions())).contains("--no-vd-system-decorations"))
+        // Negative origins (a screen left of the primary one) are fine.
+        var left = ScrcpyDesktopOptions()
+        left.windowFrame = ScrcpyWindowFrame(x: -1920, y: 116, width: 1920, height: 992)
+        XCTAssertTrue(try args(.desktop(left)).contains("--window-x=-1920"))
+    }
+
+    func testDesktopRejectsBadMouseBindsAndFrames() {
+        for bad in ["", "+++", "+++++", "bhsn:", "++++:++++:++++", "bhsx", "++++;reboot"] {
+            XCTAssertThrowsError(try args(.desktop(ScrcpyDesktopOptions(mouseBind: bad))), bad)
+        }
+        XCTAssertNoThrow(try args(.desktop(ScrcpyDesktopOptions(mouseBind: "bhsn"))))
+        XCTAssertThrowsError(try args(.desktop(ScrcpyDesktopOptions(windowFrame: ScrcpyWindowFrame(x: 0, y: 0, width: 10, height: 600)))))
+        XCTAssertThrowsError(try args(.desktop(ScrcpyDesktopOptions(windowFrame: ScrcpyWindowFrame(x: 99_999, y: 0, width: 800, height: 600)))))
+        XCTAssertThrowsError(try args(.desktop(ScrcpyDesktopOptions(bitRate: 5))))
+        XCTAssertThrowsError(try args(.desktop(ScrcpyDesktopOptions(maxFPS: 0))))
+    }
+
     // MARK: Camera
 
     func testCameraBackWithAllOptions() throws {
@@ -222,6 +259,16 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertEqual(a.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=100"])
         XCTAssertTrue(a.contains("--keyboard=uhid"))
         XCTAssertTrue(a.contains("--audio-buffer=80"))
+    }
+
+    /// PC Mode's own uhid keyboard is not repeated by the tuning, and 16 Mbit/s drops to 8 on Wi-Fi.
+    func testBridgePcModeKeepsOneKeyboardAndCapsBitRate() throws {
+        let a = try bridged(.desktop(ScrcpyDesktopOptions(codec: .h265, bitRate: 16_000_000, keyboard: .uhid)))
+        XCTAssertEqual(a.filter { $0.hasPrefix("--keyboard") }, ["--keyboard=uhid"])
+        XCTAssertTrue(a.contains("--video-bit-rate=8000000"))
+        XCTAssertTrue(a.contains("--video-codec=h265"))
+        let low = try bridged(.desktop(ScrcpyDesktopOptions(bitRate: 4_000_000)))
+        XCTAssertTrue(low.contains("--video-bit-rate=4000000"))
     }
 
     func testBridgeAppWindowGetsKeyboardButNoAudioBuffer() throws {

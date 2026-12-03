@@ -19,6 +19,7 @@ final class AppEnvironment: ObservableObject {
     let wirelessScrcpy: WirelessScrcpyController
     let telemetry: TelemetryStore
     let scrcpy: ScrcpySessionManager
+    let pcMode: PcModeController
     let camera: CameraController
     let appCatalog: AppCatalogStore
     let fileBrowser: FileBrowserStore
@@ -44,6 +45,7 @@ final class AppEnvironment: ObservableObject {
          wirelessScrcpy: WirelessScrcpyController,
          telemetry: TelemetryStore,
          scrcpy: ScrcpySessionManager,
+         pcMode: PcModeController,
          camera: CameraController,
          appCatalog: AppCatalogStore,
          fileBrowser: FileBrowserStore,
@@ -60,6 +62,7 @@ final class AppEnvironment: ObservableObject {
         self.wirelessScrcpy = wirelessScrcpy
         self.telemetry = telemetry
         self.scrcpy = scrcpy
+        self.pcMode = pcMode
         self.camera = camera
         self.appCatalog = appCatalog
         self.fileBrowser = fileBrowser
