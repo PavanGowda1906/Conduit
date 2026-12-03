@@ -9,6 +9,7 @@ macos/.build/
 android/.gradle/
 android/.kotlin/
 android/build/
-android/app/build/
+# Gradle output of every module (app, hidden-stubs): always rebuilt from source.
+android/*/build/
 android/local.properties
 *.iml
