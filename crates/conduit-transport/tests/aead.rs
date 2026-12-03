@@ -73,7 +73,7 @@ async fn serve(listener: TcpListener, push_after_hello: bool) {
                                 protocol_version: conduit_protocol::PROTOCOL_VERSION,
                                 sdk_int: 35,
                                 app_version: "test".into(),
-                                device_model: "mock".into(),
+                                device_model: "mock".into(), features: None,
                             }
                             .encode()
                             .unwrap_or_default()

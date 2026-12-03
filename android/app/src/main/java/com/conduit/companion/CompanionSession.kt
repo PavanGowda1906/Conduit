@@ -6,7 +6,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Arrays
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -34,6 +33,14 @@ class CompanionSession(
     private val handoff: ScreenshotHandoffBackend = ScreenshotHandoffBackend.Unavailable,
     private val share: ShareBackend = ShareBackend.Unavailable,
     private val media: MediaBackend = MediaBackend.Unavailable,
+    /** Built per `sys.hello` call so capabilities and bridge status are always current. */
+    private val helloProvider: () -> ByteArray = { helloBody },
+    /**
+     * Set when the caller already ran [SessionAuth] (to learn the role). The session then skips
+     * its own handshake. Must be a `Control` session: bridge sessions never reach this class.
+     */
+    private val preAuthenticated: AeadSession? = null,
+    private val bridge: AdbBridgeBackend = AdbBridgeBackend.Unavailable,
 ) : Closeable, MediaSink {
     /**
      * Fair, so a control frame (PONG, RPC response, push) waiting behind a video frame always
@@ -59,7 +66,7 @@ class CompanionSession(
 
     fun run() {
         try {
-            val session = handshake()
+            val session = preAuthenticated ?: handshake()
             writeLock.withLock {
                 if (closed) {
                     session.close()
@@ -184,24 +191,13 @@ class CompanionSession(
         }
     }
 
-    private fun handshake(): AeadSession {
-        val hs = ServerHandshake(secret, nonce())
-        try {
-            writePlain(hs.onHello(ProtocolCodec.readFrame(input, HANDSHAKE_MAX_PAYLOAD)))
-            val result = hs.onProof(ProtocolCodec.readFrame(input, HANDSHAKE_MAX_PAYLOAD))
-            writePlain(result.reply)
-            return result.aead
-        } catch (e: AuthException) {
-            runCatching { writePlain(Auth.errFrame(e.code)) }
-            throw e
-        } catch (e: ProtocolException) {
-            runCatching { writePlain(Auth.errFrame(Auth.ERR_MALFORMED)) }
-            throw e
-        } finally {
-            hs.destroy()
-            Arrays.fill(secret, 0)
-        }
-    }
+    /** Only Control is served here: a bridge role must never get the RPC surface. */
+    private fun handshake(): AeadSession =
+        SessionAuth.accept(
+            secret, input, output, nonce(),
+            allowed = setOf(SessionRole.Control),
+            writePlain = ::writePlain,
+        ).aead
 
     private fun handleRpc(frame: Frame) {
         val req = try {
@@ -232,7 +228,15 @@ class CompanionSession(
     }
 
     private fun dispatch(req: Rpc.Request): Reply = when (req.method) {
-        Rpc.METHOD_SYS_HELLO -> Reply(Rpc.STATUS_OK, helloBody)
+        Rpc.METHOD_SYS_HELLO -> Reply(Rpc.STATUS_OK, helloProvider())
+        AdbBridgeWire.METHOD_SET_ENABLED ->
+            Reply(Rpc.STATUS_OK, AdbBridgeWire.encodeStatus(bridge.setEnabled(AdbBridgeWire.decodeSetEnabled(req.body))))
+        AdbBridgeWire.METHOD_ARM ->
+            Reply(Rpc.STATUS_OK, AdbBridgeWire.encodeStatus(bridge.arm(AdbBridgeWire.decodeArm(req.body))))
+        AdbBridgeWire.METHOD_DISARM -> {
+            if (req.body.isNotEmpty()) throw ProtocolException("unexpected body")
+            Reply(Rpc.STATUS_OK, AdbBridgeWire.encodeStatus(bridge.disarm()))
+        }
         NotificationCodec.METHOD_LIST -> Reply(Rpc.STATUS_OK, NotificationCodec.encodeSnapshot(backend.snapshot()))
         NotificationCodec.METHOD_REPLY -> {
             val (key, text) = NotificationCodec.decodeReplyRequest(req.body)
@@ -430,7 +434,6 @@ class CompanionSession(
     }
 
     private companion object {
-        const val HANDSHAKE_MAX_PAYLOAD = 256
         const val RPC_QUEUE = 64
     }
 }

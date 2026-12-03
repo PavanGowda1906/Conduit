@@ -3,6 +3,7 @@
 //! Wire header (12 bytes, all integers little-endian):
 //! `magic:u16 (0x4332) | flags:u8 | kind:u8 | stream_id:u32 | payload_len:u32`
 
+pub mod adb_bridge;
 pub mod aead;
 pub mod apps_camera;
 pub mod auth;
@@ -56,7 +57,11 @@ pub use pairing::{
     PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
 };
 pub use vfs::{FileEntry, MediaCategory, StorageSummary};
-pub use rpc::{HelloInfo, Push, RpcRequest, RpcResponse, METHOD_SYS_HELLO};
+pub use rpc::{
+    HelloInfo, PeerFeatures, Push, RpcRequest, RpcResponse, CAP_ADB_BRIDGE, CAP_SESSION_ROLES,
+    METHOD_SYS_HELLO,
+};
+pub use adb_bridge::{is_valid_armed_port, AdbBridgeStatus, ARMED_PORT_MAX, ARMED_PORT_MIN};
 pub use share::{
     decode_open_file, decode_open_url, decode_release_shared, encode_open_file, encode_open_url,
     encode_release_shared, is_allowed_share_url, is_open_file_path, is_safe_share_name, ReadSharedRequest,

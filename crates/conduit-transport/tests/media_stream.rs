@@ -59,7 +59,7 @@ async fn mock(listener: TcpListener, keyframes: mpsc::UnboundedSender<u32>) {
                         protocol_version: conduit_protocol::PROTOCOL_VERSION,
                         sdk_int: 35,
                         app_version: "t".into(),
-                        device_model: "mock".into(),
+                        device_model: "mock".into(), features: None,
                     }.encode().expect("hello")),
                     METHOD_MEDIA_CAMERA_START => {
                         let cfg = CameraConfig::decode(&req.body).expect("camera config");

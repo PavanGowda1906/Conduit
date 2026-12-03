@@ -94,7 +94,7 @@ async fn serve(
                         protocol_version: conduit_protocol::PROTOCOL_VERSION,
                         sdk_int: 35,
                         app_version: "t".into(),
-                        device_model: "mock".into(),
+                        device_model: "mock".into(), features: None,
                     }.encode().expect("hello")),
                     METHOD_HANDOFF_SET_SCREENSHOT_WATCH => {
                         let enabled = decode_screenshot_watch(&req.body).expect("watch body");

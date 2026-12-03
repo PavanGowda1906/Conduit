@@ -80,7 +80,7 @@ async fn serve_normal(mut s: TcpStream, push_after_hello: bool) {
                         protocol_version: conduit_protocol::PROTOCOL_VERSION,
                         sdk_int: 35,
                         app_version: "test".into(),
-                        device_model: "mock".into(),
+                        device_model: "mock".into(), features: None,
                     };
                     let body = info.encode().expect("hello");
                     let reply = RpcResponse { id: req.id, status: 200, body }.to_frame();

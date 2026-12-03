@@ -103,7 +103,7 @@ async fn mock(listener: TcpListener, mut close: mpsc::UnboundedReceiver<()>, see
                         let (status, body) = match req.method.as_str() {
                             "sys.hello" => (200, HelloInfo {
                                 protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35,
-                                app_version: "t".into(), device_model: "mock".into(),
+                                app_version: "t".into(), device_model: "mock".into(), features: None,
                             }.encode().expect("hello")),
                             METHOD_APPS_LIST => {
                                 let sys = decode_bool_body(&req.body).expect("bool");

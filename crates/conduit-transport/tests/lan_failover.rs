@@ -70,7 +70,7 @@ async fn serve_v3_echo(mut s: TcpStream, model: &str) {
                         protocol_version: PROTOCOL_VERSION,
                         sdk_int: 35,
                         app_version: "7.5".into(),
-                        device_model: model.into(),
+                        device_model: model.into(), features: None,
                     }
                     .encode()
                     .unwrap_or_default()

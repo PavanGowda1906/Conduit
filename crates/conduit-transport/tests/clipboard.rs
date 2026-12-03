@@ -66,7 +66,7 @@ async fn serve(listener: TcpListener) {
                     FrameKind::RpcRequest => {
                         let Ok(req) = RpcRequest::from_frame(&f) else { return };
                         let body = if req.method == "sys.hello" {
-                            HelloInfo { protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35, app_version: "t".into(), device_model: "m".into() }
+                            HelloInfo { protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35, app_version: "t".into(), device_model: "m".into(), features: None }
                                 .encode()
                                 .unwrap_or_default()
                         } else {

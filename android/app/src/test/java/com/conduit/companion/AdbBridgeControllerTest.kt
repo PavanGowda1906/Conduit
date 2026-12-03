@@ -1,0 +1,164 @@
+package com.conduit.companion
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AdbBridgeControllerTest {
+    private val pushes = mutableListOf<AdbBridgeStatus>()
+
+    private fun controller(
+        store: AdbBridgeStore = InMemoryAdbBridgeStore(),
+        maxSessions: Int = 2,
+    ) = AdbBridgeController(store, maxSessions) { pushes += it }
+
+    /** A real session over dummy streams; only its lifecycle matters here. */
+    private fun session(): AdbBridgeSession {
+        val key = ByteArray(32) { 1 }
+        val shared = ByteArray(32) { 2 }
+        val aead = AeadSession.derive(key, shared, ByteArray(16) { 3 }, ByteArray(16) { 4 }, AeadRole.SERVER)
+        return AdbBridgeSession(
+            aead, ByteArrayInputStream(ByteArray(0)), ByteArrayOutputStream(),
+            policy = { AdbBridgeStatus.DISABLED },
+            connect = { throw AssertionError("must not connect") },
+        )
+    }
+
+    @Test
+    fun `starts off and needs the switch before arming`() {
+        val c = controller()
+        assertEquals(AdbBridgeStatus.DISABLED, c.status())
+        val e = assertThrows(DeviceException::class.java) { c.arm(50000) }
+        assertEquals(Rpc.STATUS_CONFLICT, e.status)
+        assertEquals(AdbBridgeStatus.DISABLED, c.status())
+        assertTrue(pushes.isEmpty())
+    }
+
+    @Test
+    fun `enable then arm stores the port and pushes each change once`() {
+        val store = InMemoryAdbBridgeStore()
+        val c = controller(store)
+        assertEquals(AdbBridgeStatus(enabled = true), c.setEnabled(true))
+        assertEquals(AdbBridgeStatus(true, 64946), c.arm(64946))
+        assertEquals(AdbBridgeStatus(true, 64946), store.load())
+        // Repeating an unchanged state is not a change.
+        c.setEnabled(true)
+        c.arm(64946)
+        assertEquals(listOf(AdbBridgeStatus(enabled = true), AdbBridgeStatus(true, 64946)), pushes)
+    }
+
+    @Test
+    fun `a port outside the dynamic range is a bad request`() {
+        val c = controller()
+        c.setEnabled(true)
+        for (p in intArrayOf(5555, 27777, 49151, 0, 70000)) {
+            val e = assertThrows(DeviceException::class.java) { c.arm(p) }
+            assertEquals(Rpc.STATUS_BAD_REQUEST, e.status)
+        }
+        assertFalse(c.status().hasArmedPort)
+    }
+
+    @Test
+    fun `switching off forgets the port and closes every session`() {
+        val c = controller()
+        c.setEnabled(true)
+        c.arm(50000)
+        val a = session().also(c::register)
+        val off = c.setEnabled(false)
+        assertEquals(AdbBridgeStatus.DISABLED, off)
+        assertTrue(a.isClosed)
+        assertEquals(0, c.sessionCount)
+    }
+
+    @Test
+    fun `disarm keeps the switch on, forgets the port and closes sessions`() {
+        val c = controller()
+        c.setEnabled(true)
+        c.arm(50000)
+        val a = session().also(c::register)
+        assertEquals(AdbBridgeStatus(enabled = true), c.disarm())
+        assertTrue(a.isClosed)
+    }
+
+    @Test
+    fun `re-arming to a different port closes sessions forwarding to the old one`() {
+        val c = controller()
+        c.setEnabled(true)
+        c.arm(50000)
+        val a = session().also(c::register)
+        c.arm(50000)
+        assertFalse("same port keeps sessions", a.isClosed)
+        c.arm(50001)
+        assertTrue(a.isClosed)
+    }
+
+    /** Unpair / re-pair: sessions close, the port is forgotten and the switch goes off, on disk. */
+    @Test
+    fun `revoke closes sessions, clears the port and turns the switch off`() {
+        val store = InMemoryAdbBridgeStore()
+        val c = controller(store)
+        c.setEnabled(true)
+        c.arm(64946)
+        val a = session().also(c::register)
+        val b = session().also(c::register)
+        assertEquals(AdbBridgeStatus.DISABLED, c.revoke())
+        assertTrue(a.isClosed)
+        assertTrue(b.isClosed)
+        assertEquals(0, c.sessionCount)
+        assertEquals(AdbBridgeStatus.DISABLED, store.load())
+        assertEquals(AdbBridgeStatus.DISABLED, pushes.last())
+    }
+
+    @Test
+    fun `pause closes sessions but keeps settings`() {
+        val c = controller()
+        c.setEnabled(true)
+        c.arm(50000)
+        val a = session().also(c::register)
+        c.closeAllSessions()
+        assertTrue(a.isClosed)
+        assertEquals(AdbBridgeStatus(true, 50000), c.status())
+    }
+
+    @Test
+    fun `the oldest session is evicted at the cap`() {
+        val c = controller(maxSessions = 2)
+        val a = session().also(c::register)
+        val b = session().also(c::register)
+        val d = session().also(c::register)
+        assertTrue(a.isClosed)
+        assertFalse(b.isClosed)
+        assertFalse(d.isClosed)
+        assertEquals(2, c.sessionCount)
+    }
+
+    @Test
+    fun `closed sessions are pruned and unregister removes`() {
+        val c = controller(maxSessions = 2)
+        val a = session().also(c::register)
+        a.close()
+        c.unregister(a)
+        assertEquals(0, c.sessionCount)
+    }
+
+    /** A hand-edited or corrupt store must never become a forwarding target. */
+    @Test
+    fun `a store that throws on load reads as off`() {
+        val broken = object : AdbBridgeStore {
+            override fun load(): AdbBridgeStatus = AdbBridgeStatus(false, 5555)
+            override fun save(status: AdbBridgeStatus) = Unit
+        }
+        assertEquals(AdbBridgeStatus.DISABLED, controller(broken).status())
+    }
+
+    @Test
+    fun `unavailable backend answers 503`() {
+        val e = assertThrows(DeviceException::class.java) { AdbBridgeBackend.Unavailable.setEnabled(true) }
+        assertEquals(Rpc.STATUS_UNAVAILABLE, e.status)
+        assertEquals(AdbBridgeStatus.DISABLED, AdbBridgeBackend.Unavailable.status())
+    }
+}

@@ -68,7 +68,7 @@ async fn serve_v3_tunnel(mut s: TcpStream, secret: Vec<u8>) {
                         protocol_version: PROTOCOL_VERSION,
                         sdk_int: 35,
                         app_version: "paired".into(),
-                        device_model: "Pixel 9".into(),
+                        device_model: "Pixel 9".into(), features: None,
                     }
                     .encode()
                     .unwrap_or_default()

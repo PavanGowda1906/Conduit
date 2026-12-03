@@ -75,6 +75,8 @@ class CompanionService : Service() {
     private var appsBridge: AppsBridge? = null
     private var cameraBridge: CameraOrientationBridge? = null
     private var screenshotBridge: ScreenshotObserverBridge? = null
+    @Volatile
+    private var cachedAppVersion: String = "0"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -85,6 +87,10 @@ class CompanionService : Service() {
         activeInstance = this
         loadPaused(this)
         accessGuard.clear()
+        bridgeInstance = AdbBridgeController(PrefsAdbBridgeStore(this)) { status ->
+            // Keep the Mac's view current when the switch or port changes from either side.
+            currentSession?.sendPush(AdbBridgeWire.TOPIC_STATE, AdbBridgeWire.encodeStatus(status))
+        }
         nsdAdvertiser = NsdAdvertiser(this)
         val telemetry = TelemetryBridge(
             context = this,
@@ -237,11 +243,13 @@ class CompanionService : Service() {
                 // Detach now so only the stale session is closed; close() can wait on an
                 // in-flight write, so it never runs on the main thread.
                 val stale = detachActiveSession()
-                if (stale != null) {
-                    Thread({ stale.close() }, "conduit-reload").apply {
-                        isDaemon = true
-                        start()
-                    }
+                Thread({
+                    stale?.close()
+                    // A new pairing never inherits the previous one's bridge switch or port.
+                    revokeAdbBridge(this)
+                }, "conduit-reload").apply {
+                    isDaemon = true
+                    start()
                 }
             }
             triggerRebind(disconnectLanSessions = false)
@@ -262,6 +270,9 @@ class CompanionService : Service() {
         accessGuard.clear()
         runCatching { serverSocket?.close() }
         disconnectActiveSession()
+        // Settings are kept; the sessions cannot outlive the service.
+        bridgeInstance?.closeAllSessions()
+        bridgeInstance = null
         // Restores the alarm volume if a ring is active.
         telemetryBridge?.stop()
         if (telemetryInstance === telemetryBridge) telemetryInstance = null
@@ -330,12 +341,8 @@ class CompanionService : Service() {
         val keyStore = SecureKeyStore(filesDir)
         // Trigger legacy plaintext session.key migration eagerly on service startup if present.
         keyStore.load()?.wipe()
-        val hello = Rpc.encodeHello(
-            Build.VERSION.SDK_INT,
-            appVersion(),
-            Build.MODEL.orEmpty().take(Rpc.MAX_TEXT_LEN / 2),
-        )
-        acceptThread = Thread({ acceptLoop(keyStore, hello) }, "conduit-accept").also {
+        cachedAppVersion = appVersion()
+        acceptThread = Thread({ acceptLoop(keyStore) }, "conduit-accept").also {
             it.isDaemon = true
             it.start()
         }
@@ -344,7 +351,7 @@ class CompanionService : Service() {
     private fun appVersion(): String =
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "0"
 
-    private fun acceptLoop(keyStore: SecureKeyStore, hello: ByteArray) {
+    private fun acceptLoop(keyStore: SecureKeyStore) {
         while (running) {
             val generation = bindGeneration.get()
             val creds = keyStore.load()
@@ -413,7 +420,7 @@ class CompanionService : Service() {
                         }
                         continue
                     }
-                    Thread({ serve(client, keyStore, hello, remoteAddr, admit) }, "conduit-session").apply {
+                    Thread({ serve(client, keyStore, remoteAddr, admit) }, "conduit-session").apply {
                         isDaemon = true
                         start()
                     }
@@ -446,7 +453,6 @@ class CompanionService : Service() {
     private fun serve(
         socket: Socket,
         keyStore: SecureKeyStore,
-        hello: ByteArray,
         remoteAddr: InetAddress?,
         admit: LanAccessGuard.AdmitResult,
     ) {
@@ -472,34 +478,18 @@ class CompanionService : Service() {
             socket.tcpNoDelay = true
             // Strict 3s pre-auth read deadline; elevated to 15s only after Protocol v3 mutual auth succeeds.
             socket.soTimeout = PRE_AUTH_TIMEOUT_MS
-            val session = CompanionSession(
-                secret = secret,
-                input = socket.getInputStream(),
-                output = socket.getOutputStream(),
-                helloBody = hello,
-                nonce = { ByteArray(Auth.NONCE_LEN).also(random::nextBytes) },
-                // Replace any previous client only once the new one has authenticated.
-                onAuthenticated = { next -> swapSession(next, isLanSocket) },
-                onPostAuthSocketReady = {
-                    authCompleted = true
-                    releaseSlotOnce()
-                    accessGuard.recordSuccess(remoteAddr)
-                    runCatching { socket.soTimeout = READ_TIMEOUT_MS }
-                },
-                backend = NotificationRelayService.backend(this),
-                vfs = AndroidVfsBackend.create(this),
-                device = deviceBackend,
-                apps = appsBridge ?: AppsBackend.Unavailable,
-                camera = cameraBridge ?: CameraBackend.Unavailable,
-                handoff = screenshotBridge ?: ScreenshotHandoffBackend.Unavailable,
-                share = shareBackend,
-                media = mediaCoordinator ?: MediaBackend.Unavailable,
-            )
-            try {
-                session.run()
-            } finally {
-                session.close()
-                clearSession(session)
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
+            // Authenticate first: the role comes from the authenticated transcript, and only then
+            // do we decide whether this socket gets the RPC surface or the ADB bridge.
+            val auth = SessionAuth.accept(secret, input, output, ByteArray(Auth.NONCE_LEN).also(random::nextBytes))
+            authCompleted = true
+            releaseSlotOnce()
+            accessGuard.recordSuccess(remoteAddr)
+            runCatching { socket.soTimeout = READ_TIMEOUT_MS }
+            when (auth.role) {
+                SessionRole.Control -> serveControl(auth.aead, input, output, isLanSocket)
+                SessionRole.AdbBridge -> serveBridge(auth.aead, input, output)
             }
         } catch (_: SocketTimeoutException) {
             if (!authCompleted && running) {
@@ -523,6 +513,85 @@ class CompanionService : Service() {
             runCatching { socket.close() }
         }
     }
+
+    /** The one live Control session; a newer one replaces it once authenticated. */
+    private fun serveControl(aead: AeadSession, input: java.io.InputStream, output: java.io.OutputStream, isLan: Boolean) {
+        val session = CompanionSession(
+            // Already authenticated by SessionAuth; the session never sees the secret.
+            secret = ByteArray(0),
+            input = input,
+            output = output,
+            helloBody = ByteArray(0),
+            nonce = { ByteArray(0) },
+            onAuthenticated = { next -> swapSession(next, isLan) },
+            backend = NotificationRelayService.backend(this),
+            vfs = AndroidVfsBackend.create(this),
+            device = deviceBackend,
+            apps = appsBridge ?: AppsBackend.Unavailable,
+            camera = cameraBridge ?: CameraBackend.Unavailable,
+            handoff = screenshotBridge ?: ScreenshotHandoffBackend.Unavailable,
+            share = shareBackend,
+            media = mediaCoordinator ?: MediaBackend.Unavailable,
+            helloProvider = ::helloBody,
+            preAuthenticated = aead,
+            bridge = bridgeInstance ?: AdbBridgeBackend.Unavailable,
+        )
+        try {
+            session.run()
+        } finally {
+            session.close()
+            clearSession(session)
+        }
+    }
+
+    /**
+     * An ADB bridge session. It runs alongside the Control session and never touches
+     * [swapSession], so opening the bridge cannot disconnect the Mac's control tunnel.
+     */
+    private fun serveBridge(aead: AeadSession, input: java.io.InputStream, output: java.io.OutputStream) {
+        val controller = bridgeInstance
+        if (controller == null) {
+            aead.close()
+            return
+        }
+        val session = AdbBridgeSession(
+            aead = aead,
+            input = input,
+            output = output,
+            policy = controller::status,
+            connect = ::connectToLocalAdbd,
+            onClosed = controller::unregister,
+        )
+        controller.register(session)
+        try {
+            session.run()
+        } finally {
+            session.close()
+        }
+    }
+
+    /** The only place bridge bytes leave the session: the phone's own loopback, nothing else. */
+    private fun connectToLocalAdbd(port: Int): Socket {
+        require(AdbBridgeWire.isValidArmedPort(port)) { "armed port out of range" }
+        val socket = Socket()
+        try {
+            socket.tcpNoDelay = true
+            socket.connect(InetSocketAddress(LOOPBACK, port), BRIDGE_CONNECT_TIMEOUT_MS)
+        } catch (e: IOException) {
+            runCatching { socket.close() }
+            throw e
+        }
+        return socket
+    }
+
+    /** Built per call so capabilities and bridge status are always current. */
+    private fun helloBody(): ByteArray = Rpc.encodeHello(
+        Build.VERSION.SDK_INT,
+        cachedAppVersion,
+        Build.MODEL.orEmpty().take(Rpc.MAX_TEXT_LEN / 2),
+        Rpc.CAP_SESSION_ROLES or Rpc.CAP_ADB_BRIDGE,
+        bridgeInstance?.status() ?: AdbBridgeStatus.DISABLED,
+    )
 
     /**
      * Wi-Fi joins/leaves, Ethernet, and Mobile Hotspot (SoftAP) changes re-run the LAN bind and
@@ -634,7 +703,49 @@ class CompanionService : Service() {
         private const val KEY_WIRELESS_ENABLED = "wireless_enabled"
         private const val PRE_AUTH_TIMEOUT_MS = 3_000
         private const val READ_TIMEOUT_MS = 15_000
+        /** Loopback connect to adbd: refused instantly when nothing listens, so keep it short. */
+        private const val BRIDGE_CONNECT_TIMEOUT_MS = 2_000
+        private const val KEY_WIRELESS_SCRCPY_ENABLED = "wireless_scrcpy_enabled"
+        private const val KEY_ADB_BRIDGE_ARMED_PORT = "adb_bridge_armed_port"
         private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+
+        @Volatile
+        private var bridgeInstance: AdbBridgeController? = null
+
+        /**
+         * `wireless_scrcpy_enabled` and the armed port in `conduit_prefs`. Written with commit():
+         * revoking must be on disk before unpair returns. Anything invalid on disk reads as off.
+         */
+        private class PrefsAdbBridgeStore(context: Context) : AdbBridgeStore {
+            private val prefs = prefs(context)
+
+            override fun load(): AdbBridgeStatus {
+                val enabled = prefs.getBoolean(KEY_WIRELESS_SCRCPY_ENABLED, false)
+                val port = prefs.getInt(KEY_ADB_BRIDGE_ARMED_PORT, 0)
+                val armed = port.takeIf { enabled && AdbBridgeWire.isValidArmedPort(it) }
+                return AdbBridgeStatus(enabled, armed)
+            }
+
+            override fun save(status: AdbBridgeStatus) {
+                prefs.edit()
+                    .putBoolean(KEY_WIRELESS_SCRCPY_ENABLED, status.enabled)
+                    .putInt(KEY_ADB_BRIDGE_ARMED_PORT, status.armedPort ?: 0)
+                    .commit()
+            }
+        }
+
+        /**
+         * Unpair, re-pair or key wipe: closes every bridge session, forgets the armed port and
+         * turns `wireless_scrcpy_enabled` off, whether or not the service is running.
+         * Blocks on disk, so call it off the main thread.
+         */
+        fun revokeAdbBridge(context: Context) {
+            bridgeInstance?.revoke() ?: PrefsAdbBridgeStore(context).save(AdbBridgeStatus.DISABLED)
+        }
+
+        /** Current bridge state for the app's own UI; reads storage when the service is down. */
+        fun adbBridgeStatus(context: Context): AdbBridgeStatus =
+            bridgeInstance?.status() ?: PrefsAdbBridgeStore(context).load()
 
         private val sessionLock = Any()
 
@@ -697,7 +808,11 @@ class CompanionService : Service() {
             pausedLoaded = true
             prefs(context).edit().putBoolean(KEY_PAUSED, value).apply()
             if (value) {
-                Thread({ disconnectActiveSession() }, "conduit-pause").apply {
+                Thread({
+                    disconnectActiveSession()
+                    // Pause stops every connection from this Mac, bridge included.
+                    bridgeInstance?.closeAllSessions()
+                }, "conduit-pause").apply {
                     isDaemon = true
                     start()
                 }
@@ -768,6 +883,11 @@ class CompanionService : Service() {
             activeInstance?.let { instance ->
                 if (!enabled) {
                     instance.nsdAdvertiser?.stop()
+                    // Bridge sessions ride the LAN listener that is about to go loopback-only.
+                    Thread({ bridgeInstance?.closeAllSessions() }, "conduit-bridge-off").apply {
+                        isDaemon = true
+                        start()
+                    }
                 }
                 instance.triggerRebind(disconnectLanSessions = !enabled)
             }
@@ -832,10 +952,15 @@ class CompanionService : Service() {
             prev?.close()
         }
 
-        /** Immediately severs active sessions, stops LAN listener & NSD, and wipes credentials. */
+        /**
+         * Immediately severs active sessions (control and ADB bridge), stops the LAN listener and
+         * NSD, turns the bridge off, forgets the armed port, and wipes credentials. This is the
+         * only production caller of [SecureKeyStore.wipe].
+         */
         fun unpair(context: Context) {
             PairingSessionManager.cancel()
             disconnectActiveSession()
+            revokeAdbBridge(context)
             SecureKeyStore(context.filesDir).wipe()
             activeInstance?.let { instance ->
                 instance.nsdAdvertiser?.stop()

@@ -98,6 +98,11 @@ impl<'a> Reader<'a> {
         self.buf
     }
 
+    /// Bytes not yet consumed.
+    pub fn rest_len(&self) -> usize {
+        self.buf.len()
+    }
+
     pub fn finish(self) -> Result<(), ProtocolError> {
         if self.buf.is_empty() {
             Ok(())

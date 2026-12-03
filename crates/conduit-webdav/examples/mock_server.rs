@@ -71,7 +71,7 @@ async fn answer(mem: &MemoryVfs, req: &RpcRequest) -> Result<Vec<u8>, u16> {
     let e = |e: VfsError| status_of(&e);
     let b = &req.body;
     Ok(match req.method.as_str() {
-        "sys.hello" => HelloInfo { protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35, app_version: "mock".into(), device_model: "V2437".into() }
+        "sys.hello" => HelloInfo { protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35, app_version: "mock".into(), device_model: "V2437".into(), features: None }
             .encode()
             .map_err(bad)?,
         METHOD_VFS_LIST => {

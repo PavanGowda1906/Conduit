@@ -94,7 +94,7 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
                             let (status, body) = match req.method.as_str() {
                                 "sys.hello" => (200, HelloInfo {
                                     protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35,
-                                    app_version: "t".into(), device_model: "mock".into(),
+                                    app_version: "t".into(), device_model: "mock".into(), features: None,
                                 }.encode().expect("hello")),
                                 METHOD_NOTIF_LIST => (200, script.snapshot.encode().expect("snap")),
                                 METHOD_SYS_PERMISSIONS => (200, PermissionsState {

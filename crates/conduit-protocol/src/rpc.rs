@@ -114,6 +114,38 @@ pub struct HelloInfo {
     pub sdk_int: u32,
     pub app_version: String,
     pub device_model: String,
+    /// Explicit capabilities and bridge status. `None` from a phone that predates them, so the
+    /// Mac never has to guess support from `app_version`.
+    pub features: Option<PeerFeatures>,
+}
+
+/// `AUTH_HELLO` understands the optional session role byte ([`crate::SessionRole`]).
+pub const CAP_SESSION_ROLES: u32 = 1 << 0;
+/// The phone serves `AdbBridge` sessions and the `adb.bridge.*` calls.
+pub const CAP_ADB_BRIDGE: u32 = 1 << 1;
+
+/// Optional `sys.hello` tail: `capabilities u32 | AdbBridgeStatus`.
+///
+/// Unknown capability bits are kept as sent and ignored, so a newer phone can advertise more
+/// without breaking this Mac. The bridge status is validated strictly.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PeerFeatures {
+    pub capabilities: u32,
+    pub adb_bridge: crate::adb_bridge::AdbBridgeStatus,
+}
+
+impl PeerFeatures {
+    pub const WIRE_LEN: usize = 4 + crate::adb_bridge::AdbBridgeStatus::WIRE_LEN;
+
+    pub fn supports_session_roles(&self) -> bool {
+        self.capabilities & CAP_SESSION_ROLES != 0
+    }
+
+    /// True only when the phone advertises both pieces the bridge needs.
+    pub fn supports_adb_bridge(&self) -> bool {
+        let needed = CAP_SESSION_ROLES | CAP_ADB_BRIDGE;
+        self.capabilities & needed == needed
+    }
 }
 
 impl HelloInfo {
@@ -122,19 +154,29 @@ impl HelloInfo {
         p.extend_from_slice(&self.sdk_int.to_le_bytes());
         put_string(&mut p, &self.app_version, MAX_TEXT_LEN)?;
         put_string(&mut p, &self.device_model, MAX_TEXT_LEN)?;
+        if let Some(f) = &self.features {
+            p.extend_from_slice(&f.capabilities.to_le_bytes());
+            f.adb_bridge.put(&mut p)?;
+        }
         Ok(p)
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
-        let info = Self {
-            protocol_version: r.u8()?,
-            sdk_int: r.u32()?,
-            app_version: r.string(MAX_TEXT_LEN)?,
-            device_model: r.string(MAX_TEXT_LEN)?,
+        let protocol_version = r.u8()?;
+        let sdk_int = r.u32()?;
+        let app_version = r.string(MAX_TEXT_LEN)?;
+        let device_model = r.string(MAX_TEXT_LEN)?;
+        // No tail: a phone from before capabilities. Otherwise the tail is exactly one block.
+        let features = if r.rest_len() == 0 {
+            None
+        } else {
+            let capabilities = r.u32()?;
+            let adb_bridge = crate::adb_bridge::AdbBridgeStatus::read(&mut r)?;
+            Some(PeerFeatures { capabilities, adb_bridge })
         };
         r.finish()?;
-        Ok(info)
+        Ok(Self { protocol_version, sdk_int, app_version, device_model, features })
     }
 }
 
@@ -165,6 +207,7 @@ mod tests {
             sdk_int: 35,
             app_version: "0.1.0".into(),
             device_model: "V2401".into(),
+            features: None,
         };
         let bytes = info.encode().unwrap();
         assert_eq!(
@@ -172,6 +215,86 @@ mod tests {
             [1, 35, 0, 0, 0, 5, 0, b'0', b'.', b'1', b'.', b'0', 5, 0, b'V', b'2', b'4', b'0', b'1']
         );
         assert_eq!(HelloInfo::decode(&bytes).unwrap(), info);
+    }
+
+    /// Same vector the Kotlin `ProtocolCodecTest.helloWithFeaturesMatchesRustGolden` test checks.
+    #[test]
+    fn hello_with_features_golden() {
+        use crate::adb_bridge::AdbBridgeStatus;
+        let info = HelloInfo {
+            protocol_version: 3,
+            sdk_int: 36,
+            app_version: "0.1.0".into(),
+            device_model: "V2437".into(),
+            features: Some(PeerFeatures {
+                capabilities: CAP_SESSION_ROLES | CAP_ADB_BRIDGE,
+                adb_bridge: AdbBridgeStatus { enabled: true, armed_port: Some(64946) },
+            }),
+        };
+        let bytes = info.encode().unwrap();
+        let golden = include_str!("../testdata/hello_features.hex").trim();
+        assert_eq!(crate::ecdh::hex_lower(&bytes), golden);
+        assert_eq!(HelloInfo::decode(&bytes).unwrap(), info);
+        let f = info.features.unwrap();
+        assert!(f.supports_session_roles());
+        assert!(f.supports_adb_bridge());
+        assert!(f.adb_bridge.has_armed_port());
+    }
+
+    #[test]
+    fn hello_from_an_older_phone_has_no_features() {
+        let old = [1u8, 35, 0, 0, 0, 1, 0, b'1', 1, 0, b'M'];
+        let info = HelloInfo::decode(&old).unwrap();
+        assert_eq!(info.features, None);
+    }
+
+    #[test]
+    fn unknown_capability_bits_are_kept_and_ignored() {
+        let info = HelloInfo {
+            protocol_version: 3,
+            sdk_int: 36,
+            app_version: "x".into(),
+            device_model: "y".into(),
+            features: Some(PeerFeatures { capabilities: 0x8000_0001, adb_bridge: Default::default() }),
+        };
+        let back = HelloInfo::decode(&info.encode().unwrap()).unwrap();
+        let f = back.features.unwrap();
+        assert_eq!(f.capabilities, 0x8000_0001);
+        assert!(f.supports_session_roles());
+        assert!(!f.supports_adb_bridge(), "the bridge bit alone is required too");
+    }
+
+    #[test]
+    fn bridge_support_needs_both_capability_bits() {
+        let bridge_only = PeerFeatures { capabilities: CAP_ADB_BRIDGE, adb_bridge: Default::default() };
+        assert!(!bridge_only.supports_adb_bridge());
+    }
+
+    #[test]
+    fn partial_or_invalid_feature_tail_is_rejected() {
+        let mut bytes = HelloInfo {
+            protocol_version: 3,
+            sdk_int: 36,
+            app_version: "x".into(),
+            device_model: "y".into(),
+            features: None,
+        }
+        .encode()
+        .unwrap();
+        let base = bytes.clone();
+        // A truncated capability word.
+        bytes.extend_from_slice(&[3, 0]);
+        assert!(HelloInfo::decode(&bytes).is_err());
+        // An armed port while disabled.
+        let mut bad = base.clone();
+        bad.extend_from_slice(&3u32.to_le_bytes());
+        bad.extend_from_slice(&[0, 0x50, 0xC3]);
+        assert!(HelloInfo::decode(&bad).is_err());
+        // Extra bytes after a complete tail.
+        let mut long = base;
+        long.extend_from_slice(&3u32.to_le_bytes());
+        long.extend_from_slice(&[1, 0, 0, 9]);
+        assert!(HelloInfo::decode(&long).is_err());
     }
 
     #[test]

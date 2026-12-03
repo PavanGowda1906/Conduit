@@ -357,6 +357,27 @@ object Rpc {
         return head.array() + encodeString(appVersion, MAX_TEXT_LEN) + encodeString(deviceModel, MAX_TEXT_LEN)
     }
 
+    /** `sys.hello` capability bit: AUTH_HELLO understands the optional session role byte. */
+    const val CAP_SESSION_ROLES = 1 shl 0
+
+    /** `sys.hello` capability bit: AdbBridge sessions and the `adb.bridge.*` calls are served. */
+    const val CAP_ADB_BRIDGE = 1 shl 1
+
+    /**
+     * Hello with the explicit capability tail (`capabilities u32 | AdbBridgeStatus`), so the Mac
+     * never infers support from the version string. Matches Rust `HelloInfo` with `features`.
+     */
+    fun encodeHello(
+        sdkInt: Int,
+        appVersion: String,
+        deviceModel: String,
+        capabilities: Int,
+        bridge: AdbBridgeStatus,
+    ): ByteArray {
+        val caps = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(capabilities).array()
+        return encodeHello(sdkInt, appVersion, deviceModel) + caps + AdbBridgeWire.encodeStatus(bridge)
+    }
+
     private fun encodeString(s: String, max: Int): ByteArray {
         var bytes = s.toByteArray(StandardCharsets.UTF_8)
         if (bytes.size > max) bytes = bytes.copyOf(max) // callers pass bounded text; truncate defensively
