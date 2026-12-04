@@ -200,7 +200,7 @@ struct ThemeStudioCard: View {
                     .lineLimit(1)
             }
         }
-        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94, haptic: true))
+        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94, haptic: true, focusShape: .rounded(16)))
         .animation(PixelMotion.fastSpatial, value: selected)
     }
 
@@ -310,7 +310,7 @@ private struct TerminalThemeBrowser: View {
                         Button { search = "" } label: {
                             PixelIcon("close", size: 15).foregroundStyle(palette.onSurfaceVariant)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
                     }
                 }
                 .padding(.horizontal, 14)
@@ -410,7 +410,7 @@ private struct UserThemesPanel: View {
                         .font(PixelTypography.bodyMedium)
                     Spacer()
                     Button { self.importError = nil } label: { PixelIcon("close", size: 15) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
                 }
                 .foregroundStyle(palette.onErrorContainer)
                 .padding(12)
@@ -593,7 +593,7 @@ private struct ThemeListRow: View {
             .animation(PixelMotion.fastEffects, value: hovering)
             .animation(PixelMotion.fastSpatial, value: isSelected)
         }
-        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.98))
+        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.98, focusShape: .rounded(14)))
         .onHover { hovering = $0 }
     }
 }

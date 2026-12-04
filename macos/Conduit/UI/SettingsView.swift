@@ -17,21 +17,31 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                headerBar
-                pairingSection
-                wirelessScrcpySection
-                ThemeStudioCard()
-                permissionsSection
-                preferencesSection
-                pcModeSection
-                toolsSection
-                aboutCard
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    headerBar
+                    pairingSection
+                    wirelessScrcpySection
+                    ThemeStudioCard()
+                    permissionsSection
+                    preferencesSection
+                    pcModeSection
+                    KeyboardShortcutsSection()
+                    toolsSection
+                    aboutCard
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 20)
+                .padding(.bottom, PixelLayout.floatingNavClearance)
             }
-            .padding(.horizontal, 28)
-            .padding(.top, 20)
-            .padding(.bottom, PixelLayout.floatingNavClearance)
+            // Focus Search (⌘F) jumps to the shortcut editor's search field.
+            .onReceive(env.commands.requests) { request in
+                guard request == .focusSearch else { return }
+                withAnimation(PixelMotion.defaultSpatial) {
+                    proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
@@ -49,7 +59,7 @@ struct SettingsView: View {
             Text("Settings")
                 .font(PixelTypography.headlineMedium)
                 .foregroundStyle(palette.onSurface)
-            Text("Pairing & wireless, wallpaper & style, phone permissions, continuity toggles & local tools")
+            Text("Pairing & wireless, wallpaper & style, phone permissions, continuity toggles, keyboard shortcuts & local tools")
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurfaceVariant)
         }

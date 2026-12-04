@@ -90,7 +90,7 @@ final class TaskbarModel: ObservableObject {
     @Published var isDrawerOpen = false
     @Published var isOverviewOpen = false
     /// App Drawer button tooltip; names PC Mode shortcuts macOS refused to register.
-    @Published var drawerHelp = PcModeTaskbarController.defaultDrawerHelp
+    @Published var drawerHelp = "App Drawer"
     // System tray (right zone).
     /// Active, non-ongoing notifications not seen in the popover yet (memory only).
     @Published var unreadCount = 0
@@ -116,13 +116,12 @@ final class TaskbarModel: ObservableObject {
 /// Runs the PC Mode taskbar: a 48 pt non-activating panel docked in the strip the planner keeps
 /// free (full-screen style) or right under the scrcpy window (windowed style), shown only while PC
 /// Mode runs and its context is active, plus the Overview popover, the App Drawer, the system tray
-/// (`PcModeTrayController`: notifications and Quick Settings) and the ⌃⌥ hotkeys (registered only
-/// while the context is active). Window actions go through `PcModeController` and tiling through
+/// (`PcModeTrayController`: notifications and Quick Settings). PC Mode keyboard shortcuts arrive
+/// through `performShortcut` (`ShortcutCoordinator` registers them only while the context is
+/// active). Window actions go through `PcModeController` and tiling through
 /// `PcModeTilingController`, never blocking the main actor.
 @MainActor
 final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
-    nonisolated static let defaultDrawerHelp = "App Drawer  " + (PcModeHotkeys.displayString(for: .toggleAppDrawer) ?? "⌃⌥Space")
-
     let model = TaskbarModel()
     let drawerModel = AppDrawerModel()
     let tiling: PcModeTilingController
@@ -130,7 +129,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     var onOpenSettings: (() -> Void)?
 
     /// PC Mode is running and the user is working in it: the scrcpy window is frontmost, or a
-    /// Conduit PC Mode panel is visible or key. The taskbar shows only then; hotkeys use it too.
+    /// Conduit PC Mode panel is visible or key. The taskbar shows only then; shortcuts use it too.
     private(set) var contextActive = false
     var onContextChange: ((Bool) -> Void)?
 
@@ -141,7 +140,6 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     private var pcMode: PcModeController { environment.pcMode }
     private var scrcpy: ScrcpySessionManager { environment.scrcpy }
     private var appCatalog: AppCatalogStore { environment.appCatalog }
-    private let hotkeys = HotkeyCenter()
 
     private var taskbarPanel: TaskbarPanel?
     private var overviewPanel: TaskbarPopoverPanel?
@@ -174,8 +172,6 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         model.actions = self
         drawerModel.actions = self
         tiling.onChange = { [weak self] in self?.refresh() }
-        hotkeys.onAction = { [weak self] action in self?.handleHotkey(action) }
-        hotkeys.onFailedBindingsChange = { [weak self] in self?.updateShortcutNotes() }
         environment.pcMode.onActionError = { [weak self] message in self?.showToast(message) }
         observeContext()
     }
@@ -211,11 +207,10 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         locateScrcpyWindow()
     }
 
-    /// App termination: close every panel, unregister the hotkeys and stop observing.
+    /// App termination: close every panel and stop observing.
     func tearDown() {
         isTornDown = true
         sessionActive = false
-        hotkeys.tearDown()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         observers.removeAll()
@@ -347,12 +342,11 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         applyVisibility()
     }
 
-    /// The ⌃⌥ hotkeys exist only while the context is active, so they never shadow other apps'
-    /// shortcuts.
+    /// PC Mode shortcuts are registered only while the context is active (`onContextChange`), so
+    /// they never shadow other apps' shortcuts.
     private func setContextActive(_ active: Bool) {
         guard active != contextActive else { return }
         contextActive = active
-        hotkeys.setEnabled(active)
         onContextChange?(active)
     }
 
@@ -500,8 +494,9 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         return panel
     }
 
-    /// The App Drawer button and ⌃⌥Space. A click on the button has already closed an open drawer
-    /// on mouse-down (outside click), so the button must not reopen it; the hotkey may.
+    /// The App Drawer button and its shortcut (⌃⌥Space by default). A click on the button has
+    /// already closed an open drawer on mouse-down (outside click), so the button must not reopen
+    /// it; the shortcut may.
     func toggleAppDrawer(fromHotkey: Bool) {
         let panel = ensureDrawer()
         if panel.isVisible && !panel.isDismissing {
@@ -564,21 +559,23 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         drawerModel.set(\.catalogError, appCatalog.lastError)
     }
 
-    /// Shortcuts macOS refused to register show in the App Drawer button's tooltip, and a refused
-    /// ⌃⌥Space dims the drawer's key chip.
-    private func updateShortcutNotes() {
-        let failed = hotkeys.failedBindings
-        let drawerFailed = failed.contains { $0.action == .toggleAppDrawer }
+    /// The App Drawer's key chip and button tooltip follow the drawer's current shortcut. PC Mode
+    /// shortcuts macOS refused to register (`failed`) are named in the tooltip, and a refused
+    /// drawer shortcut dims the chip.
+    func updateShortcutNotes(failed: [ShortcutAction], store: ShortcutStore) {
+        let drawerKey = store.combo(for: .pcToggleAppDrawer)?.displayString
+        drawerModel.set(\.shortcutLabel, drawerKey)
+        let drawerFailed = failed.contains(.pcToggleAppDrawer)
         drawerModel.set(\.shortcutNote, drawerFailed
-            ? "⌃⌥Space is already used by macOS or another app (often Keyboard Shortcuts › Input Sources). Use the App Drawer button."
+            ? "\(drawerKey ?? "This shortcut") is already used by macOS or another app (often Keyboard Shortcuts › Input Sources). Use the App Drawer button, or pick another shortcut in Conduit Settings › Keyboard Shortcuts."
             : nil)
+        let title = drawerKey.map { "App Drawer  \($0)" } ?? "App Drawer"
         guard !failed.isEmpty else {
-            model.set(\.drawerHelp, Self.defaultDrawerHelp)
+            model.set(\.drawerHelp, title)
             return
         }
-        let keys = failed.map(\.displayString).joined(separator: ", ")
-        let title = drawerFailed ? "App Drawer" : Self.defaultDrawerHelp
-        model.set(\.drawerHelp, "\(title)\nUnavailable shortcuts (used by macOS or another app): \(keys)")
+        let keys = failed.compactMap { store.combo(for: $0)?.displayString }.joined(separator: ", ")
+        model.set(\.drawerHelp, "\(drawerFailed ? "App Drawer" : title)\nUnavailable shortcuts (used by macOS or another app): \(keys)")
     }
 
     // MARK: AppDrawerActions
@@ -602,10 +599,11 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         togglePin(package)
     }
 
-    // MARK: Hotkeys
+    // MARK: Keyboard shortcuts
 
-    private func handleHotkey(_ action: PcModeHotkeyAction) {
-        guard sessionActive, contextActive else { return }
+    /// A PC Mode shortcut was pressed (only delivered while the context is active).
+    func performShortcut(_ action: ShortcutAction) {
+        guard sessionActive, contextActive, action.scope == .pcMode else { return }
         // Window shortcuts act on the PC Mode desktop, so an open drawer or Overview closes first.
         func act(_ body: () -> Void) {
             dismissPopovers(animated: true)
@@ -613,30 +611,70 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
             reactivateScrcpy()
         }
         switch action {
-        case .toggleAppDrawer:
+        case .pcToggleAppDrawer:
             toggleAppDrawer(fromHotkey: true)
-        case .snapLeft, .snapRight:
+        case .pcSnapLeft, .pcSnapRight:
             guard let window = focusedWindow() else { return }
-            act { tiling.snap(action == .snapLeft ? .left : .right, window: window) }
-        case .monocle:
+            act { tiling.snap(action == .pcSnapLeft ? .left : .right, window: window) }
+        case .pcMonocle:
             guard let window = focusedWindow() ?? pcMode.windows.first else { return }
             act {
                 setOptimisticFocus(window.taskId)
                 tiling.monocle(window: window)
             }
-        case .layout(let layout):
+        case .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5:
             // Re-applies an active layout instead of toggling to Floating like the switcher.
+            guard let layout = action.tileLayout else { return }
             act { tiling.apply(layout) }
-        case .focusNext, .focusPrevious:
+        case .pcFocusNext, .pcFocusPrevious:
             let windows = pcMode.windows
-            let target = action == .focusNext
+            let target = action == .pcFocusNext
                 ? WindowCycle.next(windows: windows, focused: model.focusedTaskId)
                 : WindowCycle.previous(windows: windows, focused: model.focusedTaskId)
             guard let target else { return }
             act { focus(target) }
-        case .closeFocused:
+        case .pcCloseWindow:
             guard let window = focusedWindow() else { return }
             act { pcMode.close(window) }
+        case .pcMinimizeWindow:
+            guard let window = focusedWindow(), window.isVisible else { return }
+            act {
+                if optimisticFocus?.taskId == window.taskId { optimisticFocus = nil }
+                pcMode.minimize(window)
+            }
+        case .pcBack:
+            act { pcMode.back() }
+        case .pcHome:
+            act {
+                optimisticFocus = nil
+                pcMode.showDesktop()
+            }
+        case .pcOverview:
+            toggleOverview()
+        case .pcQuickSettings:
+            toggleQuickSettings()
+        case .pcNotifications:
+            toggleNotifications()
+        case .pcScreenshot:
+            screenshotToClipboard()
+        case .pcScreenOff:
+            tray.toggleScreenOff { [weak self] error, isOff in
+                self?.showToast(error ?? (isOff ? "Phone screen off" : "Phone screen on"))
+            }
+        case .pcStop:
+            tray.stopPcMode()
+        default:
+            break
+        }
+    }
+
+    /// Copies the PC Mode display to the Mac clipboard and says so in the toast.
+    private func screenshotToClipboard() {
+        let pcMode = self.pcMode
+        let clipboard = environment.clipboard
+        Task { [weak self] in
+            let error = await pcMode.copyScreenshot(to: clipboard)
+            self?.showToast(error ?? "Screenshot copied")
         }
     }
 

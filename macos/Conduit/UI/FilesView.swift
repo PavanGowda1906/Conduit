@@ -22,6 +22,8 @@ struct FilesView: View {
     @State private var renameText = ""
     @State private var deleteItem: FileItem?
     @State private var isDropTargeted = false
+    /// Focus Search (⌘F) puts the cursor in the search pill (both tabs show one).
+    @FocusState private var searchFocused: Bool
 
     private var isBrowse: Bool { selectedTab == .browse }
 
@@ -46,6 +48,9 @@ struct FilesView: View {
             .padding(.horizontal, 28)
             .padding(.top, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .onReceive(env.commands.requests) { request in
+                if request == .focusSearch { searchFocused = true }
+            }
 
             if isBrowse && env.tunnel.state == .active {
                 HStack(spacing: 12) {
@@ -329,6 +334,7 @@ struct FilesView: View {
             .textFieldStyle(.plain)
             .font(PixelTypography.bodyMedium)
             .foregroundStyle(palette.onSurface)
+            .focused($searchFocused)
             if !env.fileBrowser.searchFilter.isEmpty {
                 Button {
                     env.fileBrowser.searchFilter = ""
@@ -336,7 +342,7 @@ struct FilesView: View {
                     PixelIcon("close", size: 15)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
             }
         }
         .padding(.horizontal, 14)
@@ -636,6 +642,8 @@ struct FilesView: View {
         .onTapGesture(count: 2) {
             env.fileBrowser.download(item: item)
         }
+        // Keyboard: Return / Space downloads, like a double-click.
+        .pixelKeyboardFocus(.rounded(24)) { env.fileBrowser.download(item: item) }
     }
 
     // MARK: - Sheets

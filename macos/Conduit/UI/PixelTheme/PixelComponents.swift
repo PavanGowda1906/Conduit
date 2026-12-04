@@ -66,12 +66,35 @@ public struct PixelUnevenRoundedRectangle: Shape {
 // MARK: - Tactile Button Styles
 
 /// Press compression on mouse-down (fast effects), springy rebound on release (fast spatial),
-/// and an optional Force Touch micro-tap when the press begins.
-public struct PixelTactileButtonStyle: ButtonStyle {
+/// and an optional Force Touch micro-tap when the press begins. The button is also keyboard
+/// focusable (Tab, arrows, Space / Return) with a PixelOS focus ring following `focusShape`.
+public struct PixelTactileButtonStyle: PrimitiveButtonStyle {
     public var pressedScale: CGFloat = 0.97
     public var haptic: Bool = false
+    public var focusShape: PixelFocusShape = .capsule
 
-    public init(pressedScale: CGFloat = 0.97, haptic: Bool = false) {
+    public init(pressedScale: CGFloat = 0.97, haptic: Bool = false, focusShape: PixelFocusShape = .capsule) {
+        self.pressedScale = pressedScale
+        self.haptic = haptic
+        self.focusShape = focusShape
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        // Re-wraps the label so the press animation keeps native mouse handling; the outer
+        // button's keyboard shortcut (if any) stays the only one.
+        Button(role: configuration.role, action: configuration.trigger) { configuration.label }
+            .buttonStyle(PixelTactilePressStyle(pressedScale: pressedScale, haptic: haptic))
+            .keyboardShortcut(nil)
+            .pixelKeyboardFocus(focusShape, action: configuration.trigger)
+    }
+}
+
+/// The press feedback behind `PixelTactileButtonStyle`.
+public struct PixelTactilePressStyle: ButtonStyle {
+    public var pressedScale: CGFloat
+    public var haptic: Bool
+
+    public init(pressedScale: CGFloat, haptic: Bool) {
         self.pressedScale = pressedScale
         self.haptic = haptic
     }
@@ -278,7 +301,7 @@ public struct PixelQuickTile: View {
             .contentShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
             .opacity(isEnabled ? 1.0 : 0.45)
         }
-        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96))
+        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96, focusShape: .rounded(isActive ? 20 : 28)))
         .onHover { hovering = $0 }
     }
 
@@ -408,7 +431,7 @@ public struct PixelSwitch: View {
             }
             .opacity(isEnabled ? 1.0 : 0.45)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PixelPlainButtonStyle(focusShape: .capsule))
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in if !isPressed { isPressed = true } }
@@ -494,6 +517,15 @@ public struct PixelSlider: View {
             .opacity(isEnabled ? 1.0 : 0.45)
         }
         .frame(height: 30)
+        .pixelKeyboardFocus(.capsule, onHorizontalMove: { right in stepByKeyboard(up: right) })
+    }
+
+    /// Left / Right: one `step` (or a twentieth of the range without one).
+    private func stepByKeyboard(up: Bool) {
+        guard isEnabled else { return }
+        let span = range.upperBound - range.lowerBound
+        let delta = (step.map { $0 > 0 ? $0 : span / 20 } ?? span / 20) * (up ? 1 : -1)
+        value = min(max(value + delta, range.lowerBound), range.upperBound)
     }
 }
 
@@ -891,7 +923,7 @@ public struct PixelFAB: View {
             }
             .opacity(isEnabled ? 1.0 : 0.45)
         }
-        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96, haptic: true))
+        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96, haptic: true, focusShape: .rounded(16)))
         .onHover { hovering = $0 }
     }
 

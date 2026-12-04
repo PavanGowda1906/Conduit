@@ -20,8 +20,14 @@ public enum PhoneShellCommand {
         case forceDesktopModeOnExternalDisplays = "force_desktop_mode_on_external_displays"
     }
 
+    /// Android `KeyEvent` codes sent with `input keyevent`.
     public enum NavigationKey: Int, Sendable {
+        case home = 3
         case back = 4
+        case volumeUp = 24
+        case volumeDown = 25
+        /// KEYCODE_APP_SWITCH: Recents.
+        case appSwitch = 187
     }
 
     /// Most resizes batched into one shell call.
@@ -190,6 +196,9 @@ public enum PhoneShellCommand {
     public static func screencapExecOut(surfaceFlingerId: UInt64) -> [String] {
         ["exec-out", "screencap", "-d", String(surfaceFlingerId), "-p"]
     }
+
+    /// Full `adb` arguments for the phone's own screen (display 0) as a PNG on stdout.
+    public static let screencapMainDisplayExecOut: [String] = ["exec-out", "screencap", "-p"]
 
     public static let displayPowerOff: [String] = ["cmd", "display", "power-off", "0"]
     /// Android 16 replaced `power-on` with `power-reset`.

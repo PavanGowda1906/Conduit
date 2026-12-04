@@ -64,6 +64,9 @@ struct AppsView: View {
                 .opacity(0)
                 .frame(width: 0, height: 0)
         }
+        .onReceive(env.commands.requests) { request in
+            if request == .focusSearch { searchFocused = true }
+        }
         .onAppear {
             if (env.appCatalog.apps.isEmpty || !env.appCatalog.includesSystemApps), env.tunnel.state == .active,
                !env.appCatalog.isLoading {
@@ -128,7 +131,7 @@ struct AppsView: View {
                         PixelIcon("close", size: 16)
                             .foregroundStyle(palette.onSurfaceVariant)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
                 }
 
                 Text("⌘K")

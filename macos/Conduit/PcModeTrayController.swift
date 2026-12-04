@@ -487,6 +487,17 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         }
     }
 
+    /// The PC Mode Screen Off shortcut: the tile's action, from PC Mode's own state (Quick Settings
+    /// may be closed). `completion` gets nil or an error, and whether the screen is off now.
+    func toggleScreenOff(completion: @escaping (String?, Bool) -> Void) {
+        let on = !environment.pcMode.isScreenOff
+        quickSettingsModel.set(\.screenOff, on)
+        environment.pcMode.setScreenOff(on) { [weak self] error in
+            self?.taskbar.refresh()
+            completion(error, error == nil ? on : !on)
+        }
+    }
+
     func toggleAutoTile() {
         let on = !quickSettingsModel.autoTile
         quickSettingsModel.set(\.autoTile, on)

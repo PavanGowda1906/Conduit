@@ -152,7 +152,45 @@ actor PhoneTaskClient {
     }
 
     func back(serial: String, display: Int) async throws {
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.key(.back, display: display))
+        try await sendKey(serial: serial, .back, display: display)
+    }
+
+    /// Back, Home, Recents or a volume key on `display` (`input -d <id> keyevent <code>`).
+    func sendKey(serial: String, _ key: PhoneShellCommand.NavigationKey, display: Int) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.key(key, display: display), timeout: 3)
+    }
+
+    /// The phone's own screen off (`cmd display power-off 0`) or back on (`power-reset 0`; phones
+    /// before Android 16 only know `power-on 0`, G9). Mirroring keeps streaming either way.
+    func setMainDisplayPower(serial: String, on: Bool) async throws {
+        guard on else {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerOff)
+            return
+        }
+        do {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerReset)
+        } catch PhoneShellError.failed {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerOnLegacy)
+        }
+    }
+
+    /// A PNG of `display` (nil: the phone's own screen) in memory: `screencap -p` over `exec-out`,
+    /// through the display's SurfaceFlinger id for a virtual display (G8). nil unless adb exited
+    /// cleanly with a complete PNG (signature and IHDR checked). Never logged or written to disk.
+    nonisolated static func capturePNG(serial: String, display: Int?, maxBytes: Int) async -> Data? {
+        guard ScrcpyCommandBuilder.isValidSerial(serial) else { return nil }
+        let command: [String]
+        if let display, display != 0 {
+            guard let listing = try? await PhoneShell.run(serial: serial, PhoneShellCommand.surfaceFlingerDisplays, timeout: 4,
+                                                          outputLimit: 64 * 1024, checkRefusal: false),
+                  let surfaceFlingerId = SurfaceFlingerDisplays.parse(listing)[display] else { return nil }
+            command = PhoneShellCommand.screencapExecOut(surfaceFlingerId: surfaceFlingerId)
+        } else {
+            command = PhoneShellCommand.screencapMainDisplayExecOut
+        }
+        guard let result = await AdbRunner.runData(["-s", serial] + command, timeout: 6, maxBytes: maxBytes),
+              result.succeeded, PngProbe.dimensions(of: result.data) != nil else { return nil }
+        return result.data
     }
 
     /// Display setup right after scrcpy reports it: locked-orientation apps letterbox instead of

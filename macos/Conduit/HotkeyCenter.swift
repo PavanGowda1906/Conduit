@@ -1,44 +1,67 @@
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import ConduitHelpers
 
-/// The PC Mode ⌃⌥ shortcuts (`PcModeHotkeys.bindings`) as Carbon hot keys. They are registered
-/// only while the PC Mode context is active (`setEnabled(true)`), so the same keys work normally
-/// in every other app the rest of the time. Hot keys reach Conduit even though scrcpy is the
-/// active app, and before the key window sees them, so they also work while the App Drawer's
-/// search field has focus.
+/// Mirror Mode and PC Mode shortcuts as Carbon hot keys. Only the active scope's bindings are
+/// registered (`setActiveScope`): PC Mode's while its scrcpy window, taskbar or popovers are
+/// frontmost, Mirror Mode's while the Mirror scrcpy window is, nothing otherwise, so the same
+/// keys work normally in every other app. Hot keys reach Conduit even though scrcpy is the active
+/// app, and before the key window sees them (so they also work while the App Drawer's search field
+/// has focus).
 ///
-/// A binding macOS refuses (for example ⌃⌥Space when it selects the next input source) lands in
-/// `failedBindings` and is shown in the App Drawer tooltip; the others still work. Key events are
-/// never logged.
+/// Bindings come from `ShortcutStore` and are re-registered as soon as it changes. While the
+/// Settings editor records a shortcut the hot keys are paused, so pressing a bound combo records
+/// it instead of firing it. A combination macOS refuses (for example ⌃⌥Space when it selects the
+/// next input source) lands in `failures`; the others still work. Key events are never logged.
 @MainActor
 final class HotkeyCenter {
     /// A registered shortcut was pressed.
-    var onAction: ((PcModeHotkeyAction) -> Void)?
-    /// `failedBindings` changed.
-    var onFailedBindingsChange: (() -> Void)?
+    var onAction: ((ShortcutAction) -> Void)?
+    /// `failures` changed.
+    var onFailuresChange: (() -> Void)?
 
-    private(set) var isEnabled = false
-    /// Bindings that did not register the last time the shortcuts were enabled.
-    private(set) var failedBindings: [PcModeHotkeyBinding] = []
+    /// Only `ShortcutScope.usesSystemHotkeys` scopes; nil registers nothing.
+    private(set) var activeScope: ShortcutScope?
+    private(set) var isPaused = false
+    /// Per scope: bound actions (with the combo tried) that did not register the last time that
+    /// scope was active.
+    private(set) var failures: [ShortcutScope: [ShortcutAction: KeyCombo]] = [:]
 
+    private let store: ShortcutStore
+    private var storeCancellable: AnyCancellable?
     private var hotKeys: [EventHotKeyRef] = []
+    /// What is registered now, so a store change that leaves the active scope alone costs nothing.
+    private var registeredBindings: [ShortcutAction: KeyCombo] = [:]
     private var handler: EventHandlerRef?
 
-    /// The instance the Carbon callback reports to (there is one, owned by the PC Mode taskbar).
+    /// The instance the Carbon callback reports to (AppDelegate owns the only one).
     private static weak var current: HotkeyCenter?
 
-    /// Registers every binding (`true`) or unregisters them (`false`). Calling it again with the
-    /// same value does nothing.
-    func setEnabled(_ enabled: Bool) {
-        guard enabled != isEnabled else { return }
-        isEnabled = enabled
-        if enabled { register() } else { unregister() }
+    init(store: ShortcutStore) {
+        self.store = store
+        storeCancellable = store.didChange.sink { [weak self] in self?.apply() }
     }
 
-    /// App termination or the end of the taskbar: unregister and remove the event handler.
+    func setActiveScope(_ scope: ShortcutScope?) {
+        let next = scope.flatMap { $0.usesSystemHotkeys ? $0 : nil }
+        guard next != activeScope else { return }
+        activeScope = next
+        apply()
+    }
+
+    /// Unregisters everything while `paused` (shortcut recording), then restores the active scope.
+    func setPaused(_ paused: Bool) {
+        guard paused != isPaused else { return }
+        isPaused = paused
+        apply()
+    }
+
+    /// App termination: unregister and remove the event handler.
     func tearDown() {
-        setEnabled(false)
+        storeCancellable = nil
+        activeScope = nil
+        apply()
         if let handler {
             RemoveEventHandler(handler)
             self.handler = nil
@@ -48,27 +71,44 @@ final class HotkeyCenter {
 
     // MARK: Carbon
 
-    private func register() {
-        guard installHandlerIfNeeded() else {
-            setFailed(PcModeHotkeys.bindings)
+    /// Registers exactly the active scope's bindings (none while paused).
+    private func apply() {
+        let wanted: [ShortcutAction: KeyCombo]
+        if let scope = activeScope, !isPaused {
+            wanted = store.bindings(in: scope)
+        } else {
+            wanted = [:]
+        }
+        guard wanted != registeredBindings else { return }
+        unregisterAll()
+        registeredBindings = wanted
+        guard let scope = activeScope, !isPaused else { return }
+        guard !wanted.isEmpty else {
+            setFailures([:], for: scope)
             return
         }
-        var failed: [PcModeHotkeyBinding] = []
-        for binding in PcModeHotkeys.bindings {
+        guard installHandlerIfNeeded() else {
+            setFailures(wanted, for: scope)
+            return
+        }
+        var failed: [ShortcutAction: KeyCombo] = [:]
+        // allCases order: when two actions share a combo the first one wins, every run.
+        for action in ShortcutAction.allCases {
+            guard let combo = wanted[action] else { continue }
             var ref: EventHotKeyRef?
-            let id = EventHotKeyID(signature: OSType(PcModeHotkeys.signature), id: binding.id)
-            let status = RegisterEventHotKey(binding.keyCode, binding.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+            let id = EventHotKeyID(signature: OSType(ShortcutDefaults.hotkeySignature), id: action.hotkeyId)
+            let status = RegisterEventHotKey(combo.keyCode, combo.carbonModifiers, id, GetApplicationEventTarget(), 0, &ref)
             if status == noErr, let ref {
                 hotKeys.append(ref)
             } else {
                 // eventHotKeyExistsErr: macOS or another app already owns this combination.
-                failed.append(binding)
+                failed[action] = combo
             }
         }
-        setFailed(failed)
+        setFailures(failed, for: scope)
     }
 
-    private func unregister() {
+    private func unregisterAll() {
         for ref in hotKeys { UnregisterEventHotKey(ref) }
         hotKeys.removeAll()
     }
@@ -78,34 +118,36 @@ final class HotkeyCenter {
         if handler != nil { return true }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         var ref: EventHandlerRef?
-        let status = InstallEventHandler(GetApplicationEventTarget(), pcModeHotKeyHandler, 1, &spec, nil, &ref)
+        let status = InstallEventHandler(GetApplicationEventTarget(), conduitHotKeyHandler, 1, &spec, nil, &ref)
         guard status == noErr, let ref else { return false }
         handler = ref
         return true
     }
 
-    private func setFailed(_ list: [PcModeHotkeyBinding]) {
-        guard list != failedBindings else { return }
-        failedBindings = list
-        onFailedBindingsChange?()
+    private func setFailures(_ list: [ShortcutAction: KeyCombo], for scope: ShortcutScope) {
+        guard failures[scope, default: [:]] != list else { return }
+        failures[scope] = list
+        onFailuresChange?()
     }
 
     /// From the Carbon callback, on the main thread.
     fileprivate static func dispatch(id: UInt32) {
-        guard let center = current, center.isEnabled, let action = PcModeHotkeys.action(forId: id) else { return }
+        guard let center = current, !center.isPaused, let scope = center.activeScope,
+              let action = ShortcutAction(hotkeyId: id), action.scope == scope,
+              center.registeredBindings[action] != nil else { return }
         center.onAction?(action)
     }
 }
 
 /// Carbon hot key callback. No captures (it is a C function pointer); it reads the hot key id and
 /// hands it to the main actor. Carbon delivers application-target events on the main thread.
-private func pcModeHotKeyHandler(_ next: EventHandlerCallRef?, _ event: EventRef?,
-                                 _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+private func conduitHotKeyHandler(_ next: EventHandlerCallRef?, _ event: EventRef?,
+                                  _ userData: UnsafeMutableRawPointer?) -> OSStatus {
     guard let event else { return OSStatus(eventNotHandledErr) }
     var hotKeyID = EventHotKeyID()
     let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
-    guard status == noErr, hotKeyID.signature == OSType(PcModeHotkeys.signature) else {
+    guard status == noErr, hotKeyID.signature == OSType(ShortcutDefaults.hotkeySignature) else {
         return OSStatus(eventNotHandledErr)
     }
     let id = hotKeyID.id

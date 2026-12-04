@@ -24,6 +24,8 @@ final class AppEnvironment: ObservableObject {
     let appCatalog: AppCatalogStore
     let fileBrowser: FileBrowserStore
     let theme: PixelThemeStore
+    /// Menu bar shortcuts to the Workspace (section, Focus Search, shortcut recording).
+    let commands = WorkspaceCommands()
 
     private var fileBrowserCancellable: AnyCancellable?
     private var themeCancellable: AnyCancellable?

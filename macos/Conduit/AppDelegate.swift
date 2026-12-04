@@ -50,6 +50,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var workspaceController = WorkspaceWindowController(environment: environment)
     private lazy var pcModeTiling = PcModeTilingController(pcMode: pcMode)
     private lazy var pcModeTaskbar = PcModeTaskbarController(environment: environment, tiling: pcModeTiling)
+    private lazy var phoneActions = PhoneQuickActions(environment: environment)
+    private lazy var shortcuts = ShortcutCoordinator(
+        environment: environment,
+        workspace: { [unowned self] in self.workspaceController },
+        taskbar: pcModeTaskbar,
+        phone: phoneActions
+    )
 
     private var wasActive = false
     private var themeSyncCancellable: AnyCancellable?
@@ -125,6 +132,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(makeItem("Quit Conduit", #selector(quit), key: "q"))
         item.menu = menu
         statusItem = item
+
+        // Status menu items show (and, while the menu is open, take) the same shortcuts as the menu bar.
+        shortcuts.bind(openWorkspaceItem, to: .toggleWorkspace)
+        shortcuts.bind(mountItem, to: .toggleMount)
+        shortcuts.bind(mirrorItem, to: .toggleMirror)
+        shortcuts.bind(pcModeItem, to: .togglePcMode)
+        shortcuts.bind(cameraItem, to: .toggleCamera)
+        shortcuts.bind(autoSyncItem, to: .toggleClipboardSync)
 
         hideSensitiveItem.toolTip = "Hide content from banking, wallet, authenticator, and password-manager apps."
         autoSyncItem.toolTip = "Keeps Mac and phone clipboards in sync while connected."
@@ -221,6 +236,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         scrcpy.onChange = { [weak self] in
             guard let self else { return }
             self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions)
+            // The Mirror Mode shortcuts follow the Mirror window.
+            self.shortcuts.updateScope()
+            self.phoneActions.mirrorSessionChanged(running: self.scrcpy.isRunning(.screen))
             self.storeDidChange()
         }
         appCatalog.onChange = { [weak self] in self?.storeDidChange() }
@@ -268,7 +286,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationWillTerminate(_ notification: Notification) {
         lanDiscovery.stop()
         mounts.unmountAll()
+        shortcuts.tearDown()
         pcModeTaskbar.tearDown()
+        // Needs adb, so before scrcpy and Wireless scrcpy shut down.
+        phoneActions.restoreScreenBlocking()
         scrcpy.terminateAllNow()
         // Needs adb (and the bridge), so before Wireless scrcpy shuts down.
         pcMode.terminateNow()
@@ -287,6 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Open Conduit Workspace", action: #selector(openWorkspace), keyEquivalent: "")
+        appMenu.addItem(shortcutItem(.openSettings, title: "Settings…"))
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Conduit", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = NSMenuItem(title: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -309,15 +331,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
+        // Every App Navigation and Actions & Toggles shortcut is a menu item, so its key
+        // equivalent follows ShortcutStore live (ShortcutCoordinator.bind).
+        mainMenu.addItem(shortcutMenu("Go", [
+            [.showHome, .showFiles, .showApps, .showAlerts, .showMirror, .showSettings],
+            [.focusSearch, .refreshView],
+            [.toggleWorkspace],
+        ]))
+        mainMenu.addItem(shortcutMenu("Phone", [
+            [.toggleMirror, .toggleCamera, .togglePcMode],
+            [.toggleMount, .toggleClipboardSync, .takeScreenshot, .togglePhoneScreenOff],
+            [.toggleWifi, .toggleMobileData, .toggleBluetooth, .toggleDoNotDisturb, .cycleRinger, .toggleLocation],
+        ]))
+
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        // ⌘M is Toggle Mirror's default shortcut.
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "")
         windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
+    }
+
+    /// A menu item that performs `action` and carries its current shortcut.
+    private func shortcutItem(_ action: ShortcutAction, title: String? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title: title ?? action.title, action: #selector(performShortcut(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = action.rawValue
+        shortcuts.bind(item, to: action)
+        return item
+    }
+
+    private func shortcutMenu(_ title: String, _ groups: [[ShortcutAction]]) -> NSMenuItem {
+        let menu = NSMenu(title: title)
+        for (index, group) in groups.enumerated() {
+            if index > 0 { menu.addItem(.separator()) }
+            group.forEach { menu.addItem(shortcutItem($0)) }
+        }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = menu
+        return item
     }
 
     private func storeDidChange() {
@@ -379,6 +435,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(performShortcut(_:)):
+            guard let id = item.representedObject as? String, let action = ShortcutAction(rawValue: id) else { return false }
+            return shortcuts.canPerform(action)
         case #selector(toggleMount):
             return !mounts.isBusy && (mounts.mountedURL != nil || model.state == .active)
         case #selector(toggleRing):
@@ -418,6 +477,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func openWorkspace() {
         workspaceController.show()
+    }
+
+    @objc private func performShortcut(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let action = ShortcutAction(rawValue: id) else { return }
+        shortcuts.perform(action)
     }
 
     @objc private func toggleConnection() {

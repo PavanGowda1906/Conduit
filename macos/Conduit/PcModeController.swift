@@ -369,14 +369,7 @@ final class PcModeController {
     /// The display's PNG straight from SurfaceFlinger, in memory. `nil` unless adb exited cleanly
     /// with a complete PNG (signature and IHDR checked).
     nonisolated private static func captureDisplayPNG(serial: String, display: Int) async -> Data? {
-        guard ScrcpyCommandBuilder.isValidSerial(serial),
-              let listing = try? await PhoneShell.run(serial: serial, PhoneShellCommand.surfaceFlingerDisplays, timeout: 4,
-                                                      outputLimit: 64 * 1024, checkRefusal: false),
-              let surfaceFlingerId = SurfaceFlingerDisplays.parse(listing)[display],
-              let result = await AdbRunner.runData(["-s", serial] + PhoneShellCommand.screencapExecOut(surfaceFlingerId: surfaceFlingerId),
-                                                   timeout: 6, maxBytes: maxScreenshotBytes),
-              result.succeeded, PngProbe.dimensions(of: result.data) != nil else { return nil }
-        return result.data
+        await PhoneTaskClient.capturePNG(serial: serial, display: display, maxBytes: maxScreenshotBytes)
     }
 
     /// Media volume (`cmd media_session volume --stream 3 --get`), or nil when it can't be read.

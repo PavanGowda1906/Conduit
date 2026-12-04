@@ -1,3 +1,4 @@
+import ConduitHelpers
 import SwiftUI
 
 /// Layout constants shared by the six Workspace screens so content clears the floating pill.
@@ -16,14 +17,16 @@ struct PixelFloatingNavPill: View {
     let onSelect: (WorkspaceView.Section) -> Void
 
     @Namespace private var namespace
+    /// Tooltips show each section's current shortcut (the Go menu performs it).
+    @ObservedObject private var shortcuts = ShortcutStore.shared
 
     var body: some View {
         HStack(spacing: 10) {
             HStack(spacing: 4) {
-                ForEach(Array(WorkspaceView.Section.allCases.enumerated()), id: \.element) { index, item in
+                ForEach(WorkspaceView.Section.allCases) { item in
                     PixelNavDestination(
                         item: item,
-                        shortcut: index + 1,
+                        shortcut: shortcuts.combo(for: item.shortcutAction)?.displayString,
                         isSelected: selection == item,
                         badgeCount: item == .alerts ? alertCount : 0,
                         namespace: namespace
@@ -48,7 +51,8 @@ private struct PixelNavDestination: View {
     @State private var hovering = false
 
     let item: WorkspaceView.Section
-    let shortcut: Int
+    /// `⌘1`; nil when unassigned.
+    let shortcut: String?
     let isSelected: Bool
     let badgeCount: Int
     let namespace: Namespace.ID
@@ -99,9 +103,8 @@ private struct PixelNavDestination: View {
             .contentShape(Capsule())
         }
         .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94, haptic: true))
-        .keyboardShortcut(KeyEquivalent(Character("\(shortcut)")), modifiers: .command)
         .onHover { hovering = $0 }
-        .help("\(item.rawValue) (⌘\(shortcut))")
+        .help(shortcut.map { "\(item.rawValue) (\($0))" } ?? item.rawValue)
         .accessibilityLabel(item.rawValue)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

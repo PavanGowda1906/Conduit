@@ -238,12 +238,26 @@ final class ScrcpySessionManager {
         return s.process.pid
     }
 
+    /// The virtual display scrcpy reported for a `--new-display` session (Flex Display mirror,
+    /// PC Mode); nil while it mirrors the phone's own screen.
+    func virtualDisplay(for key: ScrcpySessionKey) -> VirtualDisplayInfo? {
+        guard let s = sessions[key], !s.stopping else { return nil }
+        return s.process.displayWatcher.display
+    }
+
     /// Rotates the live camera preview in place. `steps` is signed (positive is clockwise).
     /// Returns false when the running scrcpy is not the patched bundled client.
     @discardableResult
     func rotateCameraDisplay(clockwise steps: Int) -> Bool {
+        rotateDisplay(.camera, clockwise: steps)
+    }
+
+    /// Rotates a running session's window content in place (the patched client's SIGUSR1 /
+    /// SIGUSR2). Returns false when the running scrcpy is not the patched bundled client.
+    @discardableResult
+    func rotateDisplay(_ key: ScrcpySessionKey, clockwise steps: Int) -> Bool {
         guard supportsRuntimeRotation, steps != 0 else { return false }
-        guard let session = sessions[.camera], session.process.process.isRunning else { return false }
+        guard let session = sessions[key], session.process.process.isRunning else { return false }
         let signal = steps > 0 ? SIGUSR1 : SIGUSR2
         let pid = session.process.pid
         guard kill(pid, signal) == 0 else { return false }

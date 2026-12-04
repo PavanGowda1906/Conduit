@@ -1,0 +1,214 @@
+import AppKit
+import ConduitHelpers
+
+/// Phone controls behind the Mirror Mode and Actions & Toggles shortcuts when PC Mode does not
+/// handle them: Back / Home / Recents and volume keys, a screenshot to the Mac clipboard, the
+/// phone's own screen off, and the Quick Settings toggles. Every command is a validated
+/// `PhoneShellCommand` / `PhoneSystemCommand` sent through `PhoneTaskClient` off the main actor, in
+/// key-press order. Results show in a non-activating toast. Screenshot bytes stay in memory and go
+/// only to the pasteboard; nothing here is logged.
+@MainActor
+final class PhoneQuickActions {
+    private let environment: AppEnvironment
+    private let tasks = PhoneTaskClient()
+    let toast = ShortcutToast()
+    private var chain: Task<Void, Never>?
+    private var screenshotInFlight = false
+
+    /// The phone's own screen was powered off from a shortcut.
+    private(set) var isScreenOff = false
+    /// Turned off while mirroring: it comes back on when the mirror stops.
+    private var screenOffWithMirror = false
+
+    /// Largest screenshot taken (the clipboard's own cap).
+    private static let maxScreenshotBytes = 16 * 1024 * 1024
+
+    init(environment: AppEnvironment) {
+        self.environment = environment
+    }
+
+    private var serial: String? { AdbTarget.shared.streamingSerial }
+
+    // MARK: Keys
+
+    /// Back, Home or Recents on `display`, or a volume key. Only failures are shown.
+    func sendKey(_ key: PhoneShellCommand.NavigationKey, display: Int) {
+        run("\(Self.keyTitle(key)) did not reach the phone") { tasks, serial in
+            try await tasks.sendKey(serial: serial, key, display: display)
+            return nil
+        }
+    }
+
+    nonisolated private static func keyTitle(_ key: PhoneShellCommand.NavigationKey) -> String {
+        switch key {
+        case .back: return "Back"
+        case .home: return "Home"
+        case .appSwitch: return "Recents"
+        case .volumeUp, .volumeDown: return "Volume"
+        }
+    }
+
+    // MARK: Screenshot
+
+    /// Copies `display` (nil: the phone's own screen) to the Mac clipboard as a PNG. Auto-Sync
+    /// does not send it back to the phone.
+    func copyScreenshot(display: Int?) {
+        guard !screenshotInFlight else { return }
+        guard let serial else { return showUnreachable() }
+        screenshotInFlight = true
+        let clipboard = environment.clipboard
+        Task { [weak self] in
+            let png = await PhoneTaskClient.capturePNG(serial: serial, display: display, maxBytes: Self.maxScreenshotBytes)
+            guard let self else { return }
+            self.screenshotInFlight = false
+            if let png, clipboard.copyImageToPasteboard(mime: "image/png", bytes: png) {
+                self.toast.show(icon: "screenshot", title: "Screenshot copied", detail: "The phone screen is on the Mac clipboard.")
+            } else {
+                self.toast.show(icon: "error", title: "Screenshot failed", detail: "The phone could not capture its screen.")
+            }
+        }
+    }
+
+    // MARK: Screen off
+
+    /// Powers the phone's own screen off or back on. `mirroring`: the Mirror window is open, so
+    /// the screen comes back on when it closes.
+    func toggleScreenOff(mirroring: Bool) {
+        guard serial != nil else { return showUnreachable() }
+        let on = !isScreenOff
+        isScreenOff = on
+        screenOffWithMirror = on && mirroring
+        applyScreenPower(screenOn: !on, announce: true)
+    }
+
+    /// The Mirror session ended: a screen turned off during it comes back on.
+    func mirrorSessionChanged(running: Bool) {
+        guard !running, isScreenOff, screenOffWithMirror else { return }
+        isScreenOff = false
+        screenOffWithMirror = false
+        applyScreenPower(screenOn: true, announce: false)
+    }
+
+    private func applyScreenPower(screenOn: Bool, announce: Bool) {
+        let failure = screenOn ? "Could not turn the phone screen on" : "Could not turn the phone screen off"
+        run(failure, onFailure: { [weak self] in
+            // A refused change leaves the screen as it was.
+            self?.isScreenOff = screenOn
+        }) { tasks, serial in
+            try await tasks.setMainDisplayPower(serial: serial, on: screenOn)
+            guard announce else { return nil }
+            return screenOn ? Message(icon: "smartphone", title: "Phone screen on")
+                : Message(icon: "mobile_off", title: "Phone screen off", detail: "Mirroring keeps streaming. Press the shortcut again to turn it back on.")
+        }
+    }
+
+    /// App termination: turns a screen this class switched off back on, best effort within about
+    /// two seconds, blocking the calling thread (as PC Mode's restore does).
+    func restoreScreenBlocking() {
+        guard isScreenOff, let serial, let adb = TunnelModel.locateADB() else { return }
+        isScreenOff = false
+        let base = ["-s", serial, "shell"]
+        for command in [PhoneShellCommand.displayPowerReset, PhoneShellCommand.displayPowerOnLegacy] {
+            if let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 1), r.succeeded,
+               !r.output.contains("Unknown command"), !r.output.contains("Exception") {
+                return
+            }
+        }
+    }
+
+    // MARK: Quick Settings toggles
+
+    /// Flips Wi-Fi, mobile data, Bluetooth, Do Not Disturb or location after reading its state.
+    /// Turning Wi-Fi off while Conduit reaches the phone over Wi-Fi would cut the connection, so
+    /// that is refused.
+    func toggleSystem(_ toggle: PhoneSystemToggle) {
+        guard let serial else { return showUnreachable() }
+        let overWifi = environment.tunnel.isWifiRoute || WirelessScrcpy.isBridgeSerial(serial)
+        run("\(toggle.title) did not change") { tasks, serial in
+            let state = try await tasks.systemState(serial: serial)
+            guard let current = state[toggle] else { throw PhoneShellError.failed("The phone did not report \(toggle.title)") }
+            let on = !current
+            if toggle == .wifi && !on && overWifi {
+                return Message(icon: "wifi", title: "Wi-Fi stays on",
+                               detail: "Conduit reaches the phone over Wi-Fi; turning it off would disconnect it.")
+            }
+            try await tasks.setSystemToggle(serial: serial, toggle, on: on)
+            return Message(icon: Self.icon(toggle, on: on), title: "\(toggle.title) \(on ? "on" : "off")")
+        }
+    }
+
+    /// Ring, Vibrate, Mute, Ring.
+    func cycleRinger() {
+        run("The ringer did not change") { tasks, serial in
+            let state = try await tasks.systemState(serial: serial)
+            guard let current = state.ringer else { throw PhoneShellError.failed("The phone did not report its ringer") }
+            let next = current.next
+            try await tasks.setRinger(serial: serial, next)
+            return Message(icon: next == .normal ? "ring_volume" : (next == .vibrate ? "vibration" : "volume_off"),
+                           title: "Ringer: \(next.title)")
+        }
+    }
+
+    nonisolated private static func icon(_ toggle: PhoneSystemToggle, on: Bool) -> String {
+        switch toggle {
+        case .wifi: return on ? "wifi" : "wifi_off"
+        case .mobileData: return on ? "signal_cellular_alt" : "mobiledata_off"
+        case .bluetooth: return on ? "bluetooth" : "bluetooth_disabled"
+        case .airplane: return on ? "airplanemode_active" : "airplanemode_inactive"
+        case .doNotDisturb: return "do_not_disturb_on"
+        case .location: return on ? "location_on" : "location_off"
+        }
+    }
+
+    // MARK: Plumbing
+
+    struct Message: Sendable {
+        let icon: String
+        let title: String
+        var detail: String = ""
+    }
+
+    func showUnreachable() {
+        toast.show(icon: "link_off", title: "Phone not reachable",
+                   detail: "Connect it over USB or arm Wireless scrcpy first.")
+    }
+
+    /// Runs `op` after every earlier command; its message (if any) or the failure shows in the toast.
+    private func run(_ failure: String, onFailure: (@MainActor () -> Void)? = nil,
+                     _ op: @escaping @Sendable (PhoneTaskClient, String) async throws -> Message?) {
+        guard let serial else {
+            onFailure?()
+            return showUnreachable()
+        }
+        let tasks = self.tasks
+        let previous = chain
+        chain = Task { [weak self] in
+            await previous?.value
+            do {
+                if let message = try await op(tasks, serial) {
+                    self?.toast.show(icon: message.icon, title: message.title, detail: message.detail)
+                }
+            } catch {
+                onFailure?()
+                self?.toast.show(icon: "error", title: failure, detail: error.localizedDescription)
+            }
+        }
+    }
+}
+
+/// One reusable non-activating PixelOS toast (bottom-left) for shortcut results.
+@MainActor
+final class ShortcutToast {
+    private var panel: HandoffToastPanel?
+
+    func show(icon: String, title: String, detail: String = "") {
+        let panel = self.panel ?? HandoffToastPanel(icon: icon, title: title, detail: detail)
+        if self.panel == nil {
+            panel.onDismiss = { [weak panel] in panel?.hidePanel() }
+            self.panel = panel
+        }
+        panel.setButtons([])
+        panel.setContent(icon: icon, title: title, detail: detail)
+        panel.show(autoDismiss: 3)
+    }
+}

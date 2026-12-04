@@ -210,6 +210,11 @@ public struct PixelIcon: View {
         "close_fullscreen": "\u{f1cf}",
         "vertical_split": "\u{e949}",
         "mouse": "\u{e323}",
+        "keyboard": "\u{e312}",
+        "stop_circle": "\u{ef71}",
+        "circle": "\u{ef4a}",
+        "restart_alt": "\u{f053}",
+        "volume_down": "\u{e04d}",
     ]
 
     private static func sfFallback(for name: String, filled: Bool) -> String {
@@ -335,6 +340,11 @@ public struct PixelIcon: View {
         case "close_fullscreen": return "arrow.down.right.and.arrow.up.left"
         case "vertical_split": return "rectangle.split.2x1"
         case "mouse": return "computermouse"
+        case "keyboard": return "keyboard"
+        case "stop_circle": return filled ? "stop.circle.fill" : "stop.circle"
+        case "circle": return filled ? "circle.fill" : "circle"
+        case "restart_alt": return "arrow.counterclockwise"
+        case "volume_down": return "speaker.wave.1"
         default: return "circle"
         }
     }

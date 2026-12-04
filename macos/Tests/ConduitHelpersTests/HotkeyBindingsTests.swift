@@ -2,80 +2,71 @@ import ConduitHelpers
 import Foundation
 import Testing
 
-@Suite struct PcModeHotkeysTests {
-    @Test func hasExactlyTwelveUniqueBindings() {
-        let bindings = PcModeHotkeys.bindings
-        #expect(bindings.count == 12)
-        #expect(Set(bindings.map(\.id)).count == 12)
-        #expect(!bindings.contains { $0.id == 0 })
-        let combos = Set(bindings.map { "\($0.keyCode)/\($0.modifiers)" })
-        #expect(combos.count == 12)
-    }
+/// The twelve PC Mode shortcuts that used to be fixed now ship as `ShortcutDefaults` and must keep
+/// their key codes and glyphs.
+@Suite struct PcModeDefaultShortcutsTests {
+    private let original: [(ShortcutAction, UInt32, String)] = [
+        (.pcSnapLeft, 0x7B, "⌃⌥←"),
+        (.pcSnapRight, 0x7C, "⌃⌥→"),
+        (.pcMonocle, 0x7E, "⌃⌥↑"),
+        (.pcLayout1, 0x12, "⌃⌥1"),
+        (.pcLayout2, 0x13, "⌃⌥2"),
+        (.pcLayout3, 0x14, "⌃⌥3"),
+        (.pcLayout4, 0x15, "⌃⌥4"),
+        (.pcLayout5, 0x17, "⌃⌥5"),
+        (.pcFocusNext, 0x26, "⌃⌥J"),
+        (.pcFocusPrevious, 0x28, "⌃⌥K"),
+        (.pcCloseWindow, 0x0D, "⌃⌥W"),
+        (.pcToggleAppDrawer, 0x31, "⌃⌥Space"),
+    ]
 
-    @Test func everyBindingUsesControlOption() {
-        #expect(PcModeHotkeys.controlKey == 0x1000)
-        #expect(PcModeHotkeys.optionKey == 0x0800)
-        #expect(PcModeHotkeys.modifiers == 0x1800)
-        for binding in PcModeHotkeys.bindings {
-            #expect(binding.modifiers == 0x1800)
-            #expect(binding.displayString.hasPrefix("⌃⌥"))
+    @Test func theOriginalTwelveKeepTheirKeys() {
+        for (action, keyCode, display) in original {
+            let combo = ShortcutDefaults.combo(for: action)
+            #expect(combo?.keyCode == keyCode, "\(action)")
+            #expect(combo?.carbonModifiers == 0x1800, "\(action)")
+            #expect(combo?.displayString == display, "\(action)")
+            #expect(action.scope == .pcMode)
         }
     }
 
-    @Test func keyCodesAndActionsMatchTheSpec() {
-        let expected: [(UInt32, PcModeHotkeyAction, String)] = [
-            (0x7B, .snapLeft, "⌃⌥←"),
-            (0x7C, .snapRight, "⌃⌥→"),
-            (0x7E, .monocle, "⌃⌥↑"),
-            (0x12, .layout(.split50), "⌃⌥1"),
-            (0x13, .layout(.split60), "⌃⌥2"),
-            (0x14, .layout(.masterStack), "⌃⌥3"),
-            (0x15, .layout(.grid2x2), "⌃⌥4"),
-            (0x17, .layout(.monocle), "⌃⌥5"),
-            (0x26, .focusNext, "⌃⌥J"),
-            (0x28, .focusPrevious, "⌃⌥K"),
-            (0x0D, .closeFocused, "⌃⌥W"),
-            (0x31, .toggleAppDrawer, "⌃⌥Space"),
-        ]
-        let bindings = PcModeHotkeys.bindings
-        #expect(bindings.count == expected.count)
-        for (binding, (keyCode, action, display)) in zip(bindings, expected) {
-            #expect(binding.keyCode == keyCode)
-            #expect(binding.action == action)
-            #expect(binding.displayString == display)
+    @Test func theyComeFirstInThePcModeScope() {
+        let pcActions = ShortcutAction.actions(in: .pcMode)
+        #expect(Array(pcActions.prefix(12)) == original.map(\.0))
+        let defaults = ShortcutDefaults.combos.filter { $0.key.scope == .pcMode }
+        #expect(defaults.count == 12)
+        #expect(Set(defaults.values).count == 12)
+    }
+
+    @Test func newPcModeSlotsStartUnassigned() {
+        let added: [ShortcutAction] = [.pcMinimizeWindow, .pcBack, .pcHome, .pcOverview, .pcQuickSettings,
+                                       .pcNotifications, .pcScreenshot, .pcScreenOff, .pcStop]
+        for action in added {
+            #expect(action.scope == .pcMode)
+            #expect(ShortcutDefaults.combo(for: action) == nil, "\(action)")
         }
     }
 
-    @Test func digitsFollowTheSwitcherOrder() {
-        let digitCodes: [UInt32] = [0x12, 0x13, 0x14, 0x15, 0x17]
-        #expect(PcModeHotkeys.KeyCode.digits == digitCodes)
-        let layouts = PcModeHotkeys.bindings.compactMap { binding -> TileLayout? in
-            if case .layout(let layout) = binding.action { return layout }
-            return nil
+    @Test func layoutDigitsFollowTheSwitcherOrder() {
+        let layouts: [ShortcutAction] = [.pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5]
+        #expect(layouts.compactMap(\.tileLayout) == TileLayout.allCases)
+        for layout in TileLayout.allCases {
+            #expect(ShortcutAction.pcLayout(layout)?.tileLayout == layout)
         }
-        #expect(layouts == TileLayout.allCases)
-        for (index, layout) in TileLayout.allCases.enumerated() {
-            let binding = PcModeHotkeys.binding(for: .layout(layout))
-            #expect(binding?.keyCode == digitCodes[index])
-            #expect(binding?.keyName == "\(index + 1)")
-        }
+        #expect(ShortcutAction.pcSnapLeft.tileLayout == nil)
     }
 
-    @Test func actionForIdRoundTrips() {
-        for binding in PcModeHotkeys.bindings {
-            #expect(PcModeHotkeys.action(forId: binding.id) == binding.action)
-            #expect(PcModeHotkeys.binding(forId: binding.id) == binding)
-            #expect(PcModeHotkeys.binding(for: binding.action)?.id == binding.id)
+    @Test func hotkeyIdsRoundTripAndSignature() {
+        var seen = Set<UInt32>()
+        for action in ShortcutAction.allCases {
+            #expect(action.hotkeyId != 0)
+            #expect(seen.insert(action.hotkeyId).inserted)
+            #expect(ShortcutAction(hotkeyId: action.hotkeyId) == action)
         }
-        #expect(PcModeHotkeys.action(forId: 0) == nil)
-        #expect(PcModeHotkeys.action(forId: 13) == nil)
-        #expect(PcModeHotkeys.action(forId: .max) == nil)
-    }
-
-    @Test func drawerDisplayStringAndSignature() {
-        #expect(PcModeHotkeys.displayString(for: .toggleAppDrawer) == "⌃⌥Space")
-        let fourCC = "CdPM".utf8.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-        #expect(PcModeHotkeys.signature == fourCC)
+        #expect(ShortcutAction(hotkeyId: 0) == nil)
+        #expect(ShortcutAction(hotkeyId: UInt32(ShortcutAction.allCases.count + 1)) == nil)
+        let fourCC = "CdKS".utf8.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        #expect(ShortcutDefaults.hotkeySignature == fourCC)
     }
 }
 

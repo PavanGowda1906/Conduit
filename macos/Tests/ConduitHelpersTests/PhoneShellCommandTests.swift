@@ -45,6 +45,12 @@ import Testing
         #expect(try PhoneShellCommand.close(rootTaskId: 1094) == ["cmd", "activity", "stack", "remove", "1094"])
         #expect(try PhoneShellCommand.makeResizeable(taskId: 7) == ["cmd", "activity", "task", "resizeable", "7", "2"])
         #expect(try PhoneShellCommand.key(.back, display: 37) == ["input", "-d", "37", "keyevent", "4"])
+        // Mirror Mode shortcuts: Home, Recents (KEYCODE_APP_SWITCH) and volume on the main display.
+        #expect(try PhoneShellCommand.key(.home, display: 0) == ["input", "-d", "0", "keyevent", "3"])
+        #expect(try PhoneShellCommand.key(.appSwitch, display: 0) == ["input", "-d", "0", "keyevent", "187"])
+        #expect(try PhoneShellCommand.key(.volumeUp, display: 0) == ["input", "-d", "0", "keyevent", "24"])
+        #expect(try PhoneShellCommand.key(.volumeDown, display: 5) == ["input", "-d", "5", "keyevent", "25"])
+        #expect(PhoneShellCommand.screencapMainDisplayExecOut == ["exec-out", "screencap", "-p"])
         #expect(try PhoneShellCommand.setDisplayWindowingMode(display: 51, .fullscreen)
             == ["cmd", "window", "set-display-windowing-mode", "-d", "51", "1"])
         #expect(try PhoneShellCommand.getDisplayWindowingMode(display: 51) == ["cmd", "window", "get-display-windowing-mode", "-d", "51"])

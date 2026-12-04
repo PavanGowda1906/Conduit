@@ -79,6 +79,14 @@ struct WorkspaceView: View {
         .onAppear {
             PixelFonts.registerIfNeeded()
             env.theme.applyWindowAppearances()
+            PixelKeyboardModality.shared.installIfNeeded()
+            env.commands.sectionDidAppear(selection)
+            // A Go menu shortcut that opened the window.
+            if let section = env.commands.takePendingSection() { select(section) }
+        }
+        // ⌘1–⌘6 and the other Go menu shortcuts while the window exists.
+        .onReceive(env.commands.sectionRequests) { _ in
+            if let section = env.commands.takePendingSection() { select(section) }
         }
     }
 
@@ -111,6 +119,7 @@ struct WorkspaceView: View {
 
     private func select(_ target: Section) {
         guard target != selection else { return }
+        env.commands.sectionDidAppear(target)
         navDirection = target.order >= selection.order ? 1 : -1
         withAnimation(PixelMotion.slowSpatial) {
             selection = target

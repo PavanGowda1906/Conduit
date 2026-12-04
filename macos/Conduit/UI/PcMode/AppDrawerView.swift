@@ -43,7 +43,9 @@ final class AppDrawerModel: ObservableObject {
     @Published var isLoading = false
     /// The catalog's last error (not connected, phone too old, ...).
     @Published var catalogError: String?
-    /// ⌃⌥Space could not be registered; the key chip says why.
+    /// The drawer's shortcut (`⌃⌥Space` by default); nil hides the key chip.
+    @Published var shortcutLabel: String?
+    /// The drawer's shortcut could not be registered; the key chip says why.
     @Published var shortcutNote: String?
     /// Drawer size: about 80% x 75% of the PC Mode area, capped at 1040 x 680.
     @Published var size = CGSize(width: 960, height: 640)
@@ -194,16 +196,18 @@ struct AppDrawerView: View {
                 .help("Clear search")
                 .accessibilityLabel("Clear search")
             }
-            Text(PcModeHotkeys.displayString(for: .toggleAppDrawer) ?? "⌃⌥Space")
-                .font(PcModeStyle.monoSm)
-                .foregroundColor(PcModeStyle.onSurfaceVariant)
-                .padding(.horizontal, PcModeStyle.spaceSM)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(PcModeStyle.containerHigh))
-                .overlay(Capsule().strokeBorder(PcModeStyle.outline, lineWidth: 1))
-                .opacity(model.shortcutNote == nil ? 1 : 0.45)
-                .fixedSize()
-                .help(model.shortcutNote ?? "Open or close the App Drawer")
+            if let shortcut = model.shortcutLabel {
+                Text(shortcut)
+                    .font(PcModeStyle.monoSm)
+                    .foregroundColor(PcModeStyle.onSurfaceVariant)
+                    .padding(.horizontal, PcModeStyle.spaceSM)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(PcModeStyle.containerHigh))
+                    .overlay(Capsule().strokeBorder(PcModeStyle.outline, lineWidth: 1))
+                    .opacity(model.shortcutNote == nil ? 1 : 0.45)
+                    .fixedSize()
+                    .help(model.shortcutNote ?? "Open or close the App Drawer")
+            }
         }
         .padding(.horizontal, PcModeStyle.spaceMD)
         .frame(width: Metrics.searchWidth, height: Metrics.searchHeight)

@@ -673,7 +673,7 @@ struct HomeView: View {
                 Spacer()
                 if !env.notifications.active.isEmpty {
                     Button("See all") { onOpenAlerts() }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(4)))
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.primary)
                     Text("·")
@@ -682,7 +682,7 @@ struct HomeView: View {
                 Button("Clear all") {
                     Task { _ = await env.notifications.clearAll() }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(4)))
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(env.notifications.active.isEmpty ? palette.outline : palette.onSurfaceVariant)
                 .disabled(env.notifications.active.isEmpty)
@@ -756,7 +756,7 @@ struct HomeView: View {
                         PixelIcon("close", size: 15)
                             .foregroundStyle(palette.onSurfaceVariant)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
                     .disabled(item.isOngoing)
                     .opacity(item.isOngoing ? 0.3 : 1)
                 }
