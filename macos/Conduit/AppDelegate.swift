@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let wirelessScrcpy = WirelessScrcpyController()
     private let scrcpy = ScrcpySessionManager()
     private lazy var pcMode = PcModeController(scrcpy: scrcpy)
+    private lazy var appWindows = AppWindowController(scrcpy: scrcpy)
     private lazy var camera = CameraController(manager: scrcpy)
     private lazy var cameraRecording = CameraRecordingController(camera: camera)
     private let appCatalog = AppCatalogStore()
@@ -43,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         telemetry: telemetry,
         scrcpy: scrcpy,
         pcMode: pcMode,
+        appWindows: appWindows,
         camera: camera,
         cameraRecording: cameraRecording,
         appCatalog: appCatalog,
@@ -67,6 +69,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let statusHeaderItem = NSMenuItem(title: "Disconnected", action: nil, keyEquivalent: "")
     private let localNetworkHintItem = NSMenuItem(
         title: "Local Network access denied (check System Settings)",
+        action: nil,
+        keyEquivalent: ""
+    )
+    /// The phone said (`sys.lan`) its Wireless Mode is off, so unplugging USB can't move to Wi-Fi.
+    private let wirelessOffHintItem = NSMenuItem(
+        title: "Wireless Mode is off on the phone: USB only",
         action: nil,
         keyEquivalent: ""
     )
@@ -112,6 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(statusHeaderItem)
         localNetworkHintItem.isHidden = true
         menu.addItem(localNetworkHintItem)
+        wirelessOffHintItem.isHidden = true
+        wirelessOffHintItem.toolTip = "Turn on Wireless in the Conduit app on the phone, so this Mac can switch to Wi-Fi (or the phone's hotspot) when you unplug the cable."
+        menu.addItem(wirelessOffHintItem)
         menu.addItem(openWorkspaceItem)
         menu.addItem(connectToggleItem)
         menu.addItem(modeMenuItem)
@@ -165,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.pcMode.recoverIfNeeded()
             self.camera.connectionChanged(active: active)
             self.fileBrowser.connectionChanged(active: active)
+            self.lanDiscovery.connectionChanged(active: active)
             if active && !self.wasActive {
                 self.appCatalog.refresh(device: self.model.deviceModel)
                 self.notifications.refreshPermissions()
@@ -190,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.wireless.attach(client)
             self.wirelessScrcpy.attach(client)
             self.camera.attach(client)
+            self.lanDiscovery.attach(client)
             self.appCatalog.attach(client)
             self.fileBrowser.attach(client)
         }
@@ -245,6 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         scrcpy.onChange = { [weak self] in
             guard let self else { return }
             self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions)
+            self.appWindows.sessionsChanged()
             // The Mirror Mode shortcuts follow the Mirror window.
             self.shortcuts.updateScope()
             self.phoneActions.mirrorSessionChanged(running: self.scrcpy.isRunning(.screen))
@@ -258,9 +272,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if key == .desktop {
                 self?.pcMode.sessionEnded()
             }
+            if case .app(let package) = key {
+                self?.appWindows.sessionEnded(package: package, status: status, message: message)
+            }
             self?.storeDidChange()
         }
         pcMode.onChange = { [weak self] in self?.storeDidChange() }
+        appWindows.onChange = { [weak self] in self?.storeDidChange() }
         // Every window poll: tiling bookkeeping, and the windowed taskbar follows scrcpy's window.
         pcMode.onWindowsChanged = { [weak self] windows, startedAt in
             guard let self else { return }
@@ -421,6 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
 
         localNetworkHintItem.isHidden = !(lanDiscovery.localNetworkDenied || model.localNetworkBlocked)
+        wirelessOffHintItem.isHidden = !(model.state == .active && lanDiscovery.phoneLan?.wirelessEnabled == false)
         modeAutoItem.state = model.transportMode == .auto ? .on : .off
         modeUsbItem.state = model.transportMode == .usbOnly ? .on : .off
         modeWifiItem.state = model.transportMode == .wifiOnly ? .on : .off

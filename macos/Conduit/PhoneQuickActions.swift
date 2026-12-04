@@ -124,13 +124,17 @@ final class PhoneQuickActions {
     func toggleSystem(_ toggle: PhoneSystemToggle) {
         guard let serial else { return showUnreachable() }
         let overWifi = environment.tunnel.isWifiRoute || WirelessScrcpy.isBridgeSerial(serial)
+        let hotspot = environment.isPhoneHotspotLink
         run("\(toggle.title) did not change") { tasks, serial in
             let state = try await tasks.systemState(serial: serial)
             guard let current = state[toggle] else { throw PhoneShellError.failed("The phone did not report \(toggle.title)") }
             let on = !current
-            if toggle == .wifi && !on && overWifi {
-                return Message(icon: "wifi", title: "Wi-Fi stays on",
-                               detail: "Conduit reaches the phone over Wi-Fi; turning it off would disconnect it.")
+            if toggle == .wifi && overWifi && toggle.cutsWirelessLink(turningOn: on, phoneHotspot: hotspot) {
+                return on
+                    ? Message(icon: "wifi", title: "Wi-Fi stays off",
+                              detail: "Conduit reaches the phone through its Mobile Hotspot; turning Wi-Fi on can stop the hotspot.")
+                    : Message(icon: "wifi", title: "Wi-Fi stays on",
+                              detail: "Conduit reaches the phone over Wi-Fi; turning it off would disconnect it.")
             }
             try await tasks.setSystemToggle(serial: serial, toggle, on: on)
             return Message(icon: Self.icon(toggle, on: on), title: "\(toggle.title) \(on ? "on" : "off")")

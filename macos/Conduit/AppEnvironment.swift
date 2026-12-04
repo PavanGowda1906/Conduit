@@ -20,6 +20,7 @@ final class AppEnvironment: ObservableObject {
     let telemetry: TelemetryStore
     let scrcpy: ScrcpySessionManager
     let pcMode: PcModeController
+    let appWindows: AppWindowController
     let camera: CameraController
     /// Not forwarded into `objectWillChange`: its 1 s tick only re-renders views observing it.
     /// Phase changes reach the rest of the UI through `notifyChanged()`.
@@ -51,6 +52,7 @@ final class AppEnvironment: ObservableObject {
          telemetry: TelemetryStore,
          scrcpy: ScrcpySessionManager,
          pcMode: PcModeController,
+         appWindows: AppWindowController,
          camera: CameraController,
          cameraRecording: CameraRecordingController,
          appCatalog: AppCatalogStore,
@@ -69,6 +71,7 @@ final class AppEnvironment: ObservableObject {
         self.telemetry = telemetry
         self.scrcpy = scrcpy
         self.pcMode = pcMode
+        self.appWindows = appWindows
         self.camera = camera
         self.cameraRecording = cameraRecording
         self.appCatalog = appCatalog
@@ -109,6 +112,13 @@ final class AppEnvironment: ObservableObject {
             scrcpyAvailable: scrcpy.isAvailable,
             bridgeReady: wirelessScrcpy.isReady
         )
+    }
+
+    /// The tunnel runs over this Mac's Wi-Fi to the phone's own Mobile Hotspot (the route host is
+    /// the Mac's Wi-Fi gateway). Turning the phone's Wi-Fi on can stop the hotspot then.
+    var isPhoneHotspotLink: Bool {
+        guard case .wifi(let host, _) = tunnel.activeRoute else { return false }
+        return LanEndpointHelpers.isPhoneHotspotLink(routeHost: host, wifiGateway: lanDiscovery.wifiGatewayHost)
     }
 
     /// adb reaches the phone (USB or the verified bridge): app launches and scrcpy work.

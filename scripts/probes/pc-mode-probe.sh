@@ -9,6 +9,9 @@
 #   SERIAL=<usb serial> APP_B=<pkg> MODE=desktop scripts/probes/pc-mode-probe.sh   DesktopActivity as the PC Mode desktop (G7)
 #   SERIAL=<usb serial> APP_B=<pkg> MODE=launcher scripts/probes/pc-mode-probe.sh  vivo launcher restarts per display config
 #   SERIAL=127.0.0.1:<port> APP_B=<pkg> MODE=latency scripts/probes/pc-mode-probe.sh   bridge timings
+#   SERIAL=<usb serial or 127.0.0.1:<port>> APP_B=<pkg> MODE=cp4 scripts/probes/pc-mode-probe.sh
+#                         Checkpoint 4: Conduit's own poll, Quick Settings, tiling, App Window and
+#                         screen-off commands, timed on that link
 #
 # Run with Conduit's PC Mode and App Windows stopped. The script waits for the phone to be unlocked.
 # Phone changes, all restored on exit (also on Ctrl-C): the global settings in KEYS, media volume
@@ -410,6 +413,60 @@ extra_checks() {
   enc 3024x1964/320 h265; enc 3456x2160/320 h265; enc 3840x2160/320 h265; enc 3456x2234/320 h264
   restore1 enable_freeform_support "$O1"; restore1 force_desktop_mode_on_external_displays "$O2"; }
 
+# Checkpoint 4: the exact commands Conduit sends (PhoneShellCommand, PhoneSystemCommand), timed on
+# this link. Run it once over USB and once over the Wi-Fi bridge (SERIAL=127.0.0.1:<port>).
+cp4_snapshot() { sh1 "cmd activity stack list | grep -E '^RootTask |^ +taskId='; echo @@CONDUIT-TASK-MODES@@; dumpsys activity activities | grep -E '^Display #|^ {2,4}[*] Task[{]'"; }
+cp4_qs_read() { sh1 "settings list global | grep -E '^(wifi_on|mobile_data|bluetooth_on|airplane_mode_on|mode_ringer|zen_mode)='; echo location=\$(cmd location is-location-enabled)"; }
+bounds_of() { sh1 am stack list | awk -v id="taskId=$1:" '$1 == id { if (match($0,/bounds=\[[0-9,-]+\]\[[0-9,-]+\]/)) print substr($0,RSTART+7,RLENGTH-7) }'; }
+cp4_checks() { local i t0 ms TA TB L0 want n
+  hdr "CP4 link $S: $(case "$S" in 127.0.0.1:*) echo "Wi-Fi bridge";; *) echo USB;; esac)"; timing_baseline
+  printf '  PC Mode poll (task snapshot) x5 (ms):'
+  for i in 1 2 3 4 5; do t0=$(now); cp4_snapshot >/dev/null; printf ' %s' "$(( $(now) - t0 ))"; done; echo
+  echo "  snapshot size: $(cp4_snapshot | wc -c | tr -d ' ') bytes"
+  printf '  Quick Settings read-back x5 (ms):'
+  for i in 1 2 3 4 5; do t0=$(now); cp4_qs_read >/dev/null; printf ' %s' "$(( $(now) - t0 ))"; done; echo
+  echo "  read-back: $(cp4_qs_read | tr '\n' ' ')"
+  [ "$O1" = 1 ] || put enable_freeform_support 1; sleep 1
+  hdr "CP4 tiling: batched cmd activity task resize until am stack list shows the new bounds"
+  # Like PC Mode: forced desktop decorations off for the session (CP2-1), so vivo's launcher does
+  # not restart when the 1920x1080 display appears.
+  [ "$O2" = 0 ] || put force_desktop_mode_on_external_displays 0; sleep 1
+  start_vd --no-vd-system-decorations; if isnum "$VD"; then
+    sh1 cmd window set-display-windowing-mode -d "$VD" 5
+    launch "$(comp "$A")" "$VD" >/dev/null; launch "$(comp "$B")" "$VD" >/dev/null; sleep 1.5
+    TA=$(taskon "$A" "$VD"); TB=$(taskon "$B" "$VD")
+    if isnum "$TA" && isnum "$TB"; then
+      for i in 1 2 3 4 5; do
+        if [ $(( i % 2 )) = 1 ]; then want="[0,0][960,1080]"; set -- 0 0 960 1080 960 0 1920 1080
+        else want="[0,0][1152,1080]"; set -- 0 0 1152 1080 1152 0 1920 1080; fi
+        t0=$(now); sh1 "cmd activity task resize $TA $1 $2 $3 $4; cmd activity task resize $TB $5 $6 $7 $8" >/dev/null
+        ms=$(( $(now) - t0 )); n=0
+        while [ "$(bounds_of "$TA")" != "$want" ] && [ $n -lt 20 ]; do n=$(( n + 1 )); done
+        echo "  layout $i: call ${ms} ms, bounds read back after $(( $(now) - t0 )) ms ($(( n + 1 )) polls) -> $(bounds_of "$TA")"
+      done
+    else echo "  task ids on display $VD not found (A='$TA' B='$TB')"; fi
+    # Keep Phone Screen Off runs while the PC Mode display is up. A power-off sent within a few
+    # seconds of a power-reset or of a display closing did not always hold on the V2437.
+    hdr "CP4 Keep Phone Screen Off with the display running: power-off 0, then power-reset 0"
+    sleep 10; echo "  before: $(pstate)"
+    PWR_OFF=1; t0=$(now); sh1 cmd display power-off 0; echo "  power-off: $(( $(now) - t0 )) ms"
+    sleep 3; echo "  +3s: adb=$(to 5 adb -s "$S" get-state 2>&1 | tr -d '\r') $(pstate)"
+    t0=$(now); power_on0 >/dev/null; PWR_OFF=0; echo "  power-reset: $(( $(now) - t0 )) ms"
+    sleep 1; echo "  after: $(pstate)"
+  fi; stop_vd
+  restore1 force_desktop_mode_on_external_displays "$O2"; sleep 1
+  hdr "CP4 App Window: G5 flags, set-display-windowing-mode 1 as soon as the display appears"
+  L0=$(sh1 pidof com.android.launcher3)
+  t0=$(now); start_vd2 --keyboard=uhid --mouse=sdk --mouse-bind=++++:bhsn --display-ime-policy=local --start-app="$A"
+  if isnum "$VD2"; then
+    echo "  display line after $(( $(now) - t0 )) ms"
+    t0=$(now); sh1 cmd window set-display-windowing-mode -d "$VD2" 1; ms=$(( $(now) - t0 ))
+    t0=$(now); local back; back=$(sh1 cmd window get-display-windowing-mode -d "$VD2")
+    echo "  set mode 1: ${ms} ms; read back $(( $(now) - t0 )) ms: $back"
+    sleep 1.5; echo "  A: $(where "$A" | tr '\n' ';')"
+  fi; stop_vd2
+  echo "  launcher pid $L0 -> $(sh1 pidof com.android.launcher3)"; }
+
 ask() { local a; printf '    %s ' "$2"; read -r a </dev/tty; NOTES="${NOTES}$1 | $2 $a\n"; }
 # PM=5 (PC Mode) or PM=1 (App Window) sets the display windowing mode right after it appears.
 p4run() { local id=$1 note=$2; shift 2; hdr "$id: $note"; start_vd ${@+"$@"}; isnum "$VD" || { stop_vd; return 1; }
@@ -480,13 +537,14 @@ ensure_unlocked
 case "$MODE" in
   p4) p4_checks; exit 0;;
   latency) timing_baseline; scenario L "latency, current flags"; exit 0;;
+  cp4) cp4_checks; exit 0;;
   toggle) p1_toggle_test; exit 0;;
   launcher) launcher_check; exit 0;;
   desktop) SF0=$(sfids | tr '\n' ' '); desktop_test; exit 0;;
   ime) ime_checks; exit 0;;
   extra) SF0=$(sfids | tr '\n' ' '); extra_checks; hdr "P8a media volume over adb"; vol_test; exit 0;;
   full) ;;
-  *) echo "MODE must be full, extra, toggle, desktop, ime, launcher, p4 or latency"; exit 2;;
+  *) echo "MODE must be full, extra, toggle, desktop, ime, launcher, p4, latency or cp4"; exit 2;;
 esac
 
 SF0=$(sfids | tr '\n' ' ')

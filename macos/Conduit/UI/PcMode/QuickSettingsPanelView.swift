@@ -31,11 +31,14 @@ enum QuickSettingsScreenshotState: Equatable {
 enum QuickSettingsConfirmation: Equatable {
     case wifiOff
     case airplaneOn
+    /// The Mac is on the phone's own Mobile Hotspot.
+    case wifiOnHotspot
 
     var message: String {
         switch self {
         case .wifiOff: return "PC Mode reaches the phone over Wi-Fi. Turning Wi-Fi off ends this session."
         case .airplaneOn: return "PC Mode reaches the phone over Wi-Fi. Airplane mode turns Wi-Fi off and ends this session."
+        case .wifiOnHotspot: return "PC Mode reaches the phone through its Mobile Hotspot. Turning Wi-Fi on can stop the hotspot and end this session."
         }
     }
 
@@ -43,6 +46,7 @@ enum QuickSettingsConfirmation: Equatable {
         switch self {
         case .wifiOff: return "Turn Off Wi-Fi"
         case .airplaneOn: return "Turn On Airplane Mode"
+        case .wifiOnHotspot: return "Turn On Wi-Fi"
         }
     }
 }

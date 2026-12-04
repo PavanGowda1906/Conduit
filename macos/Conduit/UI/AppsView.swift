@@ -22,7 +22,7 @@ struct AppsView: View {
     @FocusState private var searchFocused: Bool
 
     private var runningCount: Int {
-        env.appCatalog.apps.filter { env.scrcpy.isRunning(.app($0.package)) }.count
+        env.appCatalog.apps.filter { env.appWindows.isOpen($0.package) }.count
     }
 
     private var filteredApps: [AppInfo] {
@@ -35,7 +35,7 @@ struct AppsView: View {
         case .system:
             list = list.filter { $0.isSystem }
         case .running:
-            list = list.filter { env.scrcpy.isRunning(.app($0.package)) }
+            list = list.filter { env.appWindows.isOpen($0.package) }
         }
         guard !searchText.isEmpty else { return list }
         let q = searchText.lowercased()
@@ -49,7 +49,7 @@ struct AppsView: View {
             headerBar
             searchAndFilterRow
 
-            if let error = actionError ?? env.appCatalog.lastError {
+            if let error = actionError ?? env.appWindows.lastError ?? env.appCatalog.lastError {
                 errorBanner(error)
             }
 
@@ -181,6 +181,7 @@ struct AppsView: View {
             Spacer()
             PixelPillButton("Dismiss", role: .surface, height: 30) {
                 actionError = nil
+                env.appWindows.clearError()
             }
         }
         .padding(.horizontal, 16)
@@ -229,8 +230,8 @@ struct AppsView: View {
 
     @ViewBuilder
     private func appCard(_ app: AppInfo) -> some View {
-        let sessionKey = ScrcpySessionKey.app(app.package)
-        let running = env.scrcpy.isRunning(sessionKey)
+        let windowPhase = env.appWindows.phase(app.package)
+        let running = windowPhase != .closed
         let validPkg = ScrcpyCommandBuilder.isValidPackage(app.package)
 
         PixelCard(radius: 24, padding: 18, surfaceColor: palette.surfaceContainer) {
@@ -291,11 +292,15 @@ struct AppsView: View {
                 }
 
                 HStack(spacing: 8) {
-                    if running {
+                    switch windowPhase {
+                    case .open:
                         PixelPillButton("Stop", icon: "close", role: .destructive, height: 34, fillWidth: true) {
-                            env.scrcpy.stop(sessionKey)
+                            env.appWindows.stop(package: app.package)
                         }
-                    } else {
+                    case .opening:
+                        PixelPillButton("Opening…", icon: "desktop_windows", role: .primary, height: 34, fillWidth: true) {}
+                            .disabled(true)
+                    case .closed:
                         PixelPillButton("Open in Window", icon: "desktop_windows", role: .primary, height: 34, fillWidth: true) {
                             openInWindow(app)
                         }
@@ -315,18 +320,7 @@ struct AppsView: View {
 
     private func openInWindow(_ app: AppInfo) {
         actionError = nil
-        let key = ScrcpySessionKey.app(app.package)
-        let config = ScrcpyConfig(
-            mode: .appWindow(ScrcpyAppWindowOptions(package: app.package)),
-            windowTitle: app.label
-        )
-        Task {
-            do {
-                try await env.scrcpy.start(key, config: config)
-            } catch {
-                actionError = error.localizedDescription
-            }
-        }
+        env.appWindows.open(package: app.package, label: app.label)
     }
 
     private func openOnPhone(_ app: AppInfo) {

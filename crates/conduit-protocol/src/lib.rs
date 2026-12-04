@@ -13,6 +13,7 @@ pub mod ecdh;
 pub mod error;
 pub mod frame;
 pub mod handoff;
+pub mod lan;
 pub mod media;
 pub mod notif;
 pub mod pairing;
@@ -61,6 +62,7 @@ pub use rpc::{
     HelloInfo, PeerFeatures, Push, RpcRequest, RpcResponse, CAP_ADB_BRIDGE, CAP_SESSION_ROLES,
     METHOD_SYS_HELLO,
 };
+pub use lan::{LanStatus, MAX_LAN_HOSTS, METHOD_SYS_LAN};
 pub use adb_bridge::{is_valid_armed_port, AdbBridgeStatus, ARMED_PORT_MAX, ARMED_PORT_MIN};
 pub use share::{
     decode_open_file, decode_open_url, decode_release_shared, encode_open_file, encode_open_url,

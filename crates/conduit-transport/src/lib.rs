@@ -11,6 +11,7 @@ mod config;
 mod error;
 mod hooks;
 mod io;
+mod lan;
 mod manager;
 pub mod media;
 pub mod notifications;

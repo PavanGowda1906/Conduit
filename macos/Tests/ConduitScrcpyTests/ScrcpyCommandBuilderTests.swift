@@ -327,6 +327,89 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertThrowsError(try args(.appWindow(ScrcpyAppWindowOptions(package: "org.a.b", width: 1080))))
     }
 
+    /// Apps tab › Open in Window: phone-sized display, G5 keyboard / IME / mouse, `Conduit · ` title.
+    func testConduitAppWindowFlags() throws {
+        let o = ScrcpyAppWindowOptions.conduitDefault(package: "com.spotify.music")
+        let title = ConduitWindowTitle.appWindow(name: "Spotify", fallback: "com.spotify.music")
+        XCTAssertEqual(try args(.appWindow(o), serial: "TESTSERIAL00001", title: title), [
+            "--serial=TESTSERIAL00001",
+            "--new-display", "--start-app=com.spotify.music", "--render-driver=metal",
+            "--keyboard=uhid", "--mouse=sdk", "--mouse-bind=++++:bhsn", "--display-ime-policy=local",
+            "--window-title=Conduit · Spotify",
+        ])
+        let a = try args(.appWindow(o))
+        // The phone-sized display keeps vivo's launcher stable (CP2-1); audio still reaches the Mac.
+        XCTAssertFalse(a.contains { $0.hasPrefix("--new-display=") })
+        XCTAssertFalse(a.contains("--no-vd-system-decorations"))
+        XCTAssertFalse(a.contains("--no-audio"))
+        XCTAssertFalse(a.contains("--display-ime-policy=hide"), "K3 lost typed text")
+    }
+
+    func testAppWindowRejectsInvalidMouseBind() {
+        var o = ScrcpyAppWindowOptions.conduitDefault(package: "com.a.b")
+        for bad in ["", "++++:", "++b", "++++:bhsn:++++", "xxxx", "++++ --no-control"] {
+            o.mouseBind = bad
+            XCTAssertThrowsError(try args(.appWindow(o)), bad) {
+                XCTAssertEqual($0 as? ScrcpyConfigError, .invalidValue("mouseBind"))
+            }
+        }
+    }
+
+    /// Over the Wi-Fi bridge the App Window keeps its own uhid keyboard (one `--keyboard`) and gets
+    /// the jitter buffer.
+    func testBridgeConduitAppWindowHasOneKeyboard() throws {
+        let a = try bridged(.appWindow(.conduitDefault(package: "com.spotify.music")))
+        XCTAssertEqual(a.filter { $0.hasPrefix("--keyboard") }, ["--keyboard=uhid"])
+        XCTAssertTrue(a.contains("--video-buffer=50"))
+        XCTAssertTrue(a.contains("--display-ime-policy=local"))
+        XCTAssertFalse(a.contains { $0.hasPrefix("--audio-buffer") })
+    }
+
+    // MARK: Conduit window titles
+
+    func testConduitWindowTitles() {
+        XCTAssertEqual(ConduitWindowTitle.pcMode, "Conduit · PC Mode")
+        XCTAssertEqual(ConduitWindowTitle.prefix, "Conduit \u{00B7} ")
+        XCTAssertEqual(ConduitWindowTitle.appWindow(name: "Spotify", fallback: "com.spotify.music"), "Conduit · Spotify")
+        XCTAssertEqual(ConduitWindowTitle.appWindow(name: "Google Maps", fallback: "x.y"), "Conduit · Google Maps")
+        // Whitespace runs, tabs and line breaks collapse; the ends are trimmed.
+        XCTAssertEqual(ConduitWindowTitle.appWindow(name: "  Google\n\tMaps \u{2028} Go\u{00A0}\u{00A0}Lite ", fallback: "x.y"),
+                       "Conduit · Google Maps Go Lite")
+        // Bidi overrides, zero-width and control characters are dropped.
+        XCTAssertEqual(ConduitWindowTitle.appWindow(name: "\u{202E}Wh\u{200B}ats\u{7}App\u{2066}\u{FEFF}", fallback: "x.y"),
+                       "Conduit · WhatsApp")
+        XCTAssertEqual(ConduitWindowTitle.appWindow(name: "Café Ünïcode 日本語 🎵", fallback: "x.y"), "Conduit · Café Ünïcode 日本語 🎵")
+    }
+
+    func testConduitWindowTitleFallbacks() {
+        XCTAssertEqual(ConduitWindowTitle.appWindow(name: "", fallback: "com.android.settings"), "Conduit · com.android.settings")
+        XCTAssertEqual(ConduitWindowTitle.appWindow(name: " \n\u{200B}\u{202E} ", fallback: "com.a.b"), "Conduit · com.a.b")
+        XCTAssertEqual(ConduitWindowTitle.appWindow(name: "", fallback: "\u{0}"), "Conduit · App")
+    }
+
+    func testConduitWindowTitleIsCapped() throws {
+        let long = ConduitWindowTitle.appWindow(name: String(repeating: "a", count: 200), fallback: "x.y")
+        XCTAssertEqual(long, "Conduit · " + String(repeating: "a", count: 64) + "…")
+        // Emoji sequences are capped by scalars too, so scrcpy's 128-scalar title cap never cuts one.
+        let family = "👨‍👩‍👧‍👦"
+        let emoji = ConduitWindowTitle.appWindow(name: String(repeating: family, count: 40), fallback: "x.y")
+        XCTAssertTrue(emoji.hasSuffix("…"))
+        XCTAssertLessThanOrEqual(emoji.unicodeScalars.count, 128)
+        XCTAssertTrue(emoji.dropFirst(ConduitWindowTitle.prefix.count).dropLast().allSatisfy { String($0) == family })
+        let built = try args(.appWindow(.conduitDefault(package: "com.a.b")), title: emoji)
+        XCTAssertEqual(built.last, "--window-title=\(emoji)")
+    }
+
+    /// AeroSpace style `^Conduit · ` rules match PC Mode and every App Window.
+    func testConduitWindowTitlesShareThePrefix() throws {
+        let rule = try NSRegularExpression(pattern: "^Conduit · ")
+        for title in [ConduitWindowTitle.pcMode,
+                      ConduitWindowTitle.appWindow(name: "Settings", fallback: "com.android.settings"),
+                      ConduitWindowTitle.appWindow(name: "", fallback: "com.a.b")] {
+            XCTAssertNotNil(rule.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)), title)
+        }
+    }
+
     func testAppWindowRejectsUnsafePackages() {
         for bad in ["", "com", "+com.a.b", "?spotify", "com.a.b --no-control", "com.a;reboot", "com..a", "com.9a", "../etc"] {
             XCTAssertThrowsError(try args(.appWindow(ScrcpyAppWindowOptions(package: bad))), bad) {

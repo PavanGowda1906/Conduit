@@ -149,6 +149,8 @@ final class ScrcpySessionManager {
     /// device unplugged, launch error), with scrcpy's exit status and last error line.
     var onUnexpectedExit: ((ScrcpySessionKey, Int32, String?) -> Void)?
     var onChange: (() -> Void)?
+    /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
+    /// report their own failures in the Apps tab (`AppWindowController`).
     private(set) var lastError: String?
 
     var screenOptions: ScrcpyScreenOptions = .preset(.balanced) {
@@ -318,7 +320,7 @@ final class ScrcpySessionManager {
         } catch {
             launching[key] = nil
             displayHandlers[key] = nil
-            lastError = error.localizedDescription
+            if Self.reportsGlobally(key) { lastError = error.localizedDescription }
             onChange?()
             throw error
         }
@@ -450,11 +452,16 @@ final class ScrcpySessionManager {
         sessions[key] = nil
         let status = proc.exit.exitStatus ?? -1
         let summary = proc.stderrTail.summary
-        if status != 0 {
+        if status != 0, Self.reportsGlobally(key) {
             lastError = summary ?? "scrcpy exited with status \(status)"
         }
         onUnexpectedExit?(key, status, summary)
         onChange?()
+    }
+
+    private static func reportsGlobally(_ key: ScrcpySessionKey) -> Bool {
+        if case .app = key { return false }
+        return true
     }
 
     // MARK: Process plumbing (off the main thread)

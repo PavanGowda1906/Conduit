@@ -406,14 +406,18 @@ private final class DnssdServiceResolver: @unchecked Sendable {
 
 /// Discovers paired Android peers on the local network using:
 /// 1. Bonjour (`NWBrowser` + Darwin `dnssd` TXT `id == pairedPeerId` matching; never opens probe TCP)
-/// 2. Persisted last-known private IPv4 (learned during pairing or previous LAN session)
-/// 3. Current macOS Wi-Fi default gateway IPv4 (Android Mobile Hotspot), only when paired and no
-///    Bonjour peer answered.
+/// 2. The addresses the phone reports over the authenticated session (`sys.lan`, normally asked
+///    over USB), kept after the cable is pulled so failover has somewhere to go without mDNS
+/// 3. Persisted last-known private IPv4 (learned during pairing or previous LAN session)
+/// 4. Current macOS Wi-Fi default gateway IPv4 (Android Mobile Hotspot), only when paired.
+/// Every candidate still has to pass the paired handshake before it carries anything.
 @MainActor
 final class LanDiscoveryController: ObservableObject {
     @Published private(set) var localNetworkDenied = false
     @Published private(set) var resolvedBonjourCount = 0
     @Published private(set) var lastDiscoveryError: String?
+    /// The phone's last `sys.lan` answer; nil until asked, or for a phone that predates it.
+    @Published private(set) var phoneLan: PhoneLanStatus?
 
     var onChange: (() -> Void)?
 
@@ -424,7 +428,13 @@ final class LanDiscoveryController: ObservableObject {
     private var pathMonitor: NWPathMonitor?
     private var pairedPeerId: String?
     private var lastKnownHost: String?
-    private var wifiGatewayHost: String?
+    /// This Mac's Wi-Fi default gateway: the phone itself when the Mac is on its Mobile Hotspot.
+    private(set) var wifiGatewayHost: String?
+    private var client: ConduitClient?
+    private var lanStatusTask: Task<Void, Never>?
+    /// How often `sys.lan` is asked again while connected (Wireless Mode or the phone's
+    /// networks may change at any time).
+    private static let lanStatusInterval: Duration = .seconds(30)
     private var currentBonjourResults: Set<DnssdServiceResolver.ServiceIdentity> = []
     private var resolvedByService: [DnssdServiceResolver.ServiceIdentity: [LanEndpointHelpers.EndpointCandidate]] = [:]
     private var activeResolvers: [DnssdServiceResolver.ServiceIdentity: DnssdServiceResolver] = [:]
@@ -448,6 +458,7 @@ final class LanDiscoveryController: ObservableObject {
         let peerChanged = (pairedPeerId != peerId)
         self.pairedPeerId = peerId
         self.lastKnownHost = lastKnownHost
+        if peerChanged { phoneLan = nil }
 
         if peerId == nil {
             stopBrowser()
@@ -476,6 +487,51 @@ final class LanDiscoveryController: ObservableObject {
         restartBrowser()
         pushCurrentCandidates()
         refreshGatewayAndPush()
+    }
+
+    // MARK: Phone-reported addresses (`sys.lan`)
+
+    func attach(_ client: ConduitClient) {
+        self.client = client
+    }
+
+    /// Asks `sys.lan` as soon as the tunnel is up (normally over USB), then every 30 s while it
+    /// stays up. The last answer is kept when the tunnel drops: that is when failover needs it.
+    func connectionChanged(active: Bool) {
+        guard active else {
+            lanStatusTask?.cancel()
+            lanStatusTask = nil
+            return
+        }
+        guard lanStatusTask == nil, client != nil else { return }
+        lanStatusTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let client = self.client else { return }
+                do {
+                    let status = try await client.getLanStatus()
+                    guard !Task.isCancelled else { return }
+                    self.applyLanStatus(status)
+                } catch ConduitError.Remote(let status) where status == 404 {
+                    // A phone without `sys.lan`: Bonjour, the last host and the gateway still apply.
+                    return
+                } catch {
+                    // Not reachable right now; keep the last answer.
+                }
+                try? await Task.sleep(for: Self.lanStatusInterval)
+            }
+        }
+    }
+
+    private func applyLanStatus(_ status: PhoneLanStatus) {
+        guard status != phoneLan else { return }
+        phoneLan = status
+        pushCurrentCandidates()
+    }
+
+    /// Only while the phone's listener is up: with Wireless Mode off nothing answers there.
+    private var reportedEndpoints: [LanEndpointHelpers.EndpointCandidate] {
+        guard let lan = phoneLan, lan.wirelessEnabled, lan.listening, lan.port > 0 else { return [] }
+        return lan.hosts.map { .init(host: $0, port: lan.port) }
     }
 
     func updateLastKnownHost(_ host: String?) {
@@ -645,6 +701,7 @@ final class LanDiscoveryController: ObservableObject {
         let candidates = LanEndpointHelpers.buildCandidates(
             isPaired: pairedPeerId != nil,
             bonjourEndpoints: bonjourList,
+            reportedEndpoints: reportedEndpoints,
             lastKnownHost: lastKnownHost,
             wifiGatewayHost: wifiGatewayHost,
             defaultPort: 27777

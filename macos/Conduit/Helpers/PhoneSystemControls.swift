@@ -58,6 +58,18 @@ public enum PhoneSystemToggle: String, Sendable, CaseIterable {
         case .location: return "Location"
         }
     }
+
+    /// Whether turning this control `on` / off can cut a Conduit link that runs over Wi-Fi.
+    /// Wi-Fi off and airplane mode on always can. On the phone's own Mobile Hotspot the phone's
+    /// Wi-Fi client is already off, and turning it on can stop the hotspot on phones that can't
+    /// run both at once, so Wi-Fi changes in either direction count there.
+    public func cutsWirelessLink(turningOn on: Bool, phoneHotspot: Bool) -> Bool {
+        switch self {
+        case .wifi: return !on || phoneHotspot
+        case .airplane: return on
+        case .mobileData, .bluetooth, .doNotDisturb, .location: return false
+        }
+    }
 }
 
 /// What the phone reported. `nil` fields were missing or unreadable.

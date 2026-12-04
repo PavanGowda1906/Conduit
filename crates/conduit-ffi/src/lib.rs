@@ -268,6 +268,18 @@ pub struct PermissionsState {
     pub all_files_access: bool,
 }
 
+/// The phone's Wireless Mode and the private IPv4 addresses its encrypted listener answers on
+/// (`sys.lan`). The hosts are only dial candidates: a connection still has to pass the paired
+/// handshake.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneLanStatus {
+    pub wireless_enabled: bool,
+    pub listening: bool,
+    pub port: u16,
+    /// Dotted IPv4, best first (hotspot / Wi-Fi first). Empty unless `listening`.
+    pub hosts: Vec<String>,
+}
+
 /// Receives notification events in order on a background thread.
 #[uniffi::export(with_foreign)]
 pub trait NotificationListener: Send + Sync {
@@ -588,6 +600,18 @@ impl ConduitClient {
             all_files_access: p.all_files_access,
         })
     }
+
+    /// `sys.lan`. Errors with `Remote(404)` on a phone that predates the call.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn get_lan_status(&self) -> Result<PhoneLanStatus, ConduitError> {
+        let s = self.handle.sys_lan().await?;
+        Ok(PhoneLanStatus {
+            wireless_enabled: s.wireless_enabled,
+            listening: s.listening,
+            port: s.port,
+            hosts: s.hosts.iter().map(|h| h.to_string()).collect(),
+        })
+    }
 }
 
 impl ConduitClient {
@@ -695,6 +719,7 @@ mod tests {
         assert_send_sync::<ClipboardPushEvent>();
         assert_send_sync::<NotificationEvent>();
         assert_send_sync::<PermissionsState>();
+        assert_send_sync::<PhoneLanStatus>();
         assert_send_sync::<TransportMode>();
         assert_send_sync::<LanEndpoint>();
         assert_send_sync::<ActiveRoute>();

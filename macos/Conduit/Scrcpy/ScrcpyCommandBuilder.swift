@@ -32,7 +32,7 @@ public enum ScrcpyCommandBuilder {
     private static let bufferRange = 0...1000
 
     private static func appendWifiTuning(_ t: ScrcpyWifiTuning, mode: ScrcpyMode, to args: inout [String]) throws {
-        // The camera source has no input to control, and PC Mode may set its own keyboard.
+        // The camera source has no input to control; PC Mode and App Windows may set their own keyboard.
         if let keyboard = t.keyboard, !isCamera(mode), ownKeyboard(mode) == nil {
             args.append("--keyboard=\(keyboard.rawValue)")
         }
@@ -58,8 +58,11 @@ public enum ScrcpyCommandBuilder {
     }
 
     private static func ownKeyboard(_ mode: ScrcpyMode) -> ScrcpyKeyboardMode? {
-        if case .desktop(let o) = mode { return o.keyboard }
-        return nil
+        switch mode {
+        case .desktop(let o): return o.keyboard
+        case .appWindow(let o): return o.keyboard
+        case .screen, .camera: return nil
+        }
     }
 
     /// Only add an audio buffer when the session actually forwards audio.
@@ -222,6 +225,13 @@ public enum ScrcpyCommandBuilder {
         }
         args.append("--start-app=\(o.package)")
         args.append("--render-driver=\(o.renderDriver.rawValue)")
+        if let keyboard = o.keyboard { args.append("--keyboard=\(keyboard.rawValue)") }
+        if let mouse = o.mouse { args.append("--mouse=\(mouse.rawValue)") }
+        if let bind = o.mouseBind {
+            guard isValidMouseBind(bind) else { throw ScrcpyConfigError.invalidValue("mouseBind") }
+            args.append("--mouse-bind=\(bind)")
+        }
+        if let ime = o.imePolicy { args.append("--display-ime-policy=\(ime.rawValue)") }
     }
 
     // MARK: Helpers

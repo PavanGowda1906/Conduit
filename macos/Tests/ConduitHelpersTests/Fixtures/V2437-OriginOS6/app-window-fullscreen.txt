@@ -1,0 +1,26 @@
+[server] INFO: New display: 1080x2408/396 (id=202)
+display windowing mode=fullscreen for displayId=202
+RootTask id=1950 bounds=[0,0][1080,2408] displayId=202 userId=0
+  taskId=1950: com.android.settings/com.android.settings.Settings bounds=[0,0][1080,2408] userId=0 visible=true topActivity=ComponentInfo{com.android.settings/com.android.settings.Settings}
+RootTask id=1948 bounds=[0,0][1080,2408] displayId=202 userId=0
+  taskId=1949: com.android.launcher3/com.bbk.launcher2.gms.SecondaryDisplayLauncher bounds=[0,0][1080,2408] userId=0 visible=false topActivity=ComponentInfo{com.android.launcher3/com.bbk.launcher2.gms.SecondaryDisplayLauncher}
+RootTask id=1679 bounds=[0,0][1080,2408] displayId=0 userId=0
+  taskId=1680: com.android.launcher3/com.bbk.launcher2.Launcher bounds=[0,0][1080,2408] userId=0 visible=true topActivity=ComponentInfo{com.android.launcher3/com.bbk.launcher2.Launcher}
+RootTask id=1850 bounds=[0,0][1080,2408] displayId=0 userId=0
+RootTask id=2 bounds=[0,0][1080,2408] displayId=0 userId=0
+  taskId=3: unknown bounds=[0,0][1080,2408] userId=0 visible=false
+  taskId=4: unknown bounds=[0,2408][1080,3612] userId=0 visible=false
+RootTask id=5 bounds=[0,0][1080,2408] displayId=0 userId=0
+  taskId=5: unknown bounds=[0,0][1080,2408] userId=0 visible=false
+@@CONDUIT-TASK-MODES@@
+Display #202 (activities from top to bottom):
+  * Task{2bc8e12 #1950 type=standard A=1000:com.android.settings.root U=0 displayId=202 mode=fullscreen sz=1 U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+  * Task{d009df0 #1948 type=home U=0 displayId=202 mode=fullscreen sz=1 U=0 visible=false visibleRequested=true mode=fullscreen translucent=false sz=1}
+    * Task{7a54afa #1949 type=undefined A=10105:com.android.launcher3 nonResizable U=0 rootTaskId=1948 displayId=202 mode=fullscreen sz=1 U=0 rootTaskId=1948 visible=false visibleRequested=true mode=fullscreen translucent=false sz=1}
+Display #0 (activities from top to bottom):
+  * Task{1d47dd2 #1679 type=home U=0 displayId=0 mode=fullscreen sz=1 U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+    * Task{9d9cacd #1680 type=undefined I=com.android.launcher3/com.bbk.launcher2.Launcher U=0 rootTaskId=1679 displayId=0 mode=fullscreen sz=1 U=0 rootTaskId=1679 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+  * Task{b2c77b #2 type=undefined U=0 displayId=0 mode=fullscreen sz=2 U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=2}
+    * Task{1f882ba #4 type=undefined U=0 rootTaskId=2 displayId=0 mode=multi-window sz=0 U=0 rootTaskId=2 visible=false visibleRequested=false mode=multi-window translucent=true sz=0}
+    * Task{a1c6057 #3 type=undefined U=0 rootTaskId=2 displayId=0 mode=multi-window sz=0 U=0 rootTaskId=2 visible=false visibleRequested=false mode=multi-window translucent=true sz=0}
+  * Task{f25a455 #5 type=standard U=0 displayId=0 mode=fullscreen sz=1 U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=1}

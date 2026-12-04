@@ -35,7 +35,22 @@ object NetworkAddressHelper {
         "ap", "swlan", "softap", "wlan",
     )
 
+    /** USB tethering only exists while the cable is in, so it is useless for Wi-Fi failover. */
+    private val USB_TETHER_PREFIXES = listOf("rndis", "usb", "ncm")
+
     fun localCandidateIps(): List<String> = selectCandidateIps(snapshotInterfaces())
+
+    /**
+     * Addresses to report in `sys.lan`: [selectCandidateIps] (hotspot / Wi-Fi first; cellular,
+     * CLAT and tunnels never) without USB tethering interfaces.
+     */
+    fun lanReportIps(): List<Inet4Address> = selectLanReportIps(snapshotInterfaces())
+
+    internal fun selectLanReportIps(interfaces: List<InterfaceSnapshot>): List<Inet4Address> =
+        selectCandidateIps(interfaces.filterNot { iface ->
+            val lower = iface.name.lowercase(Locale.US)
+            USB_TETHER_PREFIXES.any { lower.startsWith(it) }
+        }).mapNotNull { ip -> runCatching { InetAddress.getByName(ip) as? Inet4Address }.getOrNull() }
 
     /**
      * Returns the local Wi-Fi / hotspot IPv4 address on the same subnet as [target], so pairing

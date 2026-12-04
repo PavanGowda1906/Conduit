@@ -196,5 +196,14 @@ enum Fixture {
         #expect(ScrcpyLog.summary(of: text) == "INFO: Renderer: metal")
         #expect(ScrcpyLog.summary(of: text + "\nERROR: Device disconnected\nINFO: bye") == "ERROR: Device disconnected")
         #expect(ScrcpyLog.summary(of: "ERROR: Could not load icon\n") == nil)
+        // Unplugged (or the phone-side server killed): the "disconnected" icon fails to load too.
+        let unplugged = text + """
+
+        WARN: Device disconnected
+        ERROR: Could not open icon image: /usr/local/share/icons/hicolor/256x256/apps/disconnected.png
+        ERROR: Could not load disconnected icon
+        """
+        #expect(ScrcpyLog.summary(of: unplugged) == "WARN: Device disconnected")
+        #expect(!ScrcpyLog.isNoise("ERROR: Could not load the video codec"))
     }
 }

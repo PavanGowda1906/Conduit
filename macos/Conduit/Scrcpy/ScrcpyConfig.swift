@@ -296,14 +296,97 @@ public struct ScrcpyAppWindowOptions: Equatable, Sendable {
     public var height: Int?
     public var dpi: Int?
     public var renderDriver: ScrcpyRenderDriver
+    public var keyboard: ScrcpyKeyboardMode?
+    public var mouse: ScrcpyMouseMode?
+    /// `--mouse-bind`, e.g. `++++:bhsn` forwards every click and keeps the shortcuts on Shift.
+    public var mouseBind: String?
+    public var imePolicy: ScrcpyDisplayImePolicy?
 
     public init(package: String, width: Int? = nil, height: Int? = nil, dpi: Int? = nil,
-                renderDriver: ScrcpyRenderDriver = .metal) {
+                renderDriver: ScrcpyRenderDriver = .metal, keyboard: ScrcpyKeyboardMode? = nil,
+                mouse: ScrcpyMouseMode? = nil, mouseBind: String? = nil, imePolicy: ScrcpyDisplayImePolicy? = nil) {
         self.package = package
         self.width = width
         self.height = height
         self.dpi = dpi
         self.renderDriver = renderDriver
+        self.keyboard = keyboard
+        self.mouse = mouse
+        self.mouseBind = mouseBind
+        self.imePolicy = imePolicy
+    }
+
+    /// The App Window Conduit opens from the Apps tab: a phone-sized display (vivo's launcher
+    /// stays stable at that size, CP2-1) with the G5 input defaults: a real HID keyboard whose soft
+    /// keyboard shows in the window (`--display-ime-policy=local`), and an SDK mouse that forwards
+    /// every button (right-click is BUTTON_SECONDARY; Shift+click keeps Back / Home).
+    public static func conduitDefault(package: String) -> ScrcpyAppWindowOptions {
+        ScrcpyAppWindowOptions(package: package, keyboard: .uhid, mouse: .sdk, mouseBind: "++++:bhsn", imePolicy: .local)
+    }
+}
+
+/// Window titles of Conduit's own scrcpy windows. PC Mode and App Windows share the
+/// `Conduit · ` prefix, so a window manager rule such as AeroSpace's `^Conduit · ` floats them.
+public enum ConduitWindowTitle {
+    public static let prefix = "Conduit · "
+    public static let pcMode = prefix + "PC Mode"
+    /// Longest app name kept, in characters; longer names end with `…`.
+    public static let maxNameCharacters = 64
+    /// Unicode scalars kept in the name, so the whole title stays within scrcpy's 128-scalar cap
+    /// even for emoji sequences.
+    static let maxNameScalars = 100
+
+    /// `Conduit · <name>`: control characters, bidi controls and invisible separators removed,
+    /// whitespace runs and line breaks collapsed to one space, trimmed and capped.
+    /// An empty result falls back to `fallback` (the package name), then to `App`.
+    public static func appWindow(name: String, fallback: String) -> String {
+        prefix + (cleanName(name) ?? cleanName(fallback) ?? "App")
+    }
+
+    /// Bidi embeddings, overrides and isolates, directional marks, and invisible separators
+    /// (zero-width space, word joiner, BOM). Joiners (ZWJ, ZWNJ) are kept: emoji and scripts use them.
+    static func isDropped(_ s: Unicode.Scalar) -> Bool {
+        switch s.value {
+        case 0x061C, 0x200B, 0x200E, 0x200F, 0x202A...0x202E, 0x2060, 0x2066...0x2069, 0xFEFF: return true
+        default: break
+        }
+        switch s.properties.generalCategory {
+        case .control, .unassigned, .surrogate, .privateUse: return true
+        default: return false
+        }
+    }
+
+    static func cleanName(_ raw: String) -> String? {
+        var scalars = String.UnicodeScalarView()
+        var pendingSpace = false
+        for s in raw.unicodeScalars {
+            // Tabs, line breaks (\n, U+2028) and every space become one space between words.
+            if s.properties.isWhitespace {
+                pendingSpace = !scalars.isEmpty
+                continue
+            }
+            if isDropped(s) { continue }
+            if pendingSpace {
+                scalars.append(" ")
+                pendingSpace = false
+            }
+            scalars.append(s)
+        }
+        let cleaned = String(scalars)
+        guard !cleaned.isEmpty else { return nil }
+        var out = ""
+        var count = 0
+        var scalarCount = 0
+        for ch in cleaned {
+            let n = ch.unicodeScalars.count
+            guard count < maxNameCharacters, scalarCount + n <= maxNameScalars else {
+                return out.trimmingCharacters(in: .whitespaces) + "…"
+            }
+            out.append(ch)
+            count += 1
+            scalarCount += n
+        }
+        return out
     }
 }
 

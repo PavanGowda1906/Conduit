@@ -41,6 +41,8 @@ class CompanionSession(
      */
     private val preAuthenticated: AeadSession? = null,
     private val bridge: AdbBridgeBackend = AdbBridgeBackend.Unavailable,
+    /** `sys.lan` body (see [LanStatusCodec]); `null` answers 404. */
+    private val lanStatus: () -> ByteArray? = { null },
 ) : Closeable, MediaSink {
     /**
      * Fair, so a control frame (PONG, RPC response, push) waiting behind a video frame always
@@ -252,6 +254,10 @@ class CompanionSession(
             Reply(backend.clearAll())
         }
         NotificationCodec.METHOD_PERMISSIONS -> Reply(Rpc.STATUS_OK, NotificationCodec.encodePermissions(backend.permissions()))
+        LanStatusCodec.METHOD -> {
+            if (req.body.isNotEmpty()) throw ProtocolException("unexpected body")
+            lanStatus()?.let { Reply(Rpc.STATUS_OK, it) } ?: Reply(Rpc.STATUS_NOT_FOUND)
+        }
         else -> dispatchDevice(req)
     }
 

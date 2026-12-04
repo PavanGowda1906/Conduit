@@ -12,7 +12,7 @@ import ConduitScrcpy
 /// as the display's home instead, and apps open from it as freeform windows.
 @MainActor
 final class PcModeController {
-    static let windowTitle = "Conduit · PC Mode"
+    static let windowTitle = ConduitWindowTitle.pcMode
     static let settingsKey = "conduit.pcMode.options"
     /// H.264: scrcpy decodes in software on the Mac, and H.264 costs far less CPU than H.265 at
     /// desktop sizes. The Wi-Fi bridge caps this at 8 Mbit/s.

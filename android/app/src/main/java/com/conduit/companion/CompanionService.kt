@@ -536,6 +536,7 @@ class CompanionService : Service() {
             helloProvider = ::helloBody,
             preAuthenticated = aead,
             bridge = bridgeInstance ?: AdbBridgeBackend.Unavailable,
+            lanStatus = ::lanStatusBody,
         )
         try {
             session.run()
@@ -583,6 +584,22 @@ class CompanionService : Service() {
             throw e
         }
         return socket
+    }
+
+    /**
+     * `sys.lan`, read per call: the listener is on every interface (including a SoftAP `ap0`,
+     * whether or not `wlan0` is up) only while Wireless Mode is on and the phone is paired.
+     */
+    private fun lanStatusBody(): ByteArray {
+        val listening = isLanListening
+        return LanStatusCodec.encode(
+            LanStatusCodec.LanStatus(
+                wirelessEnabled = isWirelessEnabled(this),
+                listening = listening,
+                port = PORT,
+                hosts = if (listening) NetworkAddressHelper.lanReportIps() else emptyList(),
+            ),
+        )
     }
 
     /** Built per call so capabilities and bridge status are always current. */

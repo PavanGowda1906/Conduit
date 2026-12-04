@@ -511,15 +511,17 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     }
 
     /// Flips a phone control. Turning Wi-Fi off or airplane mode on while PC Mode runs over the
-    /// Wi-Fi bridge would end the session, so that waits for the confirmation card.
+    /// Wi-Fi bridge would end the session, so that waits for the confirmation card. On the phone's
+    /// own Mobile Hotspot, turning Wi-Fi on asks too (it can stop the hotspot).
     func toggleSystem(_ toggle: PhoneSystemToggle) {
         let m = quickSettingsModel
         guard let current = m.displayed(toggle) else { return }
         let on = !current
-        let endsSession = (toggle == .wifi && !on) || (toggle == .airplane && on)
-        if endsSession && isWirelessSession() {
+        let hotspot = environment.isPhoneHotspotLink
+        if toggle.cutsWirelessLink(turningOn: on, phoneHotspot: hotspot) && isWirelessSession() {
             confirmationTarget = (toggle, on)
-            m.set(\.confirmation, toggle == .wifi ? .wifiOff : .airplaneOn)
+            let card: QuickSettingsConfirmation = toggle == .airplane ? .airplaneOn : (on ? .wifiOnHotspot : .wifiOff)
+            m.set(\.confirmation, card)
             return
         }
         send(toggle, on: on)

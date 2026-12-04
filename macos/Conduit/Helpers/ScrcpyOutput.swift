@@ -34,9 +34,10 @@ public struct ScrcpyLineScanner: Sendable {
 }
 
 public enum ScrcpyLog {
-    /// The bundled client cannot find its window icon and logs these two lines at every start.
+    /// The bundled client cannot find its window icons: two lines at every start, and two more
+    /// for the "disconnected" icon when the phone goes away (`Could not load disconnected icon`).
     public static func isNoise(_ line: String) -> Bool {
-        line.contains("Could not open icon image") || line.contains("Could not load icon")
+        line.contains("Could not open icon image") || (line.contains("Could not load") && line.hasSuffix("icon"))
     }
 
     /// Last `ERROR` line if any, otherwise the last non-empty line; icon noise ignored; <= 200 chars.

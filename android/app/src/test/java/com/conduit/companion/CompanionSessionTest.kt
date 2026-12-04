@@ -30,6 +30,7 @@ class CompanionSessionTest {
     private lateinit var vfsStaging: java.io.File
     private lateinit var vfs: AndroidVfsBackend
     private var clientAead: AeadSession? = null
+    @Volatile private var lanBody: ByteArray? = null
 
     private class FakeBackend : NotificationBackend {
         var snapshot = NotificationSnapshot(false, emptyList())
@@ -69,6 +70,7 @@ class CompanionSessionTest {
             secret.copyOf(), serverSide.getInputStream(), serverSide.getOutputStream(), helloBody, { sn },
             backend = backend,
             vfs = vfs,
+            lanStatus = { lanBody },
         )
         thread = Thread { runCatching { session.run() } }.apply { isDaemon = true; start() }
     }
@@ -216,6 +218,19 @@ class CompanionSessionTest {
         val (s, perms) = call(6, "sys.permissions")
         assertEquals(200, s)
         assertArrayEquals(byteArrayOf(1, 1, 0, 0), perms)
+    }
+
+    @Test
+    fun sysLanReturnsTheCurrentStatusAndRejectsABody() {
+        authenticate()
+        assertEquals(404, call(1, "sys.lan").first)
+        lanBody = LanStatusCodec.encode(
+            LanStatusCodec.LanStatus(true, true, 27777, listOf(java.net.InetAddress.getByName("10.20.30.175") as java.net.Inet4Address)),
+        )
+        val (s, body) = call(2, "sys.lan")
+        assertEquals(200, s)
+        assertArrayEquals(lanBody, body)
+        assertEquals(400, call(3, "sys.lan", byteArrayOf(1)).first)
     }
 
     @Test

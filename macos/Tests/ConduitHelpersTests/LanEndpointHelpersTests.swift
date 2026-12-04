@@ -78,6 +78,78 @@ struct LanEndpointHelpersTests {
         #expect(filtered == [.init(host: "192.168.43.1", port: 27777)])
     }
 
+    /// `sys.lan` addresses learned over USB come right after Bonjour and before the last host and
+    /// the gateway, validated like every other source.
+    @Test func reportedEndpointsFromThePhoneAreCandidates() {
+        // The V2437 on its own hotspot: no Bonjour, the phone reports ap0, the Mac's gateway is ap0.
+        let hotspot = LanEndpointHelpers.buildCandidates(
+            isPaired: true,
+            bonjourEndpoints: [],
+            reportedEndpoints: [.init(host: "10.20.30.175", port: 27777)],
+            lastKnownHost: nil,
+            wifiGatewayHost: "10.20.30.175"
+        )
+        #expect(hotspot == [.init(host: "10.20.30.175", port: 27777)])
+
+        // Router LAN where mDNS is blocked: the reported address is the only way in.
+        let router = LanEndpointHelpers.buildCandidates(
+            isPaired: true,
+            bonjourEndpoints: [],
+            reportedEndpoints: [.init(host: "192.168.1.42", port: 27777)],
+            lastKnownHost: "192.168.1.50",
+            wifiGatewayHost: "192.168.1.1"
+        )
+        #expect(router == [
+            .init(host: "192.168.1.42", port: 27777),
+            .init(host: "192.168.1.50", port: 27777),
+            .init(host: "192.168.1.1", port: 27777),
+        ])
+
+        // Order with Bonjour: Bonjour, reported (deduplicated), last host; no gateway.
+        let mixed = LanEndpointHelpers.buildCandidates(
+            isPaired: true,
+            bonjourEndpoints: [.init(host: "192.168.1.42", port: 27777)],
+            reportedEndpoints: [.init(host: "192.168.1.42", port: 27777), .init(host: "10.0.0.7", port: 27778)],
+            lastKnownHost: "192.168.1.50",
+            wifiGatewayHost: "192.168.1.1"
+        )
+        #expect(mixed == [
+            .init(host: "192.168.1.42", port: 27777),
+            .init(host: "10.0.0.7", port: 27778),
+            .init(host: "192.168.1.50", port: 27777),
+        ])
+
+        // Public, loopback, CGNAT and port-0 reports are dropped; nothing at all when unpaired.
+        let filtered = LanEndpointHelpers.buildCandidates(
+            isPaired: true,
+            bonjourEndpoints: [],
+            reportedEndpoints: [
+                .init(host: "8.8.8.8", port: 27777), .init(host: "127.0.0.1", port: 27777),
+                .init(host: "100.64.0.1", port: 27777), .init(host: "10.20.30.175", port: 0),
+            ],
+            lastKnownHost: nil,
+            wifiGatewayHost: nil
+        )
+        #expect(filtered.isEmpty)
+        #expect(LanEndpointHelpers.buildCandidates(
+            isPaired: false,
+            bonjourEndpoints: [],
+            reportedEndpoints: [.init(host: "10.20.30.175", port: 27777)],
+            lastKnownHost: nil,
+            wifiGatewayHost: nil
+        ).isEmpty)
+    }
+
+    @Test func phoneHotspotLinkIsTheMacsWifiGateway() {
+        #expect(LanEndpointHelpers.isPhoneHotspotLink(routeHost: "10.20.30.175", wifiGateway: "10.20.30.175"))
+        // Router network: the phone is a client, the gateway is the router.
+        #expect(!LanEndpointHelpers.isPhoneHotspotLink(routeHost: "192.168.1.42", wifiGateway: "192.168.1.1"))
+        #expect(!LanEndpointHelpers.isPhoneHotspotLink(routeHost: nil, wifiGateway: "10.20.30.175"))
+        #expect(!LanEndpointHelpers.isPhoneHotspotLink(routeHost: "10.20.30.175", wifiGateway: nil))
+        #expect(!LanEndpointHelpers.isPhoneHotspotLink(routeHost: "127.0.0.1", wifiGateway: "127.0.0.1"))
+        #expect(!LanEndpointHelpers.isPhoneHotspotLink(routeHost: "8.8.8.8", wifiGateway: "8.8.8.8"))
+    }
+
     @Test func ranksLocalPrivateInterfacesPreferringWifiAndSupportingTetherBridge() {
         let ranked = LanEndpointHelpers.selectPreferredLocalInterfaces(
             interfaces: [

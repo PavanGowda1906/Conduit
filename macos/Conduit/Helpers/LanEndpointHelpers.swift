@@ -86,9 +86,14 @@ public enum LanEndpointHelpers {
     /// 1. Verified Bonjour/mDNS resolved endpoints (IPv4 preferred before IPv6)
     /// 2. Persisted `lastKnownHost`
     /// 3. Current Wi-Fi default gateway IPv4 ONLY when paired and no Bonjour peer answered.
+    /// Bonjour answers, then the addresses the phone reported over the authenticated session
+    /// (`sys.lan`), then the last host that worked, then (only without Bonjour) the Wi-Fi
+    /// gateway. Every entry is validated and deduplicated; each is only a dial candidate that
+    /// still has to pass the paired handshake.
     public static func buildCandidates(
         isPaired: Bool,
         bonjourEndpoints: [EndpointCandidate],
+        reportedEndpoints: [EndpointCandidate] = [],
         lastKnownHost: String?,
         wifiGatewayHost: String?,
         defaultPort: UInt16 = 27777,
@@ -118,6 +123,10 @@ public enum LanEndpointHelpers {
             appendIfValid(ep.host, ep.port)
         }
 
+        for ep in reportedEndpoints {
+            appendIfValid(ep.host, ep.port)
+        }
+
         if let lastKnownHost {
             appendIfValid(lastKnownHost, defaultPort)
         }
@@ -127,6 +136,15 @@ public enum LanEndpointHelpers {
         }
 
         return result
+    }
+
+    /// The tunnel runs to the Mac's own Wi-Fi default gateway, which means this Mac is on the
+    /// phone's Mobile Hotspot (on a router network the gateway is the router, not the phone).
+    public static func isPhoneHotspotLink(routeHost: String?, wifiGateway: String?) -> Bool {
+        guard let route = routeHost?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let gateway = wifiGateway?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !route.isEmpty, isAllowedPeerHost(route, allowLoopback: false) else { return false }
+        return route == gateway
     }
 
     /// An active local interface name + RFC 1918 IPv4 address suitable for hosting QR pairing.
