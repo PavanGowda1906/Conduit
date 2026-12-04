@@ -21,6 +21,9 @@ final class AppEnvironment: ObservableObject {
     let scrcpy: ScrcpySessionManager
     let pcMode: PcModeController
     let camera: CameraController
+    /// Not forwarded into `objectWillChange`: its 1 s tick only re-renders views observing it.
+    /// Phase changes reach the rest of the UI through `notifyChanged()`.
+    let cameraRecording: CameraRecordingController
     let appCatalog: AppCatalogStore
     let fileBrowser: FileBrowserStore
     let theme: PixelThemeStore
@@ -49,6 +52,7 @@ final class AppEnvironment: ObservableObject {
          scrcpy: ScrcpySessionManager,
          pcMode: PcModeController,
          camera: CameraController,
+         cameraRecording: CameraRecordingController,
          appCatalog: AppCatalogStore,
          fileBrowser: FileBrowserStore,
          theme: PixelThemeStore) {
@@ -66,6 +70,7 @@ final class AppEnvironment: ObservableObject {
         self.scrcpy = scrcpy
         self.pcMode = pcMode
         self.camera = camera
+        self.cameraRecording = cameraRecording
         self.appCatalog = appCatalog
         self.fileBrowser = fileBrowser
         self.theme = theme
@@ -91,6 +96,7 @@ final class AppEnvironment: ObservableObject {
         wirelessScrcpyCancellable = wirelessScrcpy.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        cameraRecording.canRecord = { [weak self] in self?.canRecordCamera ?? false }
     }
 
     /// USB scrcpy, then stock scrcpy through the encrypted Wi-Fi bridge, then the encrypted
@@ -110,6 +116,10 @@ final class AppEnvironment: ObservableObject {
 
     var isMirroring: Bool { scrcpy.isRunning(.screen) || wireless.isActive(.mirror) }
     var isCameraRunning: Bool { camera.isRunning || wireless.isActive(.camera) }
+
+    /// Camera recording runs scrcpy `--record` (USB or Wireless scrcpy). The encrypted H.264
+    /// fallback camera has no recorder, and it holds the phone camera while it runs.
+    var canRecordCamera: Bool { streamRoute.isScrcpy && !wireless.isActive(.camera) }
 
     /// Mirror Screen: stops whatever runs, otherwise starts on the current route.
     func toggleMirror(_ config: ScrcpyConfig) {

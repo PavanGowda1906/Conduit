@@ -2,6 +2,15 @@
 # Builds a scrcpy 5.0.1 client with runtime display-rotation signals (SIGUSR1/SIGUSR2)
 # and stages it, plus the matching server jar, under macos/.build/scrcpy/.
 #
+# A second patch fixes camera + microphone recordings on phones whose camera stamps frames
+# with CLOCK_BOOTTIME (timestampSource REALTIME) while audio uses CLOCK_MONOTONIC: without it
+# the video track starts hours into the file (the phone's total deep-sleep time).
+#
+# A third patch raises the adb-reverse listen backlog from 1 to 3. macOS refuses a loopback
+# connection once the backlog is full, so a session with video, audio and control (three
+# sockets) failed with "Server connection failed" whenever adb connected them faster than
+# scrcpy accepted them.
+#
 # scripts/run-macos.sh copies both into Conduit.app/Contents/Resources so the camera
 # preview can rotate in place instead of closing and reopening the scrcpy window.
 set -euo pipefail
@@ -9,7 +18,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/macos/.build/scrcpy"
 SRC="$ROOT/macos/.build/scrcpy-src"
-PATCH="$ROOT/scripts/scrcpy-runtime-rotation.patch"
+PATCHES=(
+  "$ROOT/scripts/scrcpy-runtime-rotation.patch"
+  "$ROOT/scripts/scrcpy-camera-record-clock.patch"
+  "$ROOT/scripts/scrcpy-tunnel-backlog.patch"
+)
 VERSION="v5.0.1"
 
 warn() { echo "warning: $*" >&2; }
@@ -36,10 +49,12 @@ if [ ! -d "$SRC/.git" ] || [ "$(git -C "$SRC" describe --tags --always 2>/dev/nu
 fi
 
 git -C "$SRC" checkout -- .
-if ! git -C "$SRC" apply "$PATCH"; then
-  echo "error: could not apply $PATCH" >&2
-  exit 1
-fi
+for PATCH in "${PATCHES[@]}"; do
+  if ! git -C "$SRC" apply "$PATCH"; then
+    echo "error: could not apply $PATCH" >&2
+    exit 1
+  fi
+done
 
 echo "== scrcpy runtime-rotation client"
 rm -rf "$SRC/build-conduit"

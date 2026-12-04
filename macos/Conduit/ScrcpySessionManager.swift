@@ -161,7 +161,23 @@ final class ScrcpySessionManager {
     private struct Session {
         let process: ScrcpyProcess
         var stopping = false
+        /// Launched with `--record`: every stop path finalizes the file first (SIGINT).
+        var isRecording = false
     }
+
+    /// How a session stopped by `stopAndWait` ended.
+    enum StopOutcome: Equatable, Sendable {
+        /// Nothing ran under the key.
+        case notRunning
+        /// scrcpy exited on SIGINT or SIGTERM, so a recording was finalized.
+        case exited
+        /// It needed SIGKILL; a recording may be unplayable (MP4) or cut short (MKV).
+        case killed
+    }
+
+    /// Time a recording gets after SIGINT to flush the muxer and write the MP4 index (`moov`)
+    /// before SIGTERM, then SIGKILL. The bundled client on the V2437 needs about 0.5 s.
+    static let recordingFinalizeTimeout: Duration = .seconds(3)
 
     private var sessions: [ScrcpySessionKey: Session] = [:]
     /// Keys whose process is being spawned; `true` once a stop was requested meanwhile.
@@ -307,12 +323,13 @@ final class ScrcpySessionManager {
             throw error
         }
         let cancelled = launching.removeValue(forKey: key) ?? false
-        sessions[key] = Session(process: proc, stopping: cancelled)
+        let recording = config.recordPath != nil
+        sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording)
         // The display line may already have been scanned before the session was registered.
         if !cancelled, let info = proc.displayWatcher.display { displayReported(key, proc, info) }
         // A stop request arrived while spawning: honour it now.
         if cancelled {
-            proc.process.terminate()
+            if recording { finalizeInBackground(proc) } else { proc.process.terminate() }
         } else {
             let pid = proc.pid
             Task { @MainActor in
@@ -329,7 +346,7 @@ final class ScrcpySessionManager {
         onChange?()
     }
 
-    /// Sends SIGTERM and returns without waiting.
+    /// Sends SIGTERM (SIGINT first for a recording, see `stopAndWait`) and returns without waiting.
     func stop(_ key: ScrcpySessionKey) {
         displayHandlers[key] = nil
         if launching[key] != nil {
@@ -340,13 +357,19 @@ final class ScrcpySessionManager {
         guard var s = sessions[key], !s.stopping else { return }
         s.stopping = true
         sessions[key] = s
-        if s.process.process.isRunning { s.process.process.terminate() }
+        if s.process.process.isRunning {
+            if s.isRecording { finalizeInBackground(s.process) } else { s.process.process.terminate() }
+        }
         onChange?()
     }
 
-    /// Sends SIGTERM and returns only after the process has actually exited (SIGKILL after
-    /// `timeout`), plus a short settle delay. Use before relaunching the same camera.
-    func stopAndWait(sessionKey key: ScrcpySessionKey, timeout: Duration = .seconds(2)) async {
+    /// Stops the session and returns only after the process has actually exited, plus a short
+    /// settle delay. Use before relaunching the same camera.
+    /// - Plain sessions: SIGTERM, then SIGKILL after `timeout`.
+    /// - Recording sessions: SIGINT, so scrcpy finalizes the file (`recordingFinalizeTimeout`),
+    ///   then SIGTERM for 1 s, then SIGKILL.
+    @discardableResult
+    func stopAndWait(sessionKey key: ScrcpySessionKey, timeout: Duration = .seconds(2)) async -> StopOutcome {
         displayHandlers[key] = nil
         if launching[key] != nil {
             launching[key] = true
@@ -355,30 +378,54 @@ final class ScrcpySessionManager {
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
-        guard var s = sessions[key] else { return }
+        guard var s = sessions[key] else { return .notRunning }
         let proc = s.process
         if !s.stopping {
             s.stopping = true
             sessions[key] = s
             onChange?()
         }
-        if proc.process.isRunning { proc.process.terminate() }
-        if await !proc.exit.wait(timeout: timeout) {
-            if proc.exit.exitStatus == nil { kill(proc.pid, SIGKILL) }
-            _ = await proc.exit.wait(timeout: .seconds(1))
-        }
+        let outcome = await Self.end(proc, recording: s.isRecording, timeout: timeout)
         try? await Task.sleep(for: Self.settleDelay)
         if sessions[key]?.process === proc { sessions[key] = nil }
         onChange?()
+        return outcome
     }
 
     func stopAll() {
         for key in Array(sessions.keys) + Array(launching.keys) { stop(key) }
     }
 
-    /// Synchronous best effort for app termination: SIGTERM every child.
+    /// Synchronous best effort: SIGTERM every child, SIGINT for recordings (scrcpy finalizes
+    /// the file on its own). App termination first waits for recordings to finish instead
+    /// (`CameraRecordingController.finishForTermination`).
     func terminateAllNow() {
-        for s in sessions.values where s.process.process.isRunning { s.process.process.terminate() }
+        for s in sessions.values where s.process.process.isRunning {
+            if s.isRecording { kill(s.process.pid, SIGINT) } else { s.process.process.terminate() }
+        }
+    }
+
+    private func finalizeInBackground(_ proc: ScrcpyProcess) {
+        Task.detached { _ = await Self.end(proc, recording: true, timeout: .seconds(2)) }
+    }
+
+    /// Signals `proc` until it exits; see `stopAndWait`.
+    nonisolated private static func end(_ proc: ScrcpyProcess, recording: Bool, timeout: Duration) async -> StopOutcome {
+        guard proc.exit.exitStatus == nil else { return .exited }
+        if recording {
+            // scrcpy's Ctrl+C: stops the recorder, writes the trailer (the MP4 `moov` index), exits.
+            if proc.process.isRunning { kill(proc.pid, SIGINT) }
+            if await proc.exit.wait(timeout: recordingFinalizeTimeout) { return .exited }
+            // SIGTERM also reaches SDL's quit handler: one more clean chance.
+            if proc.exit.exitStatus == nil { kill(proc.pid, SIGTERM) }
+            if await proc.exit.wait(timeout: .seconds(1)) { return .exited }
+        } else {
+            if proc.process.isRunning { proc.process.terminate() }
+            if await proc.exit.wait(timeout: timeout) { return .exited }
+        }
+        if proc.exit.exitStatus == nil { kill(proc.pid, SIGKILL) }
+        _ = await proc.exit.wait(timeout: .seconds(1))
+        return .killed
     }
 
     private func displayReported(_ key: ScrcpySessionKey, _ proc: ScrcpyProcess, _ info: VirtualDisplayInfo) {

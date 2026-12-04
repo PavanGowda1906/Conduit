@@ -81,7 +81,8 @@ import Testing
             #expect(ShortcutDefaults.combo(for: action)?.displayString == display, "\(action)")
         }
         let unassigned: [ShortcutAction] = [
-            .toggleWorkspace, .toggleCamera, .togglePcMode, .toggleClipboardSync, .toggleMount, .takeScreenshot,
+            .toggleWorkspace, .toggleCamera, .toggleCameraRecording, .togglePcMode, .toggleClipboardSync, .toggleMount,
+            .takeScreenshot,
             .togglePhoneScreenOff, .toggleWifi, .toggleMobileData, .toggleBluetooth, .toggleDoNotDisturb,
             .cycleRinger, .toggleLocation,
         ]
@@ -125,6 +126,25 @@ import Testing
         #expect(ShortcutAction.toggleMirror.matches(query: "⌘m", combo: KeyCombo(KeyCode.m, .command)))
         #expect(ShortcutAction.toggleCamera.matches(query: "unassigned", combo: nil))
         #expect(ShortcutAction.toggleCamera.matches(query: "  ", combo: nil))
+    }
+
+    @Test func toggleCameraRecordingIsAnUnassignedAppAction() throws {
+        let action = ShortcutAction.toggleCameraRecording
+        #expect(action.rawValue == "action.cameraRecording")
+        #expect(ShortcutAction(rawValue: "action.cameraRecording") == action)
+        #expect(action.scope == .appActions)
+        #expect(action.title == "Toggle Camera Recording")
+        #expect(action.icon == "fiber_manual_record")
+        #expect(ShortcutDefaults.combo(for: action) == nil)
+        // Listed right after Toggle Phone Camera in Actions & Toggles.
+        let actions = ShortcutAction.actions(in: .appActions)
+        let camera = try #require(actions.firstIndex(of: .toggleCamera))
+        #expect(actions[camera + 1] == action)
+        #expect(ShortcutAction(hotkeyId: action.hotkeyId) == action)
+        for query in ["record", "camera recording", "video", "actions toggles", "unassigned"] {
+            #expect(action.matches(query: query, combo: nil), "\(query)")
+        }
+        #expect(!action.matches(query: "mirror", combo: nil))
     }
 
     @Test func scopeOverlapIsSymmetric() {
@@ -255,6 +275,23 @@ import Testing
         let reloaded = ShortcutStore(defaults: defaults)
         #expect(reloaded.combo(for: .toggleCamera) == cmdShiftK)
         #expect(reloaded.combo(for: .toggleMirror) == KeyCombo(KeyCode.m, .command))
+    }
+
+    @Test func cameraRecordingCanBeBoundAndConflictsWithOtherAppShortcuts() throws {
+        let (defaults, name) = makeDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        let store = ShortcutStore(defaults: defaults)
+        #expect(store.combo(for: .toggleCameraRecording) == nil)
+
+        let ctrlOptCmdR = KeyCombo(KeyCode.r, [.control, .option, .command])
+        #expect(store.assign(ctrlOptCmdR, to: .toggleCameraRecording) == .saved)
+        #expect(ShortcutStore(defaults: defaults).combo(for: .toggleCameraRecording) == ctrlOptCmdR)
+        let bindings = try #require(try storedJSON(defaults)?["bindings"] as? [String: Any])
+        #expect(bindings["action.cameraRecording"] != nil)
+
+        // ⌘M is Toggle Mirror's: the same menu bar, so it is a conflict.
+        #expect(store.assign(KeyCombo(KeyCode.m, .command), to: .toggleCameraRecording) == .conflict([.toggleMirror]))
+        #expect(store.combo(for: .toggleCameraRecording) == ctrlOptCmdR)
     }
 
     @Test func assigningTheDefaultAgainRemovesTheOverride() throws {

@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let scrcpy = ScrcpySessionManager()
     private lazy var pcMode = PcModeController(scrcpy: scrcpy)
     private lazy var camera = CameraController(manager: scrcpy)
+    private lazy var cameraRecording = CameraRecordingController(camera: camera)
     private let appCatalog = AppCatalogStore()
     private let fileBrowser = FileBrowserStore()
     private lazy var pairing = PairingController(tunnel: model) { [weak self] in
@@ -43,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         scrcpy: scrcpy,
         pcMode: pcMode,
         camera: camera,
+        cameraRecording: cameraRecording,
         appCatalog: appCatalog,
         fileBrowser: fileBrowser,
         theme: PixelThemeStore.shared
@@ -91,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var pcModeItem = makeItem("PC Mode", #selector(togglePCMode))
     private lazy var wirelessScrcpyItem = makeItem("Arm Wireless scrcpy (via USB)", #selector(toggleWirelessScrcpyArm))
     private lazy var cameraItem = makeItem("Phone Camera", #selector(toggleCamera))
+    private lazy var cameraRecordItem = makeItem("Record Phone Camera", #selector(toggleCameraRecording))
     private lazy var ringItem = makeItem("Ring Phone", #selector(toggleRing))
 
     private lazy var autoSyncItem = makeItem("Auto-Sync Clipboard", #selector(toggleAutoSync))
@@ -120,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(mirrorItem)
         menu.addItem(pcModeItem)
         menu.addItem(cameraItem)
+        menu.addItem(cameraRecordItem)
         menu.addItem(wirelessScrcpyItem)
         menu.addItem(ringItem)
         menu.addItem(.separator())
@@ -139,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         shortcuts.bind(mirrorItem, to: .toggleMirror)
         shortcuts.bind(pcModeItem, to: .togglePcMode)
         shortcuts.bind(cameraItem, to: .toggleCamera)
+        shortcuts.bind(cameraRecordItem, to: .toggleCameraRecording)
         shortcuts.bind(autoSyncItem, to: .toggleClipboardSync)
 
         hideSensitiveItem.toolTip = "Hide content from banking, wallet, authenticator, and password-manager apps."
@@ -146,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         wirelessScrcpyItem.toolTip = "Stock scrcpy over Wi-Fi through the encrypted bridge. Arming needs the cable once; disarming works without it."
         screenshotHandoffItem.toolTip = "Shows a floating preview when you take a photo or screenshot on the phone."
         screenshotAutoCopyItem.toolTip = "Copies each new phone photo or screenshot to the Mac clipboard automatically."
+        cameraRecordItem.toolTip = "Records the phone camera to a file on this Mac (Mirror & Camera sets the folder, format and audio)."
 
         model.onChange = { [weak self] in
             guard let self else { return }
@@ -233,6 +239,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         mounts.onChange = { [weak self] in self?.storeDidChange() }
         mounts.deviceName = { [weak self] in self?.model.deviceModel }
         camera.onChange = { [weak self] in self?.storeDidChange() }
+        cameraRecording.onChange = { [weak self] in self?.storeDidChange() }
+        // Only the menu item follows the 1 s tick; the card observes the controller itself.
+        cameraRecording.onTick = { [weak self] in self?.refreshCameraRecordItem() }
         scrcpy.onChange = { [weak self] in
             guard let self else { return }
             self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions)
@@ -281,6 +290,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             workspaceController.show()
         }
         return true
+    }
+
+    /// A camera recording is finalized (SIGINT, then checked) before Conduit quits: scrcpy logs to
+    /// Conduit's pipes, so it must not outlive them mid-recording.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard cameraRecording.isActive else { return .terminateNow }
+        Task { @MainActor in
+            await self.cameraRecording.finishForTermination()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -339,7 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             [.toggleWorkspace],
         ]))
         mainMenu.addItem(shortcutMenu("Phone", [
-            [.toggleMirror, .toggleCamera, .togglePcMode],
+            [.toggleMirror, .toggleCamera, .toggleCameraRecording, .togglePcMode],
             [.toggleMount, .toggleClipboardSync, .takeScreenshot, .togglePhoneScreenOff],
             [.toggleWifi, .toggleMobileData, .toggleBluetooth, .toggleDoNotDisturb, .cycleRinger, .toggleLocation],
         ]))
@@ -424,6 +444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 ? "Close Phone adb Port (adb usb)"
                 : wirelessScrcpy.needsRearm ? "Re-arm Wireless scrcpy (via USB)" : "Arm Wireless scrcpy (via USB)"
         cameraItem.title = environment.isCameraRunning ? "Stop Phone Camera" : "Phone Camera"
+        refreshCameraRecordItem()
         ringItem.title = telemetry.isRinging ? "Stop Ringing Phone" : "Ring Phone"
 
         autoSyncItem.state = clipboard.autoSyncEnabled ? .on : .off
@@ -433,10 +454,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         hideSensitiveItem.state = notifications.hideSensitiveApps ? .on : .off
     }
 
+    /// Live recording state in the status menu: `● Stop Camera Recording · 01:23 · 12.4 MB`.
+    private func refreshCameraRecordItem() {
+        let r = cameraRecording
+        switch r.phase {
+        case .idle:
+            cameraRecordItem.title = "Record Phone Camera"
+        case .starting:
+            cameraRecordItem.title = "Starting Camera Recording…"
+        case .recording:
+            cameraRecordItem.title = "● Stop Camera Recording · \(CameraRecordingPlanner.formatElapsed(r.elapsed))"
+                + " · \(CameraRecordingPlanner.formatLiveSize(r.liveBytes))"
+        case .finalizing:
+            cameraRecordItem.title = "Saving Camera Recording…"
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(performShortcut(_:)):
             guard let id = item.representedObject as? String, let action = ShortcutAction(rawValue: id) else { return false }
+            if action == .toggleCameraRecording {
+                item.state = cameraRecording.isActive ? .on : .off
+            }
             return shortcuts.canPerform(action)
         case #selector(toggleMount):
             return !mounts.isBusy && (mounts.mountedURL != nil || model.state == .active)
@@ -450,6 +490,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return wirelessScrcpy.isArmed || wirelessScrcpy.portMayBeOpen ? wirelessScrcpy.canDisarm : wirelessScrcpy.canArm
         case #selector(toggleCamera):
             return environment.isCameraRunning || Self.routeUsable(environment.streamRoute)
+        case #selector(toggleCameraRecording):
+            return cameraRecording.canToggle
         case #selector(pairViaQR):
             return true
         case #selector(pairViaCode):
@@ -581,6 +623,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func toggleCamera() {
         environment.toggleCamera()
+    }
+
+    @objc private func toggleCameraRecording() {
+        cameraRecording.toggle()
     }
 
     @objc private func toggleWirelessScrcpyArm() {

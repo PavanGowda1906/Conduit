@@ -248,6 +248,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     // Actions & Toggles
     case toggleMirror = "action.mirror"
     case toggleCamera = "action.camera"
+    case toggleCameraRecording = "action.cameraRecording"
     case togglePcMode = "action.pcMode"
     case toggleClipboardSync = "action.clipboardSync"
     case toggleMount = "action.mount"
@@ -299,9 +300,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showHome, .showFiles, .showApps, .showAlerts, .showMirror, .showSettings, .openSettings,
              .focusSearch, .toggleWorkspace, .refreshView:
             return .appNavigation
-        case .toggleMirror, .toggleCamera, .togglePcMode, .toggleClipboardSync, .toggleMount, .takeScreenshot,
-             .togglePhoneScreenOff, .toggleWifi, .toggleMobileData, .toggleBluetooth, .toggleDoNotDisturb,
-             .cycleRinger, .toggleLocation:
+        case .toggleMirror, .toggleCamera, .toggleCameraRecording, .togglePcMode, .toggleClipboardSync, .toggleMount,
+             .takeScreenshot, .togglePhoneScreenOff, .toggleWifi, .toggleMobileData, .toggleBluetooth,
+             .toggleDoNotDisturb, .cycleRinger, .toggleLocation:
             return .appActions
         case .mirrorBack, .mirrorHome, .mirrorRecents, .mirrorVolumeUp, .mirrorVolumeDown, .mirrorScreenOff,
              .mirrorScreenshot, .mirrorRotate, .mirrorStop:
@@ -327,6 +328,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .refreshView: return "Refresh Current View"
         case .toggleMirror: return "Toggle Mirror"
         case .toggleCamera: return "Toggle Phone Camera"
+        case .toggleCameraRecording: return "Toggle Camera Recording"
         case .togglePcMode: return "Toggle PC Mode"
         case .toggleClipboardSync: return "Toggle Clipboard Sync"
         case .toggleMount: return "Mount / Unmount in Finder"
@@ -383,6 +385,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .refreshView: return "refresh"
         case .toggleMirror: return "screen_share"
         case .toggleCamera: return "videocam"
+        case .toggleCameraRecording: return "fiber_manual_record"
         case .togglePcMode: return "desktop_windows"
         case .toggleClipboardSync: return "content_paste"
         case .toggleMount: return "folder_shared"
@@ -425,6 +428,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .openSettings: return ["preferences"]
         case .toggleWorkspace: return ["window", "open"]
         case .toggleMirror: return ["scrcpy", "screen"]
+        case .toggleCameraRecording: return ["record", "video", "capture", "webcam"]
         case .toggleMount: return ["finder", "webdav", "storage"]
         case .toggleClipboardSync: return ["copy", "paste"]
         case .mirrorRecents, .pcOverview: return ["app switch", "recent apps"]

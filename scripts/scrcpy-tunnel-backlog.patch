@@ -1,0 +1,13 @@
+diff --git a/app/src/adb/adb_tunnel.c b/app/src/adb/adb_tunnel.c
+index 43e80e1..432128d 100644
+--- a/app/src/adb/adb_tunnel.c
++++ b/app/src/adb/adb_tunnel.c
+@@ -9,7 +9,7 @@
+ 
+ static bool
+ listen_on_port(struct sc_intr *intr, sc_socket socket, uint16_t port) {
+-    return net_listen_intr(intr, socket, IPV4_LOCALHOST, port, 1);
++    return net_listen_intr(intr, socket, IPV4_LOCALHOST, port, 3);
+ }
+ 
+ static bool

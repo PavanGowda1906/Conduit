@@ -221,6 +221,17 @@ public enum ScrcpyCameraAspectRatio: Equatable, Sendable {
     public static let sixteenByNine = ScrcpyCameraAspectRatio.ratio(width: 16, height: 9)
 }
 
+/// `--record-format` for a camera recording. MKV stays playable if the recording is cut off.
+public enum ScrcpyRecordFormat: String, Sendable, CaseIterable {
+    case mp4
+    case mkv
+
+    /// The format a `.mp4` / `.mkv` path implies (case-insensitive), nil for anything else.
+    public init?(pathExtension: String) {
+        self.init(rawValue: pathExtension.lowercased())
+    }
+}
+
 public struct ScrcpyCameraOptions: Equatable, Sendable {
     public var facing: ScrcpyCameraFacing
     public var aspectRatio: ScrcpyCameraAspectRatio?
@@ -233,12 +244,20 @@ public struct ScrcpyCameraOptions: Equatable, Sendable {
     /// `--capture-orientation` value: "0", "90", "180" or "270".
     public var captureOrientation: String
     public var renderDriver: ScrcpyRenderDriver
-    /// Off by default: with a camera source scrcpy captures the phone microphone.
+    /// Plays the phone microphone on the Mac. Off by default.
     public var audioEnabled: Bool
+    /// Absolute `.mp4` / `.mkv` path for `--record`; nil previews without recording.
+    public var recordPath: String?
+    /// `--record-format`; nil lets scrcpy pick from the extension. Must match the extension.
+    public var recordFormat: ScrcpyRecordFormat?
+    /// Records the phone microphone with the video (`--audio-source=mic`). Only read while
+    /// recording; a recording without it is video only.
+    public var recordAudio: Bool
 
     public init(facing: ScrcpyCameraFacing = .back, aspectRatio: ScrcpyCameraAspectRatio? = nil, maxSize: Int? = nil,
                 zoom: Double? = nil, torch: Bool = false, captureOrientation: String = "0",
-                renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = false) {
+                renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = false,
+                recordPath: String? = nil, recordFormat: ScrcpyRecordFormat? = nil, recordAudio: Bool = false) {
         self.facing = facing
         self.aspectRatio = aspectRatio
         self.maxSize = maxSize
@@ -247,6 +266,26 @@ public struct ScrcpyCameraOptions: Equatable, Sendable {
         self.captureOrientation = captureOrientation
         self.renderDriver = renderDriver
         self.audioEnabled = audioEnabled
+        self.recordPath = recordPath
+        self.recordFormat = recordFormat
+        self.recordAudio = recordAudio
+    }
+
+    public var isRecording: Bool { recordPath != nil }
+
+    /// The microphone is captured: for the recording while one runs, else for playback.
+    public var capturesAudio: Bool { isRecording ? recordAudio : audioEnabled }
+
+    /// The captured microphone is also played on the Mac.
+    public var playsAudio: Bool { capturesAudio && audioEnabled }
+
+    /// The same camera settings without any recording fields.
+    public var previewOnly: ScrcpyCameraOptions {
+        var o = self
+        o.recordPath = nil
+        o.recordFormat = nil
+        o.recordAudio = false
+        return o
     }
 }
 
@@ -315,6 +354,15 @@ public struct ScrcpyConfig: Equatable, Sendable {
         self.serial = serial
         self.windowTitle = windowTitle
         self.wifiTuning = wifiTuning
+    }
+
+    /// The `--record` file of a screen or camera session, nil when it does not record.
+    public var recordPath: String? {
+        switch mode {
+        case .screen(let o): return o.recordPath
+        case .camera(let o): return o.recordPath
+        case .desktop, .appWindow: return nil
+        }
     }
 
     /// Bridge defaults: the jitter buffer and HID keyboard, and a gentler picture on the default

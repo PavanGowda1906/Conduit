@@ -10,12 +10,37 @@ import ConduitScrcpy
 /// bundled client is unavailable it falls back to relaunching scrcpy with a new
 /// `--capture-orientation`. Watching is switched off as soon as the preview ends, the mode goes
 /// manual, or the tunnel drops (the phone stops it on its side too).
+///
+/// Recording relaunches the same process with `--record` (`beginRecording`). Lens, size, zoom,
+/// torch and capture orientation are pinned while it records, so nothing relaunches mid-take;
+/// Auto orientation keeps the window upright with runtime rotation, while the file keeps the
+/// orientation the take started with. Every stop path finalizes the file (SIGINT, see
+/// `ScrcpySessionManager.stopAndWait`).
 @MainActor
 final class CameraController {
     enum OrientationMode: Equatable {
         case auto
         /// "0", "90", "180" or "270".
         case manual(String)
+    }
+
+    /// The file a recording writes, its container and whether the phone mic is included.
+    struct RecordingTarget: Equatable, Sendable {
+        let url: URL
+        let format: ScrcpyRecordFormat
+        let includeMicrophone: Bool
+    }
+
+    /// How a recording's scrcpy process ended.
+    enum RecordingEnd: Equatable {
+        /// Conduit stopped it (Stop Recording, Stop Camera, quit).
+        case stopped(ScrcpySessionManager.StopOutcome)
+        /// scrcpy exited on its own: window closed, phone unplugged, or an error.
+        case exited(status: Int32, message: String?)
+        /// scrcpy could not be launched for it.
+        case failed(String)
+        /// It was stopped before scrcpy was launched for it.
+        case cancelled
     }
 
     private(set) var isRunning = false
@@ -26,6 +51,23 @@ final class CameraController {
     var zoom: Double? { didSet { optionsChanged() } }
     var torch = false { didSet { optionsChanged() } }
     var onChange: (() -> Void)?
+    /// The scrcpy process recording to the target is running.
+    var onRecordingStarted: ((RecordingTarget) -> Void)?
+    /// Once per target passed to `beginRecording`, after its process is gone (or never started).
+    var onRecordingEnded: ((RecordingTarget, RecordingEnd) -> Void)?
+
+    /// Recording asked for: the next (re)launch records to it.
+    private(set) var recording: RecordingTarget?
+    /// The recording the running scrcpy process writes.
+    private var activeRecording: RecordingTarget?
+    /// The recording a launch in flight writes.
+    private var launchingRecording: RecordingTarget?
+    /// Camera options the running recording was launched with; changes made meanwhile wait for
+    /// the take to end instead of relaunching scrcpy (which would end the file).
+    private var recordingBase: ScrcpyCameraOptions?
+
+    /// Lens and orientation changes are refused while a recording is asked for or running.
+    var isRecordingLocked: Bool { recording != nil || activeRecording != nil }
 
     private let manager: ScrcpySessionManager
     private var client: ConduitClient?
@@ -111,6 +153,7 @@ final class CameraController {
         orientationDebounceTask?.cancel()
         isRunning = false
         statusLine = ""
+        dropRecordingRequest()
         onChange?()
         Task {
             await disableWatch()
@@ -123,7 +166,7 @@ final class CameraController {
     }
 
     func setFacing(_ next: ScrcpyCameraFacing) {
-        guard next != facing else { return }
+        guard next != facing, !isRecordingLocked else { return }
         if let s = sensors, !(next == .front ? s.hasFront : s.hasBack) {
             statusLine = "This phone has no \(next.rawValue) camera"
             onChange?()
@@ -139,7 +182,8 @@ final class CameraController {
 
     func setOrientationMode(_ mode: OrientationMode) {
         if case .manual(let v) = mode, !ScrcpyCommandBuilder.captureOrientations.contains(v) { return }
-        guard mode != orientationMode else { return }
+        // Its relaunch would end the recording.
+        guard mode != orientationMode, !isRecordingLocked else { return }
         orientationMode = mode
         onChange?()
         guard isRunning else { return }
@@ -154,12 +198,59 @@ final class CameraController {
         }
     }
 
+    // MARK: Recording
+
+    /// Records to `target`. A running preview is relaunched with `--record`, keeping lens, size,
+    /// zoom and torch, with an orientation that is upright right now; an idle camera starts
+    /// recording directly.
+    func beginRecording(_ target: RecordingTarget) {
+        guard recording == nil, activeRecording == nil, launchingRecording == nil else { return }
+        recording = target
+        recordingBase = nil
+        onChange?()
+        if isRunning { scheduleReconcile() } else { start() }
+    }
+
+    /// Ends the recording: the file is finalized, then the plain preview relaunches
+    /// (`resumePreview`) or the camera stops.
+    func endRecording(resumePreview: Bool) {
+        guard recording != nil else { return }
+        dropRecordingRequest()
+        if resumePreview {
+            onChange?()
+            scheduleReconcile()
+        } else {
+            stop()
+        }
+    }
+
+    /// Clears the request. If scrcpy never launched for it, reports it as cancelled right away;
+    /// otherwise stopping (or the exit of) its process reports how it ended.
+    private func dropRecordingRequest() {
+        guard let target = recording else { return }
+        recording = nil
+        recordingBase = nil
+        if activeRecording != target && launchingRecording != target {
+            onRecordingEnded?(target, .cancelled)
+        }
+    }
+
     /// The camera scrcpy process ended on its own (window closed, device gone, camera error).
     func sessionEnded(status: Int32, message: String?) {
         launched = nil
         displaySteps = 0
+        if let ended = activeRecording {
+            // scrcpy finalizes the file itself on window close and on a lost device.
+            activeRecording = nil
+            if recording == ended {
+                recording = nil
+                recordingBase = nil
+            }
+            onRecordingEnded?(ended, .exited(status: status, message: message))
+        }
         guard isRunning else { return }
         isRunning = false
+        dropRecordingRequest()
         statusLine = status == 0 ? "" : "Phone camera stopped: \(message ?? "scrcpy exited with status \(status)")"
         onChange?()
         Task { await disableWatch() }
@@ -226,7 +317,18 @@ final class CameraController {
         if isRunning { scheduleReconcile() }
     }
 
+    /// The preview options, pinned to `recordingBase` while recording, plus the recording fields.
     private func desiredOptions() -> ScrcpyCameraOptions {
+        var o = recordingBase ?? previewOptions()
+        if let r = recording {
+            o.recordPath = r.url.path
+            o.recordFormat = r.format
+            o.recordAudio = r.includeMicrophone
+        }
+        return o
+    }
+
+    private func previewOptions() -> ScrcpyCameraOptions {
         let orientation: String
         switch orientationMode {
         case .manual(let v):
@@ -284,7 +386,7 @@ final class CameraController {
                 if want != nil {
                     if manager.isRunning(.camera) {
                         applyDisplayRotationIfNeeded()
-                        if statusLine.hasPrefix("Starting") || statusLine.hasPrefix("Rotating") {
+                        if statusLine.hasPrefix("Starting") || statusLine.hasPrefix("Rotating") || statusLine.hasPrefix("Saving") {
                             statusLine = ""
                             onChange?()
                         }
@@ -296,23 +398,58 @@ final class CameraController {
             }
 
             if launched != nil || manager.isRunning(.camera) {
-                if want != nil {
-                    statusLine = "Rotating phone camera…"
+                if let want {
+                    if launched?.isRecording == true && !want.isRecording {
+                        statusLine = "Saving recording…"
+                    } else if want.isRecording && launched?.isRecording != true {
+                        statusLine = "Starting recording…"
+                    } else {
+                        statusLine = "Rotating phone camera…"
+                    }
                     onChange?()
                 }
                 // Wait for the real exit so the phone camera is free (no CAMERA_IN_USE on relaunch).
-                await manager.stopAndWait(sessionKey: .camera)
+                // A recording gets SIGINT first, so its file is finalized before the relaunch.
+                let ending = activeRecording
+                let outcome = await manager.stopAndWait(sessionKey: .camera)
                 launched = nil
                 displaySteps = 0
+                if let ending, activeRecording == ending {
+                    activeRecording = nil
+                    onRecordingEnded?(ending, .stopped(outcome))
+                }
+                // The request may have changed while stopping (Stop Recording right after
+                // Record): decide again instead of launching what was wanted before.
+                continue
             }
             guard let want, isRunning else { continue }
+            let target = want.isRecording ? recording : nil
+            launchingRecording = target
             do {
                 try await manager.start(.camera, config: ScrcpyConfig(mode: .camera(want), windowTitle: "Conduit — Phone Camera"))
+                launchingRecording = nil
                 launched = want
                 displaySteps = 0
+                if let target {
+                    activeRecording = target
+                    // Still wanted: pin the options. Otherwise the next pass stops it and reports the end.
+                    if recording == target {
+                        recordingBase = want.previewOnly
+                        onRecordingStarted?(target)
+                    }
+                }
                 applyDisplayRotationIfNeeded()
             } catch {
+                launchingRecording = nil
+                if let target {
+                    if recording == target {
+                        recording = nil
+                        recordingBase = nil
+                    }
+                    onRecordingEnded?(target, .failed(error.localizedDescription))
+                }
                 isRunning = false
+                dropRecordingRequest()
                 statusLine = error.localizedDescription
                 onChange?()
                 await disableWatch()

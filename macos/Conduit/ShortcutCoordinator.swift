@@ -127,6 +127,7 @@ final class ShortcutCoordinator {
         switch action {
         case .toggleMirror: return env.isMirroring || Self.routeUsable(env.streamRoute)
         case .toggleCamera: return env.isCameraRunning || Self.routeUsable(env.streamRoute)
+        case .toggleCameraRecording: return env.cameraRecording.canToggle
         case .togglePcMode: return env.pcMode.isActive || env.streamRoute.isScrcpy
         case .toggleMount: return !env.mounts.isBusy && (env.mounts.mountedURL != nil || env.tunnel.state == .active)
         case .takeScreenshot, .togglePhoneScreenOff, .toggleWifi, .toggleMobileData, .toggleBluetooth,
@@ -166,6 +167,8 @@ final class ShortcutCoordinator {
             env.toggleMirror(ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
         case .toggleCamera:
             env.toggleCamera()
+        case .toggleCameraRecording:
+            env.cameraRecording.toggle()
         case .togglePcMode:
             env.pcMode.toggle()
         case .toggleClipboardSync:

@@ -215,6 +215,9 @@ public struct PixelIcon: View {
         "circle": "\u{ef4a}",
         "restart_alt": "\u{f053}",
         "volume_down": "\u{e04d}",
+        // Camera recording (checked against the bundled font's glyph names).
+        "fiber_manual_record": "\u{e061}",
+        "mic_off": "\u{e02b}",
     ]
 
     private static func sfFallback(for name: String, filled: Bool) -> String {

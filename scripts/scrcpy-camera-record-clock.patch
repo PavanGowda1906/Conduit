@@ -1,0 +1,160 @@
+diff --git a/app/src/recorder.c b/app/src/recorder.c
+index 1d819ee..afe0a4c 100644
+--- a/app/src/recorder.c
++++ b/app/src/recorder.c
+@@ -20,6 +20,40 @@
+ 
+ static const AVRational SCRCPY_TIME_BASE = {1, 1000000}; // timestamps in us
+ 
++// Paired video and audio packets whose timestamps disagree with their arrival
++// times by more than this were stamped with different device clocks.
++#define SC_RECORDER_MAX_CLOCK_SKEW 1000000 // 1 second, in us
++
++// Records the arrival of a timestamped packet of one stream; on the first one,
++// pairs it with the latest packet of the other stream. Called with the mutex
++// locked.
++static void
++sc_recorder_clock_sample(struct sc_recorder *recorder, bool video,
++                         int64_t pts) {
++    if (pts == AV_NOPTS_VALUE) {
++        return;
++    }
++
++    struct sc_recorder_clock_sample *own =
++        video ? &recorder->last_video : &recorder->last_audio;
++    struct sc_recorder_clock_sample *other =
++        video ? &recorder->last_audio : &recorder->last_video;
++
++    struct sc_recorder_clock_sample sample = {
++        .valid = true,
++        .pts = pts,
++        .tick = sc_tick_now(),
++    };
++
++    if (!own->valid && other->valid && !recorder->sync_ready) {
++        recorder->sync_video = video ? sample : *other;
++        recorder->sync_audio = video ? *other : sample;
++        recorder->sync_ready = true;
++    }
++
++    *own = sample;
++}
++
+ static const AVOutputFormat *
+ find_muxer(const char *name) {
+     void *opaque = NULL;
+@@ -278,6 +312,8 @@ end:
+ static bool
+ sc_recorder_process_packets(struct sc_recorder *recorder) {
+     int64_t pts_origin = AV_NOPTS_VALUE;
++    // Subtracted from every video pts when the streams use different clocks
++    int64_t video_pts_offset = 0;
+ 
+     bool header_written = sc_recorder_process_header(recorder);
+     if (!header_written) {
+@@ -331,6 +367,10 @@ sc_recorder_process_packets(struct sc_recorder *recorder) {
+             audio_pkt = sc_vecdeque_pop(&recorder->audio_queue);
+         }
+ 
++        bool sync_ready = recorder->sync_ready;
++        struct sc_recorder_clock_sample sync_video = recorder->sync_video;
++        struct sc_recorder_clock_sample sync_audio = recorder->sync_audio;
++
+         if (recorder->stopped && !video_pkt && !audio_pkt) {
+             assert(sc_vecdeque_is_empty(&recorder->video_queue));
+             assert(sc_vecdeque_is_empty(&recorder->audio_queue));
+@@ -362,7 +402,24 @@ sc_recorder_process_packets(struct sc_recorder *recorder) {
+                 pts_origin = audio_pkt->pts;
+             } else if (recorder->video && recorder->audio && video_pkt
+                     && audio_pkt) {
+-                pts_origin = MIN(video_pkt->pts, audio_pkt->pts);
++                // Camera frames may be stamped with CLOCK_BOOTTIME (camera
++                // timestampSource REALTIME) while the microphone uses
++                // CLOCK_MONOTONIC: the two differ by the total time the
++                // device has spent in deep sleep.
++                if (sync_ready) {
++                    sc_tick arrival_diff = sync_video.tick - sync_audio.tick;
++                    int64_t skew = (sync_video.pts - sync_audio.pts)
++                                 - SC_TICK_TO_US(arrival_diff);
++                    if (skew > SC_RECORDER_MAX_CLOCK_SKEW
++                            || skew < -SC_RECORDER_MAX_CLOCK_SKEW) {
++                        video_pts_offset = skew;
++                        LOGW("Video and audio use different device clocks "
++                             "(%" PRIi64 " ms apart): aligning video to "
++                             "audio", skew / 1000);
++                    }
++                }
++                pts_origin = MIN(video_pkt->pts - video_pts_offset,
++                                 audio_pkt->pts);
+             } else if (recorder->stopped) {
+                 if (video_pkt) {
+                     // The recorder is stopped without audio, record the video
+@@ -382,7 +439,7 @@ sc_recorder_process_packets(struct sc_recorder *recorder) {
+         assert(pts_origin != AV_NOPTS_VALUE);
+ 
+         if (video_pkt) {
+-            video_pkt->pts -= pts_origin;
++            video_pkt->pts -= video_pts_offset + pts_origin;
+             video_pkt->dts = video_pkt->pts;
+ 
+             if (video_pkt_previous) {
+@@ -620,6 +677,7 @@ sc_recorder_video_packet_sink_push(struct sc_packet_sink *sink,
+     }
+ 
+     rec->stream_index = recorder->video_stream.index;
++    sc_recorder_clock_sample(recorder, true, rec->pts);
+ 
+     bool ok = sc_vecdeque_push(&recorder->video_queue, rec);
+     if (!ok) {
+@@ -710,6 +768,7 @@ sc_recorder_audio_packet_sink_push(struct sc_packet_sink *sink,
+     }
+ 
+     rec->stream_index = recorder->audio_stream.index;
++    sc_recorder_clock_sample(recorder, false, rec->pts);
+ 
+     bool ok = sc_vecdeque_push(&recorder->audio_queue, rec);
+     if (!ok) {
+@@ -789,6 +848,12 @@ sc_recorder_init(struct sc_recorder *recorder, const char *filename,
+     sc_recorder_stream_init(&recorder->video_stream);
+     sc_recorder_stream_init(&recorder->audio_stream);
+ 
++    recorder->last_video.valid = false;
++    recorder->last_audio.valid = false;
++    recorder->sync_video.valid = false;
++    recorder->sync_audio.valid = false;
++    recorder->sync_ready = false;
++
+     recorder->format = format;
+ 
+     assert(cbs && cbs->on_ended);
+diff --git a/app/src/recorder.h b/app/src/recorder.h
+index 8638c72..88ed55f 100644
+--- a/app/src/recorder.h
++++ b/app/src/recorder.h
+@@ -11,6 +11,7 @@
+ #include "options.h"
+ #include "trait/packet_sink.h"
+ #include "util/thread.h"
++#include "util/tick.h"
+ #include "util/vecdeque.h"
+ 
+ struct sc_recorder_queue SC_VECDEQUE(AVPacket *);
+@@ -59,6 +60,18 @@ struct sc_recorder {
+     struct sc_recorder_stream video_stream;
+     struct sc_recorder_stream audio_stream;
+ 
++    // Clock check (protected by mutex). Camera frames may be stamped with
++    // CLOCK_BOOTTIME while microphone audio uses CLOCK_MONOTONIC. When the
++    // first packet of one stream arrives, it is paired with the latest packet
++    // of the other one: two packets captured at nearly the same time, whose
++    // pts difference minus their arrival difference is the clock offset.
++    struct sc_recorder_clock_sample {
++        bool valid;
++        int64_t pts;
++        sc_tick tick;
++    } last_video, last_audio, sync_video, sync_audio;
++    bool sync_ready;
++
+     const struct sc_recorder_callbacks *cbs;
+     void *cbs_userdata;
+ };

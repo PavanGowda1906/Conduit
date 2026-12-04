@@ -509,6 +509,8 @@ struct MirrorCameraView: View {
     private var phoneCameraCard: some View {
         let running = env.isCameraRunning
         let wireless = env.streamRoute == .wirelessH264 || env.wireless.isActive(.camera)
+        // Changing these relaunches scrcpy, which would end the file.
+        let locked = env.cameraRecording.isActive || env.camera.isRecordingLocked
         PixelCard(radius: 28, padding: 22, surfaceColor: palette.surfaceContainerLow) {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 12) {
@@ -533,7 +535,17 @@ struct MirrorCameraView: View {
 
                     Spacer()
 
-                    if running {
+                    if env.cameraRecording.isRecording {
+                        HStack(spacing: 5) {
+                            PixelIcon("fiber_manual_record", size: 14, isFilled: true)
+                            Text("Recording")
+                                .font(PixelTypography.labelSmall)
+                        }
+                        .foregroundStyle(palette.onErrorContainer)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(palette.errorContainer, in: Capsule())
+                    } else if running {
                         HStack(spacing: 5) {
                             PixelIcon("videocam", size: 14, isFilled: true)
                             Text("Streaming")
@@ -557,6 +569,8 @@ struct MirrorCameraView: View {
                         (ScrcpyCameraFacing.front, "Front Camera"),
                     ], selection: cameraFacingBinding)
                 }
+                .disabled(locked)
+                .opacity(locked ? 0.45 : 1)
 
                 // Orientation Chips (Auto + 0°/90°/180°/270°)
                 VStack(alignment: .leading, spacing: 8) {
@@ -597,6 +611,7 @@ struct MirrorCameraView: View {
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
+                .disabled(locked)
 
                 // Aspect Ratio Chips
                 VStack(alignment: .leading, spacing: 8) {
@@ -624,6 +639,7 @@ struct MirrorCameraView: View {
                     }
                     }
                 }
+                .disabled(locked)
 
                 // Zoom Slider
                 VStack(alignment: .leading, spacing: 8) {
@@ -656,6 +672,7 @@ struct MirrorCameraView: View {
                 }
                 .padding(14)
                 .background(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .disabled(locked)
 
                 // Torch Quick Tile (disabled on front lens)
                 PixelQuickTile(
@@ -668,8 +685,10 @@ struct MirrorCameraView: View {
                 ) {
                     env.camera.torch.toggle()
                 }
-                .disabled(env.camera.facing == .front)
+                .disabled(env.camera.facing == .front || locked)
                 .help(env.camera.facing == .front ? "Torch is only available on the back camera" : "Toggle camera flash")
+
+                CameraRecordingPanel(recorder: env.cameraRecording, routeAllowsRecording: env.canRecordCamera)
 
                 if !env.camera.statusLine.isEmpty {
                     Text(env.camera.statusLine)
@@ -684,7 +703,9 @@ struct MirrorCameraView: View {
                 }
 
                 PixelPillButton(
-                    running ? "Stop Camera Preview" : (wireless ? "Start Wireless Camera" : "Start Camera Preview"),
+                    running
+                        ? (env.cameraRecording.isActive ? "Stop Recording & Camera" : "Stop Camera Preview")
+                        : (wireless ? "Start Wireless Camera" : "Start Camera Preview"),
                     icon: running ? "close" : "videocam",
                     role: running ? .destructive : .primary,
                     height: 44,

@@ -67,7 +67,7 @@ public enum ScrcpyCommandBuilder {
         switch mode {
         case .screen(let o): return o.audioEnabled
         case .desktop(let o): return o.audioEnabled
-        case .camera(let o): return o.audioEnabled
+        case .camera(let o): return o.playsAudio
         case .appWindow: return false
         }
     }
@@ -172,7 +172,37 @@ public enum ScrcpyCommandBuilder {
         if o.torch && o.facing == .back { args.append("--camera-torch") }
         args.append("--capture-orientation=\(o.captureOrientation)")
         args.append("--render-driver=\(o.renderDriver.rawValue)")
-        if !o.audioEnabled { args.append("--no-audio") }
+        let format = try appendRecording(path: o.recordPath, format: o.recordFormat, to: &args)
+        if o.capturesAudio {
+            // Explicit, although scrcpy picks the microphone for a camera source by itself.
+            args.append("--audio-source=mic")
+            // Recording without listening: no playback, so no echo through the Mac speakers.
+            if !o.playsAudio { args.append("--no-audio-playback") }
+            // scrcpy's default Opus is not supported by every MP4 player (QuickTime on older
+            // macOS, Photos, iOS); AAC is. MKV keeps Opus.
+            if o.isRecording && format == .mp4 { args.append("--audio-codec=aac") }
+        } else {
+            args.append("--no-audio")
+        }
+    }
+
+    /// `--record` / `--record-format`. Returns the container in use (explicit or from the
+    /// extension), nil when not recording.
+    private static func appendRecording(path: String?, format: ScrcpyRecordFormat?,
+                                        to args: inout [String]) throws -> ScrcpyRecordFormat? {
+        guard let path else {
+            // scrcpy refuses a record format without a recording.
+            if format != nil { throw ScrcpyConfigError.invalidValue("recordFormat") }
+            return nil
+        }
+        guard isValidRecordPath(path),
+              let implied = ScrcpyRecordFormat(pathExtension: (path as NSString).pathExtension) else {
+            throw ScrcpyConfigError.invalidValue("recordPath")
+        }
+        if let format, format != implied { throw ScrcpyConfigError.invalidValue("recordFormat") }
+        args.append("--record=\(path)")
+        if let format { args.append("--record-format=\(format.rawValue)") }
+        return format ?? implied
     }
 
     private static func appendAppWindow(_ o: ScrcpyAppWindowOptions, to args: inout [String]) throws {
@@ -253,11 +283,17 @@ public enum ScrcpyCommandBuilder {
         ("a"..."z").contains(c) || ("A"..."Z").contains(c)
     }
 
-    private static func isValidRecordPath(_ path: String) -> Bool {
-        guard path.hasPrefix("/"), path.utf8.count <= 1024 else { return false }
+    /// An absolute local `.mp4` / `.mkv` file path: non-empty, at most 1024 bytes, no control
+    /// characters (NUL included), no `.` / `..` / empty components, not a folder, and a file name
+    /// before the extension.
+    public static func isValidRecordPath(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), !path.hasSuffix("/"), path.utf8.count <= 1024 else { return false }
         guard !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return false }
-        let ext = (path as NSString).pathExtension.lowercased()
-        return ext == "mp4" || ext == "mkv"
+        let components = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
+        guard !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return false }
+        let name = path as NSString
+        guard !(name.lastPathComponent as NSString).deletingPathExtension.isEmpty else { return false }
+        return ScrcpyRecordFormat(pathExtension: name.pathExtension) != nil
     }
 
     private static func sanitizedTitle(_ t: String) -> String {

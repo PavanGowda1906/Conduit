@@ -186,6 +186,133 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertEqual(ScrcpyCommandBuilder.formatDecimal(10.0), "10")
     }
 
+    // MARK: Camera recording
+
+    private let take = "/Users/me/Movies/Conduit/Conduit-Camera-2025-12-04-061530.mp4"
+
+    /// Phone Mic into MP4: the mic is recorded, not played on the Mac, and encoded as AAC.
+    func testCameraRecordingWithMicToMP4() throws {
+        let o = ScrcpyCameraOptions(facing: .back, maxSize: 1920, captureOrientation: "90",
+                                    recordPath: take, recordFormat: .mp4, recordAudio: true)
+        XCTAssertEqual(try args(.camera(o), serial: "TESTSERIAL00001", title: "Conduit — Phone Camera"), [
+            "--serial=TESTSERIAL00001",
+            "--video-source=camera", "--camera-facing=back", "--max-size=1920",
+            "--capture-orientation=90", "--render-driver=metal",
+            "--record=\(take)", "--record-format=mp4",
+            "--audio-source=mic", "--no-audio-playback", "--audio-codec=aac",
+            "--window-title=Conduit — Phone Camera",
+        ])
+    }
+
+    func testCameraRecordingWithMicToMKVKeepsOpus() throws {
+        let path = "/Users/me/Movies/Conduit/take.mkv"
+        let a = try args(.camera(ScrcpyCameraOptions(recordPath: path, recordFormat: .mkv, recordAudio: true)))
+        XCTAssertEqual(Array(a.suffix(4)), [
+            "--record=\(path)", "--record-format=mkv", "--audio-source=mic", "--no-audio-playback",
+        ])
+        XCTAssertFalse(a.contains { $0.hasPrefix("--audio-codec") })
+    }
+
+    func testCameraRecordingVideoOnly() throws {
+        let a = try args(.camera(ScrcpyCameraOptions(recordPath: take, recordFormat: .mp4, recordAudio: false)))
+        XCTAssertEqual(Array(a.suffix(3)), ["--record=\(take)", "--record-format=mp4", "--no-audio"])
+        XCTAssertFalse(a.contains("--audio-source=mic"))
+    }
+
+    /// The recording's audio choice wins over preview playback; playback stays on with the mic.
+    func testCameraRecordingAudioAndPlayback() throws {
+        let both = try args(.camera(ScrcpyCameraOptions(audioEnabled: true, recordPath: take, recordAudio: true)))
+        XCTAssertTrue(both.contains("--audio-source=mic"))
+        XCTAssertFalse(both.contains("--no-audio-playback"))
+        let muted = try args(.camera(ScrcpyCameraOptions(audioEnabled: true, recordPath: take, recordAudio: false)))
+        XCTAssertTrue(muted.contains("--no-audio"))
+        XCTAssertFalse(muted.contains("--audio-source=mic"))
+    }
+
+    /// Without a recording, `recordAudio` is ignored: today's preview flags are unchanged.
+    func testCameraPreviewIgnoresRecordAudio() throws {
+        let a = try args(.camera(ScrcpyCameraOptions(recordAudio: true)))
+        XCTAssertEqual(a.last, "--no-audio")
+        XCTAssertFalse(a.contains { $0.hasPrefix("--record") || $0.hasPrefix("--audio") })
+        let listen = try args(.camera(ScrcpyCameraOptions(audioEnabled: true)))
+        XCTAssertEqual(listen.last, "--audio-source=mic")
+    }
+
+    /// No `--record-format` lets scrcpy use the extension; AAC still follows the MP4 container.
+    func testCameraRecordFormatFromExtension() throws {
+        let mp4 = try args(.camera(ScrcpyCameraOptions(recordPath: take, recordAudio: true)))
+        XCTAssertFalse(mp4.contains { $0.hasPrefix("--record-format") })
+        XCTAssertTrue(mp4.contains("--audio-codec=aac"))
+        let mkv = try args(.camera(ScrcpyCameraOptions(recordPath: "/tmp/Take.MKV", recordAudio: true)))
+        XCTAssertFalse(mkv.contains("--audio-codec=aac"))
+        XCTAssertEqual(ScrcpyRecordFormat(pathExtension: "MP4"), .mp4)
+        XCTAssertNil(ScrcpyRecordFormat(pathExtension: "mov"))
+    }
+
+    func testCameraRecordFormatMustMatchTheRecording() {
+        XCTAssertThrowsError(try args(.camera(ScrcpyCameraOptions(recordPath: take, recordFormat: .mkv)))) {
+            XCTAssertEqual($0 as? ScrcpyConfigError, .invalidValue("recordFormat"))
+        }
+        // scrcpy refuses a record format without a recording.
+        XCTAssertThrowsError(try args(.camera(ScrcpyCameraOptions(recordFormat: .mp4)))) {
+            XCTAssertEqual($0 as? ScrcpyConfigError, .invalidValue("recordFormat"))
+        }
+    }
+
+    func testInvalidRecordPathsAreRejected() {
+        let bad = [
+            "", "relative.mp4", "~/Movies/x.mp4", "/tmp/x.txt", "/tmp/x", "/tmp/x.mov", "/tmp/.mp4",
+            "/tmp/a\nb.mp4", "/tmp/a\u{0}b.mp4", "/tmp/a\u{1B}[31m.mp4", "/tmp/a\tb.mkv",
+            "/tmp/../etc/x.mp4", "/tmp/./x.mp4", "/tmp//x.mp4", "/tmp/x.mp4/", "/",
+            "/" + String(repeating: "a", count: 1021) + ".mp4",
+        ]
+        for path in bad {
+            XCTAssertFalse(ScrcpyCommandBuilder.isValidRecordPath(path), path.debugDescription)
+            XCTAssertThrowsError(try args(.camera(ScrcpyCameraOptions(recordPath: path))), path.debugDescription) {
+                XCTAssertEqual($0 as? ScrcpyConfigError, .invalidValue("recordPath"))
+            }
+        }
+        let good = [take, "/Volumes/My Drive/Take 1.MKV", "/tmp/clip.mkv", "/Users/me/Movies/Conduit/café — take.mp4"]
+        for path in good {
+            XCTAssertTrue(ScrcpyCommandBuilder.isValidRecordPath(path), path)
+            XCTAssertNoThrow(try args(.camera(ScrcpyCameraOptions(recordPath: path))), path)
+        }
+    }
+
+    /// A path with spaces stays one argument: nothing is ever split or shell-quoted.
+    func testRecordPathIsOneArgument() throws {
+        let path = "/Volumes/My Drive/Take 1 --no-control.mp4"
+        let a = try args(.camera(ScrcpyCameraOptions(recordPath: path)))
+        XCTAssertTrue(a.contains("--record=\(path)"))
+        XCTAssertFalse(a.contains("--no-control"))
+    }
+
+    /// The Wi-Fi bridge adds an audio buffer only when the mic is played on the Mac.
+    func testBridgeRecordingAudioBufferOnlyWithPlayback() throws {
+        let quiet = try bridged(.camera(ScrcpyCameraOptions(recordPath: take, recordAudio: true)))
+        XCTAssertTrue(quiet.contains("--audio-source=mic"))
+        XCTAssertFalse(quiet.contains { $0.hasPrefix("--audio-buffer") })
+        let playing = try bridged(.camera(ScrcpyCameraOptions(audioEnabled: true, recordPath: take, recordAudio: true)))
+        XCTAssertTrue(playing.contains("--audio-buffer=80"))
+    }
+
+    func testCameraOptionsRecordingHelpers() {
+        let o = ScrcpyCameraOptions(facing: .front, zoom: 2, recordPath: take, recordFormat: .mp4, recordAudio: true)
+        XCTAssertTrue(o.isRecording)
+        XCTAssertTrue(o.capturesAudio)
+        XCTAssertFalse(o.playsAudio)
+        let preview = o.previewOnly
+        XCTAssertFalse(preview.isRecording)
+        XCTAssertNil(preview.recordFormat)
+        XCTAssertFalse(preview.recordAudio)
+        XCTAssertEqual(preview.facing, .front)
+        XCTAssertEqual(preview.zoom, 2)
+        XCTAssertEqual(ScrcpyConfig(mode: .camera(o)).recordPath, take)
+        XCTAssertEqual(ScrcpyConfig(mode: .screen(ScrcpyScreenOptions(recordPath: take))).recordPath, take)
+        XCTAssertNil(ScrcpyConfig(mode: .desktop(ScrcpyDesktopOptions())).recordPath)
+        XCTAssertNil(ScrcpyConfig(mode: .camera(preview)).recordPath)
+    }
+
     // MARK: App windows
 
     func testAppWindow() throws {
