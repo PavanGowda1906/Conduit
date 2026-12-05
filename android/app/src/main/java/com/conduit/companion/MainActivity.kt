@@ -18,7 +18,9 @@ import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.Settings
 import android.view.Display
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -137,7 +139,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
         if (readPending) return
         readPending = true
         val app = applicationContext
-        statusReader.execute {
+        val queued = BackgroundWork.tryExecute(statusReader) {
             val next = runCatching { CompanionStatus.read(app) }.getOrNull()
             handler.post {
                 readPending = false
@@ -145,9 +147,13 @@ class MainActivity : ComponentActivity(), CompanionActions {
                 if (next != null && next != status) status = next
             }
         }
+        if (!queued) readPending = false
     }
 
     override fun onDestroy() {
+        // Delayed refreshes and PairingSessionManager callbacks can still arrive after this point;
+        // drop the queued ones, and BackgroundWork.tryExecute ignores any that land later.
+        handler.removeCallbacksAndMessages(null)
         statusReader.shutdown()
         super.onDestroy()
     }
@@ -177,7 +183,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
     override fun turnOffWirelessScrcpy() {
         val app = applicationContext
         // Revoking commits to disk and closes sockets: never on the main thread.
-        statusReader.execute {
+        BackgroundWork.tryExecute(statusReader) {
             CompanionService.revokeAdbBridge(app)
             handler.post { refresh() }
         }
@@ -313,5 +319,23 @@ class MainActivity : ComponentActivity(), CompanionActions {
 
     private companion object {
         const val REFRESH_MS = 1_000L
+    }
+}
+
+/** Executor submission that cannot crash the UI thread after the executor was shut down. */
+internal object BackgroundWork {
+    /**
+     * Runs [task] on [executor] unless it is shut down. Returns false instead of throwing
+     * `RejectedExecutionException` (the V2437 crash of 2026-12-04: a refresh posted before
+     * `onDestroy` ran after `statusReader.shutdown()`).
+     */
+    fun tryExecute(executor: ExecutorService, task: Runnable): Boolean {
+        if (executor.isShutdown) return false
+        return try {
+            executor.execute(task)
+            true
+        } catch (_: RejectedExecutionException) {
+            false
+        }
     }
 }
