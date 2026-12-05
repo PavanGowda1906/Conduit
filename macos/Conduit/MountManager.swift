@@ -1,4 +1,5 @@
 import AppKit
+import ConduitHelpers
 import Darwin
 import NetFS
 
@@ -160,8 +161,16 @@ final class MountManager {
             }
             if status == 0, let mountedAt { unmountSync(URL(fileURLWithPath: mountedAt)) }
             client.stopWebdavMountServer()
-            return .failure("Mount failed (NetFS error \(status))")
+            // Checked after the failure, not before: on a fresh boot the kext loads during the mount.
+            return .failure(MountFailure.message(netfsStatus: status, webdavRegistered: webdavFilesystemRegistered()))
         }.value
+    }
+
+    /// Whether macOS's `webdav` file system type is registered in the kernel. When it is missing,
+    /// every WebDAV mount fails in `webdavfs_agent` with EINVAL, whatever the server does.
+    nonisolated private static func webdavFilesystemRegistered() -> Bool {
+        var vfc = vfsconf()
+        return getvfsbyname("webdav", &vfc) == 0
     }
 
     /// Blocking NetFS mount without UI at a mount point macOS chooses; returns the status and the
