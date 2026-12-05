@@ -1,8 +1,12 @@
+import AppKit
+import ConduitHelpers
 import ConduitScrcpy
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// PixelOS Apps catalog: ⌘K search pill, filter chips (All / User Apps / System Apps / Running),
-/// Refresh pill, cached 96×96 icon grid, Open in Window, Open on Phone, and active Stop pill.
+/// PixelOS Apps catalog: ⌘K search pill with Install APK beside it, filter chips (All / User Apps /
+/// System Apps / Running), Refresh pill, cached 96×96 icon grid, Open in Window, Open on Phone, a
+/// More menu (App Info, Uninstall…), and active Stop pill.
 struct AppsView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -19,6 +23,11 @@ struct AppsView: View {
     @State private var searchText = ""
     @State private var filter: Filter = .all
     @State private var actionError: String?
+    /// Progress or result of App Info / Uninstall / Install (no app content, just names).
+    @State private var actionNotice: String?
+    @State private var pendingUninstall: AppInfo?
+    @State private var busyPackages: Set<String> = []
+    @State private var installingName: String?
     @FocusState private var searchFocused: Bool
 
     private var runningCount: Int {
@@ -51,6 +60,8 @@ struct AppsView: View {
 
             if let error = actionError ?? env.appWindows.lastError ?? env.appCatalog.lastError {
                 errorBanner(error)
+            } else if let actionNotice {
+                noticeBanner(actionNotice)
             }
 
             content
@@ -66,6 +77,17 @@ struct AppsView: View {
         }
         .onReceive(env.commands.requests) { request in
             if request == .focusSearch { searchFocused = true }
+        }
+        .confirmationDialog(
+            pendingUninstall.map { "Uninstall \($0.label)?" } ?? "",
+            isPresented: Binding(get: { pendingUninstall != nil }, set: { if !$0 { pendingUninstall = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingUninstall
+        ) { app in
+            Button("Uninstall", role: .destructive) { uninstall(app) }
+            Button("Cancel", role: .cancel) { pendingUninstall = nil }
+        } message: { app in
+            Text("This removes \(app.label) (\(app.package)) and its data from the phone. This can't be undone.")
         }
         .onAppear {
             if (env.appCatalog.apps.isEmpty || !env.appCatalog.includesSystemApps), env.tunnel.state == .active,
@@ -117,6 +139,33 @@ struct AppsView: View {
     private var searchAndFilterRow: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
+                searchField
+                    .frame(maxWidth: .infinity)
+
+                PixelPillButton(installingName == nil ? "Install APK" : "Installing…", icon: "upload_file",
+                                role: .primary, height: 44) {
+                    chooseApkAndInstall()
+                }
+                .disabled(installingName != nil)
+                .help("Install or update an .apk on the phone (needs USB or Wireless scrcpy)")
+            }
+
+            PixelGlideScope("apps.filter") {
+                HStack(spacing: 8) {
+                    ForEach(Filter.allCases) { f in
+                        let badge = chipCount(for: f)
+                        PixelFilterChip(f.rawValue, badge: badge, isSelected: filter == f) {
+                            filter = f
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var searchField: some View {
+            HStack(spacing: 10) {
                 PixelIcon("search", size: 19)
                     .foregroundStyle(palette.onSurfaceVariant)
 
@@ -144,18 +193,6 @@ struct AppsView: View {
             .padding(.horizontal, 16)
             .frame(height: 44)
             .background(palette.surfaceContainerLow, in: Capsule())
-
-            PixelGlideScope("apps.filter") {
-                HStack(spacing: 8) {
-                    ForEach(Filter.allCases) { f in
-                        let badge = chipCount(for: f)
-                        PixelFilterChip(f.rawValue, badge: badge, isSelected: filter == f) {
-                            filter = f
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private func chipCount(for f: Filter) -> String? {
@@ -168,6 +205,28 @@ struct AppsView: View {
             return "\(count)"
         case .running: return "\(runningCount)"
         }
+    }
+
+    @ViewBuilder
+    private func noticeBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            if installingName != nil || !busyPackages.isEmpty {
+                ProgressView().controlSize(.small)
+            } else {
+                PixelIcon("info", size: 18)
+                    .foregroundStyle(palette.primary)
+            }
+            Text(message)
+                .font(PixelTypography.bodyMedium)
+                .foregroundStyle(palette.onSurface)
+            Spacer()
+            PixelPillButton("Dismiss", role: .surface, height: 30) {
+                actionNotice = nil
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     @ViewBuilder
@@ -277,6 +336,7 @@ struct AppsView: View {
                                 .padding(.vertical, 4)
                                 .background(palette.surfaceContainerHighest, in: Capsule())
                         }
+                        moreMenu(app)
                     }
                 }
 
@@ -314,6 +374,44 @@ struct AppsView: View {
                 }
             }
         }
+        .contextMenu { appActions(app) }
+    }
+
+    /// App Info and Uninstall…, shared by the card's More button and its right-click menu.
+    @ViewBuilder
+    private func appActions(_ app: AppInfo) -> some View {
+        let busy = busyPackages.contains(app.package)
+        Button { openAppInfo(app) } label: { Label("App Info", systemImage: "info.circle") }
+            .disabled(busy || !AndroidName.isValidPackage(app.package))
+        Divider()
+        Button(role: .destructive) { pendingUninstall = app } label: {
+            Label(uninstallTitle(app), systemImage: "trash")
+        }
+        .disabled(busy || !PhoneAppCommands.canUninstall(package: app.package, isSystem: app.isSystem))
+    }
+
+    private func uninstallTitle(_ app: AppInfo) -> String {
+        if app.package == PhoneAppCommands.companionPackage { return "Uninstall (Conduit companion)" }
+        return app.isSystem ? "Uninstall (system app)" : "Uninstall…"
+    }
+
+    @ViewBuilder
+    private func moreMenu(_ app: AppInfo) -> some View {
+        // The bridged AppKit menu button drops styling on its label, so the circle sits outside it.
+        Menu {
+            appActions(app)
+        } label: {
+            PixelIcon("more_vert", size: 18)
+                .foregroundStyle(palette.onSurface)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .frame(width: 30, height: 30)
+        .background(palette.surfaceContainerHigh, in: Circle())
+        .contentShape(Circle())
+        .help("App Info, Uninstall")
+        .accessibilityLabel("More actions for \(app.label)")
     }
 
     // MARK: - Actions
@@ -321,6 +419,78 @@ struct AppsView: View {
     private func openInWindow(_ app: AppInfo) {
         actionError = nil
         env.appWindows.open(package: app.package, label: app.label)
+    }
+
+    /// App Info / Uninstall / Install go through adb to the paired phone (USB or Wireless scrcpy).
+    private func adbReady() -> Bool {
+        if !env.adbReachable && AdbTarget.shared.streamingSerial == nil {
+            actionError = "This needs the phone on USB or Wireless scrcpy (arm it in Settings)."
+            return false
+        }
+        return true
+    }
+
+    private func openAppInfo(_ app: AppInfo) {
+        actionError = nil
+        guard adbReady() else { return }
+        let pkg = app.package
+        busyPackages.insert(pkg)
+        Task {
+            defer { busyPackages.remove(pkg) }
+            do {
+                try await PhoneAppActions.openAppInfo(package: pkg)
+                actionNotice = "Opened App info for \(app.label) on the phone."
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func uninstall(_ app: AppInfo) {
+        pendingUninstall = nil
+        actionError = nil
+        guard adbReady() else { return }
+        let pkg = app.package
+        busyPackages.insert(pkg)
+        actionNotice = "Uninstalling \(app.label)…"
+        Task {
+            defer { busyPackages.remove(pkg) }
+            do {
+                try await PhoneAppActions.uninstall(package: pkg)
+                actionNotice = "Uninstalled \(app.label)."
+                if env.appWindows.isOpen(pkg) { env.appWindows.stop(package: pkg) }
+                env.appCatalog.refresh(device: env.tunnel.deviceModel)
+            } catch {
+                actionNotice = nil
+                actionError = "Couldn't uninstall \(app.label): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func chooseApkAndInstall() {
+        actionError = nil
+        guard adbReady() else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Install APK on Phone"
+        panel.prompt = "Install"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if let apk = UTType(filenameExtension: "apk") { panel.allowedContentTypes = [apk] }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let name = url.lastPathComponent
+        installingName = name
+        actionNotice = "Installing \(name) on the phone…"
+        Task {
+            defer { installingName = nil }
+            do {
+                try await PhoneAppActions.install(apkPath: url.path)
+                actionNotice = "Installed \(name)."
+                env.appCatalog.refresh(device: env.tunnel.deviceModel)
+            } catch {
+                actionNotice = nil
+                actionError = "Couldn't install \(name): \(error.localizedDescription)"
+            }
+        }
     }
 
     private func openOnPhone(_ app: AppInfo) {
