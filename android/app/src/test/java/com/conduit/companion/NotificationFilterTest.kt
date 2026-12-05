@@ -36,8 +36,14 @@ class NotificationFilterTest {
     @Test
     fun sensitivity() {
         assertTrue(NotificationFilter.isSensitive(NotificationFilter.VISIBILITY_SECRET, false))
-        assertTrue(NotificationFilter.isSensitive(NotificationFilter.VISIBILITY_PRIVATE, true))
+        assertTrue(NotificationFilter.isSensitive(NotificationFilter.VISIBILITY_SECRET, true))
         assertFalse(NotificationFilter.isSensitive(NotificationFilter.VISIBILITY_PRIVATE, false))
+    }
+
+    @Test
+    fun privateRowWithPublicVersionIsNotSensitive() {
+        // Shape of a WhatsApp chat row on the V2437 (vis=PRIVATE + publicVersion): must reach the Mac.
+        assertFalse(NotificationFilter.isSensitive(NotificationFilter.VISIBILITY_PRIVATE, true))
         assertFalse(NotificationFilter.isSensitive(1 /* VISIBILITY_PUBLIC */, true))
     }
 

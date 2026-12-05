@@ -98,9 +98,14 @@ object NotificationFilter {
     fun isMediaStyle(template: String?, hasMediaSession: Boolean): Boolean =
         hasMediaSession || template?.endsWith("MediaStyle") == true
 
-    /** `VISIBILITY_SECRET`, or `VISIBILITY_PRIVATE` where the app supplied a redacted public version. */
-    fun isSensitive(visibility: Int, hasPublicVersion: Boolean): Boolean =
-        visibility == VISIBILITY_SECRET || (visibility == VISIBILITY_PRIVATE && hasPublicVersion)
+    /**
+     * Only `VISIBILITY_SECRET` rows are sensitive. `VISIBILITY_PRIVATE` with a public version only
+     * controls what the phone's lock screen shows; messaging apps (e.g. WhatsApp) post every chat that
+     * way, so treating it as sensitive hid all of their messages from the paired Mac.
+     * [hasPublicVersion] is kept so callers state what they know; it no longer affects the result.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun isSensitive(visibility: Int, hasPublicVersion: Boolean): Boolean = visibility == VISIBILITY_SECRET
 }
 
 object Utf8 {
