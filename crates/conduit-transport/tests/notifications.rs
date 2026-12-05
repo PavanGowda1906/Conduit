@@ -6,7 +6,7 @@ use conduit_protocol::{
     NotificationSnapshot, PermissionsState, RpcRequest, RpcResponse, ServerHandshake, SessionCipher,
     HEADER_LEN,
 };
-use conduit_transport::notifications::{run_feed, FeedEvent, NotificationTracker};
+use conduit_transport::notifications::{run_feed, FeedEvent, NotificationTracker, StaleReason};
 use conduit_transport::{NoopHooks, TransportConfig, TransportError, TransportHandle};
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,6 +66,7 @@ fn rec(id: i32, text: &str) -> NotificationRecord {
         is_ongoing: false,
         is_sensitive: false,
         is_media: false,
+        is_silent: false,
         title: "Ana".into(),
         text: text.into(),
         actions: vec![],
@@ -75,6 +76,8 @@ fn rec(id: i32, text: &str) -> NotificationRecord {
 struct Script {
     snapshot: NotificationSnapshot,
     after_list: Vec<NotificationPushEvent>,
+    /// The first `list_failures` `notif.list` calls of this session answer 500.
+    list_failures: usize,
 }
 
 /// Serves one scripted session per accepted connection. A session closes when `close` fires.
@@ -82,6 +85,7 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
     for script in scripts {
         let Ok((mut s, _)) = listener.accept().await else { return };
         let Some(mut cipher) = handshake(&mut s).await else { return };
+        let mut lists = 0usize;
         loop {
             tokio::select! {
                 _ = close.recv() => break,
@@ -91,7 +95,12 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
                         FrameKind::Ping => write_encrypted(&mut s, &mut cipher, &Frame::pong(f.stream_id)).await,
                         FrameKind::RpcRequest => {
                             let Ok(req) = RpcRequest::from_frame(&f) else { return };
+                            let failing = req.method == METHOD_NOTIF_LIST && lists < script.list_failures;
+                            if req.method == METHOD_NOTIF_LIST {
+                                lists += 1;
+                            }
                             let (status, body) = match req.method.as_str() {
+                                METHOD_NOTIF_LIST if failing => (500, vec![]),
                                 "sys.hello" => (200, HelloInfo {
                                     protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 35,
                                     app_version: "t".into(), device_model: "mock".into(), features: None,
@@ -108,7 +117,7 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
                             };
                             let reply = RpcResponse { id: req.id, status, body }.to_frame();
                             write_encrypted(&mut s, &mut cipher, &reply).await;
-                            if req.method == METHOD_NOTIF_LIST {
+                            if req.method == METHOD_NOTIF_LIST && !failing {
                                 for ev in &script.after_list {
                                     let push = ev.to_push().expect("push").to_frame().expect("frame");
                                     write_encrypted(&mut s, &mut cipher, &push).await;
@@ -145,6 +154,7 @@ async fn feed_primes_toasts_live_events_and_resyncs_silently() {
                 NotificationPushEvent::Updated(a_new.clone()),
                 NotificationPushEvent::Removed(b.reference()),
             ],
+            list_failures: 0,
         },
         Script {
             snapshot: NotificationSnapshot { listener_bound: true, records: vec![a_new.clone(), c.clone()] },
@@ -152,6 +162,7 @@ async fn feed_primes_toasts_live_events_and_resyncs_silently() {
                 NotificationPushEvent::Updated(c.clone()),
                 NotificationPushEvent::Added(d.clone()),
             ],
+            list_failures: 0,
         },
     ];
     let (close_tx, close_rx) = mpsc::unbounded_channel();
@@ -173,13 +184,47 @@ async fn feed_primes_toasts_live_events_and_resyncs_silently() {
     assert_eq!(handle.sys_permissions().await.expect("perms").notification_listener_bound, true);
     assert_eq!(handle.notif_reply(&a.key, "hi").await, Err(TransportError::Remote(404)));
 
-    // Drop the session; the tunnel reconnects and the second snapshot must not alert.
+    // Drop the session: the Mac hears once that its list is no longer live, then the tunnel
+    // reconnects and the second snapshot must not alert.
     close_tx.send(()).expect("close");
+    assert_eq!(next(&mut rx).await, FeedEvent::Stale(StaleReason::Disconnected));
     match next(&mut rx).await {
         FeedEvent::Synced(s) => assert_eq!(s.records, vec![a_new, c.clone()]),
         other => panic!("expected silent re-sync, got {other:?}"),
     }
     assert_eq!(next(&mut rx).await, FeedEvent::Changed(c));
     assert_eq!(next(&mut rx).await, FeedEvent::Toast(d));
+    handle.disconnect();
+}
+
+#[tokio::test]
+async fn failed_resync_is_reported_once_and_retried_until_it_primes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let a = rec(1, "old");
+    let b = rec(2, "after the retry");
+    let scripts = vec![Script {
+        snapshot: NotificationSnapshot { listener_bound: true, records: vec![a.clone()] },
+        after_list: vec![NotificationPushEvent::Added(b.clone())],
+        list_failures: 2,
+    }];
+    let (_close_tx, close_rx) = mpsc::unbounded_channel();
+    tokio::spawn(mock(listener, scripts, close_rx));
+
+    let handle = TransportHandle::spawn(TransportConfig::new(port, SECRET.to_vec()), Arc::new(NoopHooks));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(run_feed(handle.clone(), NotificationTracker::default(), move |e| {
+        let _ = tx.send(e);
+    }));
+    handle.connect();
+
+    // Two failures (retries after 0.5 s and 1 s) produce one Stale, never a Disconnected.
+    assert_eq!(next(&mut rx).await, FeedEvent::Stale(StaleReason::SyncFailed));
+    assert_eq!(
+        next(&mut rx).await,
+        FeedEvent::Synced(NotificationSnapshot { listener_bound: true, records: vec![a] })
+    );
+    // The retry primed the tracker, so the next push alerts.
+    assert_eq!(next(&mut rx).await, FeedEvent::Toast(b));
     handle.disconnect();
 }

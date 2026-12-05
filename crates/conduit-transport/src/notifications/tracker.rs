@@ -10,7 +10,7 @@
 //! * Until the current session is primed every event is recorded silently. After a reconnect the
 //!   session is unprimed again and the next snapshot re-syncs silently.
 //! * Once primed, an `Added` or `Updated` event toasts when its signature is unknown (`Added` only)
-//!   or its content fingerprint changed. Ongoing rows never toast. An `Updated` for an unknown
+//!   or its content fingerprint changed. Ongoing, media and silent rows never toast. An `Updated` for an unknown
 //!   signature (e.g. evicted) is recorded silently, so eviction can never re-toast an active alert.
 //! * Retention is a bounded LRU: every sighting refreshes recency and the least recently seen
 //!   signature is evicted first.
@@ -222,9 +222,9 @@ impl NotificationTracker {
     fn on_posted(&mut self, r: &NotificationRecord, added: bool) -> Decision {
         let fp = fingerprint(r);
         let prev = self.seen.touch(NotificationSignature::of(r), fp);
-        // MediaStyle transport rows are covered by `MediaState` (Now Playing); they stay recorded
-        // but never raise a floating alert.
-        if !self.primed || r.is_ongoing || r.is_media {
+        // MediaStyle transport rows are covered by `MediaState` (Now Playing), and rows the phone
+        // files as silent never alert there either: both stay recorded but never raise a floating alert.
+        if !self.primed || r.is_ongoing || r.is_media || r.is_silent {
             return Decision::Silent;
         }
         match prev {
@@ -252,6 +252,7 @@ mod tests {
             is_ongoing: false,
             is_sensitive: false,
             is_media: false,
+            is_silent: false,
             title: "t".into(),
             text: text.into(),
             actions: vec![],
@@ -283,6 +284,21 @@ mod tests {
         let mut t = NotificationTracker::default();
         assert_eq!(t.apply_snapshot(&snap(true, records)), SnapshotOutcome::Primed);
         t
+    }
+
+    #[test]
+    fn silent_rows_are_recorded_but_never_toast() {
+        let mut t = primed(vec![]);
+        let mut quiet = rec("com.android.systemui", 7, None, "USB debugging on");
+        quiet.is_silent = true;
+        assert_eq!(t.apply_event(&added(&quiet)), Decision::Silent);
+        assert!(t.contains(&NotificationSignature::of(&quiet)));
+        quiet.text = "changed".into();
+        assert_eq!(t.apply_event(&updated(&quiet)), Decision::Silent);
+        // The same row turning audible later alerts on its next real change.
+        quiet.is_silent = false;
+        quiet.text = "changed again".into();
+        assert_eq!(t.apply_event(&updated(&quiet)), Decision::Toast);
     }
 
     #[test]

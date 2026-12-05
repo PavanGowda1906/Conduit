@@ -11,6 +11,7 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
+import android.service.notification.NotificationListenerService.Ranking
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.os.BundleCompat
@@ -85,7 +86,7 @@ class NotificationRelayService : NotificationListenerService() {
             id = sbn.id,
             tag = sbn.tag,
             postTimeMs = sbn.postTime,
-            isOngoing = sbn.isOngoing,
+            isOngoing = NotificationFilter.isOngoing(n.flags),
             isSensitive = NotificationFilter.isSensitive(n.visibility, n.publicVersion != null),
             title = title?.toString().orEmpty(),
             text = text?.toString().orEmpty(),
@@ -94,6 +95,23 @@ class NotificationRelayService : NotificationListenerService() {
                 extras.getString(Notification.EXTRA_TEMPLATE),
                 extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
             ),
+            isSilent = isSilent(sbn),
+        )
+    }
+
+    /**
+     * The system refreshes the ranking map before every `onNotificationPosted` and before
+     * `getActiveNotifications` returns, so `currentRanking` matches the row being encoded.
+     */
+    private fun isSilent(sbn: StatusBarNotification): Boolean {
+        val ranking = Ranking()
+        val known = runCatching { currentRanking?.getRanking(sbn.key, ranking) == true }.getOrDefault(false)
+        val n = sbn.notification
+        return NotificationFilter.isSilent(
+            importance = if (known) ranking.importance else NotificationFilter.IMPORTANCE_UNSPECIFIED,
+            category = n.category,
+            template = n.extras.getString(Notification.EXTRA_TEMPLATE),
+            isConversation = known && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && ranking.isConversation,
         )
     }
 

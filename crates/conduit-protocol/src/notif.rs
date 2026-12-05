@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! Record   key str | package str | app_label str | id i32 | tag opt<str> | post_time_ms i64 |
-//!          flags u8 (bit0 ongoing, bit1 sensitive, bit2 media) | title str | text str | n u8 | Action * n
+//!          flags u8 (bit0 ongoing, bit1 sensitive, bit2 media, bit3 silent) | title str | text str | n u8 | Action * n
 //! Action   index u8 | title str | has_reply bool
 //! Ref      key str | package str | id i32 | tag opt<str>
 //!
@@ -55,6 +55,7 @@ pub const MAX_LIST_LEN: usize = 256;
 const FLAG_ONGOING: u8 = 0x01;
 const FLAG_SENSITIVE: u8 = 0x02;
 const FLAG_MEDIA: u8 = 0x04;
+const FLAG_SILENT: u8 = 0x08;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotificationAction {
@@ -97,10 +98,12 @@ pub struct NotificationRecord {
     pub tag: Option<String>,
     pub post_time_ms: i64,
     pub is_ongoing: bool,
-    /// `VISIBILITY_SECRET`, or `VISIBILITY_PRIVATE` with an app-supplied redacted public version.
+    /// The app marked it `VISIBILITY_SECRET`.
     pub is_sensitive: bool,
     /// A `MediaStyle` transport row; `MediaState` already covers Now Playing, so it never toasts.
     pub is_media: bool,
+    /// The phone files it as silent (importance LOW or below, not a conversation): never toasts.
+    pub is_silent: bool,
     pub title: String,
     pub text: String,
     pub actions: Vec<NotificationAction>,
@@ -115,6 +118,7 @@ impl fmt::Debug for NotificationRecord {
             .field("is_ongoing", &self.is_ongoing)
             .field("is_sensitive", &self.is_sensitive)
             .field("is_media", &self.is_media)
+            .field("is_silent", &self.is_silent)
             .field("actions", &self.actions.len())
             .finish_non_exhaustive()
     }
@@ -163,6 +167,9 @@ impl NotificationRecord {
         if self.is_media {
             flags |= FLAG_MEDIA;
         }
+        if self.is_silent {
+            flags |= FLAG_SILENT;
+        }
         out.push(flags);
         put_string(out, &self.title, MAX_TITLE_LEN)?;
         put_string(out, &self.text, MAX_BODY_LEN)?;
@@ -206,6 +213,7 @@ impl NotificationRecord {
             is_ongoing: flags & FLAG_ONGOING != 0,
             is_sensitive: flags & FLAG_SENSITIVE != 0,
             is_media: flags & FLAG_MEDIA != 0,
+            is_silent: flags & FLAG_SILENT != 0,
             title,
             text,
             actions,
@@ -406,6 +414,7 @@ mod tests {
             is_ongoing: false,
             is_sensitive: true,
             is_media: false,
+            is_silent: false,
             title: "Ana".into(),
             text: "Code 482913".into(),
             actions: vec![
@@ -426,6 +435,24 @@ mod tests {
         let golden = include_str!("../testdata/notification_record.hex").trim();
         assert_eq!(hex(&bytes), golden);
         assert_eq!(NotificationRecord::decode(&bytes).expect("decode"), sample());
+    }
+
+    /// Bit 3 marks a silent row; older decoders ignore it, and nothing else in the record moves.
+    #[test]
+    fn silent_flag_is_bit3_and_roundtrips() {
+        let plain = sample().encode().expect("encode");
+        let mut silent = sample();
+        silent.is_silent = true;
+        let bytes = silent.encode().expect("encode");
+        assert_eq!(bytes.len(), plain.len());
+        let diff: Vec<usize> = (0..bytes.len()).filter(|&i| bytes[i] != plain[i]).collect();
+        assert_eq!(diff.len(), 1);
+        assert_eq!(bytes[diff[0]] ^ plain[diff[0]], 0x08);
+        assert_eq!(NotificationRecord::decode(&bytes).expect("decode"), silent);
+        // An unknown future bit is ignored.
+        let mut future = plain.clone();
+        future[diff[0]] |= 0x80;
+        assert_eq!(NotificationRecord::decode(&future).expect("decode"), sample());
     }
 
     #[test]

@@ -67,7 +67,7 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         let quickSettingsOpen = isOpen(quickSettingsPanel)
         let store = environment.notifications
         var candidates: [String: Int64] = [:]
-        for item in store.active.values where !item.isOngoing { candidates[item.key] = item.postTimeMs }
+        for item in store.active.values where !item.isQuiet { candidates[item.key] = item.postTimeMs }
         model.set(\.unreadCount, unread.update(active: candidates, viewing: notificationsOpen))
 
         updateRoute()
@@ -156,13 +156,13 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         let icons = environment.appCatalog.icons
         let active = store.active
         dismissedKeys = dismissedKeys.filter { active[$0] != nil }
-        let cards = active.values
+        // Alerts only (newest first); ongoing and silent rows stay in the workspace's Alerts list.
+        let cards = store.alerting
             .filter { !dismissedKeys.contains($0.key) }
-            .sorted { $0.postTimeMs != $1.postTimeMs ? $0.postTimeMs > $1.postTimeMs : $0.key < $1.key }
             .map { NotificationCardEntry(item: $0, icon: icons[$0.package]) }
         let m = notificationsModel
         m.set(\.cards, cards)
-        m.set(\.listenerNote, store.listenerBound == false ? store.statusLine : nil)
+        m.set(\.listenerNote, (!store.isLive || store.listenerBound == false) ? store.statusLine : nil)
         let shown = Set(cards.map(\.key))
         if let key = m.replyingKey, !shown.contains(key) { m.cancelReply() }
         m.set(\.busyKeys, m.busyKeys.intersection(shown))

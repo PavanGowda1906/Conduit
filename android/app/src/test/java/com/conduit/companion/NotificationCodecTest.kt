@@ -32,6 +32,17 @@ class NotificationCodecTest {
         assertEquals(golden, hex(NotificationCodec.encodeRecord(sample())))
     }
 
+    /** Bit 3 marks a silent row; matches Rust `silent_flag_is_bit3_and_roundtrips`. */
+    @Test
+    fun silentFlagIsBit3AndMovesNothingElse() {
+        val plain = NotificationCodec.encodeRecord(sample())
+        val silent = NotificationCodec.encodeRecord(sample().copy(isSilent = true))
+        assertEquals(plain.size, silent.size)
+        val diff = plain.indices.filter { plain[it] != silent[it] }
+        assertEquals(1, diff.size)
+        assertEquals(0x08, (plain[diff[0]].toInt() xor silent[diff[0]].toInt()) and 0xFF)
+    }
+
     @Test
     fun refSnapshotPermissionsAndListenerEncodings() {
         val ref = NotificationCodec.encodeRef(NotificationRef("k", "a.b", -1, null))

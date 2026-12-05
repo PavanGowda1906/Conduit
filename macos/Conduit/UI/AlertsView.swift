@@ -7,19 +7,23 @@ struct AlertsView: View {
     @Environment(\.pixelPalette) private var palette
 
     @State private var statusBanner: String?
+    /// The "Ongoing & silent" section starts collapsed.
+    @State private var showQuiet = false
 
-    private var sortedNotifications: [NotificationItem] {
-        env.notifications.active.values.sorted {
-            if $0.postTimeMs != $1.postTimeMs { return $0.postTimeMs > $1.postTimeMs }
-            return $0.key < $1.key
-        }
-    }
+    /// Alerts only (newest first); ongoing and silent rows are listed apart in `quietNotifications`.
+    private var sortedNotifications: [NotificationItem] { env.notifications.alerting }
+    private var quietNotifications: [NotificationItem] { env.notifications.quiet }
+    private var hasAnyNotification: Bool { !env.notifications.active.isEmpty }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 16) {
                 headerBar
                 filterChipsRow
+
+                if let stale = env.notifications.staleBanner {
+                    staleBannerView(stale)
+                }
 
                 if let statusBanner {
                     bannerView(statusBanner)
@@ -35,7 +39,7 @@ struct AlertsView: View {
             HStack {
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(env.tunnel.state == .active ? palette.primaryContainer : palette.outline)
+                        .fill(env.tunnel.state == .active && env.notifications.isLive ? palette.primaryContainer : palette.outline)
                         .frame(width: 8, height: 8)
                     Text("\(sortedNotifications.count) active notifications")
                         .font(PixelTypography.numeric(12, weight: .medium))
@@ -51,14 +55,14 @@ struct AlertsView: View {
                 PixelPillButton(
                     "Clear all",
                     icon: "clear_all",
-                    role: sortedNotifications.isEmpty ? .tonal : .primary,
+                    role: hasAnyNotification ? .primary : .tonal,
                     height: 44
                 ) {
                     Task {
                         statusBanner = await env.notifications.clearAll()
                     }
                 }
-                .disabled(sortedNotifications.isEmpty)
+                .disabled(!hasAnyNotification)
             }
             .padding(.horizontal, 28)
             .padding(.bottom, PixelLayout.floatingNavClearance + 4)
@@ -123,6 +127,24 @@ struct AlertsView: View {
         }
     }
 
+    /// Shown while the list is not live; it has no Dismiss: it clears itself on the next re-sync.
+    @ViewBuilder
+    private func staleBannerView(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            PixelIcon("link_off", size: 18)
+                .foregroundStyle(palette.error)
+            Text(message)
+                .font(PixelTypography.bodyMedium)
+                .foregroundStyle(palette.onSurface)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
     @ViewBuilder
     private func bannerView(_ message: String) -> some View {
         HStack(spacing: 10) {
@@ -145,7 +167,7 @@ struct AlertsView: View {
 
     @ViewBuilder
     private var content: some View {
-        if sortedNotifications.isEmpty {
+        if !hasAnyNotification {
             PixelEmptyState(
                 icon: "notifications_off",
                 title: "No Active Notifications",
@@ -154,19 +176,21 @@ struct AlertsView: View {
             .padding(.bottom, 64 + PixelLayout.floatingNavClearance)
         } else {
             ScrollView {
-                PixelSegmentedGroup {
-                    ForEach(Array(sortedNotifications.enumerated()), id: \.element.key) { index, item in
-                        let pos = PixelSegmentPosition.position(index: index, count: sortedNotifications.count)
-                        PixelGroupRow(position: pos, padding: EdgeInsets(top: 16, leading: 18, bottom: 16, trailing: 18)) {
-                            NotificationRowView(item: item) { msg in
-                                statusBanner = msg
-                            }
-                        }
-                        .transition(PixelAlertTransition.card)
+                VStack(alignment: .leading, spacing: 16) {
+                    if sortedNotifications.isEmpty {
+                        Text("No new alerts")
+                            .font(PixelTypography.bodyMedium)
+                            .foregroundStyle(palette.onSurfaceVariant)
+                            .padding(.leading, 4)
+                    } else {
+                        notificationGroup(sortedNotifications)
+                    }
+                    if !quietNotifications.isEmpty {
+                        quietSection
                     }
                 }
-                // New alerts push the stack down; dismissals let neighbors recoil into place.
-                .animation(PixelMotion.defaultSpatial, value: sortedNotifications.map(\.key))
+                // Not live: the rows are the last known state, so they read as such.
+                .opacity(env.notifications.isLive ? 1 : 0.55)
                 .padding(.bottom, 84 + PixelLayout.floatingNavClearance)
             }
         }
@@ -381,4 +405,57 @@ enum PixelAlertTransition {
 
     /// How long a "Copied" pill stays before morphing back to "Copy".
     static let copiedRevertNanos: UInt64 = 1_600_000_000
+}
+
+extension AlertsView {
+    @ViewBuilder
+    fileprivate func notificationGroup(_ items: [NotificationItem]) -> some View {
+        PixelSegmentedGroup {
+            ForEach(Array(items.enumerated()), id: \.element.key) { index, item in
+                let pos = PixelSegmentPosition.position(index: index, count: items.count)
+                PixelGroupRow(position: pos, padding: EdgeInsets(top: 16, leading: 18, bottom: 16, trailing: 18)) {
+                    NotificationRowView(item: item) { msg in
+                        statusBanner = msg
+                    }
+                }
+                .transition(PixelAlertTransition.card)
+            }
+        }
+        // New alerts push the stack down; dismissals let neighbors recoil into place.
+        .animation(PixelMotion.defaultSpatial, value: items.map(\.key))
+    }
+
+    /// Ongoing and silent rows (system status, services, media, low-importance apps): collapsed by
+    /// default, as in the phone's own "Silent" shade section.
+    @ViewBuilder
+    fileprivate var quietSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(PixelMotion.defaultSpatial) { showQuiet.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Ongoing & silent")
+                        .font(PixelTypography.labelLarge)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                    Text("\(quietNotifications.count)")
+                        .font(PixelTypography.numeric(12, weight: .semibold))
+                        .foregroundStyle(palette.onSurfaceVariant)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(palette.surfaceContainerHigh, in: Capsule())
+                    PixelIcon(showQuiet ? "expand_less" : "expand_more", size: 18)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+                .padding(.leading, 4)
+            }
+            .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(8)))
+            .accessibilityLabel(showQuiet ? "Hide ongoing and silent notifications" : "Show ongoing and silent notifications")
+
+            if showQuiet {
+                notificationGroup(quietNotifications)
+            }
+        }
+    }
 }

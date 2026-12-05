@@ -48,7 +48,44 @@ class NotificationFilterTest {
     }
 
     @Test
+    fun foregroundServiceRowsCountAsOngoing() {
+        assertTrue(NotificationFilter.isOngoing(NotificationFilter.FLAG_ONGOING_EVENT))
+        // WhatsApp's service row on the V2437: NO_CLEAR | FOREGROUND_SERVICE (0x60), no ONGOING_EVENT.
+        assertTrue(NotificationFilter.isOngoing(0x60))
+        assertFalse(NotificationFilter.isOngoing(0x10 /* AUTO_CANCEL */))
+        assertFalse(NotificationFilter.isOngoing(0))
+    }
+
+    @Test
+    fun lowImportanceRowsAreSilent() {
+        // "USB debugging on" (android, importance 2), F-Droid's service row, SimpMusic's player.
+        assertTrue(NotificationFilter.isSilent(2, null, null, false))
+        assertTrue(NotificationFilter.isSilent(2, "status", null, false))
+        assertTrue(NotificationFilter.isSilent(1, "transport", "android.app.Notification\$MediaStyle", false))
+        assertTrue(NotificationFilter.isSilent(0, null, null, false))
+        // Default and high importance alert.
+        assertFalse(NotificationFilter.isSilent(3, null, null, false))
+        assertFalse(NotificationFilter.isSilent(4, null, null, false))
+        // Unknown ranking is never silent.
+        assertFalse(NotificationFilter.isSilent(NotificationFilter.IMPORTANCE_UNSPECIFIED, null, null, false))
+    }
+
+    @Test
+    fun conversationsAreNeverSilent() {
+        // WhatsApp chat rows on the V2437 dropped to importance 2 after posting; they must still alert.
+        assertFalse(NotificationFilter.isSilent(2, null, "android.app.Notification\$MessagingStyle", false))
+        assertFalse(NotificationFilter.isSilent(2, NotificationFilter.CATEGORY_MESSAGE, null, false))
+        assertFalse(NotificationFilter.isSilent(1, NotificationFilter.CATEGORY_CALL, null, false))
+        assertFalse(NotificationFilter.isSilent(2, null, null, true))
+    }
+
+    @Test
     fun constantsMatchAndroid() {
+        assertTrue(NotificationFilter.FLAG_FOREGROUND_SERVICE == android.app.Notification.FLAG_FOREGROUND_SERVICE)
+        assertTrue(NotificationFilter.IMPORTANCE_LOW == android.app.NotificationManager.IMPORTANCE_LOW)
+        assertTrue(NotificationFilter.IMPORTANCE_UNSPECIFIED == android.app.NotificationManager.IMPORTANCE_UNSPECIFIED)
+        assertTrue(NotificationFilter.CATEGORY_MESSAGE == android.app.Notification.CATEGORY_MESSAGE)
+        assertTrue(NotificationFilter.CATEGORY_CALL == android.app.Notification.CATEGORY_CALL)
         assertTrue(NotificationFilter.FLAG_GROUP_SUMMARY == android.app.Notification.FLAG_GROUP_SUMMARY)
         assertTrue(NotificationFilter.FLAG_ONGOING_EVENT == android.app.Notification.FLAG_ONGOING_EVENT)
         assertTrue(NotificationFilter.VISIBILITY_SECRET == android.app.Notification.VISIBILITY_SECRET)

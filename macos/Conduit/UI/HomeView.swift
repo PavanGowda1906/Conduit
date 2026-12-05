@@ -723,6 +723,13 @@ struct HomeView: View {
                     }
                 }
                 .animation(PixelMotion.defaultSpatial, value: items.map(\.key))
+                // Not live: last known state (Alerts explains why).
+                .opacity(env.notifications.isLive ? 1 : 0.55)
+                if !env.notifications.isLive {
+                    Text(env.notifications.statusLine)
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
             }
         }
     }
@@ -874,12 +881,8 @@ struct HomeView: View {
 
     // MARK: - Helpers
 
-    private var sortedAlerts: [NotificationItem] {
-        env.notifications.active.values.sorted {
-            if $0.postTimeMs != $1.postTimeMs { return $0.postTimeMs > $1.postTimeMs }
-            return $0.key < $1.key
-        }
-    }
+    /// Alerts only: ongoing and silent rows are listed apart in Alerts and never shown as recent.
+    private var sortedAlerts: [NotificationItem] { env.notifications.alerting }
 
     private var mountSubtitle: String {
         switch env.mounts.state {

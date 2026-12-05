@@ -57,7 +57,7 @@ struct WorkspaceView: View {
 
             PixelFloatingNavPill(
                 selection: selection,
-                alertCount: env.notifications.active.count,
+                alertCount: env.notifications.alerting.count,
                 onSelect: select
             )
             .padding(.bottom, 18)

@@ -1,4 +1,5 @@
 import AppKit
+import ConduitHelpers
 
 /// Main-actor state for phone notifications, fed by the Rust notification stream.
 /// Notification content is held in memory only: never logged, never persisted (only the two
@@ -10,7 +11,34 @@ final class NotificationStore {
     private(set) var listenerBound: Bool?
     private(set) var permissions: PermissionsState?
     private(set) var isRefreshingPermissions = false
+    /// Live vs stale; stale is only shown after `NotificationFeedHealth.grace`.
+    private(set) var health = NotificationFeedHealth()
+    private var graceTimer: DispatchWorkItem?
     var onChange: (() -> Void)?
+
+    /// Alerts, newest first: everything that is neither ongoing nor silent.
+    var alerting: [NotificationItem] { sections.alerts }
+    /// Ongoing and silent rows, newest first: listed apart, never toasted or counted as unread.
+    var quiet: [NotificationItem] { sections.quiet }
+
+    private var sections: (alerts: [NotificationItem], quiet: [NotificationItem]) {
+        NotificationSections.split(active.values, isQuiet: \.isQuiet, postTimeMs: \.postTimeMs, key: \.key)
+    }
+
+    /// False once the list has been stale for longer than the grace period.
+    var isLive: Bool { health.isLive(at: Date()) }
+
+    /// "Not live" banner for the Alerts list, or nil while live.
+    var staleBanner: String? {
+        health.banner(at: Date()) { Self.timeFormatter.string(from: $0) }
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .none
+        f.timeStyle = .short
+        return f
+    }()
 
     var floatingAlertsEnabled: Bool {
         didSet {
@@ -56,6 +84,8 @@ final class NotificationStore {
 
     func attach(_ client: ConduitClient) {
         subscription?.cancel()
+        // Rows from the previous client stay visible but are no longer live until the new one syncs.
+        if !active.isEmpty { markStale(.disconnected) }
         self.client = client
         client.setHideSensitiveApps(hide: hideSensitiveApps)
         subscription = client.subscribeNotifications(listener: Bridge { [weak self] event in
@@ -67,6 +97,7 @@ final class NotificationStore {
     }
 
     var statusLine: String {
+        if let line = health.statusLine(at: Date()) { return line }
         switch listenerBound {
         case .none: return "Phone notifications: waiting for phone"
         case .some(true): return "Phone notifications: \(active.count) active"
@@ -92,14 +123,44 @@ final class NotificationStore {
             listenerBound = list.listenerBound
             if list.listenerBound {
                 active = Dictionary(list.items.map { ($0.key, $0) }, uniquingKeysWith: { _, new in new })
+                health.didSync(listenerBound: true, at: Date())
+                graceTimer?.cancel()
+                graceTimer = nil
             } else {
+                markStale(.listenerOff)
                 refreshPermissions()
             }
         case .listenerChanged(let bound):
             listenerBound = bound
-            if !bound { refreshPermissions() }
+            if !bound {
+                markStale(.listenerOff)
+                refreshPermissions()
+            }
+        case .stale(let reason):
+            switch reason {
+            case .disconnected: markStale(.disconnected)
+            case .syncFailed: markStale(.syncFailed)
+            }
         }
         onChange?()
+    }
+
+    /// Starts (or keeps) the stale clock. Once the grace period passes without a bound re-sync, the
+    /// list is shown as not live and floating alerts for it are dismissed.
+    private func markStale(_ reason: NotificationFeedHealth.Reason) {
+        health.markStale(reason, at: Date())
+        guard graceTimer == nil, let deadline = health.graceDeadline else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.graceTimer = nil
+                guard !self.health.isLive(at: Date()) else { return }
+                self.toasts.dismissAll()
+                self.onChange?()
+            }
+        }
+        graceTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline.timeIntervalSinceNow) + 0.05, execute: work)
     }
 
     func refreshPermissions() {
@@ -126,6 +187,7 @@ final class NotificationStore {
             appLabel: "Conduit test",
             postTimeMs: Int64(Date().timeIntervalSince1970 * 1000),
             isOngoing: false,
+            isSilent: false,
             isSensitive: false,
             redacted: false,
             title: title,
@@ -235,4 +297,9 @@ extension NotificationStore: ToastActionHandler {
             return error.localizedDescription
         }
     }
+}
+
+extension NotificationItem {
+    /// Ongoing or silent: listed apart from alerts, never toasted, never counted as unread.
+    var isQuiet: Bool { isOngoing || isSilent }
 }

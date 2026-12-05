@@ -29,11 +29,13 @@ data class NotificationRecord(
     val actions: List<NotificationAction>,
     /** A `MediaStyle` transport row; the Mac shows Now Playing from `MediaState` instead. */
     val isMedia: Boolean = false,
+    /** Filed as silent by the phone ([NotificationFilter.isSilent]): never toasts on the Mac. */
+    val isSilent: Boolean = false,
 ) {
     val ref: NotificationRef get() = NotificationRef(key, packageName, id, tag)
 
     override fun toString() =
-        "NotificationRecord(package=$packageName, id=$id, ongoing=$isOngoing, sensitive=$isSensitive, actions=${actions.size})"
+        "NotificationRecord(package=$packageName, id=$id, ongoing=$isOngoing, sensitive=$isSensitive, silent=$isSilent, actions=${actions.size})"
 }
 
 data class NotificationRef(val key: String, val packageName: String, val id: Int, val tag: String?)
@@ -77,7 +79,12 @@ interface NotificationBackend {
 /** Which notifications are relayed to the Mac, and which count as sensitive. */
 object NotificationFilter {
     const val FLAG_ONGOING_EVENT = 0x00000002
+    const val FLAG_FOREGROUND_SERVICE = 0x00000040
     const val FLAG_GROUP_SUMMARY = 0x00000200
+    const val IMPORTANCE_UNSPECIFIED = -1000
+    const val IMPORTANCE_LOW = 2
+    const val CATEGORY_MESSAGE = "msg"
+    const val CATEGORY_CALL = "call"
     const val VISIBILITY_PRIVATE = 0
     const val VISIBILITY_SECRET = -1
 
@@ -91,6 +98,26 @@ object NotificationFilter {
         if (packageName == ownPackage && (id == ownServiceId || flags and FLAG_ONGOING_EVENT != 0)) return false
         if (key.isEmpty() || Utf8.length(key) > NotificationCodec.MAX_KEY_LEN) return false
         if (packageName.isEmpty() || Utf8.length(packageName) > NotificationCodec.MAX_PACKAGE_LEN) return false
+        return true
+    }
+
+    /**
+     * Rows the Mac lists as "Ongoing" and never toasts: `FLAG_ONGOING_EVENT`, and foreground-service
+     * rows, which stay in the shade like ongoing ones even when an app leaves `ONGOING_EVENT` off
+     * (WhatsApp's `0x60` service row on the V2437).
+     */
+    fun isOngoing(flags: Int): Boolean = flags and (FLAG_ONGOING_EVENT or FLAG_FOREGROUND_SERVICE) != 0
+
+    /**
+     * Rows the phone files as silent: ranking importance LOW (2) or below, as in Android's "Silent"
+     * shade section. Conversations are never silent: a chat row's importance can drop to LOW after
+     * posting (seen on the V2437 for WhatsApp), and the Mac must still alert for messages.
+     * [importance] is [IMPORTANCE_UNSPECIFIED] when the ranking is unknown, which is not silent.
+     */
+    fun isSilent(importance: Int, category: String?, template: String?, isConversation: Boolean): Boolean {
+        if (importance == IMPORTANCE_UNSPECIFIED || importance > IMPORTANCE_LOW) return false
+        if (isConversation || category == CATEGORY_MESSAGE || category == CATEGORY_CALL) return false
+        if (template?.endsWith("MessagingStyle") == true) return false
         return true
     }
 
@@ -148,12 +175,13 @@ object NotificationCodec {
     private const val FLAG_ONGOING = 0x01
     private const val FLAG_SENSITIVE = 0x02
     private const val FLAG_MEDIA = 0x04
+    private const val FLAG_SILENT = 0x08
 
     /** Builds a record with every free-text field clamped to its wire limit. */
     fun record(
         key: String, packageName: String, appLabel: String, id: Int, tag: String?, postTimeMs: Long,
         isOngoing: Boolean, isSensitive: Boolean, title: String, text: String, actions: List<NotificationAction>,
-        isMedia: Boolean = false,
+        isMedia: Boolean = false, isSilent: Boolean = false,
     ) = NotificationRecord(
         key = key,
         packageName = packageName,
@@ -167,6 +195,7 @@ object NotificationCodec {
         text = Utf8.truncate(text, MAX_BODY_LEN),
         actions = actions.take(MAX_ACTIONS).map { it.copy(title = Utf8.truncate(it.title, MAX_ACTION_TITLE_LEN)) },
         isMedia = isMedia,
+        isSilent = isSilent,
     )
 
     fun encodeEvent(ev: NotificationEvent): ByteArray = when (ev) {
@@ -256,7 +285,7 @@ object NotificationCodec {
             i64(r.postTimeMs)
             u8(
                 (if (r.isOngoing) FLAG_ONGOING else 0) or (if (r.isSensitive) FLAG_SENSITIVE else 0) or
-                    (if (r.isMedia) FLAG_MEDIA else 0),
+                    (if (r.isMedia) FLAG_MEDIA else 0) or (if (r.isSilent) FLAG_SILENT else 0),
             )
             string(r.title, MAX_TITLE_LEN, clamp = true)
             string(r.text, MAX_BODY_LEN, clamp = true)

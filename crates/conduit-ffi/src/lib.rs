@@ -2,7 +2,7 @@
 
 use conduit_protocol::is_allowed_lan_ip;
 use conduit_protocol::notif::{MAX_KEY_LEN, MAX_REPLY_LEN};
-use conduit_transport::notifications::{self, FeedEvent, NotificationTracker};
+use conduit_transport::notifications::{self, FeedEvent, NotificationTracker, StaleReason};
 use conduit_transport::{
     AdbAgentLauncher, AdbCliHooks, AdbHooks, AgentLauncher, ConnectionState, NoopHooks,
     NotificationRecord, NotificationSnapshot, TransportConfig, TransportError, TransportHandle,
@@ -200,6 +200,9 @@ pub struct NotificationItem {
     pub app_label: String,
     pub post_time_ms: i64,
     pub is_ongoing: bool,
+    /// The phone files it as silent (LOW importance or below, never a conversation): it never
+    /// toasts and the Mac lists it with ongoing rows, not with alerts.
+    pub is_silent: bool,
     pub is_sensitive: bool,
     pub redacted: bool,
     pub title: String,
@@ -217,6 +220,7 @@ impl NotificationItem {
             app_label: r.app_label,
             post_time_ms: r.post_time_ms,
             is_ongoing: r.is_ongoing,
+            is_silent: r.is_silent,
             is_sensitive: r.is_sensitive,
             redacted: p.redacted,
             title: p.title,
@@ -257,6 +261,16 @@ pub enum NotificationEvent {
     /// A silent `notif.list` re-sync completed.
     Synced { list: NotificationList },
     ListenerChanged { bound: bool },
+    /// The Mac's copy stopped being live (once per drop; cleared by the next bound `Synced`).
+    Stale { reason: NotificationStaleReason },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NotificationStaleReason {
+    /// The session ended.
+    Disconnected,
+    /// Connected, but the phone's notification list could not be read; retried with backoff.
+    SyncFailed,
 }
 
 /// Phone permission status as reported by the companion (never assumed).
@@ -553,6 +567,12 @@ impl ConduitClient {
                 FeedEvent::Removed(r) => NotificationEvent::Removed { key: r.key },
                 FeedEvent::Synced(s) => NotificationEvent::Synced { list: NotificationList::from_snapshot(s, h) },
                 FeedEvent::Listener { bound } => NotificationEvent::ListenerChanged { bound },
+                FeedEvent::Stale(r) => NotificationEvent::Stale {
+                    reason: match r {
+                        StaleReason::Disconnected => NotificationStaleReason::Disconnected,
+                        StaleReason::SyncFailed => NotificationStaleReason::SyncFailed,
+                    },
+                },
             };
             listener.on_event(out);
         });
@@ -761,10 +781,21 @@ mod tests {
             is_ongoing: false,
             is_sensitive: false,
             is_media: false,
+            is_silent: false,
             title: "Bank".into(),
             text: "Your OTP is 7731".into(),
             actions: vec![],
         }
+    }
+
+    #[test]
+    fn silent_and_ongoing_flags_cross_ffi() {
+        let mut r = record("android");
+        r.is_silent = true;
+        let item = NotificationItem::from_record(r, false);
+        assert!(item.is_silent);
+        assert!(!item.is_ongoing);
+        assert!(!NotificationItem::from_record(record("android"), false).is_silent);
     }
 
     #[test]
