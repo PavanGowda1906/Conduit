@@ -4,7 +4,7 @@
 use crate::backend::{VfsBackend, VfsFuture};
 use crate::error::VfsError;
 use crate::path::{ensure_mutable, file_name, is_within, normalize, parent};
-use conduit_protocol::vfs::{ListPage, MediaPage, ReadChunk, Thumbnail, MAX_CHUNK, MAX_PAGE_LIMIT};
+use conduit_protocol::vfs::{ListPage, MediaPage, ReadChunk, Thumbnail, MAX_CHUNK, MAX_PAGE_LIMIT, MAX_SEARCH_RESULTS};
 use conduit_protocol::{FileEntry, MediaCategory, StorageSummary};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -374,6 +374,36 @@ impl VfsBackend for MemoryVfs {
                 Some(_) => Err(VfsError::NotFound),
                 None => Err(VfsError::NotFound),
             }
+        })
+    }
+
+    fn search<'a>(&'a self, root: &'a str, query: &'a str, limit: u32) -> VfsFuture<'a, ListPage> {
+        Box::pin(async move {
+            let root = normalize(root)?;
+            let needle = query.trim().to_lowercase();
+            if needle.is_empty() {
+                return Err(VfsError::InvalidPath);
+            }
+            let s = self.lock();
+            match s.nodes.get(&root) {
+                Some(Node::Dir { .. }) => {}
+                Some(_) => return Err(VfsError::Conflict),
+                None if root == "/" => {}
+                None => return Err(VfsError::NotFound),
+            }
+            let mut hits: Vec<FileEntry> = s
+                .nodes
+                .iter()
+                .filter(|(p, _)| p.as_str() != root && is_within(p, &root))
+                .filter(|(p, _)| file_name(p).to_lowercase().contains(&needle))
+                .map(|(p, n)| Self::entry(p, n))
+                .collect();
+            // Same order as the phone's breadth-first walk: shallower first.
+            hits.sort_by(|a, b| a.path.matches('/').count().cmp(&b.path.matches('/').count()).then(a.path.cmp(&b.path)));
+            let cap = limit.clamp(1, MAX_SEARCH_RESULTS) as usize;
+            let has_more = hits.len() > cap;
+            hits.truncate(cap);
+            Ok(ListPage { entries: hits, has_more })
         })
     }
 }

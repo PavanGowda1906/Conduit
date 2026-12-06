@@ -65,6 +65,29 @@ class AppsCameraSessionTest {
 
         fun emit(e: OrientationEvent) = sink?.invoke(e)
         val watching get() = owner != null
+
+        @Volatile var torchOwner: Any? = null
+        @Volatile var torchOn = false
+        @Volatile var inUse = false
+
+        @Synchronized
+        override fun torch(owner: Any, action: TorchAction): TorchState {
+            if (action != TorchAction.Query) {
+                if (inUse) throw DeviceException(Rpc.STATUS_CONFLICT, "camera in use")
+                torchOn = action == TorchAction.On
+                torchOwner = if (torchOn) owner else null
+                calls += "torch:${action.name}"
+            }
+            return TorchState(available = true, on = torchOn)
+        }
+
+        @Synchronized
+        override fun releaseTorch(owner: Any) {
+            if (torchOwner !== owner) return
+            calls += "releaseTorch"
+            torchOwner = null
+            torchOn = false
+        }
     }
 
     private val apps = FakeApps(png)
@@ -189,6 +212,29 @@ class AppsCameraSessionTest {
         assertNull(camera.sink)
         assertEquals(listOf("watch", "unwatch"), camera.calls)
         assertEquals(400, call(3, "camera.watch_orientation", ByteArray(0)).first)
+    }
+
+    @Test
+    fun torchSwitchesReadsAndReportsCameraInUse() {
+        val (s, body) = call(1, "camera.torch", byteArrayOf(1))
+        assertEquals(200, s)
+        assertEquals(TorchState(available = true, on = true), AppsCameraCodec.decodeTorch(body))
+        assertSame(session, camera.torchOwner)
+        assertEquals(TorchState(true, true), AppsCameraCodec.decodeTorch(call(2, "camera.torch", byteArrayOf(2)).second))
+        assertEquals(TorchState(true, false), AppsCameraCodec.decodeTorch(call(3, "camera.torch", byteArrayOf(0)).second))
+        camera.inUse = true
+        assertEquals(409, call(4, "camera.torch", byteArrayOf(1)).first)
+        assertEquals(400, call(5, "camera.torch", byteArrayOf(7)).first)
+        assertEquals(listOf("torch:On", "torch:Off"), camera.calls)
+    }
+
+    @Test
+    fun disconnectTurnsOffTheTorchItSwitchedOn() {
+        assertEquals(200, call(1, "camera.torch", byteArrayOf(1)).first)
+        client.close()
+        thread.join(5_000)
+        assertTrue(!camera.torchOn)
+        assertEquals(listOf("torch:On", "releaseTorch"), camera.calls)
     }
 
     @Test

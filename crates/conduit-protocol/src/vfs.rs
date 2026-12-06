@@ -20,9 +20,15 @@
 //! vfs.storage_summary (empty)                               -> StorageSummary
 //! media.query        category u8 | search str | offset u32 | limit u32 -> total u32 | count u32 | FileEntry*count
 //! media.thumb        path str | max_px u16                  -> mime str | data bytes
+//! vfs.search         root str | query str | limit u32       -> count u32 | FileEntry*count | truncated bool
 //! ```
 //!
 //! `expected_size == 0` means "unknown" (e.g. a chunked upload).
+//!
+//! `vfs.search` walks the tree under `root` on the phone and returns entries whose name contains
+//! `query` (case-insensitive), shallower folders first. Its reply has the `vfs.list` page layout;
+//! the trailing bool means the phone stopped early (result cap, size cap or time budget). A phone
+//! app that predates it answers `404`.
 
 use crate::error::ProtocolError;
 use crate::wire::{put_bytes, put_string, Reader};
@@ -40,6 +46,7 @@ pub const METHOD_VFS_DELETE: &str = "vfs.delete";
 pub const METHOD_VFS_STORAGE_SUMMARY: &str = "vfs.storage_summary";
 pub const METHOD_MEDIA_QUERY: &str = "media.query";
 pub const METHOD_MEDIA_THUMB: &str = "media.thumb";
+pub const METHOD_VFS_SEARCH: &str = "vfs.search";
 
 pub const MAX_PATH_LEN: usize = 4096;
 pub const MAX_FILE_NAME_LEN: usize = 1024;
@@ -50,6 +57,8 @@ pub const MAX_SEARCH_LEN: usize = 256;
 pub const MAX_CHUNK: usize = 256 * 1024;
 /// Upper bound on entries in one `vfs.list` / `media.query` page.
 pub const MAX_PAGE_LIMIT: u32 = 1000;
+/// Upper bound on entries in one `vfs.search` reply.
+pub const MAX_SEARCH_RESULTS: u32 = 500;
 pub const MAX_THUMB_PX: u16 = 256;
 pub const MAX_THUMB_BYTES: usize = 64 * 1024;
 
@@ -469,6 +478,38 @@ impl MediaPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchRequest {
+    pub root: String,
+    pub query: String,
+    pub limit: u32,
+}
+
+fn check_query(q: &str) -> Result<(), ProtocolError> {
+    if q.trim().is_empty() {
+        return Err(ProtocolError::Malformed("empty search query"));
+    }
+    Ok(())
+}
+
+impl SearchRequest {
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        check_query(&self.query)?;
+        let mut out = encode_path_request(&self.root)?;
+        put_string(&mut out, &self.query, MAX_SEARCH_LEN)?;
+        out.extend_from_slice(&self.limit.to_le_bytes());
+        Ok(out)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = Reader::new(buf);
+        let v = Self { root: read_path(&mut r)?, query: r.string(MAX_SEARCH_LEN)?, limit: r.u32()? };
+        r.finish()?;
+        check_query(&v.query)?;
+        Ok(v)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThumbRequest {
     pub path: String,
     pub max_px: u16,
@@ -557,6 +598,8 @@ mod tests {
         assert_eq!(MediaQueryRequest::decode(&q.encode().expect("e")).expect("d"), q);
         let t = ThumbRequest { path: "/a.jpg".into(), max_px: 256 };
         assert_eq!(ThumbRequest::decode(&t.encode().expect("e")).expect("d"), t);
+        let s = SearchRequest { root: "/".into(), query: "Résumé".into(), limit: MAX_SEARCH_RESULTS };
+        assert_eq!(SearchRequest::decode(&s.encode().expect("e")).expect("d"), s);
         assert_eq!(decode_path_request(&encode_path_request("/x").expect("e")).expect("d"), "/x");
         assert_eq!(decode_write_id(&encode_write_id(0xDEAD_BEEF)).expect("d"), 0xDEAD_BEEF);
     }
@@ -592,5 +635,18 @@ mod tests {
         e.push(0);
         assert!(FileEntry::decode(&e).is_err(), "trailing bytes");
         assert!(StorageSummary::decode(&[0; 24]).is_err(), "truncated");
+        assert!(SearchRequest { root: "/".into(), query: "  ".into(), limit: 10 }.encode().is_err(), "blank query");
+        assert!(SearchRequest { root: "rel".into(), query: "a".into(), limit: 10 }.encode().is_err(), "relative root");
+        let long = SearchRequest { root: "/".into(), query: "x".repeat(MAX_SEARCH_LEN + 1), limit: 10 };
+        assert!(long.encode().is_err(), "query over cap");
+        // root "/" | query "" | limit 0: a blank query on the wire is refused too.
+        assert!(SearchRequest::decode(&[1, 0, b'/', 0, 0, 0, 0, 0, 0]).is_err(), "blank query on the wire");
+    }
+
+    /// Shared with the Android `VfsCodecTest`.
+    #[test]
+    fn search_request_golden_bytes() {
+        let s = SearchRequest { root: "/DCIM".into(), query: "img".into(), limit: 500 };
+        assert_eq!(hex(&s.encode().expect("e")), "05002f4443494d0300696d67f4010000");
     }
 }

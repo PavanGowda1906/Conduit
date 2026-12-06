@@ -5,10 +5,10 @@ use crate::manager::TransportHandle;
 use crate::state::ConnectionState;
 use conduit_protocol::apps_camera::{
     decode_app_list, decode_icons, decode_watch_response, encode_icons_request, METHOD_APPS_ICONS,
-    METHOD_APPS_LIST, METHOD_CAMERA_SENSORS, METHOD_CAMERA_WATCH_ORIENTATION,
+    METHOD_APPS_LIST, METHOD_CAMERA_SENSORS, METHOD_CAMERA_TORCH, METHOD_CAMERA_WATCH_ORIENTATION,
 };
 use conduit_protocol::rpc::STATUS_OK;
-use conduit_protocol::{AppEntry, AppIcon, CameraSensorInfo, OrientationEvent};
+use conduit_protocol::{AppEntry, AppIcon, CameraSensorInfo, OrientationEvent, TorchAction, TorchState};
 use tokio::sync::broadcast::error::RecvError;
 
 impl TransportHandle {
@@ -42,6 +42,14 @@ impl TransportHandle {
     pub async fn get_camera_sensors(&self) -> Result<CameraSensorInfo, TransportError> {
         let body = self.call_ok_body(METHOD_CAMERA_SENSORS, Vec::new()).await?;
         Ok(CameraSensorInfo::decode(&body)?)
+    }
+
+    /// Switches the phone's flashlight (no camera session) or reads it. Fails with
+    /// `Remote(409)` while a camera app holds the back lens, `Remote(503)` without a flash unit,
+    /// `Remote(404)` on a phone app that predates `camera.torch`.
+    pub async fn camera_torch(&self, action: TorchAction) -> Result<TorchState, TransportError> {
+        let body = self.call_ok_body(METHOD_CAMERA_TORCH, action.encode()).await?;
+        Ok(TorchState::decode(&body)?)
     }
 
     /// Turns the phone's orientation listener on (returns the current orientation) or off

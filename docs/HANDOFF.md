@@ -147,8 +147,10 @@ FFI surface:
   `ring_start`*, `ring_stop`*, `set_clipboard_autosync`, `subscribe_clipboard`; `vfs_list`*, `vfs_stat`*,
   `vfs_mkdir`*, `vfs_rename`*, `vfs_delete`*, `vfs_storage_summary`*, `vfs_download_file`*, `vfs_read_file`*
   (16 MiB cap), `vfs_upload_file`*, `vfs_transfer_history`, `media_query`*, `media_thumbnail`*,
+  `vfs_search`* (2026-12-06),
   `start_webdav_mount_server`, `stop_webdav_mount_server`; `list_apps`*, `fetch_app_icons`*,
-  `get_camera_sensors`*, `set_camera_orientation_watch`*, `subscribe_camera_orientation`;
+  `get_camera_sensors`*, `set_camera_orientation_watch`*, `subscribe_camera_orientation`,
+  `set_phone_torch`*, `get_phone_torch`* (2026-12-06);
   `set_screenshot_handoff`*, `subscribe_screenshots`; `subscribe_shares`, `handoff_open_url`*,
   `handoff_open_file`*, `handoff_download_shared`* (2 MiB chunks), `handoff_release_shared`*;
   `start_wireless_camera`*, `update_wireless_camera`*, `stop_wireless_camera`*, `start_wireless_mirror`*,
@@ -382,10 +384,15 @@ RPC: request `method:str | body` (stream_id = request id), response `status:u16 
 - `notif.list`, `notif.reply`, `notif.action`, `notif.dismiss`, `notif.clear`
 - `vfs.list`, `vfs.stat`, `vfs.read`, `vfs.write_open`, `vfs.write_chunk`, `vfs.write_commit`,
   `vfs.write_abort`, `vfs.mkdir`, `vfs.rename`, `vfs.delete`, `vfs.storage_summary`, `media.query`,
-  `media.thumb`
+  `media.thumb`, `vfs.search` (2026-12-06: bounded breadth-first name search under a root; reply has the
+  `vfs.list` page layout, trailing bool = stopped early at 500 results / 1 MiB / 3 s / 250k entries; skips
+  dot-entries unless the query starts with `.`, never follows symlinks, does not enter `Android/data`/`obb`;
+  older phone apps answer 404 and the Mac falls back to the folder filter)
 - `clip.set_text`, `clip.get_text`, `clip.set_image`, `clip.get_image`, `telemetry.get`, `media.control`,
   `call.control`, `ring.start`, `ring.stop`, `theme.get`, `theme.set`
-- `apps.list`, `apps.icons`, `camera.sensors`, `camera.watch_orientation`
+- `apps.list`, `apps.icons`, `camera.sensors`, `camera.watch_orientation`, `camera.torch` (2026-12-06: action
+  u8 off/on/query -> `available bool | on bool`; `CameraManager.setTorchMode` on the back lens with a flash; 409
+  while a camera app holds the lens, 503 without a flash; the phone turns it off when the owning session ends)
 - `handoff.set_screenshot_watch`, `handoff.read_shared`, `handoff.release_shared`, `handoff.open_url`,
   `handoff.open_file`
 - `media.camera_start`, `media.camera_update`, `media.camera_stop`, `media.mirror_start`, `media.mirror_stop`,

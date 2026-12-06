@@ -101,9 +101,7 @@ struct FilesView: View {
             }
         }
         .onChange(of: env.fileBrowser.searchFilter) { _ in
-            if !isBrowse {
-                env.fileBrowser.loadMedia()
-            }
+            env.fileBrowser.searchQueryChanged(inMedia: !isBrowse)
         }
         .sheet(isPresented: $showNewFolderSheet) { newFolderSheet }
         .sheet(isPresented: $showTransferHistory) { transferHistorySheet }
@@ -229,6 +227,8 @@ struct FilesView: View {
                         if env.tunnel.state == .active {
                             env.fileBrowser.loadDirectory()
                         }
+                        // The query may have changed on a media tab.
+                        env.fileBrowser.searchQueryChanged(inMedia: false)
                     }
 
                     ForEach(mediaCategoryList, id: \.0) { cat, label, icon in
@@ -266,14 +266,90 @@ struct FilesView: View {
 
     @ViewBuilder
     private var browseUtilityBar: some View {
-        HStack(spacing: 10) {
-            breadcrumbs
-            Spacer(minLength: 12)
-            searchPill
-            sortMenu
-            refreshButton {
-                env.fileBrowser.refresh()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                breadcrumbs
+                Spacer(minLength: 12)
+                searchScopeMenu
+                searchPill
+                sortMenu
+                refreshButton {
+                    env.fileBrowser.refresh()
+                }
             }
+            searchStatusLine
+        }
+    }
+
+    /// Whole Phone (default) asks the phone to walk all of its storage; This Folder filters the
+    /// open folder instantly.
+    @ViewBuilder
+    private var searchScopeMenu: some View {
+        let scope = env.fileBrowser.searchScope
+        Menu {
+            ForEach(FileBrowserStore.SearchScope.allCases, id: \.self) { option in
+                Button {
+                    env.fileBrowser.setSearchScope(option)
+                } label: {
+                    if option == scope {
+                        Label(option.rawValue, systemImage: "checkmark")
+                    } else {
+                        Text(option.rawValue)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                PixelIcon(scope == .phone ? "smartphone" : "folder", size: 16)
+                Text(scope.rawValue)
+                    .font(PixelTypography.labelMedium)
+            }
+            .foregroundStyle(palette.onSurface)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(palette.surfaceContainer, in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Where to search")
+    }
+
+    @ViewBuilder
+    private var searchStatusLine: some View {
+        let store = env.fileBrowser
+        let text: String? = {
+            guard store.searchScope == .phone, FileSearch.normalizedQuery(store.searchFilter) != nil else { return nil }
+            guard FileSearch.isPhoneQuery(store.searchFilter) else {
+                return "Type at least \(FileSearch.minimumQueryLength) characters to search the whole phone. Showing matches in this folder."
+            }
+            switch store.searchState {
+            case .idle: return nil
+            case .searching: return "Searching the phone…"
+            case .done(let count, let truncated):
+                if truncated {
+                    return "Showing the first \(count) matches. Type more to narrow the search."
+                }
+                return count == 1 ? "1 match on the phone" : "\(count) matches on the phone"
+            case .unsupported:
+                return "Whole-phone search needs the updated Conduit phone app. Showing matches in this folder."
+            case .failed(let message):
+                return "Search failed: \(message)"
+            }
+        }()
+        if let text {
+            HStack(spacing: 8) {
+                if store.searchState == .searching {
+                    ProgressView().controlSize(.small)
+                } else {
+                    PixelIcon("search", size: 14)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
+                Text(text)
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
+                    .lineLimit(1)
+            }
+            .transition(.opacity)
         }
     }
 
@@ -327,7 +403,7 @@ struct FilesView: View {
         HStack(spacing: 8) {
             PixelIcon("search", size: 17)
                 .foregroundStyle(palette.onSurfaceVariant)
-            TextField("Search files…", text: Binding(
+            TextField(isBrowse && env.fileBrowser.searchScope == .phone ? "Search phone…" : "Search files…", text: Binding(
                 get: { env.fileBrowser.searchFilter },
                 set: { env.fileBrowser.searchFilter = $0 }
             ))
@@ -337,7 +413,7 @@ struct FilesView: View {
             .focused($searchFocused)
             if !env.fileBrowser.searchFilter.isEmpty {
                 Button {
-                    env.fileBrowser.searchFilter = ""
+                    env.fileBrowser.clearSearch()
                 } label: {
                     PixelIcon("close", size: 15)
                         .foregroundStyle(palette.onSurfaceVariant)
@@ -425,21 +501,34 @@ struct FilesView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if env.fileBrowser.displayEntries.isEmpty {
-            PixelEmptyState(
-                icon: "folder",
-                title: env.fileBrowser.searchFilter.isEmpty ? "Empty Folder" : "No Matching Files",
-                message: env.fileBrowser.searchFilter.isEmpty
-                    ? "Drop files anywhere here or tap Upload to send files to your phone."
-                    : "Try a different search query."
-            )
+            if env.fileBrowser.showsPhoneResults && env.fileBrowser.searchState == .searching {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("Searching the phone…")
+                        .font(PixelTypography.bodyMedium)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                PixelEmptyState(
+                    icon: env.fileBrowser.searchFilter.isEmpty ? "folder" : "search",
+                    title: env.fileBrowser.searchFilter.isEmpty ? "Empty Folder" : "No Matching Files",
+                    message: env.fileBrowser.searchFilter.isEmpty
+                        ? "Drop files anywhere here or tap Upload to send files to your phone."
+                        : (env.fileBrowser.showsPhoneResults
+                            ? "Nothing on the phone matches. Try a different search."
+                            : "Try a different search query.")
+                )
+            }
         } else {
             let entries = env.fileBrowser.displayEntries
+            let showsLocation = env.fileBrowser.showsPhoneResults
             ScrollView {
                 PixelSegmentedGroup {
                     ForEach(Array(entries.enumerated()), id: \.element.path) { index, item in
                         let pos = PixelSegmentPosition.position(index: index, count: entries.count)
                         PixelGroupRow(position: pos, useHighestOnHover: true, padding: EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 14)) {
-                            fileRow(item)
+                            fileRow(item, showsLocation: showsLocation)
                         }
                         .contentShape(Rectangle())
                         .onTapGesture(count: 2) {
@@ -461,7 +550,7 @@ struct FilesView: View {
     }
 
     @ViewBuilder
-    private func fileRow(_ item: FileItem) -> some View {
+    private func fileRow(_ item: FileItem, showsLocation: Bool = false) -> some View {
         HStack(spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -487,6 +576,16 @@ struct FilesView: View {
                     Text(Self.dateFormatter.string(from: Date(timeIntervalSince1970: Double(item.mtimeMs) / 1000)))
                         .font(PixelTypography.numeric(12, weight: .regular))
                         .foregroundStyle(palette.onSurfaceVariant)
+                    if showsLocation {
+                        Text("·")
+                            .foregroundStyle(palette.outline)
+                        Text(FileSearch.locationLabel(forPath: item.path))
+                            .font(PixelTypography.labelSmall)
+                            .foregroundStyle(palette.onSurfaceVariant)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .blur(radius: env.fileBrowser.privacyBlurEnabled ? 6 : 0)
+                    }
                 }
             }
 
@@ -527,6 +626,9 @@ struct FilesView: View {
             Button("Open") { env.fileBrowser.navigate(to: item.path) }
         } else {
             Button("Download…") { env.fileBrowser.download(item: item) }
+        }
+        if env.fileBrowser.showsPhoneResults {
+            Button("Show in Folder") { env.fileBrowser.navigate(to: FormatHelpers.parentPath(of: item.path)) }
         }
         Divider()
         Button("Rename…") {

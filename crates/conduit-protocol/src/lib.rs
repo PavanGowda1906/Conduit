@@ -24,7 +24,8 @@ pub mod vfs;
 mod wire;
 
 pub use apps_camera::{
-    compute_capture_orientation, is_valid_package, AppEntry, AppIcon, CameraSensorInfo, OrientationEvent,
+    compute_capture_orientation, is_valid_package, AppEntry, AppIcon, CameraSensorInfo, OrientationEvent, TorchAction,
+    TorchState,
 };
 pub use aead::{
     derive_directional_keys, derive_session_keys, DirectionalCipher, Role, SessionCipher,

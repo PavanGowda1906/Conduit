@@ -50,6 +50,12 @@ interface VfsBackend : AutoCloseable {
     fun mediaQuery(category: MediaCategory, search: String, offset: Long, limit: Long): MediaPage
     fun mediaThumb(path: String, maxPx: Int): Thumbnail
 
+    /**
+     * Entries below [root] whose name contains [query] (case-insensitive), shallower folders
+     * first, at most [limit]. `hasMore` means the walk stopped early (cap or time budget).
+     */
+    fun search(root: String, query: String, limit: Long): ListPage
+
     /** Aborts every staged write (session ended). Idempotent. */
     override fun close()
 
@@ -69,6 +75,7 @@ interface VfsBackend : AutoCloseable {
         override fun storageSummary() = no()
         override fun mediaQuery(category: MediaCategory, search: String, offset: Long, limit: Long) = no()
         override fun mediaThumb(path: String, maxPx: Int) = no()
+        override fun search(root: String, query: String, limit: Long) = no()
         override fun close() = Unit
     }
 }

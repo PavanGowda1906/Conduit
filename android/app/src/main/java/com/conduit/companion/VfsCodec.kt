@@ -17,6 +17,7 @@ object VfsCodec {
     const val METHOD_STORAGE_SUMMARY = "vfs.storage_summary"
     const val METHOD_MEDIA_QUERY = "media.query"
     const val METHOD_MEDIA_THUMB = "media.thumb"
+    const val METHOD_SEARCH = "vfs.search"
 
     const val MAX_PATH_LEN = 4096
     const val MAX_FILE_NAME_LEN = 1024
@@ -24,6 +25,7 @@ object VfsCodec {
     const val MAX_SEARCH_LEN = 256
     const val MAX_CHUNK = 256 * 1024
     const val MAX_PAGE_LIMIT = 1000L
+    const val MAX_SEARCH_RESULTS = 500L
     const val MAX_THUMB_PX = 256
     const val MAX_THUMB_BYTES = 64 * 1024
 
@@ -126,6 +128,13 @@ object VfsCodec {
     class MediaQueryReq(val category: MediaCategory, val search: String, val offset: Long, val limit: Long)
     fun decodeMediaQuery(body: ByteArray) = parse(body) {
         MediaQueryReq(MediaCategory.fromCode(u8()), string(MAX_SEARCH_LEN), u32(), u32())
+    }
+
+    class SearchReq(val root: String, val query: String, val limit: Long)
+    fun decodeSearch(body: ByteArray) = parse(body) {
+        val r = SearchReq(path(), string(MAX_SEARCH_LEN), u32())
+        if (r.query.isBlank()) throw ProtocolException("empty search query")
+        r
     }
 
     class ThumbReq(val path: String, val maxPx: Int)

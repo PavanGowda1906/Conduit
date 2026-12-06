@@ -7,14 +7,21 @@
 //! AppIcon           package str | png blob (<= 128 KiB, PNG magic)
 //! CameraSensorInfo  back_orientation u16 | front_orientation u16 | has_back bool | has_front bool
 //! OrientationEvent  physical_deg u16 (0/90/180/270) | display_rotation u8 (0..=3)
+//! TorchState        available bool | on bool
 //!
 //! apps.list                 include_system bool        -> count u16 | AppEntry * count (<= 1024, sorted by label)
 //! apps.icons                count u16 | package str *  -> count u16 | AppIcon * count (<= 64; missing packages skipped)
 //! camera.sensors            (empty)                    -> CameraSensorInfo
 //! camera.watch_orientation  enabled bool               -> OrientationEvent when enabling, empty when disabling
+//! camera.torch              action u8 (0 off, 1 on, 2 query) -> TorchState
 //!
 //! PUSH camera.orientation   OrientationEvent (only when the snapped quadrant changes while watched)
 //! ```
+//!
+//! `camera.torch` is the phone's flashlight without a camera session (`CameraManager.setTorchMode`
+//! on the back lens with a flash unit). The phone answers `409` while an app (scrcpy, the wireless
+//! camera) holds that camera, `503` when there is no flash unit, and turns a torch it switched on
+//! off again when the Mac session that asked for it ends. Phone apps that predate it answer `404`.
 
 use crate::error::ProtocolError;
 use crate::rpc::Push;
@@ -24,6 +31,7 @@ pub const METHOD_APPS_LIST: &str = "apps.list";
 pub const METHOD_APPS_ICONS: &str = "apps.icons";
 pub const METHOD_CAMERA_SENSORS: &str = "camera.sensors";
 pub const METHOD_CAMERA_WATCH_ORIENTATION: &str = "camera.watch_orientation";
+pub const METHOD_CAMERA_TORCH: &str = "camera.torch";
 
 pub const TOPIC_CAMERA_ORIENTATION: &str = "camera.orientation";
 
@@ -309,6 +317,55 @@ impl OrientationEvent {
     }
 }
 
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TorchAction {
+    Off = 0,
+    On = 1,
+    Query = 2,
+}
+
+impl TorchAction {
+    pub fn encode(self) -> Vec<u8> {
+        vec![self as u8]
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = Reader::new(buf);
+        let v = match r.u8()? {
+            0 => Self::Off,
+            1 => Self::On,
+            2 => Self::Query,
+            _ => return Err(ProtocolError::Malformed("unknown torch action")),
+        };
+        r.finish()?;
+        Ok(v)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TorchState {
+    /// The back lens has a flash unit the phone can drive as a torch.
+    pub available: bool,
+    pub on: bool,
+}
+
+impl TorchState {
+    pub fn encode(&self) -> Vec<u8> {
+        vec![u8::from(self.available), u8::from(self.on)]
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = Reader::new(buf);
+        let v = Self { available: r.bool()?, on: r.bool()? };
+        r.finish()?;
+        if v.on && !v.available {
+            return Err(ProtocolError::Malformed("torch on without a flash unit"));
+        }
+        Ok(v)
+    }
+}
+
 /// `camera.watch_orientation` response: an event when enabling, empty when disabling.
 pub fn decode_watch_response(enabled: bool, buf: &[u8]) -> Result<Option<OrientationEvent>, ProtocolError> {
     if enabled {
@@ -443,6 +500,16 @@ mod tests {
         assert!(CameraSensorInfo::decode(&[90, 0, 0x0E, 0x01, 2, 1]).is_err());
         let o = OrientationEvent { physical_deg: 180, display_rotation: 2 };
         assert_eq!(o.encode().unwrap(), [180, 0, 2]);
+        // Shared with the Android `AppsCameraCodecTest`.
+        assert_eq!(TorchAction::On.encode(), [1]);
+        assert_eq!(TorchAction::decode(&[2]).unwrap(), TorchAction::Query);
+        assert!(TorchAction::decode(&[3]).is_err());
+        assert!(TorchAction::decode(&[0, 0]).is_err());
+        let t = TorchState { available: true, on: true };
+        assert_eq!(t.encode(), [1, 1]);
+        assert_eq!(TorchState::decode(&[1, 0]).unwrap(), TorchState { available: true, on: false });
+        assert!(TorchState::decode(&[0, 1]).is_err(), "on without a flash unit");
+        assert!(TorchState::decode(&[1]).is_err());
         assert_eq!(OrientationEvent::decode(&[180, 0, 2]).unwrap(), o);
         assert!(OrientationEvent::decode(&[0x68, 0x01, 0]).is_err(), "360 rejected");
         assert!(OrientationEvent::decode(&[0, 0, 4]).is_err());

@@ -159,6 +159,8 @@ class CompanionSession(
         closed = true
         // Stops the orientation listener if this session was the one watching.
         runCatching { camera.unwatch(this) }
+        // Turns off a flashlight this session switched on.
+        runCatching { camera.releaseTorch(this) }
         // Stops the screenshot observer if this session was the one watching.
         runCatching { handoff.sessionClosed(this) }
         // Stops a wireless camera / mirror stream this session started.
@@ -366,6 +368,13 @@ class CompanionSession(
                 if (b.isNotEmpty()) throw ProtocolException("unexpected body")
                 Reply(Rpc.STATUS_OK, AppsCameraCodec.encodeSensors(camera.sensors()))
             }
+            AppsCameraCodec.METHOD_CAMERA_TORCH -> {
+                if (closed) return Reply(Rpc.STATUS_UNAVAILABLE)
+                val state = camera.torch(this, AppsCameraCodec.decodeTorchAction(b))
+                // close() may have raced: never leave a torch on for a dead session.
+                if (closed) camera.releaseTorch(this)
+                Reply(Rpc.STATUS_OK, AppsCameraCodec.encodeTorch(state))
+            }
             AppsCameraCodec.METHOD_CAMERA_WATCH -> if (AppsCameraCodec.decodeWatchRequest(b)) {
                 if (closed) return Reply(Rpc.STATUS_UNAVAILABLE)
                 val now = camera.watch(this) { pushOrientation(it) }
@@ -425,6 +434,9 @@ class CompanionSession(
             }
             VfsCodec.METHOD_MEDIA_THUMB -> VfsCodec.decodeThumb(b).let {
                 Reply(Rpc.STATUS_OK, VfsCodec.encodeThumbnail(vfs.mediaThumb(it.path, it.maxPx)))
+            }
+            VfsCodec.METHOD_SEARCH -> VfsCodec.decodeSearch(b).let {
+                Reply(Rpc.STATUS_OK, VfsCodec.encodeListPage(vfs.search(it.root, it.query, it.limit)))
             }
             else -> Reply(Rpc.STATUS_NOT_FOUND)
         }

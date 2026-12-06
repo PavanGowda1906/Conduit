@@ -49,6 +49,9 @@ final class CameraController {
     private(set) var orientationMode: OrientationMode = .auto
     var aspectRatio: ScrcpyCameraAspectRatio? { didSet { optionsChanged() } }
     var zoom: Double? { didSet { optionsChanged() } }
+    /// Per preview: it goes back off whenever the camera stops, so a later start (a recording,
+    /// the menu, a shortcut) never lights the LED unasked. `AppEnvironment.toggleCamera` carries
+    /// a lit phone flashlight over.
     var torch = false { didSet { optionsChanged() } }
     var onChange: (() -> Void)?
     /// The scrcpy process recording to the target is running.
@@ -153,6 +156,7 @@ final class CameraController {
         orientationDebounceTask?.cancel()
         isRunning = false
         statusLine = ""
+        torch = false
         dropRecordingRequest()
         onChange?()
         Task {
@@ -250,6 +254,7 @@ final class CameraController {
         }
         guard isRunning else { return }
         isRunning = false
+        torch = false
         dropRecordingRequest()
         statusLine = status == 0 ? "" : "Phone camera stopped: \(message ?? "scrcpy exited with status \(status)")"
         onChange?()

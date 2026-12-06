@@ -184,6 +184,11 @@ impl VfsBackend for CachingVfs {
     fn media_thumb<'a>(&'a self, path: &'a str, max_px: u16) -> VfsFuture<'a, Thumbnail> {
         self.inner.media_thumb(path, max_px)
     }
+
+    /// Never cached: a search is typed once and must see the phone as it is now.
+    fn search<'a>(&'a self, root: &'a str, query: &'a str, limit: u32) -> VfsFuture<'a, ListPage> {
+        self.inner.search(root, query, limit)
+    }
 }
 
 #[cfg(test)]
@@ -237,6 +242,40 @@ mod tests {
         cache.delete("/DCIM/a.jpg", false).await.expect("delete");
         assert_eq!(cache.stat("/DCIM/a.jpg").await, Err(VfsError::NotFound));
         assert!(mem.calls.list.load(Ordering::Relaxed) >= 5);
+    }
+
+    #[tokio::test]
+    async fn search_walks_the_whole_tree_and_is_never_cached() {
+        let (mem, cache) = setup();
+        mem.put_file("/Download/Holiday IMG.png", b"x").expect("put");
+        mem.put_file("/Documents/notes/img-list.txt", b"x").expect("put");
+        cache.mkdir("/Pictures").await.expect("mkdir");
+        cache.mkdir("/Pictures/Imgur").await.expect("mkdir");
+
+        let page = cache.search("/", "IMG", 100).await.expect("search");
+        let paths: Vec<&str> = page.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["/Download/Holiday IMG.png", "/Pictures/Imgur", "/Documents/notes/img-list.txt"],
+            "case-insensitive, files and folders, shallower first"
+        );
+        assert!(!page.has_more);
+        assert!(page.entries.iter().any(|e| e.is_dir));
+
+        let scoped = cache.search("/sdcard/Documents", "img", 100).await.expect("scoped");
+        assert_eq!(scoped.entries.len(), 1, "only under the root (alias accepted)");
+
+        let capped = cache.search("/", "g", 1).await.expect("capped");
+        assert_eq!(capped.entries.len(), 1);
+        assert!(capped.has_more, "stopped early");
+
+        assert_eq!(cache.search("/", "   ", 10).await, Err(VfsError::InvalidPath), "blank query");
+        assert_eq!(cache.search("/nope", "a", 10).await, Err(VfsError::NotFound));
+        assert_eq!(cache.search("/a/../b", "a", 10).await, Err(VfsError::OutsideJail));
+
+        mem.put_file("/DCIM/img-new.jpg", b"x").expect("put");
+        let again = cache.search("/", "img", 100).await.expect("again");
+        assert!(again.entries.iter().any(|e| e.path == "/DCIM/img-new.jpg"), "fresh every time");
     }
 
     #[tokio::test(start_paused = true)]

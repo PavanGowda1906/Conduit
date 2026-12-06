@@ -2,6 +2,7 @@
 
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::apps_camera::compute_capture_orientation;
+use conduit_protocol::{TorchAction, TorchState};
 use conduit_transport::{
     AppEntry, AppIcon, CameraOrientationFeed, CameraSensorInfo, OrientationEvent, OrientationUpdate, TransportError,
 };
@@ -71,6 +72,20 @@ impl From<CameraSensorInfo> for CameraSensors {
             has_back: s.has_back,
             has_front: s.has_front,
         }
+    }
+}
+
+/// The phone's flashlight as `camera.torch` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneTorchState {
+    /// The back lens has a flash unit.
+    pub available: bool,
+    pub on: bool,
+}
+
+impl From<TorchState> for PhoneTorchState {
+    fn from(s: TorchState) -> Self {
+        Self { available: s.available, on: s.on }
     }
 }
 
@@ -149,6 +164,22 @@ impl ConduitClient {
         Ok(self.handle().get_camera_sensors().await.map_err(map_err)?.into())
     }
 
+    /// Turns the phone's flashlight on or off without opening a camera session. Errors with
+    /// `Remote(409)` while a camera app (scrcpy, the wireless camera) holds the back lens,
+    /// `Remote(503)` without a flash unit and `Remote(404)` on an older phone app. The phone
+    /// turns it off again when this Mac session ends.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn set_phone_torch(&self, on: bool) -> Result<PhoneTorchState, ConduitError> {
+        let action = if on { TorchAction::On } else { TorchAction::Off };
+        Ok(self.handle().camera_torch(action).await.map_err(map_err)?.into())
+    }
+
+    /// Reads the phone's flashlight state (also changed from the phone's own Quick Settings).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn get_phone_torch(&self) -> Result<PhoneTorchState, ConduitError> {
+        Ok(self.handle().camera_torch(TorchAction::Query).await.map_err(map_err)?.into())
+    }
+
     /// Starts (returns the current orientation) or stops the phone orientation listener.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn set_camera_orientation_watch(&self, enabled: bool) -> Result<Option<CameraOrientation>, ConduitError> {
@@ -182,6 +213,7 @@ mod tests {
         assert_send_sync::<AppInfo>();
         assert_send_sync::<AppIconData>();
         assert_send_sync::<CameraSensors>();
+        assert_send_sync::<PhoneTorchState>();
     }
 
     #[test]

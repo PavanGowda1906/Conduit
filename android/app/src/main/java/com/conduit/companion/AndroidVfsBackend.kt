@@ -49,6 +49,8 @@ class AndroidVfsBackend(
     root: File,
     private val stagingDir: File,
     private val platform: VfsPlatform,
+    /** Monotonic nanoseconds; replaced in tests to exercise the search time budget. */
+    private val clock: () -> Long = System::nanoTime,
 ) : VfsBackend {
     private val jail = PathJail(root)
     private val lock = Any()
@@ -354,6 +356,72 @@ class AndroidVfsBackend(
         return MediaPage(entries, rows.totalCount)
     }
 
+    /**
+     * Breadth-first walk below [root] for names containing [query], so shallow matches come first.
+     * Runs on the session's single RPC worker, so it is bounded: [SEARCH_BUDGET_NS] of wall time,
+     * [MAX_SEARCH_VISITS] entries, [limit] matches and [VfsCodec.MAX_PAGE_BYTES]; hitting any of
+     * them returns what was found with `hasMore = true`. One `lstat` per entry; symlinks are never
+     * followed; unreadable folders are skipped. Dot-files and dot-folders are skipped unless the
+     * query itself starts with `.`; `Android/data` and `Android/obb` are not entered (apps cannot
+     * read them on Android 11+). The query and names are never logged.
+     */
+    override fun search(root: String, query: String, limit: Long): ListPage {
+        requireAccess()
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) throw VfsException(Rpc.STATUS_BAD_REQUEST, "empty query")
+        val start = existing(root)
+        if (!start.isDirectory) throw VfsException(Rpc.STATUS_CONFLICT, "not a directory")
+        val max = limit.coerceIn(1, VfsCodec.MAX_SEARCH_RESULTS).toInt()
+        val showHidden = needle.startsWith(".")
+        val deadline = clock() + SEARCH_BUDGET_NS
+        val skipped = setOf(File(jail.root, "Android/data").toPath(), File(jail.root, "Android/obb").toPath())
+        val out = ArrayList<FileEntry>()
+        var bytes = 0
+        var visited = 0
+        val queue = ArrayDeque<Path>()
+        queue.addLast(start.toPath())
+        while (queue.isNotEmpty()) {
+            val dir = queue.removeFirst()
+            val children = try {
+                Files.newDirectoryStream(dir).use { stream -> stream.mapNotNull { it.fileName?.toString() } }
+            } catch (_: IOException) {
+                continue
+            } catch (_: RuntimeException) {
+                continue // DirectoryIteratorException, SecurityException
+            }.sortedWith(compareBy<String> { it.lowercase() }.thenBy { it })
+            for (name in children) {
+                visited++
+                if (visited > MAX_SEARCH_VISITS || (visited % 64 == 0 && clock() - deadline > 0)) {
+                    return ListPage(out, true)
+                }
+                if (!showHidden && name.startsWith(".")) continue
+                val child = dir.resolve(name)
+                val attrs = try {
+                    Files.readAttributes(child, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                } catch (_: IOException) {
+                    continue
+                }
+                if (attrs.isSymbolicLink || attrs.isOther) continue
+                if (attrs.isDirectory && child !in skipped) queue.addLast(child)
+                if (!name.lowercase().contains(needle)) continue
+                val v = jail.virtualOf(child.toFile()) ?: continue
+                val e = FileEntry(
+                    path = v,
+                    name = name,
+                    isDir = attrs.isDirectory,
+                    size = if (attrs.isDirectory) 0 else attrs.size(),
+                    mtimeMs = attrs.lastModifiedTime().toMillis(),
+                    mime = if (attrs.isDirectory) "" else platform.mimeOf(name),
+                )
+                val cost = 23 + Utf8.length(e.path) + Utf8.length(e.name) + e.mime.length
+                if (out.size >= max || bytes + cost > VfsCodec.MAX_PAGE_BYTES) return ListPage(out, true)
+                out += e
+                bytes += cost
+            }
+        }
+        return ListPage(out, false)
+    }
+
     override fun mediaThumb(path: String, maxPx: Int): Thumbnail {
         requireAccess()
         val f = existing(path)
@@ -369,6 +437,9 @@ class AndroidVfsBackend(
         private const val MAX_OPEN_WRITES = 16
         private const val MAX_SCAN_PATHS = 500
         private const val STALE_MS = 60 * 60 * 1000L
+        /** Keeps one search from holding the RPC worker (uploads, thumbnails) for long. */
+        private const val SEARCH_BUDGET_NS = 3_000_000_000L
+        private const val MAX_SEARCH_VISITS = 250_000
 
         /** Backend for one session on the primary shared storage volume. */
         fun create(context: Context): AndroidVfsBackend {

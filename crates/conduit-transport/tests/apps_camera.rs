@@ -3,12 +3,12 @@
 
 use conduit_protocol::apps_camera::{
     decode_icons_request, encode_app_list, encode_icons, METHOD_APPS_ICONS, METHOD_APPS_LIST,
-    METHOD_CAMERA_SENSORS, METHOD_CAMERA_WATCH_ORIENTATION,
+    METHOD_CAMERA_SENSORS, METHOD_CAMERA_TORCH, METHOD_CAMERA_WATCH_ORIENTATION,
 };
 use conduit_protocol::device::decode_bool_body;
 use conduit_protocol::{
     new_nonce, AppEntry, AppIcon, CameraSensorInfo, Frame, FrameKind, Header, HelloInfo, OrientationEvent,
-    RpcRequest, RpcResponse, ServerHandshake, SessionCipher, HEADER_LEN,
+    RpcRequest, RpcResponse, ServerHandshake, SessionCipher, TorchAction, TorchState, HEADER_LEN,
 };
 use conduit_transport::{
     CameraOrientationFeed, NoopHooks, OrientationUpdate, TransportConfig, TransportError, TransportHandle,
@@ -90,6 +90,7 @@ async fn mock(listener: TcpListener, mut close: mpsc::UnboundedReceiver<()>, see
     let Ok((mut s, _)) = listener.accept().await else { return };
     let Some(mut cipher) = handshake(&mut s).await else { return };
     let mut watching = false;
+    let mut torch = false;
     loop {
         tokio::select! {
             _ = close.recv() => return,
@@ -137,6 +138,18 @@ async fn mock(listener: TcpListener, mut close: mpsc::UnboundedReceiver<()>, see
                                     (200, vec![])
                                 }
                             }
+                            METHOD_CAMERA_TORCH => match TorchAction::decode(&req.body).expect("torch") {
+                                TorchAction::On if watching => (409, vec![]), // "camera in use"
+                                a => {
+                                    seen.lock().expect("lock").push(format!("torch:{a:?}"));
+                                    match a {
+                                        TorchAction::On => torch = true,
+                                        TorchAction::Off => torch = false,
+                                        TorchAction::Query => {}
+                                    }
+                                    (200, TorchState { available: true, on: torch }.encode())
+                                }
+                            },
                             _ => (404, vec![]),
                         };
                         let reply = RpcResponse { id: req.id, status, body }.to_frame();
@@ -200,14 +213,20 @@ async fn apps_icons_sensors_and_orientation_push_feed() {
     let sensors = handle.get_camera_sensors().await.expect("sensors");
     assert_eq!((sensors.back_orientation, sensors.front_orientation), (90, 270));
 
+    let on = TorchState { available: true, on: true };
+    assert_eq!(handle.camera_torch(TorchAction::On).await.expect("on"), on);
+    assert_eq!(handle.camera_torch(TorchAction::Query).await.expect("query"), on);
+    assert_eq!(handle.camera_torch(TorchAction::Off).await.expect("off"), TorchState { available: true, on: false });
+
     assert_eq!(handle.set_camera_orientation_watch(true).await.expect("watch"), Some(ev(0, 0)));
+    assert!(matches!(handle.camera_torch(TorchAction::On).await, Err(TransportError::Remote(409))));
     assert_eq!(next(&mut rx).await, OrientationUpdate::Changed(ev(90, 0)));
     assert_eq!(next(&mut rx).await, OrientationUpdate::Changed(ev(270, 0)));
     assert_eq!(handle.set_camera_orientation_watch(false).await.expect("unwatch"), None);
 
     assert_eq!(
         seen.lock().expect("lock").clone(),
-        vec!["list:true", "list:false", "icons:2", "watch:true", "watch:false"]
+        vec!["list:true", "list:false", "icons:2", "torch:On", "torch:Query", "torch:Off", "watch:true", "watch:false"]
     );
 
     // Dropping the tunnel reports Offline (the phone stops watching on session close).

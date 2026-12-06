@@ -1,7 +1,7 @@
 //! File system, media and Finder-mount exports (Slice 3).
 
 use crate::{ConduitClient, ConduitError};
-use conduit_protocol::vfs::{MAX_CHUNK, MAX_PAGE_LIMIT, MAX_THUMB_PX};
+use conduit_protocol::vfs::{MAX_CHUNK, MAX_PAGE_LIMIT, MAX_SEARCH_RESULTS, MAX_THUMB_PX};
 use conduit_protocol::{FileEntry, MediaCategory as WireCategory};
 use conduit_vfs::{TransferDirection as VfsDirection, TransferRecord, VfsBackend, VfsError};
 use conduit_webdav::WebDavServer;
@@ -203,6 +203,20 @@ impl ConduitClient {
         .await
     }
 
+    /// Searches the phone below `root` (`/` = all shared storage) for names containing `query`
+    /// (case-insensitive), shallower folders first, at most `limit` (<= 500) entries. `has_more`
+    /// means the phone stopped early (result cap or time budget). A phone app without
+    /// `vfs.search` answers `NotFound` for `root == "/"`. The query is never logged.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_search(&self, root: String, query: String, limit: u32) -> Result<FileListPage, ConduitError> {
+        let b = self.backend();
+        self.on_runtime(async move {
+            let page = b.search(&root, &query, limit.clamp(1, MAX_SEARCH_RESULTS)).await?;
+            Ok(FileListPage { entries: items(page.entries), has_more: page.has_more })
+        })
+        .await
+    }
+
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn vfs_stat(&self, path: String) -> Result<FileItem, ConduitError> {
         let b = self.backend();
@@ -380,6 +394,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
         rt.block_on(async {
             assert!(matches!(c.vfs_list("/".into(), 0, 10).await, Err(ConduitError::NotConnected)));
+            assert!(matches!(c.vfs_search("/".into(), "img".into(), 50).await, Err(ConduitError::NotConnected)));
             assert!(matches!(c.vfs_stat("/a/../b".into()).await, Err(ConduitError::PermissionDenied { .. })));
             assert!(matches!(c.vfs_delete("/sdcard".into(), true).await, Err(ConduitError::PermissionDenied { .. })));
             assert!(matches!(

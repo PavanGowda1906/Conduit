@@ -30,6 +30,19 @@ data class CameraSensorInfo(
 /** [physicalDeg] is the snapped physical rotation (clockwise from natural); [displayRotation] is `Display.getRotation()`. */
 data class OrientationEvent(val physicalDeg: Int, val displayRotation: Int)
 
+/** `camera.torch` request: switch the flashlight off, on, or only read it. */
+enum class TorchAction(val code: Int) {
+    Off(0), On(1), Query(2);
+
+    companion object {
+        fun fromCode(code: Int): TorchAction =
+            entries.firstOrNull { it.code == code } ?: throw ProtocolException("unknown torch action")
+    }
+}
+
+/** [available]: the back lens has a flash unit usable as a torch. */
+data class TorchState(val available: Boolean, val on: Boolean)
+
 /** Launchable apps and their launcher icons. */
 interface AppsBackend {
     /** Sorted by label, at most [AppsCameraCodec.MAX_APPS]. */
@@ -56,6 +69,17 @@ interface CameraBackend {
     fun watch(owner: Any, onChange: (OrientationEvent) -> Unit): OrientationEvent
 
     fun unwatch(owner: Any)
+
+    /**
+     * The flashlight without a camera session (`CameraManager.setTorchMode`). Throws
+     * [DeviceException] `409` while an app holds the camera, `503` without a flash unit. A torch
+     * [owner] switched on is switched off again by [releaseTorch] when that session closes.
+     */
+    fun torch(owner: Any, action: TorchAction): TorchState =
+        throw DeviceException(Rpc.STATUS_UNAVAILABLE, "unavailable")
+
+    /** Turns the torch off if [owner] is the session that turned it on. */
+    fun releaseTorch(owner: Any) = Unit
 
     object Unavailable : CameraBackend {
         override fun sensors(): CameraSensorInfo = throw DeviceException(Rpc.STATUS_UNAVAILABLE, "unavailable")
@@ -179,6 +203,7 @@ object AppsCameraCodec {
     const val METHOD_APPS_ICONS = "apps.icons"
     const val METHOD_CAMERA_SENSORS = "camera.sensors"
     const val METHOD_CAMERA_WATCH = "camera.watch_orientation"
+    const val METHOD_CAMERA_TORCH = "camera.torch"
     const val TOPIC_ORIENTATION = "camera.orientation"
 
     const val MAX_APPS = 1024
@@ -319,4 +344,24 @@ object AppsCameraCodec {
     }
 
     fun decodeWatchRequest(body: ByteArray): Boolean = DeviceCodec.decodeBoolBody(body)
+
+    fun decodeTorchAction(body: ByteArray): TorchAction {
+        val r = WireReader(body)
+        val a = TorchAction.fromCode(r.u8())
+        r.finish()
+        return a
+    }
+
+    fun encodeTorch(s: TorchState): ByteArray {
+        if (s.on && !s.available) throw ProtocolException("torch on without a flash unit")
+        return WireWriter(2).bool(s.available).bool(s.on).bytes()
+    }
+
+    fun decodeTorch(body: ByteArray): TorchState {
+        val r = WireReader(body)
+        val s = TorchState(r.bool(), r.bool())
+        r.finish()
+        if (s.on && !s.available) throw ProtocolException("torch on without a flash unit")
+        return s
+    }
 }

@@ -174,4 +174,60 @@ class AndroidVfsBackendTest {
         assertFalse("escaping links are hidden from listings", vfs.list("/", 0, 100).entries.any { it.name == "Esc" })
         assertEquals(Rpc.STATUS_FORBIDDEN, status { vfs.writeOpen("/Esc/evil.txt", 0, false) })
     }
+
+    @Test
+    fun searchWalksTheWholeTreeShallowFirst() {
+        File(root, "Documents/Work/Old").mkdirs()
+        File(root, "Documents/Work/Old/img-notes.txt").writeText("x")
+        File(root, "Download/IMG_2024.jpg").writeText("x")
+        File(root, "Imgur").mkdirs()
+        File(root, ".thumbnails").mkdirs()
+        File(root, ".thumbnails/img-cache.jpg").writeText("x")
+        File(root, "Android/data/com.x").mkdirs()
+        File(root, "Android/data/com.x/img.bin").writeText("x")
+
+        val page = vfs.search("/", "IMG", 100)
+        assertEquals(
+            listOf("/Imgur", "/Download/IMG_2024.jpg", "/Documents/Work/Old/img-notes.txt"),
+            page.entries.map { it.path },
+        )
+        assertFalse(page.hasMore)
+        val dir = page.entries.first()
+        assertTrue(dir.isDir && dir.size == 0L && dir.mime.isEmpty())
+        val jpg = page.entries[1]
+        assertEquals(FileEntry("/Download/IMG_2024.jpg", "IMG_2024.jpg", false, 1, jpg.mtimeMs, "image/jpeg"), jpg)
+
+        // Scoped to a folder (aliases accepted); a leading dot opts into hidden entries.
+        assertEquals(listOf("/DCIM/Camera/A.jpg"), vfs.search("/sdcard/DCIM", "a.j", 10).entries.map { it.path })
+        assertEquals(listOf("/.thumbnails"), vfs.search("/", ".thumb", 10).entries.map { it.path })
+
+        val capped = vfs.search("/", "jpg", 1)
+        assertEquals(1, capped.entries.size)
+        assertTrue("stopped early", capped.hasMore)
+    }
+
+    @Test
+    fun searchRefusesBadInputAndNeverLeavesTheJail() {
+        assertEquals(Rpc.STATUS_BAD_REQUEST, status { vfs.search("/", "  ", 10) })
+        assertEquals(Rpc.STATUS_NOT_FOUND, status { vfs.search("/nope", "a", 10) })
+        assertEquals(Rpc.STATUS_CONFLICT, status { vfs.search("/DCIM/Camera/b.jpg", "a", 10) })
+        assertEquals(Rpc.STATUS_FORBIDDEN, status { vfs.search("/DCIM/../..", "a", 10) })
+        val outside = tmp.newFolder("outside")
+        File(outside, "secret-img.jpg").writeText("x")
+        Files.createSymbolicLink(File(root, "Link").toPath(), outside.toPath())
+        assertTrue("links are never followed", vfs.search("/", "secret", 10).entries.isEmpty())
+        platform.access = false
+        assertEquals(Rpc.STATUS_FORBIDDEN, status { vfs.search("/", "a", 10) })
+    }
+
+    @Test
+    fun searchStopsAtTheTimeBudget() {
+        for (i in 0 until 200) File(root, "Bulk/f$i.txt").apply { parentFile.mkdirs(); writeText("x") }
+        var now = 0L
+        // Every clock read jumps 2 s: the 3 s budget is gone by the second check (every 64 entries).
+        val slow = AndroidVfsBackend(root, staging, platform) { now.also { now += 2_000_000_000L } }
+        val page = slow.search("/", ".txt", 500)
+        assertTrue(page.hasMore)
+        assertTrue(page.entries.size < 200)
+    }
 }

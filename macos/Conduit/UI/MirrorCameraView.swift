@@ -674,19 +674,19 @@ struct MirrorCameraView: View {
                 .background(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .disabled(locked)
 
-                // Torch Quick Tile (disabled on front lens)
+                // Torch Quick Tile: the running camera's light, else the phone's flashlight.
                 PixelQuickTile(
                     title: "Torch (Flashlight)",
-                    subtitle: env.camera.facing == .front
-                        ? "Available on back camera only"
-                        : (env.camera.torch ? "LED flashlight active" : "Tap to toggle flash"),
-                    icon: env.camera.torch && env.camera.facing == .back ? "flashlight_on" : "flashlight_off",
-                    isActive: env.camera.torch && env.camera.facing == .back
+                    subtitle: env.torchStatus,
+                    icon: env.isTorchOn ? "flashlight_on" : "flashlight_off",
+                    isActive: env.isTorchOn
                 ) {
-                    env.camera.torch.toggle()
+                    env.toggleTorch()
                 }
-                .disabled(env.camera.facing == .front || locked)
-                .help(env.camera.facing == .front ? "Torch is only available on the back camera" : "Toggle camera flash")
+                .disabled(!env.canToggleTorch)
+                .help(env.torchRoute == .flashlight
+                      ? "Switch the phone's flashlight on or off"
+                      : "Switch the camera light on or off")
 
                 CameraRecordingPanel(recorder: env.cameraRecording, routeAllowsRecording: env.canRecordCamera)
 

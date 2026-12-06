@@ -113,4 +113,19 @@ impl VfsBackend for TunnelVfsBackend {
             Ok(Thumbnail::decode(&self.call(METHOD_MEDIA_THUMB, req.encode()?).await?)?)
         })
     }
+
+    fn search<'a>(&'a self, root: &'a str, query: &'a str, limit: u32) -> VfsFuture<'a, ListPage> {
+        Box::pin(async move {
+            let query = query.trim();
+            if query.is_empty() {
+                return Err(VfsError::InvalidPath);
+            }
+            let req = SearchRequest { root: normalize(root)?, query: query.to_owned(), limit: limit.clamp(1, MAX_SEARCH_RESULTS) };
+            let page = ListPage::decode(&self.call(METHOD_VFS_SEARCH, req.encode()?).await?)?;
+            if page.entries.len() > MAX_SEARCH_RESULTS as usize {
+                return Err(VfsError::Protocol("too many search results".into()));
+            }
+            Ok(page)
+        })
+    }
 }

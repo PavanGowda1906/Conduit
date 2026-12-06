@@ -27,6 +27,19 @@ class AppsCameraCodecTest {
         assertEquals(sample(), AppsCameraCodec.decodeAppList(bytes))
     }
 
+    /** Same bytes the Rust `apps_camera` tests check. */
+    @Test
+    fun torchCodec() {
+        assertEquals(TorchAction.Query, AppsCameraCodec.decodeTorchAction(byteArrayOf(2)))
+        assertEquals(TorchAction.On, AppsCameraCodec.decodeTorchAction(byteArrayOf(1)))
+        assertThrows(ProtocolException::class.java) { AppsCameraCodec.decodeTorchAction(byteArrayOf(3)) }
+        assertThrows(ProtocolException::class.java) { AppsCameraCodec.decodeTorchAction(byteArrayOf(0, 0)) }
+        assertThrows(ProtocolException::class.java) { AppsCameraCodec.decodeTorchAction(ByteArray(0)) }
+        assertArrayEquals(byteArrayOf(1, 1), AppsCameraCodec.encodeTorch(TorchState(available = true, on = true)))
+        assertArrayEquals(byteArrayOf(0, 0), AppsCameraCodec.encodeTorch(TorchState(available = false, on = false)))
+        assertThrows(ProtocolException::class.java) { AppsCameraCodec.encodeTorch(TorchState(available = false, on = true)) }
+    }
+
     @Test
     fun appListStrictness() {
         val bytes = AppsCameraCodec.encodeAppList(sample())

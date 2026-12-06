@@ -37,6 +37,16 @@ class CameraOrientationBridge(context: Context) : CameraBackend {
     private var listener: OrientationEventListener? = null
     private var firstReading = CountDownLatch(0)
 
+    // Torch state, guarded by [torchLock]. The callback keeps [torchOn] true to the hardware, so a
+    // flashlight switched from the phone's own Quick Settings reads back correctly.
+    private val torchLock = Any()
+    private var torchId: String? = null
+    private var torchResolved = false
+    private var torchOn = false
+    private var torchOwner: Any? = null
+    private var torchCallback: CameraManager.TorchCallback? = null
+    private var torchFirstReport = CountDownLatch(0)
+
     override fun sensors(): CameraSensorInfo {
         val cm = app.getSystemService(CameraManager::class.java)
             ?: return CameraSensorResolver.resolve(emptyList())
@@ -100,9 +110,124 @@ class CameraOrientationBridge(context: Context) : CameraBackend {
         if (l != null) main.post { l.disable() }
     }
 
+    override fun torch(owner: Any, action: TorchAction): TorchState {
+        val cm = app.getSystemService(CameraManager::class.java)
+            ?: throw DeviceException(Rpc.STATUS_UNAVAILABLE, "no camera service")
+        val id = torchCameraId(cm) ?: run {
+            if (action == TorchAction.On) throw DeviceException(Rpc.STATUS_UNAVAILABLE, "no flash unit")
+            return TorchState(available = false, on = false)
+        }
+        val firstReport = ensureTorchCallback(cm)
+        if (action == TorchAction.Query) {
+            // Registering reports the current state once; give it a moment on the first read.
+            try {
+                firstReport.await(TORCH_FIRST_REPORT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            return TorchState(available = true, on = synchronized(torchLock) { torchOn })
+        }
+        val on = action == TorchAction.On
+        try {
+            cm.setTorchMode(id, on)
+        } catch (e: CameraAccessException) {
+            throw DeviceException(
+                when (e.reason) {
+                    CameraAccessException.CAMERA_IN_USE, CameraAccessException.MAX_CAMERAS_IN_USE -> Rpc.STATUS_CONFLICT
+                    CameraAccessException.CAMERA_DISABLED -> Rpc.STATUS_FORBIDDEN
+                    else -> Rpc.STATUS_UNAVAILABLE
+                },
+                "torch refused",
+            )
+        } catch (_: IllegalArgumentException) {
+            throw DeviceException(Rpc.STATUS_UNAVAILABLE, "no flash unit")
+        }
+        synchronized(torchLock) {
+            torchOn = on
+            torchOwner = if (on) owner else null
+        }
+        return TorchState(available = true, on = on)
+    }
+
+    override fun releaseTorch(owner: Any) {
+        val id = synchronized(torchLock) {
+            if (torchOwner !== owner) return
+            torchOwner = null
+            if (!torchOn) return
+            torchId
+        } ?: return
+        try {
+            app.getSystemService(CameraManager::class.java)?.setTorchMode(id, false)
+            synchronized(torchLock) { torchOn = false }
+        } catch (_: CameraAccessException) {
+            // A camera app took the lens; the torch is already off.
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    /** First back-facing camera with a flash unit, else any camera with one; cached. */
+    private fun torchCameraId(cm: CameraManager): String? {
+        synchronized(torchLock) { if (torchResolved) return torchId }
+        val withFlash = try {
+            cm.cameraIdList.mapNotNull { id ->
+                try {
+                    val c = cm.getCameraCharacteristics(id)
+                    if (c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true) id to c.get(CameraCharacteristics.LENS_FACING) else null
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }
+        } catch (_: CameraAccessException) {
+            return null // transient: try again next time
+        } catch (_: SecurityException) {
+            return null
+        }
+        val id = (withFlash.firstOrNull { it.second == CameraCharacteristics.LENS_FACING_BACK } ?: withFlash.firstOrNull())?.first
+        synchronized(torchLock) {
+            torchId = id
+            torchResolved = true
+        }
+        return id
+    }
+
+    private fun ensureTorchCallback(cm: CameraManager): CountDownLatch {
+        synchronized(torchLock) {
+            if (torchCallback != null) return torchFirstReport
+            val latch = CountDownLatch(1)
+            val cb = object : CameraManager.TorchCallback() {
+                override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                    synchronized(torchLock) {
+                        if (cameraId != torchId) return
+                        torchOn = enabled
+                        if (!enabled) torchOwner = null
+                    }
+                    latch.countDown()
+                }
+
+                override fun onTorchModeUnavailable(cameraId: String) {
+                    // A camera app opened the lens: the torch went off with it.
+                    synchronized(torchLock) {
+                        if (cameraId != torchId) return
+                        torchOn = false
+                        torchOwner = null
+                    }
+                    latch.countDown()
+                }
+            }
+            torchCallback = cb
+            torchFirstReport = latch
+            cm.registerTorchCallback(cb, main)
+            return latch
+        }
+    }
+
     /** Service teardown. */
     fun destroy() {
         synchronized(lock) { owner }?.let(::unwatch)
+        synchronized(torchLock) { torchOwner }?.let(::releaseTorch)
+        synchronized(torchLock) { torchCallback.also { torchCallback = null } }?.let { cb ->
+            runCatching { app.getSystemService(CameraManager::class.java)?.unregisterTorchCallback(cb) }
+        }
         executor.shutdown()
     }
 
@@ -134,5 +259,6 @@ class CameraOrientationBridge(context: Context) : CameraBackend {
     private companion object {
         const val DEADBAND_DEG = 20
         const val FIRST_READING_TIMEOUT_MS = 400L
+        const val TORCH_FIRST_REPORT_MS = 300L
     }
 }

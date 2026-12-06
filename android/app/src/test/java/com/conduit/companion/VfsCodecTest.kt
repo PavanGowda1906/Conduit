@@ -55,7 +55,14 @@ class VfsCodecTest {
         val q = VfsCodec.decodeMediaQuery(byteArrayOf(5) + str("img") + WireWriter().u32(0).u32(50).bytes())
         assertEquals(MediaCategory.WhatsApp, q.category)
         assertEquals(256, VfsCodec.decodeThumb(str("/a.jpg") + byteArrayOf(0, 1)).maxPx)
+        // Same bytes as Rust `vfs::tests::search_request_golden_bytes`.
+        val search = VfsCodec.decodeSearch(hexBytes("05002f4443494d0300696d67f4010000"))
+        assertEquals(Triple("/DCIM", "img", 500L), Triple(search.root, search.query, search.limit))
+        assertThrows(ProtocolException::class.java) { VfsCodec.decodeSearch(str("/") + str(" ") + WireWriter().u32(5).bytes()) }
+        assertThrows(ProtocolException::class.java) { VfsCodec.decodeSearch(str("rel") + str("a") + WireWriter().u32(5).bytes()) }
     }
+
+    private fun hexBytes(h: String) = ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
     @Test
     fun rejectsMalformedRequests() {

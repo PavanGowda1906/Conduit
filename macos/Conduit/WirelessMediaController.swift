@@ -144,12 +144,14 @@ final class WirelessMediaController: ObservableObject {
         if isActive(.mirror) { stop() } else { startMirror() }
     }
 
-    func startCamera() {
+    /// `torch` (when given) is applied after any running stream is stopped, which resets it.
+    func startCamera(torch: Bool? = nil) {
         guard let client, connected else { return setStatus("Connect your phone first") }
         begin(.camera)
+        if let torch { self.torch = torch }
         let config = WirelessCameraConfig(
             lens: lens, maxEdge: Self.cameraMaxEdge, fps: 30, bitrateBps: Self.cameraBitrate,
-            zoom: Float(zoom), torch: torch && lens == .back, rotationLock: orientation.lock
+            zoom: Float(zoom), torch: self.torch && lens == .back, rotationLock: orientation.lock
         )
         Task { [weak self] in
             do {
@@ -226,6 +228,8 @@ final class WirelessMediaController: ObservableObject {
     private func endLocally(message: String?) {
         phase = .idle
         pendingKind = nil
+        // Per stream, like the scrcpy camera's: a later start never lights the LED unasked.
+        torch = false
         streamId = nil
         decoder.reset()
         fpsTimer?.invalidate()

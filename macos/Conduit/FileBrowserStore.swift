@@ -13,16 +13,53 @@ final class FileBrowserStore: ObservableObject {
     // MARK: - Browse state
 
     @Published var currentPath: String = "/"
-    @Published var entries: [FileItem] = []
+    @Published var entries: [FileItem] = [] { didSet { recomputeDisplay() } }
     @Published var isLoading = false
     @Published var isTransferring = false
     @Published var errorMessage: String?
+    /// Bound to the search pill. Call `searchQueryChanged(inMedia:)` after it changes.
     @Published var searchFilter: String = ""
 
     enum SortKey: String, CaseIterable { case name = "Name", size = "Size", date = "Modified" }
     enum SortOrder: String { case ascending, descending }
-    @Published var sortKey: SortKey = .name
-    @Published var sortOrder: SortOrder = .ascending
+    @Published var sortKey: SortKey = .name { didSet { recomputeDisplay() } }
+    @Published var sortOrder: SortOrder = .ascending { didSet { recomputeDisplay() } }
+
+    /// What the browse list shows, filtered and sorted once per change instead of on every
+    /// SwiftUI body pass: the open folder, or whole-phone search results.
+    @Published private(set) var displayEntries: [FileItem] = []
+
+    // MARK: - Whole-phone search
+
+    enum SearchScope: String, CaseIterable { case folder = "This Folder", phone = "Whole Phone" }
+
+    enum SearchState: Equatable {
+        case idle
+        case searching
+        case done(count: Int, truncated: Bool)
+        /// The phone app predates `vfs.search`; the folder filter is used instead.
+        case unsupported
+        case failed(String)
+    }
+
+    @Published private(set) var searchScope: SearchScope = .phone
+    @Published private(set) var searchState: SearchState = .idle
+    /// Last phone answer, best match first. Kept while a newer query is in flight and narrowed
+    /// locally, so typing more never flashes an empty list.
+    private var searchResults: [FileItem] = []
+    /// The typing-pause wait; cancelled by every new keystroke.
+    private var searchTask: Task<Void, Never>?
+    private var searchGeneration = 0
+    /// The phone walks on its single RPC worker (listings, thumbnails and upload chunks wait
+    /// behind it), so only one search runs at a time and only the newest query waits for it.
+    private var searchInFlight = false
+    private var searchQueued = false
+    private var phoneSearchUnsupported = false
+
+    /// The list shows whole-phone results (rows show where each one lives).
+    var showsPhoneResults: Bool {
+        searchScope == .phone && !phoneSearchUnsupported && FileSearch.isPhoneQuery(searchFilter)
+    }
 
     // MARK: - Storage
 
@@ -38,6 +75,8 @@ final class FileBrowserStore: ObservableObject {
     @Published var mediaEntries: [FileItem] = []
     @Published var mediaTotalCount: UInt32 = 0
     @Published var isLoadingMedia = false
+    private var mediaGeneration = 0
+    private var mediaReloadTask: Task<Void, Never>?
 
     // MARK: - Privacy blur
 
@@ -49,6 +88,7 @@ final class FileBrowserStore: ObservableObject {
     private let thumbnailCache = NSCache<NSString, NSImage>()
     private var inFlightThumbnails: Set<String> = []
     @Published private(set) var thumbnailRevision: Int = 0
+    private var thumbnailBumpPending = false
 
     // MARK: - Internal
 
@@ -66,6 +106,11 @@ final class FileBrowserStore: ObservableObject {
     func connectionChanged(active: Bool) {
         connected = active
         if active {
+            // A newer phone app may have been installed meanwhile.
+            if phoneSearchUnsupported {
+                phoneSearchUnsupported = false
+                runSearch(debounce: false)
+            }
             loadStorageSummary()
             if entries.isEmpty || errorMessage != nil {
                 loadDirectory()
@@ -79,6 +124,8 @@ final class FileBrowserStore: ObservableObject {
 
     func navigate(to path: String) {
         let normalized = path.isEmpty ? "/" : path
+        // Opening a result leaves the search for that folder.
+        if showsPhoneResults { clearSearch() }
         guard normalized != currentPath || entries.isEmpty else { return }
         currentPath = normalized
         loadDirectory()
@@ -91,6 +138,7 @@ final class FileBrowserStore: ObservableObject {
     func refresh() {
         loadDirectory()
         loadStorageSummary()
+        refreshSearchIfActive()
     }
 
     // MARK: - Directory listing
@@ -136,11 +184,13 @@ final class FileBrowserStore: ObservableObject {
         }
     }
 
-    /// Returns entries filtered and sorted for display.
-    var displayEntries: [FileItem] {
+    private func recomputeDisplay() {
+        if showsPhoneResults {
+            displayEntries = FileSearch.ranked(searchResults, query: searchFilter, name: \.name, path: \.path)
+            return
+        }
         var items = entries
-        if !searchFilter.isEmpty {
-            let query = searchFilter.lowercased()
+        if let query = FileSearch.normalizedQuery(searchFilter)?.lowercased() {
             items = items.filter { $0.name.lowercased().contains(query) }
         }
         items.sort { a, b in
@@ -153,7 +203,103 @@ final class FileBrowserStore: ObservableObject {
             }
             return sortOrder == .ascending ? cmp : !cmp
         }
-        return items
+        displayEntries = items
+    }
+
+    // MARK: - Search
+
+    /// The search pill changed. Media reloads after a short pause; Browse filters the open
+    /// folder at once and, in Whole Phone scope, asks the phone after `FileSearch.debounce`.
+    func searchQueryChanged(inMedia: Bool) {
+        if inMedia {
+            scheduleMediaReload()
+        } else {
+            runSearch(debounce: true)
+        }
+    }
+
+    func setSearchScope(_ scope: SearchScope) {
+        guard scope != searchScope else { return }
+        searchScope = scope
+        runSearch(debounce: false)
+    }
+
+    func clearSearch() {
+        searchFilter = ""
+        runSearch(debounce: false)
+    }
+
+    /// Re-runs a whole-phone search after a rename or delete so the results stay true.
+    private func refreshSearchIfActive() {
+        if showsPhoneResults { runSearch(debounce: false) }
+    }
+
+    private func runSearch(debounce: Bool) {
+        searchTask?.cancel()
+        searchGeneration &+= 1
+        guard showsPhoneResults else {
+            searchQueued = false
+            searchResults = []
+            searchState = phoneSearchUnsupported && searchScope == .phone && FileSearch.isPhoneQuery(searchFilter)
+                ? .unsupported : .idle
+            recomputeDisplay()
+            return
+        }
+        recomputeDisplay()
+        guard client != nil, connected else {
+            searchState = .failed("Phone not connected")
+            return
+        }
+        searchState = .searching
+        guard debounce else { return startPhoneSearch() }
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(for: FileSearch.debounce)
+            guard !Task.isCancelled else { return }
+            self?.startPhoneSearch()
+        }
+    }
+
+    private func startPhoneSearch() {
+        guard showsPhoneResults, let query = FileSearch.normalizedQuery(searchFilter), let client, connected else { return }
+        if searchInFlight {
+            searchQueued = true
+            return
+        }
+        searchInFlight = true
+        let generation = searchGeneration
+        Task { [weak self] in
+            let result: Result<FileListPage, Error>
+            do {
+                let page = try await Task.detached(priority: .userInitiated) {
+                    try await client.vfsSearch(root: "/", query: query, limit: FileSearch.resultLimit)
+                }.value
+                result = .success(page)
+            } catch {
+                result = .failure(error)
+            }
+            guard let self else { return }
+            self.searchInFlight = false
+            if self.searchQueued {
+                // The query changed while the phone was busy: ask for the newest one only.
+                self.searchQueued = false
+                self.startPhoneSearch()
+            }
+            guard generation == self.searchGeneration else { return }
+            switch result {
+            case .success(let page):
+                self.searchResults = page.entries
+                self.searchState = .done(count: page.entries.count, truncated: page.hasMore)
+            case .failure(ConduitError.NotFound), .failure(ConduitError.Remote(status: 404)):
+                // Root "/" always exists: a 404 means the phone app has no `vfs.search`.
+                self.phoneSearchUnsupported = true
+                self.searchResults = []
+                self.searchState = .unsupported
+            case .failure(let error):
+                self.searchResults = []
+                self.searchState = .failed(Self.message(for: error))
+            }
+            self.recomputeDisplay()
+        }
     }
 
     func toggleSort(_ key: SortKey) {
@@ -219,6 +365,7 @@ final class FileBrowserStore: ObservableObject {
                     try await client.vfsRename(from: item.path, to: newPath, overwrite: false)
                 }.value
                 self?.loadDirectory()
+                self?.refreshSearchIfActive()
             } catch {
                 self?.setError(Self.message(for: error))
             }
@@ -236,6 +383,7 @@ final class FileBrowserStore: ObservableObject {
                     try await client.vfsDelete(path: item.path, recursive: item.isDir)
                 }.value
                 self?.loadDirectory()
+                self?.refreshSearchIfActive()
                 self?.loadStorageSummary()
             } catch {
                 self?.setError(Self.message(for: error))
@@ -329,28 +477,44 @@ final class FileBrowserStore: ObservableObject {
     // MARK: - Media
 
     func loadMedia() {
+        mediaReloadTask?.cancel()
+        mediaReloadTask = nil
+        mediaGeneration &+= 1
         guard let client, connected else {
             mediaEntries = []
             mediaTotalCount = 0
+            isLoadingMedia = false
             return
         }
         isLoadingMedia = true
         let category = mediaCategory
-        let search = searchFilter
+        let search = FileSearch.normalizedQuery(searchFilter) ?? ""
+        let generation = mediaGeneration
         Task { [weak self] in
             do {
                 let page = try await Task.detached(priority: .userInitiated) {
                     try await client.mediaQuery(category: category, search: search, offset: 0, limit: 200)
                 }.value
-                guard let self, self.mediaCategory == category else { return }
+                // Only the newest request may land (category or query changed meanwhile).
+                guard let self, generation == self.mediaGeneration else { return }
                 self.mediaEntries = page.entries
                 self.mediaTotalCount = page.totalCount
                 self.isLoadingMedia = false
             } catch {
-                guard let self, self.mediaCategory == category else { return }
+                guard let self, generation == self.mediaGeneration else { return }
                 self.isLoadingMedia = false
                 self.setError(Self.message(for: error))
             }
+        }
+    }
+
+    /// One media query per typing pause instead of one per keystroke.
+    private func scheduleMediaReload() {
+        mediaReloadTask?.cancel()
+        mediaReloadTask = Task { [weak self] in
+            try? await Task.sleep(for: FileSearch.debounce)
+            guard !Task.isCancelled else { return }
+            self?.loadMedia()
         }
     }
 
@@ -373,11 +537,24 @@ final class FileBrowserStore: ObservableObject {
                 }.value
                 if let img = NSImage(data: thumb.bytes) {
                     self?.thumbnailCache.setObject(img, forKey: path as NSString)
-                    self?.thumbnailRevision += 1
+                    self?.noteThumbnailLoaded()
                 }
             } catch {
                 // Thumbnails are best-effort.
             }
+        }
+    }
+
+    /// Every published change re-renders the whole window (AppEnvironment forwards this store),
+    /// so a grid of thumbnails arriving one by one is folded into one refresh per 100 ms.
+    private func noteThumbnailLoaded() {
+        guard !thumbnailBumpPending else { return }
+        thumbnailBumpPending = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let self else { return }
+            self.thumbnailBumpPending = false
+            self.thumbnailRevision &+= 1
         }
     }
 

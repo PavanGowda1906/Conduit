@@ -35,6 +35,9 @@ pub trait VfsBackend: Send + Sync {
         limit: u32,
     ) -> VfsFuture<'a, MediaPage>;
     fn media_thumb<'a>(&'a self, path: &'a str, max_px: u16) -> VfsFuture<'a, Thumbnail>;
+    /// Entries under `root` whose name contains `query` (case-insensitive), at most
+    /// `MAX_SEARCH_RESULTS`; `has_more` means the search stopped early.
+    fn search<'a>(&'a self, root: &'a str, query: &'a str, limit: u32) -> VfsFuture<'a, ListPage>;
 
     /// Every entry of a directory, paging through `list`.
     fn list_all<'a>(&'a self, path: &'a str) -> VfsFuture<'a, Vec<FileEntry>> {

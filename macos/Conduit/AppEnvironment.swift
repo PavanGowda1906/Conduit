@@ -27,11 +27,14 @@ final class AppEnvironment: ObservableObject {
     let cameraRecording: CameraRecordingController
     let appCatalog: AppCatalogStore
     let fileBrowser: FileBrowserStore
+    /// The phone's flashlight while no camera preview holds the lens (Mirror tab Torch tile).
+    let flashlight: PhoneFlashlightController
     let theme: PixelThemeStore
     /// Menu bar shortcuts to the Workspace (section, Focus Search, shortcut recording).
     let commands = WorkspaceCommands()
 
     private var fileBrowserCancellable: AnyCancellable?
+    private var flashlightCancellable: AnyCancellable?
     private var themeCancellable: AnyCancellable?
     private var pairingCancellable: AnyCancellable?
     private var lanCancellable: AnyCancellable?
@@ -57,6 +60,7 @@ final class AppEnvironment: ObservableObject {
          cameraRecording: CameraRecordingController,
          appCatalog: AppCatalogStore,
          fileBrowser: FileBrowserStore,
+         flashlight: PhoneFlashlightController,
          theme: PixelThemeStore) {
         self.tunnel = tunnel
         self.pairing = pairing
@@ -76,9 +80,13 @@ final class AppEnvironment: ObservableObject {
         self.cameraRecording = cameraRecording
         self.appCatalog = appCatalog
         self.fileBrowser = fileBrowser
+        self.flashlight = flashlight
         self.theme = theme
 
         fileBrowserCancellable = fileBrowser.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        flashlightCancellable = flashlight.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         themeCancellable = theme.objectWillChange.sink { [weak self] _ in
@@ -146,9 +154,75 @@ final class AppEnvironment: ObservableObject {
     func toggleCamera() {
         if wireless.isActive(.camera) { return wireless.stop() }
         if camera.isRunning { return camera.toggle() }
+        // A lit flashlight stays lit: the camera starts with its torch on (opening the lens
+        // turns the flashlight off on the phone), and an unlit one starts the camera dark.
+        let keepLight = flashlight.isOn
         switch streamRoute {
-        case .wirelessH264: wireless.startCamera()
-        case .usbScrcpy, .bridgeScrcpy: camera.toggle()
+        case .wirelessH264:
+            wireless.startCamera(torch: keepLight)
+        case .usbScrcpy, .bridgeScrcpy:
+            camera.torch = keepLight
+            camera.toggle()
+        case .unavailable: break
+        }
+    }
+
+    // MARK: Torch (Mirror tab)
+
+    /// Who drives the Torch tile right now: the running camera, else the phone's flashlight.
+    var torchRoute: PhoneTorchRoute {
+        PhoneTorchRoute.choose(
+            wirelessCameraActive: wireless.isActive(.camera),
+            scrcpyCameraRunning: camera.isRunning,
+            tunnelActive: tunnel.state == .active
+        )
+    }
+
+    private var cameraTorchLocked: Bool { cameraRecording.isActive || camera.isRecordingLocked }
+
+    var isTorchOn: Bool {
+        switch torchRoute {
+        case .wirelessCamera: return wireless.torch && wireless.torchAvailable && wireless.lens == .back
+        case .scrcpyCamera: return camera.torch && camera.facing == .back
+        case .flashlight: return flashlight.isOn
+        case .unavailable: return false
+        }
+    }
+
+    var canToggleTorch: Bool {
+        switch torchRoute {
+        case .wirelessCamera: return wireless.torchAvailable && wireless.lens == .back
+        case .scrcpyCamera: return camera.facing == .back && !cameraTorchLocked
+        case .flashlight: return flashlight.available != false && !flashlight.isBusy
+        case .unavailable: return false
+        }
+    }
+
+    var torchStatus: String {
+        switch torchRoute {
+        case .wirelessCamera:
+            if wireless.lens == .front { return "Available on the back camera only" }
+            if !wireless.torchAvailable { return "No flash on this lens" }
+            return wireless.torch ? "Camera light on" : "Tap to light the camera"
+        case .scrcpyCamera:
+            if camera.facing == .front { return "Available on the back camera only" }
+            if cameraTorchLocked { return "Locked while recording" }
+            return camera.torch ? "Camera light on" : "Tap to light the camera (restarts the preview)"
+        case .flashlight:
+            if flashlight.isBusy { return "Switching…" }
+            if let problem = flashlight.problem { return problem }
+            return flashlight.isOn ? "Phone flashlight on" : "Tap to switch on the phone's flashlight"
+        case .unavailable:
+            return "Connect your phone to use the flashlight"
+        }
+    }
+
+    func toggleTorch() {
+        guard canToggleTorch else { return }
+        switch torchRoute {
+        case .wirelessCamera: wireless.torch.toggle()
+        case .scrcpyCamera: camera.torch.toggle()
+        case .flashlight: flashlight.toggle()
         case .unavailable: break
         }
     }
