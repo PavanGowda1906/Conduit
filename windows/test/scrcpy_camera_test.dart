@@ -78,7 +78,7 @@ void main() {
       target: target,
       locate: () => const ScrcpyExecutable(path: '/opt/scrcpy/scrcpy'),
       adbPath: () => '/opt/adb',
-      windows: false,
+      windows: Platform.isWindows,
       parentEnvironment: const {'PATH': '/usr/bin'},
       control: control,
       settleDelay: Duration.zero,
@@ -233,7 +233,7 @@ void main() {
 
     test('registered actions drive the mirror session', () async {
       final d = ShortcutDispatcher(ShortcutStore(MemoryShortcutPersistence()), backend: NullBackend(), pollInterval: const Duration(hours: 1));
-      final rec = CameraRecordingController(camera: camera, read: (_) => null, write: (_, _) {}, windows: false);
+      final rec = CameraRecordingController(camera: camera, read: (_) => null, write: (_, _) {}, windows: Platform.isWindows);
       final adbCalls = <List<String>>[];
       final off = registerMirrorShortcuts(
         shortcuts: d,
