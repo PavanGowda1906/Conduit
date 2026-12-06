@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Conduit
+GenericName=Phone Continuity
+Comment=Your Android phone's notifications, clipboard, files, screen and camera on this PC
+Exec=conduit
+Icon=com.conduit.linux
+Terminal=false
+Categories=Utility;Network;
+Keywords=android;phone;notifications;clipboard;scrcpy;mirror;adb;
+StartupNotify=true
+StartupWMClass=com.conduit.linux
+SingleMainWindow=true

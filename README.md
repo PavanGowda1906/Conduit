@@ -1,7 +1,7 @@
 # Conduit
 
-Conduit is a local-first continuity suite for a computer and an Android phone: a macOS menu-bar app, a Windows
-app and an Android companion. It brings the phone's notifications, clipboard, files, screen, apps and camera to
+Conduit is a local-first continuity suite for a computer and an Android phone: a macOS menu-bar app, Windows and
+Linux apps and an Android companion. It brings the phone's notifications, clipboard, files, screen, apps and camera to
 the computer, and adds developer-grade ADB utilities underneath.
 
 - **No accounts, no telemetry, no servers.** Everything runs between your own Mac and phone, over USB
@@ -41,6 +41,10 @@ Prebuilt builds are on the [Releases](../../releases) page:
   x64), as a per-user installer or a portable folder. It is unsigned, so SmartScreen asks once (**More info >
   Run anyway**). scrcpy and adb are bundled. The Windows app is new: see
   [`windows/docs/PORTING-STATUS.md`](windows/docs/PORTING-STATUS.md) for what is done and what is still untested.
+- **`Conduit-Linux-<version>-x86_64.tar.gz`**: the Linux app (GTK; Wayland or X11). Unpack it and run `./install.sh`
+  (per user, no root) or `./conduit` in place. Install `adb` and `scrcpy` from your distribution. See
+  [`windows/README.md`](windows/README.md#build-and-run-on-linux) and the Linux section of
+  [`windows/docs/PORTING-STATUS.md`](windows/docs/PORTING-STATUS.md).
 - **`SHA256SUMS.txt`**: checksums for every file.
 
 ## Repository layout
@@ -53,7 +57,7 @@ crates/                    Rust workspace (edition 2021)
   conduit-webdav           loopback WebDAV (Class 2) server for the Finder mount
   conduit-ffi              UniFFI bindings used by the macOS app
 macos/                     Swift 6 / SwiftUI + AppKit menu-bar app (macOS 13+); XcodeGen project.yml, SwiftPM tests
-windows/                   Flutter + Rust (flutter_rust_bridge) Windows app on the same crates; see windows/README.md
+windows/                   Flutter + Rust (flutter_rust_bridge) Windows and Linux app on the same crates; see windows/README.md
 android/                   Kotlin + Jetpack Compose companion, package com.conduit.companion (Android 10+)
 scripts/                   build, run and test scripts; scripts/probes for read-only device probes
 docs/                      handoff reference, performance baselines, design mock-ups
@@ -67,6 +71,7 @@ docs/                      handoff reference, performance baselines, design mock
 | Rust | stable toolchain via [rustup](https://rustup.rs); targets `aarch64-apple-darwin` and `x86_64-apple-darwin` for the universal FFI library |
 | macOS app | Xcode with the macOS SDK, [`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), `adb` and optionally `scrcpy` on the PATH or in Homebrew |
 | Windows app | Windows 10/11 x64, Visual Studio 2022 with the C++ desktop workload, Flutter 3.50, Rust (MSVC); see [`windows/README.md`](windows/README.md) |
+| Linux app | x86_64 or aarch64, Flutter 3.50, Rust, GTK 3 / appindicator / D-Bus development packages; see [`windows/README.md`](windows/README.md#build-and-run-on-linux) |
 | Android | JDK 17 and an Android SDK with `platforms;android-35` and `build-tools;35.0.0` (`android/local.properties` holds `sdk.dir`, git-ignored). `scripts/android-env.sh` finds both on macOS |
 
 ## Build and test
@@ -127,8 +132,8 @@ Both pipelines live in `.github/workflows/` and never talk to a phone.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| **CI** (`ci.yml`) | push to `main` or `windows`, every pull request, manual | **macOS job:** Rust workspace tests, `rtt_probe` example tests, FFI build, `swift test`, unsigned `xcodebuild`. **Android job:** Gradle unit tests and the debug APK. **Windows job:** the Windows app's Rust tests, `flutter analyze`, `flutter test` and a full release build with scrcpy (`windows/scripts/build-windows.ps1`) |
-| **Release** (`release.yml`) | tag `v*` (for example `v2026.12.06`), manual | Builds the `optimized` APK, a universal Release `Conduit.app` (ad hoc, Info.plist bound) packed into a DMG, and the Windows installer and portable zip, and publishes them with `SHA256SUMS.txt` as a GitHub Release. Tags with a hyphen (`v0.2.0-beta.1`) become pre-releases. A manual run builds and uploads the artifacts without publishing a release |
+| **CI** (`ci.yml`) | push to `main`, `windows` or `linux`, every pull request, manual | **macOS job:** Rust workspace tests, `rtt_probe` example tests, FFI build, `swift test`, unsigned `xcodebuild`. **Android job:** Gradle unit tests and the debug APK. **Windows job:** the Windows app's Rust tests, `flutter analyze`, `flutter test` and a full release build with scrcpy (`windows/scripts/build-windows.ps1`). **Linux job:** the host-service Rust tests, `flutter analyze`, `flutter test`, a release build and the tarball (`windows/scripts/build-linux.sh`) |
+| **Release** (`release.yml`) | tag `v*` (for example `v2026.12.06`), manual | Builds the `optimized` APK, a universal Release `Conduit.app` (ad hoc, Info.plist bound) packed into a DMG, the Windows installer and portable zip, and the Linux tarball, and publishes them with `SHA256SUMS.txt` as a GitHub Release. Tags with a hyphen (`v2026.12.06-beta.1`) become pre-releases. A manual run builds and uploads the artifacts without publishing a release |
 
 To cut a release:
 

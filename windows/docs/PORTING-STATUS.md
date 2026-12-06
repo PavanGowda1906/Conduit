@@ -1,4 +1,4 @@
-# Windows port status
+# Windows and Linux port status
 
 Target: the same UI and features as the macOS app (`../macos`), per
 `docs/mac-design-spec.md`. Platform naming adapts (Finder → Explorer, ⌘ → Ctrl, Keychain →
@@ -58,3 +58,32 @@ Credential Manager, menu bar → system tray).
 - Integration tests force 1120×740 and disable semantics (accessibility clients on the dev Mac).
 
 - Console windows: dart:io adds `CREATE_NO_WINDOW` for `ProcessStartMode.normal` (see CLAUDE.md); never spawn console tools detached or through a shell.
+
+## Linux
+
+The Linux app is the same Flutter app and bridge with a GTK runner (`linux/`) and Linux host services
+in `rust/host` (`linux_x11.rs`, `linux_desktop.rs`). Developed and checked on Fedora 44, KDE Plasma
+(Wayland, XWayland), aarch64.
+
+| Area | State |
+|---|---|
+| Shared crates | 27 test binaries, 329 tests pass on Linux (aarch64) unchanged |
+| Host services | Secret Service credentials, XDG settings, host name, KDE/GNOME wallpaper (incl. the global theme's default), Wi-Fi gateways, adb locations (`~/Android/Sdk`, `$ANDROID_HOME`), clipboard (Wayland data-control / X11, history-excluded writes, password-manager hint respected, background change watcher). Unit-tested; read-only smoke test (`cargo run -p conduit_host --example linux_smoke`) verified on the live Plasma session: monitors + work area, key grab, clipboard formats, keyring reachable, wallpaper found |
+| Window management | EWMH over X11 / XWayland: monitors (RandR + `_NET_WORKAREA`, `Xft.dpi` scale), other processes' windows with frame extents, move/resize, focus, minimize, close, keep-above, foreground process. scrcpy is started as an X11 client for this |
+| Hotkeys | X11 root key grabs (all four Caps/Num Lock variants), detectable auto-repeat so a held key fires once, VK-to-keysym table for every key the editor accepts |
+| Runner | Single-instance workspace (D-Bus), helper roles `--toast-host` (transparent, non-activating, keep-above, skip taskbar) and `--pcmode-host` on X11; no first-frame auto-show (Dart positions, then shows) |
+| Dart | `HostOs` (file manager name, open / reveal via `FileManager1`, XDG user dirs); OpenGL renderer; XDG Videos for camera recordings; hotkeys enabled with an X display; window caption buttons |
+| Packaging | `scripts/build-linux.sh` (tests, release build, tarball), `linux/packaging` (desktop entry, per-user `install.sh`), CI and release jobs on Ubuntu 24.04 |
+| Verified live (Fedora 44, Plasma 6 Wayland, aarch64, no phone) | Workspace launches (Impeller on OpenGL ES), tray icon registered with the StatusNotifierWatcher, second launch raises the first and exits; integration tests `simple_test` and `mirror_test` pass with `-d linux`; the toast host maps an XWayland `NOTIFICATION` window top-right that never takes focus, is above, skips taskbar and pager, and unmaps on dismiss; the PC Mode host starts hidden |
+| Linux fixes found live | tray_manager has no tooltip / pop-up menu on Linux (skipped; the menu's header shows status); window_manager has no `setHasShadow` (skipped; helpers are undecorated); an unmapped GTK window gets no frames, so the helpers lay out with a warm-up frame while hidden (`lib/app/frames.dart`); libayatana-appindicator 0.6 deprecations are warnings, not errors; in a VMware Fusion VM (`vmwgfx`, unaccelerated SVGA3D) the native Wayland window stayed blank and Impeller painted one frame then blank ones (measured by sampling window pixels), so virtual GPUs get XWayland + Skia, which paints steadily |
+
+Remaining, in order:
+
+1. Live test against a phone: pairing, alerts, clipboard both ways, files, Mirror / Camera, PC Mode
+   tiling under XWayland. Pairing the Linux app replaces the phone's pairing with any other computer.
+2. Mount in Files: the loopback WebDAV server works with GVfs (`gio mount`) and KIO; the mount flow
+   (credentials over stdin, never argv) is not wired up yet.
+3. Pure Wayland without XWayland: helper windows fall back to the compositor's placement; a
+   layer-shell path for toasts would make them exact.
+4. Bundling scrcpy (currently the distribution's), Flatpak / AppImage packaging, aarch64 release builds.
+5. Encrypted Wi-Fi H.264 mirroring without adb (as on Windows; Wireless scrcpy covers it meanwhile).

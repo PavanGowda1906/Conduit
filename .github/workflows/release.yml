@@ -1,5 +1,5 @@
 # Continuous delivery: a version tag (vYYYY.MM.DD, dated releases) builds the Android companion, the
-# macOS app and the Windows app and publishes them on a GitHub Release. Run it by hand (workflow_dispatch) to build the same
+# macOS app, the Windows app and the Linux app and publishes them on a GitHub Release. Run it by hand (workflow_dispatch) to build the same
 # artifacts without publishing a release.
 #
 # What these builds are, honestly:
@@ -13,6 +13,8 @@
 #     mirroring falls back to Homebrew scrcpy.
 #   - Windows: Flutter release build with the official scrcpy (hash verified) and its adb bundled,
 #     as a per-user Inno Setup installer and a portable zip. Not code-signed: SmartScreen warns once.
+#   - Linux: Flutter release build for x86_64, as a tarball with a per-user install.sh. adb and
+#     scrcpy come from the distribution (not bundled).
 name: Release
 
 on:
@@ -180,10 +182,65 @@ jobs:
             windows/build/dist/*.zip
           retention-days: 14
 
+  linux:
+    name: Linux app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            libstdc++-12-dev libayatana-appindicator3-dev libdbus-1-dev
+
+      - name: Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/rust
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Version from the tag
+        id: version
+        run: |
+          # v2026.12.06 -> 2026.12.6 (pubspec versions have no leading zeros).
+          ref="${{ github.ref_name }}"
+          if [[ "$ref" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            v="$((10#${BASH_REMATCH[1]})).$((10#${BASH_REMATCH[2]})).$((10#${BASH_REMATCH[3]}))"
+          else
+            v="$(sed -n 's/^version:[[:space:]]*\([0-9.]*\).*/\1/p' pubspec.yaml)"
+          fi
+          echo "value=$v" >> "$GITHUB_OUTPUT"
+          echo "Linux version $v"
+
+      - name: Tests, release build, tarball
+        run: ./scripts/build-linux.sh --version ${{ steps.version.outputs.value }} --tar
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-app
+          path: windows/build/dist/*.tar.gz
+          retention-days: 14
+
   publish:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [android, macos, windows]
+    needs: [android, macos, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -216,6 +273,10 @@ jobs:
             has not yet been run on a real PC; PC Mode is untested against a phone, Mount in Explorer and
             encrypted Wi-Fi mirroring are not there yet (Wireless scrcpy covers Wi-Fi mirroring). See
             windows/docs/PORTING-STATUS.md.
+          - **Conduit-Linux-*-x86_64.tar.gz**: the Linux app (GTK, X11 and Wayland). Unpack and run
+            `./install.sh` (per user, no root) or `./conduit` in place. Install `adb` and `scrcpy` from your
+            distribution. Mirroring windows, floating alerts and the PC Mode taskbar use XWayland on Wayland
+            sessions. See windows/docs/PORTING-STATUS.md.
           - **SHA256SUMS.txt**: checksums.
           EOF
           prerelease=""

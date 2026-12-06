@@ -2,12 +2,13 @@
 #   macos   : Rust workspace tests, rtt_probe example tests, Rust FFI (--dev), swift test, unsigned xcodebuild
 #   android : Gradle unit tests + debug APK
 #   windows : Windows app Rust tests, flutter analyze + test, full release build with scrcpy
+#   linux   : Linux host-service Rust tests, flutter analyze + test, release build and tarball
 # No step talks to a phone; device probes stay local (see scripts/probes).
 name: CI
 
 on:
   push:
-    branches: [main, windows]
+    branches: [main, windows, linux]
   pull_request:
   workflow_dispatch:
 
@@ -128,4 +129,49 @@ jobs:
         with:
           name: windows-app-ci
           path: windows/build/dist/*.zip
+          retention-days: 7
+
+  linux:
+    name: Linux app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            libstdc++-12-dev libayatana-appindicator3-dev libdbus-1-dev
+
+      - name: Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/rust
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Tests, release build, tarball
+        run: ./scripts/build-linux.sh --tar
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-app-ci
+          path: windows/build/dist/*.tar.gz
           retention-days: 7

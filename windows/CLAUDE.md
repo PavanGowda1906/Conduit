@@ -1,4 +1,4 @@
-# CLAUDE.md: Conduit for Windows
+# CLAUDE.md: Conduit for Windows and Linux
 
 Flutter UI + Rust (flutter_rust_bridge 2.13) over the shared Conduit Rust crates in `../crates`
 (path dependencies; one source of truth). Read `README.md`.
@@ -15,7 +15,10 @@ The rules of `../CLAUDE.md` apply here too; the ones that matter most:
    pairing (`conduit_host::creds`). Every adb spawn uses `CREATE_NO_WINDOW` on Windows: Rust via `adb_command`; Dart `Process.start`/`run` gets it automatically in the default `ProcessStartMode.normal` (dart:io `process_win.cc`), so never use `detached`, `detachedWithStdio`, `inheritStdio` or `runInShell: true` for console tools.
 3. **Rust.** No `.unwrap()`/`.expect()` in library code; never `panic = "abort"`. The client is a
    Rust-side singleton (`rust/src/core.rs`); async client calls run on the bridge runtime. Windows-only
-   code goes in `rust/host` so `cargo check --target x86_64-pc-windows-msvc` covers it.
+   code goes in `rust/host` so `cargo check --target x86_64-pc-windows-msvc` covers it; Linux-only
+   code goes in `rust/host/src/linux_*.rs` behind `cfg(target_os = "linux")`. Linux window management
+   and hotkeys are X11 / XWayland (EWMH, key grabs); nothing on Linux may log clipboard contents,
+   and every clipboard write keeps the `x-kde-passwordManagerHint` marker.
 4. **Bridge API.** `rust/src/api/*` only; plain structs and fieldless enums (no `freezed`).
    Regenerate with `flutter_rust_bridge_codegen generate` and commit the generated files.
 5. **Shared crates.** Changes to `../crates` follow the root `CLAUDE.md` (the macOS and Android gates
