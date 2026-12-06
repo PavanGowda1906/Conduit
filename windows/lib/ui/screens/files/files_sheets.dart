@@ -1,13 +1,13 @@
 // Files sheets: New Folder / Rename (FilesView.newFolderSheet), the Delete confirmation and
 // Transfer History (FilesView.transferHistorySheet). Names are rendered only; never logged.
 
-import 'dart:io' show Platform, Process;
 
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show showDialog, Dialog, TextField, InputDecoration, InputBorder;
 
 import '../../../app/env.dart';
 import '../../../app/files_store.dart';
+import '../../../app/host_os.dart';
 import '../../../src/rust/api/files.dart' as rf;
 import '../../../theme/pixel_icon.dart';
 import '../../../theme/pixel_theme.dart';
@@ -170,14 +170,7 @@ Future<void> showTransferHistory(BuildContext context) {
 /// Opens the PC file manager with the downloaded file selected (argument arrays only).
 Future<void> revealOnPc(String localPath) async {
   try {
-    if (Platform.isWindows) {
-      await Process.run('explorer', ['/select,', localPath]);
-    } else if (Platform.isMacOS) {
-      await Process.run('open', ['-R', localPath]);
-    } else if (Platform.isLinux) {
-      final i = localPath.lastIndexOf('/');
-      await Process.run('xdg-open', [i > 0 ? localPath.substring(0, i) : '/']);
-    }
+    await HostOs.reveal(localPath);
   } catch (_) {
     // Best-effort; the file manager may be unavailable.
   }

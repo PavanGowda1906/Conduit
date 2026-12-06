@@ -20,6 +20,7 @@ import '../theme/pixel_icon.dart';
 import '../theme/pixel_theme.dart';
 import '../theme/typography.dart';
 import 'toast_protocol.dart';
+import '../app/frames.dart';
 
 const double toastWidth = 368;
 const double toastMargin = 14;
@@ -41,7 +42,8 @@ Future<void> runToastHost() async {
     ),
     () async {
       await windowManager.setAsFrameless();
-      await windowManager.setHasShadow(false);
+      // Linux: the runner makes helper windows undecorated (no shadow); the plugin has no setHasShadow.
+      if (!Platform.isLinux) await windowManager.setHasShadow(false);
       await windowManager.setResizable(false);
     },
   );
@@ -224,7 +226,7 @@ class _ToastHostAppState extends State<_ToastHostApp> {
   }
 
   Future<void> _layoutWindow() async {
-    await WidgetsBinding.instance.endOfFrame;
+    await laidOutFrame(windowVisible: _visible);
     if (!mounted) return;
     if (_entries.isEmpty && _panels.isEmpty) {
       if (_visible) {

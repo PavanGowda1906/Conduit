@@ -16,6 +16,7 @@ import '../src/rust/api/pc_clipboard.dart' as pc;
 import '../src/rust/api/types.dart';
 import '../toasts/toast_process.dart';
 import 'files_store.dart' show formatBytes;
+import 'host_os.dart';
 import 'handoff_controller.dart' show sanitizeFileName, validatedLink;
 import 'settings_store.dart';
 
@@ -30,11 +31,6 @@ bool isRiskyToOpen(String name) {
   return dot >= 0 && _riskyExtensions.contains(name.substring(dot + 1).toLowerCase());
 }
 
-String? _userDir(String sub) {
-  final home = Platform.isWindows ? Platform.environment['USERPROFILE'] : Platform.environment['HOME'];
-  if (home == null || home.isEmpty) return null;
-  return '$home${Platform.pathSeparator}$sub';
-}
 
 /// A not-yet-existing file in [dir]: "name", "name (2)", "name (3)"...
 File? uniqueFile(String dir, String name) {
@@ -50,21 +46,9 @@ File? uniqueFile(String dir, String name) {
 }
 
 /// Opens a file or URL with the default app (argument arrays, never a shell string).
-Future<void> openWithDefault(String target) async {
-  if (Platform.isWindows) {
-    await Process.run('explorer.exe', [target]);
-  } else if (Platform.isMacOS) {
-    await Process.run('open', [target]);
-  }
-}
+Future<void> openWithDefault(String target) => HostOs.open(target);
 
-Future<void> revealInFolder(String path) async {
-  if (Platform.isWindows) {
-    await Process.run('explorer.exe', ['/select,', path]);
-  } else if (Platform.isMacOS) {
-    await Process.run('open', ['-R', path]);
-  }
-}
+Future<void> revealInFolder(String path) => HostOs.reveal(path);
 
 /// Decodes PNG/JPEG bytes and puts the image on this PC's clipboard.
 Future<bool> copyImageBytes(Uint8List encoded) async {
@@ -178,7 +162,7 @@ class IncomingController extends ChangeNotifier {
   Future<void> _saveShot(String id, inc.Screenshot s) async {
     final t = toasts!;
     if (!connected) return t.updatePanel(id, status: 'Phone not connected', timeoutMs: 4000);
-    final desktop = _userDir('Desktop');
+    final desktop = HostOs.userDir('DESKTOP', 'Desktop');
     final f = desktop == null ? null : uniqueFile(desktop, s.name.isEmpty ? 'Screenshot.png' : s.name);
     if (f == null) return t.updatePanel(id, status: 'Desktop folder unavailable', timeoutMs: 4000);
     t.updatePanel(id, spec: {'busy': true}, status: 'Saving…');
@@ -265,7 +249,7 @@ class IncomingController extends ChangeNotifier {
     final names = [for (var i = 0; i < files.length; i++) sanitizeFileName(files[i].name, fallback: 'Shared File ${i + 1}')];
     final total = files.fold<int>(0, (a, f) => a + f.sizeBytes.toInt());
     final detail = files.length == 1 ? '${names[0]} · ${formatBytes(total)}' : '${files.length} files · ${formatBytes(total)}';
-    final downloads = _userDir('Downloads');
+    final downloads = HostOs.userDir('DOWNLOAD', 'Downloads');
     if (downloads == null) {
       t.showPanel(id, {'icon': 'error', 'title': "Can't receive files", 'detail': 'Downloads folder unavailable', 'buttons': const [], 'timeoutMs': 6000}, (_) {});
       return;
@@ -310,7 +294,7 @@ class IncomingController extends ChangeNotifier {
       'detail': detail,
       'buttons': [
         if (canOpen && saved.length == 1) {'id': 'open', 'title': 'Open', 'primary': true},
-        {'id': 'reveal', 'title': Platform.isWindows ? 'Show in Explorer' : 'Reveal in Finder', 'primary': !(canOpen && saved.length == 1)},
+        {'id': 'reveal', 'title': HostOs.revealLabel, 'primary': !(canOpen && saved.length == 1)},
       ],
       'timeoutMs': 8000,
     }, (b) async {

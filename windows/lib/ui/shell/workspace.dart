@@ -154,7 +154,7 @@ class _WorkspaceState extends State<Workspace> {
                 height: 28,
                 child: DragToMoveArea(child: SizedBox.expand()),
               ),
-              if (Platform.isWindows)
+              if (Platform.isWindows || Platform.isLinux)
                 const Positioned(top: 0, right: 0, child: _WindowsCaption()),
               Positioned(
                 left: 0,

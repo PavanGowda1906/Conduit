@@ -61,7 +61,10 @@ class TrayController with TrayListener, WindowListener {
       final name = connected ? 'tray_connected' : 'tray_disconnected';
       await trayManager.setIcon(Platform.isWindows ? 'assets/tray/$name.ico' : 'assets/tray/$name.png');
     }
-    await trayManager.setToolTip(connected ? 'Conduit ● $_header' : 'Conduit · $_header');
+    // Linux (AppIndicator / StatusNotifierItem) has no tooltip: the header item carries the status.
+    if (!Platform.isLinux) {
+      await trayManager.setToolTip(connected ? 'Conduit ● $_header' : 'Conduit · $_header');
+    }
     final hints = <String>[
       if (t.problemText != null && !connected && t.problemText!.contains('Windows is blocking')) 'Local network access blocked (check Windows Firewall)',
     ];
@@ -124,17 +127,20 @@ class TrayController with TrayListener, WindowListener {
   }
 
   // Windows: left click opens the workspace, right click shows the menu. macOS: click = menu.
+  // Linux: the panel opens the AppIndicator menu itself and reports no clicks.
   @override
   void onTrayIconMouseDown() {
     if (Platform.isWindows) {
       showWorkspace();
-    } else {
+    } else if (!Platform.isLinux) {
       trayManager.popUpContextMenu();
     }
   }
 
   @override
-  void onTrayIconRightMouseDown() => trayManager.popUpContextMenu();
+  void onTrayIconRightMouseDown() {
+    if (!Platform.isLinux) trayManager.popUpContextMenu();
+  }
 
   @override
   Future<void> onTrayMenuItemClick(MenuItem menuItem) async {

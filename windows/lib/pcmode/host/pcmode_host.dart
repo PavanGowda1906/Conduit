@@ -25,6 +25,7 @@ import 'pcmode_protocol.dart';
 import 'pcmode_style.dart';
 import 'popover_views.dart';
 import 'taskbar_view.dart';
+import '../../app/frames.dart';
 
 Future<void> runPcModeHost() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -41,7 +42,8 @@ Future<void> runPcModeHost() async {
     ),
     () async {
       await windowManager.setAsFrameless();
-      await windowManager.setHasShadow(false);
+      // Linux: the runner makes helper windows undecorated (no shadow); the plugin has no setHasShadow.
+      if (!Platform.isLinux) await windowManager.setHasShadow(false);
       await windowManager.setResizable(false);
     },
   );
@@ -245,7 +247,7 @@ class _HostAppState extends State<_HostApp> with WindowListener {
   }
 
   Future<void> _layoutWindow({bool focusPopover = false}) async {
-    await WidgetsBinding.instance.endOfFrame;
+    await laidOutFrame(windowVisible: _visible);
     if (!mounted) return;
     final g = _geometry;
     final layout = _layout();

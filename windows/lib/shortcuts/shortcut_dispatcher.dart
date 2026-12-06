@@ -37,8 +37,9 @@ abstract interface class SystemHotkeyBackend {
 }
 
 class RustHotkeyBackend implements SystemHotkeyBackend {
+  /// Windows: RegisterHotKey. Linux: X11 key grabs, which need an X display (XWayland counts).
   @override
-  bool get supported => Platform.isWindows;
+  bool get supported => Platform.isWindows || (Platform.isLinux && (Platform.environment['DISPLAY'] ?? '').isNotEmpty);
 
   @override
   Stream<int> start() => hk.hotkeysStart();

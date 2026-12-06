@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import '../theme/terminal_themes.dart';
 import '../theme/theme_parser.dart';
+import 'host_os.dart';
 
 class UserThemeEntry {
   UserThemeEntry({required this.id, required this.fileName, this.theme, this.format, this.error, required this.isLive, required this.sourceLabel});
@@ -24,7 +25,7 @@ class UserThemeEntry {
   static String hexSig(TerminalTheme t) => [t.background, t.foreground, ...t.ansi].map((c) => c.color.toARGB32()).join(',');
 }
 
-String get _home => (Platform.isWindows ? Platform.environment['USERPROFILE'] : Platform.environment['HOME']) ?? '';
+String get _home => HostOs.home ?? '';
 String _join(List<String> parts) => parts.join(Platform.pathSeparator);
 
 class UserThemeLibrary extends ChangeNotifier {
@@ -79,11 +80,7 @@ class UserThemeLibrary extends ChangeNotifier {
   Future<void> revealThemesFolder() async {
     final dir = Directory(themesFolder)..createSync(recursive: true);
     _rewatch();
-    if (Platform.isWindows) {
-      await Process.run('explorer.exe', [dir.path]);
-    } else if (Platform.isMacOS) {
-      await Process.run('open', [dir.path]);
-    }
+    await HostOs.open(dir.path);
   }
 
   void _rewatch() {

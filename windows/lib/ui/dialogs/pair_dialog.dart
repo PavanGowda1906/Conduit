@@ -242,6 +242,13 @@ class _PairDialogState extends State<_PairDialog> {
     final p = context.palette;
     return [
       Text('On the phone: Conduit > Connect > Pair with QR, then scan this code.', style: PixelType.bodyMedium.copyWith(color: p.onSurfaceVariant)),
+      const SizedBox(height: 6),
+      Text(
+        'The phone connects to this PC over Wi-Fi, so both must be on the same network (or this PC on the phone’s hotspot). '
+        'A virtual machine with NAT networking can’t be reached: pair with a code over USB instead, or switch the VM to bridged networking.',
+        key: const Key('qr-network-hint'),
+        style: PixelType.labelSmall.copyWith(color: p.onSurfaceVariant),
+      ),
       const SizedBox(height: 14),
       if (_networks.length > 1)
         DropdownButton<PairingNetwork>(

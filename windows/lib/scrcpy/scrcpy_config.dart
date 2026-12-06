@@ -8,7 +8,8 @@ import 'package:flutter/widgets.dart' show StringCharacters;
 
 enum ScrcpyVideoCodec { h264, h265 }
 
-/// SDL render driver hint (`--render-driver`). Metal is pinned on macOS, Direct3D on Windows.
+/// SDL render driver hint (`--render-driver`). Metal is pinned on macOS, Direct3D on Windows,
+/// OpenGL on Linux.
 enum ScrcpyRenderDriver {
   metal('metal', 'Metal'),
   direct3d('direct3d', 'Direct3D'),
@@ -23,7 +24,13 @@ enum ScrcpyRenderDriver {
   final String displayName;
 
   /// The renderer pinned for this platform.
-  static ScrcpyRenderDriver get platformDefault => Platform.isWindows ? direct3d : metal;
+  static ScrcpyRenderDriver get platformDefault => forOs(Platform.operatingSystem);
+
+  static ScrcpyRenderDriver forOs(String os) => switch (os) {
+        'windows' => direct3d,
+        'macos' => metal,
+        _ => opengl,
+      };
 }
 
 /// `--capture-orientation` lock for screen mirroring.

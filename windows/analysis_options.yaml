@@ -6,3 +6,4 @@ analyzer:
     - windows/**
     - macos/**
     - rust_builder/cargokit/**
+    - linux/**

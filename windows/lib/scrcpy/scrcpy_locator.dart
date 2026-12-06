@@ -90,10 +90,21 @@ abstract final class ScrcpyLocator {
     String? adbPath,
     String? serverPath,
     required bool windows,
+    bool? linux,
   }) {
     final env = Map<String, String>.of(parent)..remove('SDL_MAC_BACKGROUND_APP');
     if (adbPath != null) env['ADB'] = adbPath;
     if (serverPath != null) env['SCRCPY_SERVER_PATH'] = serverPath;
+    // Linux: scrcpy windows are X11 clients (XWayland on a Wayland session) so PC Mode / App
+    // Windows can place them and Mirror Mode hotkeys can see them in front. A driver the user set
+    // explicitly wins.
+    if ((linux ?? Platform.isLinux) &&
+        (env['DISPLAY'] ?? '').isNotEmpty &&
+        (env['SDL_VIDEODRIVER'] ?? '').isEmpty &&
+        (env['SDL_VIDEO_DRIVER'] ?? '').isEmpty) {
+      env['SDL_VIDEODRIVER'] = 'x11'; // SDL2
+      env['SDL_VIDEO_DRIVER'] = 'x11'; // SDL3
+    }
     if (!windows) {
       final path = env['PATH'] ?? '/usr/bin:/bin:/usr/sbin:/sbin';
       final extra = ['/opt/homebrew/bin', '/usr/local/bin'].where((d) => !path.contains(d));

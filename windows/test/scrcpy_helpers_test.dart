@@ -222,14 +222,24 @@ void main() {
       expect(CameraRecordingPlanner.formatLiveSize(1288490189), '1.20 GB');
     });
 
+    test('directory defaults to the XDG Videos folder (Linux)', () {
+      const env = {'HOME': '/home/me'};
+      expect(CameraRecordingPlanner.defaultDirectory(environment: env, windows: false, linux: true), '/home/me/Videos/Conduit');
+      // Localized folder names come from user-dirs.dirs.
+      const dirs = 'XDG_DESKTOP_DIR="\$HOME/Schreibtisch"\nXDG_VIDEOS_DIR="\$HOME/Videos/Clips"\n';
+      expect(CameraRecordingPlanner.defaultDirectory(environment: env, windows: false, linux: true, userDirsText: dirs), '/home/me/Videos/Clips/Conduit');
+      expect(CameraRecordingPlanner.directory(const CameraRecordingSettings(directoryPath: 'relative'), environment: env, windows: false, linux: true),
+          '/home/me/Videos/Conduit');
+    });
+
     test('directory defaults to Movies/Conduit (macOS) and Videos\\Conduit (Windows)', () {
       const env = {'HOME': '/Users/me', 'USERPROFILE': r'C:\Users\me'};
-      expect(CameraRecordingPlanner.defaultDirectory(environment: env, windows: false), '/Users/me/Movies/Conduit');
+      expect(CameraRecordingPlanner.defaultDirectory(environment: env, windows: false, linux: false), '/Users/me/Movies/Conduit');
       expect(CameraRecordingPlanner.defaultDirectory(environment: env, windows: true), r'C:\Users\me\Videos\Conduit');
-      expect(CameraRecordingPlanner.directory(const CameraRecordingSettings(), environment: env, windows: false), '/Users/me/Movies/Conduit');
+      expect(CameraRecordingPlanner.directory(const CameraRecordingSettings(), environment: env, windows: false, linux: false), '/Users/me/Movies/Conduit');
       expect(CameraRecordingPlanner.directory(const CameraRecordingSettings(directoryPath: '/Volumes/Footage/Phone'), environment: env, windows: false),
           '/Volumes/Footage/Phone');
-      expect(CameraRecordingPlanner.directory(const CameraRecordingSettings(directoryPath: 'relative/folder'), environment: env, windows: false),
+      expect(CameraRecordingPlanner.directory(const CameraRecordingSettings(directoryPath: 'relative/folder'), environment: env, windows: false, linux: false),
           '/Users/me/Movies/Conduit');
       expect(CameraRecordingPlanner.directory(const CameraRecordingSettings(directoryPath: r'D:\Footage'), environment: env, windows: true), r'D:\Footage');
       expect(CameraRecordingPlanner.join(r'C:\Users\me\Videos\Conduit', 'a.mp4', windows: true), r'C:\Users\me\Videos\Conduit\a.mp4');

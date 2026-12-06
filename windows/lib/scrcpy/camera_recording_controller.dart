@@ -15,6 +15,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../app/host_os.dart';
 import 'camera_controller.dart';
 import 'camera_recording.dart';
 import 'scrcpy_command_builder.dart';
@@ -229,16 +230,22 @@ class CameraRecordingController extends ChangeNotifier {
     if (take == null) return;
     if (windows) {
       await _run('explorer.exe', ['/select,${take.path}']);
-    } else {
+    } else if (Platform.isMacOS) {
       await _run('/usr/bin/open', ['-R', take.path]);
+    } else {
+      await HostOs.reveal(take.path);
     }
   }
 
   Future<void> _open(List<String> paths) async {
     if (windows) {
       await _run('explorer.exe', paths);
-    } else {
+    } else if (Platform.isMacOS) {
       await _run('/usr/bin/open', paths);
+    } else {
+      for (final p in paths) {
+        await HostOs.open(p);
+      }
     }
   }
 

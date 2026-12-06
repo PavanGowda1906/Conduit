@@ -8,6 +8,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show Tooltip;
 
+import '../../../app/host_os.dart';
 import '../../../scrcpy/camera_recording.dart';
 import '../../../scrcpy/camera_recording_controller.dart';
 import '../../../theme/motion.dart';
@@ -27,7 +28,7 @@ class CameraRecordingPanel extends StatelessWidget {
   /// The current route can record (USB or Wireless scrcpy).
   final bool routeAllowsRecording;
 
-  static String get _fileManager => Platform.isWindows ? 'Explorer' : 'Finder';
+  static String get _fileManager => HostOs.fileManagerName;
 
   String get _recordHelp => switch (recorder.phase) {
         RecordingPhase.idle =>
@@ -305,7 +306,7 @@ class _LastRecording extends StatelessWidget {
           Expanded(child: PixelPillButton('Open', icon: 'play_arrow', role: PillRole.tonal, height: 32, fillWidth: true, onPressed: recorder.openLastRecording)),
           const SizedBox(width: 8),
           Expanded(
-            child: PixelPillButton(Platform.isWindows ? 'Show in Explorer' : 'Reveal in Finder',
+            child: PixelPillButton(HostOs.revealLabel,
                 icon: 'folder_open', role: PillRole.surface, height: 32, fillWidth: true, onPressed: recorder.revealLastRecording),
           ),
         ]),

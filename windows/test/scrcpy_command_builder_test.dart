@@ -57,8 +57,12 @@ void main() {
       expect(o.applying(ScrcpyQualityPreset.sharp).applying(ScrcpyQualityPreset.balanced), o);
     });
 
-    test('default renderer is pinned per platform (Metal on macOS, Direct3D on Windows)', () {
-      final expected = Platform.isWindows ? ScrcpyRenderDriver.direct3d : ScrcpyRenderDriver.metal;
+    test('default renderer is pinned per platform (Metal on macOS, Direct3D on Windows, OpenGL on Linux)', () {
+      final expected = Platform.isWindows
+          ? ScrcpyRenderDriver.direct3d
+          : Platform.isMacOS
+              ? ScrcpyRenderDriver.metal
+              : ScrcpyRenderDriver.opengl;
       expect(const ScrcpyScreenOptions().renderDriver, expected);
       expect(const ScrcpyDesktopOptions().renderDriver, expected);
       expect(const ScrcpyCameraOptions().renderDriver, expected);

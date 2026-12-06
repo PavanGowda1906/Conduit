@@ -7,6 +7,8 @@ import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../app/host_os.dart';
+
 enum CameraRecordingFormat {
   /// Plays everywhere; only valid once scrcpy writes the index when the recording stops.
   mp4,
@@ -68,21 +70,36 @@ abstract final class CameraRecordingPlanner {
   static const defaultFolderName = 'Conduit';
   static const maxSuffix = 999;
 
-  /// `%USERPROFILE%\Videos\Conduit` on Windows, `~/Movies/Conduit` elsewhere.
-  static String defaultDirectory({Map<String, String>? environment, bool? windows}) {
+  /// `%USERPROFILE%\Videos\Conduit` on Windows, the XDG Videos folder (`~/Videos/Conduit`,
+  /// localized through `user-dirs.dirs`) on Linux, `~/Movies/Conduit` on macOS.
+  static String defaultDirectory({Map<String, String>? environment, bool? windows, bool? linux, String? userDirsText}) {
     final env = environment ?? Platform.environment;
     if (windows ?? Platform.isWindows) {
       final home = env['USERPROFILE'] ?? 'C:\\Users\\Public';
       return '$home\\Videos\\$defaultFolderName';
     }
-    return '${env['HOME'] ?? ''}/Movies/$defaultFolderName';
+    final home = env['HOME'] ?? '';
+    if (linux ?? Platform.isLinux) {
+      var dirs = userDirsText;
+      if (dirs == null && environment == null) {
+        final config = (env['XDG_CONFIG_HOME'] ?? '').startsWith('/') ? env['XDG_CONFIG_HOME']! : '$home/.config';
+        try {
+          dirs = File('$config/user-dirs.dirs').readAsStringSync();
+        } on FileSystemException {
+          dirs = null;
+        }
+      }
+      final videos = HostOs.parseUserDirs(dirs ?? '', home)['VIDEOS'] ?? '$home/Videos';
+      return '$videos/$defaultFolderName';
+    }
+    return '$home/Movies/$defaultFolderName';
   }
 
   /// The folder to record into: the chosen one if usable, else the default.
-  static String directory(CameraRecordingSettings s, {Map<String, String>? environment, bool? windows}) {
+  static String directory(CameraRecordingSettings s, {Map<String, String>? environment, bool? windows, bool? linux}) {
     final p = s.directoryPath;
     if (p != null && isUsableDirectoryPath(p, windows: windows)) return p;
-    return defaultDirectory(environment: environment, windows: windows);
+    return defaultDirectory(environment: environment, windows: windows, linux: linux);
   }
 
   static bool _isControl(int c) => c < 0x20 || (c >= 0x7F && c <= 0x9F);
