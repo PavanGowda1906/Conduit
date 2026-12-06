@@ -122,6 +122,8 @@ impl ConduitClient {
         let local = crate::files::local_path(&local_path)?;
         let handle = self.handle().clone();
         self.on_runtime(async move {
+            // The share's chunks are served by one phone session: never switch routes mid-file.
+            let _busy = handle.busy_guard();
             let mut file = tokio::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

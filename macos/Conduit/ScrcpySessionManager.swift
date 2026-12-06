@@ -165,6 +165,8 @@ final class ScrcpySessionManager {
         var stopping = false
         /// Launched with `--record`: every stop path finalizes the file first (SIGINT).
         var isRecording = false
+        /// Runs over the encrypted Wi-Fi ADB bridge (not USB).
+        var overBridge = false
     }
 
     /// How a session stopped by `stopAndWait` ended.
@@ -184,6 +186,7 @@ final class ScrcpySessionManager {
     private var sessions: [ScrcpySessionKey: Session] = [:]
     /// Keys whose process is being spawned; `true` once a stop was requested meanwhile.
     private var launching: [ScrcpySessionKey: Bool] = [:]
+    private var launchingOverBridge: Set<ScrcpySessionKey> = []
     /// Called once per launch when scrcpy reports its virtual display (`--new-display` sessions).
     private var displayHandlers: [ScrcpySessionKey: (VirtualDisplayInfo) -> Void] = [:]
 
@@ -250,6 +253,12 @@ final class ScrcpySessionManager {
         launching.values.contains(false) || sessions.values.contains { !$0.stopping }
     }
 
+    /// A Mirror, PC Mode, App Window or Camera session streams over the Wi-Fi bridge (or one
+    /// is launching there). The tunnel must not switch routes under it.
+    var hasBridgeSessions: Bool {
+        !launchingOverBridge.isEmpty || sessions.values.contains { $0.overBridge && !$0.stopping }
+    }
+
     /// Process id of a running session; `nil` while it is launching, stopping or gone.
     func pid(for key: ScrcpySessionKey) -> pid_t? {
         guard launching[key] == nil, let s = sessions[key], !s.stopping, s.process.process.isRunning else { return nil }
@@ -307,6 +316,9 @@ final class ScrcpySessionManager {
         }
         lastError = nil
         launching[key] = false
+        let overBridge = config.serial.map(WirelessScrcpy.isBridgeSerial) ?? false
+        if overBridge { launchingOverBridge.insert(key) }
+        defer { launchingOverBridge.remove(key) }
         if let onDisplay { displayHandlers[key] = onDisplay } else { displayHandlers[key] = nil }
         onChange?()
         let env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
@@ -326,7 +338,7 @@ final class ScrcpySessionManager {
         }
         let cancelled = launching.removeValue(forKey: key) ?? false
         let recording = config.recordPath != nil
-        sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording)
+        sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge)
         // The display line may already have been scanned before the session was registered.
         if !cancelled, let info = proc.displayWatcher.display { displayReported(key, proc, info) }
         // A stop request arrived while spawning: honour it now.

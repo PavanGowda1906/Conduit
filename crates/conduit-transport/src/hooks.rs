@@ -3,8 +3,10 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
+use crate::usb_watch::UsbPresence;
 use thiserror::Error;
 use tokio::process::Command;
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum HookError {
@@ -99,25 +101,27 @@ async fn adb_output(adb_path: &str, args: &[&str]) -> Option<std::process::Outpu
     tokio::time::timeout(Duration::from_secs(5), cmd.output()).await.ok()?.ok()
 }
 
-/// Picks the USB phone that runs the companion: the only Android device, or the first one whose
-/// `pm path <package>` succeeds when several are attached. `None` when no phone is attached.
+/// Picks the USB phone that runs the companion: the one Android device whose
+/// `pm path <package>` succeeds, checked even when it is the only candidate. `None` when no
+/// phone, or more than one, qualifies (never guess between devices).
 pub async fn resolve_phone_serial(adb_path: &str, package: &str) -> Option<String> {
     if !valid_package(package) {
         return None;
     }
     let out = adb_output(adb_path, &["devices", "-l"]).await?;
     let serials = android_usb_serials(&String::from_utf8_lossy(&out.stdout));
-    if serials.len() <= 1 {
-        return serials.into_iter().next();
-    }
+    let mut found: Option<String> = None;
     for serial in &serials {
         if let Some(o) = adb_output(adb_path, &["-s", serial, "shell", "pm", "path", package]).await {
             if o.status.success() && String::from_utf8_lossy(&o.stdout).contains("package:") {
-                return Some(serial.clone());
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(serial.clone());
             }
         }
     }
-    None
+    found
 }
 
 pub type HookFuture<'a> = Pin<Box<dyn Future<Output = Result<(), HookError>> + Send + 'a>>;
@@ -150,6 +154,8 @@ pub struct AdbCliHooks {
     device_port: u16,
     component: String,
     package: String,
+    /// The USB watcher's verdict; its serial is used before falling back to a fresh lookup.
+    presence: Option<watch::Receiver<UsbPresence>>,
 }
 
 impl AdbCliHooks {
@@ -178,15 +184,26 @@ impl AdbCliHooks {
             device_port,
             component: format!("{package}/.CompanionService"),
             package: package.to_owned(),
+            presence: None,
         })
+    }
+
+    /// Uses the USB watcher's phone serial (no `adb devices` / `pm path` per hook call). When the
+    /// watcher says the phone is absent, hooks fail fast with [`HookError::NoPhone`].
+    pub fn with_presence(mut self, presence: watch::Receiver<UsbPresence>) -> Self {
+        self.presence = Some(presence);
+        self
     }
 
     /// `-s <serial>` for the configured serial, or for the phone resolved from `adb devices -l`
     /// so other adb devices on the bus are never targeted.
     async fn base_args(&self) -> Result<Vec<String>, HookError> {
-        let serial = match &self.serial {
-            Some(s) => s.clone(),
-            None => resolve_phone_serial(&self.adb_path, &self.package).await.ok_or(HookError::NoPhone)?,
+        let watched = self.presence.as_ref().map(|p| p.borrow().clone());
+        let serial = match (&self.serial, watched) {
+            (Some(s), _) => s.clone(),
+            (None, Some(UsbPresence::Present(s))) => s,
+            (None, Some(UsbPresence::Absent)) => return Err(HookError::NoPhone),
+            (None, _) => resolve_phone_serial(&self.adb_path, &self.package).await.ok_or(HookError::NoPhone)?,
         };
         Ok(vec!["-s".into(), serial])
     }

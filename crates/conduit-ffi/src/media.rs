@@ -334,6 +334,7 @@ async fn run_state_feed(handle: TransportHandle, listener: Arc<dyn VideoFrameLis
     let mut state = handle.subscribe_state();
     let mut push = handle.subscribe_push();
     let mut last: Option<WirelessStreamState> = None;
+    let mut session = handle.session_epoch();
     loop {
         tokio::select! {
             changed = state.changed() => {
@@ -341,7 +342,11 @@ async fn run_state_feed(handle: TransportHandle, listener: Arc<dyn VideoFrameLis
                     return;
                 }
                 let active = *state.borrow_and_update() == ConnectionState::Active;
-                if !active {
+                let now = handle.session_epoch();
+                // A replaced session ends its streams on the phone even though we stay Active.
+                let replaced = now != session;
+                session = now;
+                if !active || replaced {
                     if let Some(prev) = last.take() {
                         if prev.phase != WirelessStreamPhase::Stopped {
                             listener.on_stream_state(WirelessStreamState {

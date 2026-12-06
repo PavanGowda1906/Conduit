@@ -99,6 +99,8 @@ pub async fn download_file(
     local: &Path,
     history: &TransferHistory,
 ) -> Result<u64, VfsError> {
+    // From the first read through the rename into place: never switch routes mid-file.
+    let _busy = backend.busy_guard();
     let result = download_inner(backend, remote, local).await;
     history.record(TransferDirection::ToMac, remote, local, result.as_ref().map(|b| *b));
     result
@@ -166,6 +168,8 @@ pub async fn upload_file(
     overwrite: bool,
     history: &TransferHistory,
 ) -> Result<FileEntry, VfsError> {
+    // From write_open through write_commit: the phone drops a replaced session's staged file.
+    let _busy = backend.busy_guard();
     let result = upload_inner(backend, local, remote, overwrite).await;
     history.record(TransferDirection::ToPhone, remote, local, result.as_ref().map(|e| e.size));
     result
@@ -230,6 +234,62 @@ mod tests {
 
     fn pattern(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
+    /// Memory phone whose every chunk checks that the transfer holds the tunnel's busy guard.
+    struct Guarded {
+        inner: Arc<MemoryVfs>,
+        handle: conduit_transport::TransportHandle,
+        unguarded: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Guarded {
+        fn check(&self) {
+            if self.handle.busy_count() == 0 {
+                self.unguarded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    impl VfsBackend for Guarded {
+        fn list<'a>(&'a self, p: &'a str, o: u32, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::ListPage> { self.inner.list(p, o, l) }
+        fn stat<'a>(&'a self, p: &'a str) -> crate::backend::VfsFuture<'a, FileEntry> { self.inner.stat(p) }
+        fn read<'a>(&'a self, p: &'a str, o: u64, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::ReadChunk> {
+            self.check();
+            self.inner.read(p, o, l)
+        }
+        fn write_open<'a>(&'a self, p: &'a str, e: u64, o: bool) -> crate::backend::VfsFuture<'a, u32> { self.check(); self.inner.write_open(p, e, o) }
+        fn write_chunk<'a>(&'a self, id: u32, o: u64, d: &'a [u8]) -> crate::backend::VfsFuture<'a, ()> { self.check(); self.inner.write_chunk(id, o, d) }
+        fn write_commit(&self, id: u32) -> crate::backend::VfsFuture<'_, FileEntry> { self.check(); self.inner.write_commit(id) }
+        fn write_abort(&self, id: u32) -> crate::backend::VfsFuture<'_, ()> { self.inner.write_abort(id) }
+        fn mkdir<'a>(&'a self, p: &'a str) -> crate::backend::VfsFuture<'a, ()> { self.inner.mkdir(p) }
+        fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: bool) -> crate::backend::VfsFuture<'a, ()> { self.inner.rename(f, t, o) }
+        fn delete<'a>(&'a self, p: &'a str, r: bool) -> crate::backend::VfsFuture<'a, ()> { self.inner.delete(p, r) }
+        fn storage_summary(&self) -> crate::backend::VfsFuture<'_, conduit_protocol::StorageSummary> { self.inner.storage_summary() }
+        fn media_query<'a>(&'a self, c: conduit_protocol::MediaCategory, q: &'a str, o: u32, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::MediaPage> { self.inner.media_query(c, q, o, l) }
+        fn media_thumb<'a>(&'a self, p: &'a str, m: u16) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::Thumbnail> { self.inner.media_thumb(p, m) }
+        fn search<'a>(&'a self, r: &'a str, q: &'a str, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::ListPage> { self.inner.search(r, q, l) }
+        fn busy_guard(&self) -> Option<conduit_transport::BusyGuard> { Some(self.handle.busy_guard()) }
+    }
+
+    /// An Auto-mode USB upgrade must never land between two chunks of one file.
+    #[tokio::test]
+    async fn transfers_hold_the_busy_guard_from_first_to_last_call() {
+        let mem = Arc::new(MemoryVfs::new());
+        let data = pattern(MAX_CHUNK * 3 + 7);
+        mem.put_file("/Download/in.bin", &data).expect("put");
+        let handle = conduit_transport::TransportHandle::spawn(
+            conduit_transport::TransportConfig::new(1, vec![7; 32]),
+            Arc::new(conduit_transport::NoopHooks),
+        );
+        let g = Arc::new(Guarded { inner: mem, handle: handle.clone(), unguarded: Default::default() });
+        let dir = tmpdir("guard");
+        let local = dir.join("in.bin");
+        let h = TransferHistory::default();
+        download_file(g.clone(), "/Download/in.bin", &local, &h).await.expect("download");
+        upload_file(g.clone(), &local, "/Download/out.bin", false, &h).await.expect("upload");
+        assert_eq!(g.unguarded.load(std::sync::atomic::Ordering::SeqCst), 0, "every call ran under the guard");
+        assert_eq!(handle.busy_count(), 0, "released when the transfer ends");
     }
 
     #[tokio::test]

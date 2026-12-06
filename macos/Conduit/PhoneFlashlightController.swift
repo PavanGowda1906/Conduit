@@ -1,3 +1,4 @@
+import ConduitHelpers
 import Foundation
 
 /// The phone's flashlight without a camera session (`camera.torch`: `CameraManager.setTorchMode`
@@ -17,6 +18,9 @@ final class PhoneFlashlightController: ObservableObject {
     private var connected = false
     /// Only the newest request may update the state.
     private var generation = 0
+    /// Relights the flashlight after a brief drop (unplugging the cable ends the USB session,
+    /// and the phone switches that session's light off).
+    private var restore = FlashlightRestore()
 
     func attach(_ client: ConduitClient) {
         self.client = client
@@ -28,9 +32,14 @@ final class PhoneFlashlightController: ObservableObject {
         generation &+= 1
         isBusy = false
         if active {
-            refresh()
+            if restore.reconnected(), !cameraRunning {
+                set(true)
+            } else {
+                refresh()
+            }
         } else {
-            // The phone switches it off when the session ends.
+            // The phone switches it off when the session ends; remember it was on.
+            restore.disconnected(wasOn: isOn)
             isOn = false
             problem = nil
         }
@@ -48,6 +57,7 @@ final class PhoneFlashlightController: ObservableObject {
     }
 
     func set(_ on: Bool) {
+        if !on { restore.cancel() }
         guard let client, connected else {
             problem = "Connect your phone to use the flashlight"
             return
@@ -64,6 +74,12 @@ final class PhoneFlashlightController: ObservableObject {
 
     func toggle() { set(!isOn) }
 
+    /// The phone switched the flashlight off with the old session (it does that for every
+    /// session that ends): light it again on the new one if it was on.
+    func sessionReplaced() {
+        if isOn && !cameraRunning { set(true) } else { refresh() }
+    }
+
     private var cameraRunning = false
 
     /// Any camera preview (scrcpy or wireless) started or stopped. Opening the lens turns the
@@ -76,6 +92,7 @@ final class PhoneFlashlightController: ObservableObject {
 
     /// A camera preview is opening the lens: the phone turns the flashlight off for it.
     func handedToCamera() {
+        restore.cancel()
         generation &+= 1
         isOn = false
         isBusy = false

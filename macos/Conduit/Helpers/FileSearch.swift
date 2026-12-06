@@ -84,3 +84,28 @@ public enum PhoneTorchRoute: Equatable, Sendable {
         return tunnelActive ? .flashlight : .unavailable
     }
 }
+
+/// Keeps a lit phone flashlight lit across a brief disconnect (cable pulled, Wi-Fi blip). The
+/// phone switches a session's flashlight off when that session ends, which is right when the
+/// Mac is gone for good, so the Mac relights it only if it reconnects within `window`.
+public struct FlashlightRestore: Sendable {
+    public static let window: TimeInterval = 20
+    private var until: Date?
+
+    public init() {}
+
+    /// The tunnel dropped; `wasOn` is whether the light was on.
+    public mutating func disconnected(wasOn: Bool, at now: Date = Date()) {
+        until = wasOn ? now.addingTimeInterval(Self.window) : nil
+    }
+
+    /// The tunnel is back: true when the light should be switched on again. One-shot.
+    public mutating func reconnected(at now: Date = Date()) -> Bool {
+        defer { until = nil }
+        guard let until else { return false }
+        return now < until
+    }
+
+    /// The user switched it themselves (or a camera took the lens): forget the old wish.
+    public mutating func cancel() { until = nil }
+}

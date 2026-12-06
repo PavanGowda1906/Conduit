@@ -8,14 +8,16 @@ use crate::hooks::{AdbHooks, HookError};
 use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
 use crate::media::MediaQueue;
 use crate::state::{Backoff, ConnectionState};
+use crate::usb_watch::UsbPresence;
 use conduit_protocol::{
     is_allowed_lan_ip, new_nonce, AdbBridgeStatus, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo,
     ProtocolError, Push, RpcRequest, RpcResponse, SessionCipher, MAX_PAYLOAD, METHOD_SYS_HELLO,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -54,6 +56,67 @@ enum Interrupt {
 enum CycleEnd {
     Interrupted(Interrupt),
     Failed(TransportError),
+    /// Auto mode moved a live Wi-Fi session onto USB: carry on with this stream, no reconnect.
+    Upgraded { stream: TcpStream, cipher: SessionCipher, held: VecDeque<Command> },
+}
+
+/// The phone said no (bad key, paused, turned off): another route would get the same answer.
+fn is_refusal(e: &TransportError) -> bool {
+    matches!(
+        e,
+        TransportError::PhoneOff
+            | TransportError::PhonePaused
+            | TransportError::Protocol(ProtocolError::AuthFailed | ProtocolError::PeerPaused | ProtocolError::PeerRejected(_))
+    )
+}
+
+fn no_phone_on_usb() -> TransportError {
+    TransportError::Hook(HookError::NoPhone.to_string())
+}
+
+type UpgradeDial<'a> = Pin<Box<dyn Future<Output = Result<(TcpStream, SessionCipher), TransportError>> + Send + 'a>>;
+type UpgradePrep<'a> = Pin<Box<dyn Future<Output = Result<(TcpStream, ClientHandshake, Frame), TransportError>> + Send + 'a>>;
+
+fn reject_aborted(cmd: Command) {
+    match cmd {
+        Command::Ping(r) => {
+            let _ = r.send(Err(TransportError::Aborted));
+        }
+        Command::Call { reply, .. } => {
+            let _ = reply.send(Err(TransportError::Aborted));
+        }
+        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged => {}
+    }
+}
+
+/// Sends the handshake proof on a prepared USB socket and reads the phone's answer. The phone
+/// replaces the current control session as it accepts the proof.
+async fn finish_usb_upgrade(
+    mut stream: TcpStream,
+    hs: ClientHandshake,
+    proof: Frame,
+    timeout: Duration,
+) -> Result<(TcpStream, SessionCipher), TransportError> {
+    tokio::time::timeout(timeout, async {
+        write_frame(&mut stream, &proof).await?;
+        let ok = read_frame(&mut stream, HANDSHAKE_MAX_PAYLOAD).await?;
+        let cipher = hs.on_ok(&ok)?;
+        Ok((stream, cipher))
+    })
+    .await
+    .map_err(|_| TransportError::Timeout)?
+}
+
+/// Keeps the tunnel from switching routes under it: held for the whole of a file transfer
+/// (first byte through the final commit), so an Auto-mode USB upgrade waits until it is done.
+/// The phone discards staged uploads of a replaced session, so this is not optional for writes.
+#[must_use = "the transfer counts as running only while the guard lives"]
+pub struct BusyGuard(Arc<AtomicUsize>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct RouteSettings {
@@ -98,6 +161,11 @@ pub struct TransportHandle {
     /// Latest known phone bridge status: from `sys.hello`, `adb.bridge.state` pushes and
     /// `adb.bridge.*` replies. `None` until a phone that supports the bridge has said hello.
     pub(crate) adb_bridge: Arc<watch::Sender<Option<AdbBridgeStatus>>>,
+    /// Bumped each time a new authenticated session goes live (reconnect or USB upgrade).
+    epoch: watch::Receiver<u64>,
+    presence: watch::Receiver<UsbPresence>,
+    busy: Arc<AtomicUsize>,
+    route_hold: Arc<AtomicBool>,
 }
 
 impl TransportHandle {
@@ -140,7 +208,24 @@ impl TransportHandle {
         let secret = Arc::new(config.secret.clone());
         let adb_bridge = Arc::new(watch::channel(None).0);
         crate::bridge::track_status(peer_rx.clone(), push_tx.subscribe(), Arc::clone(&adb_bridge));
+        let (epoch_tx, epoch_rx) = watch::channel(0u64);
+        // Without a watcher presence stays Unknown; keep a sender so `changed()` never errors.
+        let (presence_keep, presence) = match config.usb_presence.clone() {
+            Some(rx) => (None, rx),
+            None => {
+                let (tx, rx) = watch::channel(UsbPresence::Unknown);
+                (Some(tx), rx)
+            }
+        };
+        let busy = Arc::new(AtomicUsize::new(0));
+        let route_hold = Arc::new(AtomicBool::new(false));
         let shared = Shared {
+            route_hold: Arc::clone(&route_hold),
+            ended_on_usb: AtomicBool::new(false),
+            epoch_tx,
+            presence: presence.clone(),
+            _presence_keep: presence_keep,
+            busy: Arc::clone(&busy),
             media: Arc::clone(&media),
             config,
             hooks,
@@ -181,7 +266,48 @@ impl TransportHandle {
             media,
             secret,
             adb_bridge,
+            epoch: epoch_rx,
+            presence,
+            busy,
+            route_hold,
         }
+    }
+
+    /// Counts up each time a new authenticated session goes live, including an Auto-mode move
+    /// from Wi-Fi to USB that never leaves `Active`. Anything the phone keeps per session
+    /// (watches, streams, staged uploads, the flashlight) must be set up again when it changes.
+    pub fn session_epoch(&self) -> u64 {
+        *self.epoch.borrow()
+    }
+
+    pub fn subscribe_session_epoch(&self) -> watch::Receiver<u64> {
+        self.epoch.clone()
+    }
+
+    /// The USB watcher's view of the paired phone (`Unknown` without a watcher).
+    pub fn usb_presence(&self) -> UsbPresence {
+        self.presence.borrow().clone()
+    }
+
+    pub fn subscribe_usb_presence(&self) -> watch::Receiver<UsbPresence> {
+        self.presence.clone()
+    }
+
+    /// Transfers currently holding a [`BusyGuard`] (diagnostics and tests).
+    pub fn busy_count(&self) -> usize {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    /// Something outside the tunnel streams over the current route (scrcpy over the Wi-Fi ADB
+    /// bridge): while held, Auto mode does not move the session to USB.
+    pub fn set_route_hold(&self, hold: bool) {
+        self.route_hold.store(hold, Ordering::SeqCst);
+    }
+
+    /// Marks a transfer as running until the guard is dropped (see [`BusyGuard`]).
+    pub fn busy_guard(&self) -> BusyGuard {
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        BusyGuard(Arc::clone(&self.busy))
     }
 
     /// The bounded phone -> Mac video queue (one consumer).
@@ -369,6 +495,13 @@ struct Shared {
     error_tx: watch::Sender<Option<TransportError>>,
     push_tx: broadcast::Sender<Push>,
     media: Arc<MediaQueue>,
+    epoch_tx: watch::Sender<u64>,
+    presence: watch::Receiver<UsbPresence>,
+    _presence_keep: Option<watch::Sender<UsbPresence>>,
+    busy: Arc<AtomicUsize>,
+    route_hold: Arc<AtomicBool>,
+    /// The last session that ended ran over USB (an unplug fails over without a wait).
+    ended_on_usb: AtomicBool,
 }
 
 impl Shared {
@@ -410,7 +543,14 @@ impl Shared {
 
             // Maintain the tunnel until the user disconnects.
             loop {
-                match self.cycle(&mut cmd_rx, &mut backoff).await {
+                self.ended_on_usb.store(false, Ordering::SeqCst);
+                let end = self.cycle(&mut cmd_rx, &mut backoff).await;
+                // A live USB session just lost its cable: go straight to Wi-Fi, no retry wait.
+                // (Only USB: a Wi-Fi session ending is never a reason to skip the backoff.)
+                let unplugged = self.ended_on_usb.load(Ordering::SeqCst)
+                    && *self.presence.borrow() == UsbPresence::Absent
+                    && self.route_snapshot().0 == TransportMode::Auto;
+                match end {
                     CycleEnd::Interrupted(Interrupt::Shutdown) => return,
                     CycleEnd::Interrupted(Interrupt::Disconnect) => {
                         self.route_tx.send_replace(None);
@@ -429,10 +569,21 @@ impl Shared {
                         self.peer_tx.send_replace(None);
                         self.error_tx.send_replace(Some(e));
                     }
+                    // `cycle` keeps upgraded sessions itself; never seen here.
+                    CycleEnd::Upgraded { .. } => continue,
                 }
                 self.set_state(ConnectionState::Reconnecting);
-                let delay = backoff.next_delay();
-                match interruptible(&mut cmd_rx, true, tokio::time::sleep(delay)).await {
+                let delay = if unplugged { Duration::ZERO } else { backoff.next_delay() };
+                // Plugging the phone in (or pulling it out) ends the wait at once instead of
+                // after up to `backoff_max`.
+                let wake = self.presence_change();
+                let wait = async {
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = wake => {}
+                    }
+                };
+                match interruptible(&mut cmd_rx, true, wait).await {
                     Ok(()) => {}
                     Err(Interrupt::Shutdown) => return,
                     Err(Interrupt::Disconnect) => break,
@@ -508,32 +659,71 @@ impl Shared {
         }
     }
 
+    /// Resolves when the USB presence changes (only meaningful in modes that use USB).
+    fn presence_change(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut rx = self.presence.clone();
+        rx.borrow_and_update();
+        let uses_usb = self.route_snapshot().0 != TransportMode::WifiOnly;
+        async move {
+            if !uses_usb || rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    async fn handshake(
+        &self,
+        cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
+        stream: &mut TcpStream,
+    ) -> Result<SessionCipher, CycleEnd> {
+        let cfg = &self.config;
+        self.set_state(ConnectionState::Handshaking);
+        let r = interruptible(cmd_rx, false, async {
+            tokio::time::timeout(cfg.handshake_timeout, client_handshake(stream, &cfg.secret))
+                .await
+                .map_err(|_| TransportError::Timeout)?
+        })
+        .await;
+        step(r)
+    }
+
     async fn cycle_inner(
         &self,
         cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
         backoff: &mut Backoff,
     ) -> Result<Infallible, CycleEnd> {
-        let cfg = &self.config;
         let (mode, initial_eps) = self.route_snapshot();
+        // The watcher knows the phone is not on USB: do not spend adb calls or seconds on it.
+        let usb_absent = *self.presence.borrow() == UsbPresence::Absent;
 
         let (mut stream, route) = match mode {
             TransportMode::UsbOnly => {
-                let stream = self.try_usb(cmd_rx).await?;
-                (stream, TransportRoute::UsbLoopback)
-            }
-            TransportMode::Auto => match self.try_usb(cmd_rx).await {
-                Ok(stream) => (stream, TransportRoute::UsbLoopback),
-                Err(CycleEnd::Interrupted(i)) => return Err(CycleEnd::Interrupted(i)),
-                Err(CycleEnd::Failed(usb_err)) => {
-                    let (_, latest_eps) = self.route_snapshot();
-                    // The phone said no over USB: Wi-Fi would only reach the same refusal.
-                    let declined = matches!(usb_err, TransportError::PhoneOff | TransportError::PhonePaused);
-                    if latest_eps.is_empty() || declined {
-                        return Err(CycleEnd::Failed(usb_err));
-                    }
-                    self.try_lan(cmd_rx, &latest_eps).await?
+                if usb_absent {
+                    return Err(CycleEnd::Failed(no_phone_on_usb()));
                 }
-            },
+                (self.try_usb(cmd_rx).await?, TransportRoute::UsbLoopback)
+            }
+            TransportMode::Auto => {
+                let mut usb_err = no_phone_on_usb();
+                if !usb_absent {
+                    match self.try_usb(cmd_rx).await {
+                        Ok(mut usb) => match self.handshake(cmd_rx, &mut usb).await {
+                            Ok(cipher) => return self.sessions(cmd_rx, usb, cipher, TransportRoute::UsbLoopback, backoff).await,
+                            // A dead forward or a stalled phone over USB: Wi-Fi may still work.
+                            Err(CycleEnd::Failed(e)) if !is_refusal(&e) => usb_err = e,
+                            Err(other) => return Err(other),
+                        },
+                        Err(CycleEnd::Failed(e)) => usb_err = e,
+                        Err(other) => return Err(other),
+                    }
+                }
+                let (_, latest_eps) = self.route_snapshot();
+                // The phone said no over USB: Wi-Fi would only reach the same refusal.
+                if latest_eps.is_empty() || is_refusal(&usb_err) {
+                    return Err(CycleEnd::Failed(usb_err));
+                }
+                self.try_lan(cmd_rx, &latest_eps).await?
+            }
             TransportMode::WifiOnly => {
                 if initial_eps.is_empty() {
                     return Err(CycleEnd::Failed(TransportError::Io(
@@ -544,19 +734,80 @@ impl Shared {
             }
         };
 
-        self.set_state(ConnectionState::Handshaking);
-        let r = interruptible(cmd_rx, false, async {
-            tokio::time::timeout(cfg.handshake_timeout, client_handshake(&mut stream, &cfg.secret))
-                .await
-                .map_err(|_| TransportError::Timeout)?
-        })
-        .await;
-        let cipher = step(r)?;
+        let cipher = self.handshake(cmd_rx, &mut stream).await?;
+        self.sessions(cmd_rx, stream, cipher, route, backoff).await
+    }
 
-        let end = self.active(cmd_rx, stream, cipher, route, backoff).await;
-        self.route_tx.send_replace(None);
-        self.peer_tx.send_replace(None);
-        Err(end)
+    /// Runs the session, and the USB session it may be upgraded to, until one really ends.
+    async fn sessions(
+        &self,
+        cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
+        mut stream: TcpStream,
+        mut cipher: SessionCipher,
+        mut route: TransportRoute,
+        backoff: &mut Backoff,
+    ) -> Result<Infallible, CycleEnd> {
+        let mut held = VecDeque::new();
+        loop {
+            match self.active(cmd_rx, stream, cipher, route.clone(), backoff, held).await {
+                CycleEnd::Upgraded { stream: s, cipher: c, held: h } => {
+                    stream = s;
+                    cipher = c;
+                    held = h;
+                    route = TransportRoute::UsbLoopback;
+                }
+                end => {
+                    self.ended_on_usb.store(route == TransportRoute::UsbLoopback, Ordering::SeqCst);
+                    self.route_tx.send_replace(None);
+                    self.peer_tx.send_replace(None);
+                    return Err(end);
+                }
+            }
+        }
+    }
+
+    /// Wi-Fi -> USB in Auto mode, first half: everything the tunnel needs is already known to be
+    /// in place (the live Wi-Fi session proves the phone service runs and accepts this Mac), so
+    /// it only re-arms the forward, dials and exchanges hello / challenge. `start_service` runs
+    /// only when nothing answered behind the forward; a refusal (bad key, paused) never does.
+    async fn prepare_usb_upgrade(&self) -> Result<(TcpStream, ClientHandshake, Frame), TransportError> {
+        let cfg = &self.config;
+        hook_result(tokio::time::timeout(cfg.hook_timeout, self.hooks.ensure_forward(cfg.port)).await)?;
+        match self.usb_hello().await {
+            Ok(v) => Ok(v),
+            Err(e) if is_refusal(&e) => Err(e),
+            Err(_) => {
+                hook_result(tokio::time::timeout(cfg.hook_timeout, self.hooks.start_service()).await)?;
+                self.usb_hello().await
+            }
+        }
+    }
+
+    async fn usb_hello(&self) -> Result<(TcpStream, ClientHandshake, Frame), TransportError> {
+        let cfg = &self.config;
+        tokio::time::timeout(cfg.connect_timeout + cfg.handshake_timeout, async {
+            let mut stream = tokio::time::timeout(cfg.connect_timeout, TcpStream::connect(cfg.addr()))
+                .await
+                .map_err(|_| TransportError::Timeout)??;
+            stream.set_nodelay(true)?;
+            let (mut hs, hello) = ClientHandshake::start(&cfg.secret, new_nonce()?)?;
+            write_frame(&mut stream, &hello).await?;
+            let challenge = read_frame(&mut stream, HANDSHAKE_MAX_PAYLOAD).await?;
+            let proof = hs.on_challenge(&challenge)?;
+            Ok((stream, hs, proof))
+        })
+        .await
+        .map_err(|_| TransportError::Timeout)?
+    }
+
+    /// Auto mode on Wi-Fi with the phone on USB and nothing in flight that a switch would cut.
+    fn upgrade_allowed(&self, on_lan: bool, media_idle: bool) -> bool {
+        on_lan
+            && media_idle
+            && self.route_snapshot().0 == TransportMode::Auto
+            && self.presence.borrow().is_present()
+            && self.busy.load(Ordering::SeqCst) == 0
+            && !self.route_hold.load(Ordering::SeqCst)
     }
 
     async fn active(
@@ -566,6 +817,7 @@ impl Shared {
         cipher: SessionCipher,
         route: TransportRoute,
         backoff: &mut Backoff,
+        mut held: VecDeque<Command>,
     ) -> CycleEnd {
         let cfg = &self.config;
         let (mut rd, mut wr) = stream.into_split();
@@ -603,7 +855,11 @@ impl Shared {
             }
         }));
 
+        let on_lan = matches!(route, TransportRoute::LanTcp { .. });
+        let on_usb = route == TransportRoute::UsbLoopback;
         self.route_tx.send_replace(Some(route));
+        // Epoch first: whoever wakes on `Active` must already see the new session number.
+        self.epoch_tx.send_modify(|e| *e = e.wrapping_add(1));
         self.set_state(ConnectionState::Active);
         self.error_tx.send_replace(None);
         backoff.reset();
@@ -621,30 +877,156 @@ impl Shared {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_rx = Instant::now();
 
+        // Auto-mode Wi-Fi -> USB upgrade, make before break:
+        // 1. prepare (commands keep flowing): adb forward, connect, hello -> challenge;
+        // 2. quiesce (at most `quiesce_timeout`, inside the phone's 3 s pre-auth window): new
+        //    calls and pings are held, not refused, until no call is waiting for an answer;
+        //    Disconnect and mode changes stay live;
+        // 3. finish: send the proof. The phone swaps sessions as it accepts it;
+        // 4. drain: read what the old socket still delivers until the phone closes it, then hand
+        //    the USB stream (and the held commands) to the next session.
+        // Any failure resumes this session, replays the held commands, and retries later with a
+        // growing wait. Busy (transfer, live media, bridge streams) never starts one.
+        let mut presence = self.presence.clone();
+        presence.borrow_and_update();
+        let mut presence_alive = true;
+        let mut prep: Option<UpgradePrep<'_>> = None;
+        let mut prepared: Option<(TcpStream, ClientHandshake, Frame, Instant)> = None;
+        let mut finish: Option<UpgradeDial<'static>> = None;
+        let mut drained: Option<(TcpStream, SessionCipher, tokio::time::Instant)> = None;
+        let mut upgrade_retry = cfg.upgrade_retry_min;
+        let mut next_upgrade = Instant::now();
+
         // Introduce ourselves; the answer populates `peer_info`.
         let hello_id = alloc();
         pending.insert(hello_id, Pending::Hello);
         let hello = RpcRequest { id: hello_id, method: METHOD_SYS_HELLO.into(), body: Vec::new() };
-        let first = match hello.to_frame() {
+        let mut first = match hello.to_frame() {
             Ok(f) => self.send(&mut wr, &mut send_cipher, &f).await,
             Err(e) => Err(e.into()),
         };
+        // Commands that waited out the previous session's upgrade go first, in order.
+        while first.is_ok() {
+            let Some(cmd) = held.pop_front() else { break };
+            if let Err(CycleEnd::Failed(e)) = self.on_command(cmd, &mut pending, &mut wr, &mut send_cipher, &mut alloc).await {
+                first = Err(e);
+            }
+        }
 
         let end = match first {
             Err(e) => CycleEnd::Failed(e),
             Ok(()) => loop {
+                let media_idle = || {
+                    let media_ms = media_rx_ms.load(Ordering::Relaxed);
+                    media_ms == 0
+                        || (session_start + Duration::from_millis(media_ms)).elapsed() >= cfg.media_busy_window
+                };
+                // Prepared and quiet: finish now, unless something got busy meanwhile.
+                if prepared.is_some() {
+                    let calls_out = pending.values().any(|p| matches!(p, Pending::Call(_)));
+                    let late = prepared.as_ref().is_some_and(|p| p.3.elapsed() >= cfg.quiesce_timeout);
+                    if !self.upgrade_allowed(on_lan, media_idle()) || (calls_out && late) {
+                        prepared = None; // closes the USB socket; the phone never swapped
+                        next_upgrade = Instant::now() + upgrade_retry;
+                        upgrade_retry = (upgrade_retry * 2).min(cfg.upgrade_retry_max);
+                    } else if !calls_out {
+                        if let Some((usb, hs, proof, _)) = prepared.take() {
+                            finish = Some(Box::pin(finish_usb_upgrade(usb, hs, proof, cfg.handshake_timeout)));
+                        }
+                    }
+                }
+                let holding = prepared.is_some() || finish.is_some() || drained.is_some();
+                if !holding && !held.is_empty() {
+                    // An upgrade was abandoned: serve what waited for it on this session.
+                    let mut replay = Ok(());
+                    while let Some(cmd) = held.pop_front() {
+                        if let Err(e) = self.on_command(cmd, &mut pending, &mut wr, &mut send_cipher, &mut alloc).await {
+                            replay = Err(e);
+                            break;
+                        }
+                    }
+                    if let Err(end) = replay {
+                        break end;
+                    }
+                }
+                let drain_deadline = drained.as_ref().map(|d| d.2);
                 let step: Result<(), CycleEnd> = tokio::select! {
                     frame = frame_rx.recv() => match frame {
+                        None | Some(Err(_)) if drained.is_some() || finish.is_some() => {
+                            // The phone swapped and closed this socket: the upgrade is done (or,
+                            // when the proof's answer is still on its way, about to be).
+                            let done = match (drained.take(), finish.take()) {
+                                (Some((stream, cipher, _)), _) => Some((stream, cipher)),
+                                (None, Some(f)) => f.await.ok(),
+                                (None, None) => None,
+                            };
+                            match done {
+                                Some((stream, cipher)) => Err(CycleEnd::Upgraded { stream, cipher, held: std::mem::take(&mut held) }),
+                                None => Err(CycleEnd::Failed(TransportError::Closed)),
+                            }
+                        }
                         None => Err(CycleEnd::Failed(TransportError::Closed)),
                         Some(Err(e)) => Err(CycleEnd::Failed(e)),
                         Some(Ok(f)) => {
                             last_rx = Instant::now();
-                            self.handle_frame(f, &mut pending, &mut wr, &mut send_cipher)
-                                .await
-                                .map_err(CycleEnd::Failed)
+                            let r = self.handle_frame(f, &mut pending, &mut wr, &mut send_cipher).await;
+                            // Once the proof is out the phone may be closing this socket: a failed
+                            // write is the swap happening, not a lost session.
+                            if drained.is_some() || finish.is_some() { Ok(()) } else { r.map_err(CycleEnd::Failed) }
                         }
                     },
-                    _ = ticker.tick() => {
+                    () = async { if let Some(at) = drain_deadline { tokio::time::sleep_until(at).await } }, if drain_deadline.is_some() => {
+                        match drained.take() {
+                            Some((stream, cipher, _)) => Err(CycleEnd::Upgraded { stream, cipher, held: std::mem::take(&mut held) }),
+                            None => Ok(()),
+                        }
+                    },
+                    res = async { match prep.as_mut() { Some(f) => f.await, None => std::future::pending().await } }, if prep.is_some() => {
+                        prep = None;
+                        match res {
+                            Ok((usb, hs, proof)) => prepared = Some((usb, hs, proof, Instant::now())),
+                            Err(_) => {
+                                next_upgrade = Instant::now() + upgrade_retry;
+                                upgrade_retry = (upgrade_retry * 2).min(cfg.upgrade_retry_max);
+                            }
+                        }
+                        Ok(())
+                    },
+                    res = async { match finish.as_mut() { Some(f) => f.await, None => std::future::pending().await } }, if finish.is_some() => {
+                        finish = None;
+                        match res {
+                            Ok((stream, cipher)) => {
+                                drained = Some((stream, cipher, tokio::time::Instant::now() + cfg.drain_timeout));
+                            }
+                            Err(_) => {
+                                next_upgrade = Instant::now() + upgrade_retry;
+                                upgrade_retry = (upgrade_retry * 2).min(cfg.upgrade_retry_max);
+                            }
+                        }
+                        Ok(())
+                    },
+                    changed = presence.changed(), if presence_alive => {
+                        if changed.is_err() {
+                            // The watcher is gone: never wake on this branch again.
+                            presence_alive = false;
+                            Ok(())
+                        } else {
+                            let now = presence.borrow_and_update().clone();
+                            if on_usb && now == UsbPresence::Absent {
+                                // The cable is out; adb usually closes the forward at the same
+                                // instant, but never wait on it.
+                                Err(CycleEnd::Failed(TransportError::Closed))
+                            } else {
+                                if now.is_present() {
+                                    // A fresh plug-in: try at once, not after an old wait.
+                                    next_upgrade = Instant::now();
+                                    upgrade_retry = cfg.upgrade_retry_min;
+                                }
+                                Ok(())
+                            }
+                        }
+                    },
+                    _ = ticker.tick(), if drained.is_none() && finish.is_none() => {
                         let media_ms = media_rx_ms.load(Ordering::Relaxed);
                         if media_ms > 0 {
                             last_rx = last_rx.max(session_start + Duration::from_millis(media_ms));
@@ -659,10 +1041,11 @@ impl Shared {
                                 .map_err(CycleEnd::Failed)
                         }
                     },
+                    () = tokio::time::sleep(Duration::from_millis(50)), if prepared.is_some() => Ok(()),
                     cmd = cmd_rx.recv() => match cmd {
                         None => Err(CycleEnd::Interrupted(Interrupt::Shutdown)),
                         Some(Command::Disconnect) => Err(CycleEnd::Interrupted(Interrupt::Disconnect)),
-                        Some(Command::Connect) => Ok(()),
+                        Some(Command::Connect) | Some(Command::EndpointsChanged) => Ok(()),
                         Some(Command::ModeChanged) => {
                             if self.is_current_route_allowed() {
                                 Ok(())
@@ -670,37 +1053,34 @@ impl Shared {
                                 Err(CycleEnd::Interrupted(Interrupt::RetryRoute))
                             }
                         }
-                        Some(Command::EndpointsChanged) => Ok(()),
-                        Some(Command::Ping(reply)) => {
-                            let id = alloc();
-                            pending.insert(id, Pending::Ping { sent: Instant::now(), reply: Some(reply) });
-                            self.send(&mut wr, &mut send_cipher, &Frame::ping(id))
-                                .await
-                                .map_err(CycleEnd::Failed)
+                        // While an upgrade is committing, calls wait for the new session.
+                        Some(other) if holding => {
+                            held.push_back(other);
+                            Ok(())
                         }
-                        Some(Command::Call { method, body, reply }) => {
-                            let id = alloc();
-                            match (RpcRequest { id, method, body }).to_frame() {
-                                Err(e) => {
-                                    let _ = reply.send(Err(e.into()));
-                                    Ok(())
-                                }
-                                Ok(f) => {
-                                    pending.insert(id, Pending::Call(reply));
-                                    self.send(&mut wr, &mut send_cipher, &f)
-                                        .await
-                                        .map_err(CycleEnd::Failed)
-                                }
-                            }
-                        }
+                        Some(other) => self.on_command(other, &mut pending, &mut wr, &mut send_cipher, &mut alloc).await,
                     },
                 };
                 if let Err(end) = step {
                     break end;
                 }
+                // Start preparing an upgrade when allowed; checked after every event (a plug-in,
+                // the ping tick that notices a transfer ended, a reply that emptied the queue).
+                if prep.is_none() && prepared.is_none() && finish.is_none() && drained.is_none()
+                    && Instant::now() >= next_upgrade
+                    && self.upgrade_allowed(on_lan, media_idle())
+                {
+                    prep = Some(Box::pin(self.prepare_usb_upgrade()));
+                }
             },
         };
 
+        // Held commands never reached a session that can answer them.
+        if !matches!(end, CycleEnd::Upgraded { .. }) {
+            for cmd in held.drain(..) {
+                reject_aborted(cmd);
+            }
+        }
         for (_, p) in pending.drain() {
             match p {
                 Pending::Ping { reply: Some(r), .. } => {
@@ -715,6 +1095,38 @@ impl Shared {
         let _ = wr.shutdown().await;
         self.media.reset();
         end
+    }
+
+    /// Sends a ping or call on this session.
+    async fn on_command(
+        &self,
+        cmd: Command,
+        pending: &mut HashMap<u32, Pending>,
+        wr: &mut OwnedWriteHalf,
+        send_cipher: &mut DirectionalCipher,
+        alloc: &mut impl FnMut() -> u32,
+    ) -> Result<(), CycleEnd> {
+        match cmd {
+            Command::Ping(reply) => {
+                let id = alloc();
+                pending.insert(id, Pending::Ping { sent: Instant::now(), reply: Some(reply) });
+                self.send(wr, send_cipher, &Frame::ping(id)).await.map_err(CycleEnd::Failed)
+            }
+            Command::Call { method, body, reply } => {
+                let id = alloc();
+                match (RpcRequest { id, method, body }).to_frame() {
+                    Err(e) => {
+                        let _ = reply.send(Err(e.into()));
+                        Ok(())
+                    }
+                    Ok(f) => {
+                        pending.insert(id, Pending::Call(reply));
+                        self.send(wr, send_cipher, &f).await.map_err(CycleEnd::Failed)
+                    }
+                }
+            }
+            Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged => Ok(()),
+        }
     }
 
     async fn send(

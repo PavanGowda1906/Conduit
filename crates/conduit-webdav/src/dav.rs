@@ -470,6 +470,8 @@ fn spawn_read(vfs: &Arc<dyn VfsBackend>, path: &str, offset: u64, len: u32) -> J
 }
 
 async fn get<W: AsyncWrite + Unpin + Send>(ctx: &Ctx, req: &Request, t: &Target, head: bool, w: &mut W) -> io::Result<Reply> {
+    // Finder reads a file in many range requests; each one must finish on one route.
+    let _busy = ctx.vfs.busy_guard();
     if is_macos_metadata_path(&t.path) {
         return Ok(match ctx.meta.get(&t.path) {
             Some((data, mtime)) => Reply::Simple {
@@ -553,6 +555,8 @@ where
     if t.path == "/" {
         return Ok(simple(405));
     }
+    // First body byte through write_commit: the phone drops a replaced session's staged file.
+    let _busy = ctx.vfs.busy_guard();
     if !ctx.locks.may_modify(&t.path, false, if_header(req)) {
         return Ok(simple(423));
     }

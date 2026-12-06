@@ -13,9 +13,12 @@ final class TunnelModel {
     private(set) var transportMode: TransportMode = TunnelModel.loadSavedTransportMode()
     private(set) var lastError: String?
     private(set) var lastPingMillis: UInt64?
-    /// True while an ADB device is attached over USB (not ADB-over-TCP). Refreshed off the main
-    /// actor whenever the route changes and periodically while on Wi-Fi.
+    /// True while the paired phone is on USB (authorized, companion installed, stable 1.5 s),
+    /// pushed by the Rust `adb track-devices` watcher: no polling.
     private(set) var usbAdbAttached = false
+    /// Counts phone sessions; it changes without leaving `.active` when Auto mode moves a
+    /// Wi-Fi session onto USB. Per-session phone state must be set up again when it does.
+    private(set) var sessionEpoch: UInt64 = 0
     /// Why the last connection attempt failed; nil while connected.
     private(set) var connectionProblem: ConnectionProblem?
     /// Mac interface carrying the current LAN route (`en0`, `utun4`, ...).
@@ -36,12 +39,18 @@ final class TunnelModel {
     private var pendingEndpoints: [LanEndpoint] = []
     private var autoConnectTask: Task<Void, Never>?
     private var latencyTask: Task<Void, Never>?
-    private var usbProbeTask: Task<Void, Never>?
+    private var usbSubscription: StateSubscription?
 
     private final class Bridge: StateListener, @unchecked Sendable {
         let forward: @Sendable (ConnState) -> Void
         init(_ forward: @escaping @Sendable (ConnState) -> Void) { self.forward = forward }
         func onState(state: ConnState) { forward(state) }
+    }
+
+    private final class UsbBridge: UsbPresenceListener, @unchecked Sendable {
+        let forward: @Sendable (UsbPhonePresence) -> Void
+        init(_ forward: @escaping @Sendable (UsbPhonePresence) -> Void) { self.forward = forward }
+        func onUsbPresence(presence: UsbPhonePresence) { forward(presence) }
     }
 
     private final class RouteBridge: RouteListener, @unchecked Sendable {
@@ -110,6 +119,7 @@ final class TunnelModel {
                 let adb = Self.locateADB()
                 let c = try ConduitClient(secret: secret, port: Self.companionPort, adbPath: adb, adbSerial: nil)
                 c.setTransportMode(mode: transportMode)
+                c.setRouteHold(hold: routeHold)
                 if !pendingEndpoints.isEmpty {
                     try? c.setLanEndpoints(endpoints: pendingEndpoints)
                 }
@@ -120,6 +130,9 @@ final class TunnelModel {
                 })
                 routeSubscription = c.subscribeRoute(listener: RouteBridge { [weak self] route in
                     Task { @MainActor in self?.applyRoute(route) }
+                })
+                usbSubscription = c.subscribeUsbPresence(listener: UsbBridge { [weak self] presence in
+                    Task { @MainActor in self?.applyUsbPresence(presence) }
                 })
             }
             lastError = nil
@@ -144,6 +157,20 @@ final class TunnelModel {
         onChange?()
     }
 
+    /// Kills the adb USB watcher; call from `applicationWillTerminate`.
+    func stopUsbWatch() {
+        client?.stopUsbWatch()
+    }
+
+    /// See `ConduitClient.setRouteHold`. Cheap; called on every store change.
+    func setRouteHold(_ hold: Bool) {
+        guard hold != routeHold else { return }
+        routeHold = hold
+        client?.setRouteHold(hold: hold)
+    }
+
+    private var routeHold = false
+
     func disconnect() {
         autoConnectTask?.cancel()
         autoConnectTask = nil
@@ -158,6 +185,8 @@ final class TunnelModel {
         subscription = nil
         routeSubscription?.cancel()
         routeSubscription = nil
+        usbSubscription?.cancel()
+        usbSubscription = nil
         client?.disconnect()
         client = nil
         state = .disconnected
@@ -214,17 +243,32 @@ final class TunnelModel {
     private static let log = Logger(subsystem: "com.conduit.mac", category: "tunnel")
 
     private func apply(_ newState: ConnState) {
+        if newState != state {
+            Self.log.info("state: \(String(describing: newState), privacy: .public)")
+        }
         state = newState
         if newState != .active {
             activeRoute = .disconnected
             lastPingMillis = nil
         }
+        readSessionEpoch()
         updateConnectionProblem()
         updateLatencyProbe()
         onChange?()
     }
 
     private func applyRoute(_ newRoute: ActiveRoute) {
+        if newRoute != activeRoute {
+            // Route kind only: never the phone's address.
+            let kind: String
+            switch newRoute {
+            case .usb: kind = "usb"
+            case .wifi: kind = "wifi"
+            case .disconnected: kind = "none"
+            }
+            Self.log.info("route: \(kind, privacy: .public)")
+        }
+        readSessionEpoch()
         activeRoute = newRoute
         if case .wifi(let host, _) = newRoute {
             routeInterface = LanHostInspector.interface(reaching: host)
@@ -235,8 +279,11 @@ final class TunnelModel {
             onLanRouteConnected?(host)
         }
         updateLatencyProbe()
-        refreshUsbPresence()
         onChange?()
+    }
+
+    private func readSessionEpoch() {
+        if let epoch = client?.sessionEpoch() { sessionEpoch = epoch }
     }
 
     /// Reads the transport's last failure so "Reconnecting…" can say why. Contains no secrets.
@@ -334,66 +381,22 @@ final class TunnelModel {
 
     // MARK: USB presence
 
-    private static let usbProbeInterval: Duration = .seconds(10)
-
-    /// Runs `adb devices` off the main actor. While the route is Wi-Fi it repeats every 10 s so
-    /// plugging in a cable re-enables Mirror / PC Mode / Camera without a reconnect.
-    func refreshUsbPresence() {
-        usbProbeTask?.cancel()
-        guard let adb = Self.locateADB() else {
-            setUsbAttached(false)
-            return
-        }
-        usbProbeTask = Task { [weak self] in
-            while !Task.isCancelled {
-                let attached = await Task.detached(priority: .utility) {
-                    Self.probeUsbDevice(adbPath: adb)
-                }.value
-                guard !Task.isCancelled, let self else { return }
-                self.setUsbAttached(attached)
-                guard self.isWifiRoute else { return }
-                try? await Task.sleep(for: Self.usbProbeInterval)
-            }
-        }
-    }
-
-    private func setUsbAttached(_ attached: Bool) {
+    private func applyUsbPresence(_ presence: UsbPhonePresence) {
+        // Unknown means adb is restarting: keep the last answer so USB features (Mirror, PC
+        // Mode) are not switched off for those seconds.
+        guard presence.state != .unknown else { return }
+        AdbTarget.shared.serial = presence.serial
+        let attached = presence.state == .present
         guard attached != usbAdbAttached else { return }
         usbAdbAttached = attached
+        Self.log.info("usb phone: \(attached ? "attached" : "detached", privacy: .public)")
+        // Plugging the cable in connects a paired Mac that sits disconnected, even after a
+        // manual Disconnect: the cable is the user asking for it. While reconnecting, the
+        // tunnel itself retries at once.
+        if attached, state == .disconnected, client != nil {
+            client?.connect()
+        }
         onChange?()
-    }
-
-    nonisolated private static func probeUsbDevice(adbPath: String) -> Bool {
-        let serial = probePhoneSerial(adbPath: adbPath)
-        AdbTarget.shared.serial = serial
-        return serial != nil
-    }
-
-    /// First USB Android phone from `adb devices -l`; other adb devices are ignored.
-    nonisolated private static func probePhoneSerial(adbPath: String) -> String? {
-        let proc = Process()
-        let pipe = Pipe()
-        proc.executableURL = URL(fileURLWithPath: adbPath)
-        proc.arguments = ["devices", "-l"]
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-        } catch {
-            return nil
-        }
-        let deadline = Date().addingTimeInterval(3.0)
-        while proc.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-        if proc.isRunning {
-            proc.terminate()
-            return nil
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(decoding: data, as: UTF8.self)
-        return AdbDeviceList.androidUsbSerials(fromAdbDevicesLongOutput: output).first
     }
 
     // MARK: Transport mode persistence

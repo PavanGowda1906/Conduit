@@ -24,6 +24,8 @@ impl ConnectionState {
                 | (EnsuringForward, StartingService | Connecting)
                 | (StartingService, Connecting)
                 | (Connecting, Handshaking)
+                // Auto: the USB handshake failed (dead forward), Wi-Fi is tried in the same attempt.
+                | (Handshaking, Connecting)
                 | (Handshaking, Active)
                 | (EnsuringForward | StartingService | Connecting | Handshaking | Active, Reconnecting)
                 // Wi-Fi Only with no LAN address yet fails before reaching any dial stage.
@@ -84,5 +86,6 @@ mod tests {
         assert!(Reconnecting.can_transition_to(Connecting));
         assert!(EnsuringForward.can_transition_to(Connecting));
         assert!(!Connecting.can_transition_to(Active));
+        assert!(Handshaking.can_transition_to(Connecting));
     }
 }

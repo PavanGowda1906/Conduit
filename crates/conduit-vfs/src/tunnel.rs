@@ -114,6 +114,10 @@ impl VfsBackend for TunnelVfsBackend {
         })
     }
 
+    fn busy_guard(&self) -> Option<conduit_transport::BusyGuard> {
+        Some(self.handle.busy_guard())
+    }
+
     fn search<'a>(&'a self, root: &'a str, query: &'a str, limit: u32) -> VfsFuture<'a, ListPage> {
         Box::pin(async move {
             let query = query.trim();

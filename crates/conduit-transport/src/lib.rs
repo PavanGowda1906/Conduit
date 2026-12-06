@@ -18,6 +18,7 @@ pub mod notifications;
 pub mod pairing;
 mod state;
 pub mod telemetry;
+pub mod usb_watch;
 
 pub use clipboard::{
     parse_pm_path, pump_frames, valid_apk_path, AdbAgentLauncher, AgentIo, AgentLauncher, ClipboardPushEvent,
@@ -30,9 +31,10 @@ pub use bridge::{
 };
 pub use error::TransportError;
 pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
-pub use manager::TransportHandle;
+pub use manager::{BusyGuard, TransportHandle};
 pub use pairing::{pair_with_uri, PairingListener, PairingOutcome};
 pub use state::{Backoff, ConnectionState};
+pub use usb_watch::{presence_channel, spawn_adb_usb_watch, UsbPresence, UsbWatch};
 pub use conduit_protocol::{is_allowed_lan_ip, PairedCredentials, PairingUri};
 
 pub use apps_camera::{CameraOrientationFeed, OrientationUpdate};

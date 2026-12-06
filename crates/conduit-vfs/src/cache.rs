@@ -185,6 +185,10 @@ impl VfsBackend for CachingVfs {
         self.inner.media_thumb(path, max_px)
     }
 
+    fn busy_guard(&self) -> Option<conduit_transport::BusyGuard> {
+        self.inner.busy_guard()
+    }
+
     /// Never cached: a search is typed once and must see the phone as it is now.
     fn search<'a>(&'a self, root: &'a str, query: &'a str, limit: u32) -> VfsFuture<'a, ListPage> {
         self.inner.search(root, query, limit)

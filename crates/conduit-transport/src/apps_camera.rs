@@ -83,6 +83,7 @@ impl CameraOrientationFeed {
         let mut state = handle.subscribe_state();
         let mut push = handle.subscribe_push();
         let mut was_active = *state.borrow_and_update() == ConnectionState::Active;
+        let mut session = handle.session_epoch();
         loop {
             tokio::select! {
                 changed = state.changed() => {
@@ -90,10 +91,14 @@ impl CameraOrientationFeed {
                         return;
                     }
                     let active = *state.borrow_and_update() == ConnectionState::Active;
-                    if was_active && !active {
+                    let now = handle.session_epoch();
+                    // A replaced session (Wi-Fi -> USB) stays Active, but the phone dropped the
+                    // old session's watch all the same.
+                    if was_active && (!active || now != session) {
                         sink(OrientationUpdate::Offline);
                     }
                     was_active = active;
+                    session = now;
                 }
                 msg = push.recv() => match msg {
                     Ok(p) => {

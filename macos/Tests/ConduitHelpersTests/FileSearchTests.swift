@@ -1,4 +1,5 @@
 import ConduitHelpers
+import Foundation
 import Testing
 
 @Suite struct FileSearchTests {
@@ -54,5 +55,30 @@ import Testing
         #expect(PhoneTorchRoute.choose(wirelessCameraActive: false, scrcpyCameraRunning: true, tunnelActive: false) == .scrcpyCamera)
         #expect(PhoneTorchRoute.choose(wirelessCameraActive: false, scrcpyCameraRunning: false, tunnelActive: true) == .flashlight)
         #expect(PhoneTorchRoute.choose(wirelessCameraActive: false, scrcpyCameraRunning: false, tunnelActive: false) == .unavailable)
+    }
+}
+
+@Suite struct FlashlightRestoreTests {
+    @Test func relightsOnlyAfterABriefDropOfALitLight() {
+        let t0 = Date(timeIntervalSince1970: 1000)
+        var r = FlashlightRestore()
+        r.disconnected(wasOn: true, at: t0)
+        let brief = r.reconnected(at: t0.addingTimeInterval(1))
+        let again = r.reconnected(at: t0.addingTimeInterval(2))
+        #expect(brief)
+        #expect(!again, "one-shot")
+
+        r.disconnected(wasOn: true, at: t0)
+        let late = r.reconnected(at: t0.addingTimeInterval(FlashlightRestore.window + 1))
+        #expect(!late, "gone too long")
+
+        r.disconnected(wasOn: false, at: t0)
+        let wasOff = r.reconnected(at: t0.addingTimeInterval(1))
+        #expect(!wasOff, "was off")
+
+        r.disconnected(wasOn: true, at: t0)
+        r.cancel()
+        let cancelled = r.reconnected(at: t0.addingTimeInterval(1))
+        #expect(!cancelled, "cancelled")
     }
 }

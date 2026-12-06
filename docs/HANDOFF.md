@@ -910,6 +910,17 @@ edge cases; OriginOS `unauthorized` after lock; Shizuku/wireless-debugging seria
 V2437 20 unplug/replug cycles with the probe; replug during a 1 GiB upload (byte-identical, upgrade after commit);
 replug during PC Mode over the bridge (must defer).
 
+**Status 2026-12-06 (implemented):**
+- **Task 2:** `conduit-transport/src/usb_watch.rs`, one `adb track-devices -l` with no polling. Present needs 1.5 s; Absent is immediate. Every candidate is verified with `pm path`, even a single one, and zero or several verified phones mean none. Hooks use the watched serial.
+- **Task 3:** in Auto, an absent phone skips USB, and a USB session that loses its cable retries at once. A plug-in or unplug wakes the backoff wait, and a failed USB handshake falls back to Wi-Fi in the same attempt.
+- **Task 4:** done as the `session_epoch` watch. The six feeds already resync on every `Active` notification. The camera-orientation and wireless-media feeds also end on an epoch change. On the Mac, `AppDelegate.sessionReplaced()` re-arms per-session state: camera watch, wireless stream, flashlight, Files.
+- **Task 5:** prepare (forward, dial, hello→challenge) runs while commands flow. Quiesce is ≤ 2 s, inside the phone's 3 s pre-auth window; calls are held, not refused; Disconnect and mode changes stay live. Then proof, then drain ≤ 1 s. Retries back off 5 s → 60 s.
+- **Busy gates:** the A1 `BusyGuard` on VFS, WebDAV and share transfers; media within 2 s; `set_route_hold` while scrcpy streams over the bridge or a wireless H.264 stream is not idle.
+- **Task 6:** partial. Swift takes presence from `subscribe_usb_presence`, and the 10 s probe loop is gone. Still open: the plain-adb fallback in `PairingController.runAdb` and `PhoneAppLauncher`.
+- **Task 7:** not started.
+- **Tests:** 13 in `tests/usb_upgrade.rs`, plus watcher and guard tests.
+- **Live check on the paired phone over its hotspot (Debug build, from the `tunnel` log):** 4 unplugs reached Wi-Fi `Active` 36–81 ms after detection; 4 replugs reached USB 67–116 ms after presence, with no `Reconnecting`. Release `rtt_probe --replug-cycles/--failover-cycles` numbers are still to be taken.
+
 ### 10.5 Phase 2: Rust transport/protocol (Tasks 8-10)
 
 | Task | Content | Tests |

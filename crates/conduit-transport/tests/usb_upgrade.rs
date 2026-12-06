@@ -1,0 +1,462 @@
+//! Auto-mode route changes driven by USB presence: Wi-Fi -> USB upgrade without a reconnect,
+//! busy deferral, fast unplug failover, plug-in waking the retry wait, and USB failures that
+//! must fall back to (or stay on) Wi-Fi. The mock phone copies the companion's `swapSession`:
+//! a newly authenticated control session closes the previous one.
+
+use conduit_protocol::{
+    new_nonce, Frame, FrameKind, Header, HelloInfo, RpcRequest, RpcResponse, ServerHandshake,
+    HEADER_LEN, PROTOCOL_VERSION,
+};
+use conduit_transport::{
+    presence_channel, AdbHooks, ConnectionState, HookFuture, LanEndpoint, TransportConfig, TransportHandle,
+    TransportMode, TransportRoute, UsbPresence,
+};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{oneshot, watch};
+
+const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
+const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+async fn read_plain(s: &mut TcpStream) -> Option<Frame> {
+    let mut head = [0u8; HEADER_LEN];
+    s.read_exact(&mut head).await.ok()?;
+    let h = Header::parse(&head).ok()?;
+    let mut payload = vec![0u8; h.payload_len as usize];
+    s.read_exact(&mut payload).await.ok()?;
+    Some(Frame { flags: h.flags, kind: h.kind, stream_id: h.stream_id, payload })
+}
+
+
+/// The phone: one live control session; a newer authenticated one closes it.
+#[derive(Default)]
+struct Phone {
+    current: Mutex<Option<oneshot::Sender<()>>>,
+    sessions: AtomicUsize,
+}
+
+impl Phone {
+    fn swap(&self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        let prev = self.current.lock().expect("lock").replace(tx);
+        if let Some(p) = prev {
+            let _ = p.send(());
+        }
+        self.sessions.fetch_add(1, Ordering::SeqCst);
+        rx
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Behavior {
+    Normal,
+    /// Swap (closing the Wi-Fi session) first, and answer the proof 150 ms later, so the Mac
+    /// sees the old socket close before it learns the new one is up.
+    SwapBeforeOk,
+    /// Holds a different key: every proof fails (BadProof).
+    WrongKey,
+}
+
+async fn serve(mut s: TcpStream, model: &'static str, phone: Arc<Phone>, behavior: Behavior) {
+    let key: &[u8] = if behavior == Behavior::WrongKey { b"another-phone-key-0123456789abcd" } else { SECRET };
+    let Ok(mut hs) = ServerHandshake::new(key, new_nonce().expect("nonce")) else { return };
+    let Some(hello) = read_plain(&mut s).await else { return };
+    let Ok(ch) = hs.on_hello(&hello) else { return };
+    let _ = s.write_all(&ch.encode().expect("e")).await;
+    let Some(proof) = read_plain(&mut s).await else { return };
+    let (ok, cipher) = match hs.on_proof(&proof) {
+        Ok(v) => v,
+        Err(_) => {
+            let _ = s.write_all(&conduit_protocol::auth::auth_err_frame(conduit_protocol::auth::AuthErrorCode::BadProof).encode().expect("e")).await;
+            return;
+        }
+    };
+    let mut replaced = if behavior == Behavior::SwapBeforeOk {
+        let r = phone.swap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        r
+    } else {
+        phone.swap()
+    };
+    let _ = s.write_all(&ok.encode().expect("e")).await;
+    let cipher = Arc::new(tokio::sync::Mutex::new(cipher));
+    let (mut rd, wr) = s.into_split();
+    let wr = Arc::new(tokio::sync::Mutex::new(wr));
+    loop {
+        let f = tokio::select! {
+            _ = &mut replaced => return, // swapSession closed us
+            f = async {
+                let mut head = [0u8; HEADER_LEN];
+                rd.read_exact(&mut head).await.ok()?;
+                let h = Header::parse(&head).ok()?;
+                let mut payload = vec![0u8; h.payload_len as usize];
+                rd.read_exact(&mut payload).await.ok()?;
+                cipher.lock().await.decrypt_frame(&head, &payload).ok()
+            } => f,
+        };
+        let Some(f) = f else { return };
+        let reply = match f.kind {
+            FrameKind::Ping => Some(Frame::pong(f.stream_id)),
+            FrameKind::RpcRequest => {
+                let Ok(req) = RpcRequest::from_frame(&f) else { return };
+                let body = match req.method.as_str() {
+                    "sys.hello" => HelloInfo {
+                        protocol_version: PROTOCOL_VERSION,
+                        sdk_int: 36,
+                        app_version: "t".into(),
+                        device_model: model.into(),
+                        features: None,
+                    }
+                    .encode()
+                    .unwrap_or_default(),
+                    "slow" => {
+                        // Answered later, on its own task, like a long file commit.
+                        let (wr, cipher) = (Arc::clone(&wr), Arc::clone(&cipher));
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            let frame = RpcResponse { id: req.id, status: 200, body: model.as_bytes().to_vec() }.to_frame();
+                            if let Ok(bytes) = cipher.lock().await.encrypt_frame(&frame) {
+                                let _ = wr.lock().await.write_all(&bytes).await;
+                            }
+                        });
+                        continue;
+                    }
+                    _ => model.as_bytes().to_vec(),
+                };
+                Some(RpcResponse { id: req.id, status: 200, body }.to_frame())
+            }
+            _ => None,
+        };
+        if let Some(r) = reply {
+            let bytes = cipher.lock().await.encrypt_frame(&r);
+            if let Ok(bytes) = bytes {
+                if wr.lock().await.write_all(&bytes).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn listen(model: &'static str, phone: Arc<Phone>, accept: Arc<AtomicBool>, behavior: Behavior) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = l.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            if accept.load(Ordering::SeqCst) {
+                tokio::spawn(serve(s, model, Arc::clone(&phone), behavior));
+            } else {
+                drop(s); // EOF before AUTH_CHALLENGE: nothing behind the forward
+            }
+        }
+    });
+    port
+}
+
+#[derive(Default)]
+struct CountingHooks {
+    calls: AtomicUsize,
+}
+
+impl AdbHooks for CountingHooks {
+    fn ensure_forward(&self, _port: u16) -> HookFuture<'_> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+    fn start_service(&self) -> HookFuture<'_> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct Rig {
+    h: TransportHandle,
+    presence: watch::Sender<UsbPresence>,
+    hooks: Arc<CountingHooks>,
+    usb_accept: Arc<AtomicBool>,
+    phone: Arc<Phone>,
+    states: Arc<Mutex<Vec<ConnectionState>>>,
+    lan_port: u16,
+}
+
+async fn rig(initial: UsbPresence, with_lan: bool, tune: impl FnOnce(&mut TransportConfig)) -> Rig {
+    rig_with(initial, with_lan, Behavior::Normal, tune).await
+}
+
+async fn rig_with(initial: UsbPresence, with_lan: bool, usb: Behavior, tune: impl FnOnce(&mut TransportConfig)) -> Rig {
+    let phone = Arc::new(Phone::default());
+    let usb_accept = Arc::new(AtomicBool::new(true));
+    let usb_port = listen("USB-Node", Arc::clone(&phone), Arc::clone(&usb_accept), usb).await;
+    let lan_port = listen("LAN-Node", Arc::clone(&phone), Arc::new(AtomicBool::new(true)), Behavior::Normal).await;
+    let (presence, rx) = presence_channel();
+    presence.send_replace(initial);
+    let mut cfg = TransportConfig::new(usb_port, SECRET.to_vec());
+    cfg.mode = TransportMode::Auto;
+    if with_lan {
+        cfg.lan_endpoints = vec![LanEndpoint::new(LOCAL, lan_port).expect("ep")];
+    }
+    cfg.ping_interval = Duration::from_millis(50);
+    cfg.handshake_timeout = Duration::from_millis(800);
+    cfg.usb_presence = Some(rx);
+    tune(&mut cfg);
+    let hooks = Arc::new(CountingHooks::default());
+    let h = TransportHandle::spawn(cfg, Arc::clone(&hooks) as Arc<dyn AdbHooks>);
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let mut st = h.subscribe_state();
+    let log = Arc::clone(&states);
+    tokio::spawn(async move {
+        while st.changed().await.is_ok() {
+            let s = *st.borrow_and_update();
+            log.lock().expect("lock").push(s);
+        }
+    });
+    Rig { h, presence, hooks, usb_accept, phone, states, lan_port }
+}
+
+async fn wait_route(h: &TransportHandle, want: TransportRoute, within: Duration) {
+    let mut r = h.subscribe_route();
+    tokio::time::timeout(within, r.wait_for(|x| x.as_ref() == Some(&want)))
+        .await
+        .unwrap_or_else(|_| panic!("route {want:?} not reached; now {:?}", h.active_route()))
+        .expect("watch");
+}
+
+fn lan(port: u16) -> TransportRoute {
+    TransportRoute::LanTcp { host: LOCAL, port }
+}
+
+#[tokio::test]
+async fn plugging_in_moves_a_wifi_session_to_usb_without_reconnecting() {
+    let r = rig(UsbPresence::Absent, true, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    assert_eq!(r.hooks.calls.load(Ordering::SeqCst), 0, "phone known absent: no adb calls at all");
+    assert_eq!(r.h.call("x", vec![]).await.expect("call").body, b"LAN-Node");
+    let epoch = r.h.session_epoch();
+    r.states.lock().expect("lock").clear();
+
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(3)).await;
+
+    assert_eq!(r.h.session_epoch(), epoch + 1, "one new session");
+    assert_eq!(r.h.call("x", vec![]).await.expect("call").body, b"USB-Node");
+    let seen = r.states.lock().expect("lock").clone();
+    assert!(
+        seen.iter().all(|s| *s == ConnectionState::Active),
+        "never left Active during the upgrade: {seen:?}"
+    );
+    assert_eq!(r.phone.sessions.load(Ordering::SeqCst), 2, "the phone swapped exactly once");
+    assert_eq!(r.hooks.calls.load(Ordering::SeqCst), 1, "only `adb forward`: no service start");
+    // Later traffic keeps working on USB, and the old Wi-Fi socket is gone.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(r.h.active_route(), Some(TransportRoute::UsbLoopback));
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn an_answer_in_flight_arrives_before_the_switch() {
+    let r = rig(UsbPresence::Absent, true, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    let h = r.h.clone();
+    let slow = tokio::spawn(async move { h.call("slow", vec![]).await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    // A call queued during the quiesce waits and is answered on USB.
+    let h2 = r.h.clone();
+    let queued = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        h2.call("x", vec![]).await
+    });
+    assert_eq!(slow.await.expect("join").expect("slow call survived").body, b"LAN-Node");
+    wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(3)).await;
+    assert!(queued.await.expect("join").is_ok(), "queued call answered, not aborted");
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn a_running_transfer_defers_the_upgrade_until_it_ends() {
+    let r = rig(UsbPresence::Absent, true, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    let guard = r.h.busy_guard();
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(r.h.active_route(), Some(lan(r.lan_port)), "never switch under a transfer");
+    assert_eq!(r.hooks.calls.load(Ordering::SeqCst), 0);
+    drop(guard);
+    wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(3)).await;
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn a_failed_upgrade_keeps_the_wifi_session() {
+    let r = rig(UsbPresence::Absent, true, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    r.usb_accept.store(false, Ordering::SeqCst); // forward up, nothing answering
+    r.states.lock().expect("lock").clear();
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(r.h.active_route(), Some(lan(r.lan_port)));
+    assert_eq!(r.h.call("x", vec![]).await.expect("still serving").body, b"LAN-Node");
+    // forward + (no answer) service start + forward is not repeated: one attempt, then a wait.
+    assert_eq!(r.hooks.calls.load(Ordering::SeqCst), 2, "ensure_forward then start_service once");
+    let seen = r.states.lock().expect("lock").clone();
+    assert!(seen.iter().all(|s| *s == ConnectionState::Active), "no reconnect: {seen:?}");
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn unplugging_fails_over_to_wifi_at_once() {
+    let r = rig(UsbPresence::Present("PHONE0001".into()), true, |c| {
+        // A long retry wait would hide a missing wake-up.
+        c.backoff_min = Duration::from_secs(5);
+        c.backoff_max = Duration::from_secs(5);
+    })
+    .await;
+    r.h.connect();
+    wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(3)).await;
+    let calls = r.hooks.calls.load(Ordering::SeqCst);
+    r.usb_accept.store(false, Ordering::SeqCst);
+    let t = std::time::Instant::now();
+    r.presence.send_replace(UsbPresence::Absent);
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(2)).await;
+    assert!(t.elapsed() < Duration::from_millis(1000), "failover took {:?}", t.elapsed());
+    assert_eq!(r.hooks.calls.load(Ordering::SeqCst), calls, "no adb calls for an absent phone");
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn plugging_in_ends_the_retry_wait() {
+    let r = rig(UsbPresence::Absent, false, |c| {
+        c.backoff_min = Duration::from_secs(5);
+        c.backoff_max = Duration::from_secs(5);
+    })
+    .await;
+    r.h.connect();
+    let mut st = r.h.subscribe_state();
+    tokio::time::timeout(Duration::from_secs(2), st.wait_for(|s| *s == ConnectionState::Reconnecting))
+        .await
+        .expect("reconnecting")
+        .expect("watch");
+    let t = std::time::Instant::now();
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(2)).await;
+    assert!(t.elapsed() < Duration::from_millis(1000), "waited {:?}", t.elapsed());
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn a_dead_usb_forward_falls_back_to_wifi_in_the_same_attempt() {
+    let r = rig(UsbPresence::Present("PHONE0001".into()), true, |c| {
+        c.backoff_min = Duration::from_secs(5);
+        c.backoff_max = Duration::from_secs(5);
+        c.upgrade_retry_min = Duration::from_secs(30);
+    })
+    .await;
+    r.usb_accept.store(false, Ordering::SeqCst); // handshake fails: EOF before the challenge
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(2)).await;
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn usb_only_and_wifi_only_never_switch() {
+    let r = rig(UsbPresence::Absent, true, |c| c.mode = TransportMode::WifiOnly).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(r.h.active_route(), Some(lan(r.lan_port)), "Wi-Fi Only stays on Wi-Fi");
+    assert_eq!(r.hooks.calls.load(Ordering::SeqCst), 0);
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn the_old_socket_closing_before_the_answer_still_completes_the_upgrade() {
+    let r = rig_with(UsbPresence::Absent, true, Behavior::SwapBeforeOk, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    r.states.lock().expect("lock").clear();
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(3)).await;
+    let seen = r.states.lock().expect("lock").clone();
+    assert!(seen.iter().all(|s| *s == ConnectionState::Active), "no reconnect: {seen:?}");
+    assert_eq!(r.h.call("x", vec![]).await.expect("call").body, b"USB-Node");
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn a_refused_usb_proof_never_starts_the_service_and_keeps_wifi() {
+    let r = rig_with(UsbPresence::Absent, true, Behavior::WrongKey, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(r.h.active_route(), Some(lan(r.lan_port)));
+    assert_eq!(r.hooks.calls.load(Ordering::SeqCst), 1, "adb forward only: a refusal is not a dead service");
+    assert_eq!(r.h.call("x", vec![]).await.expect("call").body, b"LAN-Node");
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn bridge_streams_hold_the_route_until_they_stop() {
+    let r = rig(UsbPresence::Absent, true, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    r.h.set_route_hold(true);
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(r.h.active_route(), Some(lan(r.lan_port)), "PC Mode over the bridge keeps Wi-Fi");
+    r.h.set_route_hold(false);
+    wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(3)).await;
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn disconnect_is_honoured_during_an_upgrade() {
+    let r = rig(UsbPresence::Absent, true, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    let h = r.h.clone();
+    let slow = tokio::spawn(async move { h.call("slow", vec![]).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    r.h.disconnect();
+    let mut st = r.h.subscribe_state();
+    tokio::time::timeout(Duration::from_secs(1), st.wait_for(|s| *s == ConnectionState::Disconnected))
+        .await
+        .expect("disconnect not held up by the upgrade")
+        .expect("watch");
+    let _ = slow.await;
+}
+
+#[tokio::test]
+async fn a_gone_watcher_changes_nothing() {
+    let phone = Arc::new(Phone::default());
+    let lan_port = listen("LAN-Node", Arc::clone(&phone), Arc::new(AtomicBool::new(true)), Behavior::Normal).await;
+    let (tx, rx) = presence_channel();
+    drop(tx); // e.g. adb never found: the receiver's sender is gone
+    let mut cfg = TransportConfig::new(1, SECRET.to_vec());
+    cfg.mode = TransportMode::WifiOnly;
+    cfg.lan_endpoints = vec![LanEndpoint::new(LOCAL, lan_port).expect("ep")];
+    cfg.ping_interval = Duration::from_millis(50);
+    cfg.usb_presence = Some(rx);
+    let h = TransportHandle::spawn(cfg, Arc::new(CountingHooks::default()));
+    h.connect();
+    wait_route(&h, lan(lan_port), Duration::from_secs(3)).await;
+    // A busy-looping session task would starve this single-threaded runtime.
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        h.call("x", vec![]).await.expect("call");
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    h.disconnect();
+}

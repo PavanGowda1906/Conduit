@@ -1,7 +1,9 @@
 use conduit_protocol::is_allowed_lan_ip;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use crate::usb_watch::UsbPresence;
 use std::time::Duration;
+use tokio::sync::watch;
 
 /// Candidate peer-to-peer LAN endpoint (`ip:port`) verified against the private/link-local allowlist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -64,6 +66,20 @@ pub struct TransportConfig {
     pub backoff_max: Duration,
     pub mode: TransportMode,
     pub lan_endpoints: Vec<LanEndpoint>,
+    /// Debounced USB presence of the paired phone (see `usb_watch`). `None`: presence is
+    /// unknown and the manager simply tries USB first in Auto, as without a watcher.
+    pub usb_presence: Option<watch::Receiver<UsbPresence>>,
+    /// Auto mode on Wi-Fi: wait between failed or deferred USB upgrade attempts (doubles to max).
+    pub upgrade_retry_min: Duration,
+    pub upgrade_retry_max: Duration,
+    /// Longest wait for in-flight calls to finish before an upgrade commits; longer means
+    /// "busy". Must stay under the phone's 3 s pre-auth read timeout.
+    pub quiesce_timeout: Duration,
+    /// After the USB session is up, how long to keep reading the old Wi-Fi socket until the
+    /// phone closes it (it delivers pushes that were already on the way).
+    pub drain_timeout: Duration,
+    /// A media frame within this window means a stream is live: never upgrade under it.
+    pub media_busy_window: Duration,
 }
 
 impl TransportConfig {
@@ -81,6 +97,12 @@ impl TransportConfig {
             backoff_max: Duration::from_secs(5),
             mode: TransportMode::Auto,
             lan_endpoints: Vec::new(),
+            usb_presence: None,
+            upgrade_retry_min: Duration::from_secs(5),
+            upgrade_retry_max: Duration::from_secs(60),
+            quiesce_timeout: Duration::from_secs(2),
+            drain_timeout: Duration::from_secs(1),
+            media_busy_window: Duration::from_secs(2),
         }
     }
 

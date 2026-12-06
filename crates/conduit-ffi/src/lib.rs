@@ -373,6 +373,40 @@ pub trait StateListener: Send + Sync {
     fn on_state(&self, state: ConnState);
 }
 
+/// The paired phone's USB attachment, as the adb watcher sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UsbPhoneState {
+    /// adb missing or restarting: Conduit simply tries USB as before.
+    Unknown,
+    Absent,
+    /// Attached, authorized and running the companion, stable for 1.5 s.
+    Present,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UsbPhonePresence {
+    pub state: UsbPhoneState,
+    /// The phone's adb serial while present (pass it as `adb -s`).
+    pub serial: Option<String>,
+}
+
+impl From<&conduit_transport::UsbPresence> for UsbPhonePresence {
+    fn from(p: &conduit_transport::UsbPresence) -> Self {
+        use conduit_transport::UsbPresence as P;
+        match p {
+            P::Unknown => Self { state: UsbPhoneState::Unknown, serial: None },
+            P::Absent => Self { state: UsbPhoneState::Absent, serial: None },
+            P::Present(s) => Self { state: UsbPhoneState::Present, serial: Some(s.clone()) },
+        }
+    }
+}
+
+/// Receives the current USB presence on subscribe, then every change.
+#[uniffi::export(with_foreign)]
+pub trait UsbPresenceListener: Send + Sync {
+    fn on_usb_presence(&self, presence: UsbPhonePresence);
+}
+
 #[derive(uniffi::Object)]
 pub struct StateSubscription {
     task: tokio::task::AbortHandle,
@@ -396,6 +430,8 @@ pub struct ConduitClient {
     pub(crate) webdav: Mutex<Option<WebDavServer>>,
     /// Loopback proxy for `adb connect 127.0.0.1:<port>` while on Wi-Fi.
     pub(crate) adb_bridge: Mutex<Option<conduit_transport::BridgeHandle>>,
+    /// `adb track-devices` watcher; stopped with the client or by `stop_usb_watch`.
+    usb_watch: Option<conduit_transport::UsbWatch>,
 }
 
 #[uniffi::export]
@@ -421,10 +457,14 @@ impl ConduitClient {
             )),
             (None, _) => None,
         };
-        let hooks: Arc<dyn AdbHooks> = match adb_path {
+        // One watcher decides whether the paired phone is on USB; the hooks use its serial and
+        // the tunnel uses it to upgrade to USB, fail over to Wi-Fi and skip dead USB attempts.
+        let (presence_tx, presence_rx) = conduit_transport::presence_channel();
+        let hooks: Arc<dyn AdbHooks> = match &adb_path {
             Some(path) => Arc::new(
-                AdbCliHooks::new(path, adb_serial, AdbCliHooks::DEFAULT_PACKAGE, COMPANION_PORT)
-                    .map_err(|e| ConduitError::InvalidArgument { reason: e.to_string() })?,
+                AdbCliHooks::new(path.clone(), adb_serial, AdbCliHooks::DEFAULT_PACKAGE, COMPANION_PORT)
+                    .map_err(|e| ConduitError::InvalidArgument { reason: e.to_string() })?
+                    .with_presence(presence_rx.clone()),
             ),
             None => Arc::new(NoopHooks),
         };
@@ -434,9 +474,15 @@ impl ConduitClient {
             .enable_all()
             .build()
             .map_err(|e| ConduitError::Transport { message: e.to_string() })?;
-        let handle = {
+        let (handle, usb_watch) = {
             let _guard = runtime.enter();
-            TransportHandle::spawn_with_clipboard(TransportConfig::new(port, secret), hooks, launcher)
+            let mut config = TransportConfig::new(port, secret);
+            // Presence only exists with a watcher; without adb the tunnel behaves as before.
+            let watch = adb_path.map(|path| {
+                config.usb_presence = Some(presence_rx);
+                conduit_transport::spawn_adb_usb_watch(path, AdbCliHooks::DEFAULT_PACKAGE.to_owned(), presence_tx)
+            });
+            (TransportHandle::spawn_with_clipboard(config, hooks, launcher), watch)
         };
         let vfs = Arc::new(CachingVfs::new(Arc::new(TunnelVfsBackend::new(handle.clone()))));
         Ok(Arc::new(Self {
@@ -447,6 +493,7 @@ impl ConduitClient {
             transfers: Arc::new(TransferHistory::default()),
             webdav: Mutex::new(None),
             adb_bridge: Mutex::new(None),
+            usb_watch,
         }))
     }
 
@@ -482,6 +529,48 @@ impl ConduitClient {
             app_version: i.app_version,
             device_model: i.device_model,
         })
+    }
+
+    /// Counts up each time a new phone session goes live, including an Auto-mode move from
+    /// Wi-Fi to USB that stays `Active`. Per-session phone state (watches, streams, staged
+    /// uploads, the flashlight) has to be set up again whenever it changes.
+    pub fn session_epoch(&self) -> u64 {
+        self.handle.session_epoch()
+    }
+
+    /// Kills the `adb track-devices` watcher now (synchronous: call it while the app quits, when
+    /// async cleanup no longer runs). USB presence then stays at its last value.
+    pub fn stop_usb_watch(&self) {
+        if let Some(w) = &self.usb_watch {
+            w.stop();
+        }
+    }
+
+    /// Set while scrcpy (Mirror, PC Mode, App Windows, Camera) streams over the Wi-Fi ADB bridge:
+    /// Auto mode then keeps the control session on Wi-Fi instead of moving it to USB.
+    pub fn set_route_hold(&self, hold: bool) {
+        self.handle.set_route_hold(hold);
+    }
+
+    pub fn usb_presence(&self) -> UsbPhonePresence {
+        UsbPhonePresence::from(&self.handle.usb_presence())
+    }
+
+    /// Streams USB presence (current value first) until cancelled or the client is dropped.
+    pub fn subscribe_usb_presence(&self, listener: Arc<dyn UsbPresenceListener>) -> Arc<StateSubscription> {
+        let mut rx = self.handle.subscribe_usb_presence();
+        let task = match &self.runtime {
+            Some(rt) => rt.spawn(async move {
+                let first = UsbPhonePresence::from(&*rx.borrow_and_update());
+                listener.on_usb_presence(first);
+                while rx.changed().await.is_ok() {
+                    let p = UsbPhonePresence::from(&*rx.borrow_and_update());
+                    listener.on_usb_presence(p);
+                }
+            }),
+            None => tokio::spawn(async {}),
+        };
+        Arc::new(StateSubscription { task: task.abort_handle() })
     }
 
     /// Streams state changes to `listener` until cancelled or the client is dropped.
@@ -649,6 +738,9 @@ impl ConduitClient {
 
 impl Drop for ConduitClient {
     fn drop(&mut self) {
+        if let Some(w) = self.usb_watch.take() {
+            w.stop();
+        }
         if let Ok(mut w) = self.webdav.lock() {
             w.take();
         }

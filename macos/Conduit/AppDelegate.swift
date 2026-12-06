@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     )
 
     private var wasActive = false
+    private var lastSessionEpoch: UInt64 = 0
     private var themeSyncCancellable: AnyCancellable?
     private var statusItem: NSStatusItem?
 
@@ -170,6 +171,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard let self else { return }
             self.mounts.tunnelStateChanged(self.model.state)
             let active = self.model.state == .active
+            // Auto mode moved the live session onto USB (or any session was replaced without
+            // leaving Active): the phone dropped what it kept for the old one.
+            let epoch = self.model.sessionEpoch
+            if active && self.wasActive && epoch != self.lastSessionEpoch {
+                self.sessionReplaced()
+            }
+            self.lastSessionEpoch = epoch
             self.clipboard.connectionChanged(active: active)
             self.screenshotHandoff.connectionChanged(active: active)
             self.handoff.connectionChanged(active: active)
@@ -326,6 +334,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // The `adb track-devices` child would otherwise outlive the app.
+        model.stopUsbWatch()
         lanDiscovery.stop()
         mounts.unmountAll()
         shortcuts.tearDown()
@@ -418,8 +428,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return item
     }
 
+    /// Per-session phone state after a seamless session swap: the camera's orientation watch, a
+    /// wireless stream that was still starting (live ones block the swap), the flashlight and
+    /// the Files view. Screenshot handoff re-arms itself in Rust.
+    private func sessionReplaced() {
+        camera.connectionChanged(active: false)
+        camera.connectionChanged(active: true)
+        wireless.connectionChanged(active: false)
+        wireless.connectionChanged(active: true)
+        flashlight.sessionReplaced()
+        fileBrowser.refresh()
+    }
+
     private func storeDidChange() {
         flashlight.cameraRunningChanged(environment.isCameraRunning)
+        // Never move the tunnel from Wi-Fi to USB under a live stream: scrcpy over the Wi-Fi
+        // bridge, or the encrypted Wi-Fi H.264 mirror/camera (a static screen can go seconds
+        // without a frame, so the tunnel's own media check is not enough).
+        model.setRouteHold(scrcpy.hasBridgeSessions || wireless.phase != .idle)
         refresh()
         pcModeTaskbar.refresh()
         environment.notifyChanged()

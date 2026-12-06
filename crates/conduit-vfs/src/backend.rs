@@ -39,6 +39,12 @@ pub trait VfsBackend: Send + Sync {
     /// `MAX_SEARCH_RESULTS`; `has_more` means the search stopped early.
     fn search<'a>(&'a self, root: &'a str, query: &'a str, limit: u32) -> VfsFuture<'a, ListPage>;
 
+    /// Held for a whole multi-call transfer so the tunnel does not switch routes under it (the
+    /// phone discards a replaced session's staged uploads). `None` for local backends.
+    fn busy_guard(&self) -> Option<conduit_transport::BusyGuard> {
+        None
+    }
+
     /// Every entry of a directory, paging through `list`.
     fn list_all<'a>(&'a self, path: &'a str) -> VfsFuture<'a, Vec<FileEntry>> {
         Box::pin(async move {
