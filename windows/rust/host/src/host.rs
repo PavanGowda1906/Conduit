@@ -4,6 +4,8 @@
 pub fn computer_name() -> String {
     let raw = if cfg!(windows) {
         std::env::var("COMPUTERNAME").unwrap_or_default()
+    } else if cfg!(target_os = "linux") {
+        linux_host_name()
     } else {
         std::process::Command::new("hostname")
             .arg("-s")
@@ -13,6 +15,16 @@ pub fn computer_name() -> String {
             .unwrap_or_default()
     };
     sanitize(&raw)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_host_name() -> String {
+    crate::linux_desktop::host_name()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_host_name() -> String {
+    String::new()
 }
 
 /// Printable, trimmed, at most 64 characters.
@@ -34,8 +46,8 @@ mod tests {
     }
 }
 
-/// Path of the current desktop wallpaper (Windows `SPI_GETDESKWALLPAPER`); None when unset, a
-/// solid colour, or on other platforms.
+/// Path of the current desktop wallpaper (Windows `SPI_GETDESKWALLPAPER`; KDE Plasma / GNOME
+/// settings on Linux); None when unset, a solid colour, or on macOS.
 pub fn desktop_wallpaper_path() -> Option<String> {
     #[cfg(windows)]
     {
@@ -54,7 +66,11 @@ pub fn desktop_wallpaper_path() -> Option<String> {
             Some(path)
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_desktop::wallpaper_path()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         None
     }

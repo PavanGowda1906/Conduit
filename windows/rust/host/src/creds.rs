@@ -1,4 +1,5 @@
-//! The pairing credentials: Windows Credential Manager (or the macOS Keychain for development).
+//! The pairing credentials: Windows Credential Manager, the Secret Service on Linux (KWallet,
+//! GNOME Keyring, KeePassXC), or the macOS Keychain for development.
 //!
 //! The entry is distinct from the Conduit Mac app's (`com.conduit.mac.session`), so developing
 //! this app on a Mac never touches the Mac app's pairing.
@@ -8,6 +9,9 @@
 
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(target_os = "linux")]
+pub const SERVICE: &str = "com.conduit.linux.session";
+#[cfg(not(target_os = "linux"))]
 pub const SERVICE: &str = "com.conduit.windows.session";
 pub const ACCOUNT: &str = "paired-device";
 const MAGIC: &[u8; 4] = b"CNDW";

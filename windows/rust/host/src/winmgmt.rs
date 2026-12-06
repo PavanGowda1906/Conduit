@@ -1,6 +1,7 @@
-//! Win32 window management for PC Mode / App Windows: monitors and the top-level windows of
-//! another process (scrcpy), placed with SetWindowPos. Every function is a no-op (empty / false)
-//! on other platforms. Window handles cross the bridge as i64.
+//! Window management for PC Mode / App Windows: monitors and the top-level windows of another
+//! process (scrcpy). Win32 `SetWindowPos` on Windows; EWMH over X11 / XWayland on Linux
+//! (`linux_x11`). Every function is a no-op (empty / false) elsewhere. Window handles cross the
+//! bridge as i64.
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Monitor {
@@ -191,7 +192,12 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod imp {
+    pub use crate::linux_x11::{alive, close, focus, minimize, monitors, set_rect, set_topmost, windows_of};
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use super::{Monitor, ProcWindow};
     pub fn monitors() -> Vec<Monitor> {

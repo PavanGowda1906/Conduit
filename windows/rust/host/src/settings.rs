@@ -3,11 +3,18 @@
 
 use std::path::PathBuf;
 
-/// `%APPDATA%\Conduit` on Windows; `~/Library/Application Support/Conduit Windows` on macOS
-/// (development builds; distinct from the Mac app's folder).
+/// `%APPDATA%\Conduit` on Windows; `$XDG_CONFIG_HOME/conduit` (default `~/.config/conduit`) on
+/// Linux; `~/Library/Application Support/Conduit Windows` on macOS (development builds; distinct
+/// from the Mac app's folder).
 pub fn app_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Conduit"))
+    } else if cfg!(target_os = "linux") {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|d| !d.is_empty() && PathBuf::from(d).is_absolute())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .map(|d| d.join("conduit"))
     } else {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/Conduit Windows"))
     }
@@ -35,6 +42,21 @@ pub fn save(json: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    write_private(&tmp, json)?;
     std::fs::rename(&tmp, &path)
+}
+
+/// Writes a file readable by this user only on Unix (the folder may sit in a shared home).
+fn write_private(path: &std::path::Path, data: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+        f.write_all(data.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, data)
+    }
 }

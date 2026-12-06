@@ -1,8 +1,8 @@
 [package]
 name = "rust_lib_conduit_windows"
-version = "0.1.0"
+version = "2026.12.6"
 edition = "2021"
-description = "Conduit for Windows: flutter_rust_bridge layer over the shared Conduit Rust crates"
+description = "Conduit for Windows and Linux: flutter_rust_bridge layer over the shared Conduit Rust crates"
 publish = false
 
 [lib]

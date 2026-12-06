@@ -1,14 +1,14 @@
 [package]
 name = "conduit_host"
-version = "0.1.0"
+version = "2026.12.6"
 edition = "2021"
-description = "Host-platform services for Conduit for Windows (credentials, adb, discovery, clipboard). No Flutter dependency, so it can be cross-checked for Windows from any host."
+description = "Host-platform services for Conduit on Windows and Linux (credentials, adb, discovery, clipboard, windows, hotkeys). No Flutter dependency, so it can be cross-checked for Windows from any host."
 publish = false
 
 [dependencies]
-arboard = { version = "3", default-features = false, features = ["image-data"] }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 if-addrs = "0.13"
-keyring = { version = "3", features = ["apple-native", "windows-native"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 thiserror = "2"
 tokio = { version = "1", features = ["process", "time", "rt", "macros"] }
@@ -16,6 +16,14 @@ zeroize = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["process", "time", "rt-multi-thread", "macros"] }
+
+# Linux: X11 / XWayland (EWMH window management, key grabs, RandR monitors) over the pure-Rust X
+# protocol, so no libX11 is needed at build or run time.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["randr", "xkb"] }
+# Already in the tree through arboard; used directly to read the offered MIME types (password
+# manager hints) without reading the clipboard's contents.
+wl-clipboard-rs = "0.9"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_DataExchange", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

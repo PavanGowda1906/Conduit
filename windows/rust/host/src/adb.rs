@@ -60,6 +60,15 @@ pub fn adb_candidates(exe_dir: Option<&Path>) -> Vec<PathBuf> {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             c.push(PathBuf::from(local).join("Android").join("Sdk").join("platform-tools").join(name));
         }
+    } else if cfg!(target_os = "linux") {
+        for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+            if let Some(sdk) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+                c.push(PathBuf::from(sdk).join("platform-tools").join(name));
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            c.push(PathBuf::from(home).join("Android/Sdk/platform-tools/adb"));
+        }
     } else {
         c.push(PathBuf::from("/opt/homebrew/bin/adb"));
         c.push(PathBuf::from("/usr/local/bin/adb"));

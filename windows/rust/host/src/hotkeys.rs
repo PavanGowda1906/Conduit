@@ -1,5 +1,6 @@
 //! System hotkeys (the Mac app's Carbon hot keys for Mirror Mode / PC Mode): Windows
-//! `RegisterHotKey` on a dedicated thread with its own message loop. No-op elsewhere.
+//! `RegisterHotKey` on a dedicated thread with its own message loop; X11 / XWayland key grabs on
+//! Linux (`linux_x11::Grabber`). No-op elsewhere.
 
 use std::sync::mpsc;
 
@@ -16,10 +17,12 @@ pub enum Command {
 
 /// A running hotkey thread: send commands, receive pressed ids.
 pub struct Hotkeys {
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg(windows)]
     commands: mpsc::Sender<Command>,
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg(windows)]
     thread_id: u32,
+    #[cfg(target_os = "linux")]
+    grabber: crate::linux_x11::Grabber,
 }
 
 impl Hotkeys {
@@ -65,13 +68,18 @@ impl Hotkeys {
             let thread_id = tid_rx.recv().ok()?;
             Some(Self { commands: tx, thread_id })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            crate::linux_x11::Grabber::start(on_press).map(|grabber| Self { grabber })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = on_press;
             None
         }
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn send(&self, cmd: Command) {
         #[cfg(windows)]
         {
@@ -89,12 +97,27 @@ impl Hotkeys {
 
     /// Registers `modifiers + vk` as hotkey `id`; false when another app owns the combination.
     pub fn register(&self, id: i32, modifiers: u32, vk: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.grabber.register(id, modifiers, vk)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.register_via_thread(id, modifiers, vk)
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn register_via_thread(&self, id: i32, modifiers: u32, vk: u32) -> bool {
         let (reply, rx) = mpsc::channel();
         self.send(Command::Register { id, modifiers, vk, reply });
         rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false)
     }
 
     pub fn unregister(&self, id: i32) {
+        #[cfg(target_os = "linux")]
+        self.grabber.unregister(id);
+        #[cfg(not(target_os = "linux"))]
         self.send(Command::Unregister { id });
     }
 }
@@ -115,7 +138,11 @@ pub fn foreground_process_id() -> u32 {
             pid
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_x11::foreground_process_id()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         0
     }

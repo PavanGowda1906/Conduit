@@ -110,7 +110,13 @@ pub fn wifi_gateways_v4() -> Option<Vec<Ipv4Addr>> {
     Some(usable(found))
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+/// Linux: default routes of wireless interfaces from `/proc/net/route`.
+#[cfg(target_os = "linux")]
+pub fn wifi_gateways_v4() -> Option<Vec<Ipv4Addr>> {
+    crate::linux_desktop::wifi_gateways_v4().map(usable)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn wifi_gateways_v4() -> Option<Vec<Ipv4Addr>> {
     None
 }

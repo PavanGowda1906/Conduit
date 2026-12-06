@@ -2,7 +2,7 @@
 
 /// Makes this process's top-level windows non-activating tool windows (Windows): clicking a toast
 /// never steals focus from the app you're typing in, and it has no taskbar button, like the Mac
-/// app's non-activating NSPanel. Returns how many windows were changed; 0 on other platforms.
+/// app's non-activating NSPanel. Returns how many windows were changed; 0 on macOS.
 pub fn make_own_windows_non_activating() -> usize {
     style_own_windows(true)
 }
@@ -49,7 +49,13 @@ pub fn style_own_windows(no_activate: bool) -> usize {
         }
         v.count
     }
-    #[cfg(not(windows))]
+    // Linux: the runner sets the GTK hints (no focus, skip taskbar) before the window maps; this
+    // re-asserts skip-taskbar and keeps toasts above other windows.
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_x11::style_own_windows(no_activate)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = no_activate;
         0
