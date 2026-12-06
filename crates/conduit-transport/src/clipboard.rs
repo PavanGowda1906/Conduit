@@ -143,7 +143,7 @@ impl AdbAgentLauncher {
                     .ok_or(WatcherError::Spawn("no Conduit phone on USB or the Wi-Fi bridge".into()))?,
             },
         };
-        let mut cmd = Command::new(&self.adb_path);
+        let mut cmd = crate::hooks::adb_command(&self.adb_path);
         cmd.arg("-s").arg(serial).args(args).kill_on_drop(true);
         Ok(cmd)
     }

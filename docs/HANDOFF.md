@@ -1,0 +1,1046 @@
+# Conduit v2: master handoff reference
+
+Audit date: 2026-12-05. Branch `ui/pixelos-expressive` at `a226d77` (Checkpoint 4) plus uncommitted Phase 0
+probe work. This file is the deep reference behind `CLAUDE.md` / `AGENTS.md`. Every path, symbol, constant and
+count below was read from the repository or measured on this machine during the audit; items that come only from
+the user are marked "(user-provided)". Device serials and personal network details are in the git-ignored
+`CLAUDE.local.md`, not here.
+
+## Contents
+
+1. Sources of truth and precedence
+2. Product identity and design philosophy
+3. Repository, branches, worktrees and environment
+4. Architecture map
+5. Feature inventory (implemented and verified)
+6. Protocol, security, ADB and OriginOS 6 reference
+7. Bug and known-issues register (7.1 notifications = top priority)
+8. Checkpoint history and exact current state
+9. Phase 0 baselines
+10. Approved optimization and USB Auto-Upgrade plan (Tasks 1-16, decisions, amendments)
+11. Probes and tooling reference
+12. Exact next steps, in order
+13. `.kiro` rule reconciliation
+14. Appendix: test-count history and result folders
+
+---
+
+## 1. Sources of truth and precedence
+
+| File | Role |
+|---|---|
+| `CLAUDE.md` | Claude Code entry point: hard rules and commands. Wins over everything below on rules. |
+| `AGENTS.md` | Same rules for other agents. Must stay identical in substance to `CLAUDE.md`. |
+| `CLAUDE.local.md` | Git-ignored. Mac/phone hardware, the phone's USB serial, the Arduino serial never to touch, hotspot addresses, Shizuku notes, current pairing state. |
+| `docs/HANDOFF.md` | This file. |
+| `docs/perf/baseline-2026-12-05.md` | Phase 0 measurements, analysis, mini-pass diagnosis and the Task 5 / ADB-isolation plan amendments (uncommitted). |
+| `scripts/probes/results/V2437-OriginOS6.md` | OriginOS 6 probe results P1-P8, Checkpoint 2/3/4 live re-tests (CP2-x, CP3-x, CP4-x) and the PC Mode gate table G1-G9 (tracked). |
+| `macos/DESIGN.md` | PixelOS Material 3 Expressive design system (Monet tokens, Plus Jakarta Sans, Material Symbols Rounded, shapes, motion, themes, Android companion). |
+| `docs/design/dex-stitch/stitch_conduit_pc_mode_interface/*/code.html` | Stitch HTML mock-ups for the PC Mode home screen, app drawer and Quick Settings panel. |
+| `README.md` | Slice 1-3.5 era. Still accurate on wire header, WebDAV/Finder mount details (the 90 s webdavfs quota stall and its fix) and build commands, but stale on "every socket is 127.0.0.1", the "Session secret (interim)" section (pairing replaced it in Slice 7.4) and plain `adb install`. |
+| `.kiro/steering/{core,rust,swift,kotlin}.md` | Legacy Kiro rules. Partly stale; see section 13. |
+| `.agents/tasks/task-pc-mode-checkpoint3/` | Git-ignored notes from an earlier agent (Checkpoint 3 review). Historical only. |
+
+---
+
+## 2. Product identity and design philosophy
+
+Conduit v2 is a local-first, zero-account, zero-telemetry continuity suite: a macOS menu-bar app and an Android
+companion (`com.conduit.companion`) that combine Vivo Office Kit-style everyday usability (notifications on the
+Mac, clipboard sync, the phone's files in Finder, mirroring, a DeX-grade PC Mode, standalone app windows, the phone
+camera as a Mac camera source and recorder) with developer ADB utilities (scrcpy sessions, shell-driven Quick
+Settings, tiling, screenshots, an encrypted ADB bridge for stock scrcpy over Wi-Fi).
+
+Principles that shape every change:
+- Everything stays between the user's own Mac and phone: USB via `adb forward`, or an encrypted, mutually
+  authenticated Wi-Fi link to a paired phone. No servers, accounts, analytics or crash reporting.
+- Privacy by construction: content (notifications, clipboard, files, OTPs) never reaches logs or disk; sensitive
+  notifications are redacted in Rust before they cross the FFI into Swift.
+- Honest UI: say exactly what is missing (Notification access, All Files Access, Local Network privacy, Wireless
+  Mode off) instead of pretending.
+- OEM reality first: OriginOS 6 behaviours are probed on the real V2437 and recorded as gates before code depends on
+  them (`V2437-OriginOS6.md`).
+- PixelOS Material 3 Expressive look on both platforms (`macos/DESIGN.md`).
+
+---
+
+## 3. Repository, branches, worktrees and environment
+
+**This checkout is a git worktree.** `.git` contains `gitdir: ~/Developer/conduit-v2/.git/worktrees/conduit-v2-pixel`.
+No remotes are configured. 27 commits on the current branch.
+
+| Branch | Tip | Worktree |
+|---|---|---|
+| `ui/pixelos-expressive` (current) | `a226d77` Checkpoint 4 | `~/Developer/conduit-v2-pixel` |
+| `master` | `2e74ef6` Checkpoint: Slice 6 baseline + Antigravity fixes | `~/Developer/conduit-v2` |
+| `ui/stitch-liquid-glass` | `2e74ef6` | `~/Developer/conduit-v2-liquid` |
+| `backend/slice-7.5-encrypted-lan` | `e23cf82` Slice 7.5 | `~/Developer/conduit-v2-backend` |
+| `backend/slice-7.4-pfs-pairing` | `20baa20` | none |
+| `backend/slice-7.3-aead` | `11bfbbe` | none |
+| `backend/slice-7.1` | `925730a` | none |
+
+`ui/pixelos-expressive` contains every slice through 8.4 plus PC Mode, Shortcuts, Camera Recording and
+Checkpoint 4. Do not touch the sibling worktrees.
+
+**Git-ignored** (`.gitignore`): `/target`, `.DS_Store`, `macos/Libs/`, `macos/ConduitFFI/`,
+`macos/Conduit/Generated/`, `macos/build/`, `macos/DerivedData/`, `macos/.build/`, `android/.gradle/`,
+`android/.kotlin/`, `android/build/`, `android/*/build/`, `android/local.properties`, `*.iml`, `.agents/`,
+`CLAUDE.local.md` (added in this audit).
+
+**Toolchain on this Mac (measured):** Xcode 27.2 (27B52), Swift 6.4.2, rustc/cargo 1.100.1, xcodegen 2.49.0,
+JDK 17.0.21.1+2 (`~/.local/jdk17`, picked by `scripts/android-env.sh`), Android SDK `~/Library/Android/sdk`,
+adb `/opt/homebrew/bin/adb`, AGP 8.7.3, Kotlin 2.0.21, Gradle wrapper 8.9. Shell traps:
+`#!/usr/bin/env bash` resolves to MacPorts `/opt/local/bin/bash` 5.3.9, under which `netstat -an -p tcp` prints
+nothing; use `lsof`. In zsh, `log` is a builtin; use `/usr/bin/log`.
+
+---
+
+## 4. Architecture map
+
+### 4.1 Rust workspace (`crates/`, 26,269 lines of `.rs`)
+
+Workspace `Cargo.toml`: members protocol, transport, vfs, webdav, ffi; resolver 2; edition 2021;
+GPL-3.0-or-later; version 0.1.0. Shared deps: thiserror 2, tokio 1 (rt-multi-thread, net, io-util, time, sync,
+macros, process), hmac 0.12, sha2 0.10, hkdf 0.12, chacha20poly1305 0.10, zeroize 1, getrandom 0.2, p256 0.13
+(ecdh), subtle 2. Only profile: `[profile.release] lto = true, codegen-units = 1`. No non-test
+`.unwrap()`/`.expect()` anywhere in `src/`.
+
+**`conduit-protocol`** (no tokio): `frame.rs` (header, `FrameKind`), `wire.rs` (bounds-checked LE reader),
+`error.rs` (`ProtocolError`), `auth.rs` (v3 handshake), `aead.rs`, `ecdh.rs` (P-256), `pairing.rs`, `rpc.rs`,
+`notif.rs`, `vfs.rs`, `device.rs` (battery/media/call/theme/clipboard), `clipboard.rs` (shell agent frames + echo
+guard), `media.rs` (wireless H.264), `stream.rs` (ADB bridge streams), `share.rs`, `handoff.rs`
+(screenshots), `apps_camera.rs`, `lan.rs` (`sys.lan`), `adb_bridge.rs`. Golden vectors in `testdata/*.hex`
+(aead_session, app_catalog, client_proof, file_entry, hello_features, mac_theme, media_chunk,
+notification_record, pfs_v3_session, phone_theme, screenshot_handoff, server_proof, share_files, stream_frames,
+telemetry_snapshot), shared with Kotlin tests.
+
+**`conduit-transport`**: `manager.rs` (`TransportHandle`, connection manager, `race_lan`, client handshake),
+`config.rs`, `state.rs` (`ConnectionState`, `Backoff`), `hooks.rs` (`AdbHooks`, `AdbCliHooks`,
+`android_usb_serials`, `resolve_phone_serial`, companion state query), `io.rs`, `bridge.rs` (encrypted ADB bridge),
+`media.rs` (`MediaQueue`), `clipboard.rs` (Auto-Sync supervisor + `ShellClipboardWatcher`), `telemetry.rs`,
+`handoff.rs` (screenshot + share feeds), `apps_camera.rs`, `lan.rs`, `pairing.rs`, `error.rs`,
+`notifications/{feed,tracker,sensitive,otp,rpc,mod}.rs`. Integration tests in `tests/`: adb_bridge,
+adb_bridge_control, aead, apps_camera, clipboard, lan_failover, lan_status, media_stream, notifications, pairing,
+screenshot_handoff, share_handoff, telemetry, tunnel, wifi_only_retry.
+
+**`conduit-vfs`**: `backend.rs` (`VfsBackend`), `path.rs` (jail), `cache.rs` (`CachingVfs`), `transfer.rs`,
+`tunnel.rs` (`TunnelVfsBackend`), `memory.rs` (`MemoryVfs` mock), `meta.rs`, `error.rs`.
+
+**`conduit-webdav`**: `server.rs`, `dav.rs`, `http.rs`, `auth.rs`, `locks.rs`, `junk.rs` (16 MiB Finder metadata
+store), `encode.rs`; `examples/mock_server.rs`; `tests/loopback.rs` (16 tests).
+
+**`conduit-ffi`**: crate-type `staticlib, cdylib, lib`; bin `uniffi-bindgen`; `uniffi = 0.33` with `tokio` and
+`cli` features; proc-macro scaffolding (`setup_scaffolding!`, no UDL). `ConduitClient::new(secret, port,
+adb_path, adb_serial)` builds a 2-worker tokio runtime named `conduit-net`. Modules: `lib.rs`, `device.rs`,
+`files.rs`, `apps_camera.rs`, `handoff.rs`, `share.rs`, `media.rs`, `adb_bridge.rs`, `pairing.rs`.
+`examples/rtt_probe.rs` is the Phase 0 probe (section 11).
+
+FFI surface:
+- Free functions: `extract_otp`, `compute_camera_capture_orientation`, `webdav_username`, `parse_pairing_uri`,
+  `start_pairing_session` (async), `pair_from_uri` (async).
+- `ConduitClient` (async = *): `connect`, `disconnect`, `send_ping`*, `state`, `connection_problem`, `peer_info`,
+  `subscribe_state`, `set_lan_endpoints`, `set_transport_mode`, `transport_mode`, `active_route`,
+  `subscribe_route`, `set_hide_sensitive_apps`, `hide_sensitive_apps`, `subscribe_notifications`,
+  `list_notifications`*, `reply_notification`*, `invoke_notification_action`*, `dismiss_notification`*,
+  `get_permissions`*, `get_lan_status`*; `subscribe_telemetry`, `get_telemetry`*, `set_mac_theme`*,
+  `clip_set_text`*, `clip_get_text`*, `clip_set_image`*, `clip_get_image`*, `media_control`*, `call_control`*,
+  `ring_start`*, `ring_stop`*, `set_clipboard_autosync`, `subscribe_clipboard`; `vfs_list`*, `vfs_stat`*,
+  `vfs_mkdir`*, `vfs_rename`*, `vfs_delete`*, `vfs_storage_summary`*, `vfs_download_file`*, `vfs_read_file`*
+  (16 MiB cap), `vfs_upload_file`*, `vfs_transfer_history`, `media_query`*, `media_thumbnail`*,
+  `start_webdav_mount_server`, `stop_webdav_mount_server`; `list_apps`*, `fetch_app_icons`*,
+  `get_camera_sensors`*, `set_camera_orientation_watch`*, `subscribe_camera_orientation`;
+  `set_screenshot_handoff`*, `subscribe_screenshots`; `subscribe_shares`, `handoff_open_url`*,
+  `handoff_open_file`*, `handoff_download_shared`* (2 MiB chunks), `handoff_release_shared`*;
+  `start_wireless_camera`*, `update_wireless_camera`*, `stop_wireless_camera`*, `start_wireless_mirror`*,
+  `send_wireless_input`*, `stop_wireless_mirror`*, `request_wireless_keyframe`*, `subscribe_video_frames`;
+  `adb_bridge_info`, `subscribe_adb_bridge`, `adb_bridge_set_enabled`*, `adb_bridge_arm`*, `adb_bridge_disarm`*,
+  `start_adb_bridge`*, `stop_adb_bridge`, `adb_bridge_local_port`, `set_adb_bridge_serial`.
+- Objects: `PairingSessionHandle` (`uri`, `cancel`, `await_result`*); subscriptions with `cancel()`
+  (Route, Notification, State, Telemetry, Clipboard, Screenshot, Share, CameraOrientation, Video (also on Drop),
+  AdbBridge).
+- Callback traits (`with_foreign`): `StateListener`, `RouteListener`, `NotificationListener`, `TelemetryListener`,
+  `ClipboardListener`, `ScreenshotListener`, `ShareListener`, `CameraOrientationListener`,
+  `VideoFrameListener` (`on_video_frame`, `on_stream_state`), `AdbBridgeListener`.
+- `ConduitError`: InvalidArgument, NotConnected, Timeout, Transport, Remote{status}, NotFound, PermissionDenied,
+  Conflict, FileSystem, FocusRequired. `ConnectionProblem`: LocalNetworkBlocked, NoLanAddress,
+  PhoneUnreachable, ConnectionRefused, AuthRejected, UsbUnavailable, PausedOnPhone, TurnedOffOnPhone, Other.
+
+**The six per-session feeds** (each calls `handle.subscribe_state()` and re-arms on Active):
+
+| # | Location | Feed | On state change |
+|---|---|---|---|
+| 1 | `conduit-transport/src/notifications/feed.rs:36` | `run_feed` | `tracker.begin_session()`; resync `notif.list` on Active |
+| 2 | `conduit-transport/src/handoff.rs:48` | `ScreenshotFeed::run` | re-sends `handoff.set_screenshot_watch(true)` on Active; `Offline` when leaving |
+| 3 | `conduit-transport/src/handoff.rs:148` | `ShareFeed::run` | `Offline` when leaving Active |
+| 4 | `conduit-transport/src/apps_camera.rs:75` | `CameraOrientationFeed::run` | `Offline` when leaving Active (caller re-watches) |
+| 5 | `conduit-transport/src/telemetry.rs:150` | `TelemetryFeed::run` | `telemetry.get(true)` on Active and on lag; clears artwork, `Offline` when leaving |
+| 6 | `conduit-ffi/src/media.rs:334` | `run_state_feed` | synthesizes Stopped/Disconnected for the last stream when leaving Active |
+
+### 4.2 macOS app (`macos/`)
+
+Build: `project.yml` (bundle prefix `com.conduit`, macOS 13.0, `SWIFT_VERSION 6.0`, `CODE_SIGNING_ALLOWED NO`,
+`CODE_SIGN_IDENTITY -`). Targets `ConduitScrcpy` (static lib, `Conduit/Scrcpy`), `ConduitHelpers` (static lib,
+`Conduit/Helpers`), `Conduit` (app, `PRODUCT_BUNDLE_IDENTIFIER com.conduit.mac`, hardened runtime off,
+`-lconduit_ffi`, NetFS). Scheme `Conduit` runs Debug and **has no test action**. `Package.swift` (tools 6.0,
+`.macOS(.v13)`) mirrors it and defines the only test targets `ConduitScrcpyTests` and `ConduitHelpersTests`
+(fixtures in `Tests/ConduitHelpersTests/Fixtures/V2437-OriginOS6/`). `Conduit/Info.plist`: `LSUIElement` true,
+`NSLocalNetworkUsageDescription`, `NSBonjourServices = [_conduit._tcp]`, version 0.1.0 (1); no camera/mic usage
+strings; no entitlements file. `Conduit/Generated/conduit_ffi.swift` (11,187 lines) is generated.
+
+Shell and state:
+- `main.swift` sets `.accessory` activation policy. `AppDelegate.swift` (693 lines) owns every store, builds the
+  status menu (header; hidden "Local Network access denied" and "Wireless Mode is off on the phone: USB only"
+  hints; Open Workspace; Connect/Disconnect; Connection Mode submenu Auto (USB Preferred) / USB Only / Wi-Fi Only;
+  Pair Phone via QR; Pair via Code (titled "Rotate Pairing Key" when paired); Unpair; Mount in Finder; Mirror
+  Screen; PC Mode; Phone Camera; Record Phone Camera; Arm Wireless scrcpy; Ring Phone; Auto-Sync Clipboard; Photo
+  & Screenshot Popups; Auto-Copy Photos & Screenshots; Floating Alerts; Hide Sensitive Apps; Quit) and the main
+  menu (App, Edit, Go, Phone, Window). Every store's `onChange` calls `storeDidChange()` = `refresh()` +
+  `pcModeTaskbar.refresh()` + `environment.notifyChanged()`.
+- `AppEnvironment.swift`: `ObservableObject` holding all stores; forwards `objectWillChange` from fileBrowser,
+  theme, pairing, lanDiscovery, handoff, wireless, wirelessScrcpy; computes `streamRoute`, `isPhoneHotspotLink`,
+  `adbReachable`, `canRecordCamera`.
+- `WorkspaceWindowController.swift`: 1120x740 window (min 960x640), `NSHostingController(WorkspaceView)`,
+  `isReleasedWhenClosed = false`. `UI/WorkspaceView.swift` + `UI/PixelFloatingNavPill.swift`: sections Home,
+  Files, Apps, Alerts, Mirror & Camera, Settings (⌘1-⌘6; mapping in `WorkspaceCommands.swift:44-58`).
+- Connection: `TunnelModel.swift`, `SessionSecretStore.swift`, `PairingController.swift`, `PairingQRPanel.swift`,
+  `LanDiscoveryController.swift`, `AdbTarget.swift`, `AdbRunner.swift`, `Helpers/AdbDeviceList.swift`,
+  `Helpers/LanEndpointHelpers.swift`.
+- Feature files: see section 5.2. Full per-file line counts are in the audit transcript; key sizes:
+  `AppDelegate` 693, `LanDiscoveryController` 737, `PcModeController` 674, `PcModeTaskbarController` 825,
+  `HomeView` 983, `FilesView` 839, `MirrorCameraView` 876, `PixelComponents` 1003.
+
+### 4.3 Android companion (`android/`)
+
+`app/build.gradle.kts`: namespace/applicationId `com.conduit.companion`, compileSdk 35, minSdk 29, targetSdk 35,
+versionCode 1 / versionName 0.1.0, Java/JVM 17, Compose on. Build types: `debug`; `release`
+(`isMinifyEnabled = true`, `proguard-android-optimize.txt` + `proguard-rules.pro`, **no signingConfig**);
+`optimized` (`initWith(release)`, debug signing, `matchingFallbacks += release`). No `isShrinkResources`, no ABI
+filter. `gradle.properties` has no R8 keys (full mode is already the AGP 8.x default). Dependencies: core-ktx
+1.13.1, appcompat 1.7.0, material 1.12.0, zxing core 3.5.3, Compose BOM 2025.04.01 (ui, foundation, animation),
+activity-compose 1.10.1, profileinstaller 1.4.1, `compileOnly(project(":hidden-stubs"))`, junit 4.13.2.
+`proguard-rules.pro` keeps `ShellClipboardAgent.main(String[])`. `hidden-stubs` is a compile-only
+`android.content.IContentProvider` stub.
+
+Manifest (`app/src/main/AndroidManifest.xml`):
+- Permissions: INTERNET, ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, FOREGROUND_SERVICE,
+  FOREGROUND_SERVICE_CONNECTED_DEVICE / _CAMERA / _MEDIA_PROJECTION, CHANGE_NETWORK_STATE, POST_NOTIFICATIONS,
+  CAMERA, READ_PHONE_STATE, ANSWER_PHONE_CALLS, MANAGE_EXTERNAL_STORAGE, READ_MEDIA_IMAGES/VIDEO/AUDIO,
+  READ_EXTERNAL_STORAGE (max 32). Features camera/telephony not required. `<queries>`: MAIN/LAUNCHER only.
+  `allowBackup=false`.
+- Components: `MainActivity` (launcher), `QrPairActivity`, `DesktopActivity` (SECONDARY_HOME, singleTask,
+  affinity `com.conduit.companion.desktop`), `DesktopLaunchActivity` (`permission=DUMP`), `ShareHandoffActivity`
+  (SEND / SEND_MULTIPLE), `ClipboardPushActivity`, `MirrorConsentActivity`, `CameraStreamActivity`,
+  `ClipboardPushTileService` (QS tile), `NotificationRelayService` (`BIND_NOTIFICATION_LISTENER_SERVICE`, no
+  filter meta-data), `CompanionService` (`permission=DUMP`, `connectedDevice|camera|mediaProjection`),
+  `ConduitInputAccessibilityService`, FileProvider `${applicationId}.share`, `CompanionStateProvider`
+  `${applicationId}.state` (DUMP), `ClipImageProvider` `${applicationId}.clip`.
+
+Sources (`app/src/main/java/com/conduit/companion/`, 69 Kotlin files + `ShellContext.java`; `ui/` 14 Compose
+files). Largest: `CompanionService.kt` 1007, `PairingProtocol.kt` 742, `TelemetryBridge.kt` 633,
+`QrPairActivity.kt` 558, `CompanionSession.kt` 445, `ScreenshotObserverBridge.kt` 417. Tests:
+`app/src/test/java/com/conduit/companion/`, 44 files, 306 `@Test`. No `src/androidTest`.
+
+### 4.4 Scripts (`scripts/`)
+
+| Script | Purpose |
+|---|---|
+| `build-rust-ffi.sh [--dev]` | builds `conduit-ffi` (default universal release, `--dev` host debug), `lipo` into `macos/Libs/libconduit_ffi.a`, generates Swift bindings + header + modulemap from the dylib |
+| `build-scrcpy.sh` | clones scrcpy v5.0.1 (network at build time) into `macos/.build/scrcpy-src`, applies the 3 patches, builds with meson/ninja, stages `macos/.build/scrcpy/scrcpy-conduit` + Homebrew's `scrcpy-server`; warns and exits 0 if tools are missing |
+| `run-macos.sh [--release]` | xcodegen, FFI (`--dev` unless `--release`), scrcpy, `xcodebuild ... CODE_SIGNING_ALLOWED=NO`, stages `macos/.build/Conduit.app`, bundles scrcpy, signs ("Conduit Local Dev" > "Apple Development" > ad-hoc, `--timestamp=none`), checks Info.plist is bound, quits the old app, cleans stale LaunchServices entries, opens the app |
+| `android-env.sh` | sourced; sets `JAVA_HOME` (JDK 17) and `ANDROID_HOME`/`ANDROID_SDK_ROOT` |
+| `test-all.sh` | `cargo test --workspace`, Android `testDebugUnitTest assembleDebug`, FFI + xcodegen + xcodebuild Debug build. Skips with `SKIP_ANDROID=1` / `SKIP_MACOS=1`. Does **not** run `swift test`. |
+| `build-android-symbols.py` | subsets the Mac's Material Symbols Rounded variable font for Android (code points, FILL/wght/opsz/GRAD axes kept) into `res/font/material_symbols_rounded.ttf` (152,960 B) and generates `ui/PixelIconCodepoints.kt`, from a **hard-coded `ICONS` list** (69 names); unknown names abort. Needs fontTools. |
+| `import-ghostty-themes.py [THEMES_DIR]` | builds `macos/Conduit/Resources/Themes/terminal-themes.json` (819 themes) |
+| `webdav-mount-check.sh [127.0.0.1\|localhost] [name]` + `.swift` | mounts the mock WebDAV phone through NetFS like the app and checks mount time < 2 s, auth, read/write, name, token not in argv, clean unmount (`CONDUIT_MOCK_TUNNEL=1` for the full stack) |
+| `probes/pc-mode-probe.sh` | OriginOS PC Mode / App Window probe; `SERIAL` required; `MODE=full\|extra\|toggle\|p4\|ime\|desktop\|launcher\|latency\|cp4`; restores the settings it changes |
+| `probes/perf-baseline.sh` | Phase 0 performance probe (section 11) |
+| `scrcpy-runtime-rotation.patch` | SIGUSR1/SIGUSR2 rotate the window at runtime |
+| `scrcpy-camera-record-clock.patch` | fixes camera+mic MP4 timelines (CLOCK_BOOTTIME vs CLOCK_MONOTONIC, >1 s skew) |
+| `scrcpy-tunnel-backlog.patch` | adb-reverse listen backlog 1 -> 3 (video+audio+control on macOS) |
+
+---
+
+## 5. Feature inventory (implemented and verified)
+
+"Verified" means unit/integration tests plus the live checks recorded in commit messages and
+`V2437-OriginOS6.md`. Where a feature has an untested corner, it is listed in section 7.4.
+
+### 5.1 Connection, pairing and security
+
+- **Encrypted tunnel** (Slices 1, 7.3, 7.4, 7.5). `TransportHandle` keeps one Control session alive. USB path:
+  `adb -s <serial> forward tcp:27777 tcp:27777`, query `content://com.conduit.companion.state/state` (refuses to
+  start the service when the phone says `off` or `paused`), `am start-foreground-service -n
+  com.conduit.companion/.CompanionService`, dial `127.0.0.1:27777`, v3 handshake, `sys.hello`. LAN path: race the
+  ordered endpoint list (250 ms stagger, 2 s per dial), same handshake. Every post-auth frame is
+  ChaCha20-Poly1305 with the 12-byte header as AAD. Heartbeat: Mac PING every 5 s, 10 s liveness timeout; the phone
+  answers PING and drops a silent Mac after 15 s (`READ_TIMEOUT_MS`). Backoff 250 ms -> 5 s.
+  Files: `crates/conduit-transport/src/manager.rs`, `hooks.rs`, `config.rs`, `state.rs`, `io.rs`;
+  `crates/conduit-protocol/src/{auth,aead,ecdh,frame}.rs`; `CompanionService.kt`, `SessionAuth.kt`,
+  `AeadSession.kt`, `ProtocolCodec.kt`, `CompanionSession.kt`; `macos/Conduit/TunnelModel.swift`.
+- **Transport modes** Auto (USB Preferred, default), USB Only, Wi-Fi Only (status menu + Settings). Persisted in
+  UserDefaults `conduit.transportMode`. Auto fails over USB -> Wi-Fi when the USB session dies; it **never moves
+  back to USB** while Wi-Fi is alive (plan Phase 1 fixes this).
+- **QR / code pairing** (Slice 7.4/7.5). `conduit://pair?v=1&host=&port=&tok=<32B hex>&fp=<sha256 of responder
+  pub>&name=`; PAIR_HELLO -> PAIR_CHALLENGE -> PAIR_CONFIRM -> PAIR_OK/ERR; P-256 ECDH + HKDF gives
+  `session_key` (32 B) and `peer_id` (16 B, hex) from the same expansion, plus a 6-digit SAS. TTL 120 s, 3 failed
+  attempts, 3 s reads. QR flow: the Mac listens on a chosen LAN interface (`LanHostInspector.pairingInterfaceOptions`,
+  Wi-Fi first) and the phone scans (`QrPairActivity` + `PairingClient`, Camera2 + zxing core, pinned to the
+  matching Wi-Fi/hotspot interface). Code flow: the phone listens (`PairingServer`, 127.0.0.1 by default) and the Mac
+  reaches it with `adb forward`. Storage: Mac Keychain generic password `com.conduit.mac.session` /
+  `paired-device` (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, payload `CNDT` v1/v2 with lastLanHost);
+  phone `SecureKeyStore` (Android Keystore AES-GCM alias `conduit_v3_session_master`, `session.key.enc`, mode 0600).
+  Unpair wipes both sides and revokes the ADB bridge. Files: `crates/conduit-protocol/src/pairing.rs`,
+  `crates/conduit-transport/src/pairing.rs`, `crates/conduit-ffi/src/pairing.rs`,
+  `macos/Conduit/{PairingController,PairingQRPanel,SessionSecretStore}.swift`, `PairingProtocol.kt`,
+  `PairingClient.kt`, `PairingSessionManager.kt`, `QrPairActivity.kt`, `SecureKeyStore.kt`.
+- **Phone kill switches** (2026-12-03): Disconnect pauses (phone answers reconnects with AUTH_ERR 4 Paused; Mac
+  shows PausedOnPhone), Conduit off persists (`user_disabled`; Mac's adb hook will not restart it).
+- **LAN discovery and `sys.lan`** (Checkpoint 4 hotspot fix). Candidates in `LanDiscoveryController`: Bonjour
+  `_conduit._tcp` (TXT must be `v=3` and `id=<paired peer id>`), the phone's `sys.lan` hosts (asked on connect and
+  every 30 s; last answer kept for failover), last known host, the Mac's Wi-Fi gateway (always appended because
+  mDNS goes quiet on Android hotspots); addresses on a connected subnet first. `sys.lan` reports Wireless Mode,
+  listener state, port and up to 4 private IPv4s, hotspot/Wi-Fi first (section 6.6). The status menu says
+  "Wireless Mode is off on the phone: USB only" when it is.
+- **Local Network privacy**: an `EHOSTUNREACH`/`ENETUNREACH`/`EPERM` dial on a connected network, or a Bonjour
+  `PolicyDenied`, shows the "Local Network access denied" warning instead of "Connecting…".
+
+### 5.2 macOS features
+
+| Feature | Files | How it works |
+|---|---|---|
+| Mirror Mode | `ScrcpySessionManager.swift`, `Scrcpy/ScrcpyCommandBuilder.swift`, `Scrcpy/ScrcpyConfig.swift`, `UI/MirrorCameraView.swift`, `ScrcpyWindowLocator.swift`, `Helpers/ScrcpyOutput.swift` | One scrcpy process per `ScrcpySessionKey` (`.screen`, `.desktop`, `.camera`, `.app(pkg)`), spawned off-main with `AdbTarget.streamingSerial`. Presets: balanced 1920/60/8 Mbit/s h264 (default), sharp native/60/16 Mbit/s h265, lowLatency 1280/60/4 Mbit/s, wifi 1600/60/6 Mbit/s (applied automatically on the bridge to an untouched Balanced). Bit-rate slider 4-24 Mbit/s, FPS 30/60/90/120, Stay Awake, Turn Screen Off. Prefers the bundled `scrcpy-conduit` (runtime rotation) over Homebrew. Removes `SDL_MAC_BACKGROUND_APP` from the environment (lines ~469-480). |
+| PC Mode | `PcModeController.swift`, `FreeformSettingsGuard.swift`, `Helpers/DesktopDisplayPlanner.swift`, `PhoneTaskClient.swift`, `Helpers/PhoneTasks.swift`, `Helpers/PhoneShellCommand.swift`, `PcModeTaskbarController.swift`, `PcModeTaskbarPanels.swift`, `PcModeTrayController.swift`, `PcModeTilingController.swift`, `Helpers/TileEngine.swift`, `UI/PcMode/*`; Android `DesktopActivity.kt`, `DesktopLaunchActivity.kt` | `FreeformSettingsGuard` journals the phone's `enable_freeform_support` / `force_desktop_mode_on_external_displays` per `ro.serialno` (UserDefaults `conduit.pcMode.settingsJournal`), sets `1`/`0` for the session, restores on stop, unexpected exit, quit and next launch (crash recovery). scrcpy `--new-display=WxH/dpi --no-vd-system-decorations` (density 0.75 x 160 dpi per Mac px/pt), then `set-ignore-orientation-request true` + `set-display-windowing-mode -d <id> 5`; the Conduit desktop is started as home (`--activityType 2`). Window poll every 1 s (USB) / 1.5 s (bridge) via `am stack list`. 48 pt docked 3-zone taskbar (App Drawer, Back/Home/Overview, pinned + running apps, layout switcher; bell, route+battery pill, clock, Quick Settings). Window controls independent of OriginOS captions (Minimize/Restore, Maximize/Restore Size, Snap, Monocle, Close). Tiling: 50/50, 60/40, Master+Stack, 2x2, Monocle, one batched `cmd activity task resize`, Auto-Tile, drag > 8 px -> Floating, one `task resizeable` retry, one resend for portrait-locked offsets. Quick Settings: Wi-Fi, Mobile Data, Bluetooth, Airplane, Ringer, DND, Location with ~95 ms read-back (Wi-Fi/airplane changes ask first on a Wi-Fi link, refused on a hotspot link), Screenshot, Screen Off, Clipboard Sync, Mount, Auto-Tile, QR Scanner, Alerts, volume -/+. Right-click binding Context Menu (`++++:bhsn`, default) or Back. PC Mode bit rate 16 Mbit/s h264 60 fps, capped to 8 Mbit/s on the bridge (`ScrcpyDesktopOptions.bridgeBitRate`, `tunedForBridge()`). |
+| Keep Phone Screen Off | `PcModeController.setScreenOff`, `PhoneQuickActions.toggleScreenOff`, `ScrcpyScreenOptions.screenOff` | Three mechanisms: PC Mode uses `cmd display power-off 0` (journaled, restored with `power-reset 0`; `power-on` does not exist on Android 16); the Mirror shortcut "Toggle Phone Screen Off" uses the same commands and is restored when the mirror closes and at quit; Mirror's option adds `--turn-screen-off`. |
+| Standalone App Windows | `AppWindowController.swift`, `ConduitWindowTitle` in `Scrcpy/ScrcpyConfig.swift`, `UI/AppsView.swift` | Apps tab > Open in Window: `--new-display --start-app=<pkg>` on a phone-sized display, then `cmd window set-display-windowing-mode -d <id> 1` as soon as the display id appears, with read-back (gate G2c; never touches FreeformSettingsGuard). Defaults `--keyboard=uhid --mouse=sdk --mouse-bind=++++:bhsn --display-ime-policy=local`, title `Conduit · <App Name>`. Double-click on Open is ignored as a Stop; close finishes before reopen. |
+| Cross-mode coexistence | Checkpoint 4 Task 13 | App Windows, Mirror, Camera and PC Mode run side by side and close independently (CP4-5). |
+| Unified shortcuts | `Helpers/KeyboardShortcuts.swift`, `Helpers/ShortcutStore.swift` (`conduit.shortcuts.v1`, overrides only), `ShortcutCoordinator.swift`, `HotkeyCenter.swift` (Carbon, active scope only), `UI/KeyboardShortcutsSection.swift`, `WorkspaceCommands.swift` | Defaults: ⌘1 Home, ⌘2 Files, ⌘3 Apps, ⌘4 Alerts, ⌘5 Mirror & Camera, ⌘6 Settings, ⌘, Open Settings, ⌘F Focus Search, ⌘R Refresh, ⌘M Toggle Mirror (Window > Minimize gives up ⌘M). Mirror Mode: ⌃⌥B Back, ⌃⌥H Home, ⌃⌥R Recents, ⌃⌥Q Stop. PC Mode: ⌃⌥←/→ snap, ⌃⌥↑ Monocle, ⌃⌥1-5 layouts, ⌃⌥J/K focus next/previous, ⌃⌥W close, ⌃⌥Space App Drawer. Everything else is an unassigned slot. Conflict checker, in-place recorder in Settings, reserved macOS combos. Keyboard-focusable Pixel controls. |
+| Camera + Camera Recording | `CameraController.swift`, `CameraRecordingController.swift`, `Helpers/CameraRecording.swift`, `UI/CameraRecordingPanel.swift`, `Scrcpy/CameraDisplayRotation.swift` | scrcpy `--video-source=camera`; Auto orientation rotates in place (SIGUSR1/2). Recording `--record` MP4 (AAC) or MKV (Opus), Phone Mic or muted, default `~/Movies/Conduit/Conduit-Camera-YYYY-MM-DD-HHmmss.<ext>`. Stop = SIGINT, wait up to 3 s, then SIGTERM, SIGKILL; file verified; quit waits (`.terminateLater`). Status menu shows "● Stop Camera Recording · MM:SS · MB". |
+| Wireless scrcpy (encrypted ADB bridge) | `WirelessScrcpyController.swift`, `Helpers/WirelessScrcpyHelpers.swift`, `PhoneStreamRoute` in `Helpers/AnnexB.swift`; Rust `bridge.rs`; Android `AdbBridge*.kt` | Arm (cable): phone switch on, `adb tcpip` to a random 49152-65535 port (reuses one already listening; replaces 5555). Off the cable: loopback proxy, `adb connect 127.0.0.1:<port>`, used only after `ro.serialno` matches. Disarm `adb usb` (USB or through the bridge). Idle Auto-Disarm off/30 min/2 h. Route priority usbScrcpy > bridgeScrcpy > wirelessH264 > unavailable. Bridge tuning `--keyboard=uhid --video-buffer=50 --audio-buffer=80`. |
+| Wireless H.264 fallback | `WirelessMediaController.swift`, `VideoToolboxDecoder.swift`, `WirelessVideoWindowController.swift`; Android `WirelessCameraStreamer.kt`, `WirelessMirrorStreamer.kt`, `WirelessMediaCoordinator.kt`, `H264SurfaceEncoder.kt` | Camera / MediaProjection -> Baseline H.264 -> `FrameKind::Media` on the control session -> `MediaQueue` (12 frames / 12 MiB, drop-oldest P-frames, IDR request every ≤500 ms) -> VideoToolbox. Used when the bridge is not armed (e.g. after a phone reboot). |
+| Live notifications | `NotificationStore.swift`, `FloatingToastController.swift`, `UI/AlertsView.swift`, Home "recent alerts", `UI/PcMode/NotificationsPopoverView.swift` | See 7.1 for the full pipeline. Non-activating top-right NSPanel toasts (max 4) with Copy code, Reply, actions, Open on Phone, Dismiss. "Floating Alerts" and "Hide Sensitive Apps" toggles. |
+| Clipboard sync | `ClipboardController.swift` (`clipboardAutoSync`); Rust `clipboard.rs`; Android `ShellClipboardAgent.kt`, `ShellContext.java`, `ClipboardBridge.kt` | Mac -> phone: 0.75 s pasteboard poll, `clip.set_text/image`. Phone -> Mac: `adb -s <serial> exec-out app_process ... ShellClipboardAgent` as UID 2000 streams `0x434C` frames; works over the bridge serial too; echo guard (5 s TTL). Concealed/transient pasteboard items are skipped. |
+| Screenshot / photo handoff | `ScreenshotHandoffController.swift`, `ScreenshotPreviewPanel.swift`; Android `ScreenshotObserverBridge.kt` | Phone MediaStore observer -> `handoff.screenshot` push with a ≤64 KiB preview; bottom-right panel; optional auto-copy (16 MiB cap). |
+| Share handoff | `HandoffController.swift`, `HandoffToastPanel.swift`, `UI/SendToPhoneSheet.swift`, `Helpers/HandoffHelpers.swift`; Android `ShareHandoffActivity.kt`, `ShareStaging.kt`, `ShareHandoff.kt` | Phone share sheet -> Mac (URL/text/files/clipboard; files into `~/Downloads/Conduit/`); Mac -> phone URL open or upload to `/Download/Conduit` + open. |
+| Files + Finder mount | `FileBrowserStore.swift`, `UI/FilesView.swift`, `MountManager.swift`; Rust `conduit-vfs`, `conduit-webdav`; Android `AndroidVfsBackend.kt`, `PathJail.kt`, `MediaStoreBridge.kt` | Browse, media categories, thumbnails, upload/download (256 KiB chunks, 4 reads in flight; uploads serial). Mount: WebDAV on `127.0.0.1:<ephemeral>`, Basic auth user `conduit` + per-start 32-byte token, NetFS in-process mount at `/Volumes/<device>`, ejected 2 s after the tunnel drops. Quota properties hidden from webdavfs on purpose (README Slice 3.5). |
+| App Catalog | `AppCatalogStore.swift`, `UI/AppsView.swift`, `PhoneAppLauncher.swift`; Android `AppsBridge.kt` | `apps.list` + `apps.icons` (96x96 PNG, phone LRU 4 MiB); Mac disk cache `~/Library/Application Support/Conduit/AppIcons/<device>/<pkg>.png`; open via `adb shell monkey -p <pkg> -c android.intent.category.LAUNCHER 1`. |
+| Telemetry | `TelemetryStore.swift`; Android `TelemetryBridge.kt`, `PhoneThemeBridge.kt` | Battery (push gate ≥2 s, level/charging/source only), Now Playing (+ artwork JPEG ≤96 KiB), opt-in call awareness (idle/ringing/off-hook, answer/end), Ring Phone, phone Material You palette. |
+| ThemeStudioCard / theme system | `UI/ThemeStudioCard.swift`, `UI/PixelTheme/*` (`PixelThemeStore`, `PixelPalette`, `ThemeLibrary`, `WallpaperThemeSource`), `Helpers/{TerminalTheme,ThemeColor,ThemeRoles}.swift`, `Resources/Themes/terminal-themes.json` | Monet seed presets (pixel_blue, sage, terracotta, lavender, monochrome), dynamic sources (wallpaper, phone, now playing), 819 bundled Ghostty terminal themes with search and Dark/Light filter, user theme files and pywal, Light/Dark/System; the Mac palette is pushed to the phone (`theme.set`, "Match Mac"). |
+| Settings | `UI/SettingsView.swift` | header, pairing, Wireless scrcpy, ThemeStudioCard, phone permissions checklist, preferences, PC Mode, Keyboard Shortcuts, tools (scrcpy/adb paths), About. ⌘F jumps to the shortcut search. |
+| Phone quick actions | `PhoneQuickActions.swift` | Back/Home/Recents, volume keys, screenshot to clipboard, screen off, system toggles, ringer cycle; results in a bottom-left non-activating toast. |
+
+### 5.3 Android companion features
+
+- `CompanionService` foreground service (`connectedDevice` always; `camera` / `mediaProjection` only while a
+  wireless stream runs): accept loop, `LanAccessGuard`, `SessionAuth`, role dispatch (Control ->
+  `CompanionSession`; AdbBridge -> `AdbBridgeSession`), `swapSession`, pause/off, network rebind on Wi-Fi/
+  Ethernet/AP/tether events (750 ms debounce), NSD advertising, `sys.lan`, hello capabilities
+  (`CAP_SESSION_ROLES | CAP_ADB_BRIDGE`).
+- `NotificationRelayService`: listener, live pushes, `notif.*` RPCs (see 7.1).
+- VFS + MediaStore + share staging; screenshot observer; telemetry; ring; theme; clipboard (in-app pull plus the
+  shell agent); app catalog; Camera2/MediaProjection streamers; opt-in input accessibility service.
+- PC Mode desktop: `DesktopActivity` (procedural monochrome wave wallpaper, clock/date, `Conduit · <model>` pill;
+  swallows Back) and `DesktopLaunchActivity` (DUMP-guarded launch-with-bounds trampoline).
+- Compose UI (PixelOS design): floating nav pill Home / Connect / Access / Settings, status pill, toggle tiles,
+  pairing code box, QR pairing screen, Wireless scrcpy kill switch card, theme options Match Mac / Material You /
+  Pixel Blue, Restricted Settings guidance for Notification access. `MainActivity` polls status every 1 s while
+  resumed (`REFRESH_MS`). Font subset via `scripts/build-android-symbols.py`.
+- `optimized` build type: release code (R8, AOT Compose via profileinstaller), debug-signed.
+
+---
+
+## 6. Protocol, security, ADB and OriginOS 6 reference
+
+### 6.1 Wire framing
+
+Header, 12 bytes little-endian: `magic u16 (0x4332) | flags u8 | kind u8 | stream_id u32 | payload_len u32`.
+Golden PING for stream 7: `32 43 00 05 07 00 00 00 00 00 00 00`. `MAX_PAYLOAD` 9 MiB (8 MiB clipboard image +
+slack), `TAG_LEN` 16, `MAX_WIRE_PAYLOAD = MAX_PAYLOAD + 16`, handshake frames ≤256 B. Flags: `0x01` FLAG_PROOF
+(second AUTH_HELLO), `0x02` FLAG_ENCRYPTED (required post-auth).
+
+`FrameKind`: 1 AuthHello, 2 AuthChallenge, 3 AuthOk, 4 AuthErr, 5 Ping, 6 Pong, 7 RpcRequest, 8 RpcResponse,
+9 Push, 10 PairHello, 11 PairChallenge, 12 PairConfirm, 13 PairOk, 14 PairErr, 15 Media, 16 Stream.
+
+RPC: request `method:str | body` (stream_id = request id), response `status:u16 | body`, push (stream_id 0)
+`topic:str | body`. Status codes 200, 400, 403, 404, 409, 410, 413, 416, 500, 503, 507.
+
+### 6.2 Handshake and encryption (Protocol v3)
+
+- AUTH_HELLO `version(3) || cn[16] || client_pub[65] || role?`; AUTH_CHALLENGE `sn[16] || server_pub[65]`;
+  proofs `HMAC(secret, "conduit-v3-c2s"|"conduit-v3-s2c" || cn || sn || cpub || spub || role?)`;
+  AUTH_OK or AUTH_ERR(code).
+- `AuthErrorCode`: 1 BadVersion, 2 **BadProof** (keys differ -> Mac `ConnectionProblem::AuthRejected`),
+  3 Malformed, 4 Paused. A phone with no stored credentials closes the socket without a reply.
+- Optional role byte: Control 0 (absent = Control, byte-identical to pre-role v3), AdbBridge 1. Bound into both
+  proofs; any other value is rejected.
+- AEAD: HKDF-SHA256, salt `cn || sn`, IKM `session_key || ecdh_shared`, info `conduit-v3-aead-c2s` /
+  `-s2c`; ChaCha20-Poly1305, nonce `[0;4] || counter_le` per direction, header as AAD. Every new TCP connection
+  needs a new handshake (no session resumption); the pairing secret is long-lived.
+
+### 6.3 RPC methods (51) and push topics (15)
+
+- `sys.hello`, `sys.lan`, `sys.permissions`
+- `notif.list`, `notif.reply`, `notif.action`, `notif.dismiss`, `notif.clear`
+- `vfs.list`, `vfs.stat`, `vfs.read`, `vfs.write_open`, `vfs.write_chunk`, `vfs.write_commit`,
+  `vfs.write_abort`, `vfs.mkdir`, `vfs.rename`, `vfs.delete`, `vfs.storage_summary`, `media.query`,
+  `media.thumb`
+- `clip.set_text`, `clip.get_text`, `clip.set_image`, `clip.get_image`, `telemetry.get`, `media.control`,
+  `call.control`, `ring.start`, `ring.stop`, `theme.get`, `theme.set`
+- `apps.list`, `apps.icons`, `camera.sensors`, `camera.watch_orientation`
+- `handoff.set_screenshot_watch`, `handoff.read_shared`, `handoff.release_shared`, `handoff.open_url`,
+  `handoff.open_file`
+- `media.camera_start`, `media.camera_update`, `media.camera_stop`, `media.mirror_start`, `media.mirror_stop`,
+  `media.input`, `media.request_keyframe`
+- `adb.bridge.set_enabled`, `adb.bridge.arm`, `adb.bridge.disarm`
+
+Push topics: `notif.added`, `notif.updated`, `notif.removed`, `notif.listener`, `telemetry.battery`,
+`telemetry.media`, `telemetry.call`, `telemetry.ring`, `telemetry.theme`, `camera.orientation`,
+`handoff.screenshot`, `handoff.share`, `media.state`, `adb.bridge.state`. Pushes carry no sequence numbers; each
+feed de-duplicates on its own (notification signatures, clipboard digests).
+
+### 6.4 Phone listener, `swapSession` and `LanAccessGuard`
+
+- Port **27777**. `lanEnabled = isWirelessEnabled && peerId not blank` -> `bind(*:27777, backlog 8)`; otherwise
+  `bind(127.0.0.1:27777, backlog 2)` and non-loopback peers are closed at once. Bind failures retry every 1 s
+  (no backoff). NSD is synced only after a successful bind.
+- Pre-auth read timeout 3 s, post-auth 15 s. Thread per connection (`conduit-session`), one RPC worker per
+  Control session (queue 64); the reader answers PING inline; writes use a fair `ReentrantLock`.
+- **`swapSession`** (`CompanionService.kt` ~673): when a new **Control** session authenticates it replaces
+  `currentSession` and closes the previous one. A USB handshake therefore retires a live Wi-Fi session (and its
+  staged uploads: `CompanionSession.close()` -> `vfs.close()` discards unfinished `write_open`s). Bridge sessions
+  never call it (max 2; a third evicts the oldest). Consequence for any second client (e.g. `rtt_probe`): it
+  takes the phone's control session away from Conduit.app.
+- **`LanAccessGuard`**: allowed sources loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, fc00::/7, fe80::/10,
+  v4-mapped. Max 2 concurrent unauthenticated LAN sockets (loopback never throttled). **5 failed logins -> 30 s
+  lockout**, doubling per extra failure up to 15 min, 256 tracked IPs. **A successful authenticated LAN login
+  clears that IP's record**; `clear()` on credential change and unpair; a service restart resets it. A TCP
+  connect that is accepted and then closed before auth counts as a failure (hence `rtt_probe` caps raw probes at
+  3 between successful Wi-Fi logins). Refused/unanswered connects never reach the app.
+
+### 6.5 `adb forward` behaviour and the USB path
+
+- `adb forward tcp:27777 tcp:27777` makes the **Mac's adb server** listen on `127.0.0.1:27777`. When nothing
+  listens on the phone, the local connect still **succeeds** (1 ms) and the socket gets **EOF on the first read**
+  (~9 ms). Measured on the V2437 with an unused port. It is never `ECONNREFUSED` unless the forward itself is
+  missing. Any "is the companion up?" logic must treat early EOF/reset before AUTH_CHALLENGE as "not listening".
+- `StartingService` (state query + `am start-foreground-service`) costs **1.83-1.92 s** on every USB connect
+  (Phase 0). Dial + handshake over USB ~41 ms; over Wi-Fi 46 ms.
+- Unplug detection today comes from reader EOF (instant on this hardware), else the 10 s heartbeat (worst case
+  ~15 s), else the 10 s write timeout. There is no USB hot-plug watcher in Rust; Swift polls `adb devices -l` every
+  10 s only while on Wi-Fi (for scrcpy routing, not for the tunnel).
+
+### 6.6 `sys.lan` host selection (`NetworkAddressHelper.kt`, `LanStatusCodec.kt`, `CompanionService.lanStatusBody`)
+
+- Hosts are reported only while the LAN listener is up. Interfaces must be up, non-loopback; names starting with
+  `rmnet`, `ccmni`, `tun`, `tap`, `ppp`, `dummy`, `v4-` (CLAT), `clat`, `ipsec`, `lo` are always excluded.
+- USB tethering interfaces `rndis`, `usb`, `ncm` are excluded from `sys.lan` (they vanish on unplug).
+- Ranking: preferred interfaces `ap` (hotspot, e.g. `ap0`), `swlan`, `softap`, `wlan` with RFC 1918 first, then
+  other RFC 1918, then preferred link-local, then the rest. Max 4 hosts, IPv4 only, RFC 1918 / 169.254 only.
+- On the V2437 the Mobile Hotspot is **`ap0`** (10.20.30.175 in CP4-8, where there was no `wlan0`); shared
+  Wi-Fi is `wlan0`. The Mac validates every reported host again (`is_allowed_lan_ip`), and every candidate must
+  still pass the paired handshake.
+
+### 6.7 Paired-phone-only ADB (Arduino-safe) and Shizuku
+
+- Rule: see `CLAUDE.md` rule 2. Candidate filter = state `device`, `usb:` and `model:` present, not `host:port`,
+  not `127.0.0.1:` bridge, not `._adb-tls-connect._tcp`, valid serial characters; selection = pinned serial or
+  the single candidate where `pm path com.conduit.companion` succeeds.
+- Current code: `hooks.rs::android_usb_serials` (requires `model:`) and `resolve_phone_serial` (uses `pm path`
+  only when several candidates exist; with one candidate it returns it unverified). Swift
+  `AdbDeviceList.androidUsbSerials` (requires `model:`); `TunnelModel.probePhoneSerial` takes `.first`;
+  `AdbTarget.selector` / `streamingSelector` return `[]` when unknown, so `PairingController.runAdb` (line ~344)
+  and `PhoneAppLauncher` (line ~39) can run plain `adb`. Fixes are in plan Tasks 2/5/6 (section 10).
+- The probes already comply (`resolve_phone_serial` in `rtt_probe.rs`, `serial()` in `perf-baseline.sh`); an argv
+  trace through a logging wrapper (`CONDUIT_ADB`) showed 27 calls: 23 with `-s <phone>`, 4 host-only
+  `devices -l`, 0 naming the Arduino.
+- Shizuku needs adbd on 5555 (user's Termux script). Conduit never uses 5555; Wireless scrcpy arming replaces
+  it with a random high port, so remind the user to run `adb -s <phone> tcpip 5555` afterwards.
+- The bridge's local listener skips ports adb and scrcpy own: 5037, 5554-5585, 27183-27199.
+
+### 6.8 OriginOS 6 quirks (from `V2437-OriginOS6.md`)
+
+- No `android.software.freeform_window_management`; freeform exists only via `enable_freeform_support=1`. Per-
+  display freeform works with that flag alone (`set-display-windowing-mode -d <id> 5`).
+- With `force_desktop_mode_on_external_displays=1` (this phone's setting) every public virtual display gets
+  decorations and vivo's `SecondaryDisplayLauncher` crash-loops on many sizes, taking phone gesture navigation down
+  (CP2-1/2). PC Mode therefore runs `--no-vd-system-decorations` with the forced-desktop flag off for the session.
+- That flag also makes App Window displays freeform (P2c); fixed per display with mode 1 (G2c).
+- vivo's secondary home draws nothing; `keyevent 3` on a virtual display shows it and hides everything. Use the
+  Conduit desktop as home; Back = `input -d <id> keyevent 4`.
+- A standard fullscreen task on a freeform display gets a lavender maximized caption bar (CP3-1); the desktop is
+  started as a home task to avoid it.
+- Launching an app that is open elsewhere moves its task (P2b reuse): App Window -> PC Mode steals it, and the
+  Apps tab Phone button (`monkey`) brings it to the front on the App Window display instead of the phone.
+- `cmd display power-on` does not exist on Android 16; use `power-reset 0`. `power-off 0` sent within ~5 s of a
+  `power-reset 0`, or right after a display closes, does not hold.
+- H.265 fails at 3456x2234 (alignment); the planner aligns to 16 px. Encoder limit 3840x2160.
+- `show_ime_with_hard_keyboard=0` has no effect on scrcpy displays; the soft keyboard shows anyway (K6/K7).
+- `--display-ime-policy=hide` loses typed text (K3); use `local`.
+- OriginOS shifts a freeform window ~120 px when an intent brings it forward; every raise re-sends bounds.
+- Some apps draw their caption white on white (Airtel); Conduit's own window controls cover them.
+- Hotspot: no shell command starts a soft AP (`cmd tethering` unimplemented). Turning the phone's Wi-Fi client
+  on may stop the hotspot (unverified, so treated as dangerous).
+- The bundled scrcpy prints harmless `Could not open icon image` / `Could not load icon` / `Could not load
+  disconnected icon` lines; `ScrcpyLog` ignores them.
+- Pre-existing vivo multi-window settings (`mini_freeform_*`, `com.vivo.smartmultiwindow.*`) did not interfere.
+
+---
+
+## 7. Bug and known-issues register
+
+### 7.1 TOP PRIORITY: broken notifications on the V2437 (Android 16 / OriginOS 6)
+
+User-reported symptoms (user-provided):
+- **(A)** stale or old notifications appear on the Mac and stay out of sync with the phone's notification shade;
+- **(B)** messaging apps (WhatsApp, Telegram, Instagram) do not show their messages on the Mac.
+
+**Status 2026-12-06:** diagnosed on the V2437 and fixed; device results in
+`scripts/probes/results/V2437-OriginOS6.md` ("Notifications diagnosis and fixes", N1-N5). B-1 (WhatsApp redacted)
+fixed in `66ce123`; Telegram/Instagram were blocked by phone settings, not Conduit. Stale Alerts (A-2/A-3), quiet
+rows (A-4, wire flag bit 3 `silent`) and the `MainActivity` `RejectedExecutionException` crash fixed in the
+working tree. A-1 (OriginOS unbinding the listener) was not observed. Still open: earlier `MessagingStyle` messages
+do not reach the Mac (B-2), rebind after `onListenerDisconnected`, `Notification.when` (A-5).
+The trace below is the original 2026-12-05 read-only analysis.
+
+**Pipeline, end to end**
+
+1. **Manifest** (`android/app/src/main/AndroidManifest.xml` 163-171): `NotificationRelayService`,
+   `BIND_NOTIFICATION_LISTENER_SERVICE`, intent filter `android.service.notification.NotificationListenerService`,
+   **no** `default_filter_types` / `disabled_filter_types` meta-data. `POST_NOTIFICATIONS` declared (line 18).
+2. **Listener** (`android/app/src/main/java/com/conduit/companion/NotificationRelayService.kt`):
+   - `activeKeys` in-memory set (26). `onListenerConnected` (29-35) clears and re-seeds it from
+     `activeNotifications`, sets `bound`, dispatches `ListenerState(true)`. `onListenerDisconnected` (37-42) clears
+     it and dispatches `ListenerState(false)`.
+   - `onNotificationPosted` (50-60): non-relayable -> `Removed` only if the key was known; else `Added` if new key,
+     `Updated` otherwise. `onNotificationRemoved` (62-65): 1-arg overload only, `Removed` only if known. No
+     `onNotificationRankingUpdate`, no `RankingMap` use.
+   - Filter `NotificationFilter.shouldRelay` (`NotificationModel.kt` 89-95): drops group summaries
+     (`FLAG_GROUP_SUMMARY = 0x200`, line 90), Conduit's own service row, and empty/oversized keys. Other apps'
+     ongoing / foreground-service / media rows are relayed (flagged).
+   - Text (`toRecord`, lines 76-77): `EXTRA_TITLE_BIG ?: EXTRA_TITLE` and `EXTRA_BIG_TEXT ?: EXTRA_TEXT` only.
+     **No `MessagingStyle` / `EXTRA_MESSAGES` / `EXTRA_TEXT_LINES` / `EXTRA_CONVERSATION_TITLE` /
+     `EXTRA_SUMMARY_TEXT` / `InboxStyle` handling.** Time = `sbn.postTime`, not `Notification.when`.
+   - Sensitivity (`NotificationModel.kt` 102-103): `visibility == VISIBILITY_SECRET || (visibility ==
+     VISIBILITY_PRIVATE && hasPublicVersion)`. `VISIBILITY_PRIVATE` (0) is Android's default.
+   - `snapshot()` (111-122): relayable rows sorted by `postTime` desc, capped at `MAX_LIST_LEN` 256; returns
+     `(bound, [])` on `SecurityException` or null. `RelayBackend.svc()` (209) returns null while unbound, so
+     `notif.list` answers `(false, [])`.
+   - Rebind: `requestRebindIfNeeded` (199-203) only from `CompanionService.onStartCommand` (~259) and
+     `MainActivity.onResume` (~126). Nothing rebinds after `onListenerDisconnected`.
+   - Push: single-thread executor -> `CompanionService.pushNotification` (~940) ->
+     `currentSession?.pushNotification(event) ?: false`. With no session the event is dropped (but `activeKeys`
+     already changed).
+3. **Protocol** (`crates/conduit-protocol/src/notif.rs`): record = key, package, app_label, id, tag,
+   post_time_ms, is_ongoing, is_sensitive, is_media, title (≤1024), text (≤4096), actions (≤16); list ≤256;
+   golden `testdata/notification_record.hex`.
+4. **Rust tracker/feed** (`crates/conduit-transport/src/notifications/`):
+   - `tracker.rs`: signature `package|id|tag` (key, user and time ignored), LRU 1024. `begin_session` unprimes.
+     `apply_snapshot` ignores unbound snapshots; otherwise replaces signatures and primes. Toast only when primed,
+     not ongoing, not media, and either `Added` of a new signature or a title+text fingerprint change (79-84).
+     `Updated` for an unseen signature is silent. `ListenerState` unprimes.
+   - `feed.rs`: resync on every Active, on `ListenerState{bound:true}` and on broadcast lag (channel 256).
+     **`if let Ok(snap) = handle.notif_list().await` (line 25): a failed resync is ignored, never retried, and
+     nothing is sent to Swift.** On disconnect it only unprimes.
+   - `sensitive.rs` 63-74: redacted when `record.is_sensitive` or (Hide Sensitive Apps and a banking/wallet/
+     authenticator/password-manager package). Messaging apps are not in that list.
+5. **FFI** (`crates/conduit-ffi/src/lib.rs`): `NotificationItem` (197-209: key, package, app_label,
+   post_time_ms, is_ongoing, is_sensitive, redacted, title, text, otp, actions; id/tag/is_media dropped),
+   `NotificationEvent` Toast/Changed/Removed{key}/Synced/ListenerChanged (251-259),
+   `subscribe_notifications` (545-564), `list_notifications` (567-570).
+6. **macOS**: `macos/Conduit/NotificationStore.swift` keeps `active: [String: NotificationItem]` keyed by
+   `sbn.key` (memory only). Toast/Changed upsert (83-87), Removed deletes + dismisses the toast (88-90), **Synced
+   replaces the dictionary only when the listener is bound (91-97); ListenerChanged only sets `listenerBound`
+   (98-100); nothing clears `active` on disconnect.** `UI/AlertsView.swift` sorts by `postTimeMs` (11-16) and
+   renders `active` whatever the tunnel state (146-170); redacted rows show "Hidden for privacy" (225-230).
+   `UI/HomeView.swift` recent alerts (666-690, `sortedAlerts` 877-882) and
+   `UI/PcMode/NotificationsPopoverView.swift` read the same store. Toasts: `FloatingToastController.swift`
+   (max 4, updated in place by key). **`UNUserNotificationCenter` is not used anywhere** in `macos/` (by rule).
+
+**Ranked causes**
+
+Bug A (stale rows):
+1. CONFIRMED BY CODE: while the phone listener is unbound, the Mac list freezes (Synced with
+   `listenerBound=false` and `ListenerChanged(false)` leave `active`; the phone sends nothing and has no rebind
+   after `onListenerDisconnected`). OriginOS unbinding/killing the listener would produce exactly this
+   (hypothesis to confirm on device).
+2. CONFIRMED BY CODE: rows survive disconnects. Removals that happen while the Mac is offline stay until a
+   successful bound resync.
+3. CONFIRMED BY CODE: a failed `notif.list` is never retried (`feed.rs:25`), leaving rows stale and the tracker
+   unprimed (every later event silent).
+4. CONFIRMED that ranking is ignored / HYPOTHESIS that it explains A: the Mac shows ongoing, silent,
+   minimised or OEM-folded rows the OriginOS shade hides.
+5. CONFIRMED BY CODE: the Mac sorts and shows `postTime`, not `Notification.when` (what the shade shows).
+6. HYPOTHESIS (low): vivo App Clone (user 999): the tracker signature drops the user id.
+7. REFUTED: "Synced merges instead of replacing", "Mac keyed by `package|id|tag`".
+
+Bug B (messaging apps):
+1. CONFIRMED rule / HYPOTHESIS trigger: `VISIBILITY_PRIVATE` + `publicVersion` (common for messaging apps) marks
+   the row sensitive, and phone-marked sensitive is **always** redacted -> "Hidden for privacy", even with Hide
+   Sensitive Apps off.
+2. CONFIRMED BY CODE: no `MessagingStyle` extraction; content in `EXTRA_MESSAGES` / `EXTRA_TEXT_LINES` never
+   reaches the Mac (body empty or a generic "N new messages").
+3. CONFIRMED rule / HYPOTHESIS trigger: a new message that changes only `EXTRA_MESSAGES` keeps the same
+   title+text fingerprint, so it never toasts.
+4. HYPOTHESIS: content only in a group summary (always dropped) with no relayable child.
+5. CONFIRMED BY CODE: unprimed tracker = silent (see A-3); an empty bound snapshot primes nothing useful.
+6. HYPOTHESIS: Settings > Notification read, reply & control > Conduit excludes "Conversations" or specific apps
+   (no listener filter meta-data is declared, but the user/OEM can narrow it).
+7. HYPOTHESIS (low): Android 15+ OTP redaction for untrusted listeners.
+
+**Read-only diagnostics (always `adb -s <phone serial>`; never print notification text; never `--noredact`)**
+
+```sh
+P=$CONDUIT_PHONE_SERIAL
+adb -s $P shell settings get secure enabled_notification_listeners
+adb -s $P shell dumpsys activity services com.conduit.companion | grep -E "ServiceRecord|NotificationRelayService|app=|createTime|restartCount|crashCount|bindings"
+adb -s $P shell dumpsys activity exit-info com.conduit.companion | grep -E "timestamp|reason|description|importance" | head -40
+adb -s $P shell am get-standby-bucket com.conduit.companion
+adb -s $P shell cmd appops get com.conduit.companion RUN_ANY_IN_BACKGROUND
+adb -s $P shell cmd notification list | awk -F'|' '{print $2}' | sort | uniq -c      # live rows per package only
+```
+
+For per-row flags of the three messaging apps, filter `dumpsys notification` down to the `NotificationRecord(`
+header (pkg, flags, `vis=`, `publicVersion`, `groupKey`) and extra **key names and lengths only**, masking `tag=`
+and `key=`. Test the filter with `| head` first and confirm no free text passes. Look for flag bit 0x200 (group
+summary, B-4), `vis=PRIVATE` + `publicVersion` (B-1), `android.template=...MessagingStyle` and `android.messages`
+present with `android.text` missing/short (B-2). Mac-side check: go offline, clear a phone notification, reconnect;
+if it stays in Alerts, the resync failed (A-3).
+
+**Fix direction (proposal; not approved or implemented)**
+- Phone: extract `MessagingStyle` (conversation title, last N `sender: text` messages), `EXTRA_TEXT_LINES` and
+  summary text through a pure, JVM-testable function over the extras; use `Notification.when`; reconsider the
+  `PRIVATE + publicVersion` sensitivity rule (honour the user's lock-screen setting instead of always redacting);
+  call `requestRebind` after `onListenerDisconnected` with backoff; consider a summary row when no child is
+  relayable; optionally consult `RankingMap` to hide what the shade hides.
+- Rust: retry a failed resync with backoff and emit a "stale" event; fold message count / `when` into the
+  fingerprint so new messages toast.
+- Mac: mark or clear `active` on disconnect and on `ListenerChanged(false)`; show a "not live" state in Alerts;
+  add `NotificationStore` tests (none exist today).
+- Tests: Kotlin fixtures for MessagingStyle / InboxStyle / group summaries / public versions; Rust tracker
+  tests for failed resync and fingerprint changes. Every test and log must stay content-free.
+
+### 7.2 Deferred Checkpoint 4 open issues
+
+1. **Closing an App Window can undo the Mirror-only "Toggle Phone Screen Off".** With an App Window as the only
+   virtual display, closing it turned display 0 back on in 1 of 2 rounds; `power-off 0` within ~5 s of a
+   `power-reset 0` or right after a display closes does not hold (CP4-6). PC Mode's Keep Phone Screen Off is not
+   affected (a PC Mode display keeps running).
+2. **App Windows vs PC Mode and the Phone button (task stealing).** Launching an app on the PC Mode display while
+   it is in an App Window moves its task to PC Mode and the App Window shows vivo's blank home; the Apps tab Phone
+   button (`monkey`) brings the task forward on the App Window display instead of the phone screen (P2b reuse,
+   CP4-5).
+3. Not checked: which window plays audio when an App Window opens while Mirror runs.
+
+### 7.3 Phase 0 unresolved Wi-Fi anomalies
+
+- **1 GiB Wi-Fi upload dropped** with `upload: not connected` after ~427-431 s (session ended at probe time
+  t=+704.7 s), Mac on the phone's hotspot, phone screen asleep. Idle Wi-Fi RTT p95 was 90.75 ms (power-save
+  signature). Likely a ≥10 s stall hitting the Mac's 10 s per-frame write timeout or 10 s liveness timeout; uploads
+  cannot resume. Root cause not proven.
+- **Failover then looped**: `EnsuringForward` (~25 ms, NoPhone) -> `Connecting` -> `Reconnecting` ~130 ms later,
+  never `Handshaking`, i.e. the TCP connect failed fast (refusal/unreachable, not the 2 s timeout), yet `nc` and a
+  relaunched Conduit.app connected to 10.20.30.175:27777 shortly after. Hypotheses: phone listener rebinding
+  after unplug (`acceptLoop` 1 s retries), OriginOS background network restriction while screen-off and unplugged,
+  or (less likely) Local Network privacy for the Terminal-launched probe.
+- The instrumented `perf-baseline.sh mini` (256 MiB Wi-Fi upload+download, 5 failover cycles: 3 screen on, 2
+  screen off, errno-level TCP probes, phone state snapshots, bytes-at-failure) is built and verified but blocked by
+  the pairing mismatch (section 8.3).
+
+### 7.4 Other bugs, caveats and gaps found in the audit
+
+| # | Issue | Where | Status |
+|---|---|---|---|
+| 1 | Auto mode never upgrades Wi-Fi -> USB on replug | `manager.rs` `active()` (`ModeChanged` only re-routes when the route is disallowed) | plan Phase 1 |
+| 2 | Plain-`adb` fallback when no serial is known | `AdbTarget.selector` / `streamingSelector`, `PairingController.runAdb` (~344), `PhoneAppLauncher` (~39) | plan Task 6 |
+| 3 | `resolve_phone_serial` returns a single `model:` candidate without `pm path`; Swift `probePhoneSerial` takes `.first` | `hooks.rs` ~97, `TunnelModel.swift` | plan Tasks 2/5/6 |
+| 4 | API 29 All Files mismatch: UI says granted below Android 11 (`ui/CompanionStatus.kt:79`) while the backend denies (`AndroidVfsBackend.kt:383`) | Android | plan Task 15 |
+| 5 | Keychain prompt on the first Release launch even with the "Conduit Local Dev" identity (`SecurityAgent` stayed up, no tunnel until answered); the app also reads the Keychain twice at launch, once synchronously on main (`TunnelModel.connect`) | `SessionSecretStore.swift`, `AppDelegate.connectIfPaired`, `TunnelModel.swift:110` | plan Tasks 7/13 |
+| 6 | `MainActivity` lingers: with the UI alive the process held 76.5 MB Graphics, ~20 UI/GPU threads, and its 1 s status poller (`conduit-ui-status`) had 37.7 s CPU, >20x the RPC thread; 59 threads persisted after the activity was destroyed | `MainActivity.kt` (`REFRESH_MS` 1000), `ui/CompanionApp.kt` (hidden tabs stay composed), `PulseDot` 120 Hz | plan Task 15 + re-measure |
+| 7 | Network callbacks rebind the server socket and re-register NSD even with Wireless Mode off; bind retries every 1 s with no backoff | `CompanionService.kt` 370-376, 618-674 | plan Task 7 |
+| 8 | Notifications are built and dispatched with no Mac attached; no coalescing of progress updates | `NotificationRelayService.kt` 50-60 | plan Tasks 7/14 |
+| 9 | `call.refresh()` emits a call push on every `onStartCommand`; `artwork()` never recycles the scaled bitmap | `TelemetryBridge.kt` | plan Task 7 |
+| 10 | Whole-app SwiftUI invalidation from every `onChange` (latency ping every 15 s, battery, media, icon batches); `routeMedium` calls `SCNetworkInterfaceCopyAll` from view bodies; Settings re-filters 819 themes per pass | `AppDelegate.storeDidChange`, `TunnelModel.swift`, `ThemeStudioCard.swift` 286-296 | plan Tasks 7/11/12 |
+| 11 | Closing the Workspace keeps the SwiftUI tree (`isReleasedWhenClosed = false`) and unbounded caches (`AppCatalogStore.icons`, `PixelThemeStore.paletteCache`) | macOS | plan Task 12 |
+| 12 | Each AEAD frame allocates and copies 3-4 times on both sides; uploads, WebDAV PUT and share downloads are serial | `aead.rs`, `io.rs`, `transfer.rs`, `dav.rs`, `share.rs`; `AeadSession.kt` | plan Phases 2/4 |
+| 13 | `CachingVfs.dirs` unbounded | `conduit-vfs/src/cache.rs` | plan Task 10 |
+| 14 | `uniffi` `cli` feature compiled into the library | `crates/conduit-ffi/Cargo.toml` | plan Task 10 |
+| 15 | Xcode project has no test targets; `test-all.sh` never runs `swift test` | `project.yml`, `scripts/test-all.sh` | open (run `swift test` manually) |
+| 16 | `perf-baseline.sh` creates an empty `results/perf-<ts>/` folder on every invocation, including `route` / `phone` / usage errors (5 such folders exist) | `scripts/probes/perf-baseline.sh` (mkdir at top) | open, probe-only |
+| 17 | Stale doc comment: numbered candidate list omits `sys.lan` | `macos/Conduit/Helpers/LanEndpointHelpers.swift` 85-92 | open |
+| 18 | README is Slice 1-3.5 era (see section 1) | `README.md` | open |
+| 19 | Untested live: unplug with the screen off over RNDIS; a real unplug's "Device disconnected" message for App Windows; `task resizeable` on a truly non-resizable app; hotspot Quick Settings guard pressed live (unit tests only); right-click forwarding beyond Brave/Firefox | `V2437-OriginOS6.md` | open |
+| 20 | `build-scrcpy.sh` clones from GitHub at build time (the only network use; build-time, not runtime) | `scripts/build-scrcpy.sh` | accepted |
+| 21 | `MediaQueue`/FFI listener callbacks run on the 2-thread `conduit-net` runtime; a slow Swift listener can tie up a worker (media uses its own thread) | `conduit-ffi` | considered, not planned |
+| 22 | Phone dismissal reasons and `Notification.when` unused (see 7.1) | Android | with 7.1 |
+
+---
+
+## 8. Checkpoint history and exact current state
+
+### 8.1 Commit history (`git log`, oldest first)
+
+| Commit | Date | Subject |
+|---|---|---|
+| `111bd2e` | 2026-11-29 | Slice 1: binary protocol, persistent tunnel, UniFFI bridge, companion skeleton |
+| `596773f` | 2026-11-29 | Slice 2: verified notification push pipeline, Rust tracker, floating toasts |
+| `ed1f710` | 2026-11-29 | Slice 3: zero-copy VFS, MediaStore, loopback WebDAV Class 2 mount |
+| `1cac460` | 2026-11-29 | Slice 3.5: NetFS Basic Auth mount at /Volumes, fix 90s webdavfs quota deadlock |
+| `5bcd194` | 2026-11-29 | Slice 4: Super Clipboard, live telemetry, media/call/ring controls |
+| `7c6e023` | 2026-11-29 | Slice 4.5: automated duplex clipboard sync via UID 2000 watcher and echo guard |
+| `37e17dd` | 2026-11-30 | Slice 5: app catalog, upright camera preview, and scrcpy sessions |
+| `2e74ef6` | 2026-11-30 | Checkpoint: Slice 6 baseline + Antigravity fixes (`master` tip) |
+| `925730a` | 2026-12-01 | Slice 7.1-7.2: instant screenshot and photo handoff |
+| `11bfbbe` | 2026-12-02 | Slice 7.3: mandatory post-auth ChaCha20-Poly1305 AEAD wire encryption |
+| `20baa20` | 2026-12-02 | Slice 7.4: Protocol v3 P-256 PFS handshake, out-of-band pairing, and Keychain/Keystore storage |
+| `e23cf82` | 2026-12-02 | Slice 7.5: hotspot-ready encrypted Wi-Fi tunnel, QR pairing, and Camera2 fix |
+| `328ae19`, `fc0ab47` | 2026-12-02 | UI: PixelOS Material 3 Expressive workspace checkpoint (x2) |
+| `d10a561` | 2026-12-03 | Slice 7.6: wireless camera/mirror, share handoff, and connectivity fixes |
+| `b892ce6` | 2026-12-03 | Android: PixelOS companion UI, Match Mac theme, smooth 120 Hz motion |
+| `66b3e15` | 2026-12-03 | Android: fix Send clipboard crash; Disconnect and Conduit off now stick |
+| `bacabf0` | 2026-12-03 | Slice 8.1: session roles and lossless streams for the encrypted ADB bridge |
+| `8b7854d` | 2026-12-03 | Slice 8.2: Android ADB bridge service, bridge control calls, and hello capabilities (cargo 295, gradle 265/variant) |
+| `bd2a86e` | 2026-12-03 | Slice 8.3: Wireless scrcpy on macOS over the encrypted ADB bridge, signed launches (cargo 307, gradle 265) |
+| `5c2cf9d` | 2026-12-03 | Slice 8.4: cable-free clipboard sync, phone kill switch, and reboot-aware re-arming (cargo 316, gradle 270) |
+| `b8ad067` | 2026-12-03 | Stop tracking android/hidden-stubs build output (gradle 270/variant) |
+| `2425d71` | 2026-12-03 | Task 1: PC Mode / App Windows probes on V2437 (Android 16 / OriginOS 6) |
+| `f133b4a` | 2026-12-04 | Checkpoint 3: DeX-grade PC Mode desktop, taskbar, tiling and Quick Settings (Tasks 2-11; carries the uncommitted Checkpoint 2; swift 143, gradle 299) |
+| `d3fc725` | 2026-12-04 | Feature 1: Keyboard Shortcuts system, in-place Settings editor and keyboard navigation |
+| `2fb0bde` | 2026-12-04 | Feature 2: Phone Camera Recording with graceful finalization, recording panel and shortcut |
+| `a226d77` | 2026-12-04 | **Checkpoint 4**: App Windows parity (Task 12), cross-mode coexistence (Task 13), hotspot `sys.lan` fix, Wi-Fi bridge verification (Task 14) |
+
+The PC Mode plan's tasks are numbered separately from the optimization plan in section 10: PC Mode Task 1 =
+probes, Tasks 2-11 = Checkpoints 2-3, Tasks 12-14 = Checkpoint 4.
+
+### 8.2 Verified state at `a226d77` (2026-12-05, this audit)
+
+| Gate | Command | Result |
+|---|---|---|
+| Rust | `cargo test --workspace` | **325 passed**, 0 failed, 27 test binaries (unit, integration, doc-tests) |
+| Probe | `cargo test -p conduit-ffi --example rtt_probe` | 4 passed (not part of `--workspace`) |
+| Swift | `swift test --package-path macos` | **268 passed**: 191 Swift Testing in 36 suites + 77 XCTest (ConduitScrcpyTests 50, ConduitHelpersTests 27) |
+| Android | `./gradlew test` | **306 passed per variant** (debug, release, optimized), 0 failures |
+| Release app | `bash scripts/run-macos.sh --release` (2026-12-04) | built, signed "Conduit Local Dev", launched |
+| Optimized APK | `./gradlew assembleOptimized` + `adb -s <phone> install -r` (2026-12-04) | installed over debug, pairing kept |
+
+### 8.3 Working tree and pairing state
+
+Uncommitted (all Phase 0 probe work; no app source changed since `a226d77`):
+- `crates/conduit-ffi/examples/rtt_probe.rs` (new, 1503 lines)
+- `scripts/probes/perf-baseline.sh` (new)
+- `docs/perf/baseline-2026-12-05.md` (new)
+- `scripts/probes/results/perf-20261205-{042108,042502,052258,065628,123751,123842,123906,131432,152658}/`
+  (only `052258` and `123906` hold real data; the rest are empty or aborted)
+- This audit added `CLAUDE.md`, `AGENTS.md`, `docs/HANDOFF.md` and the `.gitignore` line for the git-ignored
+  `CLAUDE.local.md`.
+
+**Pairing is broken (2026-12-05).** `rtt_probe --auth-check` gets `AuthErr` 2 `BadProof` from the V2437, and
+Conduit.app logs `connection problem: authRejected`. The Mac's Keychain item was rewritten at 2026-12-05 11:00:44
+IST by a pairing (Bonjour browser restart 14 ms later) and now holds a peer id whose advert resolves to a different
+Android device on the network; the V2437 still advertises the peer id it had on 2026-12-04 (CP4-8). Details and the
+exact identifiers are in `CLAUDE.local.md` and `docs/perf/baseline-2026-12-05.md`. Fix: re-pair the V2437 via QR,
+then `rtt_probe --pairing-check` (expect `verdict=match`) and `--auth-check` (expect `outcome=accepted`).
+
+---
+
+## 9. Phase 0 baselines (Release builds; full tables in `docs/perf/baseline-2026-12-05.md`)
+
+Setup: Apple M4 / 16 GB Mac; V2437 on Android 16 / OriginOS 6; commit `a226d77`; Release app with universal
+release FFI; `optimized` APK. Raw data: `scripts/probes/results/perf-20261205-052258/` and `-123906/`.
+
+**Sizes**
+
+| Item | Value |
+|---|---|
+| `Conduit.app` (Release) | 34.3 MiB; main binary 18.4 MiB; no debug dylibs |
+| `macos/Libs/libconduit_ffi.a` | 183.8 MiB universal release (was a 315 MB arm64 **debug** build before Phase 0) |
+| `libconduit_ffi.a` per arch / `.dylib` per arch | 91.8 / 92.0 MiB; 3.2 MiB |
+| APK `optimized` / `debug` | 4.8 MiB (5,035,332 B) / 33.7 MiB. Inside the optimized APK: `classes.dex` 3.25 MB, `resources.arsc` 1.10 MB, two fonts 0.33 MB, `libandroidx.graphics.path.so` ~10 KB per ABI |
+
+**macOS app, one process (pid 64880), 60 s settle + 6 x 5 s samples**
+
+| Scenario | Footprint (peak) | RSS | CPU | Idle wakeups/s | Threads |
+|---|---|---|---|---|---|
+| A USB, Workspace closed, fresh | 35.2 MB (60.3) | 116.9 MiB | 0.07% | 2.3 | 10 |
+| B USB, Home | 78.5 MB (136.4) | 180.8 MiB | 0.75% | 2.2 | 11 |
+| C USB, Apps | 86.6 MB (146.2) | 190.9 MiB | 0.42% | 2.6 | 10 |
+| D USB, Files | 108.6 MB (177.4) | 218.7 MiB | 0.43% | 2.1 | 9 |
+| E USB, Settings | 148.2 MB (233.1) | 278.5 MiB | 2.13% | 5.0 | 10 |
+| F USB, PC Mode | 124.0 MB (233.1) | 284.5 MiB | 0.78% | 3.5 | 10 |
+| G Wi-Fi, Workspace closed (after A-F) | 117.2 MB (233.1) | 287.8 MiB | 0.32% | 2.4 | 10 |
+
+Findings: Settings is the most expensive screen because every invalidation re-filters 819 themes, re-reads
+`routeBadge` (`SCNetworkInterfaceCopyAll`) and `peerDescription` (sync FFI), and commits many layers (CoreAnimation
+176 KB -> 8.4 MB). PC Mode's streaming cost is in `scrcpy-conduit`, which was not sampled. At G, 55 MB of the 88 MB
+`Malloc Small` is reclaimable; about 17 MB over a fresh launch is genuinely retained (hosting tree + caches).
+Replug at G: the app stayed on Wi-Fi for 60 s (expected).
+
+**Android companion**
+
+| State | Total PSS | Graphics | Native | Java | CPU | Threads |
+|---|---|---|---|---|---|---|
+| UI-inflated (`MainActivity` alive, screen asleep, Mac on USB) | 151,328 KB (147.8 MiB) | 76,508 KB | 22,972 KB | 8,940 KB | 0.967% (58 ticks/60 s) | 52 |
+| Service-only (activity destroyed, screen off, no Mac session: pairing broken) | 67.9 MiB | 0.5 MiB | 10.3 MiB | 7.2 MiB | 0.367% (11 ticks/30 s) | 59 |
+| Reference (2026-12-04 dry run: no Mac, no UI) | 13.0 MiB | 0 | 0.8 MiB | 0.4 MiB | 0 ticks/10 s | 17 |
+
+UI-inflated also: RSS 168 MB (high-water mark 458 MB, lifetime), Code 6,488 KB, 0 held wake locks, 0 alarms,
+0 jobs, `CompanionService` foreground `connectedDevice`. Frame stats were invalid (screen asleep). A cold UI
+launch earlier: 15 frames, 20% janky, p50 93 ms. Still needed: service-only **with** a live Mac session.
+
+**Transport (`rtt_probe`, Conduit.app quit)**
+
+| Metric | Value |
+|---|---|
+| Cold connect to Active (USB) | 1911 ms, of which 1833 ms `StartingService`; dial + handshake 41 ms |
+| USB reconnect | 1938 ms (1918 ms `StartingService`) |
+| Mode switch to Wi-Fi (Disconnected -> Active) | 46 ms |
+| Ping idle, USB | p50 5.27 / p95 7.12 / max 20.27 ms |
+| Ping idle, Wi-Fi (phone hotspot) | p50 11.48 / p95 90.75 / max 96.99 ms |
+| 1 GiB upload, USB | 106.6 s, 9.61 MiB/s; ping p50 10.12 / p95 23.11 / max 77.55 ms |
+| 1 GiB download, USB | 40.0 s, 25.58 MiB/s; ping p50 24.52 / p95 39.35 / max 42.80 ms |
+| Verify | byte-identical |
+| 1 GiB upload / download, Wi-Fi | ABORTED (7.3) / not run |
+| Unplug detection | 0 ms (reader EOF at the same instant adb saw the device go) |
+| Unplug -> Wi-Fi Active | never reached (ABORTED, 7.3) |
+| Replug -> USB | INVALID as a baseline (promotion happened only because Wi-Fi kept failing) |
+
+Upload vs download: ~26 ms per 256 KiB chunk with one chunk in flight -> pipelining (Task 9) is the main upload win.
+
+---
+
+## 10. Approved optimization and USB Auto-Upgrade plan
+
+Approved by the user on 2026-12-05. Execute one phase per clean, verified commit, after the notification fixes
+(section 12). Phase 0 (Task 1) is done except the mini pass. Every phase must pass the four gates and be re-measured
+with the probes on Release builds.
+
+### 10.1 Locked decisions
+
+1. **`SDL_MAC_BACKGROUND_APP`**: keep `ScrcpySessionManager` removing it; update the workspace rule to match
+   (done in `CLAUDE.md` / `AGENTS.md`; `.kiro/steering/swift.md` still says `=1`, see section 13).
+2. **Defer the USB upgrade while busy**: never interrupt active bridge streams (PC Mode, App Windows, Mirror over
+   the bridge), wireless H.264, or transfers.
+3. **"Conduit Local Dev" certificate script**: add a one-time, offline script that creates the self-signed
+   identity in the login Keychain (Task 13). An identity with that name already exists on this Mac.
+
+### 10.2 Amendments (all approved)
+
+- **A1, Task 5 busy gate:** an explicit `active_transfers` refcount (RAII `TransferGuard`) held from transfer
+  start through final commit/rename for VFS uploads and downloads (`conduit-vfs/src/transfer.rs`, including
+  `.conduit-part` rename and `sync_all`), share transfers (`conduit-ffi/src/share.rs`), WebDAV PUT (first body
+  read through `write_commit`, `dav.rs` 548-610) and WebDAV GET. `pending.is_empty()` alone can be true between
+  chunks and let `swapSession` discard a staged upload.
+- **A2, Task 12 workspace teardown:** keep the last section and search state in a long-lived model
+  (`WorkspaceCommands` / `AppEnvironment`); after releasing the `NSHostingController`, verify ⌘1-⌘6, ⌘, and ⌘F
+  land on the right section / focus the search field, and a plain reopen restores the last section.
+- **A3, Task 13 `ScrcpyRouteTuning`:** keep the 8 Mbit/s cap and ≥50 ms video buffer on all bridge streams;
+  apply max size 1600 to **Mirror only**; never shrink PC Mode's virtual display geometry or cap Camera Recording
+  resolution.
+- **A4, Task 16 font subsetting:** the subsetter must find icon references in Kotlin automatically (or read one
+  shared icon list) and fail if a referenced icon is missing.
+- **A5, Task 5 preflight (corrected 2026-12-05):** on a Wi-Fi -> USB upgrade run `ensure_forward`
+  (`adb -s <phone> forward tcp:27777 tcp:27777`), **skip `start_service`** and dial `127.0.0.1:27777` directly
+  (the live Wi-Fi session proves the service runs and already passed the Off/Paused check). Fall back to
+  `start_service` + one more dial **only on EOF/reset before AUTH_CHALLENGE** (what `adb forward` does when nothing
+  listens) **or a local `ECONNREFUSED`** (forward missing). `AuthErr` (BadProof/Paused), timeouts and post-challenge
+  failures keep Wi-Fi with upgrade backoff. Cold connects keep `start_service`. Keeps replug ≤3 s (1.5 s debounce
+  + ~0.1 s).
+- **A6, Tasks 2/5/6 paired-phone-only ADB:** presence and every hook use one resolved serial (section 6.7).
+  `usb_watch.rs` reports only that serial (`adb -s <s> wait-for-usb-device` / `wait-for-usb-disconnect`, or
+  `track-devices -l` filtered to it); re-resolve with `pm path` only when a new `model:` candidate appears;
+  `hooks.rs` caches the serial for the session; `AdbTarget.shared.serial` comes from the Rust watcher via
+  `subscribe_usb_presence`; callers skip adb ("phone not on USB") instead of running plain `adb` when no serial is
+  known. Tests use a V2437 + Arduino fixture in `hooks.rs`, `usb_watch.rs` and `AdbDeviceListTests`.
+
+### 10.3 Corrections found in this audit (apply when executing)
+
+- **Task 13 is partly implemented already.** `ScrcpyConfig.tunedForBridge()` (ScrcpyConfig.swift ~452-467,
+  called from `ScrcpySessionManager.swift` 298-299 for bridge serials) applies `ScrcpyWifiTuning.bridge`
+  (`--keyboard=uhid --video-buffer=50 --audio-buffer=80`), switches an untouched Balanced **Mirror** to the
+  `wifi` preset (1600 px, 6 Mbit/s), and caps **PC Mode** at `ScrcpyDesktopOptions.bridgeBitRate` = 8 Mbit/s
+  (tested: `testBridgePcModeKeepsOneKeyboardAndCapsBitRate`). PC Mode's `--video-buffer` is `max(100, tuning)`.
+  An earlier plan note said the cap existed only in a comment; that was wrong. Remaining gap for A3: user-picked
+  Mirror bit rates and Camera on the bridge are not capped at 8 Mbit/s. Re-audit before writing new code.
+- **Task 16's font is already subset.** `scripts/build-android-symbols.py` subsets
+  `material_symbols_rounded.ttf` (152,960 B) from a hard-coded 69-name `ICONS` list and generates
+  `PixelIconCodepoints.kt`. A4 means extending this script (scan Kotlin for `PixelSymbols`/codepoint use, or share
+  one list), not adding `subset-android-icons.py`. The APK is dominated by `classes.dex` (3.25 MB) and
+  `resources.arsc` (1.10 MB); fonts are 0.33 MB and native libs ~10 KB per ABI, so the "≤3.5 MB" APK estimate rests
+  on `isShrinkResources` and R8, not on fonts or ABI filters. Re-estimate after measuring.
+- The Xcode scheme has no tests; the Swift gate is `swift test --package-path macos`.
+
+### 10.4 Phase 1: USB Auto-Upgrade + zero-risk quick wins (Tasks 2-7)
+
+Files: `crates/conduit-transport/src/{usb_watch.rs (new), manager.rs, hooks.rs, bridge.rs, notifications/feed.rs,
+handoff.rs, apps_camera.rs, telemetry.rs, lib.rs}`, `crates/conduit-vfs/src/transfer.rs`,
+`crates/conduit-webdav/src/dav.rs`, `crates/conduit-ffi/src/{lib.rs, media.rs, share.rs}`,
+`macos/Conduit/{TunnelModel,AppDelegate,AdbTarget,PairingController,PhoneAppLauncher}.swift`, Android
+`CompanionService.kt`, `NotificationRelayService.kt`, `TelemetryBridge.kt`.
+
+Upgrade state machine: ActiveLan -> (USB present ≥1.5 s, Auto, not busy, hold-down expired) Preflight
+(spawned; A5) -> Quiesce (stop pulling `cmd_rx`, wait for no pending calls **and** `active_transfers == 0`, cap
+3 s, else retry later) -> Handshake (5 s; Wi-Fi stays alive: 10 s ping timeout, phone 15 s read timeout; failure
+keeps Wi-Fi) -> DrainLan (read the Wi-Fi `frame_rx` until EOF from the phone's `swapSession`, cap 1 s, pushes in
+order) -> ActiveUsb (`CycleEnd::Upgraded{stream, cipher}`; route Wifi -> Usb with no Disconnected/Reconnecting;
+`sys.hello`; `session_epoch += 1`). USB absent while on USB ends the session at once and goes straight to
+`race_lan` (last good Wi-Fi host first).
+
+Busy = pending calls, `active_transfers > 0`, a media frame in the last 2 s, or live ADB-bridge sessions > 0.
+Anti-flap: `device` state only (never `unauthorized`/`offline`), continuous 1.5 s; upgrade failure backoff 5 s ->
+60 s; if the USB session dies within 30 s of an upgrade, double the debounce (cap 30 s). No duplicates: feeds key on
+`session_epoch`, the notification tracker resyncs silently by signature, Swift sees exactly one route change.
+
+| Task | Content | Tests |
+|---|---|---|
+| 2 | `usb_watch.rs` behind a `UsbPresenceSource` trait; debounced `watch<UsbPresence>` on `TransportHandle`; A6 | parser fixtures (V2437, Arduino line, `unauthorized`, `offline`, `:5555`, `._adb-tls-connect._tcp`, `127.0.0.1:`); paused-time debounce |
+| 3 | Fast unplug failover: Absent ends a USB session; Auto with Absent skips `try_usb` and the 250 ms backoff | `lan_failover.rs`: Wi-Fi Active < 1 s, `ensure_forward` not called |
+| 4 | `session_epoch` (`watch<u64>`), migrate the six feeds (4.1) from "became Active" to "Active and epoch changed" | full suite green; one epoch per session |
+| 5 | Upgrade engine + A1 + A5 + bridge live-session counter; `UsbOnly`/`WifiOnly` untouched | mock phone copying `swapSession`: promotes, no Reconnecting, one route change, in-flight call completes, queued calls answered on USB, multi-chunk upload with gaps never interrupted (upgrade after commit), busy bridge defers, preflight failure keeps Wi-Fi, flapping makes no attempts, no duplicate notification `Added`; A5 tests: listening mock never calls `start_service`; accept-then-close before AUTH_CHALLENGE calls it once then promotes; local `ECONNREFUSED` also falls back; `AuthErr(BadProof)` never calls it |
+| 6 | FFI `subscribe_usb_presence`; `TunnelModel` drops `refreshUsbPresence`/`probePhoneSerial`/10 s loop/`Thread.sleep` spin; `AdbTarget` from the listener; no plain-adb fallback | SwiftPM + xcodebuild; live replug shows USB within ~3 s |
+| 7 | Quick wins. Mac: compute/store `routeMedium` in `applyRoute`; load credentials once off main and pass them to `connect(secret:)`. Android: `scheduleNetworkRebind` no-op with Wireless Mode off; bind retry backoff 1 s -> 30 s; skip `toRecord`/dispatch with no Mac connected; `call.refresh()` emits only on change; recycle the scaled artwork bitmap | Gradle tests for the rebind gate and backoff helper, `TelemetryStateTest`, a Swift helper test |
+
+Targets: unplug -> Wi-Fi p95 < 1 s; replug -> USB p50 ≤ 3 s; 0 aborted RPCs / 0 Reconnecting during an upgrade;
+idle adb spawns 6/min -> 0/min; Keychain reads at launch 2 (one on main) -> 1 off main. Risk medium (handshake
+edge cases; OriginOS `unauthorized` after lock; Shizuku/wireless-debugging serials). Verify: four gates; on the
+V2437 20 unplug/replug cycles with the probe; replug during a 1 GiB upload (byte-identical, upgrade after commit);
+replug during PC Mode over the bridge (must defer).
+
+### 10.5 Phase 2: Rust transport/protocol (Tasks 8-10)
+
+| Task | Content | Tests |
+|---|---|---|
+| 8 | In-place AEAD: `seal_frame` builds `[header|payload]` and uses `encrypt_in_place_detached` + tag; `open_frame` decrypts in the `read_wire` buffer; `from_frame` / `ReadChunk` take ownership instead of `to_vec` | existing round-trip/tamper/MITM tests; byte compatibility with Kotlin `AeadSessionTest` vectors |
+| 9 | Writer task with Control vs Bulk QoS lanes (control = ping/pong/hello/frames < 16 KiB; at most one bulk frame between control checks); pipelined windows: VFS upload 4, WebDAV PUT 2, WebDAV GET prefetch 4, share download 2; keep A1 guards | ping RTT bound with 4 chunks in flight; byte-identical results; `.conduit-part` rename still happens |
+| 10 | `[profile.release] debug = 0, strip = "debuginfo"`; `[profile.dev.package."*"] opt-level = 2`; `uniffi/cli` behind a `bindgen` feature with `required-features` on the bin (update `build-rust-ffi.sh`); cap `CachingVfs.dirs` at 256 directories (LRU). **Rejected: `panic = "abort"`.** | `cargo test --workspace`, cache eviction test |
+
+Targets: upload throughput ≥2x, Mac CPU per GB -20%, ping p95 under upload ≤ idle + 30 ms, faster clean FFI build.
+
+### 10.6 Phase 3: macOS (Tasks 11-13)
+
+| Task | Content |
+|---|---|
+| 11 | Break up `storeDidChange` fan-out: latency, battery and media in small `ObservableObject`s observed only by the views showing them (macOS 13: no `@Observable`); rebuild the status menu lazily in `NSMenuDelegate.menuNeedsUpdate`; status title only on state change |
+| 12 | Cache sorted notifications, the filtered app list (debounced search) and the 819-theme search; decode `AppCatalogStore` icons off main; `TimelineView` `minimumInterval` 1/30; clipboard timer only while connected; release the workspace `NSHostingController` on close with A2 |
+| 13 | `scripts/create-local-signing-cert.sh` (decision 3); keep the session key in memory after the first read, zeroize on unpair; `ScrcpyRouteTuning` per A3 and 10.3; update the swift steering rule (decision 1) |
+
+Targets: ~0 whole-app redraws per idle minute on Home; idle CPU with the window closed < 0.1%; lower RSS after
+close; 0 Keychain prompts per rebuild. Verify with a debug-only `_printChanges` counter, `footprint`, `top idlew`,
+`ScrcpyCommandBuilderTests` per route and session kind (PC Mode and Camera geometry unchanged).
+
+### 10.7 Phase 4: Android (Tasks 14-16)
+
+| Task | Content |
+|---|---|
+| 14 | One `Cipher` per direction re-initialized per nonce; seal into one array after the header (3 -> 1 allocation per frame); coalesce `Updated` per key over 250 ms (`Added`/`Removed` immediate) |
+| 15 | Hidden tabs read status lazily; request high refresh rate only while animating (the waiting screen's `PulseDot` holds 120 Hz); fix the API 29 All Files mismatch |
+| 16 | `isShrinkResources = true`; `arm64-v8a` ABI filter for release/optimized only; optional release signing from a git-ignored `keystore.properties`; A4 via `build-android-symbols.py` (10.3); keep the `ShellClipboardAgent` keep rule; do not remove appcompat/material (out of scope) |
+
+Targets: sealed-frame allocations 3 -> 1; progress-notification pushes ≤4/s per key; no continuous 120 Hz redraw
+while waiting; APK size re-estimated per 10.3. Verify: `./gradlew test`, `dumpsys meminfo` / `gfxinfo` / `power`,
+unchanged notification latency.
+
+### 10.8 Considered and rejected (do not re-propose)
+
+- `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).
+- Longer keepalives (unmeasured battery gain, slower Wi-Fi failure detection).
+- Reusing the bridge read buffer on the Mac (minor; the phone already reuses a 64 KiB buffer).
+- Moving FFI callbacks to a dedicated thread (Swift listeners only hop to the main actor).
+- Flush coalescing (tokio `TcpStream::flush` is a no-op).
+- `@Observable` (macOS 13 target).
+- Setting `SDL_MAC_BACKGROUND_APP=1`.
+- Removing appcompat / Material Components (likely needed by `DesktopActivity`'s XML theme; a refactor, not a perf win).
+- Setting `android.enableR8.fullMode` (already the AGP 8.x default).
+- A WifiLock on the phone (measure first; power save trades latency for battery).
+
+### 10.9 Post-optimization backlog (user-provided names; no spec exists in the repo yet)
+
+- Hybrid Split-Plane Mode
+- Phone Shell
+- Mirror / PC Mode Screen Recording (Camera Recording exists; screen recording does not)
+
+---
+
+## 11. Probes and tooling reference
+
+**`scripts/probes/perf-baseline.sh`** (read-only; results in `scripts/probes/results/perf-<timestamp>/`)
+
+| Subcommand | Does |
+|---|---|
+| `phone` | prints the resolved phone serial (`CONDUIT_PHONE_SERIAL`/`ANDROID_SERIAL`, else the single `model:` USB device with the companion) |
+| `route` | shell, Conduit.app pid and route (`usb` / `wifi:<ip>` / `none`, from `lsof`) |
+| `sizes` | bundle, binary, FFI, APK sizes, release profile, Android shrink flags |
+| `android` | companion idle metrics (meminfo App Summary only, `/proc` CPU, threads, wake locks, alarms, jobs, gfxinfo) |
+| `android-service` | same with `MainActivity` finished via Back and the screen off |
+| `mac <label>` | 60 s settle, then footprint / vmmap / ps / `top -c d` (CPU, idle wakeups) |
+| `transport [args]` | builds `rtt_probe`, quits Conduit.app, runs the probe, relaunches the app |
+| `guided` | sizes + android + scenarios A-G + transport (1 GiB, 5 failovers) |
+| `mini` | resolves the phone; if the app is not steadily on USB runs `--pairing-check` + `--auth-check` and stops on BadProof; then `android-service` and `transport --bench wifi --idle-secs 20 --size-mib 256 --screen-plan on,on,on,off,off --failover-wait-secs 30 --replug-cycles 1 --replug-observe-secs 20` (~7 min) |
+
+Environment: `SETTLE_SECS` 60, `TOP_SAMPLES` 7, `TOP_INTERVAL` 5, `ANDROID_CPU_SECS` 60 (`mini`: 30), `OUT`,
+`CONDUIT_ADB` (argv-logging wrapper for audits), `CONDUIT_PHONE_SERIAL`, `MINI_SIZE_MIB`, `MINI_SCREEN_PLAN`.
+Prompts use Terminal when interactive, otherwise local `osascript` dialogs. `wait_route` needs 3 consecutive
+matching samples 1 s apart (a failed handshake shows an ESTABLISHED socket for ~50 ms).
+
+**`crates/conduit-ffi/examples/rtt_probe.rs`**: reads the Keychain item through `/usr/bin/security` (in memory,
+wiped, never printed), resolves the phone like the script, and creates `ConduitClient` with that serial.
+Standalone modes: `--selftest`, `--pairing-check` (Mac peer-id prefix vs Bonjour adverts; never connects),
+`--auth-check` (one raw v3 handshake over the phone's own `adb forward`; reports BadProof/Paused/closed). Bench
+flags: `--bench usb,wifi|none`, `--idle-secs`, `--size-mib`, `--failover-cycles`, `--screen-plan`,
+`--failover-wait-secs`, `--replug-cycles`, `--replug-observe-secs`. Output prefixes `RESULT`, `ERROR`
+(connection problem on every Reconnecting), `TCPPROBE` (errno-level connect to each endpoint, ≤3 accepted between
+Wi-Fi logins), `PHONE` (pid, wakefulness, Doze, `ss -ltn` listener, freezer, recent `am_*` events), `ENDPOINTS`,
+`EVENT`, `INFO`. Writes/deletes only `/sdcard/Download/conduit-perf/probe.bin`. Conduit.app must be quit (the
+phone keeps one control session).
+
+**`scripts/probes/pc-mode-probe.sh`**: `SERIAL=<phone or 127.0.0.1:<port>> MODE=<mode> bash ...`; restores
+`enable_freeform_support`, `force_desktop_mode_on_external_displays`, `force_resizable_activities`,
+`enable_non_resizable_multi_window`, media volume and display power on exit.
+
+---
+
+## 12. Exact next steps, in order
+
+1. **Fix the notification bugs (7.1) first**: stale/out-of-sync rows and missing WhatsApp/Telegram/Instagram
+   messages. Start with the read-only diagnostics on the V2437 to confirm which causes apply, then fix phone
+   extraction/sensitivity/rebind, Rust resync retry and fingerprint, and Mac stale-state handling, with content-free
+   tests on all three layers. Requires a working pairing to test end to end, so do step 2's re-pair early.
+2. **Re-pair the V2437 via QR** (8.3), confirm with `rtt_probe --pairing-check` and `--auth-check`, then
+   optionally run `CONDUIT_PHONE_SERIAL=<phone> ./scripts/probes/perf-baseline.sh mini` to close the Wi-Fi
+   transfer and failover baselines (7.3) and record the results in `docs/perf/baseline-2026-12-05.md`.
+3. **Execute optimization Phases 1 -> 4** (section 10), one clean verified commit per phase, each with the four
+   gates and a Release re-measurement. Ask before every commit.
+4. Then the backlog (10.9).
+
+Housekeeping to raise with the user (not approved): commit or discard the Phase 0 probe files and the empty
+result folders; decide whether `scripts/probes/results/perf-*` should be git-ignored; refresh `README.md`;
+update or retire `.kiro/steering`.
+
+---
+
+## 13. `.kiro` rule reconciliation
+
+`.kiro/steering/*.md` was left unchanged in this audit. `CLAUDE.md` / `AGENTS.md` supersede it:
+
+| `.kiro` rule | Reality in the code | Resolution |
+|---|---|---|
+| swift.md: `SDL_MAC_BACKGROUND_APP=1` for scrcpy | `ScrcpySessionManager.environment()` removes it (`=1` hides windows, blocks focus) | Keep the code (decision 1); rule updated in CLAUDE/AGENTS; edit swift.md in Task 13 or retire `.kiro` |
+| core.md: bind sockets strictly to `127.0.0.1` | Phone binds `*:27777` with Wireless Mode + pairing (Slice 7.5); Mac QR pairing listener binds one LAN interface for ≤120 s; Mac dials LAN peers | Loopback by default; LAN only behind pairing, `LanAccessGuard` and v3 auth (CLAUDE rule list) |
+| core.md: zero outbound network calls | Runtime: none besides the paired phone. Build time: `build-scrcpy.sh` clones from GitHub; cargo/gradle fetch deps | Runtime rule kept; build-time fetch documented |
+| kotlin.md: CompanionService binds `127.0.0.1:27777` | Same as above (wildcard in Wireless Mode) | Documented |
+| kotlin.md: AndroidX core/lifecycle/Material3 only | Uses appcompat 1.7.0, Material Components 1.12.0, zxing core 3.5.3, Compose (no `material3` artifact; custom Pixel design system) | Existing deps accepted; no new heavy deps |
+| core.md: run `xcodebuild ... CODE_SIGNING_ALLOWED=NO` as the macOS test | Xcode has no test targets; tests run with `swift test --package-path macos` | Both are gates |
+| swift.md: unsigned local builds | Unsigned `xcodebuild`, then `run-macos.sh` signs the bundle (Local Network privacy needs a bound Info.plist) | Documented |
+| rust.md, core.md (path jail, no shell interpolation, no logging of content, the ban on the legacy product name) | Hold in the code | Carried over unchanged |
+
+---
+
+## 14. Appendix
+
+**Test-count history** (from commit messages and this audit): Slice 8.1 cargo 25 suites / gradle 221; Slice 8.2
+cargo 295 / gradle 265 per variant; Slice 8.3 cargo 307 / gradle 265; Slice 8.4 cargo 316 / gradle 270; Checkpoint
+3 swift 143 / gradle 299; Checkpoint 4 (`a226d77`, verified 2026-12-05) cargo 325 / swift 268 / gradle 306 per
+variant; `rtt_probe` example 4.
+
+**Result folders** (`scripts/probes/results/`): `V2437-OriginOS6.md` + `V2437-OriginOS6/` (probe logs, tracked);
+`perf-20261205-052258` (guided Phase 0 run: sizes, Android UI-inflated, scenarios A-G, USB transfers, aborted Wi-Fi
+and failover); `perf-20261205-123906` (mini pass 1: service-only Android, AuthRejected); `042108`, `042502`
+(aborted by the old route detector); `065628`, `123751`, `123842`, `131432`, `152658` (empty: created by probe
+subcommands or aborted pre-checks).

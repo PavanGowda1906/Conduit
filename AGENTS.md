@@ -1,0 +1,81 @@
+# AGENTS.md: Conduit v2 guide for coding agents
+
+This file is the agent-neutral version of `CLAUDE.md`. The two must never disagree; if you change a rule in one,
+change it in the other. Full history, feature inventory, bug register, baselines and the approved plan:
+`docs/HANDOFF.md`. Personal device and network values are in the git-ignored `CLAUDE.local.md` (Claude Code) and
+must never be committed. `.kiro/steering/*.md` is legacy: `docs/HANDOFF.md` section 13 lists where it is stale.
+
+## Product
+
+Local-first, zero-account, zero-telemetry macOS + Android continuity suite (Vivo Office Kit-style usability plus
+developer ADB utilities). macOS menu-bar app + Android companion `com.conduit.companion`, connected over USB
+(`adb forward tcp:27777 tcp:27777`) or an encrypted, paired Wi-Fi link. Never write "AndroLaunch" anywhere
+user-facing.
+
+## Repository layout
+
+```
+Cargo.toml                    Rust workspace (release profile: lto = true, codegen-units = 1)
+crates/conduit-protocol       frames, v3 PFS auth, AEAD, pairing, RPC/push codecs, golden testdata/*.hex
+crates/conduit-transport      TransportHandle: tunnel state machine, USB-first + LAN failover, adb hooks,
+                              ADB bridge, media queue, clipboard agent, notification/telemetry/handoff feeds
+crates/conduit-vfs            VfsBackend, path jail, CachingVfs (2 s), download/upload, TransferHistory
+crates/conduit-webdav         loopback WebDAV Class 2 server for the Finder mount (+ examples/mock_server.rs)
+crates/conduit-ffi            UniFFI 0.33 exports (ConduitClient, listeners); examples/rtt_probe.rs (Phase 0)
+macos/                        XcodeGen project.yml, Package.swift (tests), Conduit/ sources, Tests/
+android/                      Gradle: app/ (Kotlin + Compose), hidden-stubs/ (compile-only IContentProvider)
+scripts/                      build-rust-ffi.sh, build-scrcpy.sh (+3 patches), run-macos.sh, android-env.sh,
+                              test-all.sh, build-android-symbols.py, import-ghostty-themes.py,
+                              webdav-mount-check.{sh,swift}, probes/pc-mode-probe.sh, probes/perf-baseline.sh
+scripts/probes/results/       V2437-OriginOS6.md (OEM probe results, PC Mode gates) and perf-* run folders
+docs/HANDOFF.md               master reference; docs/perf/baseline-2026-12-05.md (Phase 0 numbers)
+```
+
+Platform targets: macOS 13 deployment target (so `ObservableObject`, never `@Observable`), Swift 6 language mode;
+Android compile/target SDK 35, min SDK 29, real device Android 16 (SDK 36) / OriginOS 6.
+
+## Invariants (must hold in every change)
+
+- **Privacy:** no telemetry, no runtime network calls except to the paired phone. Never log or persist
+  notification text, OTPs, clipboard data, file contents, session keys or Keychain payloads. Wipe secret buffers.
+- **Network binding:** Mac listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1`. The phone binds
+  `127.0.0.1:27777`, or `*:27777` only with Wireless Mode on and a pairing present, behind `LanAccessGuard` and
+  v3 mutual auth. The Mac's QR pairing listener binds one chosen LAN interface for at most 120 s. LAN peers must be
+  RFC 1918 / link-local / ULA.
+- **ADB isolation:** every device-level adb command uses `-s <serial>` for the paired phone only (USB, `model:`
+  present, `pm path com.conduit.companion` succeeds, or `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`). Never plain
+  `adb`, never "first device". Other ADB devices (Arduino, SBCs, other phones) are never addressed.
+- **Shizuku:** never use TCP 5555. Wireless scrcpy uses random ports 49152-65535. USB filters exclude `host:port`
+  serials (including `:5555`), `127.0.0.1:` bridge serials and `._adb-tls-connect._tcp`.
+- **scrcpy:** keep `SDL_MAC_BACKGROUND_APP` removed from scrcpy's environment (never `=1`).
+- **Rust:** never `panic = "abort"`; no `unwrap`/`expect` in library code; tokio + thiserror; FFI types flat and
+  `Send + Sync`.
+- **Shell:** argument arrays only; validate package names and serials; no interpolation of untrusted strings.
+- **Files:** remote paths jailed under `/sdcard`; never delete/rename `/`, `/sdcard`, `/storage`,
+  `/storage/emulated/0`.
+- **macOS UI:** no blocking I/O on the main actor; NSPanel toasts (never `UNUserNotificationCenter`); one
+  window-level `NSVisualEffectView` at most.
+- **Android:** honest permission reporting (Notification access, All Files Access, Restricted Settings on
+  Android 15/16); `CompanionService` stays a `connectedDevice` foreground service.
+- **Live tests:** never toggle phone Wi-Fi/Airplane Mode while the Mac uses the phone's hotspot.
+- **Git:** no commit/push/branch operations without explicit user approval; this is a worktree of
+  `~/Developer/conduit-v2` on branch `ui/pixelos-expressive`.
+
+## Build and test gates
+
+Run all four before reporting a code change as complete (counts verified 2026-12-05):
+
+| Gate | Command | Expected |
+|---|---|---|
+| Rust | `cargo test --workspace` | 325 passed (27 binaries) |
+| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 306 per variant (debug, release, optimized) |
+| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 268 passed |
+| Xcode | `(cd macos && xcodegen generate) && xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO` | BUILD SUCCEEDED |
+
+Run the app with `bash scripts/run-macos.sh [--release]` (signs the bundle so Local Network privacy allows LAN).
+Install on the phone with `adb -s <serial> install -r <apk>`. Probe usage: `docs/HANDOFF.md` section 11.
+
+## Where to start
+
+`docs/HANDOFF.md` section 12 has the ordered next steps. The current top priority is the notification bugs on
+the V2437 (stale rows; WhatsApp/Telegram/Instagram messages missing), section 7.1.

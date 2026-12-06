@@ -15,3 +15,5 @@ android/local.properties
 *.iml
 # Local agent task notes and review drafts; not part of the product.
 .agents/
+# Personal hardware, device serials and network notes for Claude Code (see CLAUDE.md).
+CLAUDE.local.md

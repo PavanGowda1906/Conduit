@@ -76,8 +76,21 @@ fn valid_serial(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
 }
 
-async fn adb_output(adb_path: &str, args: &[&str]) -> Option<std::process::Output> {
+/// An `adb` command for a GUI app: on Windows it must not open a console window per spawn
+/// (`CREATE_NO_WINDOW`); a no-op elsewhere. Every adb spawn in this crate goes through it.
+pub(crate) fn adb_command(adb_path: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
     let mut cmd = Command::new(adb_path);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+async fn adb_output(adb_path: &str, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = adb_command(adb_path);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -181,7 +194,7 @@ impl AdbCliHooks {
     async fn run(&self, mut args: Vec<String>) -> Result<(), HookError> {
         let mut full = self.base_args().await?;
         full.append(&mut args);
-        let mut cmd = Command::new(&self.adb_path);
+        let mut cmd = adb_command(&self.adb_path);
         cmd.args(&full)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

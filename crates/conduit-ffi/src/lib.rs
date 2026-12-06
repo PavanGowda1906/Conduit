@@ -31,6 +31,9 @@ pub use device::*;
 pub use files::*;
 pub use handoff::*;
 pub use pairing::*;
+// Rust consumers (the Windows app bridge) name these types directly; UniFFI exports are unchanged.
+pub use media::*;
+pub use share::*;
 
 /// Port the Android companion listens on (device side) and the default host-side forward.
 pub const COMPANION_PORT: u16 = 27777;
