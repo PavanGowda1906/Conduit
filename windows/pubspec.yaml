@@ -1,0 +1,41 @@
+name: conduit_windows
+description: "A new Flutter project."
+publish_to: 'none'
+version: 2026.12.6+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  crypto: ^3.0.8
+  file_selector: ^1.1.0
+  flutter:
+    sdk: flutter
+  flutter_rust_bridge: 2.13.0
+  material_ui: ^1.1.0
+  qr_flutter: ^4.1.0
+  rust_lib_conduit_windows:
+    path: rust_builder
+  screen_retriever: ^0.2.2
+  tray_manager: ^0.2.4
+  window_manager: ^0.4.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  integration_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: PlusJakartaSans
+      fonts:
+        - asset: assets/fonts/PlusJakartaSans.ttf
+    - family: MaterialSymbolsRounded
+      fonts:
+        - asset: assets/fonts/MaterialSymbolsRounded.ttf
+  assets:
+    - assets/themes/terminal-themes.json
+    - assets/tray/

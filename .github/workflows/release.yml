@@ -1,5 +1,5 @@
-# Continuous delivery: a version tag (v1.2.3) builds the Android companion and the macOS app and
-# publishes both on a GitHub Release. Run it by hand (workflow_dispatch) to build the same
+# Continuous delivery: a version tag (vYYYY.MM.DD, dated releases) builds the Android companion, the
+# macOS app and the Windows app and publishes them on a GitHub Release. Run it by hand (workflow_dispatch) to build the same
 # artifacts without publishing a release.
 #
 # What these builds are, honestly:
@@ -11,6 +11,8 @@
 #     Open, or `xattr -dr com.apple.quarantine Conduit.app`), and an ad-hoc identity may make macOS
 #     ask for Local Network and Keychain access again. The patched scrcpy helper is not bundled;
 #     mirroring falls back to Homebrew scrcpy.
+#   - Windows: Flutter release build with the official scrcpy (hash verified) and its adb bundled,
+#     as a per-user Inno Setup installer and a portable zip. Not code-signed: SmartScreen warns once.
 name: Release
 
 on:
@@ -123,10 +125,65 @@ jobs:
           path: dist/*.dmg
           retention-days: 14
 
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/rust
+
+      - name: Version from the tag
+        id: version
+        run: |
+          # v2026.12.06 -> 2026.12.6 (Windows and pubspec versions have no leading zeros).
+          $ref = "${{ github.ref_name }}"
+          if ($ref -match '^v(\d+)\.(\d+)\.(\d+)') {
+            $v = '{0}.{1}.{2}' -f [int]$Matches[1], [int]$Matches[2], [int]$Matches[3]
+          } else {
+            $v = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+          }
+          "value=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Windows version $v"
+
+      - name: Inno Setup
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Tests, scrcpy bundle, release build, installer, portable zip
+        run: ./scripts/build-windows.ps1 -Version ${{ steps.version.outputs.value }} -Zip -Installer
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-app
+          path: |
+            windows/build/dist/*.exe
+            windows/build/dist/*.zip
+          retention-days: 14
+
   publish:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [android, macos]
+    needs: [android, macos, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -153,6 +210,12 @@ jobs:
           - **Conduit-macOS-*.dmg**: universal macOS 13+ menu-bar app; drag Conduit to Applications. Signed ad hoc, not notarized.
             Right-click > Open on first launch. macOS may ask again for Local Network and Keychain access.
             Phone mirroring uses Homebrew `scrcpy` (the patched helper isn't bundled).
+          - **Conduit-Setup-*.exe** / **Conduit-Windows-*-x64.zip**: the Windows 10/11 x64 app, as a per-user
+            installer (no admin rights) or a portable folder. Not code-signed: SmartScreen shows "Windows protected
+            your PC" on first run (More info > Run anyway). scrcpy and adb are bundled. The Windows app is new and
+            has not yet been run on a real PC; PC Mode is untested against a phone, Mount in Explorer and
+            encrypted Wi-Fi mirroring are not there yet (Wireless scrcpy covers Wi-Fi mirroring). See
+            windows/docs/PORTING-STATUS.md.
           - **SHA256SUMS.txt**: checksums.
           EOF
           prerelease=""

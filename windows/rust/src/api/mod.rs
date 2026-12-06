@@ -1,0 +1,19 @@
+//! Everything in this module is exposed to Dart by flutter_rust_bridge.
+pub mod adb_bridge;
+pub mod apps;
+pub mod camera;
+pub mod client;
+pub mod device;
+pub mod discovery;
+pub mod files;
+pub mod handoff;
+pub mod hotkeys;
+pub mod incoming;
+pub mod notifications;
+pub mod pairing;
+pub mod pc_clipboard;
+pub mod phone_apps;
+pub mod prefs;
+pub mod system;
+pub mod types;
+pub mod window;

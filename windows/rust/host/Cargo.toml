@@ -1,0 +1,21 @@
+[package]
+name = "conduit_host"
+version = "0.1.0"
+edition = "2021"
+description = "Host-platform services for Conduit for Windows (credentials, adb, discovery, clipboard). No Flutter dependency, so it can be cross-checked for Windows from any host."
+publish = false
+
+[dependencies]
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+if-addrs = "0.13"
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
+thiserror = "2"
+tokio = { version = "1", features = ["process", "time", "rt", "macros"] }
+zeroize = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["process", "time", "rt-multi-thread", "macros"] }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_DataExchange", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

@@ -1,12 +1,13 @@
 # Continuous integration: the same gates CLAUDE.md requires before a change is "done".
 #   macos   : Rust workspace tests, rtt_probe example tests, Rust FFI (--dev), swift test, unsigned xcodebuild
 #   android : Gradle unit tests + debug APK
+#   windows : Windows app Rust tests, flutter analyze + test, full release build with scrcpy
 # No step talks to a phone; device probes stay local (see scripts/probes).
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, windows]
   pull_request:
   workflow_dispatch:
 
@@ -87,4 +88,44 @@ jobs:
         with:
           name: android-test-reports
           path: android/app/build/reports/tests/
+          retention-days: 7
+
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/rust
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Tests, scrcpy bundle, release build, portable zip
+        run: ./scripts/build-windows.ps1 -Zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-app-ci
+          path: windows/build/dist/*.zip
           retention-days: 7

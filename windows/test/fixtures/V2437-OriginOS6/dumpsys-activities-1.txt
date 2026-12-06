@@ -1,0 +1,36 @@
+Display #37 (activities from top to bottom):
+  * Task{a4d4e15 #1094 type=standard A=10320:android.task.filemanageractivity U=0 displayId=37 mode=freeform sz=1 U=0 visible=true visibleRequested=true mode=freeform translucent=false sz=1}
+    mBounds=Rect(754, 165 - 1166, 897)
+    mLastNonFullscreenBounds=Rect(754, 165 - 1166, 897)
+      floatingWindowArgs=null,Bounds=Rect(754, 165 - 1166, 897)
+  * Task{5851b00 #1093 type=standard A=1000:com.android.settings.root U=0 displayId=37 mode=freeform sz=1 U=0 visible=true visibleRequested=true mode=freeform translucent=false sz=1}
+    mBounds=Rect(754, 174 - 1166, 906)
+    mLastNonFullscreenBounds=Rect(754, 174 - 1166, 906)
+      floatingWindowArgs=null,Bounds=Rect(754, 174 - 1166, 906)
+  * Task{7a6cf55 #1091 type=home U=0 displayId=37 mode=fullscreen sz=1 U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+    * Task{fe0a937 #1092 type=undefined A=10105:com.android.launcher3 nonResizable U=0 rootTaskId=1091 displayId=37 mode=fullscreen sz=1 U=0 rootTaskId=1091 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+        floatingWindowArgs=null,Bounds=Rect(0, 0 - 1920, 1080)
+Display #0 (activities from top to bottom):
+  * Task{42c9e7 #654 type=home U=0 displayId=0 mode=fullscreen sz=1 U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+    * Task{da4ab00 #655 type=undefined I=com.android.launcher3/com.bbk.launcher2.Launcher U=0 rootTaskId=654 displayId=0 mode=fullscreen sz=1 U=0 rootTaskId=654 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+      mLastNonFullscreenBounds=Rect(283, 687 - 798, 1767)
+        floatingWindowArgs=null,Bounds=Rect(0, 0 - 1080, 2408)
+  * Task{8e04b19 #1086 type=standard A=10259:com.conduit.companion U=0 displayId=0 mode=fullscreen sz=1 U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=1}
+    mLastNonFullscreenBounds=Rect(283, 687 - 798, 1767)
+      floatingWindowArgs=null,Bounds=Rect(0, 0 - 1080, 2408)
+  * Task{b2c77b #2 type=undefined U=0 displayId=0 mode=fullscreen sz=2 U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=2}
+    * Task{1f882ba #4 type=undefined U=0 rootTaskId=2 displayId=0 mode=multi-window sz=0 U=0 rootTaskId=2 visible=false visibleRequested=false mode=multi-window translucent=true sz=0}
+      mBounds=Rect(0, 2408 - 1080, 3612)
+    * Task{a1c6057 #3 type=undefined U=0 rootTaskId=2 displayId=0 mode=multi-window sz=0 U=0 rootTaskId=2 visible=false visibleRequested=false mode=multi-window translucent=true sz=0}
+  * Task{f25a455 #5 type=standard U=0 displayId=0 mode=fullscreen sz=1 U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=1}
+      * Task{a4d4e15 #1094 type=standard A=10320:android.task.filemanageractivity U=0 displayId=37 mode=freeform sz=1 U=0 visible=true visibleRequested=true mode=freeform translucent=false sz=1}
+      * Task{5851b00 #1093 type=standard A=1000:com.android.settings.root U=0 displayId=37 mode=freeform sz=1 U=0 visible=true visibleRequested=true mode=freeform translucent=false sz=1}
+      * Task{7a6cf55 #1091 type=home U=0 displayId=37 mode=fullscreen sz=1 U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+        * Task{fe0a937 #1092 type=undefined A=10105:com.android.launcher3 nonResizable U=0 rootTaskId=1091 displayId=37 mode=fullscreen sz=1 U=0 rootTaskId=1091 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+      * Task{42c9e7 #654 type=home U=0 displayId=0 mode=fullscreen sz=1 U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+        * Task{da4ab00 #655 type=undefined I=com.android.launcher3/com.bbk.launcher2.Launcher U=0 rootTaskId=654 displayId=0 mode=fullscreen sz=1 U=0 rootTaskId=654 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+      * Task{8e04b19 #1086 type=standard A=10259:com.conduit.companion U=0 displayId=0 mode=fullscreen sz=1 U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=1}
+      * Task{b2c77b #2 type=undefined U=0 displayId=0 mode=fullscreen sz=2 U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=2}
+        * Task{1f882ba #4 type=undefined U=0 rootTaskId=2 displayId=0 mode=multi-window sz=0 U=0 rootTaskId=2 visible=false visibleRequested=false mode=multi-window translucent=true sz=0}
+        * Task{a1c6057 #3 type=undefined U=0 rootTaskId=2 displayId=0 mode=multi-window sz=0 U=0 rootTaskId=2 visible=false visibleRequested=false mode=multi-window translucent=true sz=0}
+      * Task{f25a455 #5 type=standard U=0 displayId=0 mode=fullscreen sz=1 U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=1}
