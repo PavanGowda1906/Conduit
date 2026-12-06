@@ -152,7 +152,7 @@ void main() {
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('conduit-rec');
       prefs = {CameraRecordingSettings.defaultsKey: {'directoryPath': dir.path, 'format': 'mkv', 'includeMicrophone': true}};
-      rec = CameraRecordingController(camera: camera, read: (k) => prefs[k], write: (k, v) => prefs[k] = v, windows: false)..canRecord = () => true;
+      rec = CameraRecordingController(camera: camera, read: (k) => prefs[k], write: (k, v) => prefs[k] = v, windows: Platform.isWindows)..canRecord = () => true;
     });
 
     tearDown(() => dir.delete(recursive: true));
@@ -191,7 +191,7 @@ void main() {
 
     test('an MP4 without its index is flagged as possibly incomplete; empty files are removed', () async {
       prefs[CameraRecordingSettings.defaultsKey] = {'directoryPath': dir.path, 'format': 'mp4', 'includeMicrophone': false};
-      rec = CameraRecordingController(camera: camera, read: (k) => prefs[k], write: (k, v) => prefs[k] = v, windows: false)..canRecord = () => true;
+      rec = CameraRecordingController(camera: camera, read: (k) => prefs[k], write: (k, v) => prefs[k] = v, windows: Platform.isWindows)..canRecord = () => true;
       rec.start(); // idle camera: starts straight into the recording
       await settle(500);
       expect(rec.phase, RecordingPhase.recording);
