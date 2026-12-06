@@ -1,0 +1,90 @@
+# Continuous integration: the same gates CLAUDE.md requires before a change is "done".
+#   macos   : Rust workspace tests, rtt_probe example tests, Rust FFI (--dev), swift test, unsigned xcodebuild
+#   android : Gradle unit tests + debug APK
+# No step talks to a phone; device probes stay local (see scripts/probes).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  macos:
+    name: Rust + macOS app
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tools
+        run: brew install xcodegen
+
+      - name: Rust workspace tests
+        run: cargo test --workspace --locked
+
+      - name: rtt_probe example tests
+        run: cargo test -p conduit-ffi --example rtt_probe --locked
+
+      - name: Rust FFI (host arch, debug)
+        run: bash scripts/build-rust-ffi.sh --dev
+
+      - name: Swift tests
+        run: swift test --package-path macos
+
+      - name: Xcode build (unsigned)
+        run: |
+          (cd macos && xcodegen generate --quiet)
+          set -o pipefail
+          xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug \
+            -derivedDataPath macos/.build build CODE_SIGNING_ALLOWED=NO | tail -20
+
+  android:
+    name: Android companion
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Unit tests + debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-test-reports
+          path: android/app/build/reports/tests/
+          retention-days: 7

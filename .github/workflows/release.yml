@@ -1,0 +1,158 @@
+# Continuous delivery: a version tag (v1.2.3) builds the Android companion and the macOS app and
+# publishes both on a GitHub Release. Run it by hand (workflow_dispatch) to build the same
+# artifacts without publishing a release.
+#
+# What these builds are, honestly:
+#   - Android: the `optimized` build type (R8, release code) signed with the runner's throwaway
+#     debug key. It will not install over a build signed with your own debug key (uninstall first,
+#     which drops pairing), and two releases may not install over each other.
+#   - macOS: universal Release build, signed ad hoc with Info.plist bound (as scripts/run-macos.sh
+#     does without a certificate). Not notarized: Gatekeeper blocks the first open (right-click >
+#     Open, or `xattr -dr com.apple.quarantine Conduit.app`), and an ad-hoc identity may make macOS
+#     ask for Local Network and Keychain access again. The patched scrcpy helper is not bundled;
+#     mirroring falls back to Homebrew scrcpy.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Tests + optimized APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleOptimized
+
+      - name: Stage APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/optimized/app-optimized.apk "dist/Conduit-Companion-${GITHUB_REF_NAME//\//-}.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-apk
+          path: dist/*.apk
+          retention-days: 14
+
+  macos:
+    name: macOS app
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tools
+        run: brew install xcodegen
+
+      - name: Rust workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Rust FFI (universal, release)
+        run: bash scripts/build-rust-ffi.sh
+
+      - name: Swift tests
+        run: swift test --package-path macos
+
+      - name: Xcode build (Release, unsigned)
+        run: |
+          (cd macos && xcodegen generate --quiet)
+          set -o pipefail
+          xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Release \
+            -derivedDataPath macos/.build ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            build CODE_SIGNING_ALLOWED=NO | tail -20
+
+      - name: Sign ad hoc with Info.plist bound
+        run: |
+          APP=macos/.build/Build/Products/Release/Conduit.app
+          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
+          codesign --force --deep --timestamp=none --sign - --identifier "$BUNDLE_ID" "$APP"
+          SIG="$(codesign -dvvv "$APP" 2>&1)"
+          if grep -q "Info.plist=not bound" <<<"$SIG"; then echo "Info.plist not bound" >&2; exit 1; fi
+          grep -qx "Identifier=$BUNDLE_ID" <<<"$SIG"
+          codesign --verify --strict --deep "$APP"
+          lipo -info "$APP/Contents/MacOS/Conduit"
+
+      - name: Zip app
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent macos/.build/Build/Products/Release/Conduit.app \
+            "dist/Conduit-macOS-${GITHUB_REF_NAME//\//-}.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-app
+          path: dist/*.zip
+          retention-days: 14
+
+  publish:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          Built by GitHub Actions from this tag.
+
+          - **Conduit-Companion-*.apk**: Android 10+ companion (`optimized` build, R8). Signed with the CI
+            runner's throwaway debug key, so it won't install over a locally built Conduit; uninstall the
+            old one first (this drops pairing). Install with `adb -s <serial> install -r <apk>`.
+          - **Conduit-macOS-*.zip**: universal macOS 13+ menu-bar app, signed ad hoc, not notarized.
+            Right-click > Open on first launch. macOS may ask again for Local Network and Keychain access.
+            Phone mirroring uses Homebrew `scrcpy` (the patched helper isn't bundled).
+          - **SHA256SUMS.txt**: checksums.
+          EOF
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Conduit $GITHUB_REF_NAME" --notes-file notes.md --verify-tag $prerelease
