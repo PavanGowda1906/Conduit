@@ -178,4 +178,6 @@ on every pull request.
 
 ## License
 
-GPL-3.0-or-later (see `Cargo.toml`).
+Conduit is free software, licensed under the [GNU General Public License v3.0](LICENSE) or (at your option) any
+later version (`GPL-3.0-or-later`). You may use, study, share and modify it; if you distribute a modified
+version, you must release its source under the same license.
