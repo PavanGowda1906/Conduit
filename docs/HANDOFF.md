@@ -34,7 +34,7 @@ the user are marked "(user-provided)". Device serials and personal network detai
 | `CLAUDE.local.md` | Git-ignored. Mac/phone hardware, the phone's USB serial, the Arduino serial never to touch, hotspot addresses, Shizuku notes, current pairing state. |
 | `docs/HANDOFF.md` | This file. |
 | `docs/perf/baseline-2026-12-05.md` | Phase 0 measurements, analysis, mini-pass diagnosis and the Task 5 / ADB-isolation plan amendments (uncommitted). |
-| `scripts/probes/results/V2437-OriginOS6.md` | OriginOS 6 probe results P1-P8, Checkpoint 2/3/4 live re-tests (CP2-x, CP3-x, CP4-x) and the PC Mode gate table G1-G9 (tracked). |
+| `scripts/probes/results/V2437-OriginOS6.md` | OriginOS 6 probe results P1-P8, Checkpoint 2/3/4 live re-tests (CP2-x, CP3-x, CP4-x) and the PC Mode gate table G1-G9 (git-ignored, local only). |
 | `macos/DESIGN.md` | PixelOS Material 3 Expressive design system (Monet tokens, Plus Jakarta Sans, Material Symbols Rounded, shapes, motion, themes, Android companion). |
 | `docs/design/dex-stitch/stitch_conduit_pc_mode_interface/*/code.html` | Stitch HTML mock-ups for the PC Mode home screen, app drawer and Quick Settings panel. |
 | `README.md` | Slice 1-3.5 era. Still accurate on wire header, WebDAV/Finder mount details (the 90 s webdavfs quota stall and its fix) and build commands, but stale on "every socket is 127.0.0.1", the "Session secret (interim)" section (pairing replaced it in Slice 7.4) and plain `adb install`. |
@@ -1039,7 +1039,7 @@ cargo 295 / gradle 265 per variant; Slice 8.3 cargo 307 / gradle 265; Slice 8.4 
 3 swift 143 / gradle 299; Checkpoint 4 (`a226d77`, verified 2026-12-05) cargo 325 / swift 268 / gradle 306 per
 variant; `rtt_probe` example 4.
 
-**Result folders** (`scripts/probes/results/`): `V2437-OriginOS6.md` + `V2437-OriginOS6/` (probe logs, tracked);
+**Result folders** (`scripts/probes/results/`, git-ignored and local only): `V2437-OriginOS6.md` + `V2437-OriginOS6/` (probe logs);
 `perf-20261205-052258` (guided Phase 0 run: sizes, Android UI-inflated, scenarios A-G, USB transfers, aborted Wi-Fi
 and failover); `perf-20261205-123906` (mini pass 1: service-only Android, AuthRejected); `042108`, `042502`
 (aborted by the old route detector); `065628`, `123751`, `123842`, `131432`, `152658` (empty: created by probe

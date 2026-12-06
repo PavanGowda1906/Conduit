@@ -27,7 +27,7 @@ android/                      Gradle: app/ (Kotlin + Compose), hidden-stubs/ (co
 scripts/                      build-rust-ffi.sh, build-scrcpy.sh (+3 patches), run-macos.sh, android-env.sh,
                               test-all.sh, build-android-symbols.py, import-ghostty-themes.py,
                               webdav-mount-check.{sh,swift}, probes/pc-mode-probe.sh, probes/perf-baseline.sh
-scripts/probes/results/       V2437-OriginOS6.md (OEM probe results, PC Mode gates) and perf-* run folders
+scripts/probes/results/       V2437-OriginOS6.md (OEM probe results, PC Mode gates) and perf-* run folders (git-ignored, local only)
 docs/HANDOFF.md               master reference; docs/perf/baseline-2026-12-05.md (Phase 0 numbers)
 ```
 

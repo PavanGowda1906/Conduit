@@ -28,6 +28,17 @@ developer-grade ADB utilities underneath.
 
 The full feature inventory, protocol reference and known issues are in [`docs/HANDOFF.md`](docs/HANDOFF.md).
 
+## Download
+
+Prebuilt builds are on the [Releases](../../releases) page:
+
+- **`Conduit-macOS-<version>.dmg`**: open it and drag Conduit to Applications. The app isn't notarized, so the
+  first time, right-click it and choose **Open**. It runs on Apple silicon and Intel Macs with macOS 13 or later.
+  Install `adb` (`brew install android-platform-tools`) and, for mirroring, `scrcpy` (`brew install scrcpy`).
+- **`Conduit-Companion-<version>.apk`**: the Android companion (Android 10 or later). Install it with
+  `adb -s <serial> install -r Conduit-Companion-<version>.apk`, or open it on the phone.
+- **`SHA256SUMS.txt`**: checksums for both files.
+
 ## Repository layout
 
 ```
@@ -111,7 +122,7 @@ Both pipelines live in `.github/workflows/` and never talk to a phone.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | **CI** (`ci.yml`) | push to `main`, every pull request, manual | **macOS job:** Rust workspace tests, `rtt_probe` example tests, FFI build, `swift test`, unsigned `xcodebuild`. **Android job:** Gradle unit tests and the debug APK |
-| **Release** (`release.yml`) | tag `v*` (for example `v0.2.0`), manual | Builds the `optimized` APK and a universal Release `Conduit.app` (ad hoc, Info.plist bound), zips it, and publishes both with `SHA256SUMS.txt` as a GitHub Release. Tags with a hyphen (`v0.2.0-beta.1`) become pre-releases. A manual run builds and uploads the artifacts without publishing a release |
+| **Release** (`release.yml`) | tag `v*` (for example `v0.2.0`), manual | Builds the `optimized` APK and a universal Release `Conduit.app` (ad hoc, Info.plist bound), packs it into a DMG, and publishes both with `SHA256SUMS.txt` as a GitHub Release. Tags with a hyphen (`v0.2.0-beta.1`) become pre-releases. A manual run builds and uploads the artifacts without publishing a release |
 
 To cut a release:
 

@@ -11,7 +11,7 @@ talks to a server. Never write "AndroLaunch" in any user-facing string, UI or do
 Deep reference (feature inventory, protocol, bugs, baselines, the approved optimization plan, next steps):
 **`docs/HANDOFF.md`**. Read it before non-trivial work. Device serials, hardware and network specifics live in
 `CLAUDE.local.md` (git-ignored). Phase 0 measurements: `docs/perf/baseline-2026-12-05.md`. OriginOS 6 probe
-results and PC Mode gates: `scripts/probes/results/V2437-OriginOS6.md`. `AGENTS.md` mirrors these rules for
+results and PC Mode gates: `scripts/probes/results/V2437-OriginOS6.md` (git-ignored, local only). `AGENTS.md` mirrors these rules for
 other agents. `.kiro/steering/*.md` is legacy and partly stale; where it disagrees with this file, this file wins.
 
 ## Architecture (3 layers)

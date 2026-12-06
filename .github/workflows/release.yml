@@ -108,16 +108,19 @@ jobs:
           codesign --verify --strict --deep "$APP"
           lipo -info "$APP/Contents/MacOS/Conduit"
 
-      - name: Zip app
+      - name: Build DMG
         run: |
-          mkdir -p dist
-          ditto -c -k --keepParent macos/.build/Build/Products/Release/Conduit.app \
-            "dist/Conduit-macOS-${GITHUB_REF_NAME//\//-}.zip"
+          mkdir -p dist dmg-root
+          ditto macos/.build/Build/Products/Release/Conduit.app dmg-root/Conduit.app
+          ln -s /Applications dmg-root/Applications
+          DMG="dist/Conduit-macOS-${GITHUB_REF_NAME//\//-}.dmg"
+          hdiutil create -volname "Conduit" -srcfolder dmg-root -fs HFS+ -format UDZO -ov "$DMG"
+          hdiutil verify "$DMG"
 
       - uses: actions/upload-artifact@v7
         with:
           name: macos-app
-          path: dist/*.zip
+          path: dist/*.dmg
           retention-days: 14
 
   publish:
@@ -147,7 +150,7 @@ jobs:
           - **Conduit-Companion-*.apk**: Android 10+ companion (`optimized` build, R8). Signed with the CI
             runner's throwaway debug key, so it won't install over a locally built Conduit; uninstall the
             old one first (this drops pairing). Install with `adb -s <serial> install -r <apk>`.
-          - **Conduit-macOS-*.zip**: universal macOS 13+ menu-bar app, signed ad hoc, not notarized.
+          - **Conduit-macOS-*.dmg**: universal macOS 13+ menu-bar app; drag Conduit to Applications. Signed ad hoc, not notarized.
             Right-click > Open on first launch. macOS may ask again for Local Network and Keychain access.
             Phone mirroring uses Homebrew `scrcpy` (the patched helper isn't bundled).
           - **SHA256SUMS.txt**: checksums.

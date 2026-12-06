@@ -17,3 +17,5 @@ android/local.properties
 .agents/
 # Personal hardware, device serials and network notes for Claude Code (see CLAUDE.md).
 CLAUDE.local.md
+# Device probe output (serials, addresses, dumpsys logs): stays on the machine that ran it.
+scripts/probes/results/
