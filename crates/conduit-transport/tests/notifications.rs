@@ -67,6 +67,7 @@ fn rec(id: i32, text: &str) -> NotificationRecord {
         is_sensitive: false,
         is_media: false,
         is_silent: false,
+        is_alerting: false,
         title: "Ana".into(),
         text: text.into(),
         actions: vec![],
@@ -226,5 +227,45 @@ async fn failed_resync_is_reported_once_and_retried_until_it_primes() {
     );
     // The retry primed the tracker, so the next push alerts.
     assert_eq!(next(&mut rx).await, FeedEvent::Toast(b));
+    handle.disconnect();
+}
+
+/// R-14: a post that lands while `notif.list` is being built is in the snapshot and its `Added`
+/// is queued behind it. It must alert exactly once (from the snapshot), never be absorbed.
+#[tokio::test]
+async fn post_racing_the_snapshot_toasts_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let old = rec(1, "before the session");
+    let mut raced = rec(2, "posted during the list");
+    // Comfortably after the session starts on the Mac clock.
+    raced.post_time_ms = i64::try_from(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis(),
+    )
+    .expect("ms")
+        + 3_600_000;
+    let later = rec(3, "live");
+    let scripts = vec![Script {
+        snapshot: NotificationSnapshot { listener_bound: true, records: vec![old.clone(), raced.clone()] },
+        after_list: vec![NotificationPushEvent::Added(raced.clone()), NotificationPushEvent::Added(later.clone())],
+        list_failures: 0,
+    }];
+    let (_close_tx, close_rx) = mpsc::unbounded_channel();
+    tokio::spawn(mock(listener, scripts, close_rx));
+
+    let handle = TransportHandle::spawn(TransportConfig::new(port, SECRET.to_vec()), Arc::new(NoopHooks));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(run_feed(handle.clone(), NotificationTracker::default(), move |e| {
+        let _ = tx.send(e);
+    }));
+    handle.connect();
+
+    assert_eq!(
+        next(&mut rx).await,
+        FeedEvent::Synced(NotificationSnapshot { listener_bound: true, records: vec![old, raced.clone()] })
+    );
+    assert_eq!(next(&mut rx).await, FeedEvent::Toast(raced.clone()));
+    assert_eq!(next(&mut rx).await, FeedEvent::Changed(raced), "the queued Added must not toast again");
+    assert_eq!(next(&mut rx).await, FeedEvent::Toast(later));
     handle.disconnect();
 }

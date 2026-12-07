@@ -678,8 +678,9 @@ async fn write_bytes(ctx: &Ctx, path: &str, data: &[u8], overwrite: bool) -> Res
     ctx.vfs.write_commit(id).await.map(drop)
 }
 
-async fn copy_file(ctx: &Ctx, src: &FileEntry, dest: &str) -> Result<(), VfsError> {
-    let id = ctx.vfs.write_open(dest, src.size, false).await?;
+/// `overwrite` replaces an existing destination file in the phone's atomic staged commit.
+async fn copy_file(ctx: &Ctx, src: &FileEntry, dest: &str, overwrite: bool) -> Result<(), VfsError> {
+    let id = ctx.vfs.write_open(dest, src.size, overwrite).await?;
     let mut offset = 0u64;
     let result = async {
         while offset < src.size {
@@ -708,12 +709,13 @@ fn copy_tree<'a>(
     src: FileEntry,
     dest: String,
     deep: bool,
+    overwrite: bool,
     budget: &'a mut usize,
 ) -> Pin<Box<dyn Future<Output = Result<(), VfsError>> + Send + 'a>> {
     Box::pin(async move {
         *budget = budget.checked_sub(1).ok_or(VfsError::TooLarge)?;
         if !src.is_dir {
-            return copy_file(ctx, &src, &dest).await;
+            return copy_file(ctx, &src, &dest, overwrite).await;
         }
         ctx.vfs.mkdir(&dest).await?;
         if deep {
@@ -722,15 +724,26 @@ fn copy_tree<'a>(
                     continue;
                 }
                 let d = join(&dest, &child.name);
-                copy_tree(ctx, child, d, true, budget).await?;
+                copy_tree(ctx, child, d, true, false, budget).await?;
             }
         }
         Ok(())
     })
 }
 
-/// Shared MOVE/COPY preconditions. Returns `(destination, destination existed)`.
-async fn prepare_transfer(ctx: &Ctx, req: &Request, src: &Target, is_move: bool) -> Result<(Target, bool), u16> {
+/// Outcome of the shared MOVE/COPY preconditions.
+struct Prepared {
+    dest: Target,
+    /// The destination existed (so success is 204, not 201).
+    existed: bool,
+    /// An existing destination file is still there and must be replaced by the second step
+    /// itself (`overwrite = true`), never deleted ahead of it: if the rename or staged write then
+    /// fails, the old file survives.
+    replace: bool,
+}
+
+/// Shared MOVE/COPY preconditions.
+async fn prepare_transfer(ctx: &Ctx, req: &Request, src: &Target, src_is_dir: bool, is_move: bool) -> Result<Prepared, u16> {
     let dest = destination(req, &ctx.prefix)?;
     if dest.path == src.path {
         return Err(403);
@@ -741,19 +754,27 @@ async fn prepare_transfer(ctx: &Ctx, req: &Request, src: &Target, is_move: bool)
     if is_within(&dest.path, &src.path) {
         return Err(403); // into its own subtree
     }
+    if is_within(&src.path, &dest.path) {
+        return Err(403); // onto an ancestor: replacing it would delete the source
+    }
     if !ctx.locks.may_modify(&dest.path, true, if_header(req)) || (is_move && !ctx.locks.may_modify(&src.path, true, if_header(req))) {
         return Err(423);
     }
-    let existed = match stat_any(ctx, &dest.path).await {
-        Ok(_) => true,
-        Err(VfsError::NotFound) => false,
+    let dest_is_dir = match stat_any(ctx, &dest.path).await {
+        Ok(e) => Some(e.is_dir),
+        Err(VfsError::NotFound) => None,
         Err(e) => return Err(status_of(&e)),
     };
+    let existed = dest_is_dir.is_some();
     if existed && !overwrite(req) {
         return Err(412);
     }
-    if existed {
-        let removed = if is_macos_metadata_path(&dest.path) {
+    let dest_meta = is_macos_metadata_path(&dest.path);
+    // File over file on the phone: the phone replaces it atomically in the same call.
+    let replace = dest_is_dir == Some(false) && !src_is_dir && !dest_meta;
+    if existed && !replace {
+        // Directories (and in-memory metadata) cannot be replaced in one step.
+        let removed = if dest_meta {
             ctx.meta.delete(&dest.path);
             Ok(())
         } else {
@@ -762,19 +783,25 @@ async fn prepare_transfer(ctx: &Ctx, req: &Request, src: &Target, is_move: bool)
         removed.map_err(|e| status_of(&e))?;
         ctx.locks.forget(&dest.path);
     }
-    Ok((dest, existed))
+    Ok(Prepared { dest, existed, replace })
 }
 
 async fn move_(ctx: &Ctx, req: &Request, src: &Target) -> Reply {
+    // First staged chunk through commit: a route upgrade between chunks drops the staged file.
+    let _busy = ctx.vfs.busy_guard();
     let src_meta = is_macos_metadata_path(&src.path);
-    if !src_meta {
-        if let Err(e) = ctx.vfs.stat(&src.path).await {
-            return simple(status_of(&e));
+    let src_is_dir = if !src_meta {
+        match ctx.vfs.stat(&src.path).await {
+            Ok(e) => e.is_dir,
+            Err(e) => return simple(status_of(&e)),
         }
-    } else if ctx.meta.stat(&src.path).is_none() {
-        return simple(404);
-    }
-    let (dest, existed) = match prepare_transfer(ctx, req, src, true).await {
+    } else {
+        match ctx.meta.stat(&src.path) {
+            Some(e) => e.is_dir,
+            None => return simple(404),
+        }
+    };
+    let Prepared { dest, existed, replace } = match prepare_transfer(ctx, req, src, src_is_dir, true).await {
         Ok(v) => v,
         Err(s) => return simple(s),
     };
@@ -790,7 +817,7 @@ async fn move_(ctx: &Ctx, req: &Request, src: &Target) -> Reply {
         // Safe-save via `.TemporaryItems`: the finished file leaves memory for the phone.
         (true, false) => match ctx.meta.get(&src.path) {
             Some((data, _)) => {
-                let r = write_bytes(ctx, &dest.path, &data, false).await;
+                let r = write_bytes(ctx, &dest.path, &data, replace).await;
                 if r.is_ok() {
                     ctx.meta.delete(&src.path);
                 }
@@ -801,7 +828,7 @@ async fn move_(ctx: &Ctx, req: &Request, src: &Target) -> Reply {
         // Phone content is never pulled into the metadata store.
         (false, true) => Err(VfsError::Forbidden),
         (false, false) => {
-            let r = ctx.vfs.rename(&src.path, &dest.path, false).await;
+            let r = ctx.vfs.rename(&src.path, &dest.path, replace).await;
             if r.is_ok() {
                 ctx.meta.forget_under(&src.path);
             }
@@ -811,6 +838,9 @@ async fn move_(ctx: &Ctx, req: &Request, src: &Target) -> Reply {
     match result {
         Ok(()) => {
             ctx.locks.forget(&src.path);
+            if replace {
+                ctx.locks.forget(&dest.path);
+            }
             simple(if existed { 204 } else { 201 })
         }
         Err(VfsError::NotFound) => simple(409),
@@ -819,12 +849,14 @@ async fn move_(ctx: &Ctx, req: &Request, src: &Target) -> Reply {
 }
 
 async fn copy(ctx: &Ctx, req: &Request, src: &Target) -> Reply {
+    // First read through the last commit, as for PUT.
+    let _busy = ctx.vfs.busy_guard();
     let deep = !req.header("depth").is_some_and(|d| d.trim() == "0");
     let src_entry = match stat_any(ctx, &src.path).await {
         Ok(e) => e,
         Err(e) => return simple(status_of(&e)),
     };
-    let (dest, existed) = match prepare_transfer(ctx, req, src, false).await {
+    let Prepared { dest, existed, replace } = match prepare_transfer(ctx, req, src, src_entry.is_dir, false).await {
         Ok(v) => v,
         Err(s) => return simple(s),
     };
@@ -834,17 +866,22 @@ async fn copy(ctx: &Ctx, req: &Request, src: &Target) -> Reply {
             None => Ok(()),
         },
         (true, false) => match ctx.meta.get(&src.path) {
-            Some((data, _)) => write_bytes(ctx, &dest.path, &data, false).await,
+            Some((data, _)) => write_bytes(ctx, &dest.path, &data, replace).await,
             None => Err(VfsError::Conflict),
         },
         (false, true) => Err(VfsError::Forbidden),
         (false, false) => {
             let mut budget = MAX_COPY_ENTRIES;
-            copy_tree(ctx, src_entry, dest.path.clone(), deep, &mut budget).await
+            copy_tree(ctx, src_entry, dest.path.clone(), deep, replace, &mut budget).await
         }
     };
     match result {
-        Ok(()) => simple(if existed { 204 } else { 201 }),
+        Ok(()) => {
+            if replace {
+                ctx.locks.forget(&dest.path);
+            }
+            simple(if existed { 204 } else { 201 })
+        }
         Err(VfsError::NotFound) => simple(409),
         Err(e) => simple(status_of(&e)),
     }
@@ -921,6 +958,7 @@ where
             let made = if is_macos_metadata_path(&t.path) {
                 ctx.meta.put(&t.path, Vec::new()).map_err(|_| VfsError::InsufficientStorage)
             } else {
+                let _busy = ctx.vfs.busy_guard();
                 write_bytes(ctx, &t.path, &[], false).await
             };
             match made {

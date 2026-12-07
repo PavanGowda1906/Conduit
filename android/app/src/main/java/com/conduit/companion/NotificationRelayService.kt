@@ -55,7 +55,7 @@ class NotificationRelayService : NotificationListenerService() {
             if (activeKeys.remove(sbn.key)) dispatch(NotificationEvent.Removed(ref(sbn)))
             return
         }
-        val record = toRecord(sbn)
+        val record = NotificationFilter.guarded { toRecord(sbn) } ?: return
         val isNew = activeKeys.add(sbn.key)
         dispatch(if (isNew) NotificationEvent.Added(record) else NotificationEvent.Updated(record))
     }
@@ -96,6 +96,7 @@ class NotificationRelayService : NotificationListenerService() {
                 extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
             ),
             isSilent = isSilent(sbn),
+            isAlerting = NotificationFilter.isAlerting(n.flags),
         )
     }
 
@@ -135,7 +136,7 @@ class NotificationRelayService : NotificationListenerService() {
         val records = all.filter { it != null && relayable(it) }
             .sortedByDescending { it.postTime }
             .take(NotificationCodec.MAX_LIST_LEN)
-            .map(::toRecord)
+            .mapNotNull { NotificationFilter.guarded { toRecord(it) } }
         return NotificationSnapshot(bound, records)
     }
 

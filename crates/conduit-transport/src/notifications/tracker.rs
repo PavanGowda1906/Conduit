@@ -1,59 +1,36 @@
-//! Deterministic toast/dedup decisions for phone notifications. Pure logic, no I/O.
+//! Deterministic toast/dedup decisions for phone notifications. Pure logic, no I/O: the caller
+//! passes the Mac's clock in when a session starts.
 //!
 //! Rules:
-//! * Identity is the source-independent [`NotificationSignature`] `package|id|tag`, so a record
-//!   seen in a `notif.list` snapshot and the same record in a push collapse to one entry.
-//!   Timestamps are never part of it.
-//! * Snapshots never toast. A snapshot only counts (primes the session) when the phone reports
-//!   `listener_bound == true`; an unbound listener's list is not authoritative, so it neither
-//!   primes nor clears what we know.
+//! * Identity is the phone's `StatusBarNotification.key` (sent in every record and removal), so a
+//!   record seen in a `notif.list` snapshot and the same record in a push collapse to one entry,
+//!   and a clone-app or work-profile copy (same package, id and tag, different user) stays a
+//!   separate notification. Timestamps are never part of it.
+//! * Snapshots never toast what the session already knew. A snapshot only counts (primes the
+//!   session) when the phone reports `listener_bound == true`; an unbound listener's list is not
+//!   authoritative, so it neither primes nor clears what we know.
+//! * The one exception: a snapshot row posted at or after the current session started (phone post
+//!   time vs the Mac clock passed to [`NotificationTracker::begin_session_at`]) and not yet settled
+//!   at that post time toasts once. Otherwise a post that races `notif.list` shows up in the list
+//!   and its queued `Added` then matches silently, and it never alerts. Clock skew between the two
+//!   devices moves that boundary by the skew.
 //! * Until the current session is primed every event is recorded silently. After a reconnect the
-//!   session is unprimed again and the next snapshot re-syncs silently.
-//! * Once primed, an `Added` or `Updated` event toasts when its signature is unknown (`Added` only)
-//!   or its content fingerprint changed. Ongoing, media and silent rows never toast. An `Updated` for an unknown
-//!   signature (e.g. evicted) is recorded silently, so eviction can never re-toast an active alert.
+//!   session is unprimed again and the next snapshot re-syncs silently (apart from the rule above).
+//! * Once primed, an `Added` or `Updated` event toasts when its key is unknown (`Added` only), its
+//!   content fingerprint changed, or the phone flagged it alerting and its post time is newer than
+//!   the tracked one (an identical re-post). Ongoing, media and silent rows never toast. An
+//!   `Updated` for an unknown key (e.g. evicted) is recorded silently, so eviction can never
+//!   re-toast an active alert.
 //! * Retention is a bounded LRU: every sighting refreshes recency and the least recently seen
-//!   signature is evicted first.
+//!   key is evicted first.
 
 use conduit_protocol::{NotificationPushEvent, NotificationRecord, NotificationSnapshot};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap};
-use std::fmt;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 /// Default retention; comfortably above `MAX_LIST_LEN` so a full snapshot never evicts itself.
 pub const DEFAULT_CAPACITY: usize = 1024;
-
-/// `package|id|tag` identity. Equality is structural (`tag: None` differs from `Some("")`), and the
-/// tag is kept verbatim, so colons or pipes inside tags and negative / hex-derived ids stay distinct.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct NotificationSignature {
-    pub package: String,
-    pub id: i32,
-    pub tag: Option<String>,
-}
-
-impl NotificationSignature {
-    pub fn new(package: impl Into<String>, id: i32, tag: Option<String>) -> Self {
-        Self { package: package.into(), id, tag }
-    }
-
-    pub fn of(record: &NotificationRecord) -> Self {
-        Self::new(record.package.clone(), record.id, record.tag.clone())
-    }
-}
-
-impl fmt::Display for NotificationSignature {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}|{}|{}", self.package, self.id, self.tag.as_deref().unwrap_or(""))
-    }
-}
-
-impl fmt::Debug for NotificationSignature {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Signature({self})")
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -83,19 +60,29 @@ fn fingerprint(r: &NotificationRecord) -> u64 {
     h.finish()
 }
 
+/// Rows that never raise a floating alert. MediaStyle transport rows are covered by `MediaState`
+/// (Now Playing), and rows the phone files as silent never alert there either.
+fn never_toasts(r: &NotificationRecord) -> bool {
+    r.is_ongoing || r.is_media || r.is_silent
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     tick: u64,
     fingerprint: u64,
+    post_time_ms: i64,
+    /// Recorded while primed (its toast decision was made), or by an authoritative snapshot.
+    /// `false` for events absorbed silently before the session primed.
+    settled: bool,
 }
 
-/// Bounded LRU keyed by signature. `order` maps recency tick -> signature; ticks are unique.
+/// Bounded LRU keyed by notification key. `order` maps recency tick -> key; ticks are unique.
 #[derive(Debug)]
 struct Lru {
     capacity: usize,
     tick: u64,
-    map: HashMap<NotificationSignature, Entry>,
-    order: BTreeMap<u64, NotificationSignature>,
+    map: HashMap<String, Entry>,
+    order: BTreeMap<u64, String>,
 }
 
 impl Lru {
@@ -103,19 +90,19 @@ impl Lru {
         Self { capacity: capacity.max(1), tick: 0, map: HashMap::new(), order: BTreeMap::new() }
     }
 
-    fn get(&self, sig: &NotificationSignature) -> Option<Entry> {
-        self.map.get(sig).copied()
+    fn get(&self, key: &str) -> Option<Entry> {
+        self.map.get(key).copied()
     }
 
     /// Insert or refresh; returns the previous entry.
-    fn touch(&mut self, sig: NotificationSignature, fingerprint: u64) -> Option<Entry> {
+    fn touch(&mut self, r: &NotificationRecord, settled: bool) -> Option<Entry> {
         self.tick += 1;
-        let entry = Entry { tick: self.tick, fingerprint };
-        let prev = self.map.insert(sig.clone(), entry);
+        let entry = Entry { tick: self.tick, fingerprint: fingerprint(r), post_time_ms: r.post_time_ms, settled };
+        let prev = self.map.insert(r.key.clone(), entry);
         if let Some(p) = prev {
             self.order.remove(&p.tick);
         }
-        self.order.insert(entry.tick, sig);
+        self.order.insert(entry.tick, r.key.clone());
         while self.map.len() > self.capacity {
             let Some((_, oldest)) = self.order.pop_first() else { break };
             self.map.remove(&oldest);
@@ -123,8 +110,8 @@ impl Lru {
         prev
     }
 
-    fn remove(&mut self, sig: &NotificationSignature) -> bool {
-        match self.map.remove(sig) {
+    fn remove(&mut self, key: &str) -> bool {
+        match self.map.remove(key) {
             Some(e) => {
                 self.order.remove(&e.tick);
                 true
@@ -133,10 +120,10 @@ impl Lru {
         }
     }
 
-    fn retain(&mut self, keep: impl Fn(&NotificationSignature) -> bool) {
-        let drop: Vec<NotificationSignature> = self.map.keys().filter(|s| !keep(s)).cloned().collect();
-        for s in drop {
-            self.remove(&s);
+    fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        let drop: Vec<String> = self.map.keys().filter(|k| !keep(k)).cloned().collect();
+        for k in drop {
+            self.remove(&k);
         }
     }
 
@@ -149,6 +136,8 @@ impl Lru {
 pub struct NotificationTracker {
     seen: Lru,
     primed: bool,
+    /// Mac wall-clock ms when the current session started; `None` disables snapshot toasts.
+    session_start_ms: Option<i64>,
 }
 
 impl Default for NotificationTracker {
@@ -159,7 +148,7 @@ impl Default for NotificationTracker {
 
 impl NotificationTracker {
     pub fn new(capacity: usize) -> Self {
-        Self { seen: Lru::new(capacity), primed: false }
+        Self { seen: Lru::new(capacity), primed: false, session_start_ms: None }
     }
 
     /// Whether the current session has applied an authoritative snapshot.
@@ -167,7 +156,7 @@ impl NotificationTracker {
         self.primed
     }
 
-    /// Number of retained signatures.
+    /// Number of retained keys.
     pub fn len(&self) -> usize {
         self.seen.len()
     }
@@ -176,31 +165,61 @@ impl NotificationTracker {
         self.seen.len() == 0
     }
 
-    pub fn contains(&self, sig: &NotificationSignature) -> bool {
-        self.seen.get(sig).is_some()
+    /// Whether the notification with this `StatusBarNotification.key` is tracked.
+    pub fn contains(&self, key: &str) -> bool {
+        self.seen.get(key).is_some()
     }
 
-    /// A new connection (or a lost event stream): events stay silent until the next snapshot.
-    /// Retained signatures are kept so the re-sync is silent.
+    /// A new connection without a usable clock: events stay silent until the next snapshot, and
+    /// that snapshot never toasts. Retained keys are kept so the re-sync is silent.
     pub fn begin_session(&mut self) {
+        self.primed = false;
+        self.session_start_ms = None;
+    }
+
+    /// A new connection that started at `started_ms` (Mac wall clock, Unix ms). Like
+    /// [`Self::begin_session`], but snapshot rows posted at or after `started_ms` toast once.
+    pub fn begin_session_at(&mut self, started_ms: i64) {
+        self.primed = false;
+        self.session_start_ms = Some(started_ms);
+    }
+
+    /// Lost events inside the same session (the push stream lagged or the listener rebound):
+    /// unprimed until the next snapshot, keeping the session start.
+    pub fn unprime(&mut self) {
         self.primed = false;
     }
 
     pub fn apply_snapshot(&mut self, snap: &NotificationSnapshot) -> SnapshotOutcome {
+        self.apply_snapshot_with_toasts(snap).0
+    }
+
+    /// Applies a snapshot and returns the indices (into `snap.records`, oldest post first) of
+    /// rows that were posted during this session and never decided, so they should toast now.
+    pub fn apply_snapshot_with_toasts(&mut self, snap: &NotificationSnapshot) -> (SnapshotOutcome, Vec<usize>) {
         if !snap.listener_bound {
-            return SnapshotOutcome::NotAuthoritative;
+            return (SnapshotOutcome::NotAuthoritative, Vec::new());
         }
-        let present: std::collections::HashSet<NotificationSignature> =
-            snap.records.iter().map(NotificationSignature::of).collect();
-        self.seen.retain(|s| present.contains(s));
+        let present: HashSet<&str> = snap.records.iter().map(|r| r.key.as_str()).collect();
+        self.seen.retain(|k| present.contains(k));
         // Oldest first so LRU recency mirrors post order.
-        let mut ordered: Vec<&NotificationRecord> = snap.records.iter().collect();
-        ordered.sort_by_key(|r| r.post_time_ms);
-        for r in ordered {
-            self.seen.touch(NotificationSignature::of(r), fingerprint(r));
+        let mut ordered: Vec<usize> = (0..snap.records.len()).collect();
+        ordered.sort_by_key(|&i| snap.records[i].post_time_ms);
+        let mut toasts = Vec::new();
+        for i in ordered {
+            let r = &snap.records[i];
+            let fresh = self.session_start_ms.is_some_and(|s| r.post_time_ms >= s);
+            let prev = self.seen.touch(r, true);
+            let undecided = match prev {
+                None => true,
+                Some(p) => !p.settled || r.post_time_ms > p.post_time_ms,
+            };
+            if fresh && undecided && !never_toasts(r) {
+                toasts.push(i);
+            }
         }
         self.primed = true;
-        SnapshotOutcome::Primed
+        (SnapshotOutcome::Primed, toasts)
     }
 
     pub fn apply_event(&mut self, ev: &NotificationPushEvent) -> Decision {
@@ -208,7 +227,7 @@ impl NotificationTracker {
             NotificationPushEvent::Added(r) => self.on_posted(r, true),
             NotificationPushEvent::Updated(r) => self.on_posted(r, false),
             NotificationPushEvent::Removed(r) => {
-                self.seen.remove(&NotificationSignature::new(r.package.clone(), r.id, r.tag.clone()));
+                self.seen.remove(&r.key);
                 Decision::Removed
             }
             NotificationPushEvent::ListenerState { .. } => {
@@ -221,14 +240,20 @@ impl NotificationTracker {
 
     fn on_posted(&mut self, r: &NotificationRecord, added: bool) -> Decision {
         let fp = fingerprint(r);
-        let prev = self.seen.touch(NotificationSignature::of(r), fp);
-        // MediaStyle transport rows are covered by `MediaState` (Now Playing), and rows the phone
-        // files as silent never alert there either: both stay recorded but never raise a floating alert.
-        if !self.primed || r.is_ongoing || r.is_media || r.is_silent {
+        // A row already decided stays decided when an unprimed event repeats it unchanged, so a
+        // listener rebind or lag inside one session cannot make the next snapshot re-toast it.
+        let already_decided = self
+            .seen
+            .get(&r.key)
+            .is_some_and(|p| p.settled && p.fingerprint == fp && p.post_time_ms == r.post_time_ms);
+        let prev = self.seen.touch(r, self.primed || already_decided);
+        if !self.primed || never_toasts(r) {
             return Decision::Silent;
         }
         match prev {
             Some(p) if p.fingerprint != fp => Decision::Toast,
+            // Same content re-posted as a new alert (e.g. the same short chat message twice).
+            Some(p) if r.is_alerting && r.post_time_ms > p.post_time_ms => Decision::Toast,
             Some(_) => Decision::Silent,
             None if added => Decision::Toast,
             None => Decision::Silent,
@@ -253,6 +278,7 @@ mod tests {
             is_sensitive: false,
             is_media: false,
             is_silent: false,
+            is_alerting: false,
             title: "t".into(),
             text: text.into(),
             actions: vec![],
@@ -292,7 +318,7 @@ mod tests {
         let mut quiet = rec("com.android.systemui", 7, None, "USB debugging on");
         quiet.is_silent = true;
         assert_eq!(t.apply_event(&added(&quiet)), Decision::Silent);
-        assert!(t.contains(&NotificationSignature::of(&quiet)));
+        assert!(t.contains(&quiet.key));
         quiet.text = "changed".into();
         assert_eq!(t.apply_event(&updated(&quiet)), Decision::Silent);
         // The same row turning audible later alerts on its next real change.
@@ -302,61 +328,130 @@ mod tests {
     }
 
     #[test]
-    fn signature_preserves_colon_and_pipe_tags() {
-        let a = NotificationSignature::new("com.chat", 1, Some("room:42:thread:7".into()));
-        let b = NotificationSignature::new("com.chat", 1, Some("room:42".into()));
-        let c = NotificationSignature::new("com.chat", 1, Some("a|b".into()));
-        assert_eq!(a.to_string(), "com.chat|1|room:42:thread:7");
-        assert_eq!(c.to_string(), "com.chat|1|a|b");
-        assert_ne!(a, b);
-        // A null tag and an empty tag are different notifications on Android.
-        assert_ne!(
-            NotificationSignature::new("p.q", 1, None),
-            NotificationSignature::new("p.q", 1, Some(String::new()))
-        );
-        // Colon-tagged records toast independently and dedupe exactly.
+    fn identity_is_the_phone_key_so_clone_apps_stay_separate() {
+        // The vivo App Clone user (or a work profile) posts the same package, id and tag.
+        let main = rec("com.chat", 1, Some("room:42"), "hi");
+        let mut clone = main.clone();
+        clone.key = "999|com.chat|1|room:42|10001".into();
         let mut t = primed(vec![]);
-        let r1 = rec("com.chat", 1, Some("room:42:thread:7"), "hi");
-        let r2 = rec("com.chat", 1, Some("room:42"), "hi");
-        assert_eq!(t.apply_event(&added(&r1)), Decision::Toast);
-        assert_eq!(t.apply_event(&added(&r2)), Decision::Toast);
-        assert_eq!(t.apply_event(&updated(&r1)), Decision::Silent);
-    }
-
-    #[test]
-    fn signature_preserves_negative_and_hex_ids() {
-        let hex = 0xDEAD_BEEFu32 as i32; // -559038737
-        let sigs = [
-            NotificationSignature::new("p.q", -1, None),
-            NotificationSignature::new("p.q", 1, None),
-            NotificationSignature::new("p.q", hex, None),
-            NotificationSignature::new("p.q", 0x7FFF_FFFF, None),
-            NotificationSignature::new("p.q", i32::MIN, None),
-        ];
-        assert_eq!(sigs[0].to_string(), "p.q|-1|");
-        assert_eq!(sigs[2].to_string(), "p.q|-559038737|");
-        assert_eq!(sigs[4].to_string(), "p.q|-2147483648|");
-        let unique: std::collections::HashSet<_> = sigs.iter().collect();
-        assert_eq!(unique.len(), sigs.len());
-
-        let mut t = primed(vec![]);
-        let neg = rec("p.q", -1, None, "x");
-        let pos = rec("p.q", 1, None, "x");
-        let hx = rec("p.q", hex, None, "x");
+        assert_eq!(t.apply_event(&added(&main)), Decision::Toast);
+        assert_eq!(t.apply_event(&added(&clone)), Decision::Toast, "the clone's post is its own alert");
+        assert_eq!(t.len(), 2);
+        // Removing one leaves the other tracked, so its next real update still alerts once.
+        assert_eq!(t.apply_event(&removed(&main)), Decision::Removed);
+        assert!(!t.contains(&main.key) && t.contains(&clone.key));
+        assert_eq!(t.apply_event(&updated(&clone)), Decision::Silent);
+        clone.text = "second".into();
+        assert_eq!(t.apply_event(&updated(&clone)), Decision::Toast);
+        // Colon and pipe tags, negative and hex ids stay distinct because the key does.
+        let hex = rec("p.q", 0xDEAD_BEEFu32 as i32, Some("a|b"), "x");
+        let neg = rec("p.q", -1, Some("a"), "x");
+        assert_ne!(hex.key, neg.key);
+        assert_eq!(t.apply_event(&added(&hex)), Decision::Toast);
         assert_eq!(t.apply_event(&added(&neg)), Decision::Toast);
-        assert_eq!(t.apply_event(&added(&pos)), Decision::Toast);
-        assert_eq!(t.apply_event(&added(&hx)), Decision::Toast);
-        assert_eq!(t.apply_event(&added(&hx)), Decision::Silent);
+        assert_eq!(t.apply_event(&added(&hex)), Decision::Silent);
     }
 
     #[test]
-    fn signature_ignores_key_and_time() {
+    fn identity_ignores_time_for_the_same_key() {
         let mut t = primed(vec![rec("p.q", 5, Some("x"), "same")]);
         let mut again = rec("p.q", 5, Some("x"), "same");
-        again.key = "different|key|from|another|source".into();
         again.post_time_ms = 999_999;
+        // Not flagged alerting: a newer time alone is an alert-once refresh, never a toast.
         assert_eq!(t.apply_event(&added(&again)), Decision::Silent);
         assert_eq!(t.len(), 1);
+    }
+
+    #[test]
+    fn identical_alerting_repost_toasts_but_alert_once_does_not() {
+        let mut first = rec("com.chat", 3, None, "ok");
+        first.is_alerting = true;
+        let mut t = primed(vec![]);
+        assert_eq!(t.apply_event(&added(&first)), Decision::Toast);
+        // Same sender, same short text, a second message: same key, newer post time.
+        let mut second = first.clone();
+        second.post_time_ms += 5_000;
+        assert_eq!(t.apply_event(&updated(&second)), Decision::Toast);
+        // The same post delivered twice (same post time) stays silent.
+        assert_eq!(t.apply_event(&updated(&second)), Decision::Silent);
+        // An alert-once refresh (bit clear) with a newer time stays silent.
+        let mut refresh = second.clone();
+        refresh.is_alerting = false;
+        refresh.post_time_ms += 5_000;
+        assert_eq!(t.apply_event(&updated(&refresh)), Decision::Silent);
+        // Silent rows never toast even when flagged alerting.
+        let mut quiet = refresh.clone();
+        quiet.is_alerting = true;
+        quiet.is_silent = true;
+        quiet.post_time_ms += 5_000;
+        assert_eq!(t.apply_event(&updated(&quiet)), Decision::Silent);
+    }
+
+    #[test]
+    fn snapshot_row_posted_after_session_start_toasts_exactly_once() {
+        let old = rec("p.q", 1, None, "before the session");
+        let mut raced = rec("p.q", 2, None, "posted while notif.list ran");
+        raced.post_time_ms = 50_000;
+        let mut quiet = rec("p.q", 3, None, "ongoing download");
+        quiet.post_time_ms = 50_001;
+        quiet.is_ongoing = true;
+        let mut t = primed(vec![old.clone()]);
+        t.begin_session_at(40_000);
+        let (outcome, toasts) =
+            t.apply_snapshot_with_toasts(&snap(true, vec![raced.clone(), old.clone(), quiet.clone()]));
+        assert_eq!(outcome, SnapshotOutcome::Primed);
+        assert_eq!(toasts, vec![0], "only the fresh, alertable row");
+        // The queued Added that raced the list now matches: silent, no second toast.
+        assert_eq!(t.apply_event(&added(&raced)), Decision::Silent);
+        // Same flagged alerting: equal post time is the same post, still silent.
+        let mut flagged = raced.clone();
+        flagged.is_alerting = true;
+        assert_eq!(t.apply_event(&added(&flagged)), Decision::Silent);
+        // A listener rebind re-syncs the same session silently.
+        t.unprime();
+        let (_, again) = t.apply_snapshot_with_toasts(&snap(true, vec![raced.clone(), old.clone()]));
+        assert!(again.is_empty(), "already decided in this session");
+    }
+
+    #[test]
+    fn added_absorbed_before_priming_toasts_from_the_snapshot() {
+        let mut raced = rec("p.q", 2, None, "arrived before the list");
+        raced.post_time_ms = 50_000;
+        let mut t = NotificationTracker::default();
+        t.begin_session_at(40_000);
+        // The push beat notif.list: recorded silently while unprimed...
+        assert_eq!(t.apply_event(&added(&raced)), Decision::Silent);
+        // ...so the snapshot that contains it must alert for it.
+        let (_, toasts) = t.apply_snapshot_with_toasts(&snap(true, vec![raced.clone()]));
+        assert_eq!(toasts, vec![0]);
+        assert_eq!(t.apply_event(&updated(&raced)), Decision::Silent);
+        // Without a session clock (or for rows older than the start) snapshots stay silent.
+        let mut t = NotificationTracker::default();
+        t.begin_session();
+        assert!(t.apply_snapshot_with_toasts(&snap(true, vec![raced.clone()])).1.is_empty());
+        let mut t = NotificationTracker::default();
+        t.begin_session_at(60_000);
+        assert!(t.apply_snapshot_with_toasts(&snap(true, vec![raced])).1.is_empty());
+        // An unbound listener's list never toasts.
+        let mut t = NotificationTracker::default();
+        t.begin_session_at(0);
+        let r = rec("p.q", 9, None, "x");
+        assert_eq!(t.apply_snapshot_with_toasts(&snap(false, vec![r])), (SnapshotOutcome::NotAuthoritative, vec![]));
+    }
+
+    #[test]
+    fn restamped_session_keeps_a_listener_backlog_silent() {
+        // Posted while the phone's listener was unbound, an hour into the session.
+        let mut backlog = rec("p.q", 4, None, "missed while unbound");
+        backlog.post_time_ms = 100_000;
+        let mut t = primed(vec![]);
+        t.begin_session_at(40_000);
+        t.apply_snapshot(&snap(true, vec![]));
+        // The feed restamps the session when the listener rebinds (or the stream lags).
+        t.begin_session_at(200_000);
+        let (_, toasts) = t.apply_snapshot_with_toasts(&snap(true, vec![backlog.clone()]));
+        assert!(toasts.is_empty(), "a backlog re-syncs silently");
+        assert_eq!(t.apply_event(&updated(&backlog)), Decision::Silent);
     }
 
     #[test]
@@ -384,7 +479,7 @@ mod tests {
         t.begin_session();
         assert_eq!(t.apply_snapshot(&snap(false, vec![])), SnapshotOutcome::NotAuthoritative);
         assert!(!t.is_primed());
-        assert!(t.contains(&NotificationSignature::of(&a)));
+        assert!(t.contains(&a.key));
         // Once the listener binds, the real snapshot primes silently.
         assert_eq!(t.apply_snapshot(&snap(true, vec![a.clone()])), SnapshotOutcome::Primed);
         assert_eq!(t.apply_event(&updated(&a)), Decision::Silent);
@@ -406,7 +501,7 @@ mod tests {
         // Nothing from the snapshot re-toasts afterwards; `b` was dropped as gone.
         assert_eq!(t.apply_event(&updated(&a2)), Decision::Silent);
         assert_eq!(t.apply_event(&updated(&gap)), Decision::Silent);
-        assert!(!t.contains(&NotificationSignature::of(&b)));
+        assert!(!t.contains(&b.key));
         assert_eq!(t.len(), 2);
         // Real changes after re-sync still alert.
         assert_eq!(t.apply_event(&updated(&rec("p.q", 1, None, "brand new message"))), Decision::Toast);
@@ -424,8 +519,8 @@ mod tests {
         assert_eq!(t.apply_event(&updated(&r[0])), Decision::Silent);
         assert_eq!(t.apply_event(&added(&r[3])), Decision::Toast);
         assert_eq!(t.len(), 3);
-        assert!(t.contains(&NotificationSignature::of(&r[0])), "recently refreshed must survive");
-        assert!(!t.contains(&NotificationSignature::of(&r[1])), "LRU entry evicted");
+        assert!(t.contains(&r[0].key), "recently refreshed must survive");
+        assert!(!t.contains(&r[1].key), "LRU entry evicted");
         // The evicted alert is still active on the phone; its re-post must not re-toast.
         assert_eq!(t.apply_event(&updated(&r[1])), Decision::Silent);
         // Eviction order is deterministic across many inserts.
@@ -434,7 +529,7 @@ mod tests {
         }
         assert_eq!(t.len(), 3);
         for i in 197..200 {
-            assert!(t.contains(&NotificationSignature::new("p.q", i, None)));
+            assert!(t.contains(&rec("p.q", i, None, "x").key));
         }
     }
 

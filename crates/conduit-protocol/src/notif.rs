@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! Record   key str | package str | app_label str | id i32 | tag opt<str> | post_time_ms i64 |
-//!          flags u8 (bit0 ongoing, bit1 sensitive, bit2 media, bit3 silent) | title str | text str | n u8 | Action * n
+//!          flags u8 (bit0 ongoing, bit1 sensitive, bit2 media, bit3 silent, bit4 alerting) | title str | text str | n u8 | Action * n
 //! Action   index u8 | title str | has_reply bool
 //! Ref      key str | package str | id i32 | tag opt<str>
 //!
@@ -56,6 +56,10 @@ const FLAG_ONGOING: u8 = 0x01;
 const FLAG_SENSITIVE: u8 = 0x02;
 const FLAG_MEDIA: u8 = 0x04;
 const FLAG_SILENT: u8 = 0x08;
+/// Bit 4: the phone posted this record as an alerting post (not `FLAG_ONLY_ALERT_ONCE` on an
+/// update), so an identical re-post with a newer `post_time_ms` is a new alert. Older peers ignore
+/// it; when clear, the record's bytes are exactly what they were before the bit existed.
+pub const FLAG_ALERTING: u8 = 0x10;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotificationAction {
@@ -104,6 +108,9 @@ pub struct NotificationRecord {
     pub is_media: bool,
     /// The phone files it as silent (importance LOW or below, not a conversation): never toasts.
     pub is_silent: bool,
+    /// The post alerted on the phone (wire flag [`FLAG_ALERTING`]); an identical re-post with a
+    /// newer post time toasts again. Phones that predate the bit always send `false`.
+    pub is_alerting: bool,
     pub title: String,
     pub text: String,
     pub actions: Vec<NotificationAction>,
@@ -119,6 +126,7 @@ impl fmt::Debug for NotificationRecord {
             .field("is_sensitive", &self.is_sensitive)
             .field("is_media", &self.is_media)
             .field("is_silent", &self.is_silent)
+            .field("is_alerting", &self.is_alerting)
             .field("actions", &self.actions.len())
             .finish_non_exhaustive()
     }
@@ -170,6 +178,9 @@ impl NotificationRecord {
         if self.is_silent {
             flags |= FLAG_SILENT;
         }
+        if self.is_alerting {
+            flags |= FLAG_ALERTING;
+        }
         out.push(flags);
         put_string(out, &self.title, MAX_TITLE_LEN)?;
         put_string(out, &self.text, MAX_BODY_LEN)?;
@@ -214,6 +225,7 @@ impl NotificationRecord {
             is_sensitive: flags & FLAG_SENSITIVE != 0,
             is_media: flags & FLAG_MEDIA != 0,
             is_silent: flags & FLAG_SILENT != 0,
+            is_alerting: flags & FLAG_ALERTING != 0,
             title,
             text,
             actions,
@@ -415,6 +427,7 @@ mod tests {
             is_sensitive: true,
             is_media: false,
             is_silent: false,
+            is_alerting: false,
             title: "Ana".into(),
             text: "Code 482913".into(),
             actions: vec![
@@ -453,6 +466,31 @@ mod tests {
         let mut future = plain.clone();
         future[diff[0]] |= 0x80;
         assert_eq!(NotificationRecord::decode(&future).expect("decode"), sample());
+    }
+
+    /// Bit 4 marks an alerting post. It adds no field: the record keeps its length, only the
+    /// flags byte changes, older decoders ignore it and a clear bit leaves the golden bytes alone.
+    #[test]
+    fn alerting_flag_is_bit4_and_keeps_the_layout() {
+        assert_eq!(FLAG_ALERTING, 0x10);
+        let plain = sample().encode().expect("encode");
+        let mut alerting = sample();
+        alerting.is_alerting = true;
+        let bytes = alerting.encode().expect("encode");
+        assert_eq!(bytes.len(), plain.len());
+        let diff: Vec<usize> = (0..bytes.len()).filter(|&i| bytes[i] != plain[i]).collect();
+        assert_eq!(diff.len(), 1);
+        assert_eq!(bytes[diff[0]] ^ plain[diff[0]], FLAG_ALERTING);
+        assert_eq!(NotificationRecord::decode(&bytes).expect("decode"), alerting);
+        // A decoder that predates the bit (masking only bits 0-3) still sees the same record.
+        let mut as_old_peer = NotificationRecord::decode(&bytes).expect("decode");
+        as_old_peer.is_alerting = false;
+        assert_eq!(as_old_peer, sample());
+        // Alerting and silent are independent bits.
+        alerting.is_silent = true;
+        let both = alerting.encode().expect("encode");
+        assert_eq!(both[diff[0]] ^ plain[diff[0]], FLAG_ALERTING | 0x08);
+        assert_eq!(NotificationRecord::decode(&both).expect("decode"), alerting);
     }
 
     #[test]

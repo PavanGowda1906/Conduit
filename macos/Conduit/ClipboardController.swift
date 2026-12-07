@@ -1,4 +1,5 @@
 import AppKit
+import ConduitHelpers
 import CryptoKit
 
 /// Text and image clipboard transfer with the phone.
@@ -44,7 +45,8 @@ final class ClipboardController {
     private var lastSentDigest: SHA256.Digest?
     /// Open `beginExternalPasteboardWrite` brackets.
     private var externalWrites = 0
-    private var connected = false
+    private var connection = ConnectionEdge()
+    private var connected: Bool { connection.isActive }
     private var subscription: ClipboardSubscription?
 
     /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
@@ -73,8 +75,9 @@ final class ClipboardController {
     }
 
     func connectionChanged(active: Bool) {
-        connected = active
-        if active {
+        // onChange also fires for latency and error-text updates; only a real session start may
+        // mark the pasteboard as handled, or a copy made just before the update is dropped (R-04).
+        if connection.update(active: active) == .started {
             // Whatever is on the pasteboard right now predates this session: never auto-send it.
             handledChangeCount = pasteboard.changeCount
         }

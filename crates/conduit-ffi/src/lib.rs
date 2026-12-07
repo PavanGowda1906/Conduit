@@ -877,6 +877,7 @@ mod tests {
             is_sensitive: false,
             is_media: false,
             is_silent: false,
+            is_alerting: false,
             title: "Bank".into(),
             text: "Your OTP is 7731".into(),
             actions: vec![],

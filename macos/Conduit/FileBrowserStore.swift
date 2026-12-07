@@ -94,6 +94,7 @@ final class FileBrowserStore: ObservableObject {
 
     private var client: ConduitClient?
     private var connected = false
+    private var connectionEdge = ConnectionEdge()
 
     init() {
         thumbnailCache.countLimit = 128
@@ -104,6 +105,8 @@ final class FileBrowserStore: ObservableObject {
     }
 
     func connectionChanged(active: Bool) {
+        // Only a session start re-reads storage: onChange also fires for latency updates (R-04).
+        let started = connectionEdge.update(active: active) == .started
         connected = active
         if active {
             // A newer phone app may have been installed meanwhile.
@@ -111,7 +114,7 @@ final class FileBrowserStore: ObservableObject {
                 phoneSearchUnsupported = false
                 runSearch(debounce: false)
             }
-            loadStorageSummary()
+            if started { loadStorageSummary() }
             if entries.isEmpty || errorMessage != nil {
                 loadDirectory()
             }

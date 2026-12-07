@@ -12,4 +12,4 @@ mod tracker;
 pub use feed::{run_feed, FeedEvent, StaleReason, RESYNC_RETRY_INITIAL, RESYNC_RETRY_MAX};
 pub use otp::extract_otp;
 pub use sensitive::{is_sensitive_package, present, Presentation};
-pub use tracker::{Decision, NotificationSignature, NotificationTracker, SnapshotOutcome, DEFAULT_CAPACITY};
+pub use tracker::{Decision, NotificationTracker, SnapshotOutcome, DEFAULT_CAPACITY};

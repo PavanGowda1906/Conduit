@@ -1,0 +1,64 @@
+# Audit and optimization sweep: implementation log
+
+Branch `opt/audit-sweep`, started 2026-12-07 from `3f90488`. Sources: `docs/HANDOFF.md` section 10,
+`docs/audit/fable-5-2-audit.md` (F-items), `docs/audit/senior-code-review.md` (R-items).
+
+Rules for this sweep: one local commit per verified batch; no `adb`, no GUI launch, no Keychain access, no push.
+Every batch passes the four gates before its commit:
+
+1. `cargo test --workspace`
+2. `swift test --package-path macos`
+3. `(cd macos && xcodegen generate)` + unsigned Debug `xcodebuild`
+4. `./gradlew --no-daemon :app:testDebugUnitTest :app:assembleOptimized`, and (Batch 1 on)
+   `grep -c ShellContext android/app/build/outputs/mapping/optimized/usage.txt` = 0
+
+A commit cannot record its own hash, so each batch's hash is written in the next batch's entry; the last
+batch is `HEAD`. No live-phone verification was possible in this sweep (no `adb`): every behaviour change is
+covered by unit tests only, and on-device checks are listed as follow-ups.
+
+Housekeeping: the untracked session export `2026-12-07-055450-local-command-caveat...txt` belongs to the user;
+it is ignored through the repository's local `info/exclude`, not committed or deleted.
+
+## Baseline (`3f90488`, before Batch 1)
+
+All four gates passed. Universal release FFI (`scripts/build-rust-ffi.sh`, no `--dev`) for every size below.
+
+| Measure | Value |
+|---|---|
+| Rust tests (`cargo test --workspace`) | 354 passed, 0 failed |
+| Swift tests (`swift test`) | 216 Swift Testing + 27 XCTest |
+| Android unit tests (`testDebugUnitTest`) | 319 |
+| `app-optimized.apk` | 5,054,640 B |
+| `macos/Libs/libconduit_ffi.a` (universal, static) | 195,428,136 B |
+| `ShellContext` lines in `usage.txt` | 6 (F-03 commit `315f722` kept the five hooks; synthetic outlines and `this$0` were still removed) |
+
+## Batches
+
+### Batch 1: hotfixes
+
+Gate attempts: 1 (passed first time). Commit: recorded in the Batch 2 entry.
+
+| Item | Change | Tests |
+|---|---|---|
+| F-03 | `-keep` the whole `ShellContext` and its inner classes; the API 31 `AttributionSource` builder moved to `ShellAttribution` so R8's API outlining no longer synthesizes classes inside `ShellContext`; `minifyOptimizedWithR8`/`minifyReleaseWithR8` now fail if `usage.txt` lists `ShellContext` | build check (`usage.txt` count 6 -> 0) |
+| R-04 | `ConnectionEdge` helper; `ClipboardController` marks the pasteboard handled only on a real session start; `FileBrowserStore` loads the storage summary only on a session start | `ConnectionEdgeTests` |
+| F-11 | MOVE/COPY onto an existing phone file no longer deletes it first; rename / staged write / copy replace it with `overwrite = true` (directories and metadata-store entries still delete first) | `move_overwrite_never_deletes_the_destination_before_the_rename`, `copy_and_safe_save_overwrite_keep_the_destination_on_failure` |
+| F-12 | MOVE/COPY onto an ancestor of the source is 403 | `move_or_copy_onto_an_ancestor_is_403` |
+| F-13 | MOVE, COPY and LOCK-create hold the VFS busy guard | `staged_writes_outside_put_hold_the_busy_guard` |
+| F-28 | `NotificationFilter.guarded` skips a row whose extras throw (posted and snapshot paths) | `guardedSkipsRowsWhoseExtrasThrow` |
+| R-13 | Tracker keyed on the phone's notification `key`; `NotificationSignature` deleted | `identity_is_the_phone_key_so_clone_apps_stay_separate`, `identity_ignores_time_for_the_same_key` |
+| R-14 | New flags bit `FLAG_ALERTING = 0x10` (layout and golden bytes unchanged; old peers ignore it), set by the phone unless `FLAG_ONLY_ALERT_ONCE`; an identical alerting re-post with a newer post time toasts; a snapshot row posted after the session stamp toasts once | Rust: `alerting_flag_is_bit4_and_keeps_the_layout`, `identical_alerting_repost_toasts_but_alert_once_does_not`, `snapshot_row_posted_after_session_start_toasts_exactly_once`, `added_absorbed_before_priming_toasts_from_the_snapshot`, `restamped_session_keeps_a_listener_backlog_silent`, `post_racing_the_snapshot_toasts_once`; Kotlin: `alertingFlagIsBit4AndMovesNothingElse`, `alertOnceUpdatesAreNotAlerting` |
+| R-15 | OTP: strong vs weak keywords (weak ones must be linked to the digits), 19xx/20xx four-digit runs rejected, digits after "call"/"dial" rejected, "code" may end a longer word (not postcode/barcode/promocode) | extended positive/negative tables in `otp.rs` |
+
+Caveats: the R-14 snapshot boundary compares the phone's post time with the Mac clock, so clock skew moves it.
+"Your PIN 4821" and four-digit codes that look like years no longer offer "Copy code". The old companion on the
+phone never sets the alerting bit, so the identical re-post fix needs the new APK installed.
+
+| Measure | Value |
+|---|---|
+| Rust tests | 363 |
+| Swift tests | 217 Swift Testing + 27 XCTest |
+| Android unit tests | 322 |
+| `app-optimized.apk` | 5,054,640 B |
+| `libconduit_ffi.a` | 195,508,376 B |
+| `ShellContext` in `usage.txt` | 0 |

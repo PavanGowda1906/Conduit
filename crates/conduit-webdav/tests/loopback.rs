@@ -462,3 +462,187 @@ async fn macos_webdavfs_never_receives_quota() {
     let r = c.req("PROPFIND", "/", &[("Depth", "0")], WEBDAVFS_QUOTA_BODY).await;
     assert!(r.text().contains("<D:quota-available-bytes>"));
 }
+
+// ---- MOVE / COPY safety (audit F-11, F-12, F-13) ----------------------------------------------
+
+use conduit_protocol::vfs::{ListPage, MediaPage, ReadChunk, Thumbnail};
+use conduit_protocol::{FileEntry, MediaCategory, StorageSummary};
+use conduit_vfs::{VfsError, VfsFuture};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// Memory phone that counts staged-write and rename calls made without the tunnel's busy guard,
+/// and can fail a rename or a commit the way a dropped tunnel would.
+struct Faulty {
+    inner: Arc<MemoryVfs>,
+    handle: conduit_transport::TransportHandle,
+    unguarded: AtomicUsize,
+    fail_rename: AtomicBool,
+    fail_commit: AtomicBool,
+}
+
+impl Faulty {
+    fn new(inner: Arc<MemoryVfs>) -> Arc<Self> {
+        let handle = conduit_transport::TransportHandle::spawn(
+            conduit_transport::TransportConfig::new(1, vec![7; 32]),
+            Arc::new(conduit_transport::NoopHooks),
+        );
+        Arc::new(Self {
+            inner,
+            handle,
+            unguarded: AtomicUsize::new(0),
+            fail_rename: AtomicBool::new(false),
+            fail_commit: AtomicBool::new(false),
+        })
+    }
+
+    fn check(&self) {
+        if self.handle.busy_count() == 0 {
+            self.unguarded.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl VfsBackend for Faulty {
+    fn list<'a>(&'a self, p: &'a str, o: u32, l: u32) -> VfsFuture<'a, ListPage> { self.inner.list(p, o, l) }
+    fn stat<'a>(&'a self, p: &'a str) -> VfsFuture<'a, FileEntry> { self.inner.stat(p) }
+    fn read<'a>(&'a self, p: &'a str, o: u64, l: u32) -> VfsFuture<'a, ReadChunk> {
+        self.check();
+        self.inner.read(p, o, l)
+    }
+    fn write_open<'a>(&'a self, p: &'a str, e: u64, o: bool) -> VfsFuture<'a, u32> {
+        self.check();
+        self.inner.write_open(p, e, o)
+    }
+    fn write_chunk<'a>(&'a self, id: u32, o: u64, d: &'a [u8]) -> VfsFuture<'a, ()> {
+        self.check();
+        self.inner.write_chunk(id, o, d)
+    }
+    fn write_commit(&self, id: u32) -> VfsFuture<'_, FileEntry> {
+        self.check();
+        if self.fail_commit.load(Ordering::SeqCst) {
+            // The phone dropped the staged file (session replaced); nothing was committed.
+            let inner = Arc::clone(&self.inner);
+            return Box::pin(async move {
+                let _ = inner.write_abort(id).await;
+                Err(VfsError::Unavailable)
+            });
+        }
+        self.inner.write_commit(id)
+    }
+    fn write_abort(&self, id: u32) -> VfsFuture<'_, ()> { self.inner.write_abort(id) }
+    fn mkdir<'a>(&'a self, p: &'a str) -> VfsFuture<'a, ()> { self.inner.mkdir(p) }
+    fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: bool) -> VfsFuture<'a, ()> {
+        self.check();
+        if self.fail_rename.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(VfsError::Unavailable) });
+        }
+        self.inner.rename(f, t, o)
+    }
+    fn delete<'a>(&'a self, p: &'a str, r: bool) -> VfsFuture<'a, ()> { self.inner.delete(p, r) }
+    fn storage_summary(&self) -> VfsFuture<'_, StorageSummary> { self.inner.storage_summary() }
+    fn media_query<'a>(&'a self, c: MediaCategory, q: &'a str, o: u32, l: u32) -> VfsFuture<'a, MediaPage> {
+        self.inner.media_query(c, q, o, l)
+    }
+    fn media_thumb<'a>(&'a self, p: &'a str, m: u16) -> VfsFuture<'a, Thumbnail> { self.inner.media_thumb(p, m) }
+    fn search<'a>(&'a self, r: &'a str, q: &'a str, l: u32) -> VfsFuture<'a, ListPage> { self.inner.search(r, q, l) }
+    fn busy_guard(&self) -> Option<conduit_transport::BusyGuard> { Some(self.handle.busy_guard()) }
+}
+
+fn faulty_setup() -> (Arc<MemoryVfs>, Arc<Faulty>, WebDavServer) {
+    let mem = Arc::new(MemoryVfs::new());
+    mem.put_file("/Docs/new.txt", b"new").expect("put");
+    mem.put_file("/Docs/old.txt", b"old").expect("put");
+    mem.put_file("/Docs/big.bin", &pattern(CHUNK * 2 + 10)).expect("put");
+    let f = Faulty::new(Arc::clone(&mem));
+    let srv = WebDavServer::start(Arc::clone(&f) as Arc<dyn VfsBackend>, &tokio::runtime::Handle::current()).expect("start");
+    (mem, f, srv)
+}
+
+/// F-11: a failed rename over an existing file must leave the destination intact.
+#[tokio::test]
+async fn move_overwrite_never_deletes_the_destination_before_the_rename() {
+    let (mem, f, srv) = faulty_setup();
+    let mut c = Client::connect(&srv).await;
+    let d = format!("http://127.0.0.1:{}/Docs/old.txt", srv.port());
+    f.fail_rename.store(true, Ordering::SeqCst);
+    let r = c.req("MOVE", "/Docs/new.txt", &[("Destination", &d)], b"").await;
+    assert!(r.status >= 400, "failed rename reports an error, got {}", r.status);
+    assert_eq!(mem.file("/Docs/old.txt").expect("destination survives"), b"old");
+    assert_eq!(mem.file("/Docs/new.txt").expect("source survives"), b"new");
+
+    f.fail_rename.store(false, Ordering::SeqCst);
+    assert_eq!(c.req("MOVE", "/Docs/new.txt", &[("Destination", &d)], b"").await.status, 204);
+    assert_eq!(mem.file("/Docs/old.txt").expect("replaced"), b"new");
+    assert!(!mem.exists("/Docs/new.txt"));
+}
+
+/// F-11: a failed staged commit (COPY and Finder's safe-save MOVE from `.TemporaryItems`) leaves
+/// the destination as it was, and the safe-save bytes stay in memory for a retry.
+#[tokio::test]
+async fn copy_and_safe_save_overwrite_keep_the_destination_on_failure() {
+    let (mem, f, srv) = faulty_setup();
+    let mut c = Client::connect(&srv).await;
+    let d = format!("http://127.0.0.1:{}/Docs/old.txt", srv.port());
+    f.fail_commit.store(true, Ordering::SeqCst);
+    let r = c.req("COPY", "/Docs/new.txt", &[("Destination", &d)], b"").await;
+    assert!(r.status >= 400, "failed copy reports an error, got {}", r.status);
+    assert_eq!(mem.file("/Docs/old.txt").expect("destination survives copy"), b"old");
+
+    assert_eq!(c.req("PUT", "/.TemporaryItems/save.txt", &[], b"saved").await.status, 201);
+    let r = c.req("MOVE", "/.TemporaryItems/save.txt", &[("Destination", &d)], b"").await;
+    assert!(r.status >= 400, "failed safe-save reports an error, got {}", r.status);
+    assert_eq!(mem.file("/Docs/old.txt").expect("destination survives safe-save"), b"old");
+    assert_eq!(c.req("GET", "/.TemporaryItems/save.txt", &[], b"").await.body, b"saved");
+
+    f.fail_commit.store(false, Ordering::SeqCst);
+    assert_eq!(c.req("MOVE", "/.TemporaryItems/save.txt", &[("Destination", &d)], b"").await.status, 204);
+    assert_eq!(mem.file("/Docs/old.txt").expect("saved"), b"saved");
+    assert_eq!(c.req("COPY", "/Docs/new.txt", &[("Destination", &d)], b"").await.status, 204);
+    assert_eq!(mem.file("/Docs/old.txt").expect("copied"), b"new");
+    // A directory destination is still replaced as a whole.
+    mem.put_file("/Dir/inner.txt", b"x").expect("put");
+    let dd = format!("http://127.0.0.1:{}/Dir", srv.port());
+    assert_eq!(c.req("COPY", "/Docs/new.txt", &[("Destination", &dd)], b"").await.status, 204);
+    assert_eq!(mem.file("/Dir").expect("file replaced the directory"), b"new");
+}
+
+/// F-12: MOVE / COPY onto an ancestor of the source is refused before anything is deleted.
+#[tokio::test]
+async fn move_or_copy_onto_an_ancestor_is_403() {
+    let (mem, _f, srv) = faulty_setup();
+    mem.put_file("/Docs/sub/deep.txt", b"deep").expect("put");
+    let mut c = Client::connect(&srv).await;
+    for (src, dest) in [("/Docs/new.txt", "/Docs"), ("/Docs/sub/deep.txt", "/Docs"), ("/Docs/sub", "/Docs")] {
+        let d = format!("http://127.0.0.1:{}{dest}", srv.port());
+        for m in ["MOVE", "COPY"] {
+            assert_eq!(c.req(m, src, &[("Destination", &d)], b"").await.status, 403, "{m} {src} -> {dest}");
+        }
+    }
+    assert_eq!(mem.file("/Docs/new.txt").expect("kept"), b"new");
+    assert_eq!(mem.file("/Docs/sub/deep.txt").expect("kept"), b"deep");
+    assert_eq!(mem.file("/Docs/old.txt").expect("kept"), b"old");
+}
+
+/// F-13: COPY, MOVE from the metadata store and LOCK-create hold the busy guard on every call.
+#[tokio::test]
+async fn staged_writes_outside_put_hold_the_busy_guard() {
+    let (mem, f, srv) = faulty_setup();
+    let mut c = Client::connect(&srv).await;
+    let port = srv.port();
+    let d = format!("http://127.0.0.1:{port}/Docs/big-copy.bin");
+    assert_eq!(c.req("COPY", "/Docs/big.bin", &[("Destination", &d)], b"").await.status, 201);
+    assert_eq!(mem.file("/Docs/big-copy.bin").expect("copied"), pattern(CHUNK * 2 + 10));
+
+    assert_eq!(c.req("PUT", "/.TemporaryItems/doc.txt", &[], &pattern(CHUNK + 3)).await.status, 201);
+    let d = format!("http://127.0.0.1:{port}/Docs/doc.txt");
+    assert_eq!(c.req("MOVE", "/.TemporaryItems/doc.txt", &[("Destination", &d)], b"").await.status, 201);
+    let d = format!("http://127.0.0.1:{port}/Docs/renamed.txt");
+    assert_eq!(c.req("MOVE", "/Docs/doc.txt", &[("Destination", &d)], b"").await.status, 201);
+
+    let info = br#"<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>"#;
+    assert_eq!(c.req("LOCK", "/Docs/locked.txt", &[], info).await.status, 201);
+    assert!(mem.exists("/Docs/locked.txt"));
+
+    assert_eq!(f.unguarded.load(Ordering::SeqCst), 0, "every phone write ran under the busy guard");
+    assert_eq!(f.handle.busy_count(), 0, "released after each request");
+}

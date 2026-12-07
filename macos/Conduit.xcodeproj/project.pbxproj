@@ -42,6 +42,7 @@
 		3ADD5548BF2728EF7F0083DF /* PhoneQuickActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6455B834F1B83B917E0F4095 /* PhoneQuickActions.swift */; };
 		3B641469434C6D991EAB1D79 /* ScrcpySessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9EC46F98E0725DE99876549 /* ScrcpySessionManager.swift */; };
 		40DC041588805B518CC19810 /* ScreenshotPreviewPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 073E0AC195B9EDB768FD76FA /* ScreenshotPreviewPanel.swift */; };
+		41DACB4F01C2E2FF5193EB7F /* ConnectionEdge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 225600C49E1481ABCEC814BD /* ConnectionEdge.swift */; };
 		434C666BEFD51F413E83240E /* TaskbarToastView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BBF17486A34810A2E5337FB /* TaskbarToastView.swift */; };
 		43F956CD25BDEF0734743474 /* WirelessVideoWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2ADCBD821D00B2FB7430061 /* WirelessVideoWindowController.swift */; };
 		44E463823E1B3D2EEE899E1F /* PixelTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = 885C6D6609867185A917BCF4 /* PixelTypography.swift */; };
@@ -161,6 +162,7 @@
 		1CB765E1175DD42DC2A1B768 /* PcModeStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PcModeStyle.swift; sourceTree = "<group>"; };
 		1E36D3D3B4E59CD5C376D9C4 /* HotkeyCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyCenter.swift; sourceTree = "<group>"; };
 		1FB7673623A28425FDD7CF60 /* libConduitScrcpy.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libConduitScrcpy.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		225600C49E1481ABCEC814BD /* ConnectionEdge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionEdge.swift; sourceTree = "<group>"; };
 		22662E24254F91E79402D13B /* HandoffHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffHelpers.swift; sourceTree = "<group>"; };
 		22E18ABE467FC41868EC3B8E /* PcModeTilingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PcModeTilingController.swift; sourceTree = "<group>"; };
 		22EAC54C1AB9F00430BD7A0E /* NotificationsPopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsPopoverView.swift; sourceTree = "<group>"; };
@@ -327,6 +329,7 @@
 				5E0FD817DD9BA6D124E12BF3 /* AnnexB.swift */,
 				AC18219149508EB45178C240 /* AppDrawerCore.swift */,
 				BD03DE9B66ED9CE4316A5827 /* CameraRecording.swift */,
+				225600C49E1481ABCEC814BD /* ConnectionEdge.swift */,
 				E197CB8B7566144CB5C194B6 /* DesktopDisplayPlanner.swift */,
 				B124BF80BABFA6012611D4FB /* FileSearch.swift */,
 				2E0B833FBBED54600F5A9F53 /* FormatHelpers.swift */,
@@ -727,6 +730,7 @@
 				8A73500CB2919C3600A055E8 /* AnnexB.swift in Sources */,
 				2FFFFE3C886902327A373AAC /* AppDrawerCore.swift in Sources */,
 				35879E67E905B53009B35FF7 /* CameraRecording.swift in Sources */,
+				41DACB4F01C2E2FF5193EB7F /* ConnectionEdge.swift in Sources */,
 				642AF785D71FE04EB2A05662 /* DesktopDisplayPlanner.swift in Sources */,
 				8C0CC93DE5BF5FD914F0059F /* FileSearch.swift in Sources */,
 				7FDAD23605FB7E0760117330 /* FormatHelpers.swift in Sources */,

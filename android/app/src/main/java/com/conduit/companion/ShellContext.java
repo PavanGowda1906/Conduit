@@ -79,7 +79,7 @@ final class ShellContext extends ContextWrapper {
         if (Build.VERSION.SDK_INT < 31) {
             return super.getAttributionSource();
         }
-        return new AttributionSource.Builder(SHELL_UID).setPackageName(SHELL_PACKAGE).build();
+        return ShellAttribution.shell(SHELL_UID, SHELL_PACKAGE);
     }
 
     /** Default device (hidden override on API 34+). */

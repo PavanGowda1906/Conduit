@@ -89,6 +89,7 @@ mod tests {
             is_sensitive: sensitive,
             is_media: false,
             is_silent: false,
+            is_alerting: false,
             title: "Alert".into(),
             text: "Your verification code is 482913".into(),
             actions: vec![],

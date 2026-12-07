@@ -13,3 +13,10 @@
     boolean releaseUnstableProvider(android.content.IContentProvider);
     void unstableProviderDied(android.content.IContentProvider);
 }
+
+# Keep the whole agent context unshrunk and unoutlined (audit F-03): its resolver and helpers are
+# reached only by the framework through hidden APIs, so any member R8 removes or outlines is a
+# runtime AbstractMethodError/NoSuchMethodError in the clipboard agent. The build fails if
+# usage.txt lists anything from ShellContext (see checkShellContextKept in build.gradle.kts).
+-keep class com.conduit.companion.ShellContext { *; }
+-keep class com.conduit.companion.ShellContext$* { *; }

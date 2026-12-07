@@ -1,6 +1,8 @@
 package com.conduit.companion
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -90,5 +92,19 @@ class NotificationFilterTest {
         assertTrue(NotificationFilter.FLAG_ONGOING_EVENT == android.app.Notification.FLAG_ONGOING_EVENT)
         assertTrue(NotificationFilter.VISIBILITY_SECRET == android.app.Notification.VISIBILITY_SECRET)
         assertTrue(NotificationFilter.VISIBILITY_PRIVATE == android.app.Notification.VISIBILITY_PRIVATE)
+    }
+
+    @Test
+    fun alertOnceUpdatesAreNotAlerting() {
+        assertTrue(NotificationFilter.isAlerting(0))
+        assertTrue(NotificationFilter.isAlerting(NotificationFilter.FLAG_ONGOING_EVENT))
+        assertFalse(NotificationFilter.isAlerting(NotificationFilter.FLAG_ONLY_ALERT_ONCE))
+    }
+
+    /** F-28: a poster's unloadable Parcelable must skip the row, not crash the listener. */
+    @Test
+    fun guardedSkipsRowsWhoseExtrasThrow() {
+        assertNull(NotificationFilter.guarded<String> { throw IllegalStateException("bad parcel") })
+        assertEquals("ok", NotificationFilter.guarded { "ok" })
     }
 }

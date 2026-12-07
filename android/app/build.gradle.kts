@@ -39,6 +39,23 @@ android {
     buildFeatures { compose = true }
 }
 
+// Audit F-03: R8 must not remove anything from ShellContext (hidden ContentResolver hooks the
+// framework calls by name). Fail the minified build if usage.txt lists any of it.
+listOf("Optimized", "Release").forEach { variant ->
+    val usage = layout.buildDirectory.file("outputs/mapping/${variant.lowercase()}/usage.txt")
+    tasks.configureEach {
+        if (name == "minify${variant}WithR8") {
+            doLast {
+                val file = usage.get().asFile
+                if (file.exists()) {
+                    val hits = file.readLines().count { it.contains("ShellContext") }
+                    if (hits != 0) throw GradleException("R8 removed $hits ShellContext member(s); see ${file.path}")
+                }
+            }
+        }
+    }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")

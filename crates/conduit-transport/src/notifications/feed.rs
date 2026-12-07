@@ -6,7 +6,7 @@ use super::tracker::{Decision, NotificationTracker};
 use crate::manager::TransportHandle;
 use crate::state::ConnectionState;
 use conduit_protocol::{NotificationPushEvent, NotificationRecord, NotificationRef, NotificationSnapshot};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
@@ -63,11 +63,16 @@ impl<F: FnMut(FeedEvent)> Feed<F> {
     async fn resync(&mut self) {
         match self.handle.notif_list().await {
             Ok(snap) => {
-                self.tracker.apply_snapshot(&snap);
+                let (_, toast) = self.tracker.apply_snapshot_with_toasts(&snap);
+                // Rows posted after the session started whose push raced the list.
+                let fresh: Vec<NotificationRecord> = toast.iter().filter_map(|&i| snap.records.get(i).cloned()).collect();
                 self.had_sync = true;
                 self.stale = None;
                 self.retry = None;
                 (self.sink)(FeedEvent::Synced(snap));
+                for r in fresh {
+                    (self.sink)(FeedEvent::Toast(r));
+                }
             }
             Err(_) => {
                 // Leaves the tracker unprimed (later pushes stay silent) until a retry succeeds.
@@ -81,13 +86,24 @@ impl<F: FnMut(FeedEvent)> Feed<F> {
         }
     }
 
-    /// A new session (or a lost event stream) starts a fresh re-sync with a fresh backoff.
+    /// A new session (or a lost event stream) starts a fresh re-sync with a fresh backoff. The
+    /// session clock restarts too, so only posts racing this re-sync toast from its snapshot,
+    /// never a backlog.
     async fn restart(&mut self) {
-        self.tracker.begin_session();
+        begin_session(&mut self.tracker);
         self.retry = None;
         if self.handle.state() == ConnectionState::Active {
             self.resync().await;
         }
+    }
+}
+
+/// Starts a tracker session stamped with the Mac's wall clock (no stamp if the clock is unusable).
+fn begin_session(tracker: &mut NotificationTracker) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_millis()).ok());
+    match now {
+        Some(ms) => tracker.begin_session_at(ms),
+        None => tracker.begin_session(),
     }
 }
 
@@ -106,7 +122,7 @@ where
     let mut state = handle.subscribe_state();
     let mut push = handle.subscribe_push();
     let mut feed = Feed { handle, tracker, sink, had_sync: false, stale: None, retry: None };
-    feed.tracker.begin_session();
+    begin_session(&mut feed.tracker);
     if *state.borrow_and_update() == ConnectionState::Active {
         feed.resync().await;
     }
@@ -144,6 +160,8 @@ where
                         (NotificationPushEvent::ListenerState { bound }, _) => {
                             (feed.sink)(FeedEvent::Listener { bound });
                             if bound {
+                                // Rows posted while the listener was unbound are a backlog: silent.
+                                begin_session(&mut feed.tracker);
                                 feed.retry = None;
                                 feed.resync().await;
                             }

@@ -43,6 +43,17 @@ class NotificationCodecTest {
         assertEquals(0x08, (plain[diff[0]].toInt() xor silent[diff[0]].toInt()) and 0xFF)
     }
 
+    /** Bit 4 marks an alerting post (R-14); matches Rust `FLAG_ALERTING`. Same size, one bit. */
+    @Test
+    fun alertingFlagIsBit4AndMovesNothingElse() {
+        val plain = NotificationCodec.encodeRecord(sample())
+        val alerting = NotificationCodec.encodeRecord(sample().copy(isAlerting = true))
+        assertEquals(plain.size, alerting.size)
+        val diff = plain.indices.filter { plain[it] != alerting[it] }
+        assertEquals(1, diff.size)
+        assertEquals(0x10, (plain[diff[0]].toInt() xor alerting[diff[0]].toInt()) and 0xFF)
+    }
+
     @Test
     fun refSnapshotPermissionsAndListenerEncodings() {
         val ref = NotificationCodec.encodeRef(NotificationRef("k", "a.b", -1, null))
