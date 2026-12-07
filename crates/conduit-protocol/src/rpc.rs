@@ -7,7 +7,7 @@
 //! `str` is a `u16` little-endian length followed by UTF-8 bytes.
 
 use crate::error::ProtocolError;
-use crate::frame::{Frame, FrameKind};
+use crate::frame::{Frame, FrameKind, TAG_LEN};
 use crate::wire::{put_string, Reader};
 
 pub const METHOD_SYS_HELLO: &str = "sys.hello";
@@ -42,7 +42,8 @@ pub struct RpcRequest {
 
 impl RpcRequest {
     pub fn to_frame(&self) -> Result<Frame, ProtocolError> {
-        let mut p = Vec::with_capacity(2 + self.method.len() + self.body.len());
+        // Room for the AEAD tag too, so the writer seals this buffer in place without growing it.
+        let mut p = Vec::with_capacity(2 + self.method.len() + self.body.len() + TAG_LEN);
         put_string(&mut p, &self.method, MAX_NAME_LEN)?;
         p.extend_from_slice(&self.body);
         Ok(Frame::new(FrameKind::RpcRequest, self.id, p))
@@ -56,6 +57,23 @@ impl RpcRequest {
         let method = r.string(MAX_NAME_LEN)?;
         Ok(Self { id: f.stream_id, method, body: r.rest().to_vec() })
     }
+
+    /// Like [`Self::from_frame`], but reuses the frame's buffer for `body` (no copy, no allocation).
+    pub fn from_frame_owned(f: Frame) -> Result<Self, ProtocolError> {
+        if f.kind != FrameKind::RpcRequest {
+            return Err(ProtocolError::UnexpectedFrame);
+        }
+        let mut r = Reader::new(&f.payload);
+        let method = r.string(MAX_NAME_LEN)?;
+        let used = f.payload.len() - r.rest_len();
+        Ok(Self { id: f.stream_id, method, body: strip_prefix(f.payload, used) })
+    }
+}
+
+/// Drops the first `n` bytes in place (a `memmove`, no new allocation).
+fn strip_prefix(mut payload: Vec<u8>, n: usize) -> Vec<u8> {
+    payload.drain(..n.min(payload.len()));
+    payload
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +85,7 @@ pub struct RpcResponse {
 
 impl RpcResponse {
     pub fn to_frame(&self) -> Frame {
-        let mut p = Vec::with_capacity(2 + self.body.len());
+        let mut p = Vec::with_capacity(2 + self.body.len() + TAG_LEN);
         p.extend_from_slice(&self.status.to_le_bytes());
         p.extend_from_slice(&self.body);
         Frame::new(FrameKind::RpcResponse, self.id, p)
@@ -80,6 +98,16 @@ impl RpcResponse {
         let mut r = Reader::new(&f.payload);
         let status = r.u16()?;
         Ok(Self { id: f.stream_id, status, body: r.rest().to_vec() })
+    }
+
+    /// Like [`Self::from_frame`], but reuses the frame's buffer for `body` (no copy, no allocation).
+    pub fn from_frame_owned(f: Frame) -> Result<Self, ProtocolError> {
+        if f.kind != FrameKind::RpcResponse {
+            return Err(ProtocolError::UnexpectedFrame);
+        }
+        let mut r = Reader::new(&f.payload);
+        let status = r.u16()?;
+        Ok(Self { id: f.stream_id, status, body: strip_prefix(f.payload, 2) })
     }
 }
 
@@ -104,6 +132,17 @@ impl Push {
         let mut r = Reader::new(&f.payload);
         let topic = r.string(MAX_NAME_LEN)?;
         Ok(Self { topic, body: r.rest().to_vec() })
+    }
+
+    /// Like [`Self::from_frame`], but reuses the frame's buffer for `body` (no copy, no allocation).
+    pub fn from_frame_owned(f: Frame) -> Result<Self, ProtocolError> {
+        if f.kind != FrameKind::Push {
+            return Err(ProtocolError::UnexpectedFrame);
+        }
+        let mut r = Reader::new(&f.payload);
+        let topic = r.string(MAX_NAME_LEN)?;
+        let used = f.payload.len() - r.rest_len();
+        Ok(Self { topic, body: strip_prefix(f.payload, used) })
     }
 }
 
@@ -183,6 +222,28 @@ impl HelloInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task 8: owned decoders return the same values as the borrowing ones and reject the same
+    /// frames.
+    #[test]
+    fn owned_decoders_match_borrowed() {
+        let req = RpcRequest { id: 9, method: "vfs.write".into(), body: vec![5; 1000] };
+        let f = req.to_frame().unwrap();
+        assert_eq!(RpcRequest::from_frame_owned(f.clone()).unwrap(), RpcRequest::from_frame(&f).unwrap());
+        let resp = RpcResponse { id: 3, status: STATUS_OK, body: vec![7; 4096] };
+        let rf = resp.to_frame();
+        assert_eq!(RpcResponse::from_frame_owned(rf.clone()).unwrap(), resp);
+        let push = Push { topic: "notif.posted".into(), body: vec![1, 2, 3] };
+        let pf = push.to_frame().unwrap();
+        assert_eq!(Push::from_frame_owned(pf.clone()).unwrap(), push);
+        assert!(RpcResponse::from_frame_owned(pf.clone()).is_err());
+        assert!(Push::from_frame_owned(rf.clone()).is_err());
+        assert!(RpcRequest::from_frame_owned(rf).is_err());
+        let short = Frame::new(FrameKind::RpcResponse, 1, vec![1]);
+        assert!(RpcResponse::from_frame_owned(short).is_err());
+        let empty_body = RpcResponse { id: 4, status: 404, body: Vec::new() };
+        assert_eq!(RpcResponse::from_frame_owned(empty_body.to_frame()).unwrap(), empty_body);
+    }
 
     #[test]
     fn request_roundtrip() {

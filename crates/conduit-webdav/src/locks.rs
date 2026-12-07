@@ -60,7 +60,7 @@ pub fn tokens_in(header: &str) -> Vec<&str> {
         .collect()
 }
 
-fn covers(lock: &Lock, path: &str) -> bool {
+pub(crate) fn covers(lock: &Lock, path: &str) -> bool {
     lock.root == path || (lock.infinite && is_within(path, &lock.root))
 }
 
@@ -128,8 +128,9 @@ impl LockTable {
         })
     }
 
-    pub fn active_on(&self, path: &str) -> Option<Lock> {
-        self.with(|m| m.values().find(|l| covers(l, path)).cloned())
+    /// Every live lock, for answering many paths with one table sweep.
+    pub fn snapshot(&self) -> Vec<Lock> {
+        self.with(|m| m.values().cloned().collect())
     }
 
     /// Drops locks on or below `path` (after it was deleted or moved).

@@ -448,6 +448,9 @@ impl ConduitClient {
         adb_path: Option<String>,
         adb_serial: Option<String>,
     ) -> Result<Arc<Self>, ConduitError> {
+        // Owned as a wiping buffer from the first line, so even the early returns below drop it
+        // zeroized (F-21). The transport keeps it in this form for the client's whole life.
+        let secret = zeroize::Zeroizing::new(secret);
         if secret.len() < 16 {
             return Err(ConduitError::InvalidArgument { reason: "secret must be at least 16 bytes".into() });
         }

@@ -2,14 +2,13 @@
 
 use crate::error::TransportError;
 use crate::manager::TransportHandle;
-use crate::state::ConnectionState;
+use crate::session_feed::{run_session_feed, SessionDown, SessionFeed};
 use conduit_protocol::apps_camera::{
     decode_app_list, decode_icons, decode_watch_response, encode_icons_request, METHOD_APPS_ICONS,
     METHOD_APPS_LIST, METHOD_CAMERA_SENSORS, METHOD_CAMERA_TORCH, METHOD_CAMERA_WATCH_ORIENTATION,
 };
 use conduit_protocol::rpc::STATUS_OK;
-use conduit_protocol::{AppEntry, AppIcon, CameraSensorInfo, OrientationEvent, TorchAction, TorchState};
-use tokio::sync::broadcast::error::RecvError;
+use conduit_protocol::{AppEntry, AppIcon, CameraSensorInfo, OrientationEvent, Push, TorchAction, TorchState};
 
 impl TransportHandle {
     async fn call_ok_body(&self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
@@ -76,41 +75,32 @@ pub struct CameraOrientationFeed;
 
 impl CameraOrientationFeed {
     /// Runs until the transport is gone. `sink` is called on the feed task, in event order.
-    pub async fn run<F>(handle: TransportHandle, mut sink: F)
+    pub async fn run<F>(handle: TransportHandle, sink: F)
     where
         F: FnMut(OrientationUpdate) + Send,
     {
-        let mut state = handle.subscribe_state();
-        let mut push = handle.subscribe_push();
-        let mut was_active = *state.borrow_and_update() == ConnectionState::Active;
-        let mut session = handle.session_epoch();
-        loop {
-            tokio::select! {
-                changed = state.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    let active = *state.borrow_and_update() == ConnectionState::Active;
-                    let now = handle.session_epoch();
-                    // A replaced session (Wi-Fi -> USB) stays Active, but the phone dropped the
-                    // old session's watch all the same.
-                    if was_active && (!active || now != session) {
-                        sink(OrientationUpdate::Offline);
-                    }
-                    was_active = active;
-                    session = now;
-                }
-                msg = push.recv() => match msg {
-                    Ok(p) => {
-                        if let Ok(Some(ev)) = OrientationEvent::from_push(&p) {
-                            sink(OrientationUpdate::Changed(ev));
-                        }
-                    }
-                    // Only the latest quadrant matters; the next push or a re-watch catches up.
-                    Err(RecvError::Lagged(_)) => {}
-                    Err(RecvError::Closed) => return,
-                },
-            }
+        run_session_feed(handle, Orientation { sink }).await;
+    }
+}
+
+struct Orientation<F> {
+    sink: F,
+}
+
+impl<F: FnMut(OrientationUpdate) + Send> SessionFeed for Orientation<F> {
+    async fn up(&mut self, _handle: &TransportHandle) {}
+
+    /// Left or replaced (Wi-Fi -> USB stays Active): either way the phone dropped the watch.
+    fn down(&mut self, _handle: &TransportHandle, _why: SessionDown) {
+        (self.sink)(OrientationUpdate::Offline);
+    }
+
+    async fn push(&mut self, _handle: &TransportHandle, p: &Push) {
+        if let Ok(Some(ev)) = OrientationEvent::from_push(p) {
+            (self.sink)(OrientationUpdate::Changed(ev));
         }
     }
+
+    /// Only the latest quadrant matters; the next push or a re-watch catches up.
+    async fn lagged(&mut self, _handle: &TransportHandle) {}
 }

@@ -16,10 +16,26 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 pub const DEFAULT_TTL: Duration = Duration::from_secs(2);
+/// At most this many directory listings are kept; the least recently used one is dropped first.
+pub const MAX_CACHED_DIRS: usize = 256;
 
 struct Cached {
     at: Instant,
-    entries: Arc<Vec<FileEntry>>,
+    /// LRU clock value of the last hit.
+    used: u64,
+    entries: Arc<[FileEntry]>,
+    /// Name -> index into `entries` (first occurrence), so `stat` is not a linear scan.
+    by_name: HashMap<String, usize>,
+}
+
+impl Cached {
+    fn new(entries: Arc<[FileEntry]>, used: u64) -> Self {
+        let mut by_name = HashMap::with_capacity(entries.len());
+        for (i, e) in entries.iter().enumerate() {
+            by_name.entry(e.name.clone()).or_insert(i);
+        }
+        Self { at: Instant::now(), used, entries, by_name }
+    }
 }
 
 #[derive(Default)]
@@ -28,6 +44,36 @@ struct State {
     /// write id -> destination path, so commit/abort know what to invalidate.
     writes: HashMap<u32, String>,
     generation: u64,
+    clock: u64,
+}
+
+impl State {
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// A fresh listing of `dir`, marked as just used.
+    fn hit(&mut self, dir: &str, ttl: Duration) -> Option<&Cached> {
+        let now = self.tick();
+        let c = self.dirs.get_mut(dir).filter(|c| c.at.elapsed() < ttl)?;
+        c.used = now;
+        Some(c)
+    }
+
+    fn insert(&mut self, dir: &str, entries: Arc<[FileEntry]>, ttl: Duration) {
+        if !self.dirs.contains_key(dir) && self.dirs.len() >= MAX_CACHED_DIRS {
+            self.dirs.retain(|_, c| c.at.elapsed() < ttl);
+            if self.dirs.len() >= MAX_CACHED_DIRS {
+                let lru = self.dirs.iter().min_by_key(|(_, c)| c.used).map(|(k, _)| k.clone());
+                if let Some(k) = lru {
+                    self.dirs.remove(&k);
+                }
+            }
+        }
+        let used = self.tick();
+        self.dirs.insert(dir.to_owned(), Cached::new(entries, used));
+    }
 }
 
 pub struct CachingVfs {
@@ -49,9 +95,15 @@ impl CachingVfs {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn fresh(&self, dir: &str) -> Option<Arc<Vec<FileEntry>>> {
-        let s = self.lock();
-        s.dirs.get(dir).filter(|c| c.at.elapsed() < self.ttl).map(|c| Arc::clone(&c.entries))
+    fn fresh(&self, dir: &str) -> Option<Arc<[FileEntry]>> {
+        self.lock().hit(dir, self.ttl).map(|c| Arc::clone(&c.entries))
+    }
+
+    /// `Some(entry or NotFound)` when a fresh listing of `dir` is cached.
+    fn fresh_entry(&self, dir: &str, name: &str) -> Option<Result<FileEntry, VfsError>> {
+        let mut s = self.lock();
+        let c = s.hit(dir, self.ttl)?;
+        Some(c.by_name.get(name).and_then(|&i| c.entries.get(i)).cloned().ok_or(VfsError::NotFound))
     }
 
     /// Drops the parent listing of `path` and every cached listing at or below `path`.
@@ -71,15 +123,20 @@ impl CachingVfs {
         s.dirs.clear();
     }
 
-    async fn cached_listing(&self, dir: &str) -> Result<Arc<Vec<FileEntry>>, VfsError> {
+    #[cfg(test)]
+    fn cached_dirs(&self) -> usize {
+        self.lock().dirs.len()
+    }
+
+    async fn cached_listing(&self, dir: &str) -> Result<Arc<[FileEntry]>, VfsError> {
         if let Some(hit) = self.fresh(dir) {
             return Ok(hit);
         }
         let generation = self.lock().generation;
-        let entries = Arc::new(self.inner.list_all(dir).await?);
+        let entries = self.inner.list_all(dir).await?;
         let mut s = self.lock();
         if s.generation == generation {
-            s.dirs.insert(dir.to_owned(), Cached { at: Instant::now(), entries: Arc::clone(&entries) });
+            s.insert(dir, Arc::clone(&entries), self.ttl);
         }
         Ok(entries)
     }
@@ -95,16 +152,15 @@ impl VfsBackend for CachingVfs {
         })
     }
 
-    fn list_all<'a>(&'a self, path: &'a str) -> VfsFuture<'a, Vec<FileEntry>> {
-        Box::pin(async move { Ok(self.cached_listing(&normalize(path)?).await?.as_ref().clone()) })
+    fn list_all<'a>(&'a self, path: &'a str) -> VfsFuture<'a, Arc<[FileEntry]>> {
+        Box::pin(async move { self.cached_listing(&normalize(path)?).await })
     }
 
     fn stat<'a>(&'a self, path: &'a str) -> VfsFuture<'a, FileEntry> {
         Box::pin(async move {
             let p = normalize(path)?;
-            if let Some(dir) = parent(&p).and_then(|d| self.fresh(d)) {
-                let name = file_name(&p);
-                return dir.iter().find(|e| e.name == name).cloned().ok_or(VfsError::NotFound);
+            if let Some(hit) = parent(&p).and_then(|d| self.fresh_entry(d, file_name(&p))) {
+                return hit;
             }
             self.inner.stat(&p).await
         })
@@ -239,7 +295,7 @@ mod tests {
 
         cache.list_all("/DCIM/sub").await.expect("sub");
         cache.rename("/DCIM/sub", "/DCIM/sub2", false).await.expect("rename");
-        let names: Vec<String> = cache.list_all("/DCIM").await.expect("list").into_iter().map(|e| e.name).collect();
+        let names: Vec<String> = cache.list_all("/DCIM").await.expect("list").iter().map(|e| e.name.clone()).collect();
         assert!(names.contains(&"sub2".to_owned()) && !names.contains(&"sub".to_owned()));
         assert_eq!(cache.list_all("/DCIM/sub").await, Err(VfsError::NotFound), "descendant listing dropped");
 
@@ -289,5 +345,45 @@ mod tests {
         assert_eq!(cache.mkdir("/DCIM/a.jpg").await, Err(VfsError::Conflict));
         cache.list_all("/DCIM").await.expect("list");
         assert_eq!(mem.calls.list.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn directory_cache_is_capped_with_lru_eviction() {
+        let mem = Arc::new(MemoryVfs::new());
+        for i in 0..=MAX_CACHED_DIRS {
+            mem.put_file(&format!("/d{i}/f.txt"), b"x").expect("put");
+        }
+        let cache = CachingVfs::new(Arc::clone(&mem) as Arc<dyn VfsBackend>);
+        for i in 0..MAX_CACHED_DIRS {
+            cache.list_all(&format!("/d{i}")).await.expect("list");
+        }
+        assert_eq!(cache.cached_dirs(), MAX_CACHED_DIRS);
+        // Touch d0 (a stat hit counts as a use), so d1 is now the least recently used.
+        assert_eq!(cache.stat("/d0/f.txt").await.expect("stat").size, 1);
+        let before = mem.calls.list.load(Ordering::Relaxed);
+        cache.list_all(&format!("/d{MAX_CACHED_DIRS}")).await.expect("list");
+        assert_eq!(cache.cached_dirs(), MAX_CACHED_DIRS, "never grows past the cap");
+        cache.list_all("/d0").await.expect("list");
+        cache.list_all("/d2").await.expect("list");
+        assert_eq!(mem.calls.list.load(Ordering::Relaxed), before + 1, "d0 and d2 still cached");
+        cache.list_all("/d1").await.expect("list");
+        assert_eq!(mem.calls.list.load(Ordering::Relaxed), before + 2, "d1 was evicted");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listings_are_shared_and_stat_uses_the_name_index() {
+        let (mem, cache) = setup();
+        for i in 0..500 {
+            mem.put_file(&format!("/DCIM/img{i:04}.jpg"), &[0u8; 3]).expect("put");
+        }
+        let a = cache.list_all("/DCIM").await.expect("list");
+        let b = cache.list_all("/DCIM").await.expect("list");
+        assert!(Arc::ptr_eq(&a, &b), "a cache hit hands out the same listing, not a copy");
+        assert_eq!(a, mem.list_all("/DCIM").await.expect("direct"), "same entries in the backend's order");
+        assert_eq!(cache.stat("/DCIM/img0499.jpg").await.expect("stat").path, "/DCIM/img0499.jpg");
+        assert_eq!(cache.stat("/DCIM/b.jpg").await.expect("stat").size, 4);
+        assert_eq!(cache.stat("/DCIM/img9999.jpg").await, Err(VfsError::NotFound));
+        assert_eq!(mem.calls.stat.load(Ordering::Relaxed), 0, "every stat answered from the index");
+        assert_eq!(mem.calls.list.load(Ordering::Relaxed), 2, "one cached listing plus the direct one");
     }
 }

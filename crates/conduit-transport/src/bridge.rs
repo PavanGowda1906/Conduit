@@ -16,7 +16,7 @@
 //!
 //! Stream bytes are never logged: they carry ADB traffic, which includes keystrokes and files.
 
-use crate::config::TransportRoute;
+use crate::config::{SessionSecret, TransportRoute};
 use crate::error::TransportError;
 use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
 use crate::manager::TransportHandle;
@@ -200,8 +200,8 @@ impl RecvWindow {
 }
 
 pub struct BridgeConfig {
-    /// Pre-shared session secret, the same one the control session uses.
-    pub secret: Vec<u8>,
+    /// Pre-shared session secret, the same one the control session uses. Zeroized on drop.
+    pub secret: crate::config::SessionSecret,
     /// The phone's companion endpoint, `<phone-ip>:27777`.
     pub phone: SocketAddr,
     pub connect_timeout: Duration,
@@ -212,9 +212,9 @@ pub struct BridgeConfig {
 }
 
 impl BridgeConfig {
-    pub fn new(secret: Vec<u8>, phone: SocketAddr) -> Self {
+    pub fn new(secret: impl Into<crate::config::SessionSecret>, phone: SocketAddr) -> Self {
         Self {
-            secret,
+            secret: secret.into(),
             phone,
             connect_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(10),
@@ -505,7 +505,7 @@ async fn write_loop(
     session: Arc<Session>,
 ) {
     while let Some(frame) = out.recv().await {
-        if write_encrypted_frame(&mut wr, &mut send, &frame).await.is_err() {
+        if write_encrypted_frame(&mut wr, &mut send, frame).await.is_err() {
             break;
         }
     }
@@ -534,7 +534,7 @@ async fn read_loop(
                 }
             }
             FrameKind::Stream => {
-                let Ok((id, message)) = StreamMessage::from_frame(&frame) else { break };
+                let Ok((id, message)) = StreamMessage::from_frame_owned(frame) else { break };
                 let Some((inbound, credit)) = session.lookup(id) else { continue };
                 match message {
                     StreamMessage::Credit(n) => {
@@ -649,7 +649,7 @@ async fn pump_phone_to_local(
 /// `biased` so a hello and a push queued together apply in arrival order, hello first.
 pub(crate) fn track_status(
     mut peer: watch::Receiver<Option<HelloInfo>>,
-    mut pushes: broadcast::Receiver<Push>,
+    mut pushes: broadcast::Receiver<Arc<Push>>,
     status: Arc<watch::Sender<Option<AdbBridgeStatus>>>,
 ) {
     tokio::spawn(async move {
@@ -732,7 +732,8 @@ impl TransportHandle {
         if !self.peer_supports_adb_bridge() {
             return Err(BridgeError::Unsupported);
         }
-        start(BridgeConfig::new(self.secret.as_ref().clone(), SocketAddr::new(host, port))).await
+        // The copy is a `Zeroizing` too, wiped with the bridge's config.
+        start(BridgeConfig::new(SessionSecret::clone(&self.secret), SocketAddr::new(host, port))).await
     }
 }
 

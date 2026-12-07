@@ -4,23 +4,32 @@ use crate::auth::{Credentials, REALM_HEADER};
 use crate::encode::{encode_href, http_date, iso8601, percent_decode, xml_escape};
 use crate::http::{write_head, Body, Request};
 use crate::junk::MetaStore;
-use crate::locks::{tokens_in, Lock, LockError, LockTable, MAX_TIMEOUT};
+use crate::locks::{covers, tokens_in, Lock, LockError, LockTable, MAX_TIMEOUT};
 use conduit_protocol::vfs::{ReadChunk, MAX_CHUNK};
 use conduit_protocol::{FileEntry, StorageSummary};
 use conduit_vfs::path::{is_protected, is_within, join, normalize};
-use conduit_vfs::{is_macos_metadata_name, is_macos_metadata_path, VfsBackend, VfsError};
+use conduit_vfs::{is_macos_metadata_name, is_macos_metadata_path, AbortWriteOnDrop, VfsBackend, VfsError, Window};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
-use tokio::task::JoinHandle;
 
 const MAX_XML_BODY: usize = 64 * 1024;
 /// Bodies we are willing to read and drop to keep a connection alive after an early error.
 const MAX_DISCARD: u64 = 1024 * 1024;
 const MAX_COPY_ENTRIES: usize = 10_000;
+/// A PROPFIND response is written to the socket whenever this much XML is buffered.
+const PROPFIND_FLUSH: usize = 64 * 1024;
+const MULTISTATUS_OPEN: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">";
+const MULTISTATUS_CLOSE: &str = "</D:multistatus>";
+const XML_CONTENT_TYPE: &str = "application/xml; charset=\"utf-8\"";
+/// WebDAV GET: `vfs.read`s prefetched while earlier chunks are written to the socket.
+const GET_PREFETCH: usize = 4;
+/// WebDAV PUT: `vfs.write_chunk`s in flight.
+const PUT_WINDOW: usize = 2;
 const ALLOW: &str = "OPTIONS, PROPFIND, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, LOCK, UNLOCK";
 
 pub(crate) struct Ctx {
@@ -49,7 +58,7 @@ fn with(status: u16, headers: Vec<(&'static str, String)>, body: Vec<u8>) -> Rep
 }
 
 fn xml(status: u16, body: String, mut headers: Vec<(&'static str, String)>) -> Reply {
-    headers.push(("Content-Type", "application/xml; charset=\"utf-8\"".into()));
+    headers.push(("Content-Type", XML_CONTENT_TYPE.into()));
     with(status, headers, body.into_bytes())
 }
 
@@ -403,26 +412,51 @@ where
         Err(e) => return Ok(simple(status_of(&e))),
     };
     let quota = if t.path == "/" && !is_macos_webdavfs(req) { ctx.vfs.storage_summary().await.ok() } else { None };
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">");
-    out.push_str(&prop_response(&entry, ctx.locks.active_on(&entry.path).as_ref(), quota.as_ref(), &wanted, &ctx.prefix));
-    if depth1 && entry.is_dir {
-        let mut children = if is_macos_metadata_path(&t.path) {
-            Vec::new()
-        } else {
-            match ctx.vfs.list_all(&t.path).await {
-                Ok(c) => c,
-                Err(e) => return Ok(simple(status_of(&e))),
-            }
-        };
-        // Real phone files with Finder-metadata names are shadowed by the in-memory store.
-        children.retain(|c| !is_macos_metadata_name(&c.name));
-        children.extend(ctx.meta.children(&t.path));
-        for c in &children {
-            out.push_str(&prop_response(c, ctx.locks.active_on(&c.path).as_ref(), None, &wanted, &ctx.prefix));
+    let listing = if depth1 && entry.is_dir && !is_macos_metadata_path(&t.path) {
+        match ctx.vfs.list_all(&t.path).await {
+            Ok(c) => Some(c),
+            Err(e) => return Ok(simple(status_of(&e))),
+        }
+    } else {
+        None
+    };
+    let meta_children = if depth1 && entry.is_dir { ctx.meta.children(&t.path) } else { Vec::new() };
+    // Real phone files with Finder-metadata names are shadowed by the in-memory store.
+    let children: Vec<&FileEntry> = listing
+        .iter()
+        .flat_map(|l| l.iter())
+        .filter(|c| !is_macos_metadata_name(&c.name))
+        .chain(meta_children.iter())
+        .collect();
+    // One lock-table sweep for the whole response.
+    let locks = ctx.locks.snapshot();
+    let response = |e: &FileEntry, quota: Option<&StorageSummary>| {
+        prop_response(e, active_in(&locks, &e.path), quota, &wanted, &ctx.prefix)
+    };
+    // The body is streamed in bounded pieces instead of one string sized by the directory: a
+    // first pass only measures it for Content-Length, the second formats and writes it.
+    let first = response(&entry, quota.as_ref());
+    let total = children
+        .iter()
+        .fold(MULTISTATUS_OPEN.len() + first.len() + MULTISTATUS_CLOSE.len(), |n, c| n + response(c, None).len());
+    write_head(w, 207, &[("Content-Type", XML_CONTENT_TYPE.into())], total as u64, req.wants_close()).await?;
+    let mut out = String::with_capacity(PROPFIND_FLUSH + 4096);
+    out.push_str(MULTISTATUS_OPEN);
+    out.push_str(&first);
+    for c in &children {
+        out.push_str(&response(c, None));
+        if out.len() >= PROPFIND_FLUSH {
+            w.write_all(out.as_bytes()).await?;
+            out.clear();
         }
     }
-    out.push_str("</D:multistatus>");
-    Ok(xml(207, out, Vec::new()))
+    out.push_str(MULTISTATUS_CLOSE);
+    w.write_all(out.as_bytes()).await?;
+    Ok(Reply::Streamed { keep: true })
+}
+
+fn active_in<'l>(locks: &'l [Lock], path: &str) -> Option<&'l Lock> {
+    locks.iter().find(|l| covers(l, path))
 }
 
 // ---- GET / HEAD -------------------------------------------------------------------------------
@@ -462,11 +496,6 @@ fn parse_range(header: Option<&str>, size: u64) -> Range {
         return Range::Unsatisfiable;
     }
     Range::Part(start, end.min(size - 1))
-}
-
-fn spawn_read(vfs: &Arc<dyn VfsBackend>, path: &str, offset: u64, len: u32) -> JoinHandle<Result<ReadChunk, VfsError>> {
-    let (v, p) = (Arc::clone(vfs), path.to_owned());
-    tokio::spawn(async move { v.read(&p, offset, len).await })
 }
 
 async fn get<W: AsyncWrite + Unpin + Send>(ctx: &Ctx, req: &Request, t: &Target, head: bool, w: &mut W) -> io::Result<Reply> {
@@ -519,28 +548,28 @@ async fn get<W: AsyncWrite + Unpin + Send>(ctx: &Ctx, req: &Request, t: &Target,
     if head || start == end_excl {
         return Ok(Reply::Streamed { keep: true });
     }
-    // One read is prefetched while the previous chunk is written to the socket.
+    // Up to GET_PREFETCH reads in flight while earlier chunks are written to the socket. They
+    // run in this task, so a dropped connection cancels them.
+    let v: &dyn VfsBackend = &*ctx.vfs;
+    let path = t.path.as_str();
     let want = |off: u64| (end_excl - off).min(MAX_CHUNK as u64) as u32;
-    let mut offset = start;
-    let mut pending = Some(spawn_read(&ctx.vfs, &t.path, offset, want(offset)));
-    while let Some(task) = pending.take() {
-        let len = want(offset);
-        let chunk = match task.await {
-            Ok(Ok(c)) if c.data.len() == len as usize && c.total_size == size => c,
+    let mut window: Window<'_, Result<ReadChunk, VfsError>> = Window::new(GET_PREFETCH);
+    let mut lens: VecDeque<u32> = VecDeque::with_capacity(GET_PREFETCH);
+    let mut next = start;
+    loop {
+        while !window.is_full() && next < end_excl {
+            let len = want(next);
+            window.push(v.read(path, next, len)).await;
+            lens.push_back(len);
+            next += u64::from(len);
+        }
+        let (Some(got), Some(len)) = (window.next().await, lens.pop_front()) else { break };
+        let chunk = match got {
+            Ok(c) if c.data.len() == len as usize && c.total_size == size => c,
             // Headers are out; the only honest signal left is closing the connection.
             _ => return Ok(Reply::Streamed { keep: false }),
         };
-        let next = offset + u64::from(len);
-        if next < end_excl {
-            pending = Some(spawn_read(&ctx.vfs, &t.path, next, want(next)));
-        }
-        if let Err(e) = w.write_all(&chunk.data).await {
-            if let Some(p) = pending {
-                p.abort();
-            }
-            return Err(e);
-        }
-        offset = next;
+        w.write_all(&chunk.data).await?;
     }
     Ok(Reply::Streamed { keep: true })
 }
@@ -588,30 +617,71 @@ where
         Err(VfsError::NotFound) => return Ok(simple(409)), // parent collection missing
         Err(e) => return Ok(simple(status_of(&e))),
     };
+    // A dropped connection drops this future: the guard then aborts the staged write.
+    let mut staged = AbortWriteOnDrop::new(Arc::clone(&ctx.vfs), id);
     body.begin(w).await?;
-    let mut buf = vec![0u8; MAX_CHUNK];
-    let mut offset: u64 = 0;
-    loop {
-        let n = match body.read_full(r, &mut buf).await {
-            Ok(n) => n,
-            Err(_) => {
-                let _ = ctx.vfs.write_abort(id).await;
-                return Ok(Reply::Streamed { keep: false });
-            }
-        };
-        if n == 0 {
-            break;
-        }
-        if let Err(e) = ctx.vfs.write_chunk(id, offset, &buf[..n]).await {
+    let result = put_body(&*ctx.vfs, id, body, r).await;
+    let reply = match result {
+        Ok(()) => match ctx.vfs.write_commit(id).await {
+            Ok(_) => simple(if existed { 204 } else { 201 }),
+            Err(e) => simple(status_of(&e)),
+        },
+        Err(e) => {
             let _ = ctx.vfs.write_abort(id).await;
-            return Ok(simple(status_of(&e)));
+            match e {
+                PutError::Body => Reply::Streamed { keep: false },
+                PutError::Vfs(e) => simple(status_of(&e)),
+            }
         }
-        offset += n as u64;
+    };
+    staged.disarm();
+    Ok(reply)
+}
+
+enum PutError {
+    /// The request body could not be read; the connection is unusable.
+    Body,
+    Vfs(VfsError),
+}
+
+/// Streams the request body into staged write `id`, PUT_WINDOW chunks in flight in offset order.
+async fn put_body<R>(vfs: &dyn VfsBackend, id: u32, body: &mut Body, r: &mut R) -> Result<(), PutError>
+where
+    R: AsyncBufRead + Unpin + Send,
+{
+    let mut window: Window<'_, Result<Vec<u8>, VfsError>> = Window::new(PUT_WINDOW);
+    let mut spare: Vec<Vec<u8>> = Vec::new();
+    let mut offset: u64 = 0;
+    let mut eof = false;
+    loop {
+        while !eof && !window.is_full() {
+            let mut buf = spare.pop().unwrap_or_else(|| vec![0u8; MAX_CHUNK]);
+            let n = body.read_full(r, &mut buf).await.map_err(|_| PutError::Body)?;
+            if n == 0 {
+                eof = true;
+                break;
+            }
+            if n < MAX_CHUNK {
+                // A short frame may be sent ahead of full chunks still queued: let those land
+                // first so the phone sees offsets in order.
+                while let Some(done) = window.next().await {
+                    spare.push(done.map_err(PutError::Vfs)?);
+                }
+            }
+            let at = offset;
+            window
+                .push(Box::pin(async move {
+                    let res = vfs.write_chunk(id, at, &buf[..n]).await;
+                    res.map(|()| buf)
+                }))
+                .await;
+            offset += n as u64;
+        }
+        match window.next().await {
+            Some(done) => spare.push(done.map_err(PutError::Vfs)?),
+            None => return Ok(()),
+        }
     }
-    Ok(match ctx.vfs.write_commit(id).await {
-        Ok(_) => simple(if existed { 204 } else { 201 }),
-        Err(e) => simple(status_of(&e)),
-    })
 }
 
 // ---- MKCOL / DELETE ---------------------------------------------------------------------------
@@ -719,12 +789,13 @@ fn copy_tree<'a>(
         }
         ctx.vfs.mkdir(&dest).await?;
         if deep {
-            for child in ctx.vfs.list_all(&src.path).await? {
+            let children = ctx.vfs.list_all(&src.path).await?;
+            for child in children.iter() {
                 if is_macos_metadata_name(&child.name) {
                     continue;
                 }
                 let d = join(&dest, &child.name);
-                copy_tree(ctx, child, d, true, false, budget).await?;
+                copy_tree(ctx, child.clone(), d, true, false, budget).await?;
             }
         }
         Ok(())

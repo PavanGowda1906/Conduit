@@ -5,6 +5,7 @@ use conduit_protocol::vfs::{ListPage, MediaPage, ReadChunk, Thumbnail, MAX_PAGE_
 use conduit_protocol::{FileEntry, MediaCategory, StorageSummary};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 pub type VfsFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, VfsError>> + Send + 'a>>;
 
@@ -45,8 +46,9 @@ pub trait VfsBackend: Send + Sync {
         None
     }
 
-    /// Every entry of a directory, paging through `list`.
-    fn list_all<'a>(&'a self, path: &'a str) -> VfsFuture<'a, Vec<FileEntry>> {
+    /// Every entry of a directory, paging through `list`. Shared, so a cached listing is handed
+    /// out without copying it.
+    fn list_all<'a>(&'a self, path: &'a str) -> VfsFuture<'a, Arc<[FileEntry]>> {
         Box::pin(async move {
             let mut all = Vec::new();
             loop {
@@ -58,7 +60,7 @@ pub trait VfsBackend: Send + Sync {
                     return Err(VfsError::TooLarge);
                 }
                 if !page.has_more || got == 0 {
-                    return Ok(all);
+                    return Ok(Arc::from(all));
                 }
             }
         })

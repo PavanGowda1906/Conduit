@@ -2,15 +2,16 @@ use crate::clipboard::{
     supervise_with_route, AgentLauncher, ClipboardShared, ShellClipboardWatcher, SupervisorConfig,
     SupervisorInputs,
 };
-use crate::config::{LanEndpoint, TransportConfig, TransportMode, TransportRoute};
+use crate::config::{LanEndpoint, SessionSecret, TransportConfig, TransportMode, TransportRoute};
 use crate::error::TransportError;
 use crate::hooks::{AdbHooks, HookError};
-use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
+use crate::io::{read_encrypted_frame, read_frame, write_frame};
+use crate::lanes::{spawn_writer, Lanes};
 use crate::media::MediaQueue;
 use crate::state::{Backoff, ConnectionState};
 use crate::usb_watch::UsbPresence;
 use conduit_protocol::{
-    is_allowed_lan_ip, new_nonce, AdbBridgeStatus, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo,
+    is_allowed_lan_ip, new_nonce, AdbBridgeStatus, ClientHandshake, Frame, FrameKind, HelloInfo,
     ProtocolError, Push, RpcRequest, RpcResponse, SessionCipher, MAX_PAYLOAD, METHOD_SYS_HELLO,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -20,8 +21,6 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
-use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -140,6 +139,22 @@ fn normalize_endpoints(endpoints: Vec<LanEndpoint>) -> Result<Vec<LanEndpoint>, 
     Ok(out)
 }
 
+/// Deadline for phone operations whose work grows with the data, not the request: a recursive
+/// delete of a large folder, a move, a full-storage summary or search can legitimately run for
+/// minutes on the phone. Still bounded, so a stuck phone frees the caller eventually.
+pub const LONG_RPC_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// The deadline [`TransportHandle::call`] applies to `method`.
+pub(crate) fn default_deadline(method: &str, default: Duration) -> Duration {
+    use conduit_protocol::vfs::{METHOD_VFS_DELETE, METHOD_VFS_RENAME, METHOD_VFS_SEARCH, METHOD_VFS_STORAGE_SUMMARY};
+    match method {
+        METHOD_VFS_DELETE | METHOD_VFS_RENAME | METHOD_VFS_SEARCH | METHOD_VFS_STORAGE_SUMMARY => {
+            default.max(LONG_RPC_TIMEOUT)
+        }
+        _ => default,
+    }
+}
+
 /// Cheap, cloneable, thread-safe handle to the connection manager task.
 #[derive(Clone)]
 pub struct TransportHandle {
@@ -149,15 +164,18 @@ pub struct TransportHandle {
     mode: watch::Sender<TransportMode>,
     route_settings: Arc<Mutex<RouteSettings>>,
     peer: watch::Receiver<Option<HelloInfo>>,
-    push: broadcast::Sender<Push>,
+    push: broadcast::Sender<Arc<Push>>,
     last_error: watch::Receiver<Option<TransportError>>,
     /// Desired state of the phone screenshot watcher; the feed re-arms it after a reconnect.
     screenshot_enabled: watch::Sender<bool>,
     pub(crate) clip: Arc<ClipboardShared>,
     /// Phone -> Mac video, filled by the session reader without ever blocking it.
     media: Arc<MediaQueue>,
-    /// The session secret, for the separate `AdbBridge` sessions. Never logged or exposed.
-    pub(crate) secret: Arc<Vec<u8>>,
+    /// The session secret, for the separate `AdbBridge` sessions. Never logged or exposed;
+    /// wiped when the last handle goes.
+    pub(crate) secret: Arc<SessionSecret>,
+    /// Default deadline of [`call`](Self::call) and [`ping`](Self::ping).
+    rpc_timeout: Duration,
     /// Latest known phone bridge status: from `sys.hello`, `adb.bridge.state` pushes and
     /// `adb.bridge.*` replies. `None` until a phone that supports the bridge has said hello.
     pub(crate) adb_bridge: Arc<watch::Sender<Option<AdbBridgeStatus>>>,
@@ -206,6 +224,7 @@ impl TransportHandle {
         let (screenshot_tx, _screenshot_rx) = watch::channel(false);
         let media = Arc::new(MediaQueue::default());
         let secret = Arc::new(config.secret.clone());
+        let rpc_timeout = config.rpc_timeout;
         let adb_bridge = Arc::new(watch::channel(None).0);
         crate::bridge::track_status(peer_rx.clone(), push_tx.subscribe(), Arc::clone(&adb_bridge));
         let (epoch_tx, epoch_rx) = watch::channel(0u64);
@@ -266,6 +285,7 @@ impl TransportHandle {
             clip,
             media,
             secret,
+            rpc_timeout,
             adb_bridge,
             epoch: epoch_rx,
             presence,
@@ -394,7 +414,9 @@ impl TransportHandle {
         }
     }
 
-    pub fn subscribe_push(&self) -> broadcast::Receiver<Push> {
+    /// Every push from the phone, shared (not copied) between subscribers: read it through the
+    /// `Arc` (`Foo::from_push(&p)` works as before).
+    pub fn subscribe_push(&self) -> broadcast::Receiver<Arc<Push>> {
         self.push.subscribe()
     }
 
@@ -408,19 +430,41 @@ impl TransportHandle {
         self.last_error.borrow().clone()
     }
 
-    /// Sends `PING` and returns the round-trip time.
+    /// Sends `PING` and returns the round-trip time. Gives up with `Timeout` after the
+    /// configured RPC deadline.
     pub async fn ping(&self) -> Result<Duration, TransportError> {
         let (tx, rx) = oneshot::channel();
         self.cmd.send(Command::Ping(tx)).map_err(|_| TransportError::NotConnected)?;
-        rx.await.map_err(|_| TransportError::Aborted)?
+        tokio::time::timeout(self.rpc_timeout, rx)
+            .await
+            .map_err(|_| TransportError::Timeout)?
+            .map_err(|_| TransportError::Aborted)?
     }
 
+    /// Calls `method` on the phone with the configured default deadline
+    /// ([`TransportConfig::rpc_timeout`]). Several calls may be in flight at once; each gets
+    /// its own answer.
     pub async fn call(&self, method: &str, body: Vec<u8>) -> Result<RpcResponse, TransportError> {
+        self.call_within(default_deadline(method, self.rpc_timeout), method, body).await
+    }
+
+    /// Like [`call`](Self::call) with an explicit deadline. On `Timeout` the call is forgotten:
+    /// it is not sent if it was still queued, and a late answer is dropped.
+    pub async fn call_within(
+        &self,
+        limit: Duration,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<RpcResponse, TransportError> {
         let (tx, rx) = oneshot::channel();
         self.cmd
             .send(Command::Call { method: method.to_owned(), body, reply: tx })
             .map_err(|_| TransportError::NotConnected)?;
-        rx.await.map_err(|_| TransportError::Aborted)?
+        // Dropping `rx` on timeout closes the reply channel; the manager prunes it from there.
+        tokio::time::timeout(limit, rx)
+            .await
+            .map_err(|_| TransportError::Timeout)?
+            .map_err(|_| TransportError::Aborted)?
     }
 }
 
@@ -494,7 +538,7 @@ struct Shared {
     route_settings: Arc<Mutex<RouteSettings>>,
     peer_tx: watch::Sender<Option<HelloInfo>>,
     error_tx: watch::Sender<Option<TransportError>>,
-    push_tx: broadcast::Sender<Push>,
+    push_tx: broadcast::Sender<Arc<Push>>,
     media: Arc<MediaQueue>,
     epoch_tx: watch::Sender<u64>,
     presence: watch::Receiver<UsbPresence>,
@@ -821,9 +865,16 @@ impl Shared {
         mut held: VecDeque<Command>,
     ) -> CycleEnd {
         let cfg = &self.config;
-        let (mut rd, mut wr) = stream.into_split();
+        let (mut rd, wr) = stream.into_split();
         // Reader and writer own independent directions so they never contend on a lock.
-        let (mut send_cipher, mut recv_cipher) = cipher.split();
+        let (send_cipher, mut recv_cipher) = cipher.split();
+        // The writer task owns the socket's write half: this loop only queues frames, so a slow
+        // bulk write never stops it reading responses or answering pings (Task 9).
+        let writer = spawn_writer(wr, send_cipher, cfg.ping_timeout);
+        let _writer_task = AbortOnDrop(writer.task);
+        let lanes = writer.lanes;
+        let mut writer_failed = writer.failed;
+        let mut writer_alive = true;
         let (frame_tx, mut frame_rx) = mpsc::channel::<Result<Frame, TransportError>>(64);
         // Media frames bypass the control loop: the reader hands them to the drop-oldest queue
         // and only records that bytes arrived, so video never delays PONGs or RPC responses.
@@ -903,13 +954,13 @@ impl Shared {
         pending.insert(hello_id, Pending::Hello);
         let hello = RpcRequest { id: hello_id, method: METHOD_SYS_HELLO.into(), body: Vec::new() };
         let mut first = match hello.to_frame() {
-            Ok(f) => self.send(&mut wr, &mut send_cipher, &f).await,
+            Ok(f) => lanes.send(f),
             Err(e) => Err(e.into()),
         };
         // Commands that waited out the previous session's upgrade go first, in order.
         while first.is_ok() {
             let Some(cmd) = held.pop_front() else { break };
-            if let Err(CycleEnd::Failed(e)) = self.on_command(cmd, &mut pending, &mut wr, &mut send_cipher, &mut alloc).await {
+            if let Err(CycleEnd::Failed(e)) = self.on_command(cmd, &mut pending, &lanes, &mut alloc) {
                 first = Err(e);
             }
         }
@@ -924,7 +975,8 @@ impl Shared {
                 };
                 // Prepared and quiet: finish now, unless something got busy meanwhile.
                 if prepared.is_some() {
-                    let calls_out = pending.values().any(|p| matches!(p, Pending::Call(_)));
+                    // A call whose caller gave up (deadline passed) is not worth waiting for.
+                    let calls_out = pending.values().any(|p| matches!(p, Pending::Call(r) if !r.is_closed()));
                     let late = prepared.as_ref().is_some_and(|p| p.3.elapsed() >= cfg.quiesce_timeout);
                     if !self.upgrade_allowed(on_lan, media_idle()) || (calls_out && late) {
                         prepared = None; // closes the USB socket; the phone never swapped
@@ -941,7 +993,7 @@ impl Shared {
                     // An upgrade was abandoned: serve what waited for it on this session.
                     let mut replay = Ok(());
                     while let Some(cmd) = held.pop_front() {
-                        if let Err(e) = self.on_command(cmd, &mut pending, &mut wr, &mut send_cipher, &mut alloc).await {
+                        if let Err(e) = self.on_command(cmd, &mut pending, &lanes, &mut alloc) {
                             replay = Err(e);
                             break;
                         }
@@ -970,7 +1022,7 @@ impl Shared {
                         Some(Err(e)) => Err(CycleEnd::Failed(e)),
                         Some(Ok(f)) => {
                             last_rx = Instant::now();
-                            let r = self.handle_frame(f, &mut pending, &mut wr, &mut send_cipher).await;
+                            let r = self.handle_frame(f, &mut pending, &lanes);
                             // Once the proof is out the phone may be closing this socket: a failed
                             // write is the swap happening, not a lost session.
                             if drained.is_some() || finish.is_some() { Ok(()) } else { r.map_err(CycleEnd::Failed) }
@@ -1027,19 +1079,33 @@ impl Shared {
                             }
                         }
                     },
+                    failed = &mut writer_failed, if writer_alive => {
+                        writer_alive = false;
+                        // Once the proof is out the phone may be closing this socket: a failed
+                        // write is the swap happening, not a lost session.
+                        if drained.is_some() || finish.is_some() {
+                            Ok(())
+                        } else {
+                            Err(CycleEnd::Failed(failed.unwrap_or(TransportError::Closed)))
+                        }
+                    },
                     _ = ticker.tick(), if drained.is_none() && finish.is_none() => {
                         let media_ms = media_rx_ms.load(Ordering::Relaxed);
                         if media_ms > 0 {
                             last_rx = last_rx.max(session_start + Duration::from_millis(media_ms));
                         }
+                        // Calls whose callers timed out (R-11) never get an answer to deliver.
+                        pending.retain(|_, p| match p {
+                            Pending::Call(r) => !r.is_closed(),
+                            Pending::Ping { reply: Some(r), sent } => !r.is_closed() || sent.elapsed() < cfg.ping_timeout,
+                            _ => true,
+                        });
                         if last_rx.elapsed() >= cfg.ping_timeout {
                             Err(CycleEnd::Failed(TransportError::Timeout))
                         } else {
                             let id = alloc();
                             pending.insert(id, Pending::Ping { sent: Instant::now(), reply: None });
-                            self.send(&mut wr, &mut send_cipher, &Frame::ping(id))
-                                .await
-                                .map_err(CycleEnd::Failed)
+                            lanes.send(Frame::ping(id)).map_err(CycleEnd::Failed)
                         }
                     },
                     () = tokio::time::sleep(Duration::from_millis(50)), if prepared.is_some() => Ok(()),
@@ -1059,7 +1125,7 @@ impl Shared {
                             held.push_back(other);
                             Ok(())
                         }
-                        Some(other) => self.on_command(other, &mut pending, &mut wr, &mut send_cipher, &mut alloc).await,
+                        Some(other) => self.on_command(other, &mut pending, &lanes, &mut alloc),
                     },
                 };
                 if let Err(end) = step {
@@ -1093,36 +1159,48 @@ impl Shared {
                 _ => {}
             }
         }
-        let _ = wr.shutdown().await;
+        // Dropping the lanes and the writer task closes the write half (a FIN, as before).
+        drop(lanes);
         self.media.reset();
         end
     }
 
-    /// Sends a ping or call on this session.
-    async fn on_command(
+    /// Sends a ping or call on this session (queues it for the writer; never blocks).
+    fn on_command(
         &self,
         cmd: Command,
         pending: &mut HashMap<u32, Pending>,
-        wr: &mut OwnedWriteHalf,
-        send_cipher: &mut DirectionalCipher,
+        lanes: &Lanes,
         alloc: &mut impl FnMut() -> u32,
     ) -> Result<(), CycleEnd> {
         match cmd {
             Command::Ping(reply) => {
+                if reply.is_closed() {
+                    return Ok(());
+                }
                 let id = alloc();
                 pending.insert(id, Pending::Ping { sent: Instant::now(), reply: Some(reply) });
-                self.send(wr, send_cipher, &Frame::ping(id)).await.map_err(CycleEnd::Failed)
+                lanes.send(Frame::ping(id)).map_err(CycleEnd::Failed)
             }
             Command::Call { method, body, reply } => {
+                // The caller already gave up (its deadline passed while the call was queued).
+                if reply.is_closed() {
+                    return Ok(());
+                }
                 let id = alloc();
                 match (RpcRequest { id, method, body }).to_frame() {
                     Err(e) => {
                         let _ = reply.send(Err(e.into()));
                         Ok(())
                     }
+                    // Sealing would fail in the writer and take the whole session down with it.
+                    Ok(f) if f.payload.len() > MAX_PAYLOAD => {
+                        let _ = reply.send(Err(ProtocolError::PayloadTooLarge(f.payload.len()).into()));
+                        Ok(())
+                    }
                     Ok(f) => {
                         pending.insert(id, Pending::Call(reply));
-                        self.send(wr, send_cipher, &f).await.map_err(CycleEnd::Failed)
+                        lanes.send(f).map_err(CycleEnd::Failed)
                     }
                 }
             }
@@ -1130,29 +1208,14 @@ impl Shared {
         }
     }
 
-    async fn send(
-        &self,
-        wr: &mut OwnedWriteHalf,
-        cipher: &mut DirectionalCipher,
-        frame: &Frame,
-    ) -> Result<(), TransportError> {
-        tokio::time::timeout(
-            self.config.ping_timeout,
-            write_encrypted_frame(wr, cipher, frame),
-        )
-        .await
-        .map_err(|_| TransportError::Timeout)?
-    }
-
-    async fn handle_frame(
+    fn handle_frame(
         &self,
         frame: Frame,
         pending: &mut HashMap<u32, Pending>,
-        wr: &mut OwnedWriteHalf,
-        cipher: &mut DirectionalCipher,
+        lanes: &Lanes,
     ) -> Result<(), TransportError> {
         match frame.kind {
-            FrameKind::Ping => self.send(wr, cipher, &Frame::pong(frame.stream_id)).await,
+            FrameKind::Ping => lanes.send(Frame::pong(frame.stream_id)),
             FrameKind::Pong => {
                 if let Some(Pending::Ping { sent, reply }) = pending.remove(&frame.stream_id) {
                     if let Some(r) = reply {
@@ -1162,7 +1225,8 @@ impl Shared {
                 Ok(())
             }
             FrameKind::RpcResponse => {
-                let resp = RpcResponse::from_frame(&frame)?;
+                // Takes the decrypted buffer as the body: no copy of large responses.
+                let resp = RpcResponse::from_frame_owned(frame)?;
                 match pending.remove(&resp.id) {
                     Some(Pending::Call(r)) => {
                         let _ = r.send(Ok(resp));
@@ -1178,8 +1242,9 @@ impl Shared {
                 Ok(())
             }
             FrameKind::Push => {
-                let push = Push::from_frame(&frame)?;
-                let _ = self.push_tx.send(push);
+                let push = Push::from_frame_owned(frame)?;
+                // One allocation shared by every subscriber instead of a deep copy each (R-19).
+                let _ = self.push_tx.send(Arc::new(push));
                 Ok(())
             }
             FrameKind::RpcRequest => {
@@ -1189,7 +1254,7 @@ impl Shared {
                     status: conduit_protocol::rpc::STATUS_NOT_FOUND,
                     body: Vec::new(),
                 };
-                self.send(wr, cipher, &resp.to_frame()).await
+                lanes.send(resp.to_frame())
             }
             // Consumed by the reader task; never reaches the control loop.
             FrameKind::Media => Ok(()),
@@ -1285,6 +1350,20 @@ async fn client_handshake(
 #[cfg(test)]
 mod race_tests {
     use super::*;
+
+    /// R-11: operations whose phone-side work scales with the data get the long deadline;
+    /// everything else (feeds included) the configured default.
+    #[test]
+    fn long_running_methods_get_the_long_deadline() {
+        let d = Duration::from_secs(30);
+        for m in ["vfs.delete", "vfs.rename", "vfs.search", "vfs.storage_summary"] {
+            assert_eq!(default_deadline(m, d), LONG_RPC_TIMEOUT, "{m}");
+        }
+        for m in ["notif.list", "telemetry.get", "vfs.write_chunk", "vfs.read", "sys.hello"] {
+            assert_eq!(default_deadline(m, d), d, "{m}");
+        }
+        assert_eq!(default_deadline("vfs.delete", Duration::from_secs(3600)), Duration::from_secs(3600));
+    }
     use std::net::{IpAddr, Ipv4Addr};
     use tokio::net::TcpListener;
 

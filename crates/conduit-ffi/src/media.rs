@@ -11,12 +11,11 @@ use conduit_protocol::{
     CameraConfig, CameraLens, CameraUpdate, InputEvent, InputKind, MediaChunk, MediaKind, MediaPhase,
     MediaStopReason, MirrorConfig, StreamState, ROTATION_FOLLOW_GRAVITY,
 };
-use conduit_transport::{ConnectionState, MediaQueue, TransportHandle};
+use conduit_transport::{run_session_feed, MediaQueue, MediaWake, SessionDown, SessionFeed, TransportHandle};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::broadcast::error::RecvError;
+use conduit_transport::Push;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum WirelessLens {
@@ -285,6 +284,8 @@ pub trait VideoFrameListener: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct VideoSubscription {
     stop: Arc<AtomicBool>,
+    /// Woken on cancel so the pump thread, blocked with no timer, ends at once (R-26).
+    queue: Arc<MediaQueue>,
     task: Option<tokio::task::AbortHandle>,
 }
 
@@ -292,6 +293,7 @@ pub struct VideoSubscription {
 impl VideoSubscription {
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Release);
+        self.queue.wake();
         if let Some(t) = &self.task {
             t.abort();
         }
@@ -305,6 +307,8 @@ impl Drop for VideoSubscription {
 }
 
 /// Drains the queue on a dedicated thread so a slow listener never blocks the tokio runtime.
+/// The thread sleeps on the queue's condition variable: no periodic wake-ups while no video
+/// flows, and it ends as soon as the subscription is cancelled or dropped (R-26).
 fn run_pump(
     queue: Arc<MediaQueue>,
     handle: TransportHandle,
@@ -313,10 +317,14 @@ fn run_pump(
     stop: Arc<AtomicBool>,
     current: Arc<AtomicU32>,
 ) {
-    while !stop.load(Ordering::Acquire) {
-        if let Some(chunk) = queue.pop_timeout(Duration::from_millis(200)) {
-            current.store(chunk.stream_id, Ordering::Relaxed);
-            listener.on_video_frame(chunk.into());
+    loop {
+        match queue.wait_next(&stop) {
+            MediaWake::Stopped => return,
+            MediaWake::Frame(chunk) => {
+                current.store(chunk.stream_id, Ordering::Relaxed);
+                listener.on_video_frame(chunk.into());
+            }
+            MediaWake::KeyframeDue => {}
         }
         if queue.take_keyframe_request() {
             let id = current.load(Ordering::Relaxed);
@@ -331,47 +339,43 @@ fn run_pump(
 }
 
 async fn run_state_feed(handle: TransportHandle, listener: Arc<dyn VideoFrameListener>, current: Arc<AtomicU32>) {
-    let mut state = handle.subscribe_state();
-    let mut push = handle.subscribe_push();
-    let mut last: Option<WirelessStreamState> = None;
-    let mut session = handle.session_epoch();
-    loop {
-        tokio::select! {
-            changed = state.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-                let active = *state.borrow_and_update() == ConnectionState::Active;
-                let now = handle.session_epoch();
-                // A replaced session ends its streams on the phone even though we stay Active.
-                let replaced = now != session;
-                session = now;
-                if !active || replaced {
-                    if let Some(prev) = last.take() {
-                        if prev.phase != WirelessStreamPhase::Stopped {
-                            listener.on_stream_state(WirelessStreamState {
-                                phase: WirelessStreamPhase::Stopped,
-                                reason: WirelessStopReason::Disconnected,
-                                ..prev
-                            });
-                        }
-                    }
-                }
+    run_session_feed(handle, StreamStates { listener, current, last: None }).await;
+}
+
+/// Forwards `media.state` pushes and reports a running stream as stopped when its session ends.
+struct StreamStates {
+    listener: Arc<dyn VideoFrameListener>,
+    current: Arc<AtomicU32>,
+    last: Option<WirelessStreamState>,
+}
+
+impl SessionFeed for StreamStates {
+    async fn up(&mut self, _handle: &TransportHandle) {}
+
+    /// Left or replaced (Wi-Fi -> USB stays Active): the phone ended the session's streams.
+    fn down(&mut self, _handle: &TransportHandle, _why: SessionDown) {
+        if let Some(prev) = self.last.take() {
+            if prev.phase != WirelessStreamPhase::Stopped {
+                self.listener.on_stream_state(WirelessStreamState {
+                    phase: WirelessStreamPhase::Stopped,
+                    reason: WirelessStopReason::Disconnected,
+                    ..prev
+                });
             }
-            msg = push.recv() => match msg {
-                Ok(p) => {
-                    if let Ok(Some(s)) = StreamState::from_push(&p) {
-                        let s = WirelessStreamState::from(s);
-                        current.store(s.stream_id, Ordering::Relaxed);
-                        last = Some(s);
-                        listener.on_stream_state(s);
-                    }
-                }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return,
-            },
         }
     }
+
+    async fn push(&mut self, _handle: &TransportHandle, p: &Push) {
+        if let Ok(Some(s)) = StreamState::from_push(p) {
+            let s = WirelessStreamState::from(s);
+            self.current.store(s.stream_id, Ordering::Relaxed);
+            self.last = Some(s);
+            self.listener.on_stream_state(s);
+        }
+    }
+
+    /// The next state push (or the next keyframe) brings the view up to date.
+    async fn lagged(&mut self, _handle: &TransportHandle) {}
 }
 
 #[uniffi::export]
@@ -447,14 +451,15 @@ impl ConduitClient {
             rt.spawn(run_state_feed(handle.clone(), Arc::clone(&listener), Arc::clone(&current))).abort_handle()
         });
         let queue = Arc::clone(handle.media_queue());
+        let pump_queue = Arc::clone(&queue);
         let (s, c) = (Arc::clone(&stop), Arc::clone(&current));
         let spawned = std::thread::Builder::new()
             .name("conduit-video".into())
-            .spawn(move || run_pump(queue, handle, rt, listener, s, c));
+            .spawn(move || run_pump(pump_queue, handle, rt, listener, s, c));
         if spawned.is_err() {
             stop.store(true, Ordering::Release);
         }
-        Arc::new(VideoSubscription { stop, task })
+        Arc::new(VideoSubscription { stop, queue, task })
     }
 }
 

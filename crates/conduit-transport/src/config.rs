@@ -4,6 +4,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use crate::usb_watch::UsbPresence;
 use std::time::Duration;
 use tokio::sync::watch;
+use zeroize::Zeroizing;
+
+/// The long-lived pairing secret: wiped from memory when the last copy is dropped (F-21).
+pub type SessionSecret = Zeroizing<Vec<u8>>;
 
 /// Candidate peer-to-peer LAN endpoint (`ip:port`) verified against the private/link-local allowlist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -53,8 +57,8 @@ pub enum TransportRoute {
 pub struct TransportConfig {
     /// Loopback port (the host side of `adb forward`).
     pub port: u16,
-    /// Pre-shared session secret used for challenge-response auth.
-    pub secret: Vec<u8>,
+    /// Pre-shared session secret used for challenge-response auth. Zeroized on drop.
+    pub secret: SessionSecret,
     pub ping_interval: Duration,
     pub ping_timeout: Duration,
     pub connect_timeout: Duration,
@@ -80,13 +84,21 @@ pub struct TransportConfig {
     pub drain_timeout: Duration,
     /// A media frame within this window means a stream is live: never upgrade under it.
     pub media_busy_window: Duration,
+    /// Default deadline of every `TransportHandle::call` / `ping` (R-11). Covers queueing
+    /// behind bulk frames as well as the phone's work, so it is generous; a single phone RPC
+    /// worker stuck on one request can no longer hang callers (and the feeds) forever.
+    pub rpc_timeout: Duration,
 }
 
+/// Default [`TransportConfig::rpc_timeout`].
+pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl TransportConfig {
-    pub fn new(port: u16, secret: Vec<u8>) -> Self {
+    /// `secret` is taken over (a plain `Vec<u8>` converts) and wiped when the config goes.
+    pub fn new(port: u16, secret: impl Into<SessionSecret>) -> Self {
         Self {
             port,
-            secret,
+            secret: secret.into(),
             ping_interval: Duration::from_secs(5),
             ping_timeout: Duration::from_secs(10),
             connect_timeout: Duration::from_secs(3),
@@ -103,6 +115,7 @@ impl TransportConfig {
             quiesce_timeout: Duration::from_secs(2),
             drain_timeout: Duration::from_secs(1),
             media_busy_window: Duration::from_secs(2),
+            rpc_timeout: DEFAULT_RPC_TIMEOUT,
         }
     }
 
@@ -120,5 +133,27 @@ impl fmt::Debug for TransportConfig {
             .field("lan_endpoints", &self.lan_endpoints)
             .field("secret", &"<redacted>")
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_wiping(_: &SessionSecret) {}
+
+    /// F-21: the secret is held as a wiping buffer (type-checked here), a plain `Vec` still
+    /// converts, and `Debug` never shows it.
+    #[test]
+    fn secret_is_a_zeroizing_buffer_and_redacted() {
+        let cfg = TransportConfig::new(27777, vec![0x5A; 32]);
+        is_wiping(&cfg.secret);
+        assert_eq!(cfg.secret.as_slice(), &[0x5A; 32]);
+        let copy = cfg.clone();
+        is_wiping(&copy.secret);
+        let bridge = crate::bridge::BridgeConfig::new(SessionSecret::clone(&cfg.secret), copy.addr());
+        is_wiping(&bridge.secret);
+        let dbg = format!("{cfg:?}");
+        assert!(dbg.contains("<redacted>") && !dbg.contains("90"), "{dbg}");
     }
 }

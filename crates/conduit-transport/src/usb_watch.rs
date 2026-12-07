@@ -16,11 +16,12 @@
 
 use crate::hooks::{adb_command, android_usb_serials, valid_package};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 /// How long a newly seen phone must stay attached before it counts as present.
 pub const PRESENT_HOLD: Duration = Duration::from_millis(1500);
@@ -205,44 +206,93 @@ async fn track_once(
     let Some(mut stdout) = child.stdout.take() else { return };
     // Parked where `UsbWatch::stop` can kill it; dropped (killed) when this run ends.
     let _guard = ChildSlot::park(slot, child);
+    let adb = adb_path.to_owned();
+    let pkg = package.to_owned();
+    let verify = move |serial: String| {
+        let (adb, pkg) = (adb.clone(), pkg.clone());
+        async move { has_package(&adb, &serial, &pkg).await }
+    };
+    track_stream(&mut stdout, verify, raw, verified).await;
+}
+
+/// An unverified candidate with attempts left and no check running.
+fn needs_check(
+    s: &String,
+    verified: &HashMap<String, bool>,
+    attempts: &HashMap<String, u32>,
+    in_flight: &HashMap<tokio::task::Id, String>,
+) -> bool {
+    !verified.get(s).copied().unwrap_or(false)
+        && !in_flight.values().any(|f| f == s)
+        && attempts.get(s).copied().unwrap_or(0) < VERIFY_ATTEMPTS
+}
+
+/// Follows one `track-devices -l` stream until it ends. Candidates are verified with `verify`
+/// (`pm path`) on separate tasks, so a slow check (a second Android device whose adbd is still
+/// settling: up to 5 s) never delays the next device list, and an unplug is reported at once
+/// (F-49). A check whose device left meanwhile is ignored; at most one check per serial runs.
+async fn track_stream<R, V, Fut>(
+    stdout: &mut R,
+    verify: V,
+    raw: &watch::Sender<UsbPresence>,
+    verified: &mut HashMap<String, bool>,
+) where
+    R: AsyncRead + Unpin,
+    V: Fn(String) -> Fut,
+    Fut: Future<Output = bool> + Send + 'static,
+{
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
     let mut candidates: Vec<String> = Vec::new();
     let mut attempts: HashMap<String, u32> = HashMap::new();
+    // Running checks, by task id (a failed task still names its serial).
+    let mut checks: JoinSet<(String, bool)> = JoinSet::new();
+    let mut in_flight: HashMap<tokio::task::Id, String> = HashMap::new();
     loop {
         // Re-check unverified candidates now and then: `pm path` can fail for a moment right
         // after attach, and the device list will not change again to prompt a retry.
-        let pending_retry = candidates
-            .iter()
-            .any(|s| !verified.get(s).copied().unwrap_or(false) && attempts.get(s).copied().unwrap_or(0) < VERIFY_ATTEMPTS);
-        let read = tokio::select! {
-            r = stdout.read(&mut chunk) => Some(r),
-            _ = tokio::time::sleep(VERIFY_RETRY), if pending_retry => None,
+        let pending_retry = candidates.iter().any(|s| needs_check(s, verified, &attempts, &in_flight));
+        let start_checks = tokio::select! {
+            r = stdout.read(&mut chunk) => match r {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    let Ok(blocks) = take_track_blocks(&mut buf) else { return };
+                    let Some(latest) = blocks.last() else { continue };
+                    candidates = android_usb_serials(latest);
+                    // Forget devices that left so a re-attached one is verified afresh.
+                    verified.retain(|s, _| candidates.contains(s));
+                    attempts.retain(|s, _| candidates.contains(s));
+                    true
+                }
+            },
+            Some(done) = checks.join_next_with_id(), if !checks.is_empty() => {
+                let (id, result) = match done {
+                    Ok((id, (serial, ok))) => (id, Some((serial, ok))),
+                    Err(e) => (e.id(), None),
+                };
+                in_flight.remove(&id);
+                if let Some((serial, ok)) = result {
+                    // The device may have left while it was being checked.
+                    if candidates.contains(&serial) {
+                        verified.insert(serial, ok);
+                    }
+                }
+                // A failed check is retried on the next list or after `VERIFY_RETRY`, not now.
+                false
+            },
+            _ = tokio::time::sleep(VERIFY_RETRY), if pending_retry => true,
         };
-        match read {
-            None => {}
-            Some(Ok(0)) | Some(Err(_)) => return,
-            Some(Ok(n)) => {
-                buf.extend_from_slice(&chunk[..n]);
-                let Ok(blocks) = take_track_blocks(&mut buf) else { return };
-                let Some(latest) = blocks.last() else { continue };
-                candidates = android_usb_serials(latest);
-                // Forget devices that left so a re-attached one is verified afresh.
-                verified.retain(|s, _| candidates.contains(s));
-                attempts.retain(|s, _| candidates.contains(s));
+        if start_checks {
+            let due: Vec<String> =
+                candidates.iter().filter(|s| needs_check(s, verified, &attempts, &in_flight)).cloned().collect();
+            for s in due {
+                *attempts.entry(s.clone()).or_insert(0) += 1;
+                let check = verify(s.clone());
+                let serial = s.clone();
+                let handle = checks.spawn(async move { (serial, check.await) });
+                in_flight.insert(handle.id(), s);
             }
-        }
-        for s in &candidates {
-            if verified.get(s).copied().unwrap_or(false) {
-                continue;
-            }
-            let n = attempts.entry(s.clone()).or_insert(0);
-            if *n >= VERIFY_ATTEMPTS {
-                continue;
-            }
-            *n += 1;
-            let ok = has_package(adb_path, s, package).await;
-            verified.insert(s.clone(), ok);
         }
         let next = match pick_phone(&candidates, verified) {
             Some(s) => UsbPresence::Present(s),
@@ -383,6 +433,55 @@ mod tests {
         raw_tx.send_replace(UsbPresence::Absent);
         tokio::task::yield_now().await;
         assert_eq!(*out_rx.borrow(), UsbPresence::Absent);
+    }
+
+    /// F-49: a slow `pm path` check of a second Android device must not delay the next device
+    /// list: the unplug is reported at once, and the stale check result is ignored.
+    #[tokio::test]
+    async fn a_slow_verification_never_delays_unplug_detection() {
+        let (mut adb_out, mut stdout) = tokio::io::duplex(4096);
+        let (raw_tx, mut raw_rx) = watch::channel(UsbPresence::Unknown);
+        let verify = |serial: String| async move {
+            if serial == "OTHER0001" {
+                // A device whose adbd is still settling: the check takes seconds.
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                return true;
+            }
+            serial == PHONE
+        };
+        let task = tokio::spawn(async move {
+            let mut verified = HashMap::new();
+            track_stream(&mut stdout, verify, &raw_tx, &mut verified).await;
+            verified
+        });
+        async fn wait_for(rx: &mut watch::Receiver<UsbPresence>, want: UsbPresence, within: Duration) {
+            let res = tokio::time::timeout(within, async {
+                while *rx.borrow_and_update() != want {
+                    if rx.changed().await.is_err() {
+                        return;
+                    }
+                }
+            })
+            .await;
+            assert!(res.is_ok(), "never saw {want:?} within {within:?}, at {:?}", *rx.borrow());
+        }
+        use tokio::io::AsyncWriteExt;
+        adb_out.write_all(&framed(&listing())).await.expect("list");
+        wait_for(&mut raw_rx, UsbPresence::Present(PHONE.into()), Duration::from_secs(2)).await;
+        // A second Android device appears (its check is slow), then everything is unplugged.
+        let two = format!("{}OTHER0001 device usb:1-2 product:o model:Other device:o transport_id:3\n", listing());
+        adb_out.write_all(&framed(&two)).await.expect("two");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let t = std::time::Instant::now();
+        adb_out.write_all(&framed("")).await.expect("empty");
+        wait_for(&mut raw_rx, UsbPresence::Absent, Duration::from_secs(1)).await;
+        assert!(t.elapsed() < Duration::from_millis(900), "unplug waited for the slow check");
+        // The slow check finishing later must not resurrect a device that left.
+        tokio::time::sleep(Duration::from_millis(3200)).await;
+        assert_eq!(*raw_rx.borrow(), UsbPresence::Absent);
+        drop(adb_out);
+        let verified = task.await.expect("tracker ends with the stream");
+        assert!(verified.is_empty(), "no stale verification kept: {verified:?}");
     }
 
     /// `stop` kills the adb child synchronously (the app may be exiting right after).

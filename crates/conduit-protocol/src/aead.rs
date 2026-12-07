@@ -21,8 +21,8 @@
 
 use crate::error::ProtocolError;
 use crate::frame::{Frame, Header, HEADER_LEN, MAX_PAYLOAD, TAG_LEN};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use chacha20poly1305::aead::{AeadInPlace, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroize;
@@ -65,8 +65,8 @@ impl DirectionalCipher {
         Self { key, counter: 0 }
     }
 
-    /// Encrypts `frame` into a complete wire frame (`header || ciphertext || tag`).
-    pub fn seal_frame(&mut self, frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
+    /// Validates the frame, reserves the next nonce and returns `(header, nonce)`.
+    fn seal_header(&self, frame: &Frame) -> Result<([u8; HEADER_LEN], [u8; NONCE_LEN]), ProtocolError> {
         if frame.payload.len() > MAX_PAYLOAD {
             return Err(ProtocolError::PayloadTooLarge(frame.payload.len()));
         }
@@ -77,63 +77,98 @@ impl DirectionalCipher {
         let wire_len = u32::try_from(wire_len)
             .map_err(|_| ProtocolError::PayloadTooLarge(frame.payload.len()))?;
         let flags = frame.flags | FLAG_ENCRYPTED;
-        let header = frame.wire_header(flags, wire_len);
+        Ok((frame.wire_header(flags, wire_len), nonce_for(self.counter)))
+    }
 
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&self.key));
-        let nonce = nonce_for(self.counter);
-        let sealed = cipher
-            .encrypt(
-                Nonce::from_slice(&nonce),
-                Payload { msg: &frame.payload, aad: &header },
-            )
-            .map_err(|_| ProtocolError::EncryptFailed)?;
-        self.counter += 1;
-
-        let mut out = Vec::with_capacity(HEADER_LEN + sealed.len());
+    /// Encrypts `frame` into a complete wire frame (`header || ciphertext || tag`).
+    ///
+    /// The output buffer is allocated once as `[header | payload]` and encrypted in place, so the
+    /// payload is copied exactly once.
+    pub fn seal_frame(&mut self, frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
+        let (header, nonce) = self.seal_header(frame)?;
+        let mut out = Vec::with_capacity(HEADER_LEN + frame.payload.len() + TAG_LEN);
         out.extend_from_slice(&header);
-        out.extend_from_slice(&sealed);
+        out.extend_from_slice(&frame.payload);
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&self.key));
+        let tag = cipher
+            .encrypt_in_place_detached(Nonce::from_slice(&nonce), &header, &mut out[HEADER_LEN..])
+            .map_err(|_| ProtocolError::EncryptFailed)?;
+        out.extend_from_slice(&tag);
+        self.counter += 1;
         Ok(out)
+    }
+
+    /// Encrypts `frame.payload` in place and appends the tag, so the payload becomes
+    /// `ciphertext || tag` with no copy. Returns the 12-byte wire header to send in front of it.
+    ///
+    /// Writing `header` then `frame.payload` produces exactly the bytes of [`Self::seal_frame`].
+    /// On error the payload is left as it was and the counter does not move.
+    pub fn seal_in_place(&mut self, frame: &mut Frame) -> Result<[u8; HEADER_LEN], ProtocolError> {
+        let (header, nonce) = self.seal_header(frame)?;
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&self.key));
+        let tag = cipher
+            .encrypt_in_place_detached(Nonce::from_slice(&nonce), &header, &mut frame.payload)
+            .map_err(|_| ProtocolError::EncryptFailed)?;
+        frame.payload.extend_from_slice(&tag);
+        self.counter += 1;
+        Ok(header)
     }
 
     /// Authenticates and decrypts one post-auth wire frame.
     ///
     /// `header` must be the exact 12 bytes read from the wire and `wire_payload` the exact
-    /// `payload_len` bytes that followed it.
+    /// `payload_len` bytes that followed it. Copies the payload once; the transport reader uses
+    /// [`Self::open_frame_owned`], which decrypts in the read buffer instead.
     pub fn open_frame(
         &mut self,
         header: &[u8; HEADER_LEN],
         wire_payload: &[u8],
     ) -> Result<Frame, ProtocolError> {
+        self.check_open(header, wire_payload.len())?;
+        self.open_frame_owned(header, wire_payload.to_vec())
+    }
+
+    fn check_open(&self, header: &[u8; HEADER_LEN], wire_len: usize) -> Result<crate::frame::Header, ProtocolError> {
         let parsed = Header::parse(header)?;
         if parsed.flags & FLAG_ENCRYPTED == 0 {
             return Err(ProtocolError::MissingEncryption);
         }
-        if wire_payload.len() < TAG_LEN {
+        if wire_len < TAG_LEN {
             return Err(ProtocolError::Truncated);
         }
-        if parsed.payload_len as usize != wire_payload.len() {
+        if parsed.payload_len as usize != wire_len {
             return Err(ProtocolError::Malformed("payload length mismatch"));
         }
         if self.counter == u64::MAX {
             return Err(ProtocolError::NonceExhausted);
         }
+        Ok(parsed)
+    }
 
+    /// Like [`Self::open_frame`], but takes the read buffer and decrypts it in place: the
+    /// returned frame's payload is that same allocation, truncated by the tag.
+    pub fn open_frame_owned(
+        &mut self,
+        header: &[u8; HEADER_LEN],
+        mut wire_payload: Vec<u8>,
+    ) -> Result<Frame, ProtocolError> {
+        let parsed = self.check_open(header, wire_payload.len())?;
+        let split = wire_payload.len() - TAG_LEN;
+        let (body, tag) = wire_payload.split_at_mut(split);
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&self.key));
         let nonce = nonce_for(self.counter);
-        let plaintext = cipher
-            .decrypt(
-                Nonce::from_slice(&nonce),
-                Payload { msg: wire_payload, aad: header },
-            )
+        cipher
+            .decrypt_in_place_detached(Nonce::from_slice(&nonce), header, body, Tag::from_slice(tag))
             .map_err(|_| ProtocolError::DecryptFailed)?;
         self.counter += 1;
+        wire_payload.truncate(split);
 
         Ok(Frame {
             // The encryption bit is a wire concern; callers see the application flags only.
             flags: parsed.flags & !FLAG_ENCRYPTED,
             kind: parsed.kind,
             stream_id: parsed.stream_id,
-            payload: plaintext,
+            payload: wire_payload,
         })
     }
 }
@@ -456,6 +491,54 @@ mod tests {
         let head: [u8; HEADER_LEN] = wire[..HEADER_LEN].try_into().expect("head");
         assert_eq!(other_secret.decrypt_frame(&head, &wire[HEADER_LEN..]), Err(ProtocolError::DecryptFailed));
         assert_eq!(other_ecdh.decrypt_frame(&head, &wire[HEADER_LEN..]), Err(ProtocolError::DecryptFailed));
+    }
+
+    /// Task 8: the in-place paths produce and accept the same bytes as the copying ones.
+    #[test]
+    fn in_place_seal_and_open_match_the_copying_paths() {
+        let (mut a, _) = client_and_server();
+        let (mut b, mut server) = client_and_server();
+        for (i, len) in [0usize, 1, 16, 4096, 300_000].into_iter().enumerate() {
+            let frame = Frame::new(FrameKind::RpcRequest, i as u32 + 1, (0..len).map(|x| x as u8).collect());
+            let copied = a.encrypt_frame(&frame).expect("seal");
+            let mut owned = frame.clone();
+            let head = b.send.seal_in_place(&mut owned).expect("seal in place");
+            let mut joined = head.to_vec();
+            joined.extend_from_slice(&owned.payload);
+            assert_eq!(joined, copied, "byte-identical wire frame for len {len}");
+            let opened = server.recv.open_frame_owned(&head, owned.payload).expect("open owned");
+            assert_eq!(opened, frame);
+        }
+    }
+
+    #[test]
+    fn in_place_open_rejects_tampering_and_keeps_the_counter() {
+        let (mut client, mut server) = client_and_server();
+        let wire = client.encrypt_frame(&Frame::new(FrameKind::Push, 1, b"secret".to_vec())).expect("seal");
+        let head: [u8; HEADER_LEN] = wire[..HEADER_LEN].try_into().expect("head");
+        let mut bad = wire[HEADER_LEN..].to_vec();
+        bad[0] ^= 0x01;
+        assert_eq!(server.recv.open_frame_owned(&head, bad), Err(ProtocolError::DecryptFailed));
+        // A failed open does not consume the nonce: the genuine frame still opens.
+        let ok = server.recv.open_frame_owned(&head, wire[HEADER_LEN..].to_vec()).expect("genuine");
+        assert_eq!(ok.payload, b"secret");
+        let mut clear = head;
+        clear[2] &= !FLAG_ENCRYPTED;
+        assert_eq!(
+            server.recv.open_frame_owned(&clear, wire[HEADER_LEN..].to_vec()),
+            Err(ProtocolError::MissingEncryption)
+        );
+    }
+
+    #[test]
+    fn in_place_seal_fails_closed_without_touching_the_payload() {
+        let mut cipher = DirectionalCipher::new([0x5A; KEY_LEN]);
+        cipher.counter = u64::MAX;
+        let mut f = Frame::new(FrameKind::Push, 1, b"plain".to_vec());
+        assert_eq!(cipher.seal_in_place(&mut f), Err(ProtocolError::NonceExhausted));
+        assert_eq!(f.payload, b"plain");
+        let mut big = Frame::new(FrameKind::Push, 1, vec![0; MAX_PAYLOAD + 1]);
+        assert!(matches!(DirectionalCipher::new([1; KEY_LEN]).seal_in_place(&mut big), Err(ProtocolError::PayloadTooLarge(_))));
     }
 
     #[test]

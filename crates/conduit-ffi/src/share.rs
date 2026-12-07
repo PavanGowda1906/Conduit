@@ -4,12 +4,74 @@
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::{ShareContent, ShareEvent};
 use conduit_transport::{ShareFeed, ShareUpdate as WireUpdate};
+use conduit_vfs::{BoxFuture, RemoveOnDrop, Window};
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 
 /// Download chunk size; well below the 4 MiB protocol cap and the 9 MiB frame cap.
 const DOWNLOAD_CHUNK: u32 = 2 * 1024 * 1024;
+/// `handoff.read_shared` requests in flight during a share download.
+const DOWNLOAD_WINDOW: usize = 2;
+
+fn fs_err(e: std::io::Error) -> ConduitError {
+    ConduitError::FileSystem { message: e.kind().to_string() }
+}
+
+fn read_shared(
+    handle: &conduit_transport::TransportHandle,
+    share_id: u64,
+    index: u16,
+    offset: u64,
+    length: u32,
+) -> BoxFuture<'_, Result<Vec<u8>, ConduitError>> {
+    Box::pin(async move { Ok(handle.handoff_read_shared(share_id, index, offset, length).await?) })
+}
+
+/// Copies exactly `expected` bytes of a staged share into `out`, `DOWNLOAD_WINDOW` reads in
+/// flight. Chunks are requested at fixed offsets below `expected`, then one probe at `expected`
+/// must come back empty; a wrong-length chunk or a non-empty probe means the file is not the
+/// announced size (`Conflict`). Never reads past `expected` (the phone rejects offsets past the
+/// end).
+async fn pull_shared<'r, R, W>(read: R, expected: u64, out: &mut W, mut advance: impl FnMut(u64)) -> Result<u64, ConduitError>
+where
+    R: Fn(u64, u32) -> BoxFuture<'r, Result<Vec<u8>, ConduitError>>,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut window: Window<'r, Result<Vec<u8>, ConduitError>> = Window::new(DOWNLOAD_WINDOW);
+    let mut lens: VecDeque<u64> = VecDeque::with_capacity(DOWNLOAD_WINDOW);
+    let mut next = 0u64;
+    let mut probed = false;
+    let mut done = 0u64;
+    loop {
+        while !window.is_full() && !probed {
+            if next < expected {
+                let len = (expected - next).min(u64::from(DOWNLOAD_CHUNK));
+                window.push(read(next, len as u32)).await;
+                lens.push_back(len);
+                next += len;
+            } else {
+                window.push(read(expected, DOWNLOAD_CHUNK)).await;
+                lens.push_back(0);
+                probed = true;
+            }
+        }
+        let (Some(got), Some(len)) = (window.next().await, lens.pop_front()) else { break };
+        let chunk = got?;
+        if chunk.len() as u64 != len {
+            return Err(ConduitError::Conflict);
+        }
+        if len == 0 {
+            break; // the probe at `expected` found the end
+        }
+        out.write_all(&chunk).await.map_err(fs_err)?;
+        done += len;
+        advance(len);
+    }
+    out.flush().await.map_err(fs_err)?;
+    Ok(done)
+}
 
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SharedFileInfo {
@@ -132,35 +194,14 @@ impl ConduitClient {
                 .open(&local)
                 .await
                 .map_err(|e| ConduitError::FileSystem { message: e.kind().to_string() })?;
-            let result: Result<u64, ConduitError> = async {
-                let mut offset = 0u64;
-                loop {
-                    let chunk = handle.handoff_read_shared(share_id, index, offset, DOWNLOAD_CHUNK).await?;
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    offset = offset.saturating_add(chunk.len() as u64);
-                    if offset > expected_size {
-                        return Err(ConduitError::Conflict);
-                    }
-                    file.write_all(&chunk)
-                        .await
-                        .map_err(|e| ConduitError::FileSystem { message: e.kind().to_string() })?;
-                    progress.advance(chunk.len() as u64);
-                }
-                file.flush().await.map_err(|e| ConduitError::FileSystem { message: e.kind().to_string() })?;
-                if offset != expected_size {
-                    return Err(ConduitError::Conflict);
-                }
-                progress.finish();
-                Ok(offset)
-            }
-            .await;
+            // Removes the partial file on any failure, including a cancelled caller.
+            let mut partial = RemoveOnDrop::new(local.clone());
+            let read = |offset, length| read_shared(&handle, share_id, index, offset, length);
+            let n = pull_shared(read, expected_size, &mut file, |n| progress.advance(n)).await?;
             drop(file);
-            if result.is_err() {
-                let _ = tokio::fs::remove_file(&local).await;
-            }
-            result
+            partial.disarm();
+            progress.finish();
+            Ok(n)
         })
         .await
     }
@@ -217,5 +258,97 @@ mod tests {
                 Err(ConduitError::InvalidArgument { .. })
             ));
         });
+    }
+
+    /// Mock phone share: serves `data`, rejects offsets past the end like `ShareStaging.read`,
+    /// records request offsets and the peak number of reads in flight.
+    struct MockShare {
+        data: Vec<u8>,
+        fail_at: Option<u64>,
+        offsets: std::sync::Mutex<Vec<u64>>,
+        live: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MockShare {
+        fn new(data: Vec<u8>) -> Self {
+            Self { data, fail_at: None, offsets: Default::default(), live: Default::default(), peak: Default::default() }
+        }
+
+        fn read(&self, offset: u64, length: u32) -> BoxFuture<'_, Result<Vec<u8>, ConduitError>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            Box::pin(async move {
+                self.offsets.lock().expect("offsets").push(offset);
+                let now = self.live.fetch_add(1, SeqCst) + 1;
+                self.peak.fetch_max(now, SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                self.live.fetch_sub(1, SeqCst);
+                if self.fail_at == Some(offset) {
+                    return Err(ConduitError::NotFound);
+                }
+                let size = self.data.len() as u64;
+                if offset > size {
+                    return Err(ConduitError::FileSystem { message: "offset past end".into() });
+                }
+                let end = (offset + u64::from(length)).min(size);
+                Ok(self.data[offset as usize..end as usize].to_vec())
+            })
+        }
+    }
+
+    fn pattern(n: usize) -> Vec<u8> {
+        (0..n).map(|i| (i * 7 % 253) as u8).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn share_download_pipelines_and_is_byte_identical() {
+        let data = pattern(DOWNLOAD_CHUNK as usize * 3 + 11);
+        let phone = MockShare::new(data.clone());
+        let mut out = Vec::new();
+        let mut progress = 0u64;
+        let n = pull_shared(|o, l| phone.read(o, l), data.len() as u64, &mut out, |b| progress += b).await.expect("pull");
+        assert_eq!((n, progress), (data.len() as u64, data.len() as u64));
+        assert!(out == data, "byte-identical");
+        let c = u64::from(DOWNLOAD_CHUNK);
+        assert_eq!(*phone.offsets.lock().expect("o"), vec![0, c, 2 * c, 3 * c, data.len() as u64], "ends with one probe");
+        assert_eq!(phone.peak.load(std::sync::atomic::Ordering::SeqCst), DOWNLOAD_WINDOW);
+
+        let empty = MockShare::new(Vec::new());
+        let mut out = Vec::new();
+        assert_eq!(pull_shared(|o, l| empty.read(o, l), 0, &mut out, |_| {}).await.expect("empty"), 0);
+    }
+
+    #[tokio::test]
+    async fn share_download_rejects_size_mismatch_and_stops_on_errors() {
+        let data = pattern(DOWNLOAD_CHUNK as usize + 5);
+        let size = data.len() as u64;
+        let phone = MockShare::new(data);
+        let mut out = Vec::new();
+        assert!(matches!(pull_shared(|o, l| phone.read(o, l), size - 1, &mut out, |_| {}).await, Err(ConduitError::Conflict)), "bigger than announced");
+        let mut out = Vec::new();
+        assert!(matches!(pull_shared(|o, l| phone.read(o, l), size + 1, &mut out, |_| {}).await, Err(ConduitError::Conflict)), "smaller than announced");
+
+        let mut failing = MockShare::new(pattern(DOWNLOAD_CHUNK as usize * 4));
+        failing.fail_at = Some(u64::from(DOWNLOAD_CHUNK));
+        let mut out = Vec::new();
+        let r = pull_shared(|o, l| failing.read(o, l), failing.data.len() as u64, &mut out, |_| {}).await;
+        assert!(matches!(r, Err(ConduitError::NotFound)));
+        assert_eq!(out.len(), DOWNLOAD_CHUNK as usize, "only the chunk before the error was written");
+        assert!(failing.offsets.lock().expect("o").len() <= 3, "no reads issued after the failure");
+    }
+
+    #[test]
+    fn remove_on_drop_cleans_partial_files() {
+        let dir = std::env::temp_dir().join(format!("conduit-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (a, b) = (dir.join("a.part"), dir.join("b.done"));
+        std::fs::write(&a, b"x").expect("a");
+        std::fs::write(&b, b"x").expect("b");
+        drop(RemoveOnDrop::new(a.clone()));
+        let mut keep = RemoveOnDrop::new(b.clone());
+        keep.disarm();
+        drop(keep);
+        assert!(!a.exists() && b.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

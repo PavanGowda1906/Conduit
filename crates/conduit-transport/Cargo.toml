@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+zeroize.workspace = true
 conduit-protocol.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

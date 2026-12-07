@@ -5,18 +5,21 @@
 pub mod backend;
 pub mod cache;
 pub mod error;
+#[cfg(any(test, feature = "test-util"))]
 pub mod memory;
 pub mod meta;
 pub mod path;
+pub mod pipeline;
 pub mod transfer;
 pub mod tunnel;
 
 pub use backend::{VfsBackend, VfsFuture};
 pub use cache::CachingVfs;
 pub use error::VfsError;
+pub use pipeline::{AbortOnDrop, BoxFuture, Window};
 pub use meta::{is_macos_metadata_name, is_macos_metadata_path};
 pub use transfer::{
-    download_file, upload_file, ActiveTransfer, TransferDirection, TransferHistory, TransferProgress, TransferRecord,
-    TransferState,
+    download_file, upload_file, AbortWriteOnDrop, ActiveTransfer, RemoveOnDrop, TransferDirection, TransferHistory,
+    TransferProgress, TransferRecord, TransferState,
 };
 pub use tunnel::TunnelVfsBackend;

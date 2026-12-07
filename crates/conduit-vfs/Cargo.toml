@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Exposes the in-memory mock phone (`memory::MemoryVfs`) to other crates' tests.
+test-util = []
+
 [dependencies]
 conduit-protocol.workspace = true
 conduit-transport.workspace = true

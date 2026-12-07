@@ -14,3 +14,4 @@ tokio.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 conduit-transport.workspace = true
+conduit-vfs = { path = "../conduit-vfs", features = ["test-util"] }

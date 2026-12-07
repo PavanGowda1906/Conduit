@@ -3,7 +3,7 @@
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::vfs::{MAX_CHUNK, MAX_PAGE_LIMIT, MAX_SEARCH_RESULTS, MAX_THUMB_PX};
 use conduit_protocol::{FileEntry, MediaCategory as WireCategory};
-use conduit_vfs::{TransferDirection as VfsDirection, TransferRecord, VfsBackend, VfsError};
+use conduit_vfs::{AbortOnDrop, TransferDirection as VfsDirection, TransferRecord, VfsBackend, VfsError};
 use conduit_webdav::WebDavServer;
 use std::future::Future;
 use std::path::PathBuf;
@@ -219,14 +219,19 @@ impl ConduitClient {
         Arc::clone(&self.vfs) as Arc<dyn VfsBackend>
     }
 
-    /// Runs `fut` on the client's own runtime (transfers spawn tasks and use `tokio::fs`).
+    /// Runs `fut` on the client's own runtime (transfers use `tokio::fs`). The task is aborted
+    /// when the caller is dropped (a cancelled Swift task), so a cancelled transfer stops and
+    /// releases its busy guard instead of running to the last byte. A panic inside still comes
+    /// back as an error through the `JoinError`.
     pub(crate) async fn on_runtime<T, F>(&self, fut: F) -> Result<T, ConduitError>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, ConduitError>> + Send + 'static,
     {
         match self.runtime() {
-            Some(rt) => rt.spawn(fut).await.map_err(|_| ConduitError::Transport { message: "task failed".into() })?,
+            Some(rt) => AbortOnDrop::new(rt.spawn(fut))
+                .await
+                .map_err(|_| ConduitError::Transport { message: "task failed".into() })?,
             None => Err(ConduitError::NotConnected),
         }
     }
@@ -449,5 +454,36 @@ mod tests {
                 Err(ConduitError::InvalidArgument { .. })
             ));
         });
+    }
+
+    struct SetOnDrop(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// R-12: work started for a caller stops when the caller is cancelled.
+    #[test]
+    fn on_runtime_work_is_cancelled_with_its_caller() {
+        let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard = SetOnDrop(Arc::clone(&dropped));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async {
+            let work = c.on_runtime(async move {
+                let _guard = guard;
+                std::future::pending::<Result<(), ConduitError>>().await
+            });
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(50), work).await.is_err(), "still running");
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !dropped.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst), "the spawned task was aborted");
+
+        let ok = rt.block_on(c.on_runtime(async { Ok(5u8) }));
+        assert_eq!(ok.ok(), Some(5));
     }
 }

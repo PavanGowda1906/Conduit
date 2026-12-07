@@ -16,6 +16,7 @@ use conduit_protocol::media::{
 };
 use conduit_protocol::{CameraConfig, CameraUpdate, InputEvent, MediaChunk, MirrorConfig, StartReply};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,17 @@ struct Inner {
     dropped: u64,
     /// Bumped by [`MediaQueue::reset`] so a blocked consumer can tell sessions apart.
     generation: u64,
+}
+
+/// Why [`MediaQueue::wait_next`] returned.
+#[derive(Debug)]
+pub enum MediaWake {
+    Frame(MediaChunk),
+    /// Frames were dropped and a keyframe request may be sent now
+    /// ([`MediaQueue::take_keyframe_request`] returns `true`).
+    KeyframeDue,
+    /// The consumer's stop flag is set.
+    Stopped,
 }
 
 /// Single-consumer, drop-oldest, never-blocking-on-push video queue.
@@ -93,6 +105,7 @@ impl MediaQueue {
         } else if is_delta && g.awaiting_key {
             // Its reference picture was dropped: decoding it would only show corruption.
             g.dropped += 1;
+            Self::wake_for_keyframe(g, &self.ready);
             return;
         }
         let len = chunk.data.len();
@@ -104,12 +117,69 @@ impl MediaQueue {
             g.awaiting_key = false;
         } else if is_delta && g.awaiting_key {
             g.dropped += 1;
+            Self::wake_for_keyframe(g, &self.ready);
             return;
         }
         g.bytes += len;
         g.frames.push_back(chunk);
         drop(g);
         self.ready.notify_one();
+    }
+
+    /// A dropped frame still needs a keyframe request even though nothing was queued: wake a
+    /// consumer blocked in [`Self::wait_next`] so it can send one.
+    fn wake_for_keyframe(g: std::sync::MutexGuard<'_, Inner>, ready: &Condvar) {
+        let wanted = g.keyframe_wanted;
+        drop(g);
+        if wanted {
+            ready.notify_all();
+        }
+    }
+
+    /// Blocks until there is a frame to deliver, a keyframe request is due, or `stop` is set
+    /// (R-26). It never wakes on a timer while idle: only a push, a due keyframe request,
+    /// [`Self::wake`] or [`Self::reset`] ends the wait.
+    pub fn wait_next(&self, stop: &AtomicBool) -> MediaWake {
+        let mut g = self.lock();
+        loop {
+            // Checked under the lock: `wake` takes it too, so a stop is never missed.
+            if stop.load(AtomicOrdering::Acquire) {
+                return MediaWake::Stopped;
+            }
+            if let Some(f) = g.frames.pop_front() {
+                g.bytes = g.bytes.saturating_sub(f.data.len());
+                g.delivered += 1;
+                return MediaWake::Frame(f);
+            }
+            let wait = if g.keyframe_wanted {
+                let now = Instant::now();
+                match g.last_keyframe_request.map(|t| t + KEYFRAME_REQUEST_INTERVAL) {
+                    Some(due) if due > now => Some(due - now),
+                    // Due now: let the caller send it.
+                    _ => return MediaWake::KeyframeDue,
+                }
+            } else {
+                None
+            };
+            g = match wait {
+                // Only while a rate-limited keyframe request is pending.
+                Some(d) => match self.ready.wait_timeout(g, d) {
+                    Ok((guard, _)) => guard,
+                    Err(poisoned) => poisoned.into_inner().0,
+                },
+                None => match self.ready.wait(g) {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                },
+            };
+        }
+    }
+
+    /// Wakes every consumer blocked in [`Self::wait_next`] (call after setting its stop flag).
+    pub fn wake(&self) {
+        let g = self.lock();
+        drop(g);
+        self.ready.notify_all();
     }
 
     /// Drops the oldest P-frame (and every P-frame after it up to the next IDR). Falls back to
@@ -369,5 +439,81 @@ mod tests {
         q.reset();
         assert_eq!(q.stats().queued, 0);
         assert_eq!(q.generation(), gen + 1);
+    }
+
+    /// R-26: the consumer blocks with no timer while idle, wakes for a frame, and ends as soon
+    /// as its stop flag is set and the queue is woken.
+    #[test]
+    fn wait_next_blocks_until_a_frame_or_stop() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        let q = Arc::new(MediaQueue::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (q2, s2) = (Arc::clone(&q), Arc::clone(&stop));
+        let t = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            loop {
+                match q2.wait_next(&s2) {
+                    MediaWake::Frame(c) => got.push(c.pts_us),
+                    MediaWake::KeyframeDue => {
+                        q2.take_keyframe_request();
+                    }
+                    MediaWake::Stopped => return got,
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        q.push(chunk(MEDIA_FLAG_KEY, 1, 8));
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!t.is_finished(), "an idle consumer keeps waiting");
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        q.wake();
+        assert_eq!(t.join().expect("pump"), vec![1]);
+        // A stopped consumer returns at once even with frames queued for the next one.
+        q.push(chunk(MEDIA_FLAG_KEY, 2, 8));
+        assert!(matches!(q.wait_next(&stop), MediaWake::Stopped));
+        // ... and the queue still serves a new subscription.
+        let fresh = AtomicBool::new(false);
+        assert!(matches!(q.wait_next(&fresh), MediaWake::Frame(c) if c.pts_us == 2));
+    }
+
+    /// A drop that needs a keyframe wakes the consumer even when nothing was queued, and a
+    /// rate-limited request is retried once due instead of waiting for the next frame.
+    #[test]
+    fn wait_next_reports_due_keyframe_requests() {
+        use std::sync::atomic::AtomicBool;
+        let q = MediaQueue::new(2, usize::MAX);
+        let stop = AtomicBool::new(false);
+        q.push(chunk(MEDIA_FLAG_KEY, 1, 8));
+        q.push(chunk(0, 2, 8));
+        q.push(chunk(0, 3, 8)); // overflow: drops a P-frame and wants a keyframe
+        let mut saw_due = false;
+        for _ in 0..4 {
+            match q.wait_next(&stop) {
+                MediaWake::KeyframeDue => {
+                    saw_due = true;
+                    assert!(q.take_keyframe_request());
+                    break;
+                }
+                MediaWake::Frame(_) => {}
+                MediaWake::Stopped => unreachable!(),
+            }
+        }
+        assert!(saw_due, "a keyframe request became due");
+        // Drop again inside the 500 ms window: the request is pending but rate-limited, so the
+        // wait is timed and ends when it is due.
+        q.push(chunk(MEDIA_FLAG_KEY, 4, 8));
+        q.push(chunk(0, 5, 8));
+        q.push(chunk(0, 6, 8));
+        let t = Instant::now();
+        loop {
+            match q.wait_next(&stop) {
+                MediaWake::KeyframeDue => break,
+                MediaWake::Frame(_) => {}
+                MediaWake::Stopped => unreachable!(),
+            }
+        }
+        assert!(t.elapsed() >= Duration::from_millis(300), "rate limit respected");
+        assert!(q.take_keyframe_request());
     }
 }

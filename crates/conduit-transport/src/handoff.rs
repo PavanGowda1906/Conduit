@@ -2,11 +2,10 @@
 
 use crate::error::TransportError;
 use crate::manager::TransportHandle;
-use crate::state::ConnectionState;
+use crate::session_feed::{run_session_feed, SessionDown, SessionFeed};
 use conduit_protocol::handoff::{encode_screenshot_watch, METHOD_HANDOFF_SET_SCREENSHOT_WATCH};
 use conduit_protocol::rpc::STATUS_OK;
-use conduit_protocol::ScreenshotEvent;
-use tokio::sync::broadcast::error::RecvError;
+use conduit_protocol::{Push, ScreenshotEvent};
 
 impl TransportHandle {
     /// Turns the phone's screenshot watcher on or off. The desired state is remembered so the feed
@@ -41,47 +40,42 @@ pub struct ScreenshotFeed;
 
 impl ScreenshotFeed {
     /// Runs until the transport is gone. `sink` is called on the feed task, in event order.
-    pub async fn run<F>(handle: TransportHandle, mut sink: F)
+    pub async fn run<F>(handle: TransportHandle, sink: F)
     where
         F: FnMut(ScreenshotUpdate) + Send,
     {
-        let mut state = handle.subscribe_state();
-        let mut push = handle.subscribe_push();
-        let mut was_active = *state.borrow_and_update() == ConnectionState::Active;
-        if was_active && handle.screenshot_handoff_enabled() {
+        run_session_feed(handle, Screenshots { sink }).await;
+    }
+}
+
+struct Screenshots<F> {
+    sink: F,
+}
+
+impl<F: FnMut(ScreenshotUpdate) + Send> SessionFeed for Screenshots<F> {
+    /// The phone forgets the watch with its session: re-arm it on every new one (a reconnect or
+    /// a Wi-Fi -> USB swap) while the computer still wants screenshots.
+    async fn up(&mut self, handle: &TransportHandle) {
+        if handle.screenshot_handoff_enabled() {
+            // Best effort: the next session or a user toggle retries.
             let _ = handle.call_screenshot_watch(true).await;
         }
-        loop {
-            tokio::select! {
-                changed = state.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    let active = *state.borrow_and_update() == ConnectionState::Active;
-                    if active {
-                        was_active = true;
-                        if handle.screenshot_handoff_enabled() {
-                            // Best effort: the next Active transition or a user toggle retries.
-                            let _ = handle.call_screenshot_watch(true).await;
-                        }
-                    } else if was_active {
-                        was_active = false;
-                        sink(ScreenshotUpdate::Offline);
-                    }
-                }
-                msg = push.recv() => match msg {
-                    Ok(p) => {
-                        if let Ok(Some(ev)) = ScreenshotEvent::from_push(&p) {
-                            sink(ScreenshotUpdate::Screenshot(ev));
-                        }
-                    }
-                    // Screenshots are one-shot: a lagged receiver simply misses the preview.
-                    Err(RecvError::Lagged(_)) => {}
-                    Err(RecvError::Closed) => return,
-                },
-            }
+    }
+
+    fn down(&mut self, _handle: &TransportHandle, why: SessionDown) {
+        if why == SessionDown::Left {
+            (self.sink)(ScreenshotUpdate::Offline);
         }
     }
+
+    async fn push(&mut self, _handle: &TransportHandle, p: &Push) {
+        if let Ok(Some(ev)) = ScreenshotEvent::from_push(p) {
+            (self.sink)(ScreenshotUpdate::Screenshot(ev));
+        }
+    }
+
+    /// Screenshots are one-shot: a lagged receiver simply misses the preview.
+    async fn lagged(&mut self, _handle: &TransportHandle) {}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -141,37 +135,33 @@ pub enum ShareUpdate {
 pub struct ShareFeed;
 
 impl ShareFeed {
-    pub async fn run<F>(handle: TransportHandle, mut sink: F)
+    pub async fn run<F>(handle: TransportHandle, sink: F)
     where
         F: FnMut(ShareUpdate) + Send,
     {
-        let mut state = handle.subscribe_state();
-        let mut push = handle.subscribe_push();
-        let mut was_active = *state.borrow_and_update() == ConnectionState::Active;
-        loop {
-            tokio::select! {
-                changed = state.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    let active = *state.borrow_and_update() == ConnectionState::Active;
-                    if active {
-                        was_active = true;
-                    } else if was_active {
-                        was_active = false;
-                        sink(ShareUpdate::Offline);
-                    }
-                }
-                msg = push.recv() => match msg {
-                    Ok(p) => {
-                        if let Ok(Some(ev)) = ShareEvent::from_push(&p) {
-                            sink(ShareUpdate::Share(ev));
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => {}
-                    Err(RecvError::Closed) => return,
-                },
-            }
+        run_session_feed(handle, Shares { sink }).await;
+    }
+}
+
+struct Shares<F> {
+    sink: F,
+}
+
+impl<F: FnMut(ShareUpdate) + Send> SessionFeed for Shares<F> {
+    async fn up(&mut self, _handle: &TransportHandle) {}
+
+    fn down(&mut self, _handle: &TransportHandle, why: SessionDown) {
+        if why == SessionDown::Left {
+            (self.sink)(ShareUpdate::Offline);
         }
     }
+
+    async fn push(&mut self, _handle: &TransportHandle, p: &Push) {
+        if let Ok(Some(ev)) = ShareEvent::from_push(p) {
+            (self.sink)(ShareUpdate::Share(ev));
+        }
+    }
+
+    /// A missed share cannot be fetched again; nothing to repair.
+    async fn lagged(&mut self, _handle: &TransportHandle) {}
 }

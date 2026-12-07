@@ -4,10 +4,10 @@
 
 use super::tracker::{Decision, NotificationTracker};
 use crate::manager::TransportHandle;
+use crate::session_feed::{run_session_feed, SessionDown, SessionFeed};
 use crate::state::ConnectionState;
-use conduit_protocol::{NotificationPushEvent, NotificationRecord, NotificationRef, NotificationSnapshot};
+use conduit_protocol::{Push, NotificationPushEvent, NotificationRecord, NotificationRef, NotificationSnapshot};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
 /// First retry after a failed `notif.list`; doubles up to [`RESYNC_RETRY_MAX`].
@@ -107,10 +107,62 @@ fn begin_session(tracker: &mut NotificationTracker) {
     }
 }
 
-async fn until(deadline: Option<Instant>) {
-    match deadline {
-        Some(d) => tokio::time::sleep_until(d).await,
-        None => std::future::pending().await,
+impl<F: FnMut(FeedEvent) + Send> SessionFeed for Feed<F> {
+    /// Every new session (a reconnect or a Wi-Fi -> USB swap) re-syncs from scratch.
+    async fn up(&mut self, _handle: &TransportHandle) {
+        self.restart().await;
+    }
+
+    fn down(&mut self, _handle: &TransportHandle, why: SessionDown) {
+        // A replaced session is followed by `up`, which re-syncs without going stale.
+        if why == SessionDown::Left {
+            self.tracker.begin_session();
+            self.retry = None;
+            self.mark_stale(StaleReason::Disconnected);
+        }
+    }
+
+    async fn push(&mut self, _handle: &TransportHandle, p: &Push) {
+        // Malformed or unrelated pushes are skipped (never logged: they carry content).
+        let Ok(Some(ev)) = NotificationPushEvent::from_push(p) else { return };
+        let decision = self.tracker.apply_event(&ev);
+        match (ev, decision) {
+            (NotificationPushEvent::ListenerState { bound }, _) => {
+                (self.sink)(FeedEvent::Listener { bound });
+                if bound {
+                    // Rows posted while the listener was unbound are a backlog: silent.
+                    begin_session(&mut self.tracker);
+                    self.retry = None;
+                    self.resync().await;
+                }
+            }
+            (NotificationPushEvent::Removed(r), _) => (self.sink)(FeedEvent::Removed(r)),
+            (NotificationPushEvent::Added(r) | NotificationPushEvent::Updated(r), d) => {
+                (self.sink)(if d == Decision::Toast { FeedEvent::Toast(r) } else { FeedEvent::Changed(r) });
+            }
+        }
+    }
+
+    /// Lost events: the list can no longer be trusted, so re-sync it.
+    async fn lagged(&mut self, _handle: &TransportHandle) {
+        self.restart().await;
+    }
+
+    fn closed(&mut self) {
+        // The transport is gone (client reset or unpair): whatever the Mac shows is stale.
+        self.mark_stale(StaleReason::Disconnected);
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.retry.map(|(at, _)| at)
+    }
+
+    async fn on_deadline(&mut self, _handle: &TransportHandle) {
+        if self.handle.state() == ConnectionState::Active {
+            self.resync().await;
+        } else {
+            self.retry = None;
+        }
     }
 }
 
@@ -119,65 +171,7 @@ pub async fn run_feed<F>(handle: TransportHandle, tracker: NotificationTracker, 
 where
     F: FnMut(FeedEvent) + Send,
 {
-    let mut state = handle.subscribe_state();
-    let mut push = handle.subscribe_push();
-    let mut feed = Feed { handle, tracker, sink, had_sync: false, stale: None, retry: None };
+    let mut feed = Feed { handle: handle.clone(), tracker, sink, had_sync: false, stale: None, retry: None };
     begin_session(&mut feed.tracker);
-    if *state.borrow_and_update() == ConnectionState::Active {
-        feed.resync().await;
-    }
-    loop {
-        tokio::select! {
-            changed = state.changed() => {
-                if changed.is_err() {
-                    // The transport is gone (client reset or unpair): whatever the Mac shows is stale.
-                    feed.mark_stale(StaleReason::Disconnected);
-                    return;
-                }
-                // Every observed change that lands on Active is a fresh session.
-                let now = *state.borrow_and_update();
-                if now == ConnectionState::Active {
-                    feed.restart().await;
-                } else {
-                    feed.tracker.begin_session();
-                    feed.retry = None;
-                    feed.mark_stale(StaleReason::Disconnected);
-                }
-            }
-            _ = until(feed.retry.map(|(at, _)| at)) => {
-                if feed.handle.state() == ConnectionState::Active {
-                    feed.resync().await;
-                } else {
-                    feed.retry = None;
-                }
-            }
-            msg = push.recv() => match msg {
-                Ok(p) => {
-                    // Malformed or unrelated pushes are skipped (never logged: they carry content).
-                    let Ok(Some(ev)) = NotificationPushEvent::from_push(&p) else { continue };
-                    let decision = feed.tracker.apply_event(&ev);
-                    match (ev, decision) {
-                        (NotificationPushEvent::ListenerState { bound }, _) => {
-                            (feed.sink)(FeedEvent::Listener { bound });
-                            if bound {
-                                // Rows posted while the listener was unbound are a backlog: silent.
-                                begin_session(&mut feed.tracker);
-                                feed.retry = None;
-                                feed.resync().await;
-                            }
-                        }
-                        (NotificationPushEvent::Removed(r), _) => (feed.sink)(FeedEvent::Removed(r)),
-                        (NotificationPushEvent::Added(r) | NotificationPushEvent::Updated(r), d) => {
-                            (feed.sink)(if d == Decision::Toast { FeedEvent::Toast(r) } else { FeedEvent::Changed(r) });
-                        }
-                    }
-                }
-                Err(RecvError::Lagged(_)) => feed.restart().await,
-                Err(RecvError::Closed) => {
-                    feed.mark_stale(StaleReason::Disconnected);
-                    return;
-                }
-            },
-        }
-    }
+    run_session_feed(handle, feed).await;
 }

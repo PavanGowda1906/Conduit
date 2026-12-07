@@ -11,12 +11,18 @@ crate-type = ["staticlib", "cdylib", "lib"]
 [[bin]]
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+# The binding generator only (scripts/build-rust-ffi.sh); kept out of the shipped library.
+bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
+zeroize.workspace = true
 conduit-protocol.workspace = true
 conduit-transport.workspace = true
 conduit-vfs = { path = "../conduit-vfs" }
 conduit-webdav = { path = "../conduit-webdav" }
 thiserror.workspace = true
 tokio.workspace = true
-uniffi = { version = "0.33", features = ["tokio", "cli"] }
+uniffi = { version = "0.33", default-features = false, features = ["tokio", "macro-scaffolding"] }

@@ -2,7 +2,7 @@
 
 use crate::ConduitError;
 use conduit_protocol::{PairingUri, ProtocolError};
-use conduit_transport::{pair_with_uri, PairingListener, TransportError};
+use conduit_transport::{pair_with_uri, PairingListener, PairingOutcome, TransportError};
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -44,6 +44,10 @@ pub struct PairingUriInfo {
 }
 
 /// Result of completing out-of-band pairing. Debug formatting redacts `session_key`.
+///
+/// `session_key` stays a plain `Vec<u8>`: UniFFI lowers a record by moving its fields out, so a
+/// wiping `Drop` cannot be attached (E0509), and the lowered copy belongs to Swift. The Rust
+/// source (`conduit_protocol::PairedCredentials`) is zeroized on drop.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PairedCredentials {
     pub session_key: Vec<u8>,
@@ -105,7 +109,9 @@ impl fmt::Debug for LanPairingResult {
 #[derive(uniffi::Object)]
 pub struct PairingSessionHandle {
     uri: String,
-    result_rx: AsyncMutex<Option<oneshot::Receiver<Result<LanPairingResult, ConduitError>>>>,
+    /// Carries the zeroizing protocol credentials; the plain-`Vec` record is built only when
+    /// Swift collects it, so a cancelled session never leaves an unwiped key behind (F-21).
+    result_rx: AsyncMutex<Option<oneshot::Receiver<Result<PairingOutcome, ConduitError>>>>,
     cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
     abort: AbortHandle,
 }
@@ -146,7 +152,13 @@ impl PairingSessionHandle {
             reason: "pairing session already awaited".into(),
         })?;
         match rx.await {
-            Ok(res) => res,
+            Ok(res) => res.map(|out| LanPairingResult {
+                session_key: out.credentials.session_key.to_vec(),
+                peer_id: out.credentials.peer_id.clone(),
+                device_name: out.credentials.device_name.clone(),
+                sas_code: out.credentials.sas_code.clone(),
+                remote_host: out.remote_host.to_string(),
+            }),
             Err(_) => Err(ConduitError::Transport {
                 message: "pairing session cancelled".into(),
             }),
@@ -178,14 +190,7 @@ pub async fn start_pairing_session(
         let outcome = listener
             .serve_until_paired_with_remote(Some(cancel_rx), |_creds, _ip| Ok(()))
             .await
-            .map_err(map_pairing_err)
-            .map(|out| LanPairingResult {
-                session_key: out.credentials.session_key.to_vec(),
-                peer_id: out.credentials.peer_id.clone(),
-                device_name: out.credentials.device_name.clone(),
-                sas_code: out.credentials.sas_code.clone(),
-                remote_host: out.remote_host.to_string(),
-            });
+            .map_err(map_pairing_err);
         let _ = res_tx.send(outcome);
     });
 

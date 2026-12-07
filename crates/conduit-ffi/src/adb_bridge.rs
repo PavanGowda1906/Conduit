@@ -3,9 +3,9 @@
 
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::adb_bridge::{is_valid_armed_port, AdbBridgeStatus};
-use conduit_transport::{BridgeError, TransportRoute};
+use conduit_transport::{BridgeError, BridgeHandle, TransportRoute};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// What the Mac knows about the phone's bridge right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -120,11 +120,14 @@ impl ConduitClient {
             .spawn(async move { handle.start_adb_bridge().await })
             .await
             .map_err(|e| ConduitError::Transport { message: e.to_string() })??;
-        let local = bridge.local_port();
-        let previous = self.adb_bridge.lock().map(|mut slot| slot.replace(bridge)).ok().flatten();
-        // Dropping a replaced bridge stops it and closes its connections.
-        drop(previous);
-        Ok(local)
+        // Check and install under one lock: a concurrent call that started its own bridge for
+        // the same phone meanwhile wins, and this one is dropped, so a port already handed out
+        // is never closed behind its caller (F-49).
+        let (port, unused) = install_or_reuse(&self.adb_bridge, bridge);
+        // Dropping a replaced (or unneeded) bridge stops it and closes its connections; done
+        // after the lock is released.
+        drop(unused);
+        Ok(port)
     }
 
     /// Stops the proxy and closes every connection through it. Run `adb disconnect` first.
@@ -144,6 +147,24 @@ impl ConduitClient {
         self.handle
             .set_adb_bridge_serial(serial)
             .map_err(|_| ConduitError::InvalidArgument { reason: "not a 127.0.0.1 bridge serial".into() })
+    }
+}
+
+/// Installs `bridge` in `slot` unless the slot already holds a bridge to the same phone, in
+/// which case that one is kept. One lock covers the check and the set. Returns the port to use
+/// and the bridge that is no longer needed (replaced or redundant), for the caller to drop
+/// outside the lock.
+fn install_or_reuse(
+    slot: &Mutex<Option<BridgeHandle>>,
+    bridge: BridgeHandle,
+) -> (u16, Option<BridgeHandle>) {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(current) if current.phone() == bridge.phone() => (current.local_port(), Some(bridge)),
+        _ => {
+            let port = bridge.local_port();
+            (port, guard.replace(bridge))
+        }
     }
 }
 
@@ -169,6 +190,34 @@ mod tests {
         let i = AdbBridgeInfo::new(true, Some(AdbBridgeStatus { enabled: true, armed_port: Some(64946) }));
         assert!(i.supported && i.enabled);
         assert_eq!(i.armed_port, Some(64946));
+    }
+
+    /// F-49: two concurrent starts for the same phone both end up on one bridge; a bridge to
+    /// another phone address replaces the old one.
+    #[tokio::test]
+    async fn install_or_reuse_keeps_the_first_bridge_for_the_same_phone() {
+        use conduit_transport::bridge::{start, BridgeConfig};
+        let phone: SocketAddr = "127.0.0.1:9".parse().expect("addr");
+        let slot = Mutex::new(None);
+        let a = start(BridgeConfig::new(vec![9; 32], phone)).await.expect("a");
+        let b = start(BridgeConfig::new(vec![9; 32], phone)).await.expect("b");
+        let (pa, pb) = (a.local_port(), b.local_port());
+        assert_ne!(pa, pb);
+        let (first, none) = install_or_reuse(&slot, a);
+        assert_eq!(first, pa);
+        assert!(none.is_none());
+        // The loser of the race gets the winner's port and its own bridge back to drop.
+        let (second, spare) = install_or_reuse(&slot, b);
+        assert_eq!(second, pa, "the port already handed out stays valid");
+        assert_eq!(spare.map(|s| s.local_port()), Some(pb));
+        // A new phone address replaces the bridge.
+        let other: SocketAddr = "127.0.0.1:10".parse().expect("addr");
+        let c = start(BridgeConfig::new(vec![9; 32], other)).await.expect("c");
+        let pc = c.local_port();
+        let (third, replaced) = install_or_reuse(&slot, c);
+        assert_eq!(third, pc);
+        assert_eq!(replaced.map(|r| r.local_port()), Some(pa));
+        assert_eq!(slot.lock().expect("lock").as_ref().map(|b| b.local_port()), Some(pc));
     }
 
     #[test]

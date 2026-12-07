@@ -50,7 +50,7 @@ impl VfsBackend for TunnelVfsBackend {
     fn read<'a>(&'a self, path: &'a str, offset: u64, length: u32) -> VfsFuture<'a, ReadChunk> {
         Box::pin(async move {
             let req = ReadRequest { path: normalize(path)?, offset, length: length.min(MAX_CHUNK as u32) };
-            Ok(ReadChunk::decode(&self.call(METHOD_VFS_READ, req.encode()?).await?)?)
+            Ok(ReadChunk::decode_owned(self.call(METHOD_VFS_READ, req.encode()?).await?)?)
         })
     }
 

@@ -52,7 +52,7 @@ for t in "${TARGETS[@]}"; do INPUTS+=("target/$t/$PROFILE/libconduit_ffi.a"); do
 lipo -create "${INPUTS[@]}" -output "$LIBS/libconduit_ffi.a"
 
 # Bindings are generated from the compiled library so they match the exported scaffolding.
-cargo run -q -p conduit-ffi --bin uniffi-bindgen -- generate \
+cargo run -q -p conduit-ffi --features bindgen --bin uniffi-bindgen -- generate \
   --library "target/${TARGETS[0]}/$PROFILE/libconduit_ffi.dylib" \
   --language swift --out-dir "$TMP"
 

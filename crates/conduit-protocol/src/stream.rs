@@ -216,6 +216,30 @@ impl StreamMessage {
         }
         Ok((frame.stream_id, Self::decode(&frame.payload)?))
     }
+
+    /// Like [`Self::from_frame`], but a `Data` message keeps the frame's buffer (the op byte is
+    /// moved out in place) instead of copying the chunk.
+    pub fn from_frame_owned(frame: Frame) -> Result<(u32, Self), ProtocolError> {
+        if frame.kind != FrameKind::Stream {
+            return Err(ProtocolError::UnexpectedFrame);
+        }
+        if frame.stream_id < MIN_STREAM_ID {
+            return Err(ProtocolError::Malformed("empty bridge stream id"));
+        }
+        let id = frame.stream_id;
+        let mut payload = frame.payload;
+        if payload.first().copied() == Some(StreamOp::Data.code()) {
+            if payload.len() == 1 {
+                return Err(ProtocolError::Malformed("empty stream chunk"));
+            }
+            if payload.len() - 1 > MAX_STREAM_CHUNK {
+                return Err(ProtocolError::Malformed("stream chunk too large"));
+            }
+            payload.drain(..1);
+            return Ok((id, Self::Data(payload)));
+        }
+        Ok((id, Self::decode(&payload)?))
+    }
 }
 
 #[cfg(test)]
@@ -225,6 +249,8 @@ mod tests {
 
     fn round_trip(m: &StreamMessage) {
         let frame = m.to_frame(7).expect("frame");
+        // Task 8: the owned decoder agrees with the borrowing one.
+        assert_eq!(StreamMessage::from_frame_owned(frame.clone()), StreamMessage::from_frame(&frame));
         assert_eq!(frame.kind, FrameKind::Stream);
         assert_eq!(frame.stream_id, 7);
         let (id, back) = StreamMessage::from_frame(&frame).expect("decode");
@@ -313,6 +339,15 @@ mod tests {
         );
         let media = Frame::new(FrameKind::Media, 1, vec![StreamOp::Open.code()]);
         assert_eq!(StreamMessage::from_frame(&media), Err(ProtocolError::UnexpectedFrame));
+        assert_eq!(StreamMessage::from_frame_owned(media), Err(ProtocolError::UnexpectedFrame));
+        let empty = Frame::new(FrameKind::Stream, 1, vec![StreamOp::Data.code()]);
+        assert_eq!(StreamMessage::from_frame_owned(empty.clone()), StreamMessage::from_frame(&empty));
+        let mut huge = vec![StreamOp::Data.code()];
+        huge.resize(MAX_STREAM_CHUNK + 2, 0);
+        let huge = Frame::new(FrameKind::Stream, 1, huge);
+        assert_eq!(StreamMessage::from_frame_owned(huge.clone()), StreamMessage::from_frame(&huge));
+        let zero = Frame::new(FrameKind::Stream, 0, vec![StreamOp::Data.code(), 1]);
+        assert!(StreamMessage::from_frame_owned(zero).is_err());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 use crate::backend::VfsBackend;
 use crate::error::VfsError;
 use crate::path::normalize;
+use crate::pipeline::Window;
 use conduit_protocol::vfs::{ReadChunk, MAX_CHUNK};
 use conduit_protocol::FileEntry;
 use std::collections::{BTreeMap, VecDeque};
@@ -12,10 +13,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::task::JoinHandle;
 
 /// Concurrent `vfs.read` requests in flight during a download (`READ_WINDOW * MAX_CHUNK` bytes max).
 pub const READ_WINDOW: usize = 4;
+/// `vfs.write_chunk` requests in flight during an upload (`WRITE_WINDOW * MAX_CHUNK` bytes max).
+pub const WRITE_WINDOW: usize = 4;
 pub const DEFAULT_HISTORY: usize = 256;
 /// How long a finished transfer stays listed by [`TransferHistory::active`], so a poller sees how
 /// it ended even when it started and finished between two polls.
@@ -251,20 +253,26 @@ async fn download_inner(
     let mut progress = history.begin(TransferDirection::ToMac, &remote, size);
     let part = part_path(local);
     let mut file = tokio::fs::File::create(&part).await?;
+    // Removes the partial file on any failure, including the caller being cancelled.
+    let mut part_guard = RemoveOnDrop::new(part.clone());
+    let b: &dyn VfsBackend = &*backend;
+    let path = remote.as_str();
     let result = async {
         let chunk = MAX_CHUNK as u64;
         // An empty file still gets one read so a size change on the phone is detected.
         let mut offsets = (0..size.max(1)).step_by(MAX_CHUNK);
-        let mut inflight: VecDeque<(u64, JoinHandle<Result<ReadChunk, VfsError>>)> = VecDeque::new();
+        // Reads run in this task (no spawn): a cancelled download stops all of them.
+        let mut window: Window<'_, Result<ReadChunk, VfsError>> = Window::new(READ_WINDOW);
+        let mut pending: VecDeque<u64> = VecDeque::with_capacity(READ_WINDOW);
         let mut written: u64 = 0;
         loop {
-            while inflight.len() < READ_WINDOW {
+            while !window.is_full() {
                 let Some(offset) = offsets.next() else { break };
-                let (b, p) = (Arc::clone(&backend), remote.clone());
-                inflight.push_back((offset, tokio::spawn(async move { b.read(&p, offset, MAX_CHUNK as u32).await })));
+                window.push(b.read(path, offset, MAX_CHUNK as u32)).await;
+                pending.push_back(offset);
             }
-            let Some((offset, task)) = inflight.pop_front() else { break };
-            let got = task.await.map_err(|_| VfsError::Io("read task failed".into()))??;
+            let (Some(got), Some(offset)) = (window.next().await, pending.pop_front()) else { break };
+            let got = got?;
             if got.total_size != size {
                 return Err(VfsError::Conflict); // changed on the phone mid-transfer
             }
@@ -282,17 +290,80 @@ async fn download_inner(
     }
     .await;
     drop(file);
-    match result {
-        Ok(n) => {
-            tokio::fs::rename(&part, local).await?;
-            progress.finish();
-            Ok(n)
-        }
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&part).await;
-            Err(e)
+    let n = result?;
+    tokio::fs::rename(&part, local).await?;
+    part_guard.disarm();
+    progress.finish();
+    Ok(n)
+}
+
+/// Deletes a local file when dropped unless [`disarm`](Self::disarm)ed: partial downloads never
+/// survive an error or a cancelled caller.
+pub struct RemoveOnDrop {
+    path: Option<PathBuf>,
+}
+
+impl RemoveOnDrop {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    /// Keeps the file.
+    pub fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            // A single unlink; cheap enough for a drop path.
+            let _ = std::fs::remove_file(p);
         }
     }
+}
+
+/// Aborts a staged phone write when dropped unless disarmed, so a cancelled upload does not leave
+/// its staged file on the phone until the session ends. The abort is sent from a detached task
+/// because `Drop` cannot await; outside a tokio runtime nothing is sent.
+pub struct AbortWriteOnDrop {
+    backend: Arc<dyn VfsBackend>,
+    write_id: Option<u32>,
+}
+
+impl AbortWriteOnDrop {
+    pub fn new(backend: Arc<dyn VfsBackend>, write_id: u32) -> Self {
+        Self { backend, write_id: Some(write_id) }
+    }
+
+    /// The write was committed or aborted by the caller.
+    pub fn disarm(&mut self) {
+        self.write_id = None;
+    }
+}
+
+impl Drop for AbortWriteOnDrop {
+    fn drop(&mut self) {
+        let Some(id) = self.write_id.take() else { return };
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let b = Arc::clone(&self.backend);
+            rt.spawn(async move {
+                let _ = b.write_abort(id).await;
+            });
+        }
+    }
+}
+
+async fn read_full(file: &mut tokio::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = file.read(&mut buf[filled..]).await?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
 }
 
 /// Copies Mac `local` to phone `remote` through a staged write (aborted on any failure).
@@ -329,24 +400,44 @@ async fn upload_inner(
     let size = meta.len();
     let mut progress = history.begin(TransferDirection::ToPhone, &remote, size);
     let id = backend.write_open(&remote, size, overwrite).await?;
+    let mut staged = AbortWriteOnDrop::new(Arc::clone(&backend), id);
+    let b: &dyn VfsBackend = &*backend;
     let sent = async {
-        let mut buf = vec![0u8; MAX_CHUNK];
+        // Up to WRITE_WINDOW chunks in flight, sent in offset order; each owns its buffer.
+        let mut window: Window<'_, Result<(usize, Vec<u8>), VfsError>> = Window::new(WRITE_WINDOW);
+        let mut spare: Vec<Vec<u8>> = Vec::new();
         let mut offset: u64 = 0;
+        let mut eof = false;
         loop {
-            let mut filled = 0;
-            while filled < buf.len() {
-                let n = file.read(&mut buf[filled..]).await?;
-                if n == 0 {
+            while !eof && !window.is_full() {
+                let mut buf = spare.pop().unwrap_or_else(|| vec![0u8; MAX_CHUNK]);
+                let filled = read_full(&mut file, &mut buf).await?;
+                if filled == 0 {
+                    eof = true;
                     break;
                 }
-                filled += n;
+                if filled < MAX_CHUNK {
+                    // A short frame may be sent ahead of full chunks still queued: let those
+                    // land first so the phone sees offsets in order.
+                    while let Some(r) = window.next().await {
+                        let (n, done) = r?;
+                        progress.advance(n as u64);
+                        spare.push(done);
+                    }
+                }
+                let at = offset;
+                window
+                    .push(Box::pin(async move {
+                        let r = b.write_chunk(id, at, &buf[..filled]).await;
+                        r.map(|()| (filled, buf))
+                    }))
+                    .await;
+                offset += filled as u64;
             }
-            if filled == 0 {
-                break;
-            }
-            backend.write_chunk(id, offset, &buf[..filled]).await?;
-            offset += filled as u64;
-            progress.advance(filled as u64);
+            let Some(r) = window.next().await else { break };
+            let (n, done) = r?;
+            progress.advance(n as u64);
+            spare.push(done);
         }
         if offset != size {
             return Err(VfsError::Conflict); // local file changed while uploading
@@ -354,17 +445,17 @@ async fn upload_inner(
         Ok::<(), VfsError>(())
     }
     .await;
-    match sent {
-        Ok(()) => {
-            let entry = backend.write_commit(id).await?;
-            progress.finish();
-            Ok(entry)
-        }
+    let result = match sent {
+        Ok(()) => backend.write_commit(id).await,
         Err(e) => {
             let _ = backend.write_abort(id).await;
             Err(e)
         }
-    }
+    };
+    staged.disarm();
+    let entry = result?;
+    progress.finish();
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -607,5 +698,186 @@ mod tests {
         }
         let names: Vec<String> = h.snapshot().into_iter().map(|r| r.remote_path).collect();
         assert_eq!(names, ["/4", "/3", "/2"]);
+    }
+
+    /// Memory phone with response latency: handles each request in arrival order (like the
+    /// companion's single RPC worker), then answers after `delay`. Records arrival offsets and
+    /// the peak number of requests in flight; can fail or hang the request at one offset.
+    struct Slow {
+        inner: Arc<MemoryVfs>,
+        handle: conduit_transport::TransportHandle,
+        delay: Duration,
+        arrivals: Mutex<Vec<u64>>,
+        live: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+        commits: std::sync::atomic::AtomicUsize,
+        fail_at: Option<u64>,
+        hang_at: Option<u64>,
+    }
+
+    impl Slow {
+        fn new(inner: Arc<MemoryVfs>) -> Self {
+            Self {
+                inner,
+                handle: spawn_handle(),
+                delay: Duration::from_millis(25),
+                arrivals: Mutex::default(),
+                live: Default::default(),
+                peak: Default::default(),
+                commits: Default::default(),
+                fail_at: None,
+                hang_at: None,
+            }
+        }
+
+        fn track<'a, T: Send + 'a>(&'a self, offset: u64, f: crate::backend::VfsFuture<'a, T>) -> crate::backend::VfsFuture<'a, T> {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.arrivals.lock().expect("arrivals").push(offset);
+            let now = self.live.fetch_add(1, SeqCst) + 1;
+            self.peak.fetch_max(now, SeqCst);
+            let (fail, hang) = (self.fail_at == Some(offset), self.hang_at == Some(offset));
+            Box::pin(async move {
+                let r = if fail { Err(VfsError::Unavailable) } else { f.await };
+                if hang {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(self.delay).await;
+                self.live.fetch_sub(1, SeqCst);
+                r
+            })
+        }
+
+        fn arrivals(&self) -> Vec<u64> {
+            self.arrivals.lock().expect("arrivals").clone()
+        }
+
+        fn peak(&self) -> usize {
+            self.peak.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl VfsBackend for Slow {
+        fn list<'a>(&'a self, p: &'a str, o: u32, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::ListPage> { self.inner.list(p, o, l) }
+        fn stat<'a>(&'a self, p: &'a str) -> crate::backend::VfsFuture<'a, FileEntry> { self.inner.stat(p) }
+        fn read<'a>(&'a self, p: &'a str, o: u64, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::ReadChunk> { self.track(o, self.inner.read(p, o, l)) }
+        fn write_open<'a>(&'a self, p: &'a str, e: u64, o: bool) -> crate::backend::VfsFuture<'a, u32> { self.inner.write_open(p, e, o) }
+        fn write_chunk<'a>(&'a self, id: u32, o: u64, d: &'a [u8]) -> crate::backend::VfsFuture<'a, ()> { self.track(o, self.inner.write_chunk(id, o, d)) }
+        fn write_commit(&self, id: u32) -> crate::backend::VfsFuture<'_, FileEntry> {
+            self.commits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.write_commit(id)
+        }
+        fn write_abort(&self, id: u32) -> crate::backend::VfsFuture<'_, ()> { self.inner.write_abort(id) }
+        fn mkdir<'a>(&'a self, p: &'a str) -> crate::backend::VfsFuture<'a, ()> { self.inner.mkdir(p) }
+        fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: bool) -> crate::backend::VfsFuture<'a, ()> { self.inner.rename(f, t, o) }
+        fn delete<'a>(&'a self, p: &'a str, r: bool) -> crate::backend::VfsFuture<'a, ()> { self.inner.delete(p, r) }
+        fn storage_summary(&self) -> crate::backend::VfsFuture<'_, conduit_protocol::StorageSummary> { self.inner.storage_summary() }
+        fn media_query<'a>(&'a self, c: conduit_protocol::MediaCategory, q: &'a str, o: u32, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::MediaPage> { self.inner.media_query(c, q, o, l) }
+        fn media_thumb<'a>(&'a self, p: &'a str, m: u16) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::Thumbnail> { self.inner.media_thumb(p, m) }
+        fn search<'a>(&'a self, r: &'a str, q: &'a str, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::ListPage> { self.inner.search(r, q, l) }
+        fn busy_guard(&self) -> Option<conduit_transport::BusyGuard> { Some(self.handle.busy_guard()) }
+    }
+
+    fn chunk_offsets(len: usize) -> Vec<u64> {
+        (0..len.max(1)).step_by(MAX_CHUNK).map(|o| o as u64).collect()
+    }
+
+    /// Task 9: chunks in flight, sent in order, byte-identical, staged commit / rename still done.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pipelined_transfers_are_byte_identical_and_in_order() {
+        let mem = Arc::new(MemoryVfs::new());
+        let data = pattern(MAX_CHUNK * 6 + 99);
+        mem.put_file("/Download/in.bin", &data).expect("put");
+        let dir = tmpdir("pipe");
+        let h = TransferHistory::default();
+
+        let up = Arc::new(Slow::new(Arc::clone(&mem)));
+        let local = dir.join("src.bin");
+        std::fs::write(&local, &data).expect("write");
+        let entry = upload_file(up.clone(), &local, "/Download/up.bin", false, &h).await.expect("upload");
+        assert_eq!(entry.size, data.len() as u64);
+        assert!(mem.file("/Download/up.bin").expect("on phone") == data, "upload byte-identical");
+        assert_eq!(up.arrivals(), chunk_offsets(data.len()), "write_chunks reach the phone in offset order");
+        assert_eq!(up.peak(), WRITE_WINDOW, "upload keeps {WRITE_WINDOW} chunks in flight");
+        assert_eq!(up.commits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(mem.open_writes(), 0);
+
+        let down = Arc::new(Slow::new(Arc::clone(&mem)));
+        let out = dir.join("down.bin");
+        let n = download_file(down.clone(), "/Download/in.bin", &out, &h).await.expect("download");
+        assert_eq!(n, data.len() as u64);
+        assert!(std::fs::read(&out).expect("read") == data, "download byte-identical");
+        assert!(!part_path(&out).exists(), ".conduit-part renamed into place");
+        assert_eq!(down.arrivals(), chunk_offsets(data.len()));
+        assert_eq!(down.peak(), READ_WINDOW);
+        assert_eq!(down.handle.busy_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_error_mid_pipeline_aborts_cleanly() {
+        let mem = Arc::new(MemoryVfs::new());
+        let data = pattern(MAX_CHUNK * 6 + 1);
+        mem.put_file("/Download/in.bin", &data).expect("put");
+        let dir = tmpdir("pipe-fail");
+        let h = TransferHistory::default();
+        let local = dir.join("src.bin");
+        std::fs::write(&local, &data).expect("write");
+
+        let mut up = Slow::new(Arc::clone(&mem));
+        up.fail_at = Some(2 * MAX_CHUNK as u64);
+        let up = Arc::new(up);
+        assert_eq!(upload_file(up.clone(), &local, "/Download/up.bin", false, &h).await, Err(VfsError::Unavailable));
+        assert!(!mem.exists("/Download/up.bin"), "nothing committed");
+        assert_eq!(mem.open_writes(), 0, "staged write aborted");
+        assert_eq!(up.commits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(up.arrivals().len() <= 2 + WRITE_WINDOW, "stops sending after the failure");
+        assert_eq!(up.handle.busy_count(), 0);
+
+        let mut down = Slow::new(Arc::clone(&mem));
+        down.fail_at = Some(3 * MAX_CHUNK as u64);
+        let down = Arc::new(down);
+        let out = dir.join("down.bin");
+        assert_eq!(download_file(down.clone(), "/Download/in.bin", &out, &h).await, Err(VfsError::Unavailable));
+        assert!(!out.exists() && !part_path(&out).exists(), "no partial file left");
+        assert!(down.arrivals().len() <= 3 + READ_WINDOW);
+        assert!(h.snapshot().iter().take(2).all(|r| !r.succeeded));
+    }
+
+    /// R-12: a cancelled transfer stops, releases the busy guard and leaves nothing behind.
+    #[tokio::test]
+    async fn cancelled_transfers_stop_and_clean_up() {
+        let mem = Arc::new(MemoryVfs::new());
+        let data = pattern(MAX_CHUNK * 8);
+        mem.put_file("/Download/in.bin", &data).expect("put");
+        let dir = tmpdir("pipe-cancel");
+        let h = TransferHistory::default();
+
+        let mut down = Slow::new(Arc::clone(&mem));
+        down.hang_at = Some(2 * MAX_CHUNK as u64);
+        let down = Arc::new(down);
+        let out = dir.join("down.bin");
+        let run = download_file(down.clone(), "/Download/in.bin", &out, &h);
+        assert!(tokio::time::timeout(Duration::from_millis(100), run).await.is_err(), "hung");
+        let reads = down.arrivals().len();
+        assert!(!out.exists() && !part_path(&out).exists(), "partial file removed on cancel");
+        assert_eq!(down.handle.busy_count(), 0, "busy guard released");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(down.arrivals().len(), reads, "no reads after cancellation");
+
+        let mut up = Slow::new(Arc::clone(&mem));
+        up.hang_at = Some(MAX_CHUNK as u64);
+        let up = Arc::new(up);
+        let local = dir.join("src.bin");
+        std::fs::write(&local, &data).expect("write");
+        let run = upload_file(up.clone(), &local, "/Download/up.bin", false, &h);
+        assert!(tokio::time::timeout(Duration::from_millis(100), run).await.is_err(), "hung");
+        assert_eq!(up.handle.busy_count(), 0, "busy guard released");
+        for _ in 0..50 {
+            if mem.open_writes() == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(mem.open_writes(), 0, "the staged write was aborted on the phone");
+        assert!(!mem.exists("/Download/up.bin"));
     }
 }

@@ -103,3 +103,36 @@ handshake). Not verified on the phone: the new replace card, permission routing 
 | `app-optimized.apk` | 5,058,760 B |
 | `libconduit_ffi.a` | 195,561,496 B |
 | `ShellContext` in `usage.txt` | 0 |
+
+### Batch 3: Rust performance (HANDOFF Phase 2)
+
+Batch 2 commit: `e7ae30f`. Gate attempts: 1 (passed first time).
+
+| Item | Change | Tests |
+|---|---|---|
+| Task 8 | In-place AEAD: `seal_frame` encrypts `[header \| payload]` in place; the reader opens in its own buffer; owned decoders (`open_frame_owned`, `RpcRequest`/`RpcResponse`/`Push`, `ReadChunk::decode_owned`, `StreamMessage::from_frame_owned`). Wire bytes unchanged (shared Android vector passes) | `in_place_seal_and_open_match_the_copying_paths`, `in_place_writer_is_byte_identical_to_seal_frame`, `owned_decoders_match_borrowed` |
+| Task 9 | Writer task (`lanes.rs`) with control and bulk lanes. Deviation: a small RPC frame takes the control lane only when no bulk frame is queued, because a pipelined upload's short last chunk would otherwise overtake its predecessors (the phone answers 416); in practice ping/pong overtake. Pipelined windows (`conduit-vfs/src/pipeline.rs`, in-task, in offset order): VFS upload 4, VFS download 4, WebDAV PUT 2, GET prefetch 4, share download 2; busy guards held through commit; `.conduit-part` rename kept | `ping_rtt_stays_bounded_while_bulk_frames_are_queued` (ping/total about 0.12 with lanes vs 0.95 without), `concurrent_calls_on_one_session_get_their_own_answers`, `pipelined_transfers_are_byte_identical_and_in_order`, `an_error_mid_pipeline_aborts_cleanly`, `put_and_get_are_pipelined_in_order`, `share_download_pipelines_and_is_byte_identical`, `share_download_rejects_size_mismatch_and_stops_on_errors`, lane and window unit tests |
+| Task 10 | `[profile.release] debug = 0, strip = "debuginfo"`; dev dependencies at `opt-level = 2`; `bindgen` feature gates the `uniffi-bindgen` bin (`build-rust-ffi.sh` passes `--features bindgen`); `CachingVfs` capped at 256 directories, LRU. No `panic = "abort"` | `directory_cache_is_capped_with_lru_eviction` |
+| R-10 | One `session_feed.rs` runner for the six feeds, keyed on the session number | `session_feed_runner_reports_each_session_once` |
+| R-11 | Default 30 s call deadline, `call_within` for explicit limits (10 min for delete, rename, search, storage summary); timed-out calls are dropped and no longer hold the upgrade's quiesce | `a_call_the_phone_never_answers_times_out_and_the_session_survives`, `long_running_methods_get_the_long_deadline` |
+| R-12 | `on_runtime` aborts its task when the caller is dropped (panics still map to errors); spawned reads in `transfer.rs` / `dav.rs` removed; partial files removed and staged writes aborted on cancel | `on_runtime_work_is_cancelled_with_its_caller`, `cancelled_transfers_stop_and_clean_up`, `remove_on_drop_cleans_partial_files` |
+| R-19 | `subscribe_push()` yields `Arc<Push>` shared by all subscribers | `pushes_are_shared_between_subscribers` |
+| R-20 | `VfsBackend::list_all` returns `Arc<[FileEntry]>`; `stat` uses a name index | `listings_are_shared_and_stat_uses_the_name_index` |
+| R-21 | PROPFIND takes one lock snapshot, measures the body, writes it in 64 KiB pieces; XML unchanged; dead `LockTable::active_on` removed | `propfind_streams_large_directories` |
+| R-22 | uniffi with `default-features = false` (`tokio`, `macro-scaffolding`) in the library; `cargo_metadata`, `clap`, `serde_json`, `semver` no longer linked into the shipped library | build |
+| R-24 | `p256` with `default-features = false`, `ecdh` only | build + handshake tests |
+| R-26 | Video pump sleeps until a frame, a due keyframe request or cancel | `wait_next_blocks_until_a_frame_or_stop`, `wait_next_reports_due_keyframe_requests` |
+| F-21 (partial) | Session secret held in a zeroizing buffer in `TransportConfig`, `TransportHandle`, `BridgeConfig` and from the first line of `ConduitClient::new`; pairing keeps zeroizing credentials until `await_result`. FFI pairing records keep a plain `Vec<u8>` because UniFFI's derive rejects a custom `Drop` (E0509) | `secret_is_a_zeroizing_buffer_and_redacted` |
+| F-49 | `pm path` checks run as separate tasks so unplug is reported at once; `start_adb_bridge` checks and installs under one lock after starting (a racing second start drops its bridge and returns the first port) | `a_slow_verification_never_delays_unplug_detection`, `install_or_reuse_keeps_the_first_bridge_for_the_same_phone` |
+| memory.rs | `conduit-vfs/src/memory.rs` compiled only for tests or the new `test-util` feature | build |
+
+Not measured: Release throughput, CPU per GB and ping-under-load numbers on the V2437 (no `adb` in this sweep).
+
+| Measure | Value |
+|---|---|
+| Rust tests | 401 |
+| Swift tests | 236 Swift Testing + 50 XCTest |
+| Android unit tests | 350 |
+| `app-optimized.apk` | 5,058,760 B |
+| `libconduit_ffi.a` | 82,531,960 B (-58% from 195,561,496 B: release `debug = 0` + `strip`, uniffi without `cargo-metadata`) |
+| `ShellContext` in `usage.txt` | 0 |

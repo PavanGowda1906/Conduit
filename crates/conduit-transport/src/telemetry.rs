@@ -2,6 +2,8 @@
 
 use crate::error::TransportError;
 use crate::manager::TransportHandle;
+use crate::session_feed::{run_session_feed, SessionDown, SessionFeed};
+use conduit_protocol::Push;
 use crate::state::ConnectionState;
 use conduit_protocol::device::{
     decode_clip_text, encode_action_body, encode_bool_body, encode_clip_text, encode_ring_start,
@@ -13,7 +15,6 @@ use conduit_protocol::device::{
 use conduit_protocol::rpc::{STATUS_FORBIDDEN, STATUS_OK};
 use conduit_protocol::{BatteryState, CallState, ClipImage, ClipKind, MacTheme, MediaState, PhoneTheme, TelemetrySnapshot};
 use std::time::Instant;
-use tokio::sync::broadcast::error::RecvError;
 
 impl TransportHandle {
     async fn call_clip_get(&self, method: &str) -> Result<Vec<u8>, TransportError> {
@@ -143,54 +144,48 @@ impl Artwork {
 
 impl TelemetryFeed {
     /// Runs until the transport is gone. `sink` is called on the feed task, in event order.
-    pub async fn run<F>(handle: TransportHandle, mut sink: F)
+    pub async fn run<F>(handle: TransportHandle, sink: F)
     where
         F: FnMut(TelemetryEvent) + Send,
     {
-        let mut state = handle.subscribe_state();
-        let mut push = handle.subscribe_push();
-        let mut art = Artwork { track: None, jpeg: None };
-        let mut was_active = false;
-        if *state.borrow_and_update() == ConnectionState::Active {
-            was_active = true;
-            resync(&handle, &mut art, &mut sink).await;
+        run_session_feed(handle, Telemetry { sink, art: Artwork { track: None, jpeg: None } }).await;
+    }
+}
+
+struct Telemetry<F> {
+    sink: F,
+    art: Artwork,
+}
+
+impl<F: FnMut(TelemetryEvent) + Send> SessionFeed for Telemetry<F> {
+    async fn up(&mut self, handle: &TransportHandle) {
+        resync(handle, &mut self.art, &mut self.sink).await;
+    }
+
+    /// A replaced session is followed by `up`, which re-syncs without going offline.
+    fn down(&mut self, _handle: &TransportHandle, why: SessionDown) {
+        if why == SessionDown::Left {
+            self.art = Artwork { track: None, jpeg: None };
+            (self.sink)(TelemetryEvent::Offline);
         }
-        loop {
-            tokio::select! {
-                changed = state.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    let now = *state.borrow_and_update();
-                    if now == ConnectionState::Active {
-                        was_active = true;
-                        resync(&handle, &mut art, &mut sink).await;
-                    } else if was_active {
-                        was_active = false;
-                        art = Artwork { track: None, jpeg: None };
-                        sink(TelemetryEvent::Offline);
-                    }
-                }
-                msg = push.recv() => match msg {
-                    Ok(p) => {
-                        // Malformed or unrelated pushes are skipped (never logged: they carry content).
-                        let Ok(Some(ev)) = TelemetryPush::from_push(&p) else { continue };
-                        match ev {
-                            TelemetryPush::Battery(b) => sink(TelemetryEvent::Battery(b)),
-                            TelemetryPush::Call(c) => sink(TelemetryEvent::Call(c)),
-                            TelemetryPush::Ring { is_ringing } => sink(TelemetryEvent::Ring { is_ringing }),
-                            TelemetryPush::Media(m) => on_media(&handle, &mut art, m, &mut sink).await,
-                            TelemetryPush::Theme(t) => sink(TelemetryEvent::Theme(t)),
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => {
-                        if handle.state() == ConnectionState::Active {
-                            resync(&handle, &mut art, &mut sink).await;
-                        }
-                    }
-                    Err(RecvError::Closed) => return,
-                },
-            }
+    }
+
+    async fn push(&mut self, handle: &TransportHandle, p: &Push) {
+        // Malformed or unrelated pushes are skipped (never logged: they carry content).
+        let Ok(Some(ev)) = TelemetryPush::from_push(p) else { return };
+        match ev {
+            TelemetryPush::Battery(b) => (self.sink)(TelemetryEvent::Battery(b)),
+            TelemetryPush::Call(c) => (self.sink)(TelemetryEvent::Call(c)),
+            TelemetryPush::Ring { is_ringing } => (self.sink)(TelemetryEvent::Ring { is_ringing }),
+            TelemetryPush::Media(m) => on_media(handle, &mut self.art, m, &mut self.sink).await,
+            TelemetryPush::Theme(t) => (self.sink)(TelemetryEvent::Theme(t)),
+        }
+    }
+
+    /// Lost updates: fetch the whole state again.
+    async fn lagged(&mut self, handle: &TransportHandle) {
+        if handle.state() == ConnectionState::Active {
+            resync(handle, &mut self.art, &mut self.sink).await;
         }
     }
 }

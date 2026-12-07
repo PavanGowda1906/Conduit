@@ -327,6 +327,19 @@ impl ReadChunk {
         r.finish()?;
         Ok(v)
     }
+
+    /// Like [`Self::decode`], but takes the response body and keeps its buffer for `data`
+    /// (the 13-byte prefix is moved out in place; no second allocation).
+    pub fn decode_owned(mut buf: Vec<u8>) -> Result<Self, ProtocolError> {
+        let mut r = Reader::new(&buf);
+        let total_size = r.u64()?;
+        let eof = r.bool()?;
+        let len = r.bytes(MAX_CHUNK)?.len();
+        r.finish()?;
+        let start = buf.len() - len;
+        buf.drain(..start);
+        Ok(Self { total_size, eof, data: buf })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -610,6 +623,11 @@ mod tests {
         assert_eq!(ListPage::decode(&p.encode().expect("e")).expect("d"), p);
         let c = ReadChunk { total_size: 10, eof: true, data: vec![9; 10] };
         assert_eq!(ReadChunk::decode(&c.encode().expect("e")).expect("d"), c);
+        assert_eq!(ReadChunk::decode_owned(c.encode().expect("e")).expect("owned"), c);
+        let mut trailing = c.encode().expect("e");
+        trailing.push(0);
+        assert!(ReadChunk::decode_owned(trailing).is_err());
+        assert!(ReadChunk::decode_owned(vec![0; 5]).is_err());
         let s = StorageSummary { total_bytes: 128 << 30, used_bytes: 100 << 30, free_bytes: 28 << 30, all_files_access: true };
         assert_eq!(s.encode().len(), 25);
         assert_eq!(StorageSummary::decode(&s.encode()).expect("d"), s);

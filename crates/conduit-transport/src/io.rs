@@ -58,7 +58,8 @@ pub(crate) async fn read_encrypted_frame<R: AsyncRead + Unpin>(
 ) -> Result<Frame, TransportError> {
     let wire_cap = max_payload.saturating_add(TAG_LEN);
     let (head, _header, payload) = read_wire(r, wire_cap).await?;
-    Ok(cipher.open_frame(&head, &payload)?)
+    // Decrypts in the read buffer: the frame's payload is the very allocation `read_wire` made.
+    Ok(cipher.open_frame_owned(&head, payload)?)
 }
 
 pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
@@ -72,15 +73,38 @@ pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
 }
 
 /// Encrypts `frame` with the send direction and writes the complete wire frame.
+///
+/// The payload is sealed in place (`ciphertext || tag` in the frame's own buffer) and written
+/// after the header with vectored writes, so the plaintext is never copied.
 pub(crate) async fn write_encrypted_frame<W: AsyncWrite + Unpin>(
     w: &mut W,
     cipher: &mut DirectionalCipher,
-    frame: &Frame,
+    mut frame: Frame,
 ) -> Result<(), TransportError> {
-    let bytes = cipher.seal_frame(frame)?;
-    w.write_all(&bytes).await?;
+    // The tag needs 16 more bytes; reserve them so sealing never reallocates mid-way.
+    frame.payload.reserve_exact(TAG_LEN);
+    let head = cipher.seal_in_place(&mut frame)?;
+    write_all_vectored(w, &head, &frame.payload).await?;
     w.flush().await?;
     Ok(())
+}
+
+/// Writes `a` then `b` with as few syscalls as the writer allows (one `writev` for most frames).
+async fn write_all_vectored<W: AsyncWrite + Unpin>(w: &mut W, a: &[u8], b: &[u8]) -> std::io::Result<()> {
+    let (mut a, mut b) = (a, b);
+    while !a.is_empty() {
+        let n = w.write_vectored(&[std::io::IoSlice::new(a), std::io::IoSlice::new(b)]).await?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        if n < a.len() {
+            a = &a[n..];
+        } else {
+            b = &b[n - a.len()..];
+            a = &[];
+        }
+    }
+    w.write_all(b).await
 }
 
 #[cfg(test)]
@@ -102,11 +126,38 @@ mod tests {
         let (_server_send, mut recv) = derive_session_keys(&SECRET, &ECDH, &CN, &SN, Role::Server)
             .expect("server")
             .split();
-        write_encrypted_frame(&mut writer, &mut send, &Frame::new(FrameKind::Push, 3, b"hi".to_vec()))
+        write_encrypted_frame(&mut writer, &mut send, Frame::new(FrameKind::Push, 3, b"hi".to_vec()))
             .await
             .expect("write");
         let got = read_encrypted_frame(&mut reader, &mut recv, MAX_PAYLOAD).await.expect("read");
         assert_eq!(got.kind, FrameKind::Push);
         assert_eq!(got.payload, b"hi");
+    }
+
+    /// Task 8: the vectored in-place writer puts exactly `seal_frame`'s bytes on the wire, even
+    /// through a tiny pipe that forces many partial writes.
+    #[tokio::test]
+    async fn in_place_writer_is_byte_identical_to_seal_frame() {
+        let (mut writer, mut reader) = tokio::io::duplex(7);
+        let (mut send, _) = derive_session_keys(&SECRET, &ECDH, &CN, &SN, Role::Client).expect("c").split();
+        let (mut reference, _) = derive_session_keys(&SECRET, &ECDH, &CN, &SN, Role::Client).expect("c").split();
+        let frames: Vec<Frame> = [0usize, 5, 3000]
+            .into_iter()
+            .map(|n| Frame::new(FrameKind::RpcRequest, n as u32, (0..n).map(|x| x as u8).collect()))
+            .collect();
+        let mut expected = Vec::new();
+        for f in &frames {
+            expected.extend(reference.seal_frame(f).expect("seal"));
+        }
+        let total = expected.len();
+        let read = tokio::spawn(async move {
+            let mut got = vec![0u8; total];
+            tokio::io::AsyncReadExt::read_exact(&mut reader, &mut got).await.expect("read");
+            got
+        });
+        for f in frames {
+            write_encrypted_frame(&mut writer, &mut send, f).await.expect("write");
+        }
+        assert_eq!(read.await.expect("join"), expected);
     }
 }

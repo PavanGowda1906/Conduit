@@ -646,3 +646,125 @@ async fn staged_writes_outside_put_hold_the_busy_guard() {
     assert_eq!(f.unguarded.load(Ordering::SeqCst), 0, "every phone write ran under the busy guard");
     assert_eq!(f.handle.busy_count(), 0, "released after each request");
 }
+
+/// Memory phone with response latency: handles each read / staged chunk in arrival order (like
+/// the companion's single RPC worker), answers after a short delay, records arrival offsets and
+/// the peak number of requests in flight, and can fail the chunk at one offset.
+struct Slow {
+    inner: Arc<MemoryVfs>,
+    arrivals: std::sync::Mutex<Vec<u64>>,
+    live: AtomicUsize,
+    peak: AtomicUsize,
+    fail_write_at: std::sync::Mutex<Option<u64>>,
+}
+
+impl Slow {
+    fn new(inner: Arc<MemoryVfs>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            arrivals: Default::default(),
+            live: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            fail_write_at: Default::default(),
+        })
+    }
+
+    fn track<'a, T: Send + 'a>(&'a self, offset: u64, fail: bool, f: VfsFuture<'a, T>) -> VfsFuture<'a, T> {
+        self.arrivals.lock().expect("arrivals").push(offset);
+        let now = self.live.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        Box::pin(async move {
+            let r = if fail { Err(VfsError::Unavailable) } else { f.await };
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            self.live.fetch_sub(1, Ordering::SeqCst);
+            r
+        })
+    }
+
+    fn take(&self) -> (Vec<u64>, usize) {
+        let a = std::mem::take(&mut *self.arrivals.lock().expect("arrivals"));
+        (a, self.peak.swap(0, Ordering::SeqCst))
+    }
+}
+
+impl VfsBackend for Slow {
+    fn list<'a>(&'a self, p: &'a str, o: u32, l: u32) -> VfsFuture<'a, ListPage> { self.inner.list(p, o, l) }
+    fn stat<'a>(&'a self, p: &'a str) -> VfsFuture<'a, FileEntry> { self.inner.stat(p) }
+    fn read<'a>(&'a self, p: &'a str, o: u64, l: u32) -> VfsFuture<'a, ReadChunk> { self.track(o, false, self.inner.read(p, o, l)) }
+    fn write_open<'a>(&'a self, p: &'a str, e: u64, o: bool) -> VfsFuture<'a, u32> { self.inner.write_open(p, e, o) }
+    fn write_chunk<'a>(&'a self, id: u32, o: u64, d: &'a [u8]) -> VfsFuture<'a, ()> {
+        let fail = *self.fail_write_at.lock().expect("fail") == Some(o);
+        self.track(o, fail, self.inner.write_chunk(id, o, d))
+    }
+    fn write_commit(&self, id: u32) -> VfsFuture<'_, FileEntry> { self.inner.write_commit(id) }
+    fn write_abort(&self, id: u32) -> VfsFuture<'_, ()> { self.inner.write_abort(id) }
+    fn mkdir<'a>(&'a self, p: &'a str) -> VfsFuture<'a, ()> { self.inner.mkdir(p) }
+    fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: bool) -> VfsFuture<'a, ()> { self.inner.rename(f, t, o) }
+    fn delete<'a>(&'a self, p: &'a str, r: bool) -> VfsFuture<'a, ()> { self.inner.delete(p, r) }
+    fn storage_summary(&self) -> VfsFuture<'_, StorageSummary> { self.inner.storage_summary() }
+    fn media_query<'a>(&'a self, c: MediaCategory, q: &'a str, o: u32, l: u32) -> VfsFuture<'a, MediaPage> {
+        self.inner.media_query(c, q, o, l)
+    }
+    fn media_thumb<'a>(&'a self, p: &'a str, m: u16) -> VfsFuture<'a, Thumbnail> { self.inner.media_thumb(p, m) }
+    fn search<'a>(&'a self, r: &'a str, q: &'a str, l: u32) -> VfsFuture<'a, ListPage> { self.inner.search(r, q, l) }
+}
+
+/// Task 9: PUT keeps 2 staged chunks in flight and GET prefetches 4 reads; both byte-identical,
+/// in offset order; a failed chunk aborts the staged write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn put_and_get_are_pipelined_in_order() {
+    let mem = Arc::new(MemoryVfs::new());
+    mem.put_file("/Docs/.keep", b"").expect("put");
+    let slow = Slow::new(Arc::clone(&mem));
+    let srv = WebDavServer::start(Arc::clone(&slow) as Arc<dyn VfsBackend>, &tokio::runtime::Handle::current()).expect("start");
+    let mut c = Client::connect(&srv).await;
+    let data = pattern(CHUNK * 7 + 33);
+    let offsets: Vec<u64> = (0..data.len()).step_by(CHUNK).map(|o| o as u64).collect();
+
+    assert_eq!(c.req("PUT", "/Docs/big.bin", &[], &data).await.status, 201);
+    assert!(mem.file("/Docs/big.bin").expect("stored") == data, "PUT byte-identical");
+    assert_eq!(mem.open_writes(), 0);
+    let (arrivals, peak) = slow.take();
+    assert_eq!(arrivals, offsets, "chunks reach the phone in offset order");
+    assert_eq!(peak, 2, "two chunks in flight");
+
+    let r = c.req("GET", "/Docs/big.bin", &[], b"").await;
+    assert_eq!(r.status, 200);
+    assert!(r.body == data, "GET byte-identical");
+    let (arrivals, peak) = slow.take();
+    assert_eq!(arrivals, offsets);
+    assert_eq!(peak, 4, "four reads prefetched");
+
+    let r = c.req("GET", "/Docs/big.bin", &[("Range", &format!("bytes={}-{}", CHUNK + 5, CHUNK * 3 + 7))], b"").await;
+    assert_eq!(r.status, 206);
+    assert!(r.body[..] == data[CHUNK + 5..=CHUNK * 3 + 7], "range byte-identical");
+    slow.take();
+
+    *slow.fail_write_at.lock().expect("fail") = Some(3 * CHUNK as u64);
+    let r = c.req("PUT", "/Docs/broken.bin", &[], &data).await;
+    assert_eq!(r.status, 503, "failed chunk reported");
+    assert!(!mem.exists("/Docs/broken.bin"), "nothing committed");
+    assert_eq!(mem.open_writes(), 0, "staged write aborted");
+    let (arrivals, _) = slow.take();
+    assert!(arrivals.len() <= 5, "stops sending after the failure: {arrivals:?}");
+}
+
+/// R-21: a large directory is streamed with an exact Content-Length.
+#[tokio::test]
+async fn propfind_streams_large_directories() {
+    let mem = Arc::new(MemoryVfs::new());
+    for i in 0..3000 {
+        mem.put_file(&format!("/Big/file-{i:05}.txt"), b"x").expect("put");
+    }
+    let srv = WebDavServer::start(Arc::clone(&mem) as Arc<dyn VfsBackend>, &tokio::runtime::Handle::current()).expect("start");
+    let mut c = Client::connect(&srv).await;
+    let r = c.req("PROPFIND", "/Big", &[("Depth", "1")], b"").await;
+    assert_eq!(r.status, 207);
+    let text = r.text();
+    assert!(r.body.len() > 64 * 1024, "spans several flushes");
+    assert_eq!(text.matches("<D:response>").count(), 3001);
+    assert!(text.starts_with("<?xml") && text.ends_with("</D:multistatus>"));
+    assert!(text.contains("/Big/file-02999.txt"));
+    // The connection is still in sync for the next request.
+    assert_eq!(c.req("PROPFIND", "/Big/file-00000.txt", &[("Depth", "0")], b"").await.status, 207);
+}
