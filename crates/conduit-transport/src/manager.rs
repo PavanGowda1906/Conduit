@@ -247,6 +247,7 @@ impl TransportHandle {
                     autosync: clip.autosync.subscribe(),
                     route: Some(route_rx.clone()),
                     bridge: Some(clip.bridge_serial.subscribe()),
+                    usb: Some(presence.clone()),
                 },
                 watcher,
                 SupervisorConfig::default(),

@@ -15,6 +15,7 @@ use crate::error::TransportError;
 use crate::hooks::valid_package;
 use crate::manager::TransportHandle;
 use crate::state::{Backoff, ConnectionState};
+use crate::usb_watch::UsbPresence;
 use conduit_protocol::clipboard::{ClipFrame, ClipHeader, ClipKind, CLIP_HEADER_LEN};
 use conduit_protocol::{ClipboardEchoGuard, ProtocolError};
 use std::fmt;
@@ -389,21 +390,29 @@ pub(crate) struct SupervisorInputs {
     pub(crate) route: Option<watch::Receiver<Option<TransportRoute>>>,
     /// The verified Wi-Fi bridge serial: with it the agent also runs on a LAN route.
     pub(crate) bridge: Option<watch::Receiver<Option<String>>>,
+    /// The paired phone on USB adb. On a LAN route (Wi-Fi Only, or before the USB route is back)
+    /// the agent can still run over the cable; the Mac builds no bridge while USB is present.
+    pub(crate) usb: Option<watch::Receiver<UsbPresence>>,
 }
 
 impl SupervisorInputs {
     /// `Active`, Auto-Sync on, and adb can reach the phone: over USB, or on a LAN route once a
-    /// verified bridge serial exists (adb `app_process` is otherwise unreachable on Wi-Fi).
+    /// verified bridge serial exists or the phone is still on USB adb (`app_process` is otherwise
+    /// unreachable on Wi-Fi).
     fn wanted(&self) -> bool {
         let route_ok = match &self.route {
             None => true,
             Some(r) => match *r.borrow() {
                 Some(TransportRoute::UsbLoopback) => true,
-                Some(TransportRoute::LanTcp { .. }) => self.bridge_serial().is_some(),
+                Some(TransportRoute::LanTcp { .. }) => self.bridge_serial().is_some() || self.usb_present(),
                 None => false,
             },
         };
         *self.state.borrow() == ConnectionState::Active && *self.autosync.borrow() && route_ok
+    }
+
+    fn usb_present(&self) -> bool {
+        self.usb.as_ref().is_some_and(|u| u.borrow().is_present())
     }
 
     fn bridge_serial(&self) -> Option<String> {
@@ -424,6 +433,7 @@ impl SupervisorInputs {
             res = self.autosync.changed() => res.is_ok(),
             res = changed_opt(&mut self.route) => res,
             res = changed_opt(&mut self.bridge) => res,
+            res = changed_opt(&mut self.usb) => res,
         }
     }
 }
@@ -445,7 +455,7 @@ pub(crate) async fn supervise(
     watcher: ShellClipboardWatcher,
     cfg: SupervisorConfig,
 ) {
-    let inputs = SupervisorInputs { state: st, autosync: en, route: None, bridge: None };
+    let inputs = SupervisorInputs { state: st, autosync: en, route: None, bridge: None, usb: None };
     supervise_with_route(inputs, watcher, cfg).await;
 }
 
@@ -596,6 +606,7 @@ mod tests {
         state: watch::Sender<ConnectionState>,
         route: watch::Sender<Option<TransportRoute>>,
         bridge: watch::Sender<Option<String>>,
+        usb: watch::Sender<UsbPresence>,
         launcher: Arc<BridgeLauncher>,
         agents: tokio::sync::mpsc::UnboundedReceiver<(tokio::io::DuplexStream, tokio::io::DuplexStream)>,
         _autosync: watch::Sender<bool>,
@@ -610,6 +621,7 @@ mod tests {
         let (autosync, autosync_rx) = watch::channel(true);
         let (route_tx, route_rx) = watch::channel(route);
         let (bridge, bridge_rx) = watch::channel(None);
+        let (usb, usb_rx) = watch::channel(UsbPresence::Absent);
         let (agents_tx, agents) = tokio::sync::mpsc::unbounded_channel();
         let launcher = Arc::new(BridgeLauncher { launches: Mutex::new(Vec::new()), agents: agents_tx });
         let (events, _) = broadcast::channel(4);
@@ -620,6 +632,7 @@ mod tests {
             autosync: autosync_rx,
             route: Some(route_rx),
             bridge: Some(bridge_rx),
+            usb: Some(usb_rx),
         };
         let cfg = SupervisorConfig {
             backoff_min: Duration::from_millis(10),
@@ -627,7 +640,7 @@ mod tests {
             stable_after: Duration::from_secs(10),
         };
         tokio::spawn(supervise_with_route(inputs, watcher, cfg));
-        BridgeRig { state, route: route_tx, bridge, launcher, agents, _autosync: autosync }
+        BridgeRig { state, route: route_tx, bridge, usb, launcher, agents, _autosync: autosync }
     }
 
     impl BridgeRig {
@@ -660,6 +673,24 @@ mod tests {
         r.bridge.send_replace(Some("127.0.0.1:51234".into()));
         let _agent = r.next_agent().await;
         assert_eq!(r.launches(), vec![Some("127.0.0.1:51234".to_owned())]);
+    }
+
+    /// Wi-Fi Only with the cable still in: the Mac builds no bridge while USB is present, so the
+    /// agent runs over USB adb instead of staying off.
+    #[tokio::test]
+    async fn on_wifi_with_the_phone_on_usb_the_agent_runs_without_a_bridge() {
+        let mut r = bridge_rig(lan());
+        r.no_launch(Duration::from_millis(150)).await;
+        r.usb.send_replace(UsbPresence::Present("PHONESERIAL01".into()));
+        let (_out, mut stdin) = r.next_agent().await;
+        assert_eq!(r.launches(), vec![None]);
+        // Unplugged with no bridge yet: the agent stops until the bridge is verified.
+        r.usb.send_replace(UsbPresence::Absent);
+        assert!(stdin_closed(&mut stdin).await, "agent must stop once neither USB nor a bridge reaches the phone");
+        r.no_launch(Duration::from_millis(150)).await;
+        r.bridge.send_replace(Some("127.0.0.1:51234".into()));
+        let _bridged = r.next_agent().await;
+        assert_eq!(r.launches(), vec![None, Some("127.0.0.1:51234".to_owned())]);
     }
 
     #[tokio::test]
