@@ -471,8 +471,12 @@ final class PcModeController {
         startPolling(serial: serial, display: info.displayId)
         Task {
             do {
-                try await tasks.prepareDesktop(serial: serial, display: info.displayId)
+                let freeform = try await tasks.prepareDesktop(serial: serial, display: info.displayId)
                 if phase.display?.displayId == info.displayId { desktopReady = true }
+                if !freeform {
+                    lastError = "This phone's Android version can't show apps as windows on the PC Mode display, so they open full screen. Free-form windows need Android 13 or later."
+                    onChange?()
+                }
             } catch {
                 lastError = "Could not start the Conduit desktop on the PC Mode display: \(error.localizedDescription)"
                 onChange?()

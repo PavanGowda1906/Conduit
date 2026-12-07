@@ -16,6 +16,12 @@ enum PhoneShellError: Error, LocalizedError, Equatable {
         case .failed(let line): return line.isEmpty ? "The phone refused the command" : line
         }
     }
+
+    /// The phone's shell does not know the command at all (an older Android release).
+    var isUnknownCommand: Bool {
+        if case .failed(let line) = self { return line.hasPrefix("Unknown command") }
+        return false
+    }
 }
 
 /// Runs one `adb -s <serial> shell <tokens>` off the main actor. Tokens come from
@@ -196,10 +202,21 @@ actor PhoneTaskClient {
     /// Display setup right after scrcpy reports it: locked-orientation apps letterbox instead of
     /// rotating the display, the display defaults to freeform (only then does vivo honour the
     /// desktop's launch bounds), and Conduit's desktop starts as the display's home.
-    func prepareDesktop(serial: String, display: Int) async throws {
+    ///
+    /// Returns `false` when the phone has no per-display windowing mode (`cmd window
+    /// set-display-windowing-mode` arrived in Android 13): the desktop still starts and apps open
+    /// full screen on the PC Mode display instead of as windows.
+    @discardableResult
+    func prepareDesktop(serial: String, display: Int) async throws -> Bool {
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.ignoreOrientationRequests(display: display))
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.setDisplayWindowingMode(display: display, .freeform))
+        var freeform = true
+        do {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.setDisplayWindowingMode(display: display, .freeform))
+        } catch let error as PhoneShellError where error.isUnknownCommand {
+            freeform = false
+        }
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.startDesktop(display: display))
+        return freeform
     }
 
     /// Closes Conduit desktop tasks on `display` (all displays when `nil`). Used before PC Mode
