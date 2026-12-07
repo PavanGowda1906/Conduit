@@ -560,6 +560,50 @@ fn token_after<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text[i + key.len()..].split(|c: char| c.is_whitespace() || c == ',').next()
 }
 
+/// `LISTEN` sockets on `port` from `/proc/net/tcp` and `/proc/net/tcp6` text, as `ss` would print
+/// them: `127.0.0.1:27777`, `*:27777`, `[::1]:27777`. IPv4-mapped IPv6 addresses print as IPv4.
+fn proc_net_listeners(text: &str, port: u16) -> Vec<String> {
+    let want = format!("{port:04X}");
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut f = line.split_whitespace();
+        let (Some(_sl), Some(local), Some(_rem), Some(st)) = (f.next(), f.next(), f.next(), f.next()) else { continue };
+        if st != "0A" {
+            continue;
+        }
+        let Some((addr, p)) = local.split_once(':') else { continue };
+        if !p.eq_ignore_ascii_case(&want) {
+            continue;
+        }
+        // Each 32-bit word is in host (little-endian) byte order.
+        let mut bytes = Vec::with_capacity(16);
+        for w in addr.as_bytes().chunks(8) {
+            let Ok(word) = u32::from_str_radix(std::str::from_utf8(w).unwrap_or(""), 16) else { break };
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let ip: Option<IpAddr> = match bytes.len() {
+            4 => Some(IpAddr::from([bytes[0], bytes[1], bytes[2], bytes[3]])),
+            16 => {
+                let mut b = [0u8; 16];
+                b.copy_from_slice(&bytes);
+                let v6 = std::net::Ipv6Addr::from(b);
+                Some(v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)))
+            }
+            _ => None,
+        };
+        let entry = match ip {
+            Some(ip) if ip.is_unspecified() => format!("*:{port}"),
+            Some(IpAddr::V6(v6)) => format!("[{v6}]:{port}"),
+            Some(ip) => format!("{ip}:{port}"),
+            None => continue,
+        };
+        if !out.contains(&entry) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
 /// One-line phone snapshot. Only process/power/listener metadata; no notification content.
 fn phone_state(adb: &str, serial: &str) -> String {
     let sh = |args: &[&str]| -> String {
@@ -572,11 +616,19 @@ fn phone_state(adb: &str, serial: &str) -> String {
     let idle = sh(&["dumpsys", "deviceidle"]);
     let ss = sh(&["ss", "-ltn"]);
     let procs = sh(&["dumpsys", "activity", "processes", PACKAGE]);
-    let listen: Vec<&str> = ss
+    let mut listen: Vec<String> = ss
         .lines()
         .filter(|l| l.contains(":27777"))
-        .filter_map(|l| l.split_whitespace().nth(3))
+        .filter_map(|l| l.split_whitespace().nth(3).map(str::to_owned))
         .collect();
+    // Android 17 denies `ss` the netlink query for some socket families (it prints "Cannot open
+    // netlink socket" and drops IPv6 sockets, including the unpaired `::ffff:127.0.0.1` listener).
+    // /proc/net/tcp{,6} is still readable by the shell user, so fill the gaps from there.
+    for l in proc_net_listeners(&sh(&["cat", "/proc/net/tcp", "/proc/net/tcp6"]), COMPANION_PORT) {
+        if !listen.contains(&l) {
+            listen.push(l);
+        }
+    }
     let events = sh(&["logcat", "-b", "events", "-d", "-t", "600"]);
     let ev: Vec<String> = events
         .lines()
@@ -1435,6 +1487,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proc_net_listeners_decodes_v4_v6_and_mapped() {
+        let text = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:6C81 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10042 0 1 1 0000000000000000 100 0 0 10 0
+   1: 00000000:6C81 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10042 0 2 1 0000000000000000 100 0 0 10 0
+   2: 0100007F:6C81 0100007F:D0C8 01 00000000:00000000 00:00000000 00000000 10042 0 3 1 0000000000000000 20 4 30 10 -1
+   3: FC08B70A:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1051 0 4 1 0000000000000000 100 0 0 10 0
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0000000000000000FFFF00000100007F:6C81 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 10042 0 5 1 0000000000000000 100 0 0 10 0
+   1: 00000000000000000000000001000000:6C81 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 10042 0 6 1 0000000000000000 100 0 0 10 0
+   2: 00000000000000000000000000000000:6C81 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 10042 0 7 1 0000000000000000 100 0 0 10 0
+";
+        // The ESTABLISHED row (st 01) and the port-53 listener are skipped; mapped v6 dedups with v4.
+        assert_eq!(proc_net_listeners(text, 27777), vec!["127.0.0.1:27777", "*:27777", "[::1]:27777"]);
+        assert!(proc_net_listeners("garbage\n0: zz:6C81 x 0A", 27777).is_empty());
+    }
 
     fn payload(version: u8, host: &str) -> Vec<u8> {
         let mut p = PAYLOAD_MAGIC.to_le_bytes().to_vec();
