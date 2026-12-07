@@ -46,8 +46,7 @@ actor FreeformSettingsGuard {
         Self.saveJournals(FreeformSettingsPlan.adding(
             FreeformSettingsJournal(phoneSerialNo: serialNo, originals: originals), to: Self.loadJournals()))
         for (setting, target) in changes {
-            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.putGlobal(setting, target))
-            guard try await read(setting, serial: serial) == .int(target) else { throw GuardError.notApplied }
+            guard try await write(setting, .int(target), serial: serial) else { throw GuardError.notApplied }
         }
     }
 
@@ -70,8 +69,7 @@ actor FreeformSettingsGuard {
         guard !journal.originals.isEmpty else { return displayOn }
         do {
             for (setting, original) in journal.originals {
-                _ = try await PhoneShell.run(serial: serial, Self.writeCommand(setting, original))
-                guard try await read(setting, serial: serial) == original else { return false }
+                guard try await write(setting, original, serial: serial) else { return false }
             }
         } catch {
             return false
@@ -123,11 +121,19 @@ actor FreeformSettingsGuard {
             }
         }
         guard !journal.originals.isEmpty else { return }
+        let readBack = { (setting: PhoneShellCommand.GlobalSetting) -> SettingValue? in
+            guard let check = AdbRunner.runBlocking(adbPath: adb, arguments: base + PhoneShellCommand.getGlobal(setting), timeout: 1)
+            else { return nil }
+            return SettingValue.parse(check.output)
+        }
         for (setting, original) in journal.originals {
-            guard let command = try? writeCommand(setting, original),
-                  let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 1), r.succeeded,
-                  let check = AdbRunner.runBlocking(adbPath: adb, arguments: base + PhoneShellCommand.getGlobal(setting), timeout: 1),
-                  SettingValue.parse(check.output) == original else { return }
+            guard let commands = try? writeCommands(setting, original) else { return }
+            var applied = false
+            for command in commands where !applied {
+                guard let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 1), r.succeeded else { continue }
+                applied = readBack(setting) == original
+            }
+            guard applied else { return }
         }
         updateJournals { FreeformSettingsPlan.removingOriginals(phoneSerialNo: serialNo, in: $0) }
     }
@@ -141,11 +147,22 @@ actor FreeformSettingsGuard {
         }
     }
 
-    nonisolated private static func writeCommand(_ setting: PhoneShellCommand.GlobalSetting, _ value: SettingValue) throws -> [String] {
+    /// The ways to store `value`, tried in order until a read-back matches: `settings put`, then the
+    /// settings content provider for phones that ignore shell `put` (OriginOS 7).
+    nonisolated private static func writeCommands(_ setting: PhoneShellCommand.GlobalSetting, _ value: SettingValue) throws -> [[String]] {
         switch value {
-        case .unset: return PhoneShellCommand.deleteGlobal(setting)
-        case .int(let v): return try PhoneShellCommand.putGlobal(setting, v)
+        case .unset: return [PhoneShellCommand.deleteGlobal(setting)]
+        case .int(let v): return [try PhoneShellCommand.putGlobal(setting, v), try PhoneShellCommand.insertGlobal(setting, v)]
         }
+    }
+
+    /// Writes `value` and confirms it by reading it back; `false` when no write path stuck.
+    private func write(_ setting: PhoneShellCommand.GlobalSetting, _ value: SettingValue, serial: String) async throws -> Bool {
+        for command in try Self.writeCommands(setting, value) {
+            _ = try await PhoneShell.run(serial: serial, command)
+            if try await read(setting, serial: serial) == value { return true }
+        }
+        return false
     }
 
     private func read(_ setting: PhoneShellCommand.GlobalSetting, serial: String) async throws -> SettingValue {

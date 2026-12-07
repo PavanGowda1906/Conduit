@@ -216,6 +216,14 @@ public enum PhoneShellCommand {
         return ["settings", "put", "global", setting.rawValue, String(value)]
     }
 
+    /// Same write through the settings content provider. OriginOS 7 (Android 17) accepts
+    /// `settings put` from the shell with exit 0 but never stores the value; this path still works.
+    public static func insertGlobal(_ setting: GlobalSetting, _ value: Int) throws -> [String] {
+        guard (0...1_000_000).contains(value) else { throw Failure.invalidArgument("setting value") }
+        return ["content", "insert", "--uri", "content://settings/global",
+                "--bind", "name:s:\(setting.rawValue)", "--bind", "value:s:\(value)"]
+    }
+
     public static func deleteGlobal(_ setting: GlobalSetting) -> [String] {
         ["settings", "delete", "global", setting.rawValue]
     }

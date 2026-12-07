@@ -58,6 +58,11 @@ import Testing
         #expect(PhoneShellCommand.getGlobal(.enableFreeformSupport) == ["settings", "get", "global", "enable_freeform_support"])
         #expect(try PhoneShellCommand.putGlobal(.enableFreeformSupport, 1) == ["settings", "put", "global", "enable_freeform_support", "1"])
         #expect(PhoneShellCommand.deleteGlobal(.enableFreeformSupport) == ["settings", "delete", "global", "enable_freeform_support"])
+        #expect(try PhoneShellCommand.insertGlobal(.forceDesktopModeOnExternalDisplays, 0) == [
+            "content", "insert", "--uri", "content://settings/global",
+            "--bind", "name:s:force_desktop_mode_on_external_displays", "--bind", "value:s:0",
+        ])
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.insertGlobal(.enableFreeformSupport, -1) }
         #expect(PhoneShellCommand.screencapExecOut(surfaceFlingerId: 11_529_215_047_526_643_762)
             == ["exec-out", "screencap", "-d", "11529215047526643762", "-p"])
         #expect(PhoneShellCommand.volumeKey(up: false) == ["input", "keyevent", "25"])

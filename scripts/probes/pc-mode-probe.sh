@@ -56,7 +56,13 @@ now()   { perl -MTime::HiRes=time -e 'printf "%d", time*1000'; }
 isnum() { case "${1:-}" in ''|*[!0-9]*) return 1;; esac; }
 hdr()   { printf '\n===== %s =====\n' "$*"; }
 get()   { sh1 settings get global "$1"; }
-put()   { CHANGED=1; sh1 settings put global "$1" "$2" >/dev/null; }
+# OriginOS 7 (Android 17) returns 0 from `settings put` without storing the value; fall back to
+# the settings content provider and confirm by reading back. Args: namespace key value.
+setv()  { sh1 settings put "$1" "$2" "$3" >/dev/null
+          [ "$(sh1 settings get "$1" "$2" | tr -d '\r')" = "$3" ] && return 0
+          sh1 content insert --uri "content://settings/$1" --bind "name:s:$2" --bind "value:s:$3" >/dev/null
+          [ "$(sh1 settings get "$1" "$2" | tr -d '\r')" = "$3" ] || echo "  WARNING: $1 $2 did not take value $3"; }
+put()   { CHANGED=1; setv global "$1" "$2"; }
 
 [ "$(to 10 adb -s "$S" get-state 2>/dev/null)" = device ] || { echo "phone $S is not in adb 'device' state"; exit 2; }
 O1=$(get enable_freeform_support); O2=$(get force_desktop_mode_on_external_displays)
@@ -66,7 +72,7 @@ for v in "$O1" "$O2" "$O3" "$O4" "$O5"; do
   case "$v" in null) ;; ''|*[!0-9]*) echo "unexpected settings value '$v'; not touching settings"; exit 2;; esac
 done
 
-restore1() { case "$2" in null) sh1 settings delete global "$1" >/dev/null;; *) sh1 settings put global "$1" "$2" >/dev/null;; esac; }
+restore1() { case "$2" in null) sh1 settings delete global "$1" >/dev/null;; *) setv global "$1" "$2";; esac; }
 # Android 16 replaced `cmd display power-on` with `power-reset`; keep power-on for Android 15.
 power_on0() { local o; o=$(sh1 cmd display power-reset 0 2>&1)
   case "$o" in *Unknown*|*nknown\ command*) sh1 cmd display power-on 0;; *) printf '%s' "$o";; esac; }
@@ -79,7 +85,7 @@ cleanup() {
   if [ "$PWR_OFF" = 1 ]; then power_on0 >/dev/null; PWR_OFF=0; fi
   if isnum "$VOL0"; then vol_restore; fi
   if [ "$SECURE_CHANGED" = 1 ]; then
-    case "$O5" in null) sh1 settings delete secure show_ime_with_hard_keyboard >/dev/null;; *) sh1 settings put secure show_ime_with_hard_keyboard "$O5" >/dev/null;; esac
+    case "$O5" in null) sh1 settings delete secure show_ime_with_hard_keyboard >/dev/null;; *) setv secure show_ime_with_hard_keyboard "$O5";; esac
   fi
   if [ "$CHANGED" = 1 ]; then
     restore1 enable_freeform_support "$O1"; restore1 force_desktop_mode_on_external_displays "$O2"
@@ -349,7 +355,7 @@ desktop_test() {
 # G5 follow-up: does show_ime_with_hard_keyboard=0 hide the soft keyboard and keep uhid typing?
 ime_state() { sh1 "dumpsys input_method | grep -m4 -oE '(mInputShown|mCurTokenDisplayId|mImeWindowVis|isInputViewShown)=[^ ,}]+' | tr '\n' ' '"; }
 ime_checks() { local id note
-  [ "$O5" = 0 ] || { SECURE_CHANGED=1; sh1 settings put secure show_ime_with_hard_keyboard 0; }
+  [ "$O5" = 0 ] || { SECURE_CHANGED=1; setv secure show_ime_with_hard_keyboard 0; }
   echo "  secure show_ime_with_hard_keyboard=$(sh1 settings get secure show_ime_with_hard_keyboard)"
   [ "$O1" = 1 ] || put enable_freeform_support 1; sleep 1
   for v in "K6|5|PC Mode display (freeform)" "K7|1|App Window display (fullscreen)"; do
