@@ -29,6 +29,11 @@ class RingControllerTest {
             this.task = task
             return { cancelled++; this.task = null }
         }
+
+        var persisted: Int? = null
+        val persistLog = mutableListOf<Int?>()
+        override fun persistSavedVolume(volume: Int?) { persisted = volume; persistLog += volume }
+        override fun persistedSavedVolume(): Int? = persisted
     }
 
     private val platform = FakeRing()
@@ -96,5 +101,52 @@ class RingControllerTest {
         assertEquals(3, platform.volume)
         assertFalse(platform.soundPlaying)
         assertEquals(listOf(true, false), changes)
+    }
+
+    // ---- R-54
+
+    @Test
+    fun preRingVolumeIsPersistedBeforeRaisingAndClearedOnRestore() {
+        ring.start(5_000)
+        assertEquals(3, platform.persisted)
+        // Persisted before the first raise.
+        assertEquals(listOf<Int?>(3), platform.persistLog)
+        assertEquals(listOf(7), platform.volumes)
+        ring.stop()
+        assertEquals(null, platform.persisted)
+        assertEquals(3, platform.volume)
+    }
+
+    @Test
+    fun restartAfterDeathWhileRingingRestoresTheOriginalVolume() {
+        // The previous process died while ringing: volume at max, original on disk.
+        platform.volume = 7
+        platform.persisted = 2
+        val fresh = RingController(platform)
+        fresh.recoverAfterRestart()
+        assertEquals(2, platform.volume)
+        assertEquals(null, platform.persisted)
+        fresh.recoverAfterRestart() // nothing left to do
+        assertEquals(listOf(2), platform.volumes)
+    }
+
+    @Test
+    fun ringStartedBeforeRecoveryStillRestoresTheTrueOriginal() {
+        platform.volume = 7
+        platform.persisted = 2
+        val fresh = RingController(platform)
+        fresh.start(5_000) // the max must not be recorded as the original
+        fresh.stop()
+        assertEquals(2, platform.volume)
+        assertEquals(null, platform.persisted)
+    }
+
+    @Test
+    fun recoveryIsANoOpWhileThisProcessRings() {
+        ring.start(5_000)
+        ring.recoverAfterRestart()
+        assertEquals(7, platform.volume)
+        ring.stop()
+        assertEquals(3, platform.volume)
     }
 }

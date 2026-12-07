@@ -97,23 +97,12 @@ fun Modifier.pixelClickable(
     role: Role = Role.Button,
     onClick: () -> Unit,
 ): Modifier {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale = animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = if (pressed) PixelMotion.fastEffects() else PixelMotion.fastSpatial(),
-        label = "press",
-    )
     val view = LocalView.current
-    return this
-        .graphicsLayer {
-            scaleX = scale.value
-            scaleY = scale.value
-        }
-        .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role) {
-            if (haptic) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-            onClick()
-        }
+    // R-73: the press is followed and drawn by the PressScale indication node, not read here.
+    return this.clickable(interactionSource = null, indication = PressScale(pressedScale), enabled = enabled, role = role) {
+        if (haptic) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        onClick()
+    }
 }
 
 @Composable

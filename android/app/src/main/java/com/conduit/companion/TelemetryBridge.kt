@@ -281,6 +281,15 @@ interface RingPlatform {
 
     /** Runs [task] after [delayMs]; the returned function cancels it. */
     fun schedule(delayMs: Long, task: () -> Unit): () -> Unit
+
+    /**
+     * R-54: durable copy of the pre-ring volume, so a process death while ringing cannot leave
+     * the alarm at maximum. Written before the volume is raised, cleared after it is restored.
+     */
+    fun persistSavedVolume(volume: Int?) {}
+
+    /** The pre-ring volume a previous process saved and never restored, if any. */
+    fun persistedSavedVolume(): Int? = null
 }
 
 /**
@@ -291,12 +300,27 @@ class RingController(
     private val platform: RingPlatform,
     private val onChange: (Boolean) -> Unit = {},
 ) {
+    // R-57: start/stop serialize on this object (ringtone and volume calls), but readers such as
+    // the service notification builder read this volatile and never wait on that work.
+    @Volatile
     private var ringing = false
     private var savedVolume: Int? = null
     private var cancelTimer: (() -> Unit)? = null
 
-    @get:Synchronized
     val isRinging: Boolean get() = ringing
+
+    /**
+     * R-54: at service start, restores the alarm volume a previous process raised and could not
+     * put back (crash, OEM kill or force-stop while ringing). No-op while this process rings.
+     */
+    fun recoverAfterRestart() {
+        synchronized(this) {
+            if (ringing || savedVolume != null) return
+            val v = platform.persistedSavedVolume() ?: return
+            runCatching { platform.setAlarmVolume(v) }
+            platform.persistSavedVolume(null)
+        }
+    }
 
     /** Returns the effective (clamped) duration. */
     fun start(requestedMs: Long): Long {
@@ -305,7 +329,12 @@ class RingController(
         synchronized(this) {
             cancelTimer?.invoke()
             cancelTimer = null
-            if (savedVolume == null) savedVolume = platform.alarmVolume
+            if (savedVolume == null) {
+                // A volume left over from a dead process is the true original, not the current max.
+                val original = platform.persistedSavedVolume() ?: platform.alarmVolume
+                savedVolume = original
+                platform.persistSavedVolume(original)
+            }
             try {
                 platform.setAlarmVolume(platform.alarmMaxVolume)
                 if (!ringing) platform.startSound()
@@ -349,6 +378,7 @@ class RingController(
         val v = savedVolume ?: return
         savedVolume = null
         runCatching { platform.setAlarmVolume(v) }
+        runCatching { platform.persistSavedVolume(null) }
     }
 }
 
@@ -358,7 +388,22 @@ class AndroidRingPlatform(context: Context) : RingPlatform {
     private val main = Handler(Looper.getMainLooper())
     private var ringtone: Ringtone? = null
 
+    private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
     override val alarmVolume: Int get() = audio.getStreamVolume(AudioManager.STREAM_ALARM)
+
+    // Saving commits (on disk before the volume goes up; the ring RPC thread). Clearing applies:
+    // the timeout stop runs on the main thread, and a lost clear only re-applies the original.
+    override fun persistSavedVolume(volume: Int?) {
+        if (volume == null) {
+            prefs.edit().remove(KEY_SAVED_ALARM_VOLUME).apply()
+        } else {
+            prefs.edit().putInt(KEY_SAVED_ALARM_VOLUME, volume).commit()
+        }
+    }
+
+    override fun persistedSavedVolume(): Int? =
+        if (prefs.contains(KEY_SAVED_ALARM_VOLUME)) prefs.getInt(KEY_SAVED_ALARM_VOLUME, 0) else null
     override val alarmMaxVolume: Int get() = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM)
 
     override fun setAlarmVolume(volume: Int) {
@@ -392,6 +437,11 @@ class AndroidRingPlatform(context: Context) : RingPlatform {
         val r = Runnable { task() }
         main.postDelayed(r, delayMs)
         return { main.removeCallbacks(r) }
+    }
+
+    private companion object {
+        const val PREFS = "conduit_ring"
+        const val KEY_SAVED_ALARM_VOLUME = "saved_alarm_volume"
     }
 }
 
@@ -587,6 +637,8 @@ class TelemetryBridge(
     }
 
     fun start() {
+        // R-54: put back an alarm volume a previous process left raised. Off the main thread.
+        BackgroundWork.tryExecute(executor) { ring.recoverAfterRestart() }
         main.post {
             if (!receiverRegistered) {
                 val sticky = ContextCompat.registerReceiver(

@@ -14,11 +14,19 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        // Task 16: the UI is English only; keep only default and "en" strings from libraries.
+        // AGP 8.7.3 has no androidResources.localeFilters (added in 8.8), so use the older form.
+        @Suppress("DEPRECATION")
+        resourceConfigurations += "en"
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
+            // Task 16: drop resources R8 left unreferenced, and ship only the phone's ABI. Debug keeps
+            // every ABI (emulators). `optimized` repeats isShrinkResources: initWith does not copy it.
+            isShrinkResources = true
+            ndk { abiFilters += "arm64-v8a" }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         // Release code (R8, not debuggable, ART-compiled Compose) signed with the local debug key,
@@ -26,6 +34,7 @@ android {
         // debug builds run Compose through the interpreter/JIT and stutter.
         create("optimized") {
             initWith(getByName("release"))
+            isShrinkResources = true
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
         }

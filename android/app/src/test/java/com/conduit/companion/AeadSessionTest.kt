@@ -204,6 +204,87 @@ class AeadSessionTest {
         assertThrows(ProtocolException::class.java) { session.open(header, ByteArray(AeadSession.TAG_LEN)) }
     }
 
+    /** Reference: a fresh Cipher per frame, as the code did before Task 14. */
+    private fun referenceSeal(key: ByteArray, counter: Long, header: ByteArray, plaintext: ByteArray): ByteArray {
+        val nonce = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(0).putLong(counter).array()
+        val cipher = javax.crypto.Cipher.getInstance("ChaCha20-Poly1305")
+        cipher.init(
+            javax.crypto.Cipher.ENCRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(key, "ChaCha20"),
+            javax.crypto.spec.IvParameterSpec(nonce),
+        )
+        cipher.updateAAD(header)
+        return header + cipher.doFinal(plaintext)
+    }
+
+    @Test
+    fun reusedCipherMatchesFreshCipherPerFrame() {
+        val (c2s, _) = AeadSession.deriveDirectionalKeys(secret, ecdh, cn, sn)
+        session(AeadRole.CLIENT).use { client ->
+            for (i in 0 until 40) {
+                val payload = ByteArray(i * 97) { (it * 31 + i).toByte() }
+                val wire = client.sealFrame(Frame(FrameKind.Push, i.toLong(), payload))
+                assertArrayEquals(referenceSeal(c2s, i.toLong(), headerOf(wire), payload), wire)
+            }
+        }
+    }
+
+    @Test
+    fun sealFramePartsMatchesJoinedPayloadAndRoundTrips() {
+        val parts = listOf(ByteArray(0), "head".toByteArray(), ByteArray(70_000) { it.toByte() }, ByteArray(1) { 9 })
+        val joined = parts.fold(ByteArray(0)) { acc, p -> acc + p }
+        session(AeadRole.CLIENT).use { a ->
+            session(AeadRole.CLIENT).use { b ->
+                session(AeadRole.SERVER).use { server ->
+                    val split = a.sealFrameParts(FrameKind.Push, 5, parts)
+                    val whole = b.sealFrame(Frame(FrameKind.Push, 5, joined))
+                    assertArrayEquals(whole, split)
+                    assertEquals(ProtocolCodec.HEADER_LEN + joined.size + AeadSession.TAG_LEN, split.size)
+                    assertArrayEquals(joined, open(server, split).payload)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun failedOpenDoesNotPoisonTheReusedCipher() {
+        session(AeadRole.CLIENT).use { client ->
+            session(AeadRole.SERVER).use { server ->
+                val wire = client.sealFrame(Frame(FrameKind.Push, 1, "ok".toByteArray()))
+                val bad = wire.copyOf()
+                bad[ProtocolCodec.HEADER_LEN] = (bad[ProtocolCodec.HEADER_LEN].toInt() xor 1).toByte()
+                assertThrows(ProtocolException::class.java) { open(server, bad) }
+                // The counter did not advance, and the receive cipher re-initializes cleanly.
+                assertArrayEquals("ok".toByteArray(), open(server, wire).payload)
+                val next = client.sealFrame(Frame(FrameKind.Push, 2, "next".toByteArray()))
+                assertArrayEquals("next".toByteArray(), open(server, next).payload)
+            }
+        }
+    }
+
+    /** R-59: send and receive use separate locks; both directions keep working concurrently. */
+    @Test
+    fun sendAndReceiveRunConcurrently() {
+        val phone = session(AeadRole.SERVER)
+        val mac = session(AeadRole.CLIENT)
+        val frames = 300
+        val inbound = (0 until frames).map { mac.sealFrame(Frame(FrameKind.Push, it.toLong(), ByteArray(4096) { b -> b.toByte() })) }
+        val sealed = arrayOfNulls<ByteArray>(frames)
+        val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        val sender = Thread {
+            runCatching { for (i in 0 until frames) sealed[i] = phone.sealFrame(Frame(FrameKind.Push, i.toLong(), byteArrayOf(i.toByte()))) }
+                .onFailure { errors += it }
+        }
+        val receiver = Thread {
+            runCatching { for (w in inbound) open(phone, w) }.onFailure { errors += it }
+        }
+        sender.start(); receiver.start(); sender.join(); receiver.join()
+        assertEquals(emptyList<Throwable>(), errors.toList())
+        for (i in 0 until frames) assertArrayEquals(byteArrayOf(i.toByte()), open(mac, sealed[i]!!).payload)
+        phone.close()
+        mac.close()
+    }
+
     /** Full CompanionSession integration: encrypted PING/PONG over v3 PFS, then a tampered frame drops it. */
     @Test
     fun companionSessionSpeaksEncryptedFramesAndDropsOnTamper() {

@@ -204,4 +204,43 @@ class AdbBridgeControllerTest {
         assertTrue(live.isClosed)
         assertEquals(listOf(AdbBridgeStatus.DISABLED), pushes)
     }
+
+    // ---- R-57
+
+    @Test
+    fun `status reads do not wait on a slow store write`() {
+        val saving = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val store = object : AdbBridgeStore {
+            override fun load() = AdbBridgeStatus.DISABLED
+            override fun save(status: AdbBridgeStatus) {
+                saving.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        val c = controller(store)
+        val writer = Thread { c.setEnabled(true) }.apply { start() }
+        assertTrue(saving.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        val t0 = System.nanoTime()
+        val seen = c.status()
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("status() waited $ms ms", ms < 500)
+        assertTrue(seen.enabled)
+        assertEquals(0, c.sessionCount)
+        release.countDown()
+        writer.join(2_000)
+    }
+
+    @Test
+    fun `session count changes are announced`() {
+        var announced = 0
+        val c = AdbBridgeController(InMemoryAdbBridgeStore(), 2, onSessionsChanged = { announced++ })
+        val s = session()
+        c.register(s)
+        assertEquals(1, announced)
+        c.unregister(s)
+        assertEquals(2, announced)
+        c.unregister(s) // already gone: no announcement
+        assertEquals(2, announced)
+    }
 }

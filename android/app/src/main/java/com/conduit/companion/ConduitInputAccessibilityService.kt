@@ -60,7 +60,11 @@ class ConduitInputAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile
         var instance: ConduitInputAccessibilityService? = null
-            private set
+            private set(value) {
+                val changed = field !== value
+                field = value
+                if (changed) CompanionLiveState.changed()
+            }
     }
 }
 

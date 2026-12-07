@@ -100,9 +100,10 @@ class CompanionService : Service() {
         activeInstance = this
         loadPaused(this)
         accessGuard.clear()
-        bridgeInstance = AdbBridgeController(PrefsAdbBridgeStore(this)) { status ->
+        bridgeInstance = AdbBridgeController(PrefsAdbBridgeStore(this), onSessionsChanged = CompanionLiveState::changed) { status ->
             // Keep the Mac's view current when the switch or port changes from either side.
             currentSession?.sendPush(AdbBridgeWire.TOPIC_STATE, AdbBridgeWire.encodeStatus(status))
+            CompanionLiveState.changed()
         }
         nsdAdvertiser = NsdAdvertiser(this)
         val telemetry = TelemetryBridge(
@@ -132,6 +133,7 @@ class CompanionService : Service() {
         val camera = WirelessCameraStreamer(
             this,
             promote = { on -> setStreamingType(camera = on) },
+            // Only a notification is offered here (no activity start), so only it counts (R-53).
             needsPhoneTap = { postMediaPrompt(MEDIA_CAMERA_PROMPT_ID, CameraStreamActivity::class.java, 0) },
             clearPhoneTap = { cancelMediaPrompt(MEDIA_CAMERA_PROMPT_ID) },
         )
@@ -187,17 +189,32 @@ class CompanionService : Service() {
      * directly (works while Conduit or its accessibility service is foreground) and offered as a
      * heads-up notification the user can tap.
      */
-    private fun launchMirrorConsent(streamId: Int) {
+    private fun launchMirrorConsent(streamId: Int): Boolean {
         val intent = Intent(this, MirrorConsentActivity::class.java)
             .putExtra(MirrorConsentActivity.EXTRA_STREAM_ID, streamId)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        val visible = appVisible()
         runCatching { startActivity(intent) }
-        postMediaPrompt(MEDIA_MIRROR_PROMPT_ID, MirrorConsentActivity::class.java, streamId)
+        val posted = postMediaPrompt(MEDIA_MIRROR_PROMPT_ID, MirrorConsentActivity::class.java, streamId)
+        // R-53: report "nothing shown" instead of waiting forever in AwaitingConsent.
+        return ConsentWait.promptShown(notificationPosted = posted, appVisible = visible)
     }
 
-    private fun postMediaPrompt(id: Int, activity: Class<*>, streamId: Int) {
+    /**
+     * Conduit has a foreground activity, so a direct activity start is not blocked. Must be
+     * IMPORTANCE_FOREGROUND (100): this process always holds a foreground service, which alone
+     * reports IMPORTANCE_FOREGROUND_SERVICE (125) and does not allow background activity starts.
+     */
+    private fun appVisible(): Boolean {
+        val info = android.app.ActivityManager.RunningAppProcessInfo()
+        android.app.ActivityManager.getMyMemoryState(info)
+        return info.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
+    /** Posts the heads-up prompt; false when notifications are off or the post was refused. */
+    private fun postMediaPrompt(id: Int, activity: Class<*>, streamId: Int): Boolean {
         val nm = NotificationManagerCompat.from(this)
-        if (!nm.areNotificationsEnabled()) return
+        if (!nm.areNotificationsEnabled()) return false
         val channel = getSystemService(android.app.NotificationManager::class.java)
         if (channel?.getNotificationChannel(MEDIA_CHANNEL_ID) == null) {
             channel?.createNotificationChannel(
@@ -221,10 +238,12 @@ class CompanionService : Service() {
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setTimeoutAfter(MEDIA_PROMPT_TIMEOUT_MS)
             .build()
-        try {
+        return try {
             nm.notify(id, n)
+            true
         } catch (_: SecurityException) {
-            // POST_NOTIFICATIONS revoked; the Mac shows the pending state and can cancel.
+            // POST_NOTIFICATIONS revoked: the stream ends as PermissionMissing (R-53).
+            false
         }
     }
 
@@ -763,7 +782,7 @@ class CompanionService : Service() {
         private const val MEDIA_CHANNEL_ID = "conduit_media"
         private const val MEDIA_MIRROR_PROMPT_ID = 2001
         private const val MEDIA_CAMERA_PROMPT_ID = 2002
-        private const val MEDIA_PROMPT_TIMEOUT_MS = 2L * 60 * 1000
+        private const val MEDIA_PROMPT_TIMEOUT_MS = ConsentWait.PROMPT_TIMEOUT_MS
         // Protected system broadcasts; the SDK has no public constants for them.
         private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
         private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
@@ -840,23 +859,41 @@ class CompanionService : Service() {
         @Volatile
         private var activeInstance: CompanionService? = null
 
+        // R-75: the UI-visible fields announce their changes through CompanionLiveState.
         @Volatile
         private var currentSession: CompanionSession? = null
+            set(value) {
+                val changed = field !== value
+                field = value
+                if (changed) CompanionLiveState.changed()
+            }
 
         @Volatile
         private var currentSessionIsLan: Boolean = false
 
         @Volatile
         var currentSessionRouteIsLan: Boolean = false
-            private set
+            private set(value) {
+                val changed = field != value
+                field = value
+                if (changed) CompanionLiveState.changed()
+            }
 
         @Volatile
         var isLanListening: Boolean = false
-            private set
+            private set(value) {
+                val changed = field != value
+                field = value
+                if (changed) CompanionLiveState.changed()
+            }
 
         @Volatile
         var isRunning = false
-            private set
+            private set(value) {
+                val changed = field != value
+                field = value
+                if (changed) CompanionLiveState.changed()
+            }
 
         @Volatile
         private var telemetryInstance: TelemetryBridge? = null
@@ -908,6 +945,7 @@ class CompanionService : Service() {
                 }
             }
             activeInstance?.let { it.updateNotification(it.telemetryBridge?.ring?.isRinging == true) }
+            CompanionLiveState.changed()
         }
 
         /** The user turned Conduit off in the app; only the app (not the Mac) turns it back on. */
@@ -950,6 +988,7 @@ class CompanionService : Service() {
                 .edit()
                 .putBoolean(KEY_WIRELESS_ENABLED, enabled)
             if (commitNow) editor.commit() else editor.apply()
+            CompanionLiveState.changed()
         }
 
         /**

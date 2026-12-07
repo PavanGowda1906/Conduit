@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
@@ -154,7 +155,9 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = getString(R.string.qr_pair_title)
-        DisplayMotion.preferHighRefreshRate(this)
+        // Task 15: high refresh only while something moves; the scanning PulseDot does not count.
+        DisplayMotion.enableTouchBoost(this)
+        motion.boost()
         statusMessage = getString(R.string.qr_pair_scanning)
         textureView = TextureView(this).apply {
             addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
@@ -205,7 +208,15 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
     override fun onPause() {
         closeCamera()
         stopCameraThread()
+        motion.stop()
         super.onPause()
+    }
+
+    private val motion by lazy { DisplayMotion.boosterFor(this, Handler(Looper.getMainLooper())) }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
+        motion.boost()
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onDestroy() {

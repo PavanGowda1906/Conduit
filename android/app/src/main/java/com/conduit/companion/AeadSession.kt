@@ -1,6 +1,5 @@
 package com.conduit.companion
 
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -33,7 +32,21 @@ class AeadSession internal constructor(
     private var sendCounter: Long = 0,
     private var recvCounter: Long = 0,
 ) : Closeable {
-    private val lock = Any()
+    // R-59: the send and receive directions share no state, so each has its own lock; a large
+    // inbound chunk being opened no longer blocks sealing a PONG or a push.
+    private val sendLock = Any()
+    private val recvLock = Any()
+
+    // Task 14: one Cipher and one key spec per direction, re-initialized with each frame's nonce
+    // instead of a new Cipher (and a new key copy) per frame. Guarded by the direction's lock.
+    // SecretKeySpec keeps its own key copy and cannot be wiped (destroy() is unsupported), so
+    // close() drops the only reference to it along with the ciphers.
+    private var sendSpec: SecretKeySpec? = SecretKeySpec(sendKey, "ChaCha20")
+    private var recvSpec: SecretKeySpec? = SecretKeySpec(recvKey, "ChaCha20")
+    private var sendCipher: Cipher? = null
+    private var recvCipher: Cipher? = null
+    private val sendNonce = ByteArray(NONCE_LEN)
+    private val recvNonce = ByteArray(NONCE_LEN)
 
     @Volatile
     private var closed = false
@@ -50,7 +63,11 @@ class AeadSession internal constructor(
         return sealFrameParts(frame.kind, frame.streamId, listOf(frame.payload), frame.flags)
     }
 
-    /** Like [sealFrame] but encrypts payload parts without joining them first. */
+    /**
+     * Like [sealFrame] but encrypts payload parts without joining them first. The header,
+     * ciphertext and tag are written into one array of the final wire size (one allocation per
+     * frame, where the provider allows it).
+     */
     fun sealFrameParts(
         kind: FrameKind,
         streamId: Long,
@@ -60,44 +77,64 @@ class AeadSession internal constructor(
         val plaintextLen = parts.sumOf { it.size.toLong() }
         if (plaintextLen > ProtocolCodec.MAX_PAYLOAD) throw ProtocolException("payload too large")
         val wireLen = plaintextLen.toInt() + TAG_LEN
-        val header = ProtocolCodec.headerBytes(flags or FLAG_ENCRYPTED, kind, streamId, wireLen)
-        return header + sealParts(header, parts)
+        val out = ByteArray(ProtocolCodec.HEADER_LEN + wireLen)
+        ProtocolCodec.writeHeader(out, flags or FLAG_ENCRYPTED, kind, streamId, wireLen)
+        sealInto(out, ProtocolCodec.HEADER_LEN, parts)
+        return out
     }
 
     /** Encrypts `plaintext` with `header` as AAD; returns `ciphertext || tag`. */
     fun seal(header: ByteArray, plaintext: ByteArray): ByteArray = sealParts(header, listOf(plaintext))
 
     /** Encrypts the concatenation of `parts` with `header` as AAD. */
-    fun sealParts(header: ByteArray, parts: List<ByteArray>): ByteArray = synchronized(lock) {
-        requireOpen()
+    fun sealParts(header: ByteArray, parts: List<ByteArray>): ByteArray {
         requireHeader(header)
+        val buf = ByteArray(ProtocolCodec.HEADER_LEN + parts.sumOf { it.size } + TAG_LEN)
+        System.arraycopy(header, 0, buf, 0, ProtocolCodec.HEADER_LEN)
+        sealInto(buf, ProtocolCodec.HEADER_LEN, parts)
+        return buf.copyOfRange(ProtocolCodec.HEADER_LEN, buf.size)
+    }
+
+    /**
+     * Encrypts `parts` into `out[offset ..]`, using `out[offset - 12 until offset]` as the header
+     * AAD. `out` must hold exactly `offset + sum(parts) + TAG_LEN` bytes.
+     */
+    private fun sealInto(out: ByteArray, offset: Int, parts: List<ByteArray>) = synchronized(sendLock) {
+        requireOpen()
         if (sendCounter == LAST_COUNTER) throw ProtocolException("AEAD nonce counter exhausted")
-        val cipher = newCipher(Cipher.ENCRYPT_MODE, sendKey, nonceFor(sendCounter))
-        cipher.updateAAD(header)
-        val total = parts.sumOf { it.size }
-        val out = ByteArrayOutputStream(total + TAG_LEN)
-        for (part in parts) {
-            val chunk = cipher.update(part)
-            if (chunk != null) out.write(chunk)
+        val cipher = sendCipher ?: Cipher.getInstance(TRANSFORMATION).also { sendCipher = it }
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, sendSpec ?: throw ProtocolException("AEAD session closed"), IvParameterSpec(nonceInto(sendNonce, sendCounter)))
+            cipher.updateAAD(out, offset - ProtocolCodec.HEADER_LEN, ProtocolCodec.HEADER_LEN)
+            var pos = offset
+            for (part in parts) {
+                if (part.isNotEmpty()) pos += cipher.update(part, 0, part.size, out, pos)
+            }
+            pos += cipher.doFinal(out, pos)
+            if (pos != out.size) throw ProtocolException("AEAD output length mismatch")
+        } catch (e: GeneralSecurityException) {
+            sendCipher = null // some providers refuse re-init with the same nonce; start fresh
+            throw ProtocolException("AEAD failure")
         }
-        out.write(cipher.doFinal())
         sendCounter += 1
-        out.toByteArray()
     }
 
     /** Authenticates and decrypts `ciphertext` with `header` as AAD. */
-    fun open(header: ByteArray, ciphertext: ByteArray): ByteArray = synchronized(lock) {
+    fun open(header: ByteArray, ciphertext: ByteArray): ByteArray = synchronized(recvLock) {
         requireOpen()
         requireHeader(header)
         if (ciphertext.size < TAG_LEN) throw ProtocolException("truncated AEAD payload")
         if (recvCounter == LAST_COUNTER) throw ProtocolException("AEAD nonce counter exhausted")
-        val cipher = newCipher(Cipher.DECRYPT_MODE, recvKey, nonceFor(recvCounter))
-        cipher.updateAAD(header)
+        val cipher = recvCipher ?: Cipher.getInstance(TRANSFORMATION).also { recvCipher = it }
         val plaintext = try {
+            cipher.init(Cipher.DECRYPT_MODE, recvSpec ?: throw ProtocolException("AEAD session closed"), IvParameterSpec(nonceInto(recvNonce, recvCounter)))
+            cipher.updateAAD(header)
             cipher.doFinal(ciphertext)
-        } catch (_: AEADBadTagException) {
-            throw ProtocolException("frame authentication failed")
-        } catch (_: GeneralSecurityException) {
+        } catch (e: GeneralSecurityException) {
+            // The counter does not advance, and some providers (the JDK's) refuse to re-init with
+            // the nonce just used, so the next attempt gets a fresh Cipher.
+            recvCipher = null
+            if (e is AEADBadTagException) throw ProtocolException("frame authentication failed")
             throw ProtocolException("AEAD failure")
         }
         recvCounter += 1
@@ -124,14 +161,21 @@ class AeadSession internal constructor(
         return Frame(kind, streamId, plaintext, flags and FLAG_ENCRYPTED.inv())
     }
 
+    /** Zeroes both keys; takes the send lock, then the receive lock (fixed order). */
     override fun close() {
-        synchronized(lock) {
-            if (closed) return
-            closed = true
-            Arrays.fill(sendKey, 0)
-            Arrays.fill(recvKey, 0)
-            sendCounter = 0
-            recvCounter = 0
+        synchronized(sendLock) {
+            synchronized(recvLock) {
+                if (closed) return
+                closed = true
+                Arrays.fill(sendKey, 0)
+                Arrays.fill(recvKey, 0)
+                sendSpec = null
+                recvSpec = null
+                sendCipher = null
+                recvCipher = null
+                sendCounter = 0
+                recvCounter = 0
+            }
         }
     }
 
@@ -226,17 +270,12 @@ class AeadSession internal constructor(
             return out
         }
 
-        private fun nonceFor(counter: Long): ByteArray =
-            ByteBuffer.allocate(NONCE_LEN)
-                .order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(0)
-                .putLong(counter)
-                .array()
+        private const val TRANSFORMATION = "ChaCha20-Poly1305"
 
-        private fun newCipher(mode: Int, key: ByteArray, nonce: ByteArray): Cipher {
-            val cipher = Cipher.getInstance("ChaCha20-Poly1305")
-            cipher.init(mode, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
-            return cipher
+        /** Writes `[0, 0, 0, 0] || counter.to_le_bytes()` into `nonce` (reused per direction). */
+        private fun nonceInto(nonce: ByteArray, counter: Long): ByteArray {
+            ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 0).putLong(4, counter)
+            return nonce
         }
     }
 }

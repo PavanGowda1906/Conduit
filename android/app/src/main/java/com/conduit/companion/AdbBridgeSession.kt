@@ -93,8 +93,13 @@ class AdbBridgeSession(
     private val connect: (port: Int) -> Socket,
     private val maxStreams: Int = MAX_STREAMS,
     private val onClosed: (AdbBridgeSession) -> Unit = {},
+    writeStallMs: Long = StallBoundedLock.WRITE_STALL_MS,
 ) : Closeable {
-    private val writeLock = ReentrantLock(true)
+    /** R-52: bounded like [CompanionSession]'s; a stall closes the socket streams. */
+    private val writeLock = StallBoundedLock(writeStallMs) {
+        runCatching { input.close() }
+        runCatching { output.close() }
+    }
     private val streams = ConcurrentHashMap<Long, BridgeStream>()
     private val closed = AtomicBoolean(false)
 
@@ -171,7 +176,7 @@ class AdbBridgeSession(
         // Close the streams first so a writer blocked on a stalled socket fails fast.
         runCatching { input.close() }
         runCatching { output.close() }
-        writeLock.withLock { runCatching { aead.close() } }
+        writeLock.withLockOrForce { runCatching { aead.close() } }
         onClosed(this)
     }
 

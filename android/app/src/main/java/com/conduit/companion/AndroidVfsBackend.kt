@@ -450,8 +450,15 @@ class AndroidVfsBackend(
             return AndroidVfsBackend(root, staging, AndroidPlatform(app))
         }
 
-        fun hasAllFilesAccess(): Boolean =
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+        /** The one All Files Access predicate the backend and the UI share (Task 15). */
+        fun hasAllFilesAccess(): Boolean = allFilesAccess(Build.VERSION.SDK_INT) { Environment.isExternalStorageManager() }
+
+        /**
+         * Android 10 (API 29) has no All Files Access, and this app declares neither legacy
+         * storage nor WRITE_EXTERNAL_STORAGE, so the backend can never serve files there.
+         */
+        fun allFilesAccess(sdkInt: Int, isExternalStorageManager: () -> Boolean): Boolean =
+            sdkInt >= Build.VERSION_CODES.R && isExternalStorageManager()
     }
 }
 

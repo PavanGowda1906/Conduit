@@ -3,6 +3,7 @@ package com.conduit.companion
 import android.content.Context
 import android.os.Build
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Application-scoped manager for the on-demand 120s pairing server and Keystore-backed paired
@@ -17,108 +18,102 @@ object PairingSessionManager {
         val lastError: String?,
     )
 
+    // R-57: the lock only guards field swaps; disk, Keystore and socket work happen outside it,
+    // so the main thread (currentSnapshot, cancel) never waits behind them. R-75: every change is
+    // published as an immutable snapshot and announced through CompanionLiveState.
     private val lock = Any()
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "conduit-keystore-io").apply { isDaemon = true }
     }
 
-    @Volatile
+    private val snapshot = AtomicReference(Snapshot(false, null, null, null, null))
+
+    // Guarded by lock. A cancel() that lands while a server is being built bumps the generation,
+    // so the new server is closed instead of installed.
     private var activeServer: PairingServer? = null
+    private var generation = 0
 
-    @Volatile
-    private var lastServerState: PairingServerState? = null
+    /** Lock-free; safe on the main thread. */
+    fun currentSnapshot(): Snapshot = snapshot.get()
 
-    @Volatile
-    private var cachedPeerId: String? = null
-
-    @Volatile
-    private var cachedDeviceName: String? = null
-
-    @Volatile
-    private var cachedLoaded = false
-
-    @Volatile
-    private var lastError: String? = null
-
-    fun currentSnapshot(): Snapshot = synchronized(lock) {
-        Snapshot(
-            isPaired = cachedPeerId != null,
-            peerId = cachedPeerId,
-            deviceName = cachedDeviceName,
-            serverState = lastServerState,
-            lastError = lastError,
-        )
+    private fun publish(change: (Snapshot) -> Snapshot) {
+        val before = snapshot.get()
+        val after = snapshot.updateAndGet(change)
+        if (after != before) CompanionLiveState.changed()
     }
 
     fun refreshAsync(context: Context, onDone: () -> Unit = {}) {
         val appCtx = context.applicationContext
         ioExecutor.execute {
-            synchronized(lock) {
-                refreshFromDiskLocked(appCtx)
-            }
+            val creds = SecureKeyStore(appCtx.filesDir).load()
+            val peerId = creds?.peerId
+            val name = creds?.deviceName
+            creds?.wipe()
+            publish { it.copy(isPaired = peerId != null, peerId = peerId, deviceName = name) }
             onDone()
         }
     }
 
-    private fun refreshFromDiskLocked(appContext: Context) {
-        val creds = SecureKeyStore(appContext.filesDir).load()
-        cachedPeerId = creds?.peerId
-        cachedDeviceName = creds?.deviceName
-        creds?.wipe()
-        cachedLoaded = true
+    /** Opens the 120 s code-pairing window. Progress is published, not called back (R-75). */
+    fun startPairing(context: Context) {
+        val appCtx = context.applicationContext
+        val myGeneration = synchronized(lock) { ++generation }
+        ioExecutor.execute {
+            val old = synchronized(lock) { activeServer.also { activeServer = null } }
+            old?.close()
+            publish { it.copy(lastError = null) }
+            val modelName = Build.MODEL.orEmpty().ifBlank { "Android" }.take(64)
+            try {
+                val server = PairingServer(
+                    deviceName = modelName,
+                    onPersist = { creds ->
+                        persistCodePairing(
+                            save = {
+                                SecureKeyStore(appCtx.filesDir).save(
+                                    sessionKey = creds.sessionKey,
+                                    peerId = creds.peerId,
+                                    deviceName = creds.deviceName,
+                                )
+                            },
+                            revoke = { CompanionService.onCredentialsSaved(appCtx) },
+                            reload = {
+                                CompanionService.start(appCtx, reloadWireless = true, credentialsChanged = true)
+                            },
+                        )
+                        publish {
+                            it.copy(isPaired = true, peerId = creds.peerId, deviceName = creds.deviceName, lastError = null)
+                        }
+                    },
+                    onStateChanged = { next -> onServerState(next) },
+                )
+                val current = synchronized(lock) {
+                    (myGeneration == generation).also { if (it) activeServer = server }
+                }
+                if (!current) {
+                    server.close()
+                    return@execute
+                }
+                server.start()
+            } catch (e: Exception) {
+                synchronized(lock) { activeServer = null }
+                publish { it.copy(serverState = null, lastError = e.message ?: "Unable to start pairing listener") }
+            }
+        }
     }
 
-    fun startPairing(context: Context, onStateChanged: () -> Unit = {}) {
-        val appCtx = context.applicationContext
-        ioExecutor.execute {
-            synchronized(lock) {
-                activeServer?.close()
-                activeServer = null
-                lastError = null
-                val modelName = Build.MODEL.orEmpty().ifBlank { "Android" }.take(64)
-                try {
-                    val server = PairingServer(
-                        deviceName = modelName,
-                        onPersist = { creds ->
-                            persistCodePairing(
-                                save = {
-                                    SecureKeyStore(appCtx.filesDir).save(
-                                        sessionKey = creds.sessionKey,
-                                        peerId = creds.peerId,
-                                        deviceName = creds.deviceName,
-                                    )
-                                },
-                                revoke = { CompanionService.onCredentialsSaved(appCtx) },
-                                reload = {
-                                    CompanionService.start(appCtx, reloadWireless = true, credentialsChanged = true)
-                                },
-                            )
-                            synchronized(lock) {
-                                cachedPeerId = creds.peerId
-                                cachedDeviceName = creds.deviceName
-                                cachedLoaded = true
-                                lastError = null
-                            }
-                        },
-                        onStateChanged = { next ->
-                            synchronized(lock) {
-                                lastServerState = next
-                                if (next !is PairingServerState.Listening) {
-                                    activeServer = null
-                                }
-                            }
-                            onStateChanged()
-                        },
-                    )
-                    activeServer = server
-                    server.start()
-                } catch (e: Exception) {
-                    lastServerState = null
-                    lastError = e.message ?: "Unable to start pairing listener"
-                }
-            }
-            onStateChanged()
+    private fun onServerState(next: PairingServerState) {
+        if (next !is PairingServerState.Listening) synchronized(lock) { activeServer = null }
+        publish { it.copy(serverState = next) }
+    }
+
+    /** Main-thread safe: swaps the server out under the lock and closes it outside. */
+    fun cancel() {
+        val server = synchronized(lock) {
+            generation++
+            activeServer.also { activeServer = null }
         }
+        server?.close() // publishes Cancelled through onStateChanged
+        publish { if (it.serverState is PairingServerState.Listening) it.copy(serverState = PairingServerState.Cancelled) else it }
     }
 
     /**
@@ -133,28 +128,11 @@ object PairingSessionManager {
         runCatching { reload() }
     }
 
-    fun cancel() {
-        synchronized(lock) {
-            activeServer?.close()
-            activeServer = null
-            if (lastServerState is PairingServerState.Listening) {
-                lastServerState = PairingServerState.Cancelled
-            }
-        }
-    }
-
-    fun unpairAsync(context: Context, onDone: () -> Unit = {}) {
+    fun unpairAsync(context: Context) {
         val appCtx = context.applicationContext
         ioExecutor.execute {
             CompanionService.unpair(appCtx)
-            synchronized(lock) {
-                cachedPeerId = null
-                cachedDeviceName = null
-                cachedLoaded = true
-                lastServerState = null
-                lastError = null
-            }
-            onDone()
+            publish { Snapshot(false, null, null, null, null) }
         }
     }
 }

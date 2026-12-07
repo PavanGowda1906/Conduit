@@ -18,6 +18,7 @@ import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.Settings
 import android.view.Display
+import android.view.MotionEvent
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -38,6 +39,7 @@ import com.conduit.companion.ui.CompanionApp
 import com.conduit.companion.ui.CompanionStatus
 import com.conduit.companion.ui.CompanionTheme
 import com.conduit.companion.ui.DisplayMotion
+import com.conduit.companion.ui.LocalMotionBoost
 import com.conduit.companion.ui.LocalReduceMotion
 import com.conduit.companion.ui.PixelMotion
 import com.conduit.companion.ui.ThemePrefs
@@ -57,15 +59,29 @@ class MainActivity : ComponentActivity(), CompanionActions {
      * take milliseconds, and doing them on the UI thread every second caused visible hitches.
      */
     private val statusReader = Executors.newSingleThreadExecutor { r -> Thread(r, "conduit-ui-status").apply { isDaemon = true } }
-    @Volatile private var readPending = false
 
-    /** Status poll (service and permission state have no change callbacks); not an animation clock. */
+    /** R-75: a refresh asked for during a read runs once more after it, never dropped. */
+    private val reads = CoalescingRefresh(::startRead)
+
+    /**
+     * R-75: the service, pairing manager, listener and bridge announce their changes through
+     * [CompanionLiveState]; this re-reads once per change while the activity is started.
+     */
+    private val liveListener: () -> Unit = { handler.post { refresh() } }
+
+    /**
+     * Safety net for values with no change callback (local IP addresses, battery-optimization
+     * and other Settings toggles changed elsewhere). Was a 1 s poll (HANDOFF 7.4 item 6).
+     */
     private val ticker = object : Runnable {
         override fun run() {
             refresh()
-            handler.postDelayed(this, REFRESH_MS)
+            handler.postDelayed(this, FALLBACK_REFRESH_MS)
         }
     }
+
+    /** Task 15: high refresh rate only while something moves. */
+    private val motion by lazy { DisplayMotion.boosterFor(this, handler) }
 
     /** R-71: a permanently denied request opens App info with a short reason instead of doing nothing. */
     private val permissionRouter = PermissionRouter(this)
@@ -118,7 +134,8 @@ class MainActivity : ComponentActivity(), CompanionActions {
             return
         }
         applySystemBars(dark = true)
-        DisplayMotion.preferHighRefreshRate(this)
+        DisplayMotion.enableTouchBoost(this)
+        motion.boost()
         val maxRefresh = DisplayMotion.maxRefreshRate(this)
         status = CompanionStatus.read(this)
         val prefs = ThemePrefs.get(this)
@@ -129,11 +146,28 @@ class MainActivity : ComponentActivity(), CompanionActions {
                     applySystemBars(resolved.palette.isDark)
                     window.setBackgroundDrawable(ColorDrawable(resolved.palette.surface.toArgb()))
                 }
-                CompositionLocalProvider(LocalReduceMotion provides reduceMotion) {
+                CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalMotionBoost provides motionBoost) {
                     status?.let { CompanionApp(it, resolved, prefs, this@MainActivity, maxRefresh) }
                 }
             }
         }
+    }
+
+    private val motionBoost: () -> Unit = { motion.boost() }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        motion.boost()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        CompanionLiveState.subscribe(liveListener)
+    }
+
+    override fun onStop() {
+        CompanionLiveState.unsubscribe(liveListener)
+        super.onStop()
     }
 
     override fun onResume() {
@@ -141,28 +175,33 @@ class MainActivity : ComponentActivity(), CompanionActions {
         reduceMotion = DisplayMotion.reduceMotion(this)
         PixelMotion.reduceMotion = reduceMotion
         NotificationRelayService.requestRebindIfNeeded(this)
-        PairingSessionManager.refreshAsync(this) { handler.post { refresh() } }
+        // Publishes through CompanionLiveState when the stored pairing differs.
+        PairingSessionManager.refreshAsync(this)
+        // Permissions can only change while we were away; the ticker re-reads them.
         handler.post(ticker)
     }
 
     override fun onPause() {
         handler.removeCallbacks(ticker)
+        motion.stop()
         super.onPause()
     }
 
-    private fun refresh() {
-        if (readPending) return
-        readPending = true
+    private fun refresh() = reads.request()
+
+    private fun startRead(): Boolean {
         val app = applicationContext
-        val queued = BackgroundWork.tryExecute(statusReader) {
+        return BackgroundWork.tryExecute(statusReader) {
             val next = runCatching { CompanionStatus.read(app) }.getOrNull()
             handler.post {
-                readPending = false
+                reads.finished()
                 // Equal values don't recompose (structural equality).
-                if (next != null && next != status) status = next
+                if (next != null && next != status) {
+                    if (status != null) motion.boost()
+                    status = next
+                }
             }
         }
-        if (!queued) readPending = false
     }
 
     override fun onDestroy() {
@@ -192,7 +231,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
         } else {
             CompanionService.startByUser(this)
         }
-        handler.postDelayed({ refresh() }, 300)
+        refresh()
     }
 
     override fun turnOffWirelessScrcpy() {
@@ -210,7 +249,6 @@ class MainActivity : ComponentActivity(), CompanionActions {
             CompanionService.startByUser(this)
         }
         refresh()
-        handler.postDelayed({ refresh() }, 400)
     }
 
     override fun scanQr() {
@@ -218,7 +256,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
     }
 
     override fun startCodePairing() {
-        PairingSessionManager.startPairing(this) { handler.post { refresh() } }
+        PairingSessionManager.startPairing(this)
         refresh()
     }
 
@@ -228,13 +266,12 @@ class MainActivity : ComponentActivity(), CompanionActions {
     }
 
     override fun unpair() {
-        PairingSessionManager.unpairAsync(this) { handler.post { refresh() } }
+        PairingSessionManager.unpairAsync(this)
     }
 
     override fun disconnectMac() {
         CompanionService.setPaused(this, true)
         refresh()
-        handler.postDelayed({ refresh() }, 300)
     }
 
     override fun resumeMac() {
@@ -326,7 +363,11 @@ class MainActivity : ComponentActivity(), CompanionActions {
     }
 
     private fun openAllFilesAccess() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        // Android 10 has no All Files Access page; App info is the honest destination.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            openAppInfo()
+            return
+        }
         val perApp = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", packageName, null))
         if (!tryStart(perApp) && !tryStart(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))) openAppInfo()
     }
@@ -344,7 +385,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
     private fun tryStart(intent: Intent): Boolean = runCatching { startActivity(intent) }.isSuccess
 
     private companion object {
-        const val REFRESH_MS = 1_000L
+        const val FALLBACK_REFRESH_MS = 5_000L
     }
 }
 

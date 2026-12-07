@@ -63,6 +63,26 @@ data class CompanionStatus(
     fun access(id: String) = access.first { it.id == id }
 
     companion object {
+        /**
+         * Task 15: the same predicate as the file backend. Below Android 11 there is nothing to
+         * grant, so the row says so (not "granted", which the backend would contradict) and is
+         * not counted as needing attention.
+         */
+        fun filesAccessItem(sdkInt: Int, granted: Boolean): AccessItem = when {
+            granted -> AccessItem(
+                "files", "All files access", "Your Mac can browse and copy files",
+                "folder_shared", true, required = true, actionLabel = "Allow",
+            )
+            sdkInt < Build.VERSION_CODES.R -> AccessItem(
+                "files", "All files access", "Needs Android 11 or later; your Mac can't browse files on this phone",
+                "folder_shared", false, required = false, actionLabel = "Info",
+            )
+            else -> AccessItem(
+                "files", "All files access", "Your Mac can't see any files yet",
+                "folder_shared", false, required = true, actionLabel = "Allow",
+            )
+        }
+
         fun read(context: Context): CompanionStatus {
             val running = CompanionService.isRunning
             val link = when {
@@ -76,7 +96,7 @@ data class CompanionStatus(
             fun has(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
 
             val notifGranted = NotificationRelayService.isGranted(context)
-            val filesGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || AndroidVfsBackend.hasAllFilesAccess()
+            val filesGranted = AndroidVfsBackend.hasAllFilesAccess()
             val postGranted = NotificationManagerCompat.from(context).areNotificationsEnabled()
             val battery = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
             val camera = has(Manifest.permission.CAMERA)
@@ -94,11 +114,7 @@ data class CompanionStatus(
                     },
                     "notifications_active", notifGranted, required = true, actionLabel = "Open",
                 ),
-                AccessItem(
-                    "files", "All files access",
-                    if (filesGranted) "Your Mac can browse and copy files" else "Your Mac can't see any files yet",
-                    "folder_shared", filesGranted, required = true, actionLabel = "Allow",
-                ),
+                filesAccessItem(Build.VERSION.SDK_INT, filesGranted),
                 AccessItem(
                     "post", "Show notifications",
                     if (postGranted) "Status notification is visible" else "Service runs, but its status is hidden",

@@ -59,13 +59,19 @@ object AdbBridgeBoot {
  * Any change that could leave a session forwarding somewhere it should not (switch off, disarm,
  * re-arm to a different port, unpair, re-pair) closes the sessions in the same call, before it
  * returns. [onStatusChanged] runs after the lock is released, so it may push to the Mac.
+ * [onSessionsChanged] runs (also outside the lock) when the live session count may have changed.
+ *
+ * R-57: [lock] guards only memory; the store write (a SharedPreferences commit, i.e. an fsync)
+ * happens under [ioLock], so `status()` and `sessionCount` never wait on disk.
  */
 class AdbBridgeController(
     private val store: AdbBridgeStore,
     private val maxSessions: Int = MAX_SESSIONS,
+    private val onSessionsChanged: () -> Unit = {},
     private val onStatusChanged: (AdbBridgeStatus) -> Unit = {},
 ) : AdbBridgeBackend {
     private val lock = Any()
+    private val ioLock = Any()
     private var current: AdbBridgeStatus = sanitize { store.load() }
 
     /** Oldest first, so a reconnecting Mac evicts the stale session it is replacing. */
@@ -100,6 +106,7 @@ class AdbBridgeController(
     fun closeAllSessions() {
         val victims = synchronized(lock) { drainSessions() }
         victims.forEach { it.close() }
+        if (victims.isNotEmpty()) onSessionsChanged()
     }
 
     /**
@@ -115,10 +122,11 @@ class AdbBridgeController(
             out
         }
         evicted.forEach { it.close() }
+        onSessionsChanged()
     }
 
     fun unregister(session: AdbBridgeSession) {
-        synchronized(lock) { sessions.remove(session) }
+        if (synchronized(lock) { sessions.remove(session) }) onSessionsChanged()
     }
 
     private fun update(closeSessions: Boolean, change: (AdbBridgeStatus) -> AdbBridgeStatus) =
@@ -132,13 +140,14 @@ class AdbBridgeController(
             val old = current
             val next = change(old)
             val victims = if (closeSessions(old)) drainSessions() else emptyList()
-            if (next != old) {
-                store.save(next)
-                current = next
-            }
+            if (next != old) current = next
             Triple(next, victims, next != old)
         }
+        // Writes whatever is newest when it gets the I/O lock, so concurrent updates can never
+        // leave an older status on disk.
+        if (changed) synchronized(ioLock) { store.save(synchronized(lock) { current }) }
         victims.forEach { it.close() }
+        if (victims.isNotEmpty()) onSessionsChanged()
         if (changed) onStatusChanged(next)
         return next
     }

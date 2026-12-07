@@ -600,7 +600,6 @@ class PairingServer(
     private val serverSocket = ServerSocket().apply {
         reuseAddress = true
         bind(InetSocketAddress(bindAddress, port), 4)
-        soTimeout = 500
     }
     private val responder = PairingResponder(
         host = bindAddress,
@@ -644,7 +643,10 @@ class PairingServer(
                     updateState(PairingServerState.Expired)
                     break
                 }
+                // R-65: wait for a client or the deadline, not a 500 ms poll; close() closes the
+                // socket, which ends accept() at once.
                 val client = try {
+                    serverSocket.soTimeout = acceptTimeoutMs(remaining)
                     serverSocket.accept()
                 } catch (_: SocketTimeoutException) {
                     continue
@@ -724,6 +726,11 @@ class PairingServer(
 
     fun join(timeoutMs: Long = 5_000) {
         thread?.join(timeoutMs)
+    }
+
+    internal companion object {
+        /** `soTimeout` for one accept: the time left, at least 1 ms (0 would mean "forever"). */
+        fun acceptTimeoutMs(remainingMs: Long): Int = remainingMs.coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
     }
 
     override fun close() {

@@ -7,8 +7,6 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 
 /**
  * One authenticated connection from the Mac. Pure JVM so it can be unit-tested over a socket pair.
@@ -43,12 +41,18 @@ class CompanionSession(
     private val bridge: AdbBridgeBackend = AdbBridgeBackend.Unavailable,
     /** `sys.lan` body (see [LanStatusCodec]); `null` answers 404. */
     private val lanStatus: () -> ByteArray? = { null },
+    /** R-52: longest wait for the write lock before the peer counts as dead. */
+    writeStallMs: Long = StallBoundedLock.WRITE_STALL_MS,
 ) : Closeable, MediaSink {
     /**
      * Fair, so a control frame (PONG, RPC response, push) waiting behind a video frame always
      * gets the socket next instead of losing the race to the media sender again and again.
+     * R-52: bounded; a stalled writer closes the socket streams and the waiter fails.
      */
-    private val writeLock = ReentrantLock(true)
+    private val writeLock = StallBoundedLock(writeStallMs) {
+        runCatching { input.close() }
+        runCatching { output.close() }
+    }
     private val rpcQueue = LinkedBlockingQueue<Frame>(RPC_QUEUE)
     private val worker = Thread(::rpcLoop, "conduit-rpc").apply { isDaemon = true }
 
@@ -169,7 +173,7 @@ class CompanionSession(
         // the write lock, so tearing down never waits on the network.
         runCatching { input.close() }
         runCatching { output.close() }
-        writeLock.withLock {
+        writeLock.withLockOrForce {
             runCatching { aead?.close() }
             aead = null
         }

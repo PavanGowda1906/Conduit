@@ -73,35 +73,39 @@ class MediaSendQueue(
         true
     }
 
+    /** R-65: removes in place through an iterator (no copy of the deque per drop). */
     private fun dropOneLocked() {
-        val list = frames.toMutableList()
-        var idx = list.indexOfFirst { it.isDelta }
-        if (idx < 0) idx = 0
-        val removed = list.removeAt(idx)
-        bytes -= removed.data.size
-        dropped++
-        if (removed.isDelta || removed.isKey) {
-            var sawKey = false
-            var i = idx
-            while (i < list.size) {
-                val f = list[i]
-                if (f.isKey) {
-                    sawKey = true
-                    break
-                }
-                if (f.isDelta) {
+        val victimIsFirst = frames.none { it.isDelta }
+        val it = frames.iterator()
+        var removed: EncodedChunk? = null
+        var sawKey = false
+        while (it.hasNext()) {
+            val f = it.next()
+            if (removed == null) {
+                if (victimIsFirst || f.isDelta) {
+                    it.remove()
+                    removed = f
                     bytes -= f.data.size
                     dropped++
-                    list.removeAt(i)
-                    continue
+                    if (!(f.isDelta || f.isKey)) break
                 }
-                i++
+                continue
             }
+            // Every P-frame predicted from the dropped one, up to the next IDR, goes too.
+            if (f.isKey) {
+                sawKey = true
+                break
+            }
+            if (f.isDelta) {
+                it.remove()
+                bytes -= f.data.size
+                dropped++
+            }
+        }
+        if (removed != null && (removed.isDelta || removed.isKey)) {
             if (!sawKey) awaitingKey = true
             keyRequested = true
         }
-        frames.clear()
-        frames.addAll(list)
     }
 
     /** True once after a drop: the encoder should emit an IDR (`PARAMETER_KEY_REQUEST_SYNC_FRAME`). */
@@ -109,6 +113,17 @@ class MediaSendQueue(
         val v = keyRequested
         keyRequested = false
         v
+    }
+
+    /** R-65: waits with no timeout; null once [close] ran and nothing is left. */
+    fun take(): EncodedChunk? = lock.withLock {
+        while (frames.isEmpty()) {
+            if (closed) return null
+            ready.await()
+        }
+        val f = frames.removeFirst()
+        bytes -= f.data.size
+        f
     }
 
     /** Waits up to [timeoutMs]; null on timeout or when closed and empty. */
@@ -157,9 +172,14 @@ class MediaSender(
         if (queue.keyframeWanted()) onKeyframeNeeded()
     }
 
+    /** R-65: blocks until a frame arrives or [close] / a failed write closes the queue. */
     private fun loop() {
         while (running) {
-            val next = queue.take(200) ?: continue
+            val next = try {
+                queue.take()
+            } catch (_: InterruptedException) {
+                null
+            } ?: break
             val ok = try {
                 write(next)
             } catch (_: Exception) {

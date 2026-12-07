@@ -27,12 +27,17 @@ import android.view.Display
 class WirelessMirrorStreamer(
     context: Context,
     private val promote: (Boolean) -> Boolean,
-    private val requestConsent: (streamId: Int) -> Unit,
+    /** Shows the consent prompt; false when nothing could be shown (R-53). */
+    private val requestConsent: (streamId: Int) -> Boolean,
     private val clearConsentPrompt: () -> Unit,
 ) : MirrorStreamPlatform {
     private val app = context.applicationContext
     private val thread = HandlerThread("conduit-mirror").apply { start() }
     private val handler = Handler(thread.looper)
+    private val consentWait = ConsentWait(
+        post = { delay, task -> handler.postDelayed(task, delay) },
+        cancel = { task -> handler.removeCallbacks(task) },
+    )
 
     // Mirror-thread state.
     @Volatile
@@ -55,7 +60,9 @@ class WirelessMirrorStreamer(
             this.callbacks = callbacks
             this.config = config
             awaitingConsent = true
-            requestConsent(callbacks.streamId)
+            val shown = requestConsent(callbacks.streamId)
+            consentWait.begin(shown) { if (awaitingConsent) finish(StopReason.ConsentDenied) }
+                ?.let { reason -> finish(reason) }
         }
         return MediaPhase.AwaitingConsent
     }
@@ -66,6 +73,7 @@ class WirelessMirrorStreamer(
             val cb = callbacks
             if (cb == null || cb.streamId != streamId || !awaitingConsent) return@post
             awaitingConsent = false
+            consentWait.done()
             clearConsentPrompt()
             if (resultCode != Activity.RESULT_OK || data == null) {
                 finish(StopReason.ConsentDenied)
@@ -204,6 +212,7 @@ class WirelessMirrorStreamer(
     private fun teardown() {
         generation++
         awaitingConsent = false
+        consentWait.done()
         displayListener?.let { l -> app.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(l) }
         displayListener = null
         runCatching { display?.release() }

@@ -73,29 +73,48 @@ class ScreenshotObserverBridge(
     @Volatile
     private var closed = false
 
+    /**
+     * R-57: the MediaStore baseline query and the observer (un)registration are Binder calls, so
+     * they run outside [lock]; the observer's main-thread `onChange` takes [lock] and must never
+     * wait on them. The lock only swaps the installed watcher.
+     */
     override fun setScreenshotWatch(owner: Any, enabled: Boolean) {
-        var queueInitialScan = false
+        if (!enabled) {
+            val old = synchronized(lock) {
+                if (closed || this.owner !== owner) return
+                detachLocked()
+            }
+            runCatching { old?.close() }
+            return
+        }
         synchronized(lock) {
             if (closed) return
-            if (!enabled) {
-                if (this.owner === owner) stopLocked()
+            if (this.owner === owner && registration != null) return
+        }
+        val base = platform.captureBaseline()
+        val reg = platform.register { scheduleScan() }
+        val old = synchronized(lock) {
+            if (closed) {
+                runCatching { reg.close() }
                 return
             }
-            if (this.owner === owner && registration != null) return
-            stopLocked()
+            val prev = detachLocked()
             this.owner = owner
-            baseline = platform.captureBaseline()
+            baseline = base
             deduplicator.clear()
-            registration = platform.register { scheduleScan() }
-            queueInitialScan = true
+            registration = reg
+            prev
         }
-        if (queueInitialScan) scheduleScan()
+        runCatching { old?.close() }
+        scheduleScan()
     }
 
     override fun sessionClosed(owner: Any) {
-        synchronized(lock) {
-            if (this.owner === owner) stopLocked()
+        val old = synchronized(lock) {
+            if (this.owner !== owner) return
+            detachLocked()
         }
+        runCatching { old?.close() }
     }
 
     fun isEnabledFor(owner: Any): Boolean = synchronized(lock) {
@@ -103,21 +122,24 @@ class ScreenshotObserverBridge(
     }
 
     override fun close() {
-        synchronized(lock) {
+        val old = synchronized(lock) {
             if (closed) return
             closed = true
-            stopLocked()
+            detachLocked()
         }
+        runCatching { old?.close() }
         executor.shutdownNow()
     }
 
-    private fun stopLocked() {
-        runCatching { registration?.close() }
+    /** Clears the watcher under [lock]; the caller closes the returned registration outside it. */
+    private fun detachLocked(): AutoCloseable? {
+        val reg = registration
         registration = null
         owner = null
         baseline = null
         scanQueued = false
         deduplicator.clear()
+        return reg
     }
 
     private fun scheduleScan() {

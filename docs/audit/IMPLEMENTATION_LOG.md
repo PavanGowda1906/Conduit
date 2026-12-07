@@ -170,3 +170,34 @@ CPU, RSS after close, Keychain prompts per rebuild, ⌘1-⌘6 / ⌘, / ⌘F land
 | `app-optimized.apk` | 5,058,760 B |
 | `libconduit_ffi.a` | 82,531,960 B |
 | `ShellContext` in `usage.txt` | 0 |
+
+### Batch 5: Android performance and APK (HANDOFF Phase 4)
+
+Batch 4 commit: `a4d85e0`. Gate attempts: 1 (passed first time). Built in a scratch worktree from `e7ae30f`
+(Android and `scripts/` only), then applied here and gated.
+
+| Item | Change | Tests |
+|---|---|---|
+| Task 14 + R-59 | `AeadSession`: one `Cipher` per direction re-initialized per nonce, sealing into one array after the header (3 -> 1 allocations per frame, measured on the JVM), separate send and receive locks, `close()` drops the key specs; shared golden vectors unchanged. `NotificationCoalescer` holds `Updated` per key for 250 ms (`Added`/`Removed` immediate, a held alerting flag is kept) | 4 new `AeadSessionTest` cases, `NotificationCoalescerTest` (8) |
+| Task 15 | Hidden tabs keep their last status instead of re-reading; `MotionBoost` asks for the high refresh rate only on touch, tab switch or status change (the waiting screen's pulse no longer holds 120 Hz); on API 29 All Files Access is reported as needing Android 11 (same check as the file backend) | `ui/Batch5UiTest` |
+| Task 16 + A4 | `isShrinkResources = true` (set explicitly on `optimized`, because `initWith` did not copy it); `arm64-v8a` only for release/optimized; `resourceConfigurations += "en"` (AGP 8.7.3 has no `localeFilters`); `build-android-symbols.py` scans Kotlin for icon references and `--check` fails on an icon missing from the table. fontTools is not installed, so the subset font was not regenerated (the scan finds no missing icon). No release signing (F-04 excluded) | `scripts/tests/test_build_android_symbols.py` (6) |
+| R-52 | `StallBoundedLock`: a writer stalled 10 s closes the socket and fails the waiter (both session types) | `Batch5PerfTest` |
+| R-53 | `ConsentWait`: a stream whose prompt cannot be shown ends at once; an unanswered prompt ends with `ConsentDenied` after 2 min | `Batch5PerfTest` |
+| R-54 | The pre-ring alarm volume is persisted (`conduit_ring` prefs) and restored when the service is created | `RingControllerTest` |
+| R-57 | Blocking I/O moved out of locks the main thread takes in `PairingSessionManager`, `AdbBridgeController`, `RingController`, `ScreenshotObserverBridge` | `AdbBridgeControllerTest`, `ScreenshotObserverBridgeTest` |
+| R-65 | Media sender and pairing server block instead of polling; frames are dropped in place | `Batch5PerfTest` |
+| R-73 | `PressScale` replaces press-state reads during composition in `pixelClickable` | `ui/Batch5UiTest` |
+| R-75 (partial) | Change signal plus queued re-read instead of timed re-reads; a 5 s fallback poll (was 1 s) remains for values with no callback, such as local IPs | `Batch5PerfTest` |
+| F-55 (count cursor) | `MediaCountCache`: the full count query runs only when nothing cheaper knows the total | `Batch5PerfTest` |
+
+Not verified on the phone: cipher reuse under Conscrypt, refresh-rate switching on OriginOS, the look of
+`PressScale`, the write-stall path.
+
+| Measure | Value |
+|---|---|
+| Rust tests | 401 |
+| Swift tests | 273 Swift Testing + 57 XCTest |
+| Android unit tests | 390 |
+| `app-optimized.apk` | 4,324,663 B (-14.4% from 5,058,760 B) |
+| `libconduit_ffi.a` | 82,531,960 B |
+| `ShellContext` in `usage.txt` | 0 |

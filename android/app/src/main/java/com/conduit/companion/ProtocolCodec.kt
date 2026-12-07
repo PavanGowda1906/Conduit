@@ -53,14 +53,20 @@ object ProtocolCodec {
 
     /** Builds the exact 12-byte wire header. Encrypted frames pass `plaintext + 16`. */
     fun headerBytes(flags: Int, kind: FrameKind, streamId: Long, payloadLen: Int): ByteArray {
+        val head = ByteArray(HEADER_LEN)
+        writeHeader(head, flags, kind, streamId, payloadLen)
+        return head
+    }
+
+    /** Writes the 12-byte header into `out[0 until HEADER_LEN]`. */
+    fun writeHeader(out: ByteArray, flags: Int, kind: FrameKind, streamId: Long, payloadLen: Int) {
         if (payloadLen < 0 || payloadLen > MAX_WIRE_PAYLOAD) throw ProtocolException("payload too large")
-        val head = ByteBuffer.allocate(HEADER_LEN).order(ByteOrder.LITTLE_ENDIAN)
+        val head = ByteBuffer.wrap(out, 0, HEADER_LEN).order(ByteOrder.LITTLE_ENDIAN)
         head.putShort(MAGIC.toShort())
         head.put(flags.toByte())
         head.put(kind.code.toByte())
         head.putInt(streamId.toInt())
         head.putInt(payloadLen)
-        return head.array()
     }
 
     fun writeFrame(out: OutputStream, frame: Frame) {

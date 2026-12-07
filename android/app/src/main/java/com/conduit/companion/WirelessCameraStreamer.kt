@@ -35,13 +35,18 @@ import java.util.concurrent.Executor
 class WirelessCameraStreamer(
     context: Context,
     private val promote: (Boolean) -> Boolean,
-    private val needsPhoneTap: () -> Unit,
+    /** Posts the "tap to start" prompt; false when it could not be shown (R-53). */
+    private val needsPhoneTap: () -> Boolean,
     private val clearPhoneTap: () -> Unit,
 ) : CameraStreamPlatform {
     private val app = context.applicationContext
     private val thread = HandlerThread("conduit-camera").apply { start() }
     private val handler = Handler(thread.looper)
     private val executor = Executor { handler.post(it) }
+    private val consentWait = ConsentWait(
+        post = { delay, task -> handler.postDelayed(task, delay) },
+        cancel = { task -> handler.removeCallbacks(task) },
+    )
     private val main = Handler(Looper.getMainLooper())
     private val hysteresis = OrientationHysteresis(20)
 
@@ -80,6 +85,10 @@ class WirelessCameraStreamer(
     override fun start(config: CameraConfig, callbacks: StreamCallbacks) {
         handler.post {
             closeCamera()
+            // A start replacing a stream still waiting for its tap must not inherit that wait.
+            if (pending) clearPhoneTap()
+            pending = false
+            consentWait.done()
             this.callbacks = callbacks
             this.config = config
             lens = config.lens
@@ -96,7 +105,8 @@ class WirelessCameraStreamer(
                 // Android 14+ refuses a `camera` foreground service started from the background.
                 pending = true
                 callbacks.phase(MediaPhase.AwaitingConsent)
-                needsPhoneTap()
+                consentWait.begin(needsPhoneTap()) { if (pending) finish(StopReason.ConsentDenied) }
+                    ?.let { reason -> finish(reason) }
                 return@post
             }
             startOrientation()
@@ -110,6 +120,7 @@ class WirelessCameraStreamer(
             if (!pending || callbacks == null) return@post
             if (!promote(true)) return@post
             pending = false
+            consentWait.done()
             clearPhoneTap()
             startOrientation()
             open()
@@ -150,6 +161,7 @@ class WirelessCameraStreamer(
             stopOrientation()
             if (pending) clearPhoneTap()
             pending = false
+            consentWait.done()
             callbacks = null
             config = null
             promote(false)
@@ -343,6 +355,7 @@ class WirelessCameraStreamer(
         stopOrientation()
         if (pending) clearPhoneTap()
         pending = false
+        consentWait.done()
         callbacks = null
         config = null
         promote(false)

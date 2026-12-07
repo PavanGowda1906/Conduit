@@ -208,4 +208,36 @@ class ScreenshotObserverBridgeTest {
             root.deleteRecursively()
         }
     }
+
+    // ---- R-57
+
+    @Test
+    fun observerCallbacksDoNotWaitOnTheBaselineQuery() {
+        val root = Files.createTempDirectory("handoff-jail").toFile()
+        val querying = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val platform = object : ScreenshotWatchPlatform {
+            override fun register(onChange: () -> Unit): AutoCloseable = AutoCloseable { }
+            override fun captureBaseline(): ScreenshotBaseline {
+                querying.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                return ScreenshotBaseline(maxMediaId = 1, enabledAtMs = 1)
+            }
+            override fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate> = emptyList()
+            override fun preview(candidate: ScreenshotCandidate): ByteArray? = null
+        }
+        val bridge = ScreenshotObserverBridge(platform, PathJail(root)) { true }
+        val owner = Any()
+        val enabling = Thread { bridge.setScreenshotWatch(owner, true) }.apply { start() }
+        assertTrue(querying.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        val t0 = System.nanoTime()
+        assertFalse(bridge.isEnabledFor(owner)) // takes the lock; must not block on the query
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("lock waited $ms ms", ms < 500)
+        release.countDown()
+        enabling.join(2_000)
+        assertTrue(bridge.isEnabledFor(owner))
+        bridge.close()
+        assertFalse(bridge.isEnabledFor(owner))
+    }
 }

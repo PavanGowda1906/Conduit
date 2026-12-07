@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.Ranking
 import android.service.notification.StatusBarNotification
@@ -17,6 +18,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.os.BundleCompat
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Relays phone notifications to the Mac as live `PUSH` frames (no polling) and serves the
@@ -200,15 +202,26 @@ class NotificationRelayService : NotificationListenerService() {
         /** True between `onListenerConnected` and `onListenerDisconnected`. */
         @Volatile
         var bound = false
-            private set
+            private set(value) {
+                val changed = field != value
+                field = value
+                if (changed) CompanionLiveState.changed()
+            }
 
         /** Ordered, off the main thread (socket writes are not allowed there). */
-        private val pushExecutor = Executors.newSingleThreadExecutor { r ->
+        private val pushExecutor = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "conduit-notif-push").apply { isDaemon = true }
         }
 
+        /** Task 14: `Updated` pushes are throttled per key; touched only on [pushExecutor]. */
+        private val coalescer = NotificationCoalescer(
+            clock = { SystemClock.elapsedRealtime() },
+            schedule = { delayMs, task -> pushExecutor.schedule(task, delayMs, TimeUnit.MILLISECONDS) },
+            sink = { CompanionService.pushNotification(it) },
+        )
+
         private fun dispatch(event: NotificationEvent) {
-            pushExecutor.execute { CompanionService.pushNotification(event) }
+            pushExecutor.execute { coalescer.submit(event) }
         }
 
         fun isGranted(context: Context): Boolean =

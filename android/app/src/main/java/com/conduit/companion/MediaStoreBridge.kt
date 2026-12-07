@@ -75,13 +75,10 @@ class MediaStoreBridge(private val context: Context) : MediaSource {
         }
     }
 
+    private val counts = MediaCountCache()
+
     override fun query(category: MediaCategory, search: String, offset: Long, limit: Long): MediaRows {
         val q = query(category, search)
-        val total = try {
-            open(q, arrayOf(MediaStore.MediaColumns._ID), null, null)?.use { it.count } ?: 0
-        } catch (_: SecurityException) {
-            throw VfsException(Rpc.STATUS_FORBIDDEN, "media access denied")
-        }
         @Suppress("DEPRECATION") // DATA is the only column carrying the absolute path
         val projection = arrayOf(
             MediaStore.MediaColumns.DATA,
@@ -91,9 +88,14 @@ class MediaStoreBridge(private val context: Context) : MediaSource {
             MediaStore.MediaColumns.MIME_TYPE,
         )
         val rows = ArrayList<MediaRow>()
+        var providerTotal: Int? = null
+        var scanned = 0 // cursor rows, including any skipped below (the old count included them)
         try {
             open(q, projection, offset, limit)?.use { c ->
+                providerTotal = c.extras?.takeIf { it.containsKey(ContentResolver.EXTRA_TOTAL_COUNT) }
+                    ?.getInt(ContentResolver.EXTRA_TOTAL_COUNT, -1)
                 while (c.moveToNext()) {
+                    scanned++
                     val path = c.getString(0) ?: continue
                     rows += MediaRow(
                         absolutePath = path,
@@ -106,6 +108,14 @@ class MediaStoreBridge(private val context: Context) : MediaSource {
             }
         } catch (_: SecurityException) {
             throw VfsException(Rpc.STATUS_FORBIDDEN, "media access denied")
+        }
+        // F-55: no full count query per page unless nothing cheaper knows the total.
+        val total = counts.total(MediaCountCache.key(category, search), offset, scanned, limit, providerTotal) {
+            try {
+                open(q, arrayOf(MediaStore.MediaColumns._ID), null, null)?.use { it.count } ?: 0
+            } catch (_: SecurityException) {
+                throw VfsException(Rpc.STATUS_FORBIDDEN, "media access denied")
+            }
         }
         return MediaRows(rows, total)
     }

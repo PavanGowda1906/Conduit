@@ -129,10 +129,12 @@ fun CompanionApp(
     // One scroll position per destination, kept across tab switches.
     val scrolls = remember { Destination.entries.associateWith { ScrollState(0) } }
     val shift = with(LocalDensity.current) { 24.dp.roundToPx() }
+    val boost = LocalMotionBoost.current
 
-    val select: (Destination) -> Unit = remember {
+    val select: (Destination) -> Unit = remember(boost) {
         { target ->
             if (target != selected) {
+                boost()
                 if (target !in built) built.add(target)
                 selected = target
             }
@@ -156,6 +158,9 @@ fun CompanionApp(
                 if (dest in built) {
                     key(dest) {
                         val active = dest == selected
+                        // Task 15: a hidden tab keeps the status it last showed, so status changes
+                        // recompose only the visible screen; it catches up when it is shown again.
+                        val tabStatus = heldWhileHidden(active, status)
                         val shown = animateFloatAsState(if (active) 1f else 0f, PixelMotion.defaultSpatial(), label = "tab")
                         val dir = if (dest.ordinal >= selected.ordinal) 1f else -1f
                         Column(
@@ -177,10 +182,10 @@ fun CompanionApp(
                             verticalArrangement = Arrangement.spacedBy(20.dp),
                         ) {
                             when (dest) {
-                                Destination.Home -> HomeScreen(status, actions, onOpen = select)
-                                Destination.Connect -> ConnectScreen(status, actions)
-                                Destination.Access -> AccessScreen(status, actions)
-                                Destination.Settings -> SettingsScreen(status, theme, prefs, actions, maxRefreshRate)
+                                Destination.Home -> HomeScreen(tabStatus, actions, onOpen = select)
+                                Destination.Connect -> ConnectScreen(tabStatus, actions)
+                                Destination.Access -> AccessScreen(tabStatus, actions)
+                                Destination.Settings -> SettingsScreen(tabStatus, theme, prefs, actions, maxRefreshRate)
                             }
                             Spacer(Modifier.height(FloatingNavClearance))
                             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
@@ -216,6 +221,24 @@ fun CompanionApp(
                 PixelDialog(req.icon, req.title, req.message, req.action, onDismiss = { feedback.confirm = null })
             }
         }
+    }
+}
+
+/**
+ * [value] while [active]; otherwise the value from the last composition in which it was active.
+ * A plain holder, not snapshot state: updating it never schedules a recomposition by itself.
+ */
+@Composable
+private fun <T> heldWhileHidden(active: Boolean, value: T): T {
+    val held = remember { TabHold(value) }
+    return held.pick(active, value)
+}
+
+/** Pure part of [heldWhileHidden] (unit-tested). */
+internal class TabHold<T>(private var last: T) {
+    fun pick(active: Boolean, value: T): T {
+        if (active) last = value
+        return last
     }
 }
 
