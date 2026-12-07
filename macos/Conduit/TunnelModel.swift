@@ -30,6 +30,9 @@ final class TunnelModel {
     var onChange: (() -> Void)?
     /// Called once, when the Rust client is first created.
     var onClientCreated: ((ConduitClient) -> Void)?
+    /// Called after `resetClient()` shut the Rust client down and dropped it: every store handed
+    /// the client in `onClientCreated` must let go of it here (R-01).
+    var onClientDestroyed: (() -> Void)?
     /// Called whenever a Wi-Fi route connects so the peer's IP can be persisted cleanly off main actor.
     var onLanRouteConnected: ((String) -> Void)?
 
@@ -187,8 +190,12 @@ final class TunnelModel {
         routeSubscription = nil
         usbSubscription?.cancel()
         usbSubscription = nil
-        client?.disconnect()
+        // Releases the runtime's work, the adb watcher, WebDAV and the bridge now, instead of
+        // whenever the last store drops its reference (R-01).
+        let hadClient = client != nil
+        client?.shutdown()
         client = nil
+        if hadClient { onClientDestroyed?() }
         state = .disconnected
         activeRoute = .disconnected
         lastPingMillis = nil

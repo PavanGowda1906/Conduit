@@ -66,6 +66,19 @@ class ConduitInputAccessibilityService : AccessibilityService() {
 
 /** [InputPlatform] backed by the accessibility service, if the user enabled it. */
 object AccessibilityInputPlatform : InputPlatform {
+    /**
+     * Waits for the main-thread dispatch. The RPC worker is interrupted when its session closes:
+     * that reads as "not dispatched" (false) with the interrupt flag kept, never a crash (F-15).
+     */
+    internal fun awaitDispatch(latch: java.util.concurrent.CountDownLatch, timeoutMs: Long = 1_000): Boolean =
+        try {
+            latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            true
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+
     override val available: Boolean get() = ConduitInputAccessibilityService.instance != null
 
     override fun dispatch(event: InputEvent): Boolean {
@@ -77,7 +90,7 @@ object AccessibilityInputPlatform : InputPlatform {
             ok.set(runCatching { svc.dispatch(event) }.getOrDefault(false))
             latch.countDown()
         }
-        latch.await(1, java.util.concurrent.TimeUnit.SECONDS)
+        if (!awaitDispatch(latch)) return false
         return ok.get()
     }
 }

@@ -63,6 +63,8 @@ final class WirelessMediaController: ObservableObject {
     private var connected = false
     private var streamId: UInt32?
     private var pendingKind: WirelessStreamKind?
+    /// One token per `begin()`: replies to an older start are stale (F-24).
+    private var startGate = StreamStartGate()
     private var window: WirelessVideoWindowController?
     private var lastPicture: DecodedPicture?
     private var updateTask: Task<Void, Never>?
@@ -125,6 +127,16 @@ final class WirelessMediaController: ObservableObject {
         onChange?()
     }
 
+    /// The client was shut down (R-01): end any stream locally and let go of the client.
+    func detach() {
+        if phase != .idle { endLocally(message: "Phone disconnected") }
+        updateTask?.cancel()
+        updateTask = nil
+        subscription?.cancel()
+        subscription = nil
+        client = nil
+    }
+
     func shutdown() {
         if phase != .idle { stop() }
         subscription?.cancel()
@@ -147,7 +159,7 @@ final class WirelessMediaController: ObservableObject {
     /// `torch` (when given) is applied after any running stream is stopped, which resets it.
     func startCamera(torch: Bool? = nil) {
         guard let client, connected else { return setStatus("Connect your phone first") }
-        begin(.camera)
+        let token = begin(.camera)
         if let torch { self.torch = torch }
         let config = WirelessCameraConfig(
             lens: lens, maxEdge: Self.cameraMaxEdge, fps: 30, bitrateBps: Self.cameraBitrate,
@@ -156,37 +168,29 @@ final class WirelessMediaController: ObservableObject {
         Task { [weak self] in
             do {
                 let info = try await client.startWirelessCamera(config: config)
-                self?.started(info, kind: .camera)
+                self?.started(info, kind: .camera, token: token)
             } catch {
-                self?.failed(error)
+                self?.failed(error, token: token)
             }
         }
     }
 
     func startMirror() {
         guard let client, connected else { return setStatus("Connect your phone first") }
-        begin(.mirror)
+        let token = begin(.mirror)
         let config = WirelessMirrorConfig(maxEdge: Self.mirrorMaxEdge, fps: 60, bitrateBps: Self.mirrorBitrate)
         Task { [weak self] in
             do {
                 let info = try await client.startWirelessMirror(config: config)
-                self?.started(info, kind: .mirror)
+                self?.started(info, kind: .mirror, token: token)
             } catch {
-                self?.failed(error)
+                self?.failed(error, token: token)
             }
         }
     }
 
     func stop() {
-        let k = kind ?? pendingKind
-        if let client, connected, let k {
-            Task.detached(priority: .userInitiated) {
-                switch k {
-                case .camera: try? await client.stopWirelessCamera()
-                case .mirror: try? await client.stopWirelessMirror()
-                }
-            }
-        }
+        if let k = kind ?? pendingKind { sendStop(k) }
         endLocally(message: nil)
         window?.close()
         window = nil
@@ -198,8 +202,32 @@ final class WirelessMediaController: ObservableObject {
         if phase != .idle { stop() }
     }
 
-    private func begin(_ k: WirelessStreamKind) {
+    /// Asks the phone to stop a stream of kind `k` (fire and forget).
+    private func sendStop(_ k: WirelessStreamKind) {
+        guard let client, connected else { return }
+        Task.detached(priority: .userInitiated) {
+            switch k {
+            case .camera: try? await client.stopWirelessCamera()
+            case .mirror: try? await client.stopWirelessMirror()
+            }
+        }
+    }
+
+    /// A stream the Mac no longer wants is running on the phone (a late start reply, or a state
+    /// push while idle): stop it unless the wanted stream is of the same kind (F-24).
+    private func stopIfUnwanted(kind k: WirelessStreamKind, phaseIsStopped: Bool) {
+        let action = UnwantedStreamPolicy.action(
+            kind: k,
+            phaseIsStopped: phaseIsStopped,
+            controllerIdle: phase == .idle,
+            currentKind: phase == .idle ? nil : (kind ?? pendingKind)
+        )
+        if action == .stop { sendStop(k) }
+    }
+
+    private func begin(_ k: WirelessStreamKind) -> UInt64 {
         if phase != .idle { stop() }
+        let token = startGate.begin()
         pendingKind = k
         kind = k
         streamId = nil
@@ -211,15 +239,22 @@ final class WirelessMediaController: ObservableObject {
         openWindow(for: k)
         startFpsTimer()
         onChange?()
+        return token
     }
 
-    private func started(_ info: WirelessStreamInfo, kind k: WirelessStreamKind) {
-        guard pendingKind == k || kind == k, phase != .idle else { return }
+    private func started(_ info: WirelessStreamInfo, kind k: WirelessStreamKind, token: UInt64) {
+        guard startGate.settle(token), phase != .idle else {
+            // Stale: an older start, or one the user already stopped. Don't orphan it on the phone.
+            stopIfUnwanted(kind: k, phaseIsStopped: info.phase == .stopped)
+            return
+        }
         streamId = info.streamId
         apply(phase: info.phase)
     }
 
-    private func failed(_ error: Error) {
+    private func failed(_ error: Error, token: UInt64) {
+        // A late failure of an older start must not reset the newer stream (F-24).
+        guard startGate.settle(token) else { return }
         let message = Self.message(for: error)
         endLocally(message: message)
         window?.showEnded(message)
@@ -228,6 +263,7 @@ final class WirelessMediaController: ObservableObject {
     private func endLocally(message: String?) {
         phase = .idle
         pendingKind = nil
+        startGate.end()
         // Per stream, like the scrcpy camera's: a later start never lights the LED unasked.
         torch = false
         streamId = nil
@@ -246,9 +282,17 @@ final class WirelessMediaController: ObservableObject {
         // Accept the state for our stream, or the first push of the stream we just asked for
         // (it can arrive before the RPC reply).
         if let id = streamId {
-            guard s.streamId == id else { return }
+            guard s.streamId == id else {
+                stopIfUnwanted(kind: s.kind, phaseIsStopped: s.phase == .stopped)
+                return
+            }
         } else {
-            guard let p = pendingKind, p == s.kind, phase != .idle else { return }
+            guard let p = pendingKind, p == s.kind, phase != .idle else {
+                // A stream state while idle (or for another kind): the phone runs something the
+                // Mac doesn't show. Stop it instead of leaving it capturing.
+                stopIfUnwanted(kind: s.kind, phaseIsStopped: s.phase == .stopped)
+                return
+            }
             streamId = s.streamId
         }
         inputAvailable = s.inputAvailable

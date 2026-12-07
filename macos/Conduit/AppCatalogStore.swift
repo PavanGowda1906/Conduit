@@ -26,6 +26,17 @@ final class AppCatalogStore {
         self.client = client
     }
 
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        if loadTask != nil {
+            loadTask?.cancel()
+            loadTask = nil
+            isLoading = false
+            onChange?()
+        }
+        client = nil
+    }
+
     /// Loads the app list, then icons: disk cache first, missing or stale ones from the phone in
     /// batches of 24. A refresh already in flight is replaced. The list has every launchable app,
     /// user and system (Settings, File Manager, Camera, ...), unless `includeSystem` is false.

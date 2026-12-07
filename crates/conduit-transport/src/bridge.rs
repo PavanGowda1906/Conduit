@@ -467,14 +467,21 @@ async fn connect_session(
     socket.set_nodelay(true)?;
     let (mut rd, mut wr) = socket.into_split();
 
-    let (mut hs, hello) =
-        ClientHandshake::start_with_role(&config.secret, new_nonce()?, SessionRole::AdbBridge)?;
-    write_frame(&mut wr, &hello).await?;
-    let challenge = read_frame(&mut rd, HANDSHAKE_MAX_PAYLOAD).await?;
-    let proof = hs.on_challenge(&challenge)?;
-    write_frame(&mut wr, &proof).await?;
-    let ok = read_frame(&mut rd, HANDSHAKE_MAX_PAYLOAD).await?;
-    let cipher = hs.on_ok(&ok)?;
+    // The handshake runs inline in the accept loop: bound it like the connect, or a silent peer
+    // parks `serve` and no further local connection is accepted (audit F-14).
+    let handshake = async {
+        let (mut hs, hello) =
+            ClientHandshake::start_with_role(&config.secret, new_nonce()?, SessionRole::AdbBridge)?;
+        write_frame(&mut wr, &hello).await?;
+        let challenge = read_frame(&mut rd, HANDSHAKE_MAX_PAYLOAD).await?;
+        let proof = hs.on_challenge(&challenge)?;
+        write_frame(&mut wr, &proof).await?;
+        let ok = read_frame(&mut rd, HANDSHAKE_MAX_PAYLOAD).await?;
+        Ok::<_, BridgeError>(hs.on_ok(&ok)?)
+    };
+    let cipher = tokio::time::timeout(config.connect_timeout, handshake)
+        .await
+        .map_err(|_| BridgeError::Transport(TransportError::Timeout))??;
     let (send, recv) = cipher.split();
 
     let (out_tx, out_rx) = mpsc::channel(OUTBOUND_FRAMES);
@@ -854,5 +861,26 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         assert!(addr.ip().is_loopback(), "bridge must never leave loopback");
         assert!(!is_reserved_local_port(addr.port()));
+    }
+
+    /// F-14: a phone endpoint that accepts TCP and never answers the handshake must fail within
+    /// `connect_timeout` instead of parking the accept loop forever.
+    #[tokio::test]
+    async fn silent_peer_handshake_times_out() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = silent.local_addr().expect("addr");
+        let hold = tokio::spawn(async move {
+            let (sock, _) = silent.accept().await.expect("accept");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(sock);
+        });
+        let mut config = BridgeConfig::new(vec![9; 32], addr);
+        config.connect_timeout = Duration::from_millis(200);
+        let mut tasks = JoinSet::new();
+        let started = std::time::Instant::now();
+        let res = connect_session(&config, &mut tasks).await;
+        assert!(matches!(res, Err(BridgeError::Transport(TransportError::Timeout))));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        hold.abort();
     }
 }

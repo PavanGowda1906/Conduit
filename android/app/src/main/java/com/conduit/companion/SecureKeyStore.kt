@@ -119,7 +119,11 @@ class SecureKeyStore(
     private val dir: File,
     private val aead: KeystoreAead = AndroidKeystoreAead(),
 ) {
-    private val lock = Any()
+    /**
+     * Process-wide (R-51): callers create a new instance per use, so a per-instance lock would
+     * exclude nothing between a pairing thread's save() and an unpair's wipe().
+     */
+    private val lock: Any get() = LOCK
     private val encFile = File(dir, ENCRYPTED_FILE_NAME)
     private val legacyFile = File(dir, LEGACY_FILE_NAME)
 
@@ -210,6 +214,7 @@ class SecureKeyStore(
         const val ENCRYPTED_FILE_NAME = "session.key.enc"
         const val LEGACY_FILE_NAME = "session.key"
         const val LEGACY_PEER_ID = "legacy-usb"
+        private val LOCK = Any()
         private const val PAYLOAD_MAGIC = 0x434E4454 // "CNDT"
         private const val PAYLOAD_VERSION = 1
 

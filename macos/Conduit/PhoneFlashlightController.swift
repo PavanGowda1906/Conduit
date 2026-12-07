@@ -26,6 +26,11 @@ final class PhoneFlashlightController: ObservableObject {
         self.client = client
     }
 
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        client = nil
+    }
+
     func connectionChanged(active: Bool) {
         guard active != connected else { return }
         connected = active

@@ -40,6 +40,15 @@ final class TransferMonitor: ObservableObject {
         restart()
     }
 
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        loop?.cancel()
+        loop = nil
+        client = nil
+        // Nothing polls any more: clear the rows so the panel doesn't stick on screen.
+        apply([], now: ProcessInfo.processInfo.systemUptime)
+    }
+
     func connectionChanged(active: Bool) {
         guard active != connected else { return }
         connected = active

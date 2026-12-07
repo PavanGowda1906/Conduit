@@ -58,6 +58,13 @@ final class ScreenshotHandoffController {
         })
     }
 
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        subscription?.cancel()
+        subscription = nil
+        client = nil
+    }
+
     func connectionChanged(active: Bool) {
         // `onChange` also fires for telemetry pings; only apply on real state transitions.
         guard active != connected else { return }

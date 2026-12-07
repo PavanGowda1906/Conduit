@@ -50,10 +50,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.conduit.companion.R
 
 /** What [QrPairScreen] reads from and calls on [com.conduit.companion.QrPairActivity]. */
 interface QrPairUi {
@@ -65,10 +67,17 @@ interface QrPairUi {
     val pairedName: String?
     val pairedSas: String?
     var manualUri: String
+    /** A pairing is stored and a scanned code would replace it: ask first (F-01). */
+    val confirmReplace: Boolean
+    /** The last code failed and is not retried from the camera until "Try again" (R-70). */
+    val canRetry: Boolean
     fun requestCamera()
     fun submitManual()
     fun toggleTorchClicked()
     fun done()
+    fun retryScan()
+    fun confirmReplacePairing()
+    fun cancelReplacePairing()
 }
 
 @Composable
@@ -117,10 +126,14 @@ fun QrPairScreen(ui: QrPairUi, textureView: TextureView) {
                         "In Conduit on your Mac, choose Pair via QR and point this camera at the code. Both devices need the same Wi-Fi, or this phone's hotspot.",
                         PixelType.bodyMedium, p.onSurfaceVariant,
                     )
+                    if (ui.confirmReplace) ReplaceCard(ui)
                     ScannerCard(ui, textureView)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PulseDot(if (ui.submitting) p.primary else p.primaryContainer, pulsing = ui.cameraGranted || ui.submitting, size = 7.dp)
-                        PixelText(ui.statusMessage, PixelType.bodySmall, p.onSurfaceVariant)
+                        PixelText(ui.statusMessage, PixelType.bodySmall, p.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    }
+                    if (ui.canRetry && !ui.submitting && !ui.confirmReplace) {
+                        PixelPillButton(stringResource(R.string.qr_pair_try_again), icon = "refresh", onClick = ui::retryScan)
                     }
                     ManualEntry(ui)
                 }
@@ -209,6 +222,33 @@ private fun ScanFrame(color: Color) {
     )
 }
 
+/** F-01: shown instead of pairing straight away when this phone already has a pairing. */
+@Composable
+private fun ReplaceCard(ui: QrPairUi) {
+    val p = LocalPixelPalette.current
+    PixelCard(padding = PaddingValues(18.dp)) {
+        PixelText(stringResource(R.string.qr_pair_replace_title), PixelType.titleMedium, p.onSurface)
+        Spacer(Modifier.height(6.dp))
+        PixelText(stringResource(R.string.qr_pair_replace_text), PixelType.bodyMedium, p.onSurfaceVariant)
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PixelPillButton(
+                stringResource(R.string.qr_pair_replace_cancel),
+                modifier = Modifier.weight(1f),
+                fillWidth = true,
+                onClick = ui::cancelReplacePairing,
+            )
+            PixelPillButton(
+                stringResource(R.string.qr_pair_replace_confirm),
+                modifier = Modifier.weight(1f),
+                role = PillRole.Destructive,
+                fillWidth = true,
+                onClick = ui::confirmReplacePairing,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ManualEntry(ui: QrPairUi) {
     val p = LocalPixelPalette.current
@@ -232,7 +272,7 @@ private fun ManualEntry(ui: QrPairUi) {
                     value = ui.manualUri,
                     onValueChange = { ui.manualUri = it },
                     singleLine = true,
-                    enabled = !ui.submitting,
+                    enabled = !ui.submitting && !ui.confirmReplace,
                     textStyle = PixelType.bodyMedium.copy(color = p.onSurface),
                     cursorBrush = SolidColor(p.primary),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
@@ -244,7 +284,7 @@ private fun ManualEntry(ui: QrPairUi) {
                 "Pair",
                 role = PillRole.Primary,
                 height = 46.dp,
-                enabled = !ui.submitting && ui.manualUri.isNotBlank(),
+                enabled = !ui.submitting && !ui.confirmReplace && ui.manualUri.isNotBlank(),
                 onClick = ui::submitManual,
             )
         }

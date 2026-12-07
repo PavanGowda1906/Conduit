@@ -17,7 +17,8 @@ final class HandoffController: ObservableObject {
     private var client: ConduitClient?
     private var subscription: ShareSubscription?
     private var connected = false
-    private var panel: HandoffToastPanel?
+    /// The toast on screen. A replaced or closed toast is an orphan (F-26).
+    private var panel = ToastSlot<HandoffToastPanel>()
     private var statusClear: Task<Void, Never>?
 
     /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
@@ -48,6 +49,13 @@ final class HandoffController: ObservableObject {
         connected = active
         if !active { closePanel() }
         onChange?()
+    }
+
+    /// The client was shut down (R-01).
+    func detach() {
+        subscription?.cancel()
+        subscription = nil
+        client = nil
     }
 
     func shutdown() {
@@ -157,6 +165,12 @@ final class HandoffController: ObservableObject {
 
     private func finishReceive(toast: HandoffToastPanel, saved: [URL], failure: String?, presentation p: HandoffPresentation) {
         toast.setBusy(false)
+        // The tunnel dropped or a newer toast replaced this one: it was hidden then, and showing
+        // it again would leave a toast nothing can dismiss (F-26).
+        guard panel.isCurrent(toast) else {
+            toast.hidePanel()
+            return
+        }
         guard !saved.isEmpty else {
             toast.setContent(icon: "error", title: "Couldn't receive from phone", detail: failure ?? "Transfer failed")
             toast.setButtons([])
@@ -325,17 +339,19 @@ final class HandoffController: ObservableObject {
     private func makeToast(icon: String, title: String, detail: String) -> HandoffToastPanel {
         closePanel()
         let toast = HandoffToastPanel(icon: icon, title: title, detail: detail)
+        // Always hides the toast it belongs to, so an orphaned toast can still be dismissed;
+        // only the current one clears the slot (F-26).
         toast.onDismiss = { [weak self, weak toast] in
-            guard let self, let toast, toast === self.panel else { return }
-            self.closePanel()
+            guard let toast else { return }
+            toast.hidePanel()
+            self?.panel.release(toast)
         }
-        panel = toast
+        _ = panel.install(toast)
         return toast
     }
 
     private func closePanel() {
-        panel?.hidePanel()
-        panel = nil
+        panel.take()?.hidePanel()
     }
 
     /// `~/Downloads/Conduit`, created on demand.

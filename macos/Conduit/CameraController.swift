@@ -119,6 +119,13 @@ final class CameraController {
         })
     }
 
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        subscription?.cancel()
+        subscription = nil
+        client = nil
+    }
+
     func connectionChanged(active: Bool) {
         guard active != tunnelActive else { return }
         tunnelActive = active

@@ -36,6 +36,17 @@ final class TelemetryStore {
         })
     }
 
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        subscription?.cancel()
+        subscription = nil
+        artworkTask?.cancel()
+        artworkTask = nil
+        client = nil
+        // The feed's final `.offline` push may never arrive now: apply it here.
+        handle(.offline)
+    }
+
     private func handle(_ update: TelemetryUpdate) {
         switch update {
         case .snapshot(let s):

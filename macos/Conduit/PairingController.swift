@@ -1,3 +1,4 @@
+import AppKit
 import ConduitHelpers
 import Foundation
 
@@ -22,7 +23,11 @@ final class PairingController: ObservableObject {
     var onRequestPairViaCode: (() -> Void)?
 
     private let tunnel: TunnelModel
-    private let onBeforeUnpair: () -> Void
+    /// Runs before the client is torn down on Unpair; awaited, so the Finder volume is ejected
+    /// (off the main actor) while the WebDAV server still answers (F-23).
+    private let onBeforeUnpair: @MainActor () async -> Void
+    /// True while an Unpair is tearing down; blocks a second Unpair and new pairing attempts.
+    private var isUnpairing = false
     private let qrPanel = PairingQRPanelController()
     private var activeQrSession: PairingSessionHandle?
     private var qrCancelledByUser = false
@@ -35,7 +40,7 @@ final class PairingController: ObservableObject {
     /// True from QR pairing success until the tunnel goes active (drives the panel status row).
     private var awaitingPostPairConnect = false
 
-    init(tunnel: TunnelModel, onBeforeUnpair: @escaping () -> Void = {}) {
+    init(tunnel: TunnelModel, onBeforeUnpair: @escaping @MainActor () async -> Void = {}) {
         self.tunnel = tunnel
         self.onBeforeUnpair = onBeforeUnpair
         refreshMetadata()
@@ -63,7 +68,7 @@ final class PairingController: ObservableObject {
             onChange?()
             return .failure(err)
         }
-        guard !isPairing else {
+        guard !isPairing, !isUnpairing else {
             let err = PairingControllerError.alreadyInProgress
             return .failure(err)
         }
@@ -126,13 +131,32 @@ final class PairingController: ObservableObject {
         qrPanel.bringToFront()
     }
 
-    /// Opens the QR panel, or focuses it if a pairing window is already showing.
+    /// Opens the QR panel, or focuses it if a pairing window is already showing. When a phone is
+    /// already paired, the user confirms replacing it first (F-01); a first pairing asks nothing.
     func presentQrPairing() {
         if qrPanel.isVisible {
             qrPanel.bringToFront()
-        } else {
-            startQrPairing()
+            return
         }
+        guard !isUnpairing else { return }
+        if QrPairingPolicy.needsReplaceConfirmation(isPaired: isPaired), !confirmReplacingPairing() { return }
+        startQrPairing()
+    }
+
+    private func confirmReplacingPairing() -> Bool {
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Replace the Paired Phone?"
+        let name = pairedDeviceName.map { "\"\($0)\"" } ?? "a phone"
+        alert.informativeText = "This Mac is paired with \(name). Pairing a phone now replaces that pairing once the new phone scans the code."
+        alert.addButton(withTitle: "Pair New Phone")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// Asks the app to show the paste-a-`conduit://pair`-code dialog.
@@ -148,7 +172,7 @@ final class PairingController: ObservableObject {
             qrPanel.bringToFront()
             return
         }
-        guard !isPairing else { return }
+        guard !isPairing, !isUnpairing else { return }
 
         isPairing = true
         awaitingPostPairConnect = false
@@ -206,27 +230,37 @@ final class PairingController: ObservableObject {
             qrPanel.showListening(uri: uri, interface: iface, port: parsed?.port ?? 0, ttlSeconds: 120)
 
             let res = try await Task.detached(priority: .userInitiated) { () -> LanPairingResult in
-                let paired = try await session.awaitResult()
-                try SessionSecretStore.save(
-                    sessionKey: paired.sessionKey,
-                    peerId: paired.peerId,
-                    deviceName: paired.deviceName,
-                    lastLanHost: paired.remoteHost
-                )
-                return paired
+                try await session.awaitResult()
             }.value
 
-            guard gen == qrGeneration, !qrCancelledByUser else { return }
+            // F-01: nothing is stored unless this attempt is still current and not cancelled.
+            // Passing this check is the commit point: the save below always finishes the pairing,
+            // so the Keychain and the live client never disagree.
+            guard QrPairingPolicy.mayStore(
+                resultGeneration: gen, currentGeneration: qrGeneration, cancelledByUser: qrCancelledByUser
+            ) else { return }
             activeQrSession = nil
+            try await Task.detached(priority: .userInitiated) {
+                try SessionSecretStore.save(
+                    sessionKey: res.sessionKey,
+                    peerId: res.peerId,
+                    deviceName: res.deviceName,
+                    lastLanHost: res.remoteHost
+                )
+            }.value
+
+            let stillShown = gen == qrGeneration && !qrCancelledByUser
             isPairing = false
             pairedPeerId = res.peerId
             pairedDeviceName = res.deviceName
             lastSasCode = res.sasCode
             lastLanHost = res.remoteHost
             lastError = nil
-            awaitingPostPairConnect = true
-            qrPanel.showCompleted(deviceName: res.deviceName, sasCode: res.sasCode)
-            schedulePostPairTimeout()
+            if stillShown {
+                awaitingPostPairConnect = true
+                qrPanel.showCompleted(deviceName: res.deviceName, sasCode: res.sasCode)
+                schedulePostPairTimeout()
+            }
             finishPairing(peerId: res.peerId, remoteHost: res.remoteHost)
             onChange?()
         } catch {
@@ -312,10 +346,14 @@ final class PairingController: ObservableObject {
     func unpair() {
         cancelQrPairing()
         qrPanel.dismiss()
-        guard !isPairing else { return }
-        onBeforeUnpair()
-        tunnel.resetClient()
+        guard !isPairing, !isUnpairing else { return }
+        isUnpairing = true
         Task { [weak self] in
+            guard let self else { return }
+            // Ejects the Finder volume without blocking the main actor (F-23), before the client
+            // and its WebDAV server are shut down.
+            await self.onBeforeUnpair()
+            self.tunnel.resetClient()
             let err: Error? = await Task.detached(priority: .userInitiated) {
                 do {
                     try SessionSecretStore.unpair()
@@ -324,7 +362,7 @@ final class PairingController: ObservableObject {
                     return error
                 }
             }.value
-            guard let self else { return }
+            self.isUnpairing = false
             if let err {
                 self.lastError = err.localizedDescription
             } else {

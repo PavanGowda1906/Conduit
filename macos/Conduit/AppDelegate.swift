@@ -27,7 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var transferBlurCancellable: AnyCancellable?
     private let flashlight = PhoneFlashlightController()
     private lazy var pairing = PairingController(tunnel: model) { [weak self] in
-        self?.mounts.unmountAll()
+        // Async eject (off the main actor); unmountAll() is for app termination only (F-23).
+        await self?.mounts.unmountForUnpair()
         self?.scrcpy.terminateAllNow()
         self?.camera.stop()
         self?.wirelessScrcpy.forgetPairing()
@@ -67,6 +68,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         taskbar: pcModeTaskbar,
         phone: phoneActions
     )
+
+    /// Every store handed the Rust client, with its matching release (R-01).
+    private let clientAttachments = ClientAttachments<ConduitClient>()
 
     private var wasActive = false
     private var lastSessionEpoch: UInt64 = 0
@@ -202,9 +206,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.storeDidChange()
         }
         model.onLanRouteConnected = { [weak self] host in
-            self?.lanDiscovery.updateLastKnownHost(host)
+            guard let self else { return }
+            self.lanDiscovery.updateLastKnownHost(host)
+            // UserDefaults only, bound to the paired peer: never rewrites the Keychain (F-02).
+            let peerId = self.pairing.pairedPeerId
             Task.detached(priority: .utility) {
-                try? SessionSecretStore.updateLastLanHost(host)
+                SessionSecretStore.updateLastLanHost(host, expectedPeerId: peerId)
             }
         }
         transferMonitor.onVisibleChange = { [weak self] visible in
@@ -213,22 +220,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         transferBlurCancellable = fileBrowser.$privacyBlurEnabled.sink { [weak self] blur in
             self?.transferMonitor.privacyBlur = blur
         }
+        registerClientAttachments()
         model.onClientCreated = { [weak self] client in
-            guard let self else { return }
-            self.notifications.attach(client)
-            self.mounts.attach(client)
-            self.telemetry.attach(client)
-            self.clipboard.attach(client)
-            self.screenshotHandoff.attach(client)
-            self.handoff.attach(client)
-            self.wireless.attach(client)
-            self.wirelessScrcpy.attach(client)
-            self.camera.attach(client)
-            self.lanDiscovery.attach(client)
-            self.appCatalog.attach(client)
-            self.fileBrowser.attach(client)
-            self.transferMonitor.attach(client)
-            self.flashlight.attach(client)
+            self?.clientAttachments.attachAll(client)
+        }
+        // R-01: after Unpair or a re-pair the old client is shut down; every store lets go of it.
+        model.onClientDestroyed = { [weak self] in
+            self?.clientAttachments.detachAll()
         }
         // Keep the phone companion's "Match Mac" theme in step with every Mac theme change.
         themeSyncCancellable = PixelThemeStore.shared.objectWillChange.sink { [weak self] _ in
@@ -314,6 +312,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         refresh()
         connectIfPaired()
         pcMode.recoverIfNeeded()
+    }
+
+    /// One attach/detach pair per store, so none can keep the client after it is shut down.
+    private func registerClientAttachments() {
+        let a = clientAttachments
+        a.register(attach: { [unowned self] in self.notifications.attach($0) }, detach: { [unowned self] in self.notifications.detach() })
+        a.register(attach: { [unowned self] in self.mounts.attach($0) }, detach: { [unowned self] in self.mounts.detach() })
+        a.register(attach: { [unowned self] in self.telemetry.attach($0) }, detach: { [unowned self] in self.telemetry.detach() })
+        a.register(attach: { [unowned self] in self.clipboard.attach($0) }, detach: { [unowned self] in self.clipboard.detach() })
+        a.register(attach: { [unowned self] in self.screenshotHandoff.attach($0) }, detach: { [unowned self] in self.screenshotHandoff.detach() })
+        a.register(attach: { [unowned self] in self.handoff.attach($0) }, detach: { [unowned self] in self.handoff.detach() })
+        a.register(attach: { [unowned self] in self.wireless.attach($0) }, detach: { [unowned self] in self.wireless.detach() })
+        a.register(attach: { [unowned self] in self.wirelessScrcpy.attach($0) }, detach: { [unowned self] in self.wirelessScrcpy.detach() })
+        a.register(attach: { [unowned self] in self.camera.attach($0) }, detach: { [unowned self] in self.camera.detach() })
+        a.register(attach: { [unowned self] in self.lanDiscovery.attach($0) }, detach: { [unowned self] in self.lanDiscovery.detach() })
+        a.register(attach: { [unowned self] in self.appCatalog.attach($0) }, detach: { [unowned self] in self.appCatalog.detach() })
+        a.register(attach: { [unowned self] in self.fileBrowser.attach($0) }, detach: { [unowned self] in self.fileBrowser.detach() })
+        a.register(attach: { [unowned self] in self.transferMonitor.attach($0) }, detach: { [unowned self] in self.transferMonitor.detach() })
+        a.register(attach: { [unowned self] in self.flashlight.attach($0) }, detach: { [unowned self] in self.flashlight.detach() })
     }
 
     /// A paired Mac reconnects on launch (USB or encrypted Wi-Fi) without a click.

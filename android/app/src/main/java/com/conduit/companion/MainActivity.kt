@@ -67,20 +67,35 @@ class MainActivity : ComponentActivity(), CompanionActions {
         }
     }
 
+    /** R-71: a permanently denied request opens App info with a short reason instead of doing nothing. */
+    private val permissionRouter = PermissionRouter(this)
+
     private val requestPostNotifications =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                permissionRouter.afterResult(Manifest.permission.POST_NOTIFICATIONS, granted, R.string.permission_settings_notifications)
+            }
+            refresh()
+        }
 
     private val requestCallPermissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
             // Awareness needs READ_PHONE_STATE; ANSWER_PHONE_CALLS only adds answer/end.
             val granted = result[Manifest.permission.READ_PHONE_STATE] == true || hasPermission(Manifest.permission.READ_PHONE_STATE)
+            // Judged on READ_PHONE_STATE only, and only when this request asked for it.
+            if (result.containsKey(Manifest.permission.READ_PHONE_STATE)) {
+                permissionRouter.afterResult(Manifest.permission.READ_PHONE_STATE, granted, R.string.permission_settings_phone)
+            }
             callPrefs.enabled = granted
             CompanionService.onCallAwarenessChanged()
             refresh()
         }
 
     private val requestCameraPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            permissionRouter.afterResult(Manifest.permission.CAMERA, granted, R.string.permission_settings_camera)
+            refresh()
+        }
 
     private val callPrefs by lazy { CallAwarenessPrefs(this) }
 
@@ -259,6 +274,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
                 }
             } else {
                 callPrefs.enabled = false
+                permissionRouter.beforeLaunch(Manifest.permission.READ_PHONE_STATE)
                 requestCallPermissions.launch(
                     arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.ANSWER_PHONE_CALLS),
                 )
@@ -276,7 +292,12 @@ class MainActivity : ComponentActivity(), CompanionActions {
             "files" -> openAllFilesAccess()
             "post" -> requestPostNotifications()
             "battery" -> openBatterySettings()
-            "camera" -> if (hasPermission(Manifest.permission.CAMERA)) openAppInfo() else requestCameraPermission.launch(Manifest.permission.CAMERA)
+            "camera" -> if (hasPermission(Manifest.permission.CAMERA)) {
+                openAppInfo()
+            } else {
+                permissionRouter.beforeLaunch(Manifest.permission.CAMERA)
+                requestCameraPermission.launch(Manifest.permission.CAMERA)
+            }
             "input" -> tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
     }
@@ -312,6 +333,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
 
     private fun requestPostNotifications() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPermission(Manifest.permission.POST_NOTIFICATIONS)) {
+            permissionRouter.beforeLaunch(Manifest.permission.POST_NOTIFICATIONS)
             requestPostNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             // Granted at the permission level but blocked in settings (or pre-13): open app notification settings.

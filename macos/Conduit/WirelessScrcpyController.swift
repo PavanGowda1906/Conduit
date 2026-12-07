@@ -158,14 +158,24 @@ final class WirelessScrcpyController: ObservableObject {
 
     func attach(_ newClient: ConduitClient) {
         if client !== newClient, bridgeSerial != nil {
-            // The old client's bridge dies with it; drop the adb entry it leaves behind.
-            Task { await teardownBridge() }
+            // The old client's bridge dies with it; drop the adb entry it leaves behind. Stop
+            // only the old client's proxy, never the new one's (F-25).
+            let old = client
+            Task { await teardownBridge(owner: old) }
         }
         subscription?.cancel()
         client = newClient
         subscription = newClient.subscribeAdbBridge(listener: Listener { [weak self] info in
             Task { @MainActor in self?.received(info) }
         })
+    }
+
+    /// The client was shut down (R-01): its bridge is gone with it. `bridgeSerial` stays set so
+    /// the next `attach` (or `forgetPairing`) still removes the adb entry it left behind.
+    func detach() {
+        subscription?.cancel()
+        subscription = nil
+        client = nil
     }
 
     /// Tunnel state from `TunnelModel`: `wifiHost` is nil unless the route is Wi-Fi/LAN.
@@ -274,7 +284,8 @@ final class WirelessScrcpyController: ObservableObject {
 
     /// Unpair on the Mac: drop the bridge and forget what was armed.
     func forgetPairing() {
-        Task { await teardownBridge() }
+        let owner = client
+        Task { await teardownBridge(owner: owner) }
         armedSerialNo = nil
         armedPort = nil
         info = AdbBridgeInfo(supported: false, enabled: false, armedPort: nil)
@@ -310,7 +321,8 @@ final class WirelessScrcpyController: ObservableObject {
             && info.enabled && info.armedPort != nil && armedSerialNo != nil
         if bridgeSerial != nil {
             if !wanted || wifiHost != connectedHost {
-                Task { await teardownBridge(); reconcile() }
+                // teardownBridge holds `busy` and re-runs reconcile when it is done (F-25).
+                Task { await teardownBridge() }
             }
             return
         }
@@ -361,20 +373,37 @@ final class WirelessScrcpyController: ObservableObject {
     }
 
     /// `adb disconnect` first so adb never keeps an offline localhost entry, then stop the proxy.
-    private func teardownBridge() async {
+    ///
+    /// F-25: the teardown holds `busy = .disarming` (unless the caller's operation already holds
+    /// it), so no `update()` can start a new bridge while `adb disconnect` runs, and it stops the
+    /// proxy of the client it started with (`owner`), never one a reconnect created meanwhile.
+    /// When it claimed `busy` it re-runs `reconcile()` afterwards, so a change that arrived during
+    /// the teardown is acted on.
+    private func teardownBridge(owner: ConduitClient?? = nil) async {
+        let owner: ConduitClient? = owner ?? client
         guard let serial = bridgeSerial else {
-            client?.stopAdbBridge()
+            owner?.stopAdbBridge()
             return
         }
+        let claimed = BusyClaim.claim(&busy, as: .disarming)
         bridgeSerial = nil
         connectedHost = nil
         AdbTarget.shared.bridgeSerial = nil
         // Stop the clipboard agent first, so it never outlives the adb device it runs on.
-        try? client?.setAdbBridgeSerial(serial: nil)
+        try? owner?.setAdbBridgeSerial(serial: nil)
         onChange?()
         _ = await AdbRunner.run(["disconnect", serial], timeout: 5)
-        client?.stopAdbBridge()
-        Self.lastBridgeSerial = nil
+        // A bridge that came up meanwhile on the current client is not ours to stop; an old
+        // client's proxy always is.
+        if owner !== client || bridgeSerial == nil {
+            owner?.stopAdbBridge()
+            if Self.lastBridgeSerial == serial { Self.lastBridgeSerial = nil }
+        }
+        if claimed {
+            busy = nil
+            onChange?()
+            reconcile()
+        }
     }
 
     // MARK: Bridge health

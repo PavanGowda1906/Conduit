@@ -188,6 +188,9 @@ private final class DnssdServiceResolver: @unchecked Sendable {
     private var resolvedCandidates: [LanEndpointHelpers.EndpointCandidate] = []
     private var resolvedPort: UInt16 = 0
     private var finished = false
+    /// +1 on `self` while any DNS-SD ref can still call back (F-05). Taken before the first
+    /// `DNSServiceResolve`, released once in `teardown`, after every ref is deallocated.
+    private var callbackContext = RetainedCallbackContext<DnssdServiceResolver>()
 
     init(
         service: ServiceIdentity,
@@ -209,16 +212,27 @@ private final class DnssdServiceResolver: @unchecked Sendable {
         }
     }
 
+    /// Captures `self` strongly: the caller drops its reference right after, and teardown must
+    /// run regardless (F-05).
     func cancel() {
-        queue.async { [weak self] in
-            self?.teardown(emit: false)
+        queue.async {
+            self.teardown(emit: false)
         }
+    }
+
+    deinit {
+        // Normally teardown already ran (the retained context keeps `self` alive until then).
+        // This only covers a resolver that never started; free whatever is left, synchronously.
+        resolveSource?.cancel()
+        if let ref = resolveRef { DNSServiceRefDeallocate(ref) }
+        addrSources.forEach { $0.cancel() }
+        addrRefs.forEach { DNSServiceRefDeallocate($0) }
     }
 
     private func startOnQueue() {
         guard !finished else { return }
         var ref: DNSServiceRef?
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        let context = callbackContext.retain(self)
         let err = service.name.withCString { cName in
             service.type.withCString { cType in
                 service.domain.withCString { cDom in
@@ -282,6 +296,9 @@ private final class DnssdServiceResolver: @unchecked Sendable {
         } else {
             finished = true
         }
+        // Every ref is gone, so no callback can arrive any more: drop the context's retain last.
+        // A callback that called teardown still holds its own reference until it returns.
+        callbackContext.release()
     }
 
     private func handleResolved(
@@ -312,7 +329,10 @@ private final class DnssdServiceResolver: @unchecked Sendable {
         resolvedPort = port
 
         var addrRef: DNSServiceRef?
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        guard let context = callbackContext.pointer else {
+            teardown(emit: true)
+            return
+        }
         let proto = DNSServiceProtocol(kDNSServiceProtocol_IPv4 | kDNSServiceProtocol_IPv6)
         let err = hostTarget.withCString { cHost in
             DNSServiceGetAddrInfo(
@@ -325,7 +345,12 @@ private final class DnssdServiceResolver: @unchecked Sendable {
                 context
             )
         }
-        guard err == kDNSServiceErr_NoError, let activeAddr = addrRef, let src = attachReadSource(for: activeAddr) else {
+        guard err == kDNSServiceErr_NoError, let activeAddr = addrRef else {
+            teardown(emit: true)
+            return
+        }
+        guard let src = attachReadSource(for: activeAddr) else {
+            DNSServiceRefDeallocate(activeAddr)
             teardown(emit: true)
             return
         }
@@ -493,6 +518,13 @@ final class LanDiscoveryController: ObservableObject {
 
     func attach(_ client: ConduitClient) {
         self.client = client
+    }
+
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        lanStatusTask?.cancel()
+        lanStatusTask = nil
+        client = nil
     }
 
     /// Asks `sys.lan` as soon as the tunnel is up (normally over USB), then every 30 s while it

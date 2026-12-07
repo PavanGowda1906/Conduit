@@ -142,4 +142,39 @@ class SecureKeyStoreTest {
         assertNull(store.load())
         Arrays.fill(key, 0)
     }
+    /** R-51: the lock is process-wide, so a wipe() on another instance waits for a save() in progress. */
+    @Test
+    fun saveAndWipeOnSeparateInstancesSerialize() {
+        val inEncrypt = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val blocking = object : KeystoreAead {
+            override fun encrypt(plaintext: ByteArray): ByteArray {
+                inEncrypt.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                return aead.encrypt(plaintext)
+            }
+            override fun decrypt(blob: ByteArray): ByteArray = aead.decrypt(blob)
+            override fun deleteKey() = aead.deleteKey()
+        }
+        val saver = SecureKeyStore(dir, blocking)
+        val wiper = SecureKeyStore(dir, aead)
+        val key = ByteArray(32) { 0x42 }
+        val saveThread = Thread { saver.save(key, "peer-a", null) }.apply { start() }
+        assertTrue(inEncrypt.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+        val wipeDone = java.util.concurrent.CountDownLatch(1)
+        Thread { wiper.wipe(); wipeDone.countDown() }.apply { start() }
+        // While save() holds the lock inside encrypt, the other instance's wipe() must not run.
+        assertFalse(wipeDone.await(300, java.util.concurrent.TimeUnit.MILLISECONDS))
+        assertEquals(0, aead.deleteCount)
+
+        release.countDown()
+        saveThread.join(5_000)
+        assertTrue(wipeDone.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        // Wipe ran after the save finished: nothing half-written or undecryptable is left behind.
+        assertFalse(File(dir, SecureKeyStore.ENCRYPTED_FILE_NAME).exists())
+        assertFalse(File(dir, "${SecureKeyStore.ENCRYPTED_FILE_NAME}.tmp").exists())
+        assertNull(wiper.load())
+        Arrays.fill(key, 0)
+    }
 }

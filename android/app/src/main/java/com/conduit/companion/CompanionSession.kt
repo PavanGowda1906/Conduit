@@ -179,6 +179,16 @@ class CompanionSession(
         runCatching { vfs.close() }
     }
 
+    /**
+     * close() may have run while a start was in flight, after its own sessionClosed calls: stop
+     * what the start just installed so no stream or observer outlives this session (F-16).
+     */
+    private fun stopStreamsIfClosed() {
+        if (!closed) return
+        runCatching { media.sessionClosed(this) }
+        runCatching { handoff.sessionClosed(this) }
+    }
+
     private fun rpcLoop() {
         while (!closed) {
             val frame = try {
@@ -190,6 +200,11 @@ class CompanionSession(
                 handleRpc(frame)
             } catch (_: IOException) {
                 close()
+                return
+            } catch (_: InterruptedException) {
+                // close() interrupts this worker; a blocking call (e.g. a mirror tap's dispatch)
+                // must end the loop, not escape the thread and kill the process (F-15).
+                Thread.currentThread().interrupt()
                 return
             }
         }
@@ -266,7 +281,11 @@ class CompanionSession(
     private fun dispatchDevice(req: Rpc.Request): Reply {
         val b = req.body
         return when (req.method) {
-            MediaWire.METHOD_CAMERA_START -> Reply(Rpc.STATUS_OK, media.cameraStart(this, MediaWire.decodeCameraConfig(b), this))
+            MediaWire.METHOD_CAMERA_START -> {
+                val reply = media.cameraStart(this, MediaWire.decodeCameraConfig(b), this)
+                stopStreamsIfClosed()
+                Reply(Rpc.STATUS_OK, reply)
+            }
             MediaWire.METHOD_CAMERA_UPDATE -> {
                 media.cameraUpdate(this, MediaWire.decodeCameraUpdate(b))
                 Reply(Rpc.STATUS_OK)
@@ -276,7 +295,11 @@ class CompanionSession(
                 media.cameraStop(this)
                 Reply(Rpc.STATUS_OK)
             }
-            MediaWire.METHOD_MIRROR_START -> Reply(Rpc.STATUS_OK, media.mirrorStart(this, MediaWire.decodeMirrorConfig(b), this))
+            MediaWire.METHOD_MIRROR_START -> {
+                val reply = media.mirrorStart(this, MediaWire.decodeMirrorConfig(b), this)
+                stopStreamsIfClosed()
+                Reply(Rpc.STATUS_OK, reply)
+            }
             MediaWire.METHOD_MIRROR_STOP -> {
                 if (b.isNotEmpty()) throw ProtocolException("unexpected body")
                 media.mirrorStop(this)
@@ -308,6 +331,7 @@ class CompanionSession(
             HandoffCodec.METHOD_SET_SCREENSHOT_WATCH -> {
                 val enabled = HandoffCodec.decodeWatchRequest(b)
                 handoff.setScreenshotWatch(this, enabled)
+                if (enabled) stopStreamsIfClosed()
                 Reply(Rpc.STATUS_OK)
             }
             DeviceCodec.METHOD_CLIP_SET_TEXT -> {

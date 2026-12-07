@@ -96,6 +96,15 @@ final class NotificationStore {
         })
     }
 
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        subscription?.cancel()
+        subscription = nil
+        client = nil
+        // The rows stay visible but are no longer live (as in `attach`).
+        if !active.isEmpty { markStale(.disconnected) }
+    }
+
     var statusLine: String {
         if let line = health.statusLine(at: Date()) { return line }
         switch listenerBound {

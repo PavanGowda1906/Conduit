@@ -74,6 +74,13 @@ final class ClipboardController {
         })
     }
 
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        subscription?.cancel()
+        subscription = nil
+        client = nil
+    }
+
     func connectionChanged(active: Bool) {
         // onChange also fires for latency and error-text updates; only a real session start may
         // mark the pasteboard as handled, or a copy made just before the update is dropped (R-04).

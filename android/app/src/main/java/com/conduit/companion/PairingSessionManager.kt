@@ -80,12 +80,19 @@ object PairingSessionManager {
                     val server = PairingServer(
                         deviceName = modelName,
                         onPersist = { creds ->
-                            SecureKeyStore(appCtx.filesDir).save(
-                                sessionKey = creds.sessionKey,
-                                peerId = creds.peerId,
-                                deviceName = creds.deviceName,
+                            persistCodePairing(
+                                save = {
+                                    SecureKeyStore(appCtx.filesDir).save(
+                                        sessionKey = creds.sessionKey,
+                                        peerId = creds.peerId,
+                                        deviceName = creds.deviceName,
+                                    )
+                                },
+                                revoke = { CompanionService.onCredentialsSaved(appCtx) },
+                                reload = {
+                                    CompanionService.start(appCtx, reloadWireless = true, credentialsChanged = true)
+                                },
                             )
-                            CompanionService.disconnectActiveSession()
                             synchronized(lock) {
                                 cachedPeerId = creds.peerId
                                 cachedDeviceName = creds.deviceName
@@ -112,6 +119,18 @@ object PairingSessionManager {
             }
             onStateChanged()
         }
+    }
+
+    /**
+     * F-10: code pairing runs the same credentials-changed path as QR pairing. Save, then revoke
+     * sessions and handshakes on the old key (and the ADB bridge) right away, then ask the service
+     * to clear its guard and rebind. A refused service start (app in the background) must not fail
+     * a pairing that is already saved; the revoke has run by then.
+     */
+    internal fun persistCodePairing(save: () -> Unit, revoke: () -> Unit, reload: () -> Unit) {
+        save()
+        revoke()
+        runCatching { reload() }
     }
 
     fun cancel() {

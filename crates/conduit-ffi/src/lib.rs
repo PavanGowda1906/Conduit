@@ -432,6 +432,8 @@ pub struct ConduitClient {
     pub(crate) adb_bridge: Mutex<Option<conduit_transport::BridgeHandle>>,
     /// `adb track-devices` watcher; stopped with the client or by `stop_usb_watch`.
     usb_watch: Option<conduit_transport::UsbWatch>,
+    /// Set by `shutdown()`, which runs once; later RPCs fail with `NotConnected`.
+    shut_down: AtomicBool,
 }
 
 #[uniffi::export]
@@ -494,6 +496,7 @@ impl ConduitClient {
             webdav: Mutex::new(None),
             adb_bridge: Mutex::new(None),
             usb_watch,
+            shut_down: AtomicBool::new(false),
         }))
     }
 
@@ -540,6 +543,20 @@ impl ConduitClient {
 
     /// Kills the `adb track-devices` watcher now (synchronous: call it while the app quits, when
     /// async cleanup no longer runs). USB presence then stays at its last value.
+    /// Releases everything the client runs, now, instead of when the last reference drops (R-01):
+    /// stops the USB watcher, the WebDAV server and the ADB bridge and ends the tunnel. Idempotent.
+    /// The runtime threads themselves end in `Drop`.
+    pub fn shutdown(&self) {
+        if self.shut_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.stop_all();
+    }
+
+    pub fn is_shut_down(&self) -> bool {
+        self.shut_down.load(Ordering::SeqCst)
+    }
+
     pub fn stop_usb_watch(&self) {
         if let Some(w) = &self.usb_watch {
             w.stop();
@@ -559,7 +576,7 @@ impl ConduitClient {
     /// Streams USB presence (current value first) until cancelled or the client is dropped.
     pub fn subscribe_usb_presence(&self, listener: Arc<dyn UsbPresenceListener>) -> Arc<StateSubscription> {
         let mut rx = self.handle.subscribe_usb_presence();
-        let task = match &self.runtime {
+        let task = match self.runtime() {
             Some(rt) => rt.spawn(async move {
                 let first = UsbPhonePresence::from(&*rx.borrow_and_update());
                 listener.on_usb_presence(first);
@@ -576,7 +593,7 @@ impl ConduitClient {
     /// Streams state changes to `listener` until cancelled or the client is dropped.
     pub fn subscribe_state(&self, listener: Arc<dyn StateListener>) -> Arc<StateSubscription> {
         let mut rx = self.handle.subscribe_state();
-        let task = match &self.runtime {
+        let task = match self.runtime() {
             Some(rt) => rt.spawn(async move {
                 let first = *rx.borrow_and_update();
                 listener.on_state(first.into());
@@ -622,7 +639,7 @@ impl ConduitClient {
 
     pub fn subscribe_route(&self, listener: Arc<dyn RouteListener>) -> Arc<RouteSubscription> {
         let mut rx = self.handle.subscribe_route();
-        let task = match &self.runtime {
+        let task = match self.runtime() {
             Some(rt) => rt.spawn(async move {
                 let first = rx.borrow_and_update().clone();
                 listener.on_route(first.into());
@@ -668,7 +685,7 @@ impl ConduitClient {
             };
             listener.on_event(out);
         });
-        let task = match &self.runtime {
+        let task = match self.runtime() {
             Some(rt) => rt.spawn(feed),
             None => tokio::spawn(async {}),
         };
@@ -732,13 +749,13 @@ impl ConduitClient {
     }
 
     pub(crate) fn runtime(&self) -> Option<&Runtime> {
+        // Stays available after `shutdown()`: subscriptions fall back to `tokio::spawn`, which
+        // panics outside a runtime, and RPCs already fail with `NotConnected` once the tunnel ends.
         self.runtime.as_ref()
     }
-}
 
-impl Drop for ConduitClient {
-    fn drop(&mut self) {
-        if let Some(w) = self.usb_watch.take() {
+    fn stop_all(&self) {
+        if let Some(w) = &self.usb_watch {
             w.stop();
         }
         if let Ok(mut w) = self.webdav.lock() {
@@ -748,6 +765,13 @@ impl Drop for ConduitClient {
         if let Ok(mut b) = self.adb_bridge.lock() {
             b.take();
         }
+        self.handle.disconnect();
+    }
+}
+
+impl Drop for ConduitClient {
+    fn drop(&mut self) {
+        self.stop_all();
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_background();
         }
@@ -757,6 +781,24 @@ impl Drop for ConduitClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_is_idempotent_and_refuses_later_calls() {
+        let client = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
+        assert!(!client.is_shut_down());
+        assert!(client.runtime().is_some());
+        client.shutdown();
+        client.shutdown();
+        assert!(client.is_shut_down());
+        // Subscribing after shutdown must not panic (the runtime is still there for no-op tasks).
+        let sub = client.subscribe_state(Arc::new(NoopState));
+        sub.cancel();
+    }
+
+    struct NoopState;
+    impl StateListener for NoopState {
+        fn on_state(&self, _state: ConnState) {}
+    }
 
     #[test]
     fn rejects_short_secret() {

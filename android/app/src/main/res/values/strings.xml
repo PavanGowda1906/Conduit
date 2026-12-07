@@ -36,6 +36,15 @@
     <string name="qr_pair_connecting">Verifying Mac identity and deriving encrypted key…</string>
     <string name="qr_pair_success">Paired with %1$s and enabled encrypted Wi-Fi.</string>
     <string name="qr_pair_failed">Pairing failed: %1$s</string>
+    <string name="qr_pair_try_again">Try again</string>
+    <string name="qr_pair_replace_title">Replace the current pairing?</string>
+    <string name="qr_pair_replace_text">This phone is already paired with a Mac. Pairing with this code removes that pairing, and the old Mac can no longer connect.</string>
+    <string name="qr_pair_replace_confirm">Replace</string>
+    <string name="qr_pair_replace_cancel">Keep current</string>
+    <string name="qr_pair_replace_kept">Kept your current pairing. Nothing was changed.</string>
+    <string name="permission_settings_camera">Camera is blocked for Conduit. Turn it on in App info › Permissions.</string>
+    <string name="permission_settings_notifications">Notifications are blocked for Conduit. Turn them on in App info › Notifications.</string>
+    <string name="permission_settings_phone">Phone access is blocked for Conduit. Turn it on in App info › Permissions to use Call awareness.</string>
     <string name="handoff_channel_name">Handoff from Mac</string>
     <string name="handoff_link_title">Open link from your Mac</string>
     <string name="handoff_file_title">File from your Mac</string>

@@ -43,6 +43,18 @@ import java.util.concurrent.atomic.AtomicInteger
 class CompanionService : Service() {
     private val random = SecureRandom()
     private val accessGuard = LanAccessGuard()
+    /** Loopback is exempt from [accessGuard]'s slots (it carries USB), so it has its own cap (F-07). */
+    private val loopbackLimiter = HandshakeLimiter()
+    /** One Keystore decrypt per admission epoch, not per connection (F-07). */
+    private val secretCache = SecretCache {
+        SecureKeyStore(filesDir).load()?.let { creds ->
+            try {
+                creds.sessionKey.copyOf()
+            } finally {
+                creds.wipe()
+            }
+        }
+    }
     private var nsdAdvertiser: NsdAdvertiser? = null
 
     @Volatile
@@ -224,7 +236,11 @@ class CompanionService : Service() {
         val type = foregroundTypes()
         if (intent?.action == ACTION_STOP_RING) telemetryBridge?.ring?.stop()
         // startForegroundService() requires startForeground() before any stop, even when refusing.
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+        // A sticky restart from the background can be refused (F-29): stop cleanly instead of crashing.
+        if (!ForegroundStart.attempt { ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type) }) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val userStart = intent?.getBooleanExtra(EXTRA_USER_START, false) == true
         if (userStart) {
             setUserDisabled(this, false)
@@ -242,8 +258,10 @@ class CompanionService : Service() {
             if (intent.getBooleanExtra(EXTRA_CREDENTIALS_CHANGED, false)) {
                 accessGuard.clear()
                 // Detach now so only the stale session is closed; close() can wait on an
-                // in-flight write, so it never runs on the main thread.
-                val stale = detachActiveSession()
+                // in-flight write, so it never runs on the main thread. Revoking also refuses any
+                // handshake that started with the previous key (R-50).
+                val stale = revokeAndDetach()
+                secretCache.wipe()
                 Thread({
                     stale?.close()
                     // A new pairing never inherits the previous one's bridge switch or port.
@@ -270,7 +288,8 @@ class CompanionService : Service() {
         nsdAdvertiser = null
         accessGuard.clear()
         runCatching { serverSocket?.close() }
-        disconnectActiveSession()
+        revokeAndDetach()?.close()
+        secretCache.wipe()
         // Settings are kept; the sessions cannot outlive the service.
         bridgeInstance?.closeAllSessions()
         bridgeInstance = null
@@ -339,9 +358,8 @@ class CompanionService : Service() {
     @Synchronized
     private fun startServerIfNeeded() {
         if (acceptThread?.isAlive == true) return
+        // No key read here: the accept loop's first load also migrates a legacy session.key (R-51).
         val keyStore = SecureKeyStore(filesDir)
-        // Trigger legacy plaintext session.key migration eagerly on service startup if present.
-        keyStore.load()?.wipe()
         cachedAppVersion = appVersion()
         acceptThread = Thread({ acceptLoop(keyStore) }, "conduit-accept").also {
             it.isDaemon = true
@@ -405,6 +423,11 @@ class CompanionService : Service() {
                         runCatching { client.close() }
                         continue
                     }
+                    if (admit == LanAccessGuard.AdmitResult.LOOPBACK && !loopbackLimiter.tryAcquire()) {
+                        // Too many unauthenticated loopback handshakes at once (F-07).
+                        runCatching { client.close() }
+                        continue
+                    }
                     if (paused) {
                         // Disconnected from the phone: answer the Mac's reconnects with "paused"
                         // (it waits quietly instead of asking to re-pair) until Reconnect. Admitted
@@ -413,7 +436,7 @@ class CompanionService : Service() {
                             try {
                                 refusePaused(client)
                             } finally {
-                                accessGuard.releaseUnauthSlot(admit)
+                                releaseAdmission(admit)
                             }
                         }, "conduit-paused").apply {
                             isDaemon = true
@@ -421,7 +444,7 @@ class CompanionService : Service() {
                         }
                         continue
                     }
-                    Thread({ serve(client, keyStore, remoteAddr, admit) }, "conduit-session").apply {
+                    Thread({ serve(client, remoteAddr, admit) }, "conduit-session").apply {
                         isDaemon = true
                         start()
                     }
@@ -437,15 +460,20 @@ class CompanionService : Service() {
         nsdAdvertiser?.stop()
     }
 
+    /** Gives back the unauthenticated slot [admit] took: the LAN guard's or the loopback cap's. */
+    private fun releaseAdmission(admit: LanAccessGuard.AdmitResult) {
+        if (admit == LanAccessGuard.AdmitResult.LOOPBACK) {
+            loopbackLimiter.release()
+        } else {
+            accessGuard.releaseUnauthSlot(admit)
+        }
+    }
+
     private fun refusePaused(socket: Socket) {
         try {
             socket.soTimeout = PRE_AUTH_TIMEOUT_MS
-            val hello = ProtocolCodec.readFrame(socket.getInputStream())
-            if (hello.kind == FrameKind.AuthHello) {
-                ProtocolCodec.writeFrame(socket.getOutputStream(), Auth.errFrame(Auth.ERR_PAUSED))
-            }
+            PreAuthRefusal.answerPaused(socket.getInputStream(), socket.getOutputStream())
         } catch (_: IOException) {
-        } catch (_: ProtocolException) {
         } finally {
             runCatching { socket.close() }
         }
@@ -453,25 +481,25 @@ class CompanionService : Service() {
 
     private fun serve(
         socket: Socket,
-        keyStore: SecureKeyStore,
         remoteAddr: InetAddress?,
         admit: LanAccessGuard.AdmitResult,
     ) {
         val slotReleased = AtomicBoolean(false)
         fun releaseSlotOnce() {
             if (slotReleased.compareAndSet(false, true)) {
-                accessGuard.releaseUnauthSlot(admit)
+                releaseAdmission(admit)
             }
         }
 
-        val creds = keyStore.load()
-        if (creds == null) {
+        // The admission token is taken before the key is read (R-50): a revoke after this point
+        // makes the session uninstallable even if its handshake succeeds.
+        val token = admission.token()
+        val secret = secretCache.copyFor(token)
+        if (secret == null) {
             releaseSlotOnce()
             runCatching { socket.close() }
             return
         }
-        val secret = creds.sessionKey.copyOf()
-        creds.wipe()
 
         val isLanSocket = admit == LanAccessGuard.AdmitResult.LAN_PERMIT
         var authCompleted = false
@@ -489,8 +517,8 @@ class CompanionService : Service() {
             accessGuard.recordSuccess(remoteAddr)
             runCatching { socket.soTimeout = READ_TIMEOUT_MS }
             when (auth.role) {
-                SessionRole.Control -> serveControl(auth.aead, input, output, isLanSocket)
-                SessionRole.AdbBridge -> serveBridge(auth.aead, input, output)
+                SessionRole.Control -> serveControl(auth.aead, input, output, isLanSocket, token)
+                SessionRole.AdbBridge -> serveBridge(auth.aead, input, output, token)
             }
         } catch (_: SocketTimeoutException) {
             if (!authCompleted && running) {
@@ -516,7 +544,17 @@ class CompanionService : Service() {
     }
 
     /** The one live Control session; a newer one replaces it once authenticated. */
-    private fun serveControl(aead: AeadSession, input: java.io.InputStream, output: java.io.OutputStream, isLan: Boolean) {
+    private fun serveControl(
+        aead: AeadSession,
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+        isLan: Boolean,
+        token: Int,
+    ) {
+        if (!isAdmitted(token)) {
+            aead.close()
+            return
+        }
         val session = CompanionSession(
             // Already authenticated by SessionAuth; the session never sees the secret.
             secret = ByteArray(0),
@@ -524,7 +562,8 @@ class CompanionService : Service() {
             output = output,
             helloBody = ByteArray(0),
             nonce = { ByteArray(0) },
-            onAuthenticated = { next -> swapSession(next, isLan) },
+            // Refused (and closed) when Unpair, Pause, a new pairing or a stop came in meanwhile.
+            onAuthenticated = { next -> if (!swapSession(next, isLan, token)) next.close() },
             backend = NotificationRelayService.backend(this),
             vfs = AndroidVfsBackend.create(this),
             device = deviceBackend,
@@ -550,9 +589,9 @@ class CompanionService : Service() {
      * An ADB bridge session. It runs alongside the Control session and never touches
      * [swapSession], so opening the bridge cannot disconnect the Mac's control tunnel.
      */
-    private fun serveBridge(aead: AeadSession, input: java.io.InputStream, output: java.io.OutputStream) {
+    private fun serveBridge(aead: AeadSession, input: java.io.InputStream, output: java.io.OutputStream, token: Int) {
         val controller = bridgeInstance
-        if (controller == null) {
+        if (controller == null || !isAdmitted(token)) {
             aead.close()
             return
         }
@@ -566,6 +605,9 @@ class CompanionService : Service() {
         )
         controller.register(session)
         try {
+            // A revoke that landed between the check above and register() has already drained the
+            // controller, so check again rather than hold sessionLock across register (R-50).
+            if (!isAdmitted(token)) return
             session.run()
         } finally {
             session.close()
@@ -666,12 +708,19 @@ class CompanionService : Service() {
         if (disconnectLanSessions) {
             disconnectLanSession()
         }
+        secretCache.wipe()
         bindGeneration.incrementAndGet()
         runCatching { serverSocket?.close() }
     }
 
-    private fun swapSession(next: CompanionSession, isLan: Boolean) {
+    /** Whether a session holding admission [token] may still be served (R-50). */
+    private fun isAdmitted(token: Int): Boolean =
+        synchronized(sessionLock) { admission.mayInstall(token, paused, running) }
+
+    /** Installs [next] unless its admission [token] was revoked meanwhile; false means refused. */
+    private fun swapSession(next: CompanionSession, isLan: Boolean, token: Int): Boolean {
         val prev = synchronized(sessionLock) {
+            if (!admission.mayInstall(token, paused, running)) return false
             val p = currentSession
             currentSession = next
             currentSessionIsLan = isLan
@@ -679,6 +728,7 @@ class CompanionService : Service() {
             p
         }
         if (prev !== next) prev?.close()
+        return true
     }
 
     private fun clearSession(s: CompanionSession) {
@@ -784,6 +834,9 @@ class CompanionService : Service() {
 
         private val sessionLock = Any()
 
+        /** Admission epoch, bumped under [sessionLock] by every revoking action (R-50). */
+        private val admission = AdmissionGate()
+
         @Volatile
         private var activeInstance: CompanionService? = null
 
@@ -843,8 +896,10 @@ class CompanionService : Service() {
             pausedLoaded = true
             prefs(context).edit().putBoolean(KEY_PAUSED, value).apply()
             if (value) {
+                // Flag first, then revoke: a handshake in flight can no longer install (R-50).
+                val stale = revokeAndDetach()
                 Thread({
-                    disconnectActiveSession()
+                    stale?.close()
                     // Pause stops every connection from this Mac, bridge included.
                     bridgeInstance?.closeAllSessions()
                 }, "conduit-pause").apply {
@@ -962,17 +1017,34 @@ class CompanionService : Service() {
             return session.pushShare(event)
         }
 
-        /** Drops any active tunnel session immediately (e.g. after key rotation or unpair). */
-        fun disconnectActiveSession() {
-            detachActiveSession()?.close()
+        /**
+         * Revokes every admission token handed out so far and detaches the live session, in one
+         * [sessionLock] block. The caller closes the returned session off the main thread.
+         */
+        private fun revokeAndDetach(): CompanionSession? = synchronized(sessionLock) {
+            admission.revoke()
+            detachLocked()
         }
 
-        private fun detachActiveSession(): CompanionSession? = synchronized(sessionLock) {
+        private fun detachLocked(): CompanionSession? {
             val p = currentSession
             currentSession = null
             currentSessionIsLan = false
             currentSessionRouteIsLan = false
-            p
+            return p
+        }
+
+        /**
+         * Call right after new pairing credentials are saved (QR or code), off the main thread:
+         * sessions and handshakes keyed to the previous secret are revoked at once, before the
+         * reload intent reaches the service (which may be refused from the background).
+         */
+        fun onCredentialsSaved(context: Context) {
+            val stale = revokeAndDetach()
+            activeInstance?.secretCache?.wipe()
+            stale?.close()
+            // A new pairing never inherits the previous one's bridge switch or port.
+            revokeAdbBridge(context)
         }
 
         private fun disconnectLanSession() {
@@ -994,9 +1066,14 @@ class CompanionService : Service() {
          */
         fun unpair(context: Context) {
             PairingSessionManager.cancel()
-            disconnectActiveSession()
-            revokeAdbBridge(context)
+            // Key first, then revoke (R-50): a connection that takes a fresh token after this can
+            // only read the wiped store, and any older token is refused at install time.
             SecureKeyStore(context.filesDir).wipe()
+            val stale = revokeAndDetach()
+            activeInstance?.secretCache?.wipe()
+            // Loopback (USB) sessions included: revokeAndDetach does not filter by route.
+            stale?.close()
+            revokeAdbBridge(context)
             activeInstance?.let { instance ->
                 instance.nsdAdvertiser?.stop()
                 instance.accessGuard.clear()

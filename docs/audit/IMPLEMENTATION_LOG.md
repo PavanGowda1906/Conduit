@@ -26,7 +26,7 @@ All four gates passed. Universal release FFI (`scripts/build-rust-ffi.sh`, no `-
 | Measure | Value |
 |---|---|
 | Rust tests (`cargo test --workspace`) | 354 passed, 0 failed |
-| Swift tests (`swift test`) | 216 Swift Testing + 27 XCTest |
+| Swift tests (`swift test`) | 216 Swift Testing + 50 XCTest |
 | Android unit tests (`testDebugUnitTest`) | 319 |
 | `app-optimized.apk` | 5,054,640 B |
 | `macos/Libs/libconduit_ffi.a` (universal, static) | 195,428,136 B |
@@ -57,8 +57,49 @@ phone never sets the alerting bit, so the identical re-post fix needs the new AP
 | Measure | Value |
 |---|---|
 | Rust tests | 363 |
-| Swift tests | 217 Swift Testing + 27 XCTest |
+| Swift tests | 217 Swift Testing + 50 XCTest |
 | Android unit tests | 322 |
 | `app-optimized.apk` | 5,054,640 B |
 | `libconduit_ffi.a` | 195,508,376 B |
+| `ShellContext` in `usage.txt` | 0 |
+
+### Batch 2: pairing and lifecycle
+
+Batch 1 commit: `439b148`. Gate attempts: 1 (passed first time). XCTest totals are the `Executed N tests`
+line for the whole run; the Batch 1 entry first said 27 (a per-suite line) and was corrected to 50.
+
+| Item | Change | Tests |
+|---|---|---|
+| F-02 | Last LAN host moved from the Keychain payload to UserDefaults, keyed by the paired peer id; old payloads that still carry a host are migrated once and never written back; save / unpair / migration share one lock; unpair clears the host | `PairingSecretPayloadTests`, `LastLanHostStoreTests` (throwaway defaults suite, no Keychain) |
+| F-01 (scoped) | Mac: the QR result is saved only after the generation / cancel check; an existing pairing asks before a new QR is shown; first pairing has no extra click; no SAS "codes match" step. Phone: an existing pairing shows a "Replace the current pairing?" card before contacting the Mac; Keep current leaves the stored key byte-identical | `QrPairingPolicyTests`, `PairingTransactionTest` |
+| F-10 | Code pairing runs the full credentials-changed path (`CompanionService.start(..., reloadWireless = true, credentialsChanged = true)`) | `PairingTransactionTest` (order, refused start) |
+| R-50 | `AdmissionGate` epoch bumped by unpair, pause, new credentials and service stop; a handshake that started under an older epoch is closed, not installed (control and bridge sessions); unpair wipes the key first and closes USB sessions too | `AdmissionGateTest` |
+| R-51 | Process-wide `SecureKeyStore` lock; redundant main-thread key read at service start removed | `saveAndWipeOnSeparateInstancesSerialize` |
+| R-70 | A failed or declined QR payload is not resubmitted until a different code, "Try again" or manual entry | `QrSubmitGateTest` |
+| R-71 | Camera, notifications, call awareness and the QR camera button route to App info after a permanent denial (only when the permission was asked before) | `QrSubmitGateTest` (routing cases) |
+| R-01 | New FFI `ConduitClient.shutdown()` (idempotent: USB watcher, WebDAV, ADB bridge, tunnel) also run from `Drop`; `TunnelModel.resetClient()` calls it and fires `onClientDestroyed`; all 14 stores with `attach` gained `detach()`, registered in pairs in `AppDelegate` | `shutdown_is_idempotent_and_refuses_later_calls` (also subscribes after shutdown without panicking), `ClientAttachmentsTests` |
+| F-05 | Bonjour resolver: `cancel()` holds a strong reference, the C callback context is retained and released exactly once, `deinit` frees leftovers | `RetainedCallbackContextTests` |
+| F-06 | Paused path reads the hello with the 256-byte handshake cap | `AdmissionGateTest` (oversize, 9 MiB header) |
+| F-07 | At most 4 unauthenticated loopback handshakes; the key is decrypted once per admission epoch and the cache is zeroed on rebind, unpair and stop | `AdmissionGateTest` |
+| F-14 | ADB bridge handshake bounded by `connect_timeout` | `silent_peer_handshake_times_out` |
+| F-15 | `InterruptedException` caught on the RPC worker and in the accessibility dispatch | `SessionLifetimeTest` |
+| F-16 | Camera start, mirror start and screenshot watch re-check a closed session and stop the stream | `SessionLifetimeTest` |
+| F-23 | Unpair awaits the async `MountManager.unmountForUnpair()`; blocking `unmountAll()` is termination-only; a second Unpair or a QR start during teardown is refused | build only (no pure logic to extract) |
+| F-24 | Per-start token in `WirelessMediaController`: a stale failure is ignored; a late success or state push while idle sends a stop | `StreamStartGateTests` |
+| F-25 | Bridge teardown holds `busy = .disarming`, stops only its own bridge, then reconciles | `BusyClaimTests` |
+| F-26 | Dismissing a toast always hides that toast; `finishReceive` bails out when its toast was replaced | `ToastSlotTests` |
+| F-29 | A refused `startForeground` on a sticky restart stops the service (`START_NOT_STICKY`) | `SessionLifetimeTest` (ForegroundStart case) |
+| F-33 | `pc-mode-probe.sh` refuses `:5555`, mDNS and non-bridge `host:port` serials, requires a `usb:` + `model:` row and `pm path com.conduit.companion` | `bash -n` only (shell, no harness) |
+| F-34 | Probe cleanup ignores a second Ctrl-C, writes start values to `$OUT` before the first change, prints exact recovery commands on a failed read-back, tracks the launcher-check scrcpy pid | `bash -n` only |
+
+Not done by design (scope): F-01 steps 3-4 (hold the key until "codes match", keep the old key until the first
+handshake). Not verified on the phone: the new replace card, permission routing and the admission epoch.
+
+| Measure | Value |
+|---|---|
+| Rust tests | 365 |
+| Swift tests | 236 Swift Testing + 50 XCTest |
+| Android unit tests | 350 |
+| `app-optimized.apk` | 5,058,760 B |
+| `libconduit_ffi.a` | 195,561,496 B |
 | `ShellContext` in `usage.txt` | 0 |

@@ -104,6 +104,11 @@ final class FileBrowserStore: ObservableObject {
         self.client = client
     }
 
+    /// The client was shut down (R-01): cancel its subscriptions and let go of it.
+    func detach() {
+        client = nil
+    }
+
     func connectionChanged(active: Bool) {
         // Only a session start re-reads storage: onChange also fires for latency updates (R-04).
         let started = connectionEdge.update(active: active) == .started

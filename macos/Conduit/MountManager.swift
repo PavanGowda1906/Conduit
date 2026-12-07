@@ -45,6 +45,16 @@ final class MountManager {
         self.client = client
     }
 
+    /// The client was shut down (R-01), and its WebDAV server with it. A re-pair reconnects
+    /// within the grace period, so eject a mount still showing now instead of leaving Finder on
+    /// a dead server.
+    func detach() {
+        graceTask?.cancel()
+        graceTask = nil
+        if mountedURL != nil { unmount() }
+        client = nil
+    }
+
     /// Feed every tunnel state change. A mount outlives brief reconnects but is ejected after
     /// `gracePeriod` without an active tunnel (otherwise Finder would hang on a dead server).
     func tunnelStateChanged(_ s: ConnState) {
@@ -110,6 +120,21 @@ final class MountManager {
     func openInFinder() {
         guard let url = mountedURL else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    /// Unpair: ejects the volume and stops the WebDAV server off the main actor, while the client
+    /// still exists (F-23). Unlike `unmountAll()` it never blocks the main actor.
+    func unmountForUnpair() async {
+        graceTask?.cancel()
+        graceTask = nil
+        let client = self.client
+        let mountPoint = mountedURL
+        if mountPoint != nil { set(.unmounting) }
+        await Task.detached(priority: .userInitiated) {
+            if let mountPoint { MountManager.unmountSync(mountPoint) }
+            client?.stopWebdavMountServer()
+        }.value
+        set(.unmounted)
     }
 
     /// Synchronous eject for `applicationWillTerminate` (bounded by the tool timeouts).

@@ -63,7 +63,7 @@ impl ConduitClient {
     pub fn subscribe_adb_bridge(&self, listener: Arc<dyn AdbBridgeListener>) -> Arc<AdbBridgeSubscription> {
         let mut rx = self.handle.subscribe_adb_bridge();
         let handle = self.handle.clone();
-        let task = match &self.runtime {
+        let task = match self.runtime() {
             Some(rt) => rt.spawn(async move {
                 loop {
                     let status = *rx.borrow_and_update();
@@ -113,7 +113,7 @@ impl ConduitClient {
         if let Some(port) = self.bridge_port_for(want) {
             return Ok(port);
         }
-        let rt = self.runtime.as_ref().ok_or(ConduitError::NotConnected)?;
+        let rt = self.runtime().ok_or(ConduitError::NotConnected)?;
         let handle = self.handle.clone();
         // Run on the client's runtime so the bridge's tasks live as long as the client.
         let bridge = rt

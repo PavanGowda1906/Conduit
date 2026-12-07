@@ -65,6 +65,19 @@ setv()  { sh1 settings put "$1" "$2" "$3" >/dev/null
 put()   { CHANGED=1; setv global "$1" "$2"; }
 
 [ "$(to 10 adb -s "$S" get-state 2>/dev/null)" = device ] || { echo "phone $S is not in adb 'device' state"; exit 2; }
+# Hard rule 2 (audit F-33): only the paired phone. A USB serial must be a `usb:` + `model:` row; the
+# only host:port allowed is Conduit's own 127.0.0.1 bridge; never Shizuku's :5555 or mDNS serials.
+case "$S" in
+  *:5555|*._adb-tls-connect._tcp*) echo "refusing serial $S (Shizuku / wireless-debugging)"; exit 2;;
+  127.0.0.1:*) ;;
+  *:*) echo "refusing host:port serial $S (use the USB serial or the 127.0.0.1 bridge)"; exit 2;;
+  *) to 10 adb devices -l 2>/dev/null | awk -v s="$S" '$1 == s && $2 == "device" && / usb:/ && / model:/ { f = 1 } END { exit !f }' \
+       || { echo "$S is not a USB phone row (usb: and model:) in adb devices -l"; exit 2; };;
+esac
+case "$(sh1 pm path com.conduit.companion)" in
+  package:*) ;;
+  *) echo "$S does not have the Conduit companion installed; not the paired phone"; exit 2;;
+esac
 O1=$(get enable_freeform_support); O2=$(get force_desktop_mode_on_external_displays)
 O3=$(get force_resizable_activities); O4=$(get enable_non_resizable_multi_window)
 O5=$(sh1 settings get secure show_ime_with_hard_keyboard); SECURE_CHANGED=0
@@ -80,6 +93,8 @@ killp()    { if [ -n "$1" ]; then kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; 
 stop_vd()  { killp "$SP";  SP="";  VD="";  sleep 1; }
 stop_vd2() { killp "$SP2"; SP2=""; VD2=""; sleep 1; }
 cleanup() {
+  # A second Ctrl-C must not abort the restore (audit F-34).
+  trap '' INT TERM; trap - EXIT
   stop_vd; stop_vd2
   wfd 30
   if [ "$PWR_OFF" = 1 ]; then power_on0 >/dev/null; PWR_OFF=0; fi
@@ -92,11 +107,27 @@ cleanup() {
     restore1 force_resizable_activities "$O3"; restore1 enable_non_resizable_multi_window "$O4"
   fi
   hdr "settings after restore (start values: $O1 $O2 $O3 $O4)"
-  for k in $KEYS; do echo "$k=$(get "$k")"; done
+  local k want got bad=0 i=1
+  for k in $KEYS; do
+    got=$(get "$k"); echo "$k=$got"
+    eval "want=\$O$i"; i=$((i + 1))
+    if [ "$CHANGED" = 1 ] && [ "$got" != "$want" ]; then
+      bad=1
+      case "$want" in
+        null) echo "  RESTORE FAILED; run: adb -s $S shell settings delete global $k";;
+        *) echo "  RESTORE FAILED; run: adb -s $S shell settings put global $k $want";;
+      esac
+    fi
+  done
+  if [ "$bad" = 0 ]; then rm -f "$ORIG"; else echo "  start values kept in $ORIG"; fi
   echo "secure show_ime_with_hard_keyboard=$(sh1 settings get secure show_ime_with_hard_keyboard) (start $O5)"
   if [ -n "$NOTES" ]; then hdr "P4 answers (paste these back)"; printf '%b' "$NOTES"; fi
   rm -f "$LOG" "$LOG2"; echo "fixtures in $OUT"
 }
+# Start values on disk before the first change, so an interrupted restore can still be repeated.
+ORIG="$OUT/settings-start-values.txt"
+printf 'serial=%s\nenable_freeform_support=%s\nforce_desktop_mode_on_external_displays=%s\nforce_resizable_activities=%s\nenable_non_resizable_multi_window=%s\nsecure.show_ime_with_hard_keyboard=%s\n' \
+  "$S" "$O1" "$O2" "$O3" "$O4" "$O5" > "$ORIG"
 trap cleanup EXIT; trap 'exit 130' INT TERM
 
 locked() { sh1 dumpsys activity activities 2>/dev/null | grep -m1 -oE 'mKeyguardShowing=[a-z]+' | grep -q true; }
@@ -381,8 +412,8 @@ EOF
     for spec in 1920x1080/160 2880x1632/320 2560x1504/240; do
       pids=$(sh1 pidof com.android.launcher3)
       L="$(mktemp -t vd)"; "$SCRCPY" -s "$S" --new-display="$spec" --no-audio --no-clipboard-autosync --window-title="$TITLE" $flags >"$L" 2>&1 &
-      P=$!; for i in 1 2 3 4 5 6; do sleep 1; pids="$pids $(sh1 pidof com.android.launcher3)"; done
-      killp "$P"; rm -f "$L"; sleep 2
+      P=$!; SP=$P; for i in 1 2 3 4 5 6; do sleep 1; pids="$pids $(sh1 pidof com.android.launcher3)"; done
+      killp "$P"; SP=""; rm -f "$L"; sleep 2
       echo "  $label $spec: launcher pids $(printf '%s\n' $pids | awk '!s[$0]++' | tr '\n' ' ')"
     done
   done
