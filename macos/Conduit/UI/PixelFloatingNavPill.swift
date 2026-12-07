@@ -139,7 +139,9 @@ struct PixelCompanionStatusPill: View {
     }
 
     var body: some View {
-        let battery = isActive ? env.telemetry.battery.map { Int($0.levelPct) } : nil
+        // Battery presence comes with the app-wide store change; the level only re-renders the
+        // label below (Task 11).
+        let hasBattery = isActive && env.telemetry.battery != nil
 
         Button(action: toggle) {
             HStack(spacing: 8) {
@@ -161,15 +163,17 @@ struct PixelCompanionStatusPill: View {
                     .lineLimit(1)
                     .fixedSize()
 
-                if let battery {
-                    Text("·")
-                        .font(PixelTypography.labelLarge)
-                        .foregroundStyle(palette.outline)
-                    Text("\(battery)%")
-                        .font(PixelTypography.numeric(13, weight: .semibold))
-                        .foregroundStyle(palette.onSurface)
-                        .pixelNumericTransition(value: battery)
-                        .fixedSize()
+                Observing(env.telemetry.batteryModel) { model in
+                    if isActive, let battery = model.battery.map({ Int($0.levelPct) }) {
+                        Text("·")
+                            .font(PixelTypography.labelLarge)
+                            .foregroundStyle(palette.outline)
+                        Text("\(battery)%")
+                            .font(PixelTypography.numeric(13, weight: .semibold))
+                            .foregroundStyle(palette.onSurface)
+                            .pixelNumericTransition(value: battery)
+                            .fixedSize()
+                    }
                 }
             }
             .padding(.leading, 10)
@@ -183,7 +187,7 @@ struct PixelCompanionStatusPill: View {
             .pixelFloatingCapsule(palette: palette)
             .contentShape(Capsule())
             .animation(PixelMotion.defaultSpatial, value: routeLabel)
-            .animation(PixelMotion.defaultSpatial, value: battery == nil)
+            .animation(PixelMotion.defaultSpatial, value: hasBattery)
         }
         .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94, haptic: true))
         .onHover { hovering = $0 }

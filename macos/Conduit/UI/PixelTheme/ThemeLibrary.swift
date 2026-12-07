@@ -10,7 +10,11 @@ import Foundation
 final class TerminalThemeCatalog: ObservableObject {
     static let shared = TerminalThemeCatalog()
 
-    @Published private(set) var themes: [TerminalTheme] = []
+    @Published private(set) var themes: [TerminalTheme] = [] {
+        didSet { version &+= 1 }
+    }
+    /// Bumped whenever `themes` changes; keys the theme browser's search (Task 12).
+    private(set) var version = 0
     @Published private(set) var isLoaded = false
     private var byName: [String: TerminalTheme] = [:]
     private var loading = false

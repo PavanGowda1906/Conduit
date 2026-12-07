@@ -45,6 +45,19 @@ public enum ScrcpyCommandBuilder {
             guard bufferRange.contains(ms) else { throw ScrcpyConfigError.invalidValue("audioBuffer") }
             args.append("--audio-buffer=\(ms)")
         }
+        // Camera and App Windows carry no bit rate of their own; Mirror and PC Mode have theirs capped.
+        if let b = t.maxBitRate, !setsOwnBitRate(mode) {
+            guard (100_000...200_000_000).contains(b) else { throw ScrcpyConfigError.invalidValue("bitRate") }
+            args.append("--video-bit-rate=\(b)")
+        }
+    }
+
+    private static func setsOwnBitRate(_ mode: ScrcpyMode) -> Bool {
+        switch mode {
+        case .screen(let o): return o.bitRate != nil
+        case .desktop(let o): return o.bitRate != nil
+        case .camera, .appWindow: return false
+        }
     }
 
     private static func isCamera(_ mode: ScrcpyMode) -> Bool {

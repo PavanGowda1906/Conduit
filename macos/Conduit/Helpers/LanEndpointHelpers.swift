@@ -147,6 +147,18 @@ public enum LanEndpointHelpers {
         return route == gateway
     }
 
+    /// This Mac's Wi-Fi runs through the phone's own Mobile Hotspot, whatever the tunnel's route
+    /// (R-34): the Mac's Wi-Fi gateway is one of the phone's addresses. The phone's `sys.lan`
+    /// answer (asked over USB too) lists them; the Wi-Fi route host and the last known LAN host
+    /// count as well, for phones that predate `sys.lan` or have Wireless Mode off.
+    public static func macIsOnPhoneHotspot(wifiGateway: String?, phoneHosts: [String],
+                                           routeHost: String?, lastKnownHost: String?) -> Bool {
+        guard let gateway = wifiGateway?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !gateway.isEmpty, isAllowedPeerHost(gateway, allowLoopback: false) else { return false }
+        let known = phoneHosts + [routeHost, lastKnownHost].compactMap { $0 }
+        return known.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == gateway }
+    }
+
     /// An active local interface name + RFC 1918 IPv4 address suitable for hosting QR pairing.
     public struct LocalInterfaceEndpoint: Equatable, Hashable, Sendable {
         public let name: String

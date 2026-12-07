@@ -39,7 +39,7 @@ struct TaskbarView: View {
                 Spacer(minLength: Metrics.zoneGap)
                 centerZone(visible: visible)
                 Spacer(minLength: Metrics.zoneGap)
-                TaskbarTrayZone(model: model)
+                TaskbarTrayZone(model: model.tray)
                     .taskbarAnchor(.rightZone)
             }
             .padding(.horizontal, PcModeStyle.spaceLG)
@@ -189,7 +189,7 @@ struct TaskbarView: View {
 /// pill, stacked clock and the Quick Settings button. Its width is measured, so the centre zone's
 /// overflow fitting leaves room for it.
 struct TaskbarTrayZone: View {
-    @ObservedObject var model: TaskbarModel
+    @ObservedObject var model: TaskbarTrayModel
 
     var body: some View {
         HStack(spacing: PcModeStyle.spaceSM) {

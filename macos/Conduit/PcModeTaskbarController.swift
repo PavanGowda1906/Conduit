@@ -91,7 +91,27 @@ final class TaskbarModel: ObservableObject {
     @Published var isOverviewOpen = false
     /// App Drawer button tooltip; names PC Mode shortcuts macOS refused to register.
     @Published var drawerHelp = "App Drawer"
-    // System tray (right zone).
+    /// The system tray (right zone) is its own model (R-44): a ping, battery or unread-count change
+    /// re-renders only the tray zone, never the app buttons.
+    let tray = TaskbarTrayModel()
+
+    weak var actions: TaskbarActions? {
+        didSet { tray.actions = actions }
+    }
+    /// Control frames in the taskbar's coordinate space (top-left origin). Not published: the view
+    /// writes it while laying out.
+    var anchors: [TaskbarAnchor: CGRect] = [:]
+
+    func set<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<TaskbarModel, Value>, _ value: Value) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+}
+
+/// The PC Mode taskbar's system tray: bell, route and battery pill, Quick Settings button. Fed by
+/// `PcModeTrayController`, which subscribes to the latency, battery and notification sources
+/// itself (R-44) instead of waiting for the app-wide store change.
+@MainActor
+final class TaskbarTrayModel: ObservableObject {
     /// Active, non-ongoing notifications not seen in the popover yet (memory only).
     @Published var unreadCount = 0
     /// Material Symbols name of the tunnel route; nil while not connected.
@@ -104,11 +124,8 @@ final class TaskbarModel: ObservableObject {
     @Published var isQuickSettingsOpen = false
 
     weak var actions: TaskbarActions?
-    /// Control frames in the taskbar's coordinate space (top-left origin). Not published: the view
-    /// writes it while laying out.
-    var anchors: [TaskbarAnchor: CGRect] = [:]
 
-    func set<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<TaskbarModel, Value>, _ value: Value) {
+    func set<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<TaskbarTrayModel, Value>, _ value: Value) {
         if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
 }
@@ -236,8 +253,8 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         model.set(\.layout, nil)
         model.set(\.isOverviewOpen, false)
         model.set(\.isDrawerOpen, false)
-        model.set(\.isNotificationsOpen, false)
-        model.set(\.isQuickSettingsOpen, false)
+        model.tray.set(\.isNotificationsOpen, false)
+        model.tray.set(\.isQuickSettingsOpen, false)
         drawerModel.set(\.query, "")
         tray.endSession()
         setContextActive(false)
@@ -276,7 +293,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         let drawerOpen = drawerPanel.map { $0.isVisible && !$0.isDismissing } ?? false
         model.set(\.isDrawerOpen, drawerOpen)
         if drawerOpen { updateDrawerModel() }
-        tray.update(model)
+        tray.update(model.tray)
     }
 
     private func catalogLabels(for packages: Set<String>) -> [String: String] {

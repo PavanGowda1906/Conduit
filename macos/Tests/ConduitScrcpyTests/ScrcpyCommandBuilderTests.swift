@@ -444,14 +444,121 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         ])
     }
 
-    /// A preset or bit rate the user chose is kept on Wi-Fi.
-    func testBridgeKeepsAChosenPreset() throws {
+    /// A preset the user chose keeps its codec on Wi-Fi, but its bit rate and size are capped (A3).
+    func testBridgeKeepsAChosenPresetWithinTheCaps() throws {
         let sharp = try bridged(.screen(.preset(.sharp)))
         XCTAssertTrue(sharp.contains("--video-codec=h265"))
-        XCTAssertTrue(sharp.contains("--video-bit-rate=16000000"))
+        XCTAssertEqual(sharp.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        XCTAssertEqual(sharp.filter { $0.hasPrefix("--max-size") }, ["--max-size=1600"])
         var custom = ScrcpyScreenOptions.preset(.balanced)
         custom.bitRate = 12_000_000
-        XCTAssertTrue(try bridged(.screen(custom)).contains("--video-bit-rate=12000000"))
+        XCTAssertEqual(try bridged(.screen(custom)).filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        let low = try bridged(.screen(.preset(.lowLatency)))
+        XCTAssertTrue(low.contains("--video-bit-rate=4000000"))
+        XCTAssertTrue(low.contains("--max-size=1280"))
+    }
+
+    // MARK: Route tuning per route and session kind (A3)
+
+    private func tuned(_ mode: ScrcpyMode, route: ScrcpyRouteTuning.Route, serial: String = "127.0.0.1:51234") -> ScrcpyConfig {
+        ScrcpyRouteTuning.apply(ScrcpyConfig(mode: mode, serial: serial, windowTitle: "Phone"), route: route)
+    }
+
+    private func pcModeOptions() -> ScrcpyDesktopOptions {
+        ScrcpyDesktopOptions(width: 2928, height: 1744, dpi: 320, codec: .h264, bitRate: 16_000_000, maxFPS: 60,
+                             windowFrame: ScrcpyWindowFrame(x: 0, y: 25, width: 1470, height: 876),
+                             keyboard: .uhid, mouse: .sdk, imePolicy: .local, systemDecorations: false)
+    }
+
+    private func recordingCamera() -> ScrcpyCameraOptions {
+        ScrcpyCameraOptions(aspectRatio: .sixteenByNine, maxSize: 3840, recordPath: "/tmp/take.mp4", recordAudio: true)
+    }
+
+    /// USB: every session kind is left byte-identical.
+    func testUsbRouteChangesNothingForAnySessionKind() throws {
+        let modes: [ScrcpyMode] = [
+            .screen(.preset(.sharp)), .desktop(pcModeOptions()), .camera(recordingCamera()),
+            .appWindow(.conduitDefault(package: "com.spotify.music")),
+        ]
+        for mode in modes {
+            let config = ScrcpyConfig(mode: mode, serial: "0123456789ABCDEF", windowTitle: "Phone")
+            XCTAssertEqual(ScrcpyRouteTuning.apply(config, route: .usb), config)
+            XCTAssertEqual(try ScrcpyCommandBuilder.arguments(for: ScrcpyRouteTuning.apply(config, route: .usb)),
+                           try ScrcpyCommandBuilder.arguments(for: config))
+        }
+    }
+
+    func testRouteIsBridgeOnlyForBridgeSerials() {
+        let isBridge: (String) -> Bool = { $0.hasPrefix("127.0.0.1:") }
+        XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: "127.0.0.1:51234", isBridgeSerial: isBridge), .bridge)
+        XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: "0123456789ABCDEF", isBridgeSerial: isBridge), .usb)
+        XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: nil, isBridgeSerial: isBridge), .usb)
+    }
+
+    /// Bridge Mirror: 8 Mbit/s and 1600 px caps, a 50 ms buffer; native resolution becomes 1600.
+    func testBridgeMirrorIsCappedInSizeAndBitRate() throws {
+        var o = ScrcpyScreenOptions.preset(.sharp)
+        o.maxSize = nil
+        o.bitRate = nil
+        let a = try ScrcpyCommandBuilder.arguments(for: tuned(.screen(o), route: .bridge))
+        XCTAssertEqual(a.filter { $0.hasPrefix("--max-size") }, ["--max-size=1600"])
+        XCTAssertEqual(a.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        XCTAssertEqual(a.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=50"])
+    }
+
+    /// Bridge PC Mode: the virtual display geometry is unchanged, only the bit rate is capped, and
+    /// its buffer stays at least 50 ms (PC Mode's own 100 ms).
+    func testBridgePcModeKeepsItsGeometry() throws {
+        let usb = try ScrcpyCommandBuilder.arguments(for: tuned(.desktop(pcModeOptions()), route: .usb))
+        let bridge = try ScrcpyCommandBuilder.arguments(for: tuned(.desktop(pcModeOptions()), route: .bridge))
+        XCTAssertTrue(bridge.contains("--new-display=2928x1744/320"))
+        XCTAssertEqual(bridge.filter { $0.hasPrefix("--new-display") }, usb.filter { $0.hasPrefix("--new-display") })
+        XCTAssertEqual(bridge.filter { $0.hasPrefix("--window-") }, usb.filter { $0.hasPrefix("--window-") })
+        XCTAssertFalse(bridge.contains { $0.hasPrefix("--max-size") })
+        XCTAssertEqual(bridge.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        XCTAssertEqual(bridge.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=100"])
+        if case .desktop(let o) = tuned(.desktop(pcModeOptions()), route: .bridge).mode {
+            XCTAssertEqual(o.width, 2928)
+            XCTAssertEqual(o.height, 1744)
+            XCTAssertEqual(o.dpi, 320)
+        } else {
+            XCTFail("PC Mode changed its mode")
+        }
+    }
+
+    /// Bridge Camera (recording): resolution untouched, bit rate capped at 8 Mbit/s, 50 ms buffer.
+    func testBridgeCameraRecordingKeepsItsResolution() throws {
+        let config = tuned(.camera(recordingCamera()), route: .bridge)
+        XCTAssertEqual(config.mode, .camera(recordingCamera()))
+        let a = try ScrcpyCommandBuilder.arguments(for: config)
+        XCTAssertEqual(a.filter { $0.hasPrefix("--max-size") }, ["--max-size=3840"])
+        XCTAssertTrue(a.contains("--camera-ar=16:9"))
+        XCTAssertEqual(a.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        XCTAssertEqual(a.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=50"])
+    }
+
+    /// Bridge App Window: capped and buffered, display size left alone.
+    func testBridgeAppWindowIsCappedWithoutGeometryChange() throws {
+        let o = ScrcpyAppWindowOptions(package: "com.spotify.music", width: 1080, height: 2408, dpi: 396, keyboard: .uhid)
+        let a = try ScrcpyCommandBuilder.arguments(for: tuned(.appWindow(o), route: .bridge))
+        XCTAssertTrue(a.contains("--new-display=1080x2408/396"))
+        XCTAssertFalse(a.contains { $0.hasPrefix("--max-size") })
+        XCTAssertEqual(a.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        XCTAssertEqual(a.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=50"])
+    }
+
+    /// A tuning that asked for less buffer or more bit rate is raised / lowered to the bridge limits,
+    /// and applying the tuning twice changes nothing.
+    func testBridgeTuningEnforcesLimitsAndIsIdempotent() throws {
+        var config = ScrcpyConfig(mode: .camera(ScrcpyCameraOptions()), serial: "127.0.0.1:51234",
+                                  wifiTuning: ScrcpyWifiTuning(videoBufferMs: 10, maxBitRate: 20_000_000))
+        config = ScrcpyRouteTuning.apply(config, route: .bridge)
+        XCTAssertEqual(config.wifiTuning?.videoBufferMs, 50)
+        XCTAssertEqual(config.wifiTuning?.maxBitRate, 8_000_000)
+        for mode: ScrcpyMode in [.screen(.preset(.balanced)), .desktop(pcModeOptions()), .camera(recordingCamera())] {
+            let once = tuned(mode, route: .bridge)
+            XCTAssertEqual(ScrcpyRouteTuning.apply(once, route: .bridge), once)
+        }
     }
 
     /// No audio, no audio buffer.

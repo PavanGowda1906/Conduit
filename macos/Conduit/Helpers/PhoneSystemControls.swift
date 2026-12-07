@@ -70,6 +70,13 @@ public enum PhoneSystemToggle: String, Sendable, CaseIterable {
         case .mobileData, .bluetooth, .doNotDisturb, .location: return false
         }
     }
+
+    /// The change must be confirmed (or refused) first: it can cut the link Conduit uses to the
+    /// phone, or the Mac's own link through the phone's Mobile Hotspot. R-34: the hotspot counts
+    /// even when the tunnel itself runs over USB, because the Mac can still depend on it.
+    public func needsLinkConfirmation(turningOn on: Bool, phoneHotspot: Bool, wirelessSession: Bool) -> Bool {
+        cutsWirelessLink(turningOn: on, phoneHotspot: phoneHotspot) && (wirelessSession || phoneHotspot)
+    }
 }
 
 /// What the phone reported. `nil` fields were missing or unreadable.

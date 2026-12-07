@@ -136,3 +136,37 @@ Not measured: Release throughput, CPU per GB and ping-under-load numbers on the 
 | `app-optimized.apk` | 5,058,760 B |
 | `libconduit_ffi.a` | 82,531,960 B (-58% from 195,561,496 B: release `debug = 0` + `strip`, uniffi without `cargo-metadata`) |
 | `ShellContext` in `usage.txt` | 0 |
+
+### Batch 4: macOS performance and PC Mode (HANDOFF Phase 3)
+
+Batch 3 commit: `8da1759`. Gate attempts: 1 (passed first time). Built in a scratch worktree from `e7ae30f`
+(Swift only) while Batch 3 ran, then applied here and gated against the Batch 3 FFI library.
+
+| Item | Change | Tests |
+|---|---|---|
+| Task 11 + R-44 | Latency, battery and Now Playing in small `ObservableObject`s observed only by the views showing them; status menu rebuilt in `menuNeedsUpdate`; status title set only on a state change; PC Mode tray model subscribes to those values directly instead of `storeDidChange` | `MacPerformanceBatchTests` |
+| Task 12 + R-45 | Cached sorted notifications, Apps list and theme search (both searches debounced); app icons decoded off main; continuous animations capped at 30 fps (`TimelineView` 1/30); clipboard poll only while connected; Auto-Sync image encode and hash off main; Workspace `NSHostingController` released on close with last section, Apps search and pending ⌘F kept for reopen (A2) | `MacPerformanceBatchTests` |
+| Task 13 + R-05 | `scripts/create-local-signing-cert.sh` (written and syntax-checked, never run; exits 0 if the identity exists); session key read once off main, kept in memory, wiped on unpair; route medium, device model and Local Network state stored on change; bridge streams capped at 8 Mbit/s with ≥50 ms buffer, Mirror only at 1600 px, PC Mode and Camera geometry unchanged, USB flags byte-identical (A3); `.kiro/steering/swift.md` updated to "remove `SDL_MAC_BACKGROUND_APP`" | 7 route-tuning tests in `ScrcpyCommandBuilderTests` |
+| R-30 | Task snapshot without `RootTask` lines, without the end marker or truncated fails the poll instead of reading as "no windows" | `MacPerformanceBatchTests` |
+| R-31 | A failed phone-settings restore stays on the PC Mode card with "Restore Phone Settings Now" and a 30 s retry | same |
+| R-32 | The four window-action chains are one cancellable queue type, cancelled per session | same |
+| R-34 | Hotspot guard compares the Mac's Wi-Fi gateway with the phone's addresses, so it also applies over USB | same |
+| R-36 | A second `start` throws instead of returning silently; PC Mode stops with a message when no display appears in 15 s | same |
+| R-39 (partial) | Shared toast/preview panel shell for three panels; the PC Mode taskbar toast and popover share only the mask | build |
+| R-41 | A failed permissions refresh keeps the last answer and shows the error | same |
+| R-42 | A replaced app-list load cannot overwrite the new load's state | same |
+| R-43 | Files, Home and Settings no longer reload on every tab switch | same |
+
+Behaviour changes: user-picked Mirror presets are capped on the bridge (Sharp 16 -> 8 Mbit/s); the Apps search
+ignores accents and needs every typed word to match. Known gap: R-34 cannot detect the hotspot when the phone
+reports no addresses and no earlier Wi-Fi address is stored. Not measured live: redraws per idle minute, idle
+CPU, RSS after close, Keychain prompts per rebuild, ⌘1-⌘6 / ⌘, / ⌘F landing.
+
+| Measure | Value |
+|---|---|
+| Rust tests | 401 |
+| Swift tests | 273 Swift Testing + 57 XCTest |
+| Android unit tests | 350 |
+| `app-optimized.apk` | 5,058,760 B |
+| `libconduit_ffi.a` | 82,531,960 B |
+| `ShellContext` in `usage.txt` | 0 |

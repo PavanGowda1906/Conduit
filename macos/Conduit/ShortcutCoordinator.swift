@@ -202,7 +202,8 @@ final class ShortcutCoordinator {
         }
         // After the window is key, so the field can take focus.
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { commands.requests.send(.focusSearch) }
+            // Kept as pending too: a Workspace that is still building its view takes it on appear (A2).
+            MainActor.assumeIsolated { commands.requestFocusSearch() }
         }
     }
 

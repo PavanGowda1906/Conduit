@@ -112,13 +112,14 @@ final class FloatingToastController {
 
 // MARK: - Panel
 
-private final class ToastPanel: NSPanel {
+/// One notification toast. The shell (blur, mask, hover pause, timer) is `ConduitToastPanel`
+/// (R-39); the controller owns the stack layout and the exit animation.
+private final class ToastPanel: ConduitToastPanel {
     private(set) var item: NotificationItem
     /// Set while the exit spring runs so repeated dismissals don't stack animations.
     var isExiting = false
     private weak var controller: FloatingToastController?
 
-    private let background = HoverEffectView()
     private let tonalTintView = NSView()
     private let stack = NSStackView()
     private let badgeView = NSView()
@@ -135,41 +136,21 @@ private final class ToastPanel: NSPanel {
     private let sendButton = PillToastButton(title: "Send", target: nil, action: #selector(sendReply), style: .primary)
     private let openPhoneButton = PillToastButton(title: "Open on Phone", target: nil, action: #selector(openOnPhone), style: .tonal)
     private let dismissButton = PillToastButton(title: "Dismiss", target: nil, action: #selector(dismissOnPhone), style: .tonal)
-    private var dismissTask: Task<Void, Never>?
     private var busy = false
 
     init(item: NotificationItem, controller: FloatingToastController) {
         self.item = item
         self.controller = controller
-        super.init(contentRect: NSRect(x: 0, y: 0, width: FloatingToastController.width, height: 100),
-                   styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
-        isFloatingPanel = true
-        level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        hidesOnDeactivate = false
-        becomesKeyOnlyIfNeeded = true
-        isReleasedWhenClosed = false
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        animationBehavior = .none
+        super.init(contentRect: NSRect(x: 0, y: 0, width: FloatingToastController.width, height: 100))
         buildViews()
         render()
         applyTheme()
     }
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
 
-    // Single window-level NSVisualEffectView blur + flat Monet 28pt tonal surface.
+    // Single window-level NSVisualEffectView blur (the base's) + flat Monet 28pt tonal surface.
     private func buildViews() {
-        background.material = .hudWindow
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.maskImage = Self.roundedMask(radius: 28)
-        background.onHover = { [weak self] inside in self?.hoverChanged(inside) }
-        contentView = background
-
         tonalTintView.wantsLayer = true
         tonalTintView.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(tonalTintView)
@@ -357,27 +338,16 @@ private final class ToastPanel: NSPanel {
 
     // MARK: Auto-dismiss (paused while hovered or replying)
 
-    private var hovering = false
+    override var canAutoDismiss: Bool { !busy && replyContainer.isHidden }
 
-    private func hoverChanged(_ inside: Bool) {
-        hovering = inside
-        if inside { stopTimer() } else { restartTimer(seconds: 3) }
+    /// The default lifetime: longer for a code.
+    private func restartTimer() {
+        restartTimer(seconds: item.otp != nil ? 15 : 6)
     }
 
-    func stopTimer() {
-        dismissTask?.cancel()
-        dismissTask = nil
-    }
-
-    private func restartTimer(seconds: Double? = nil) {
-        stopTimer()
-        guard !hovering, !busy, replyContainer.isHidden else { return }
-        let delay = seconds ?? (item.otp != nil ? 15 : 6)
-        dismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let self else { return }
-            self.controller?.panelDidFinish(self)
-        }
+    /// The controller runs the exit spring and re-stacks the rest.
+    override func autoDismissFired() {
+        controller?.panelDidFinish(self)
     }
 
     // MARK: Actions
@@ -479,32 +449,6 @@ private final class ToastPanel: NSPanel {
         }
     }
 
-    private static func roundedMask(radius: CGFloat) -> NSImage {
-        let edge = 2 * radius + 1
-        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        image.resizingMode = .stretch
-        return image
-    }
-}
-
-/// The panel's single window-level blur; also reports hover for auto-dismiss pausing.
-private final class HoverEffectView: NSVisualEffectView {
-    var onHover: ((Bool) -> Void)?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                       owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) { onHover?(true) }
-    override func mouseExited(with event: NSEvent) { onHover?(false) }
 }
 
 /// Material 3 pill button styled with the active `PixelPalette`.

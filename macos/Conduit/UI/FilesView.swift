@@ -25,6 +25,10 @@ struct FilesView: View {
     /// Focus Search (⌘F) puts the cursor in the search pill (both tabs show one).
     @FocusState private var searchFocused: Bool
 
+    private func focusSearchSoon() {
+        DispatchQueue.main.async { searchFocused = true }
+    }
+
     private var isBrowse: Bool { selectedTab == .browse }
 
     var body: some View {
@@ -49,7 +53,7 @@ struct FilesView: View {
             .padding(.top, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .onReceive(env.commands.requests) { request in
-                if request == .focusSearch { searchFocused = true }
+                if request == .focusSearch, env.commands.takePendingFocusSearch() { searchFocused = true }
             }
 
             if isBrowse && env.tunnel.state == .active {
@@ -95,10 +99,12 @@ struct FilesView: View {
             }
         }
         .onAppear {
+            // R-43: a tab switch reuses what this session already listed.
             if env.tunnel.state == .active {
-                env.fileBrowser.loadDirectory()
-                env.fileBrowser.loadStorageSummary()
+                env.fileBrowser.loadIfStale()
+                env.fileBrowser.loadStorageSummaryIfStale()
             }
+            if env.commands.takePendingFocusSearch() { focusSearchSoon() }
         }
         .onChange(of: env.fileBrowser.searchFilter) { _ in
             env.fileBrowser.searchQueryChanged(inMedia: !isBrowse)

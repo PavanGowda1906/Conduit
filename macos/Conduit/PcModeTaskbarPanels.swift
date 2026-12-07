@@ -95,7 +95,7 @@ final class TaskbarPopoverPanel: NSPanel {
         effect.material = .hudWindow
         effect.blendingMode = .behindWindow
         effect.state = .active
-        effect.maskImage = Self.roundedMask(radius: cornerRadius)
+        effect.maskImage = PanelMask.roundedRect(radius: cornerRadius)
         contentView = effect
 
         // The panel follows the content's ideal size (see fitToContent), never the other way round.
@@ -275,18 +275,6 @@ final class TaskbarPopoverPanel: NSPanel {
         monitors.forEach { NSEvent.removeMonitor($0) }
         monitors.removeAll()
     }
-
-    private static func roundedMask(radius: CGFloat) -> NSImage {
-        let edge = 2 * radius + 1
-        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        image.resizingMode = .stretch
-        return image
-    }
 }
 
 /// A short message floating just above the taskbar (a failed taskbar or window action). It never
@@ -317,7 +305,7 @@ final class TaskbarToastPanel: NSPanel {
         effect.material = .hudWindow
         effect.blendingMode = .behindWindow
         effect.state = .active
-        effect.maskImage = Self.capsuleMask(height: 40)
+        effect.maskImage = PanelMask.capsule(height: 40)
         contentView = effect
         host.sizingOptions = [.intrinsicContentSize]
         host.translatesAutoresizingMaskIntoConstraints = false
@@ -366,18 +354,5 @@ final class TaskbarToastPanel: NSPanel {
         } else {
             orderOut(nil)
         }
-    }
-
-    private static func capsuleMask(height: CGFloat) -> NSImage {
-        let radius = height / 2
-        let edge = 2 * radius + 1
-        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        image.resizingMode = .stretch
-        return image
     }
 }

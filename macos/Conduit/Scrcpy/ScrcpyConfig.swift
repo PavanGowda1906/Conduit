@@ -203,7 +203,7 @@ public struct ScrcpyDesktopOptions: Equatable, Sendable {
     }
 
     /// Bit rate cap on the encrypted Wi-Fi bridge.
-    public static let bridgeBitRate = 8_000_000
+    public static let bridgeBitRate = ScrcpyRouteTuning.bridgeMaxBitRate
 }
 
 public enum ScrcpyCameraFacing: String, Sendable, CaseIterable {
@@ -412,15 +412,76 @@ public struct ScrcpyWifiTuning: Equatable, Sendable {
     public var videoBufferMs: Int?
     /// `--audio-buffer` in ms (scrcpy's default is 50).
     public var audioBufferMs: Int?
+    /// `--video-bit-rate` for the modes that set none of their own (Camera, App Windows). Mirror
+    /// and PC Mode carry their (capped) bit rate in their options instead.
+    public var maxBitRate: Int?
 
-    public init(keyboard: ScrcpyKeyboardMode? = nil, videoBufferMs: Int? = nil, audioBufferMs: Int? = nil) {
+    public init(keyboard: ScrcpyKeyboardMode? = nil, videoBufferMs: Int? = nil, audioBufferMs: Int? = nil,
+                maxBitRate: Int? = nil) {
         self.keyboard = keyboard
         self.videoBufferMs = videoBufferMs
         self.audioBufferMs = audioBufferMs
+        self.maxBitRate = maxBitRate
     }
 
     /// Defaults for the encrypted Wi-Fi bridge.
-    public static let bridge = ScrcpyWifiTuning(keyboard: .uhid, videoBufferMs: 50, audioBufferMs: 80)
+    public static let bridge = ScrcpyWifiTuning(keyboard: .uhid, videoBufferMs: ScrcpyRouteTuning.bridgeMinVideoBufferMs,
+                                                audioBufferMs: 80, maxBitRate: ScrcpyRouteTuning.bridgeMaxBitRate)
+}
+
+/// How a session's picture is tuned for the route it runs on (HANDOFF A3 / 10.3).
+///
+/// - USB: nothing changes; the flags stay byte-identical.
+/// - Encrypted Wi-Fi bridge, every stream (Mirror, PC Mode, Camera, App Windows): at most
+///   8 Mbit/s and at least a 50 ms video buffer, plus the HID keyboard.
+/// - Mirror only: at most 1600 px on the long side (untouched Balanced also takes the gentler Wi-Fi
+///   preset). PC Mode keeps its virtual display geometry and Camera (Recording) its resolution.
+public enum ScrcpyRouteTuning {
+    public enum Route: Equatable, Sendable {
+        case usb
+        case bridge
+    }
+
+    /// Bit rate cap on the encrypted Wi-Fi bridge.
+    public static let bridgeMaxBitRate = 8_000_000
+    /// Smallest `--video-buffer` on the bridge.
+    public static let bridgeMinVideoBufferMs = 50
+    /// Longest side of a Mirror picture on the bridge.
+    public static let mirrorBridgeMaxSize = 1600
+
+    public static func route(forSerial serial: String?, isBridgeSerial: (String) -> Bool) -> Route {
+        guard let serial, isBridgeSerial(serial) else { return .usb }
+        return .bridge
+    }
+
+    public static func apply(_ config: ScrcpyConfig, route: Route) -> ScrcpyConfig {
+        guard route == .bridge else { return config }
+        var c = config
+        var tuning = c.wifiTuning ?? .bridge
+        tuning.videoBufferMs = max(tuning.videoBufferMs ?? 0, bridgeMinVideoBufferMs)
+        tuning.maxBitRate = min(tuning.maxBitRate ?? bridgeMaxBitRate, bridgeMaxBitRate)
+        c.wifiTuning = tuning
+        switch c.mode {
+        case .screen(var o):
+            if o.isUntouchedBalanced { o = o.applying(.wifi) }
+            o.bitRate = capped(o.bitRate)
+            o.maxSize = min(o.maxSize ?? mirrorBridgeMaxSize, mirrorBridgeMaxSize)
+            c.mode = .screen(o)
+        case .desktop(var o):
+            // Bit rate only: the virtual display's size and density are PC Mode's layout.
+            o.bitRate = capped(o.bitRate)
+            c.mode = .desktop(o)
+        case .camera, .appWindow:
+            // Capped through `tuning.maxBitRate`; their resolution is left alone.
+            break
+        }
+        return c
+    }
+
+    /// `nil` (scrcpy's default) becomes the cap explicitly, so the cap never depends on scrcpy's default.
+    static func capped(_ bitRate: Int?) -> Int {
+        min(bitRate ?? bridgeMaxBitRate, bridgeMaxBitRate)
+    }
 }
 
 public struct ScrcpyConfig: Equatable, Sendable {
@@ -448,22 +509,11 @@ public struct ScrcpyConfig: Equatable, Sendable {
         }
     }
 
-    /// Bridge defaults: the jitter buffer and HID keyboard, and a gentler picture on the default
-    /// Balanced preset (1600 px, 6 Mbit/s). A preset or bit rate the user picked is kept as is.
-    /// PC Mode is capped at 8 Mbit/s.
+    /// Bridge tuning (`ScrcpyRouteTuning`, HANDOFF A3): the jitter buffer and HID keyboard, at most
+    /// 8 Mbit/s on every stream, and a Mirror picture of at most 1600 px (untouched Balanced takes
+    /// the gentler Wi-Fi preset). PC Mode geometry and Camera resolution are never changed.
     public func tunedForBridge() -> ScrcpyConfig {
-        var c = self
-        c.wifiTuning = .bridge
-        switch mode {
-        case .screen(let o) where o.isUntouchedBalanced:
-            c.mode = .screen(o.applying(.wifi))
-        case .desktop(var o):
-            if let b = o.bitRate, b > ScrcpyDesktopOptions.bridgeBitRate { o.bitRate = ScrcpyDesktopOptions.bridgeBitRate }
-            c.mode = .desktop(o)
-        default:
-            break
-        }
-        return c
+        ScrcpyRouteTuning.apply(self, route: .bridge)
     }
 }
 

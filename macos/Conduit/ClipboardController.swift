@@ -84,11 +84,21 @@ final class ClipboardController {
     func connectionChanged(active: Bool) {
         // onChange also fires for latency and error-text updates; only a real session start may
         // mark the pasteboard as handled, or a copy made just before the update is dropped (R-04).
-        if connection.update(active: active) == .started {
+        switch connection.update(active: active) {
+        case .started:
             // Whatever is on the pasteboard right now predates this session: never auto-send it.
             handledChangeCount = pasteboard.changeCount
+            configurePoller()
+        case .ended:
+            // Task 12: no pasteboard timer while there is no phone to send to.
+            configurePoller()
+        case nil:
+            break
         }
     }
+
+    /// The Auto-Sync poll timer is running (tests and diagnostics).
+    var isPolling: Bool { timer != nil }
 
     // MARK: Manual transfer
 
@@ -122,9 +132,11 @@ final class ClipboardController {
     // MARK: Auto-Sync (Mac -> phone)
 
     private func configurePoller() {
+        let shouldRun = ClipboardSync.pollerShouldRun(autoSyncEnabled: autoSyncEnabled, connected: connected)
+        guard shouldRun != (timer != nil) else { return }
         timer?.invalidate()
         timer = nil
-        guard autoSyncEnabled else { return }
+        guard shouldRun else { return }
         handledChangeCount = pasteboard.changeCount
         let t = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
@@ -140,8 +152,17 @@ final class ClipboardController {
         // Another Conduit component is writing the pasteboard through a helper (screencapture -c);
         // that write is Conduit's own and never goes to the phone.
         guard externalWrites == 0 else { return }
-        guard connected, let client, let payload = readPayload(allowConcealed: false) else { return }
-        send(payload, with: client, auto: true)
+        guard connected, client != nil, let raw = readRaw(allowConcealed: false) else { return }
+        // R-45: only the raw bytes are read here; TIFF -> PNG and SHA-256 run off the main actor.
+        Task { [weak self] in
+            guard let encoded = await Task.detached(priority: .utility, operation: { ClipboardSync.encode(raw) }).value
+            else { return }
+            guard let self, let client = self.client,
+                  ClipboardSync.shouldSend(readAtChangeCount: count, changeCountNow: self.pasteboard.changeCount,
+                                           connected: self.connected, digest: encoded.digest,
+                                           lastSent: self.lastSentDigest) else { return }
+            self.send(Payload(encoded.payload), digest: encoded.digest, with: client, auto: true)
+        }
     }
 
     /// Brackets a pasteboard write that a helper process makes for Conduit (PC Mode's screencapture
@@ -188,12 +209,35 @@ final class ClipboardController {
         case text(String)
         case image(mime: String, data: Data)
 
+        init(_ encoded: ClipboardSync.Encoded) {
+            switch encoded {
+            case .text(let s): self = .text(s)
+            case .image(let mime, let data): self = .image(mime: mime, data: data)
+            }
+        }
+
         var digest: SHA256.Digest {
             switch self {
             case .text(let s): return SHA256.hash(data: Data(s.utf8))
             case .image(_, let d): return SHA256.hash(data: d)
             }
         }
+    }
+
+    /// The pasteboard's text, PNG or TIFF bytes, without decoding anything (main actor).
+    private func readRaw(allowConcealed: Bool) -> ClipboardSync.Raw? {
+        let types = Set((pasteboard.types ?? []).map(\.rawValue))
+        if !allowConcealed && !types.isDisjoint(with: Self.skippedTypes) { return nil }
+        if let s = pasteboard.string(forType: .string), !s.isEmpty {
+            guard s.utf8.count <= Self.maxTextBytes else {
+                set("Text is larger than 256 KB")
+                return nil
+            }
+            return .text(s)
+        }
+        if let png = pasteboard.data(forType: .png) { return .png(png) }
+        if let tiff = pasteboard.data(forType: .tiff) { return .tiff(tiff) }
+        return nil
     }
 
     private func readPayload(allowConcealed: Bool) -> Payload? {
@@ -215,8 +259,8 @@ final class ClipboardController {
         return nil
     }
 
-    private func send(_ payload: Payload, with client: ConduitClient, auto: Bool) {
-        let digest = payload.digest
+    private func send(_ payload: Payload, digest known: SHA256.Digest? = nil, with client: ConduitClient, auto: Bool) {
+        let digest = known ?? payload.digest
         if auto, digest == lastSentDigest { return }
         if case .image(_, let d) = payload, d.count > Self.maxImageBytes {
             return set("Image is larger than 8 MB")

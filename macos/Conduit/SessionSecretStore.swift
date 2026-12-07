@@ -14,6 +14,22 @@ enum SessionSecretStore {
         let lastLanHost: String?
     }
 
+    /// The Keychain part of a pairing, cached in memory after the first read (Task 13).
+    struct Paired: Sendable {
+        var sessionKey: Data
+        let peerId: String
+        let deviceName: String?
+    }
+
+    /// One Keychain read per launch: every later load (connect, metadata refresh, discovery) is
+    /// served from memory. Replaced on save, wiped with `resetBytes` on unpair.
+    private static let cache = SessionKeyCache<Paired>(wipe: { paired in
+        paired.sessionKey.resetBytes(in: 0..<paired.sessionKey.count)
+    })
+
+    /// The session key when it is already in memory; never touches the Keychain (safe on main).
+    static var cachedSessionKey: Data? { cache.cached?.sessionKey }
+
     enum StoreError: Error, LocalizedError {
         case missing(URL)
         case insecurePermissions(URL)
@@ -100,6 +116,28 @@ enum SessionSecretStore {
         from legacyURL: URL = fileURL,
         service: String = defaultService
     ) throws -> Credentials {
+        guard legacyURL == fileURL, service == defaultService else {
+            return try loadCredentialsUncached(from: legacyURL, service: service)
+        }
+        return try locked {
+            let paired = try cache.value {
+                do {
+                    let c = try loadCredentialsUncached(from: legacyURL, service: service)
+                    return Paired(sessionKey: c.sessionKey, peerId: c.peerId, deviceName: c.deviceName)
+                } catch StoreError.missing {
+                    return nil
+                }
+            }
+            guard let paired else { throw StoreError.missing(legacyURL) }
+            return Credentials(sessionKey: paired.sessionKey, peerId: paired.peerId, deviceName: paired.deviceName,
+                               lastLanHost: lanHosts.host(forPeer: paired.peerId))
+        }
+    }
+
+    private static func loadCredentialsUncached(
+        from legacyURL: URL,
+        service: String
+    ) throws -> Credentials {
         try locked {
             if let existing = try loadFromKeychain(service: service) {
                 if FileManager.default.fileExists(atPath: legacyURL.path) {
@@ -148,6 +186,9 @@ enum SessionSecretStore {
                 service: service
             )
             lanHosts.record(peerId: peerId, host: lastLanHost)
+            if legacyURL == fileURL, service == defaultService {
+                cache.store(Paired(sessionKey: sessionKey, peerId: peerId, deviceName: deviceName))
+            }
         }
     }
 
@@ -216,6 +257,8 @@ enum SessionSecretStore {
             if FileManager.default.fileExists(atPath: legacyURL.path) {
                 scrubAndRemove(at: legacyURL)
             }
+            // The in-memory key goes with the Keychain item (zeroized, Task 13).
+            if legacyURL == fileURL, service == defaultService { cache.clear() }
         }
     }
 

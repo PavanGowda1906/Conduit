@@ -125,7 +125,8 @@ final class ScreenshotHandoffController {
             guard let image = NSImage(data: screenshot.previewJpeg) else { return }
             let preview = ScreenshotPreviewPanel(screenshot: screenshot, image: image)
             panel = preview
-            preview.onDismiss = { [weak self, weak preview] in
+            // The preview hides itself (R-39); the owner only forgets it.
+            preview.onDidDismiss = { [weak self, weak preview] in
                 guard let self, let preview else { return }
                 self.dismiss(preview)
             }
@@ -148,7 +149,7 @@ final class ScreenshotHandoffController {
 
     private func dismiss(_ preview: ScreenshotPreviewPanel) {
         guard preview === panel else { return }
-        closePanel()
+        panel = nil
     }
 
     private func closePanel() {

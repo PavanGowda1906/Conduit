@@ -187,7 +187,16 @@ private struct KeyboardShortcutsEditor: View {
                 .padding(.horizontal, 4)
         }
         .onReceive(commands.requests) { request in
-            if request == .focusSearch { searchFocused = true }
+            guard request == .focusSearch else { return }
+            _ = commands.takePendingFocusSearch()
+            searchFocused = true
+        }
+        .onAppear {
+            // A ⌘F that opened the Workspace on Settings (A2). Taken on the next turn, after
+            // SettingsView's own onAppear has seen it and scrolled here.
+            DispatchQueue.main.async {
+                if commands.takePendingFocusSearch() { searchFocused = true }
+            }
         }
         .onDisappear { recorder.stop() }
         .alert("Reset all keyboard shortcuts?", isPresented: $confirmingResetAll) {

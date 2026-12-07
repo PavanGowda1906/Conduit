@@ -6,10 +6,19 @@ import ConduitHelpers
 /// toggles are stored in UserDefaults).
 @MainActor
 final class NotificationStore {
-    private(set) var active: [String: NotificationItem] = [:]
+    private(set) var active: [String: NotificationItem] = [:] {
+        didSet { activeVersion &+= 1 }
+    }
+    /// Bumped on every change to `active`; keys the sorted sections (Task 12).
+    private var activeVersion: UInt64 = 0
+    private let sectionsCache = Memoized<UInt64, (alerts: [NotificationItem], quiet: [NotificationItem])>()
     /// `nil` until the phone has answered once.
     private(set) var listenerBound: Bool?
-    private(set) var permissions: PermissionsState?
+    /// Last good permissions answer and the latest refresh error, kept side by side (R-41).
+    private(set) var permissionsRead = LastKnown<PermissionsState>()
+    var permissions: PermissionsState? { permissionsRead.value }
+    /// Why the latest permissions refresh failed (the checklist keeps the last good answer).
+    var permissionsError: String? { permissionsRead.error }
     private(set) var isRefreshingPermissions = false
     /// Live vs stale; stale is only shown after `NotificationFeedHealth.grace`.
     private(set) var health = NotificationFeedHealth()
@@ -21,8 +30,11 @@ final class NotificationStore {
     /// Ongoing and silent rows, newest first: listed apart, never toasted or counted as unread.
     var quiet: [NotificationItem] { sections.quiet }
 
+    /// Sorted once per change of `active`, not on every render and every reader (Task 12).
     private var sections: (alerts: [NotificationItem], quiet: [NotificationItem]) {
-        NotificationSections.split(active.values, isQuiet: \.isQuiet, postTimeMs: \.postTimeMs, key: \.key)
+        sectionsCache.value(for: activeVersion) {
+            NotificationSections.split(active.values, isQuiet: \.isQuiet, postTimeMs: \.postTimeMs, key: \.key)
+        }
     }
 
     /// False once the list has been stale for longer than the grace period.
@@ -101,6 +113,9 @@ final class NotificationStore {
         subscription?.cancel()
         subscription = nil
         client = nil
+        // The next client may be a different phone: its permissions are asked fresh.
+        permissionsRead.reset()
+        permissionsStamp.invalidate()
         // The rows stay visible but are no longer live (as in `attach`).
         if !active.isEmpty { markStale(.disconnected) }
     }
@@ -172,14 +187,39 @@ final class NotificationStore {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline.timeIntervalSinceNow) + 0.05, execute: work)
     }
 
+    /// The session the last good permissions answer belongs to (R-43).
+    private var sessionGeneration: UInt64 = 0
+    private var permissionsStamp = LoadStamp<UInt64>()
+
+    /// A new phone session: permissions are asked again (AppDelegate, on the connection edge).
+    func sessionStarted() {
+        sessionGeneration &+= 1
+        refreshPermissions()
+    }
+
+    /// Settings appeared: ask only when this session has no good answer yet.
+    func refreshPermissionsIfStale() {
+        guard !isRefreshingPermissions,
+              permissionsStamp.isStale(for: sessionGeneration) || permissionsError != nil else { return }
+        refreshPermissions()
+    }
+
     func refreshPermissions() {
         guard let client else { return }
+        let generation = sessionGeneration
         isRefreshingPermissions = true
         onChange?()
         Task { [weak self] in
-            let p = try? await client.getPermissions()
+            // R-41: a failed refresh keeps the last good answer and reports why beside it.
+            let result: Result<PermissionsState, Error>
+            do { result = .success(try await client.getPermissions()) } catch { result = .failure(error) }
             guard let self else { return }
-            self.permissions = p
+            switch result {
+            case .success(let p):
+                self.permissionsRead.succeeded(p)
+                self.permissionsStamp.markLoaded(generation)
+            case .failure(let error): self.permissionsRead.failed(Self.message(for: error))
+            }
             self.isRefreshingPermissions = false
             self.onChange?()
         }

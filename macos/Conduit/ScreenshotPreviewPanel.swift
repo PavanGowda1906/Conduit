@@ -2,15 +2,14 @@ import AppKit
 import Combine
 
 /// Compact, non-activating PixelOS screenshot preview that sits in the bottom-right corner.
-/// Shows the phone's instant JPEG preview; hover pauses the auto-dismiss timer.
+/// Shows the phone's instant JPEG preview; hover pauses the auto-dismiss timer. The shell (blur,
+/// mask, timer, self-dismiss) is `ConduitToastPanel` (R-39).
 @MainActor
-final class ScreenshotPreviewPanel: NSPanel {
+final class ScreenshotPreviewPanel: ConduitToastPanel {
     let screenshot: ScreenshotInfo
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
-    var onDismiss: (() -> Void)?
 
-    private let background = PanelHoverView()
     private let tonalTintView = NSView()
     private let stack = NSStackView()
     private let badgeView = NSView()
@@ -23,10 +22,8 @@ final class ScreenshotPreviewPanel: NSPanel {
     private let copyButton = PreviewPillButton(title: "Copy", target: nil, action: #selector(copyTapped), style: .primary)
     private let saveButton = PreviewPillButton(title: "Save to Desktop", target: nil, action: #selector(saveTapped), style: .tonal)
     private let dismissButton = PreviewPillButton(title: "Dismiss", target: nil, action: #selector(dismissTapped), style: .tonal)
-    private var dismissTask: Task<Void, Never>?
     private var themeCancellable: AnyCancellable?
     private var busy = false
-    private var hovering = false
 
     private static let width: CGFloat = 356
     private static let margin: CGFloat = 14
@@ -34,22 +31,7 @@ final class ScreenshotPreviewPanel: NSPanel {
     init(screenshot: ScreenshotInfo, image: NSImage?) {
         self.screenshot = screenshot
         PixelFonts.registerIfNeeded()
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 392),
-            styleMask: [.nonactivatingPanel, .borderless],
-            backing: .buffered,
-            defer: false
-        )
-        isFloatingPanel = true
-        level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        hidesOnDeactivate = false
-        becomesKeyOnlyIfNeeded = true
-        isReleasedWhenClosed = false
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        animationBehavior = .none
+        super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 392))
         buildViews()
         render(image: image)
         applyTheme()
@@ -61,23 +43,14 @@ final class ScreenshotPreviewPanel: NSPanel {
         }
     }
 
-    required init?(coder: NSCoder) {
-        nil
-    }
-
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+
+    /// A copy or save in progress keeps the preview up.
+    override var canAutoDismiss: Bool { !busy }
 
     // MARK: Construction
 
     private func buildViews() {
-        background.material = .hudWindow
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.maskImage = Self.roundedMask(radius: 28)
-        background.onHover = { [weak self] inside in self?.hoverChanged(inside) }
-        contentView = background
-
         tonalTintView.wantsLayer = true
         tonalTintView.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(tonalTintView)
@@ -191,6 +164,7 @@ final class ScreenshotPreviewPanel: NSPanel {
     // MARK: Positioning and lifetime
 
     func show() {
+        markShown()
         applyTheme()
         positionBottomRight()
         alphaValue = 0
@@ -200,8 +174,7 @@ final class ScreenshotPreviewPanel: NSPanel {
         restartTimer(seconds: 8)
     }
 
-    func hidePanel() {
-        stopTimer()
+    override func hideAnimated() {
         guard isVisible else { return }
         PixelPanelMotion.springOut(self, offset: CGVector(dx: 0, dy: -16), scale: 0.95) {
             // Strong capture: the owner drops its reference right away; keep alive until hidden.
@@ -232,28 +205,6 @@ final class ScreenshotPreviewPanel: NSPanel {
         setFrameOrigin(origin)
     }
 
-    // MARK: Auto-dismiss (paused while hovered or busy)
-
-    private func hoverChanged(_ inside: Bool) {
-        hovering = inside
-        if inside { stopTimer() } else { restartTimer(seconds: 3) }
-    }
-
-    private func stopTimer() {
-        dismissTask?.cancel()
-        dismissTask = nil
-    }
-
-    private func restartTimer(seconds: Double) {
-        stopTimer()
-        guard !hovering, !busy else { return }
-        dismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard !Task.isCancelled, let self else { return }
-            self.onDismiss?()
-        }
-    }
-
     // MARK: Actions
 
     @objc private func copyTapped() {
@@ -265,47 +216,7 @@ final class ScreenshotPreviewPanel: NSPanel {
     }
 
     @objc private func dismissTapped() {
-        onDismiss?()
-    }
-
-    private static func roundedMask(radius: CGFloat) -> NSImage {
-        let edge = 2 * radius + 1
-        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        image.resizingMode = .stretch
-        return image
-    }
-}
-
-// MARK: - Hover tracking
-
-final class PanelHoverView: NSVisualEffectView {
-    var onHover: ((Bool) -> Void)?
-    private var tracking: NSTrackingArea?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        onHover?(true)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        onHover?(false)
+        dismiss()
     }
 }
 

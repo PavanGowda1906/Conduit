@@ -109,9 +109,31 @@ final class FileBrowserStore: ObservableObject {
         client = nil
     }
 
+    /// R-43: what the Files and Home tabs already loaded in this session, so a tab switch does not
+    /// list the folder or ask for storage again.
+    private var sessionGeneration: UInt64 = 0
+    private var listingStamp = LoadStamp<SessionPathKey>()
+    private var storageStamp = LoadStamp<UInt64>()
+
+    /// The Files tab appeared: list the folder only when this session has not listed it yet (or
+    /// the last attempt failed).
+    func loadIfStale() {
+        guard connected, !isLoading else { return }
+        if listingStamp.isStale(for: SessionPathKey(generation: sessionGeneration, path: currentPath)) || errorMessage != nil {
+            loadDirectory()
+        }
+    }
+
+    /// Home or Files appeared: storage is asked once per session (Refresh asks again).
+    func loadStorageSummaryIfStale() {
+        guard connected, storageStamp.isStale(for: sessionGeneration) else { return }
+        loadStorageSummary()
+    }
+
     func connectionChanged(active: Bool) {
         // Only a session start re-reads storage: onChange also fires for latency updates (R-04).
         let started = connectionEdge.update(active: active) == .started
+        if started { sessionGeneration &+= 1 }
         connected = active
         if active {
             // A newer phone app may have been installed meanwhile.
@@ -144,6 +166,8 @@ final class FileBrowserStore: ObservableObject {
     }
 
     func refresh() {
+        // Refresh (and a replaced session) always reloads; it also starts a new generation.
+        sessionGeneration &+= 1
         loadDirectory()
         loadStorageSummary()
         refreshSearchIfActive()
@@ -164,6 +188,7 @@ final class FileBrowserStore: ObservableObject {
         isLoading = true
         errorMessage = nil
         let path = currentPath
+        let key = SessionPathKey(generation: sessionGeneration, path: path)
         Task { [weak self] in
             do {
                 let allEntries = try await Task.detached(priority: .userInitiated) {
@@ -184,6 +209,7 @@ final class FileBrowserStore: ObservableObject {
                 self.entries = allEntries
                 self.isLoading = false
                 self.errorMessage = nil
+                self.listingStamp.markLoaded(key)
             } catch {
                 guard let self, self.currentPath == path else { return }
                 self.isLoading = false
@@ -323,12 +349,14 @@ final class FileBrowserStore: ObservableObject {
 
     func loadStorageSummary() {
         guard let client, connected else { return }
+        let generation = sessionGeneration
         Task { [weak self] in
             do {
                 let info = try await Task.detached(priority: .utility) {
                     try await client.vfsStorageSummary()
                 }.value
                 self?.storage = info
+                self?.storageStamp.markLoaded(generation)
             } catch {
                 // Non-critical; keep existing value.
             }

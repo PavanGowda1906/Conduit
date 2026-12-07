@@ -4,6 +4,10 @@ import SwiftUI
 
 /// Lets menu bar shortcuts drive the Workspace: which section is showing, Focus Search, and the
 /// Settings shortcut editor's recording state (Carbon hot keys pause while it records).
+///
+/// Long-lived (owned by `AppEnvironment`): the Workspace's view tree is released when its window
+/// closes (Task 12, amendment A2), so the last section, the Apps search and a Focus Search asked
+/// for before the view exists are kept here and picked up by the next view.
 @MainActor
 final class WorkspaceCommands: ObservableObject {
     enum Request: Equatable {
@@ -12,11 +16,12 @@ final class WorkspaceCommands: ObservableObject {
 
     /// Fires when a shortcut asks for a section; `WorkspaceView` then takes `pendingSection`.
     let sectionRequests = PassthroughSubject<Void, Never>()
-    /// The section asked for, kept until the Workspace takes it (the window may not exist yet).
-    private var pendingSection: WorkspaceView.Section?
-    /// The section on screen (written by `WorkspaceView`), so Refresh and Focus Search know where
-    /// they act.
-    private(set) var currentSection: WorkspaceView.Section = .home
+    /// The section on screen (Refresh and Focus Search act there; a reopened Workspace starts on
+    /// it), a section asked for before the window exists, and a pending Focus Search (A2).
+    private var navigation = WorkspaceNavigation<WorkspaceView.Section>(initial: .home)
+    var currentSection: WorkspaceView.Section { navigation.currentSection }
+    /// The Apps tab's search text, kept across window close and reopen.
+    var appSearchText = ""
     /// One-shot requests for the visible section.
     let requests = PassthroughSubject<Request, Never>()
     /// The Settings editor is recording a shortcut.
@@ -25,17 +30,29 @@ final class WorkspaceCommands: ObservableObject {
     @Published var unavailableHotkeys: Set<ShortcutAction> = []
 
     func show(_ section: WorkspaceView.Section) {
-        pendingSection = section
+        navigation.request(section)
         sectionRequests.send()
     }
 
     func takePendingSection() -> WorkspaceView.Section? {
-        defer { pendingSection = nil }
-        return pendingSection
+        navigation.takePendingSection()
     }
 
     func sectionDidAppear(_ section: WorkspaceView.Section) {
-        currentSection = section
+        navigation.didShow(section)
+    }
+
+    /// ⌘F: kept until a search field takes it, then announced to the views already on screen.
+    func requestFocusSearch() {
+        navigation.requestFocusSearch()
+        requests.send(.focusSearch)
+    }
+
+    var hasPendingFocusSearch: Bool { navigation.pendingFocusSearch }
+
+    /// A search field (or Settings' shortcut search) takes a pending ⌘F. True once per request.
+    func takePendingFocusSearch() -> Bool {
+        navigation.takeFocusSearch()
     }
 }
 

@@ -68,7 +68,7 @@ struct HomeView: View {
                 .environmentObject(env)
         }
         .onAppear {
-            env.fileBrowser.loadStorageSummary()
+            env.fileBrowser.loadStorageSummaryIfStale()
             if let m = env.telemetry.media, m.available, m.artworkJpeg == nil {
                 env.telemetry.refreshWithArtwork()
             }
@@ -109,11 +109,14 @@ struct HomeView: View {
                 Circle()
                     .fill(active ? palette.primaryContainer : palette.outline)
                     .frame(width: 7, height: 7)
-                let topLine = env.tunnel.routeBadge.map { "Connected · \($0)" } ?? stateLabel(env.tunnel.state)
-                Text(topLine)
-                    .font(PixelTypography.labelSmall)
-                    .foregroundStyle(palette.onSurfaceVariant)
-                    .pixelNumericTransition(value: topLine)
+                // Only this label follows the latency figure (Task 11).
+                Observing(env.tunnel.latency) { _ in
+                    let topLine = env.tunnel.routeBadge.map { "Connected · \($0)" } ?? stateLabel(env.tunnel.state)
+                    Text(topLine)
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                        .pixelNumericTransition(value: topLine)
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -172,42 +175,46 @@ struct HomeView: View {
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
 
-                if let badge = env.tunnel.routeBadge {
-                    HStack(spacing: 5) {
-                        PixelIcon(env.tunnel.routeIconName, size: 14, isFilled: true)
-                        Text(badge)
-                            .font(PixelTypography.numeric(12, weight: .semibold))
-                            .pixelNumericTransition(value: badge)
+                Observing(env.tunnel.latency) { _ in
+                    if let badge = env.tunnel.routeBadge {
+                        HStack(spacing: 5) {
+                            PixelIcon(env.tunnel.routeIconName, size: 14, isFilled: true)
+                            Text(badge)
+                                .font(PixelTypography.numeric(12, weight: .semibold))
+                                .pixelNumericTransition(value: badge)
+                        }
+                        .foregroundStyle(palette.onPrimaryContainer)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(palette.primaryContainer, in: Capsule())
+                        .help(env.tunnel.isWifiRoute ? "Encrypted \(env.tunnel.routeShortName) tunnel (Protocol v3 PFS + AEAD)" : "USB tunnel via adb forward")
                     }
-                    .foregroundStyle(palette.onPrimaryContainer)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(palette.primaryContainer, in: Capsule())
-                    .help(env.tunnel.isWifiRoute ? "Encrypted \(env.tunnel.routeShortName) tunnel (Protocol v3 PFS + AEAD)" : "USB tunnel via adb forward")
                 }
 
-                if let bat = env.telemetry.battery, active {
-                    Text("·")
-                        .foregroundStyle(palette.outline)
-                    HStack(spacing: 4) {
-                        PixelIcon(bat.isCharging ? "battery_charging_full" : "battery_full", size: 15, isFilled: true)
-                            .foregroundStyle(palette.primary)
-                        Text("\(bat.levelPct)%")
-                            .font(PixelTypography.numeric(13, weight: .medium))
-                            .foregroundStyle(palette.onSurface)
-                            .pixelNumericTransition(value: bat.levelPct)
-                        if bat.isCharging {
-                            let src = TelemetryStore.chargeSourceLabel(bat.chargeSource)
-                            if !src.isEmpty {
-                                Text("(\(src))")
-                                    .font(PixelTypography.labelSmall)
-                                    .foregroundStyle(palette.onSurfaceVariant)
+                Observing(env.telemetry.batteryModel) { batteryModel in
+                    if let bat = batteryModel.battery, active {
+                        Text("·")
+                            .foregroundStyle(palette.outline)
+                        HStack(spacing: 4) {
+                            PixelIcon(bat.isCharging ? "battery_charging_full" : "battery_full", size: 15, isFilled: true)
+                                .foregroundStyle(palette.primary)
+                            Text("\(bat.levelPct)%")
+                                .font(PixelTypography.numeric(13, weight: .medium))
+                                .foregroundStyle(palette.onSurface)
+                                .pixelNumericTransition(value: bat.levelPct)
+                            if bat.isCharging {
+                                let src = TelemetryStore.chargeSourceLabel(bat.chargeSource)
+                                if !src.isEmpty {
+                                    Text("(\(src))")
+                                        .font(PixelTypography.labelSmall)
+                                        .foregroundStyle(palette.onSurfaceVariant)
+                                }
                             }
+                            Text("· \(FormatHelpers.formatTemperature(bat.tempTenthsC))")
+                                .font(PixelTypography.numeric(12, weight: .regular))
+                                .foregroundStyle(palette.onSurfaceVariant)
+                                .pixelNumericTransition(value: bat.tempTenthsC)
                         }
-                        Text("· \(FormatHelpers.formatTemperature(bat.tempTenthsC))")
-                            .font(PixelTypography.numeric(12, weight: .regular))
-                            .foregroundStyle(palette.onSurfaceVariant)
-                            .pixelNumericTransition(value: bat.tempTenthsC)
                     }
                 }
             }
@@ -486,9 +493,16 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder
+    /// Observes only Now Playing (Task 11): a media push re-renders this card, not the dashboard.
     private var mediaPlayerCard: some View {
-        let media = env.telemetry.media
+        Observing(env.telemetry.mediaModel) { model in
+            mediaPlayerCard(model.media)
+        }
+    }
+
+    @ViewBuilder
+    private func mediaPlayerCard(_ media: MediaInfo?) -> some View {
+        let artworkKey = Self.artworkKey(media)
         let hasActiveMedia = media?.available == true && !(media?.title.isEmpty ?? true)
         let artworkImage = media?.artworkJpeg.flatMap(NSImage.init(data:))
 
@@ -657,8 +671,8 @@ struct HomeView: View {
     }
 
     /// Changes when the track or its artwork changes, so the blurred scrim cross-fades.
-    private var artworkKey: String {
-        guard let m = env.telemetry.media, m.available else { return "" }
+    private static func artworkKey(_ media: MediaInfo?) -> String {
+        guard let m = media, m.available else { return "" }
         return "\(m.title)|\(m.artist)|\(m.artworkJpeg?.count ?? 0)"
     }
 

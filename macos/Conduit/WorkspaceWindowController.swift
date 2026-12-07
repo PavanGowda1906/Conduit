@@ -28,8 +28,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.appearance = environment.theme.nsAppearance
         window.backgroundColor = environment.theme.currentAppKitPalette.nsSurface
 
-        let rootView = WorkspaceView().environmentObject(environment)
-        window.contentViewController = NSHostingController(rootView: rootView)
+        window.contentViewController = Self.makeContent(environment)
         window.center()
 
         super.init(window: window)
@@ -44,7 +43,22 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         fatalError("init(coder:) is not supported")
     }
 
+    /// A fresh SwiftUI tree on the last section (`WorkspaceCommands` keeps it, A2).
+    private static func makeContent(_ environment: AppEnvironment) -> NSViewController {
+        let rootView = WorkspaceView(initialSection: environment.commands.currentSection).environmentObject(environment)
+        return NSHostingController(rootView: rootView)
+    }
+
+    /// The SwiftUI tree is alive (tests and diagnostics).
+    var hasContent: Bool { window?.contentViewController != nil }
+
     func show() {
+        if let window, window.contentViewController == nil {
+            // Rebuilt after a close released it; keep the frame the user left.
+            let frame = window.frame
+            window.contentViewController = Self.makeContent(environment)
+            window.setFrame(frame, display: false)
+        }
         window?.appearance = environment.theme.nsAppearance
         window?.backgroundColor = environment.theme.currentAppKitPalette.nsSurface
         NSApp.setActivationPolicy(.regular)
@@ -60,5 +74,19 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        // A shortcut being recorded ends with the window (its view may be released before
+        // onDisappear runs), so the global hot keys never stay paused.
+        environment.commands.isRecordingShortcut = false
+        // Task 12 / A2: release the SwiftUI tree (and every store subscription it holds) while
+        // the Workspace is closed; `show()` rebuilds it on the last section. Done on the next turn,
+        // after AppKit has finished closing the window.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window, !window.isVisible else { return }
+                let frame = window.frame
+                window.contentViewController = nil
+                window.setFrame(frame, display: false)
+            }
+        }
     }
 }

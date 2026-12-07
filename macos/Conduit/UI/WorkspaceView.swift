@@ -31,9 +31,14 @@ struct WorkspaceView: View {
         var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
     }
 
-    @State private var selection: Section = .home
+    @State private var selection: Section
     /// +1 when moving to a destination further right in the pill, -1 when moving left.
     @State private var navDirection: CGFloat = 1
+
+    /// A2: the view tree is rebuilt each time the window opens; it starts on the last section.
+    init(initialSection: Section = .home) {
+        _selection = State(initialValue: initialSection)
+    }
 
     private var activePalette: PixelPalette {
         env.theme.palette(forSystemColorScheme: systemColorScheme)

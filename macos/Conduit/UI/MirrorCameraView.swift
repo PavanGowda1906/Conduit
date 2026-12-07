@@ -345,6 +345,14 @@ struct MirrorCameraView: View {
                         .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
 
+                if pc.pendingRestore != nil, !running {
+                    // R-31: the phone kept PC Mode's settings; put them back on request.
+                    PixelPillButton("Restore Phone Settings Now", icon: "restart_alt", role: .tonal, height: 36) {
+                        env.pcMode.restoreNow()
+                    }
+                    .help("Turns the phone's screen back on and puts back the window settings PC Mode changed")
+                }
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text("DISPLAY RESOLUTION")
                         .font(PixelTypography.labelSmall)

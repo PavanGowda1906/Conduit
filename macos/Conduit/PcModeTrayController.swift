@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ConduitHelpers
 import SwiftUI
 
@@ -25,8 +26,8 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     private var routeKey: RouteKey?
     private var routeIcon = "link_off"
     private var routeBadge: String?
-    /// Volume keys run one after another, in click order.
-    private var volumeChain: Task<Void, Never>?
+    /// Volume keys run one after another, in click order; PC Mode ending drops the rest (R-32).
+    private var volumeQueue = SerialTaskQueue()
     private var pendingVolumeSteps = 0
     private var messageTask: Task<Void, Never>?
     private var screenshotResetTask: Task<Void, Never>?
@@ -57,19 +58,34 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         self.tiling = tiling
         notificationsModel.actions = self
         quickSettingsModel.actions = self
+        subscribeLiveValues()
     }
 
-    // MARK: Updates
+    // MARK: Live values (R-44)
 
-    /// Every taskbar refresh while PC Mode runs: tray fields, and the open popover's content.
-    func update(_ model: TaskbarModel) {
-        let notificationsOpen = isOpen(notificationsPanel)
-        let quickSettingsOpen = isOpen(quickSettingsPanel)
-        let store = environment.notifications
-        var candidates: [String: Int64] = [:]
-        for item in store.active.values where !item.isQuiet { candidates[item.key] = item.postTimeMs }
-        model.set(\.unreadCount, unread.update(active: candidates, viewing: notificationsOpen))
+    private var liveSubscriptions: Set<AnyCancellable> = []
 
+    /// Latency, battery and Now Playing no longer go through the app-wide store change (Task 11),
+    /// so the tray follows their small models itself, and only while PC Mode runs.
+    private func subscribeLiveValues() {
+        let changed = { [weak self] in
+            // @Published emits before the new value lands: read it on the next main-queue turn.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.liveValuesChanged() }
+            }
+        }
+        environment.tunnel.latency.$pingMillis.removeDuplicates().sink { _ in changed() }.store(in: &liveSubscriptions)
+        environment.telemetry.batteryModel.$battery.removeDuplicates().sink { _ in changed() }.store(in: &liveSubscriptions)
+        environment.telemetry.mediaModel.$media.removeDuplicates().sink { _ in changed() }.store(in: &liveSubscriptions)
+    }
+
+    private func liveValuesChanged() {
+        guard environment.pcMode.display != nil else { return }
+        updateLiveFields(taskbar.model.tray)
+        if isOpen(quickSettingsPanel) { updateQuickSettingsModel() }
+    }
+
+    private func updateLiveFields(_ model: TaskbarTrayModel) {
         updateRoute()
         let connected = environment.tunnel.state == .active
         model.set(\.routeText, connected ? routeBadge : nil)
@@ -77,6 +93,20 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         let battery = environment.telemetry.battery
         model.set(\.batteryPercent, battery.map { Int($0.levelPct) })
         model.set(\.batteryCharging, battery?.isCharging ?? false)
+    }
+
+    // MARK: Updates
+
+    /// Every taskbar refresh while PC Mode runs: tray fields, and the open popover's content.
+    func update(_ model: TaskbarTrayModel) {
+        let notificationsOpen = isOpen(notificationsPanel)
+        let quickSettingsOpen = isOpen(quickSettingsPanel)
+        let store = environment.notifications
+        var candidates: [String: Int64] = [:]
+        for item in store.active.values where !item.isQuiet { candidates[item.key] = item.postTimeMs }
+        model.set(\.unreadCount, unread.update(active: candidates, viewing: notificationsOpen))
+
+        updateLiveFields(model)
         model.set(\.isNotificationsOpen, notificationsOpen)
         model.set(\.isQuickSettingsOpen, quickSettingsOpen)
 
@@ -98,6 +128,9 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
 
     /// PC Mode ended: nothing of the session's tray state is kept except the seen notifications.
     func endSession() {
+        volumeQueue.cancelAll()
+        volumeQueue = SerialTaskQueue()
+        pendingVolumeSteps = 0
         wasNotificationsOpen = false
         notificationsModel.resetTransientState()
         dismissedKeys = []
@@ -518,7 +551,7 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         guard let current = m.displayed(toggle) else { return }
         let on = !current
         let hotspot = environment.isPhoneHotspotLink
-        if toggle.cutsWirelessLink(turningOn: on, phoneHotspot: hotspot) && isWirelessSession() {
+        if toggle.needsLinkConfirmation(turningOn: on, phoneHotspot: hotspot, wirelessSession: isWirelessSession()) {
             confirmationTarget = (toggle, on)
             let card: QuickSettingsConfirmation = toggle == .airplane ? .airplaneOn : (on ? .wifiOnHotspot : .wifiOff)
             m.set(\.confirmation, card)
@@ -586,9 +619,12 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         if let volume = m.volume { m.set(\.volume, PcModeTrayText.stepped(volume, up: up)) }
         pendingVolumeSteps += 1
         let pcMode = environment.pcMode
-        let previous = volumeChain
-        volumeChain = Task { [weak self] in
-            await previous?.value
+        let display = pcMode.displayId
+        volumeQueue.enqueue({ [weak self] in
+            guard !Task.isCancelled, display != nil, pcMode.displayId == display else {
+                self?.pendingVolumeSteps = max(0, (self?.pendingVolumeSteps ?? 1) - 1)
+                return
+            }
             var level: MediaVolume?
             var failure: String?
             do {
@@ -597,9 +633,9 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
                 failure = "Volume did not reach the phone: \(error.localizedDescription)"
             }
             guard let self else { return }
-            self.pendingVolumeSteps -= 1
+            self.pendingVolumeSteps = max(0, self.pendingVolumeSteps - 1)
             if self.pendingVolumeSteps == 0, let level { m.set(\.volume, level) }
             if let failure { self.showMessage(failure) }
-        }
+        }, onDrop: { [weak self] in self?.pendingVolumeSteps = max(0, (self?.pendingVolumeSteps ?? 1) - 1) })
     }
 }

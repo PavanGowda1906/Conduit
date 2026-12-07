@@ -21,6 +21,11 @@ struct AppsView: View {
     }
 
     @State private var searchText = ""
+    /// `searchText` once typing pauses (Task 12); the list filters on this.
+    @State private var appliedQuery = ""
+    @State private var debounceTask: Task<Void, Never>?
+    /// The filtered list, recomputed only when the catalog, filter, query or open windows change.
+    @State private var filterCache = Memoized<AppFilterKey, [AppInfo]>()
     @State private var filter: Filter = .all
     @State private var actionError: String?
     /// Progress or result of App Info / Uninstall / Install (no app content, just names).
@@ -34,23 +39,54 @@ struct AppsView: View {
         env.appCatalog.apps.filter { env.appWindows.isOpen($0.package) }.count
     }
 
+    private struct AppFilterKey: Equatable {
+        let catalogVersion: UInt64
+        let filter: Filter
+        let query: String
+        /// Only for the Running filter; empty otherwise.
+        let running: Set<String>
+    }
+
     private var filteredApps: [AppInfo] {
-        var list = env.appCatalog.apps
-        switch filter {
-        case .all:
-            break
-        case .user:
-            list = list.filter { !$0.isSystem }
-        case .system:
-            list = list.filter { $0.isSystem }
-        case .running:
-            list = list.filter { env.appWindows.isOpen($0.package) }
+        let catalog = env.appCatalog
+        let running = filter == .running ? Set(catalog.apps.map(\.package).filter(env.appWindows.isOpen)) : []
+        let key = AppFilterKey(catalogVersion: catalog.appsVersion, filter: filter, query: appliedQuery, running: running)
+        return filterCache.value(for: key) {
+            var list = catalog.apps
+            switch filter {
+            case .all:
+                break
+            case .user:
+                list = list.filter { !$0.isSystem }
+            case .system:
+                list = list.filter { $0.isSystem }
+            case .running:
+                list = list.filter { running.contains($0.package) }
+            }
+            let terms = SearchDebounce.terms(appliedQuery)
+            guard !terms.isEmpty else { return list }
+            return list.filter { SearchDebounce.matches(terms: terms, fields: [$0.label, $0.package]) }
         }
-        guard !searchText.isEmpty else { return list }
-        let q = searchText.lowercased()
-        return list.filter {
-            $0.label.lowercased().contains(q) || $0.package.lowercased().contains(q)
+    }
+
+    /// Applies the typed query after a short pause; kept in `WorkspaceCommands` across window close.
+    private func searchTextChanged(_ text: String) {
+        env.commands.appSearchText = text
+        debounceTask?.cancel()
+        let delay = SearchDebounce.delay(for: text)
+        guard delay > .zero else {
+            appliedQuery = text
+            return
         }
+        debounceTask = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            appliedQuery = text
+        }
+    }
+
+    private func focusSearchSoon() {
+        DispatchQueue.main.async { searchFocused = true }
     }
 
     var body: some View {
@@ -76,8 +112,9 @@ struct AppsView: View {
                 .frame(width: 0, height: 0)
         }
         .onReceive(env.commands.requests) { request in
-            if request == .focusSearch { searchFocused = true }
+            if request == .focusSearch, env.commands.takePendingFocusSearch() { searchFocused = true }
         }
+        .onChange(of: searchText) { searchTextChanged($0) }
         .confirmationDialog(
             pendingUninstall.map { "Uninstall \($0.label)?" } ?? "",
             isPresented: Binding(get: { pendingUninstall != nil }, set: { if !$0 { pendingUninstall = nil } }),
@@ -90,6 +127,12 @@ struct AppsView: View {
             Text("This removes \(app.label) (\(app.package)) and its data from the phone. This can't be undone.")
         }
         .onAppear {
+            // A2: the search survives the Workspace closing; a ⌘F that opened it focuses the field.
+            if searchText.isEmpty, !env.commands.appSearchText.isEmpty {
+                searchText = env.commands.appSearchText
+                appliedQuery = searchText
+            }
+            if env.commands.takePendingFocusSearch() { focusSearchSoon() }
             if (env.appCatalog.apps.isEmpty || !env.appCatalog.includesSystemApps), env.tunnel.state == .active,
                !env.appCatalog.isLoading {
                 env.appCatalog.refresh(device: env.tunnel.deviceModel)

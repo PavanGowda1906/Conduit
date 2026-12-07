@@ -135,9 +135,12 @@ final class ScrcpySessionManager {
         case scrcpyNotFound
         case invalidConfig(ScrcpyConfigError)
         case spawnFailed(String)
+        /// That key still runs or is still starting (R-36): the start did nothing.
+        case alreadyRunning
 
         var errorDescription: String? {
             switch self {
+            case .alreadyRunning: return "scrcpy is still running from an earlier start. Stop it and try again."
             case .scrcpyNotFound: return "scrcpy not found (brew install scrcpy)"
             case .invalidConfig(let e): return "Invalid scrcpy settings (\(e))"
             case .spawnFailed(let m): return "Could not start scrcpy: \(m)"
@@ -294,7 +297,8 @@ final class ScrcpySessionManager {
         return true
     }
 
-    /// Launches `config` under `key`; a no-op if that key already runs (stop it first).
+    /// Launches `config` under `key`. Throws `LaunchError.alreadyRunning` when that key already
+    /// runs or is starting (stop it first): a silent no-op left callers waiting forever (R-36).
     /// `onDisplay` runs on the main actor when scrcpy reports its virtual display.
     func start(_ key: ScrcpySessionKey, config requested: ScrcpyConfig,
                onDisplay: ((VirtualDisplayInfo) -> Void)? = nil) async throws {
@@ -303,11 +307,11 @@ final class ScrcpySessionManager {
         // Target the Conduit phone explicitly; with another adb device attached scrcpy would
         // otherwise refuse to start ("multiple ADB devices"). USB first, then the Wi-Fi bridge.
         if config.serial == nil { config.serial = AdbTarget.shared.streamingSerial }
-        // Over the encrypted bridge: jitter buffer, HID keyboard, gentler default picture.
-        if let serial = config.serial, WirelessScrcpy.isBridgeSerial(serial), config.wifiTuning == nil {
-            config = config.tunedForBridge()
-        }
-        guard sessions[key] == nil, launching[key] == nil else { return }
+        // Over the encrypted bridge: jitter buffer, HID keyboard, 8 Mbit/s cap on every stream and
+        // a 1600 px Mirror (ScrcpyRouteTuning, A3). USB is left exactly as configured.
+        config = ScrcpyRouteTuning.apply(
+            config, route: ScrcpyRouteTuning.route(forSerial: config.serial, isBridgeSerial: WirelessScrcpy.isBridgeSerial))
+        guard sessions[key] == nil, launching[key] == nil else { throw LaunchError.alreadyRunning }
         let args: [String]
         do {
             args = try ScrcpyCommandBuilder.arguments(for: config)

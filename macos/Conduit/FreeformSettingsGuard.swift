@@ -51,31 +51,38 @@ actor FreeformSettingsGuard {
     }
 
     /// Puts back the journaled values for the phone on `serial`, powering its display back on first
-    /// when Screen Off left it off. `true` when nothing is left to undo for that phone.
+    /// when Screen Off left it off. The outcome is the caller's to publish (R-31): never assume a
+    /// settings write worked.
     @discardableResult
-    func restore(serial: String) async -> Bool {
-        guard let serialNo = try? await phoneSerialNo(serial: serial) else { return false }
-        guard let journal = Self.loadJournals().first(where: { $0.phoneSerialNo == serialNo }) else { return true }
-        var displayOn = true
+    func restore(serial: String) async -> SettingsRestoreOutcome {
+        guard let serialNo = try? await phoneSerialNo(serial: serial) else { return .unreachable }
+        guard let journal = Self.loadJournals().first(where: { $0.phoneSerialNo == serialNo }) else { return .clean }
+        var displayOff = false
         if journal.displayPoweredOff {
             do {
                 try await powerOnDisplay(serial: serial)
                 Self.updateJournals { FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
             } catch {
                 // The flag stays, so the next restore tries again; the settings are still put back.
-                displayOn = false
+                displayOff = true
             }
         }
-        guard !journal.originals.isEmpty else { return displayOn }
+        guard !journal.originals.isEmpty else {
+            return .make(phoneReached: true, displayStillOff: displayOff, settingsLeft: 0)
+        }
+        var left = journal.originals.count
         do {
             for (setting, original) in journal.originals {
-                guard try await write(setting, original, serial: serial) else { return false }
+                guard try await write(setting, original, serial: serial) else {
+                    return .make(phoneReached: true, displayStillOff: displayOff, settingsLeft: left)
+                }
+                left -= 1
             }
         } catch {
-            return false
+            return .make(phoneReached: true, displayStillOff: displayOff, settingsLeft: left)
         }
         Self.updateJournals { FreeformSettingsPlan.removingOriginals(phoneSerialNo: serialNo, in: $0) }
-        return displayOn
+        return .make(phoneReached: true, displayStillOff: displayOff, settingsLeft: 0)
     }
 
     // MARK: Screen Off

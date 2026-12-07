@@ -161,6 +161,18 @@ public enum PhoneTaskParser {
         return tasks
     }
 
+    /// `RootTask` lines that carry an id and a display.
+    public static func rootTaskCount(stackList text: String) -> Int {
+        var count = 0
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.drop(while: { $0 == " " })
+            guard line.hasPrefix("RootTask ") else { continue }
+            let fields = keyValues(line)
+            if fields["id"].flatMap({ Int($0) }) != nil, fields["displayId"].flatMap({ Int($0) }) != nil { count += 1 }
+        }
+        return count
+    }
+
     /// Root (2-space) and child (4-space) `* Task{` lines inside `Display #N` sections. The deeper
     /// repeats `dumpsys` prints further down are ignored.
     public static func parse(dumpsysActivities text: String) -> [TaskDetail] {
@@ -245,6 +257,24 @@ public enum PhoneTaskSnapshot {
         let tasks = PhoneTaskParser.parse(stackList: String(output[..<range.lowerBound]))
         let details = PhoneTaskParser.parse(dumpsysActivities: String(output[range.upperBound...]))
         return PhoneTaskParser.merge(tasks, details: details)
+    }
+
+    public enum ParseError: Error, Equatable, Sendable {
+        /// The second half (windowing modes) never arrived.
+        case markerMissing
+        /// The stack-list half has no `RootTask` line. A real phone always has at least one, so
+        /// this is a failed read, not "no windows".
+        case noRootTasks
+    }
+
+    /// `parse`, but a snapshot that cannot be a real phone's throws instead of returning `[]` (R-30):
+    /// an empty first half used to empty the taskbar and start a desktop repair that hid every window.
+    public static func parseChecked(_ output: String) throws -> [PhoneTask] {
+        guard let range = output.range(of: marker) else { throw ParseError.markerMissing }
+        let stackList = String(output[..<range.lowerBound])
+        guard PhoneTaskParser.rootTaskCount(stackList: stackList) > 0 else { throw ParseError.noRootTasks }
+        let details = PhoneTaskParser.parse(dumpsysActivities: String(output[range.upperBound...]))
+        return PhoneTaskParser.merge(PhoneTaskParser.parse(stackList: stackList), details: details)
     }
 }
 

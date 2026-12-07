@@ -1,6 +1,18 @@
+import Combine
 import ConduitHelpers
 import Foundation
 import os
+
+/// The latency figure alone, observed only by the views that print it (HANDOFF Task 11): a new
+/// ping every 15 s re-renders those labels, not the whole app and not the status menu.
+@MainActor
+final class LatencyModel: ObservableObject {
+    @Published private(set) var pingMillis: UInt64?
+
+    func set(_ ms: UInt64?) {
+        if pingMillis != ms { pingMillis = ms }
+    }
+}
 
 /// Bridges the Rust tunnel into main-actor UI state. No blocking calls happen here:
 /// `connect`/`disconnect` only enqueue commands and `sendPing` is async.
@@ -12,7 +24,9 @@ final class TunnelModel {
     private(set) var activeRoute: ActiveRoute = .disconnected
     private(set) var transportMode: TransportMode = TunnelModel.loadSavedTransportMode()
     private(set) var lastError: String?
-    private(set) var lastPingMillis: UInt64?
+    /// Round-trip latency, published on its own (`latency`), never through `onChange`.
+    let latency = LatencyModel()
+    var lastPingMillis: UInt64? { latency.pingMillis }
     /// True while the paired phone is on USB (authorized, companion installed, stable 1.5 s),
     /// pushed by the Rust `adb track-devices` watcher: no polling.
     private(set) var usbAdbAttached = false
@@ -62,12 +76,10 @@ final class TunnelModel {
         func onRoute(route: ActiveRoute) { forward(route) }
     }
 
-    var deviceModel: String? { client?.peerInfo()?.deviceModel }
-
-    var peerDescription: String? {
-        guard let info = client?.peerInfo() else { return nil }
-        return "\(info.deviceModel) (Android API \(info.sdkInt))"
-    }
+    /// The phone's model and API level, read across the FFI only when the state or route
+    /// changes, never on render (R-05).
+    private(set) var deviceModel: String?
+    private(set) var peerDescription: String?
 
     var isWifiRoute: Bool {
         if case .wifi = activeRoute { return true }
@@ -76,10 +88,9 @@ final class TunnelModel {
 
     /// scrcpy-backed features (Mirror, PC Mode, Phone Camera) need an ADB device on USB.
     /// They are blocked only when the tunnel runs over Wi-Fi and no USB device is attached.
-    /// What actually carries a LAN route: Wi-Fi, the phone's USB tethering, or Ethernet.
-    var routeMedium: LanEndpointHelpers.RouteMedium {
-        LanEndpointHelpers.routeMedium(interface: routeInterface, wifiInterfaceNames: LanHostInspector.wifiInterfaceNames())
-    }
+    /// What actually carries a LAN route: Wi-Fi, the phone's USB tethering, or Ethernet. Stored
+    /// when the route or the Mac's network changes (R-05); no system call per render.
+    private(set) var routeMedium: LanEndpointHelpers.RouteMedium = .wifi
 
     /// Short route name for pills: `USB`, `Wi-Fi`, `USB tether`, `Ethernet`.
     var routeShortName: String {
@@ -116,9 +127,35 @@ final class TunnelModel {
     func connect() {
         autoConnectTask?.cancel()
         autoConnectTask = nil
+        guard client != nil || SessionSecretStore.cachedSessionKey != nil else {
+            // Task 13: the first Keychain read runs off the main actor; later connects use the
+            // in-memory key.
+            guard secretLoadTask == nil else { return }
+            secretLoadTask = Task { [weak self] in
+                let loaded: Result<Data, Error> = await Task.detached(priority: .userInitiated) {
+                    Result { try SessionSecretStore.load() }
+                }.value
+                // Unpair / re-pair (resetClient) cancelled it: never connect with that key.
+                guard let self, !Task.isCancelled else { return }
+                self.secretLoadTask = nil
+                switch loaded {
+                case .success(let secret): self.connect(secret: secret)
+                case .failure(let error):
+                    self.lastError = error.localizedDescription
+                    self.onChange?()
+                }
+            }
+            return
+        }
+        connect(secret: SessionSecretStore.cachedSessionKey)
+    }
+
+    private var secretLoadTask: Task<Void, Never>?
+
+    private func connect(secret cached: Data?) {
         do {
             if client == nil {
-                let secret = try SessionSecretStore.load()
+                guard let secret = cached else { throw SessionSecretStore.StoreError.missing(SessionSecretStore.fileURL) }
                 let adb = Self.locateADB()
                 let c = try ConduitClient(secret: secret, port: Self.companionPort, adbPath: adb, adbSerial: nil)
                 c.setTransportMode(mode: transportMode)
@@ -149,6 +186,7 @@ final class TunnelModel {
     func setLanEndpoints(_ endpoints: [LanEndpoint]) {
         guard endpoints != pendingEndpoints else { return }
         pendingEndpoints = endpoints
+        updateLanDialBlocked()
         try? client?.setLanEndpoints(endpoints: endpoints)
     }
 
@@ -196,9 +234,13 @@ final class TunnelModel {
         client?.shutdown()
         client = nil
         if hadClient { onClientDestroyed?() }
+        secretLoadTask?.cancel()
+        secretLoadTask = nil
         state = .disconnected
         activeRoute = .disconnected
-        lastPingMillis = nil
+        latency.set(nil)
+        deviceModel = nil
+        peerDescription = nil
         lastError = nil
         onChange?()
     }
@@ -242,9 +284,12 @@ final class TunnelModel {
     }
 
     private func pingFinished(ms: UInt64?, error: String?) {
-        lastPingMillis = ms
-        if let error { lastError = error }
-        onChange?()
+        latency.set(ms)
+        // Only an error changes app-wide state; the figure itself is the latency model's.
+        if let error {
+            lastError = error
+            onChange?()
+        }
     }
 
     private static let log = Logger(subsystem: "com.conduit.mac", category: "tunnel")
@@ -256,9 +301,10 @@ final class TunnelModel {
         state = newState
         if newState != .active {
             activeRoute = .disconnected
-            lastPingMillis = nil
+            latency.set(nil)
         }
         readSessionEpoch()
+        refreshPeerInfo()
         updateConnectionProblem()
         updateLatencyProbe()
         onChange?()
@@ -282,6 +328,8 @@ final class TunnelModel {
         } else {
             routeInterface = nil
         }
+        updateRouteMedium()
+        refreshPeerInfo()
         if case .wifi(let host, _) = newRoute {
             onLanRouteConnected?(host)
         }
@@ -293,11 +341,38 @@ final class TunnelModel {
         if let epoch = client?.sessionEpoch() { sessionEpoch = epoch }
     }
 
+    /// One FFI read per state or route event (they arrive in either order), not per render.
+    private func refreshPeerInfo() {
+        let info = client?.peerInfo()
+        deviceModel = info?.deviceModel
+        peerDescription = info.map { "\($0.deviceModel) (Android API \($0.sdkInt))" }
+    }
+
+    private func updateRouteMedium() {
+        routeMedium = LanEndpointHelpers.routeMedium(interface: routeInterface,
+                                                     wifiInterfaceNames: LanHostInspector.cachedWifiInterfaceNames())
+    }
+
+    /// The Mac's network changed (the path monitor fired): re-derive what carries the route and
+    /// whether a Local Network denial still applies. Called on the main actor.
+    func networkPathChanged() {
+        LanHostInspector.invalidateWifiInterfaceNames()
+        if case .wifi(let host, _) = activeRoute {
+            routeInterface = LanHostInspector.interface(reaching: host)
+        }
+        let medium = routeMedium
+        updateRouteMedium()
+        let blocked = lanDialBlocked
+        updateLanDialBlocked()
+        if medium != routeMedium || blocked != lanDialBlocked { onChange?() }
+    }
+
     /// Reads the transport's last failure so "Reconnecting…" can say why. Contains no secrets.
     private func updateConnectionProblem() {
         let problem: ConnectionProblem? = state == .active ? nil : client?.connectionProblem()
         guard problem != connectionProblem else { return }
         connectionProblem = problem
+        updateLanDialBlocked()
         if let problem {
             Self.log.notice("connection problem: \(String(describing: problem), privacy: .public)")
             lastError = describeCurrent(problem)
@@ -324,9 +399,16 @@ final class TunnelModel {
     /// Bonjour reported a policy denial. Drives the "Local Network access denied" banners, so a
     /// blocked app explains itself instead of sitting on "Connecting…".
     var localNetworkBlocked: Bool {
-        if localNetworkDenied() { return true }
-        guard connectionProblem == .localNetworkBlocked else { return false }
-        return lanEndpointHosts.contains { LanHostInspector.interface(reaching: $0) != nil }
+        localNetworkDenied() || lanDialBlocked
+    }
+
+    /// The dial half of `localNetworkBlocked`, stored where its inputs change (R-05): it walks
+    /// `getifaddrs` once per saved endpoint, so it must not run per render.
+    private var lanDialBlocked = false
+
+    private func updateLanDialBlocked() {
+        lanDialBlocked = connectionProblem == .localNetworkBlocked
+            && lanEndpointHosts.contains { LanHostInspector.interface(reaching: $0) != nil }
     }
 
     static func describe(_ p: ConnectionProblem, mode: TransportMode) -> String {
@@ -372,9 +454,13 @@ final class TunnelModel {
             while !Task.isCancelled {
                 let ms = try? await client.sendPing()
                 guard !Task.isCancelled, let self else { return }
-                if let ms, self.lastPingMillis != ms {
-                    self.lastPingMillis = ms
-                    self.onChange?()
+                // Task 11: only the latency labels re-render; no app-wide store change.
+                if let ms { self.latency.set(ms) }
+                // `sys.hello` is answered before this ping (same ordered channel): fill in the
+                // phone's model if Active was published before the hello reply.
+                if self.deviceModel == nil {
+                    self.refreshPeerInfo()
+                    if self.deviceModel != nil { self.onChange?() }
                 }
                 try? await Task.sleep(for: Self.latencyInterval)
             }

@@ -24,6 +24,9 @@ final class PcModeController {
     /// App windows on the PC Mode display, top first.
     private(set) var windows: [PhoneTask] = []
     private(set) var lastError: String?
+    /// The phone still holds PC Mode's settings (or its screen off) because the last restore did
+    /// not finish (R-31). Shown on the PC Mode card with a Restore Now action; nil when clean.
+    private(set) var pendingRestore: SettingsRestoreOutcome?
     /// Placement of the running session's window and taskbar strip.
     private(set) var plan: DesktopDisplayPlan?
     var settings: PcModeSettings {
@@ -56,11 +59,18 @@ final class PcModeController {
     /// Crash-recovery restore of an earlier session's phone setting.
     private var recoveryTask: Task<Void, Never>?
     private var lastRecoveryAttempt: Date?
-    /// Screen Off requests run one after another, in click order.
-    private var screenOffChain: Task<Void, Never>?
+    /// Screen Off requests run one after another, in click order. Not cancelled at stop: the
+    /// restore waits for it, so it sees the journal flag a request in flight sets.
+    private let screenOffQueue = SerialTaskQueue()
     private var screenOffRequest = 0
-    /// Window actions (focus, minimize, resize, launch, ...) reach the phone in click order.
-    private var actionChain: Task<Void, Never>?
+    /// Window actions (focus, minimize, resize, launch, ...) reach the phone in click order. A new
+    /// queue per session: stopping cancels the old one, so queued actions never reach a destroyed
+    /// display or the next session (R-32).
+    private var actions = SerialTaskQueue()
+    /// R-36: PC Mode leaves `.launching` only when scrcpy reports its display; this ends a launch
+    /// that never does.
+    private var launchDeadline: Task<Void, Never>?
+    private var launchToken: UInt64 = 0
     /// The desktop was started as the display's home; from then on polls check it stays that way.
     private var desktopReady = false
     private var desktopUnhealthyPolls = 0
@@ -157,8 +167,59 @@ final class PcModeController {
         if let last = lastRecoveryAttempt, Date().timeIntervalSince(last) < 30 { return }
         lastRecoveryAttempt = Date()
         recoveryTask = Task {
-            await freeform.restore(serial: serial)
+            publishRestore(await freeform.restore(serial: serial))
             recoveryTask = nil
+        }
+    }
+
+    /// The PC Mode card's Restore Now: replays the journal on the phone that is connected now.
+    func restoreNow() {
+        guard phase == .idle, recoveryTask == nil else { return }
+        guard let serial = AdbTarget.shared.streamingSerial else {
+            lastError = "Connect your phone over USB or Wireless scrcpy, then use Restore Now."
+            onChange?()
+            return
+        }
+        lastRecoveryAttempt = Date()
+        recoveryTask = Task {
+            publishRestore(await freeform.restore(serial: serial))
+            recoveryTask = nil
+        }
+    }
+
+    /// R-31: a restore's outcome is shown, never discarded. A pending restore is retried every
+    /// 30 s while a phone is reachable (`recoverIfNeeded` checks which one).
+    private func publishRestore(_ outcome: SettingsRestoreOutcome) {
+        // `.clean` can come from a different phone (no journal for it); another phone's journal
+        // still waits then.
+        if outcome.isClean && !FreeformSettingsGuard.hasPendingRestore {
+            restoreRetry?.cancel()
+            restoreRetry = nil
+            guard pendingRestore != nil else { return }
+            let shown = pendingRestore?.message
+            pendingRestore = nil
+            if lastError == shown { lastError = nil }
+        } else if !outcome.isClean {
+            pendingRestore = outcome
+            lastError = outcome.message
+            scheduleRestoreRetry()
+        } else {
+            return
+        }
+        onChange?()
+    }
+
+    private var restoreRetry: Task<Void, Never>?
+
+    private func scheduleRestoreRetry() {
+        restoreRetry?.cancel()
+        restoreRetry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(31)) } catch { return }
+            guard let self, self.pendingRestore != nil else { return }
+            self.restoreRetry = nil
+            self.recoverIfNeeded()
+            // No phone reachable right now: keep trying while the message is shown.
+            if self.recoveryTask == nil, self.pendingRestore != nil { self.scheduleRestoreRetry() }
         }
     }
 
@@ -251,20 +312,30 @@ final class PcModeController {
             return
         }
         let tasks = self.tasks
-        let previous = actionChain
-        actionChain = Task { [weak self] in
-            await previous?.value
+        actions.enqueue({ [weak self] in
+            // The session that queued it must still own the display (R-32).
+            guard let self, !Task.isCancelled, self.phase.display?.displayId == display else {
+                completion?(false)
+                return
+            }
             var ok = true
             do {
                 try await op(tasks, serial, display)
             } catch {
                 ok = false
-                self?.actionFinished(error: "\(failure): \(error.localizedDescription)", display: display)
+                self.actionFinished(error: "\(failure): \(error.localizedDescription)", display: display)
             }
-            if ok { self?.actionFinished(error: nil, display: display) }
-            self?.refreshSoon()
+            if ok { self.actionFinished(error: nil, display: display) }
+            self.refreshSoon()
             completion?(ok)
-        }
+        }, onDrop: { completion?(false) })
+    }
+
+    /// Stop or an unexpected end: queued window actions are dropped (their completions get
+    /// `false`) and the next session gets a fresh queue.
+    private func cancelQueuedActions() {
+        actions.cancelAll()
+        actions = SerialTaskQueue()
     }
 
     private func actionFinished(error: String?, display: Int) {
@@ -301,9 +372,7 @@ final class PcModeController {
         let request = screenOffRequest
         onChange?()
         let freeform = self.freeform
-        let previous = screenOffChain
-        screenOffChain = Task { [weak self] in
-            await previous?.value
+        screenOffQueue.enqueue { [weak self] in
             // A stop that came first has already put the display back; do not turn it off again.
             guard let running = self?.phase.display, running.displayId == display else {
                 completion?(nil)
@@ -442,13 +511,15 @@ final class PcModeController {
             try await freeform.prepare(serial: serial)
         } catch {
             lastError = "Could not enable desktop windows on the phone: \(error.localizedDescription)"
-            await freeform.restore(serial: serial)
+            let outcome = await freeform.restore(serial: serial)
             transition(phase == .stopping ? .ended : .failed)
+            publishRestore(outcome)
             return
         }
         guard phase == .preparing else {
-            await freeform.restore(serial: serial)
+            let outcome = await freeform.restore(serial: serial)
             transition(.ended)
+            publishRestore(outcome)
             return
         }
         transition(.prepared)
@@ -457,15 +528,41 @@ final class PcModeController {
             try await scrcpy.start(.desktop, config: config) { [weak self] info in
                 self?.displayReady(info)
             }
+            armLaunchDeadline()
         } catch {
             lastError = error.localizedDescription
-            await freeform.restore(serial: serial)
+            let outcome = await freeform.restore(serial: serial)
             transition(phase == .stopping ? .ended : .failed)
+            publishRestore(outcome)
         }
+    }
+
+    /// R-36: scrcpy must report the PC Mode display within `LaunchDeadline.pcModeDisplay`;
+    /// otherwise (a changed log line, the Homebrew fallback binary) the launch is reported and stopped.
+    private func armLaunchDeadline() {
+        launchDeadline?.cancel()
+        launchToken &+= 1
+        let token = launchToken
+        launchDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: LaunchDeadline.pcModeDisplay) } catch { return }
+            guard let self,
+                  LaunchDeadline.hasExpired(stillLaunching: self.phase == .launching,
+                                            launchToken: token, currentToken: self.launchToken) else { return }
+            self.launchDeadline = nil
+            self.lastError = "scrcpy did not report the PC Mode display. PC Mode was stopped; try again, or reinstall Conduit's scrcpy."
+            self.stop()
+        }
+    }
+
+    private func disarmLaunchDeadline() {
+        launchDeadline?.cancel()
+        launchDeadline = nil
+        launchToken &+= 1
     }
 
     private func displayReady(_ info: VirtualDisplayInfo) {
         guard phase == .launching, let serial else { return }
+        disarmLaunchDeadline()
         lastDisplayId = info.displayId
         transition(.displayReady(info))
         startPolling(serial: serial, display: info.displayId)
@@ -487,6 +584,7 @@ final class PcModeController {
 
     private func teardown() async {
         stopPolling()
+        cancelQueuedActions()
         desktopReady = false
         // A repair in flight must not start the desktop again after it was closed below.
         await desktopRepair?.value
@@ -501,22 +599,27 @@ final class PcModeController {
     /// After scrcpy is gone: phone settings back, and any desktop that still reached the phone
     /// (window closed while apps were moved there, or a crash) closed.
     private func finishSession() async {
+        cancelQueuedActions()
         // A Screen Off request still in flight lands before the restore, so the restore sees its flag.
-        await screenOffChain?.value
-        screenOffChain = nil
+        await screenOffQueue.waitUntilIdle()
+        var outcome = SettingsRestoreOutcome.clean
         if let serial {
-            await freeform.restore(serial: serial)
+            outcome = await freeform.restore(serial: serial)
             try? await tasks.removeDesktops(serial: serial, display: 0)
         }
         windows = []
         transition(.ended)
+        publishRestore(outcome)
     }
 
     private func transition(_ event: PcModePhase.Event) {
         let next = phase.handling(event)
         guard next != phase else { return }
         phase = next
+        if next != .launching { disarmLaunchDeadline() }
         if next == .idle {
+            // R-31: a dead session's serial must not be preferred at quit or by a later restore.
+            serial = nil
             plan = nil
             pollErrorShown = false
             actionErrorShown = false
@@ -579,6 +682,9 @@ final class PcModeController {
     private func apply(_ all: [PhoneTask], display: Int, startedAt: Date) {
         guard phase.display?.displayId == display else { return }
         let next = PcModeTasks.windows(in: all, display: display)
+        // R-30: a poll that suddenly lists no windows is not trusted for a desktop repair (which
+        // would raise nothing and leave every window behind the desktop).
+        let emptiedThisPoll = next.isEmpty && !windows.isEmpty
         var changed = false
         if pollErrorShown {
             pollErrorShown = false
@@ -591,7 +697,7 @@ final class PcModeController {
         }
         if changed { onChange?() }
         onWindowsChanged?(windows, startedAt)
-        checkDesktop(all, display: display)
+        if !emptiedThisPoll { checkDesktop(all, display: display) }
     }
 
     /// Keeps Conduit's desktop the display's home task. If it is gone, or came back as a standard

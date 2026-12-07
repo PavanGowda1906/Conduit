@@ -339,11 +339,10 @@ final class HandoffController: ObservableObject {
     private func makeToast(icon: String, title: String, detail: String) -> HandoffToastPanel {
         closePanel()
         let toast = HandoffToastPanel(icon: icon, title: title, detail: detail)
-        // Always hides the toast it belongs to, so an orphaned toast can still be dismissed;
-        // only the current one clears the slot (F-26).
-        toast.onDismiss = { [weak self, weak toast] in
+        // The toast hides itself (R-39), so an orphaned toast still closes; only the current one
+        // clears the slot (F-26).
+        toast.onDidDismiss = { [weak self, weak toast] in
             guard let toast else { return }
-            toast.hidePanel()
             self?.panel.release(toast)
         }
         _ = panel.install(toast)

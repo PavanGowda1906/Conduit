@@ -122,12 +122,10 @@ final class AppEnvironment: ObservableObject {
         )
     }
 
-    /// The tunnel runs over this Mac's Wi-Fi to the phone's own Mobile Hotspot (the route host is
-    /// the Mac's Wi-Fi gateway). Turning the phone's Wi-Fi on can stop the hotspot then.
-    var isPhoneHotspotLink: Bool {
-        guard case .wifi(let host, _) = tunnel.activeRoute else { return false }
-        return LanEndpointHelpers.isPhoneHotspotLink(routeHost: host, wifiGateway: lanDiscovery.wifiGatewayHost)
-    }
+    /// This Mac is on the phone's own Mobile Hotspot (its Wi-Fi gateway is the phone), whether the
+    /// tunnel runs over Wi-Fi or USB (R-34). Turning the phone's Wi-Fi on or Airplane Mode on can
+    /// stop the hotspot and cut the Mac's only link then.
+    var isPhoneHotspotLink: Bool { lanDiscovery.macIsOnPhoneHotspot }
 
     /// adb reaches the phone (USB or the verified bridge): app launches and scrcpy work.
     var adbReachable: Bool { tunnel.usbAdbAttached || wirelessScrcpy.isReady }

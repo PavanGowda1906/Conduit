@@ -48,6 +48,8 @@ public enum MotionTokens {
 }
 
 public enum MotionMath {
+    /// `TimelineView(.animation(minimumInterval:))` for continuous decorative loops: 1/30 s.
+    public static let timelineMinimumInterval: Double = 1.0 / 30.0
     /// Frame rate assumed when a screen reports 0 (unknown) or a nonsensical value.
     public static let fallbackFramesPerSecond = 60
     /// Lower bound requested for UI animations; never above what the display can do.

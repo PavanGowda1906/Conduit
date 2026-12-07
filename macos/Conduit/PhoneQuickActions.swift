@@ -12,7 +12,9 @@ final class PhoneQuickActions {
     private let environment: AppEnvironment
     private let tasks = PhoneTaskClient()
     let toast = ShortcutToast()
-    private var chain: Task<Void, Never>?
+    /// Commands reach the phone one after another, in key-press order (R-32: one cancellable queue
+    /// instead of a hand-rolled Task chain).
+    private let queue = SerialTaskQueue()
     private var screenshotInFlight = false
 
     /// The phone's own screen was powered off from a shortcut.
@@ -129,10 +131,11 @@ final class PhoneQuickActions {
             let state = try await tasks.systemState(serial: serial)
             guard let current = state[toggle] else { throw PhoneShellError.failed("The phone did not report \(toggle.title)") }
             let on = !current
-            if toggle == .wifi && overWifi && toggle.cutsWirelessLink(turningOn: on, phoneHotspot: hotspot) {
+            // R-34: on the phone's hotspot this holds over USB too (the Mac's own link depends on it).
+            if toggle == .wifi && toggle.needsLinkConfirmation(turningOn: on, phoneHotspot: hotspot, wirelessSession: overWifi) {
                 return on
                     ? Message(icon: "wifi", title: "Wi-Fi stays off",
-                              detail: "Conduit reaches the phone through its Mobile Hotspot; turning Wi-Fi on can stop the hotspot.")
+                              detail: "This Mac is on the phone's Mobile Hotspot; turning Wi-Fi on can stop the hotspot.")
                     : Message(icon: "wifi", title: "Wi-Fi stays on",
                               detail: "Conduit reaches the phone over Wi-Fi; turning it off would disconnect it.")
             }
@@ -185,18 +188,21 @@ final class PhoneQuickActions {
             return showUnreachable()
         }
         let tasks = self.tasks
-        let previous = chain
-        chain = Task { [weak self] in
-            await previous?.value
+        queue.enqueue({ [weak self] in
+            // The phone the key was pressed for must still be the one connected (R-32).
+            guard let self, !Task.isCancelled, self.serial == serial else {
+                onFailure?()
+                return
+            }
             do {
                 if let message = try await op(tasks, serial) {
-                    self?.toast.show(icon: message.icon, title: message.title, detail: message.detail)
+                    self.toast.show(icon: message.icon, title: message.title, detail: message.detail)
                 }
             } catch {
                 onFailure?()
-                self?.toast.show(icon: "error", title: failure, detail: error.localizedDescription)
+                self.toast.show(icon: "error", title: failure, detail: error.localizedDescription)
             }
-        }
+        }, onDrop: { onFailure?() })
     }
 }
 
@@ -206,11 +212,9 @@ final class ShortcutToast {
     private var panel: HandoffToastPanel?
 
     func show(icon: String, title: String, detail: String = "") {
+        // Reused; it hides itself when dismissed (R-39).
         let panel = self.panel ?? HandoffToastPanel(icon: icon, title: title, detail: detail)
-        if self.panel == nil {
-            panel.onDismiss = { [weak panel] in panel?.hidePanel() }
-            self.panel = panel
-        }
+        self.panel = panel
         panel.setButtons([])
         panel.setContent(icon: icon, title: title, detail: detail)
         panel.show(autoDismiss: 3)

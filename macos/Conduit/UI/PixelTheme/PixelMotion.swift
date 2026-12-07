@@ -13,6 +13,9 @@ import SwiftUI
 /// tonal fill, opacity) are critically damped. With Reduce Motion on, spatial tokens fall back
 /// to their critically damped variant so nothing bounces.
 public enum PixelMotion {
+    /// Continuous `TimelineView(.animation)` loops (squiggle, wave) redraw at most 30 times a
+    /// second instead of every display refresh (HANDOFF Task 12): 120 Hz panels halve to a quarter.
+    public static let timelineMinimumInterval: Double = MotionMath.timelineMinimumInterval
     public static var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
@@ -355,7 +358,7 @@ public struct PixelPulseDot: View {
 
     public var body: some View {
         let running = isPulsing && motion.allowsContinuousAnimation
-        TimelineView(.animation(minimumInterval: nil, paused: !running)) { timeline in
+        TimelineView(.animation(minimumInterval: PixelMotion.timelineMinimumInterval, paused: !running)) { timeline in
             Canvas { context, canvasSize in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 // 1.4 s breathing cycle; static ring when not running.

@@ -42,11 +42,19 @@ struct SettingsView: View {
                     proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
                 }
             }
+            .onAppear {
+                // A ⌘F that opened the Workspace (A2); the shortcut search takes the focus itself.
+                guard env.commands.hasPendingFocusSearch else { return }
+                DispatchQueue.main.async {
+                    proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
+            // R-43: asked once per session (Refresh and the session start ask again).
             if env.tunnel.state == .active {
-                env.notifications.refreshPermissions()
+                env.notifications.refreshPermissionsIfStale()
             }
         }
     }
@@ -96,11 +104,13 @@ struct SettingsView: View {
                             }
                         }
                         Spacer()
-                        if let route = env.tunnel.routeBadge {
-                            statusChip(route, positive: true, isError: false)
-                        } else {
-                            statusChip(pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Paired" : "Not paired"),
-                                       positive: false, isError: false)
+                        Observing(env.tunnel.latency) { _ in
+                            if let route = env.tunnel.routeBadge {
+                                statusChip(route, positive: true, isError: false)
+                            } else {
+                                statusChip(pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Paired" : "Not paired"),
+                                           positive: false, isError: false)
+                            }
                         }
                     }
                 }
@@ -331,6 +341,15 @@ struct SettingsView: View {
                     env.notifications.refreshPermissions()
                 }
                 .disabled(env.tunnel.state != .active || env.notifications.isRefreshingPermissions)
+            }
+
+            if let error = env.notifications.permissionsError {
+                // R-41: the last good answer stays below; say why it may be out of date.
+                Text(env.notifications.permissions == nil
+                     ? "Could not read permissions: \(error)"
+                     : "Could not refresh (\(error)). Showing the last answer from the phone.")
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.error)
             }
 
             PixelSegmentedGroup {

@@ -274,7 +274,17 @@ private struct TerminalThemeBrowser: View {
     }
 
     @State private var search = ""
+    /// `search` once typing pauses (Task 12): 819 themes are filtered once, not per keystroke.
+    @State private var appliedSearch = ""
+    @State private var searchDebounce: Task<Void, Never>?
+    @State private var filterCache = Memoized<ThemeFilterKey, [TerminalTheme]>()
     @State private var brightness: Brightness = .all
+
+    private struct ThemeFilterKey: Equatable {
+        let catalogVersion: Int
+        let brightness: Brightness
+        let query: String
+    }
 
     private var catalog: TerminalThemeCatalog { env.theme.catalog }
 
@@ -284,14 +294,33 @@ private struct TerminalThemeBrowser: View {
     }
 
     private var filtered: [TerminalTheme] {
-        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
-        return catalog.themes.filter { t in
-            switch brightness {
-            case .all: break
-            case .dark: if !t.isDark { return false }
-            case .light: if t.isDark { return false }
+        let catalog = self.catalog
+        let brightness = self.brightness
+        let q = appliedSearch.trimmingCharacters(in: .whitespaces).lowercased()
+        let key = ThemeFilterKey(catalogVersion: catalog.version, brightness: brightness, query: q)
+        return filterCache.value(for: key) {
+            catalog.themes.filter { t in
+                switch brightness {
+                case .all: break
+                case .dark: if !t.isDark { return false }
+                case .light: if t.isDark { return false }
+                }
+                return q.isEmpty || t.name.lowercased().contains(q)
             }
-            return q.isEmpty || t.name.lowercased().contains(q)
+        }
+    }
+
+    private func searchChanged(_ text: String) {
+        searchDebounce?.cancel()
+        let delay = SearchDebounce.delay(for: text)
+        guard delay > .zero else {
+            appliedSearch = text
+            return
+        }
+        searchDebounce = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            appliedSearch = text
         }
     }
 
@@ -306,6 +335,7 @@ private struct TerminalThemeBrowser: View {
                         .textFieldStyle(.plain)
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurface)
+                        .onChange(of: search) { searchChanged($0) }
                     if !search.isEmpty {
                         Button { search = "" } label: {
                             PixelIcon("close", size: 15).foregroundStyle(palette.onSurfaceVariant)

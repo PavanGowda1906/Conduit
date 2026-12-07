@@ -560,7 +560,7 @@ public struct PixelSquigglyProgress: View {
 
     public var body: some View {
         let animating = motion.allowsContinuousAnimation && (isPlaying || settling)
-        TimelineView(.animation(minimumInterval: nil, paused: !animating)) { timeline in
+        TimelineView(.animation(minimumInterval: PixelMotion.timelineMinimumInterval, paused: !animating)) { timeline in
             let now = timeline.date
             let amplitude = CGFloat(currentAmplitude(at: now))
             let phase = motion.allowsContinuousAnimation ? now.timeIntervalSinceReferenceDate * Self.phaseSpeed : 0

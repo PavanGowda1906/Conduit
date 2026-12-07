@@ -30,18 +30,23 @@ enum PhoneShell {
     /// `checkRefusal` treats `Error...`, `Unknown command` and exception lines as failures; turn it off
     /// for listings, where such words can be part of an app name.
     static func run(serial: String, _ tokens: [String], timeout: TimeInterval = 4,
-                    outputLimit: Int = AdbRunner.defaultOutputLimit, checkRefusal: Bool = true) async throws -> String {
-        try await exec(serial: serial, ["shell"] + tokens, timeout: timeout, outputLimit: outputLimit, checkRefusal: checkRefusal)
+                    outputLimit: Int = AdbRunner.defaultOutputLimit, checkRefusal: Bool = true,
+                    rejectTruncated: Bool = false) async throws -> String {
+        try await exec(serial: serial, ["shell"] + tokens, timeout: timeout, outputLimit: outputLimit,
+                       checkRefusal: checkRefusal, rejectTruncated: rejectTruncated)
     }
 
     /// Full adb arguments after `-s <serial>` (e.g. `exec-out ...`).
+    /// `rejectTruncated` throws when the output hit `outputLimit` (a cut listing is not the phone's answer).
     static func exec(serial: String, _ arguments: [String], timeout: TimeInterval,
-                     outputLimit: Int = AdbRunner.defaultOutputLimit, checkRefusal: Bool = true) async throws -> String {
+                     outputLimit: Int = AdbRunner.defaultOutputLimit, checkRefusal: Bool = true,
+                     rejectTruncated: Bool = false) async throws -> String {
         guard ScrcpyCommandBuilder.isValidSerial(serial) else { throw PhoneShellError.invalidSerial }
         guard let r = await AdbRunner.run(["-s", serial] + arguments, timeout: timeout, outputLimit: outputLimit) else {
             throw PhoneShellError.adbNotFound
         }
         if r.timedOut { throw PhoneShellError.timedOut }
+        if rejectTruncated && r.truncated { throw PhoneShellError.failed("The phone's answer was too long and was cut") }
         let output = r.output
         let refused = !checkRefusal ? nil : output.split(whereSeparator: \.isNewline).first {
             $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Unknown command")
@@ -63,8 +68,15 @@ actor PhoneTaskClient {
     /// Stack list plus windowing modes in one round trip.
     func snapshot(serial: String) async throws -> [PhoneTask] {
         let out = try await PhoneShell.run(serial: serial, PhoneShellCommand.taskSnapshot, timeout: 4,
-                                             outputLimit: 128 * 1024, checkRefusal: false)
-        return PhoneTaskSnapshot.parse(out)
+                                             outputLimit: 128 * 1024, checkRefusal: false, rejectTruncated: true)
+        // R-30: a half-empty answer is a failed poll (it feeds the failure counter), never "no windows".
+        do {
+            return try PhoneTaskSnapshot.parseChecked(out)
+        } catch PhoneTaskSnapshot.ParseError.markerMissing {
+            throw PhoneShellError.failed("Task snapshot: the window-mode half is missing")
+        } catch {
+            throw PhoneShellError.failed("Task snapshot: no RootTask lines")
+        }
     }
 
     func launch(serial: String, package: String, display: Int, mode: DisplayWindowingMode = .freeform) async throws {

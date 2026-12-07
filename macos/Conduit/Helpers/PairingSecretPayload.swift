@@ -227,3 +227,109 @@ public final class LastLanHostStore: @unchecked Sendable {
         }
     }
 }
+
+/// The paired session key, kept in memory after the first Keychain read (HANDOFF Task 13), so a
+/// launch reads the Keychain once (off the main actor) and later connects never ask again.
+///
+/// The loader runs at most once per state change: `store` replaces the value after a pairing or
+/// key rotation, `clear` wipes it on unpair (the cached key bytes are overwritten with
+/// `resetBytes`, then dropped). An absent pairing is cached as absent until `store`.
+public final class SessionKeyCache<Value: Sendable>: @unchecked Sendable {
+    private enum State {
+        case unknown
+        case absent
+        case loaded(Value)
+    }
+
+    private let lock = NSLock()
+    private var state: State = .unknown
+    private let wipe: (inout Value) -> Void
+    /// Loader calls so far (each is one Keychain read in the app).
+    public private(set) var loads = 0
+
+    /// `wipe` overwrites the secret in place (called on `clear` and on replacement).
+    public init(wipe: @escaping (inout Value) -> Void) {
+        self.wipe = wipe
+    }
+
+    /// The cached value, or the loader's answer (nil = not paired), cached either way. A loader
+    /// error is not cached: the next call asks again.
+    ///
+    /// The lock is not held while the loader runs: a Keychain read (or prompt) must never block
+    /// `cached` on the main actor, and a loader that saves (legacy migration calls `store`) must
+    /// not deadlock. Callers that need one load at a time serialise around this call.
+    public func value(load: () throws -> Value?) rethrows -> Value? {
+        lock.lock()
+        switch state {
+        case .loaded(let v):
+            lock.unlock()
+            return v
+        case .absent:
+            lock.unlock()
+            return nil
+        case .unknown:
+            lock.unlock()
+        }
+        let loaded = try load()
+        lock.lock()
+        defer { lock.unlock() }
+        loads += 1
+        switch state {
+        case .loaded(let v):
+            // Stored (a pairing or migration saved) while the loader ran: that value wins.
+            return v
+        case .absent:
+            // Cleared (unpaired) while the loader ran.
+            return nil
+        case .unknown:
+            state = loaded.map { .loaded($0) } ?? .absent
+            return loaded
+        }
+    }
+
+    /// The cached value without loading: nil when unknown or absent.
+    public var cached: Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        if case .loaded(let v) = state { return v }
+        return nil
+    }
+
+    public var isKnown: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if case .unknown = state { return false }
+        return true
+    }
+
+    /// A new pairing or rotated key was saved.
+    public func store(_ value: Value) {
+        lock.lock()
+        defer { lock.unlock() }
+        wipeLocked()
+        state = .loaded(value)
+    }
+
+    /// Unpair: wipes the cached secret and remembers "not paired".
+    public func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        wipeLocked()
+        state = .absent
+    }
+
+    /// Forget without asserting anything (the next read goes to the store again).
+    public func invalidate() {
+        lock.lock()
+        defer { lock.unlock() }
+        wipeLocked()
+        state = .unknown
+    }
+
+    private func wipeLocked() {
+        guard case .loaded(var v) = state else { return }
+        // Drop the enum's reference first, so `v` owns the bytes and the wipe is not a copy.
+        state = .unknown
+        wipe(&v)
+    }
+}

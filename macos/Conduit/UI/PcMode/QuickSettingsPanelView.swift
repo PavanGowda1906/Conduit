@@ -37,8 +37,8 @@ enum QuickSettingsConfirmation: Equatable {
     var message: String {
         switch self {
         case .wifiOff: return "PC Mode reaches the phone over Wi-Fi. Turning Wi-Fi off ends this session."
-        case .airplaneOn: return "PC Mode reaches the phone over Wi-Fi. Airplane mode turns Wi-Fi off and ends this session."
-        case .wifiOnHotspot: return "PC Mode reaches the phone through its Mobile Hotspot. Turning Wi-Fi on can stop the hotspot and end this session."
+        case .airplaneOn: return "Conduit or this Mac depends on the phone's Wi-Fi or Mobile Hotspot. Airplane mode can cut that link."
+        case .wifiOnHotspot: return "This Mac is on the phone's Mobile Hotspot. Turning Wi-Fi on can stop the hotspot and cut this Mac's connection."
         }
     }
 

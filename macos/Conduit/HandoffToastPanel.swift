@@ -3,9 +3,10 @@ import Combine
 import ConduitHelpers
 
 /// Non-activating PixelOS toast for wireless handoff (links, text, files, clipboard). Lives in the
-/// bottom-left corner so it never overlaps the screenshot preview. Hover pauses auto-dismiss.
+/// bottom-left corner so it never overlaps the screenshot preview. Hover pauses auto-dismiss; the
+/// shell (blur, mask, timer, self-dismiss) is `ConduitToastPanel` (R-39).
 @MainActor
-final class HandoffToastPanel: NSPanel {
+final class HandoffToastPanel: ConduitToastPanel {
     struct Button {
         enum Style { case primary, tonal }
         let title: String
@@ -13,9 +14,6 @@ final class HandoffToastPanel: NSPanel {
         let handler: () -> Void
     }
 
-    var onDismiss: (() -> Void)?
-
-    private let background = PanelHoverView()
     private let tonalTintView = NSView()
     private let stack = NSStackView()
     private let badgeView = NSView()
@@ -29,9 +27,7 @@ final class HandoffToastPanel: NSPanel {
     private var actionButtons: [PreviewPillButton] = []
     private var buttonHandlers: [() -> Void] = []
     private var iconName: String
-    private var dismissTask: Task<Void, Never>?
     private var themeCancellable: AnyCancellable?
-    private var hovering = false
 
     private static let width: CGFloat = 356
     private static let margin: CGFloat = 14
@@ -39,22 +35,8 @@ final class HandoffToastPanel: NSPanel {
     init(icon: String, title: String, detail: String) {
         iconName = icon
         PixelFonts.registerIfNeeded()
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 140),
-            styleMask: [.nonactivatingPanel, .borderless],
-            backing: .buffered,
-            defer: false
-        )
-        isFloatingPanel = true
-        level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        hidesOnDeactivate = false
-        becomesKeyOnlyIfNeeded = true
-        isReleasedWhenClosed = false
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        animationBehavior = .none
+        super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 140))
+        resumeAfterHover = 4
         buildViews()
         titleLabel.stringValue = title
         detailLabel.stringValue = detail
@@ -64,21 +46,14 @@ final class HandoffToastPanel: NSPanel {
         }
     }
 
-    required init?(coder: NSCoder) { nil }
-
     override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
+
+    /// A transfer in progress keeps the toast up.
+    override var canAutoDismiss: Bool { progress.isHidden }
 
     // MARK: Construction
 
     private func buildViews() {
-        background.material = .hudWindow
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.maskImage = Self.roundedMask(radius: 28)
-        background.onHover = { [weak self] inside in self?.hoverChanged(inside) }
-        contentView = background
-
         tonalTintView.wantsLayer = true
         tonalTintView.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(tonalTintView)
@@ -216,16 +191,12 @@ final class HandoffToastPanel: NSPanel {
     // MARK: Lifetime
 
     func show(autoDismiss seconds: Double = 10) {
+        markShown()
         applyTheme()
         resize()
         positionBottomLeft()
         orderFrontRegardless()
         restartTimer(seconds: seconds)
-    }
-
-    func hidePanel() {
-        stopTimer()
-        orderOut(nil)
     }
 
     private func positionBottomLeft() {
@@ -234,44 +205,12 @@ final class HandoffToastPanel: NSPanel {
         setFrameOrigin(NSPoint(x: visible.minX + Self.margin, y: visible.minY + Self.margin))
     }
 
-    private func hoverChanged(_ inside: Bool) {
-        hovering = inside
-        if inside { stopTimer() } else { restartTimer(seconds: 4) }
-    }
-
-    private func stopTimer() {
-        dismissTask?.cancel()
-        dismissTask = nil
-    }
-
-    private func restartTimer(seconds: Double) {
-        stopTimer()
-        guard !hovering, progress.isHidden else { return }
-        dismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard !Task.isCancelled, let self else { return }
-            self.onDismiss?()
-        }
-    }
-
     @objc private func actionTapped(_ sender: NSButton) {
         guard buttonHandlers.indices.contains(sender.tag) else { return }
         buttonHandlers[sender.tag]()
     }
 
     @objc private func dismissTapped() {
-        onDismiss?()
-    }
-
-    private static func roundedMask(radius: CGFloat) -> NSImage {
-        let edge = 2 * radius + 1
-        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        image.resizingMode = .stretch
-        return image
+        dismiss()
     }
 }

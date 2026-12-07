@@ -6,6 +6,8 @@ struct AdbResult: Sendable {
     let status: Int32
     let output: String
     let timedOut: Bool
+    /// More output arrived than the cap kept: `output` is incomplete (R-30).
+    var truncated = false
 
     var succeeded: Bool { status == 0 && !timedOut }
 }
@@ -76,7 +78,8 @@ enum AdbRunner {
         }
         pipe.fileHandleForReading.readabilityHandler = nil
         collected.append(pipe.fileHandleForReading.readDataToEndOfFile())
-        return AdbResult(status: proc.terminationStatus, output: collected.string, timedOut: timedOut)
+        return AdbResult(status: proc.terminationStatus, output: collected.string, timedOut: timedOut,
+                         truncated: collected.overflowed)
     }
 
     /// Like `run`, but stdout is kept as raw bytes (up to `maxBytes`) apart from stderr. When the

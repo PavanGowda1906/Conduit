@@ -17,6 +17,18 @@ struct PairingInterfaceOption: Identifiable, Equatable, Sendable {
 /// Pure local-network interface and Wi-Fi default-gateway inspection (no subprocesses, no outbound
 /// telemetry).
 enum LanHostInspector {
+    private static let wifiNames = ComputedOnce<Set<String>> { wifiInterfaceNames() }
+
+    /// `wifiInterfaceNames()` computed once and kept until the network path changes (R-05):
+    /// `SCNetworkInterfaceCopyAll` is not something to call per render.
+    static func cachedWifiInterfaceNames() -> Set<String> {
+        wifiNames.value
+    }
+
+    static func invalidateWifiInterfaceNames() {
+        wifiNames.invalidate()
+    }
+
     /// Returns BSD interface names of hardware Wi-Fi (IEEE 802.11) interfaces on this Mac.
     static func wifiInterfaceNames() -> Set<String> {
         let interfaces = (SCNetworkInterfaceCopyAll() as? [SCNetworkInterface]) ?? []
@@ -454,7 +466,19 @@ final class LanDiscoveryController: ObservableObject {
     private var pairedPeerId: String?
     private var lastKnownHost: String?
     /// This Mac's Wi-Fi default gateway: the phone itself when the Mac is on its Mobile Hotspot.
+    /// Kept current by the path monitor whatever the tunnel's route.
     private(set) var wifiGatewayHost: String?
+
+    /// The Mac reaches the network through the paired phone's Mobile Hotspot (R-34). Keyed on the
+    /// Wi-Fi gateway and the phone's addresses, not on the tunnel route, so it stays true while the
+    /// tunnel runs over USB.
+    var macIsOnPhoneHotspot: Bool {
+        var routeHost: String?
+        if case .wifi(let host, _) = tunnel.activeRoute { routeHost = host }
+        return LanEndpointHelpers.macIsOnPhoneHotspot(
+            wifiGateway: wifiGatewayHost, phoneHosts: phoneLan?.hosts ?? [],
+            routeHost: routeHost, lastKnownHost: pairedPeerId == nil ? nil : lastKnownHost)
+    }
     private var client: ConduitClient?
     private var lanStatusTask: Task<Void, Never>?
     /// How often `sys.lan` is asked again while connected (Wireless Mode or the phone's
@@ -608,6 +632,7 @@ final class LanDiscoveryController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.wifiGatewayHost = gateway
+                self.tunnel.networkPathChanged()
                 if self.pairedPeerId != nil {
                     self.pushCurrentCandidates()
                 }

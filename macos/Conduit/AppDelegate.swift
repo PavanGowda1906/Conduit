@@ -4,7 +4,7 @@ import ConduitHelpers
 import ConduitScrcpy
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let model = TunnelModel()
     private let notifications = NotificationStore()
     private let mounts = MountManager()
@@ -76,6 +76,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var lastSessionEpoch: UInt64 = 0
     private var themeSyncCancellable: AnyCancellable?
     private var statusItem: NSStatusItem?
+    /// Task 11: the status menu is rebuilt only when it opens (`menuNeedsUpdate`) and live while
+    /// it stays open; closed, store changes do not touch it.
+    private var statusMenuOpen = false
+    /// The status item's title is set only when it changes.
+    private var statusTitle: String?
 
     private let statusHeaderItem = NSMenuItem(title: "Disconnected", action: nil, keyEquivalent: "")
     private let localNetworkHintItem = NSMenuItem(
@@ -125,9 +130,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         PixelFonts.registerIfNeeded()
         setupMainMenu()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.title = "Conduit"
 
         let menu = NSMenu()
+        menu.delegate = self
         menu.addItem(statusHeaderItem)
         localNetworkHintItem.isHidden = true
         menu.addItem(localNetworkHintItem)
@@ -199,7 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.lanDiscovery.connectionChanged(active: active)
             if active && !self.wasActive {
                 self.appCatalog.refresh(device: self.model.deviceModel)
-                self.notifications.refreshPermissions()
+                self.notifications.sessionStarted()
             }
             self.wasActive = active
             self.pairing.tunnelDidChange()
@@ -236,6 +241,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     self?.telemetry.syncMacTheme(PixelThemeStore.shared.companionThemeInfo)
                 }
             }
+        }
+        // Now Playing feeds the theme only; the media card observes its own model (Task 11).
+        telemetry.onMediaChange = { [weak self] in
+            guard let self else { return }
+            PixelThemeStore.shared.updateFromMedia(
+                isPlaying: self.telemetry.isPlaying,
+                artworkJpeg: self.telemetry.media?.artworkJpeg
+            )
         }
         telemetry.onChange = { [weak self] in
             guard let self else { return }
@@ -276,7 +289,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         camera.onChange = { [weak self] in self?.storeDidChange() }
         cameraRecording.onChange = { [weak self] in self?.storeDidChange() }
         // Only the menu item follows the 1 s tick; the card observes the controller itself.
-        cameraRecording.onTick = { [weak self] in self?.refreshCameraRecordItem() }
+        cameraRecording.onTick = { [weak self] in
+            guard let self, self.statusMenuOpen else { return }
+            self.refreshCameraRecordItem()
+        }
         scrcpy.onChange = { [weak self] in
             guard let self else { return }
             self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions)
@@ -309,7 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         // Quick Settings' Settings button opens the Conduit Workspace.
         pcModeTaskbar.onOpenSettings = { [weak self] in self?.workspaceController.show() }
-        refresh()
+        updateStatusTitle()
         connectIfPaired()
         pcMode.recoverIfNeeded()
     }
@@ -475,9 +491,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // bridge, or the encrypted Wi-Fi H.264 mirror/camera (a static screen can go seconds
         // without a frame, so the tunnel's own media check is not enough).
         model.setRouteHold(scrcpy.hasBridgeSessions || wireless.phase != .idle)
-        refresh()
+        updateStatusTitle()
+        // Closed, the menu is rebuilt when it next opens (menuNeedsUpdate).
+        if StatusMenuPolicy.rebuildOnStoreChange(menuOpen: statusMenuOpen) { refresh() }
         pcModeTaskbar.refresh()
         environment.notifyChanged()
+    }
+
+    /// `Conduit ●` while connected; assigned only on a change of state.
+    private func updateStatusTitle() {
+        let title = StatusMenuPolicy.title(connected: model.state == .active)
+        guard title != statusTitle else { return }
+        statusTitle = title
+        statusItem?.button?.title = title
+    }
+
+    // MARK: NSMenuDelegate (status menu)
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        refresh()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        statusMenuOpen = true
+        refresh()
+        // The header's latency and battery are live while the menu is open.
+        statusMenuLiveCancellables = [
+            model.latency.objectWillChange.sink { [weak self] _ in self?.refreshWhileMenuOpenSoon() },
+            telemetry.batteryModel.objectWillChange.sink { [weak self] _ in self?.refreshWhileMenuOpenSoon() },
+        ]
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        statusMenuOpen = false
+        statusMenuLiveCancellables = []
+    }
+
+    private var statusMenuLiveCancellables: [AnyCancellable] = []
+
+    private func refreshWhileMenuOpenSoon() {
+        // objectWillChange fires before the new value lands: read it on the next main-queue turn
+        // (the main queue is serviced while the menu tracks events).
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.statusMenuOpen else { return }
+                self.refresh()
+            }
+        }
     }
 
     private func makeItem(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
@@ -487,7 +550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func refresh() {
-        statusItem?.button?.title = model.state == .active ? "Conduit ●" : "Conduit"
+        updateStatusTitle()
 
         if model.state == .active {
             var parts: [String] = [model.deviceModel ?? "Phone"]

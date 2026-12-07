@@ -1,17 +1,42 @@
+import Combine
+import ConduitHelpers
 import Foundation
+
+/// The phone's battery, observed only by the views that show it (HANDOFF Task 11). A level or
+/// temperature push re-renders those, not the whole app.
+@MainActor
+final class PhoneBatteryModel: ObservableObject {
+    @Published fileprivate(set) var battery: BatteryInfo?
+}
+
+/// Now Playing, observed only by the media card and the PC Mode tray (HANDOFF Task 11).
+@MainActor
+final class PhoneMediaModel: ObservableObject {
+    @Published fileprivate(set) var media: MediaInfo?
+
+    var hasMedia: Bool { media?.available == true }
+    var isPlaying: Bool { media?.isPlaying == true }
+}
 
 /// Main-actor view of live phone telemetry (battery, Now Playing, calls, ring), fed by the Rust
 /// telemetry stream. Media metadata is held in memory only: never logged, never persisted.
 @MainActor
 final class TelemetryStore {
-    private(set) var battery: BatteryInfo?
-    private(set) var media: MediaInfo?
+    /// Battery and Now Playing live in their own small models. Their pushes do not call
+    /// `onChange` (the app-wide store change); only call, ring, theme, errors and the battery
+    /// appearing or going away do.
+    let batteryModel = PhoneBatteryModel()
+    let mediaModel = PhoneMediaModel()
+    var battery: BatteryInfo? { batteryModel.battery }
+    var media: MediaInfo? { mediaModel.media }
     private(set) var call: CallInfo?
     private(set) var isRinging = false
     /// Material You palette reported by the phone (Android 12+ companions); nil while offline.
     private(set) var phoneTheme: PhoneThemeInfo?
     private(set) var lastError: String?
     var onChange: (() -> Void)?
+    /// Now Playing changed (track, play state or artwork): feeds the Now Playing theme only.
+    var onMediaChange: (() -> Void)?
 
     private var client: ConduitClient?
     private var subscription: TelemetrySubscription?
@@ -48,20 +73,34 @@ final class TelemetryStore {
     }
 
     private func handle(_ update: TelemetryUpdate) {
+        let hadBattery = battery != nil
+        let kind: TelemetryRouting.Kind
         switch update {
         case .snapshot(let s):
-            battery = s.battery
+            kind = .snapshot
+            setBattery(s.battery)
             setMedia(s.media)
             call = s.call
             isRinging = s.isRingingPhone
-        case .battery(let b): battery = b
-        case .media(let m): setMedia(m)
-        case .call(let c): call = c
-        case .ring(let r): isRinging = r
-        case .theme(let t): phoneTheme = t
+        case .battery(let b):
+            kind = .battery
+            setBattery(b)
+        case .media(let m):
+            kind = .media
+            setMedia(m)
+        case .call(let c):
+            kind = .call
+            call = c
+        case .ring(let r):
+            kind = .ring
+            isRinging = r
+        case .theme(let t):
+            kind = .theme
+            phoneTheme = t
         case .offline:
-            battery = nil
-            media = nil
+            kind = .offline
+            setBattery(nil)
+            setMedia(nil)
             artworkRequestedFor = nil
             artworkTask?.cancel()
             artworkTask = nil
@@ -72,6 +111,8 @@ final class TelemetryStore {
             macThemeTask?.cancel()
             macThemeTask = nil
         }
+        // Task 11: battery levels and Now Playing stay in their own models.
+        guard TelemetryRouting.needsAppWideChange(kind, batteryPresenceChanged: hadBattery != (battery != nil)) else { return }
         onChange?()
     }
 
@@ -102,15 +143,26 @@ final class TelemetryStore {
 
     /// Live media pushes never carry album art (it would flood the tunnel), so keep the art of
     /// the track already shown and fetch it once per new track. Works the same over USB or Wi-Fi.
+    private func setBattery(_ b: BatteryInfo?) {
+        if batteryModel.battery != b { batteryModel.battery = b }
+    }
+
+    /// Publishes to the media model only on a real change, then tells the theme.
+    private func publishMedia(_ m: MediaInfo?) {
+        guard mediaModel.media != m else { return }
+        mediaModel.media = m
+        onMediaChange?()
+    }
+
     private func setMedia(_ incoming: MediaInfo?) {
         guard var next = incoming else {
-            media = nil
+            publishMedia(nil)
             return
         }
         if next.artworkJpeg == nil, let prev = media, Self.trackKey(prev) == Self.trackKey(next) {
             next.artworkJpeg = prev.artworkJpeg
         }
-        media = next
+        publishMedia(next)
         guard next.available, next.artworkJpeg == nil else { return }
         let key = Self.trackKey(next)
         guard key != artworkRequestedFor else { return }
@@ -128,8 +180,7 @@ final class TelemetryStore {
             guard let info = try? await client.getTelemetry(includeArtwork: true) else { return }
             let m = info.media
             guard let self, !Task.isCancelled, Self.trackKey(m) == key else { return }
-            self.media = m
-            self.onChange?()
+            self.publishMedia(m)
         }
     }
 
@@ -189,8 +240,8 @@ final class TelemetryStore {
             do {
                 let info = try await client.getTelemetry(includeArtwork: true)
                 guard let self else { return }
-                self.battery = info.battery
-                self.media = info.media
+                self.setBattery(info.battery)
+                self.publishMedia(info.media)
                 self.call = info.call
                 self.isRinging = info.isRingingPhone
                 self.lastError = nil

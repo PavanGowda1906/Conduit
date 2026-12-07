@@ -294,3 +294,38 @@ public struct PcModeSettings: Equatable, Sendable, Codable {
         try c.encode(rightClick, forKey: .rightClick)
     }
 }
+
+/// What putting the phone's PC Mode settings back achieved (R-31). Published by the PC Mode
+/// controller instead of being discarded, so the user sees when the phone kept PC Mode's settings.
+public enum SettingsRestoreOutcome: Equatable, Sendable {
+    /// Nothing is left to undo for that phone.
+    case clean
+    /// The phone could not be reached or identified (usually unplugged); the journal is kept.
+    case unreachable
+    /// Some of it is still pending: the display may still be off, or settings were not written back.
+    case partial(displayStillOff: Bool, settingsLeft: Int)
+
+    public var isClean: Bool { self == .clean }
+
+    /// The PC Mode card's message, or nil when nothing is pending.
+    public var message: String? {
+        switch self {
+        case .clean:
+            return nil
+        case .unreachable:
+            return "Your phone's window settings were not put back yet. Reconnect the phone; Conduit will retry, or use Restore Now."
+        case .partial(let displayStillOff, let settingsLeft):
+            var parts: [String] = []
+            if displayStillOff { parts.append("the phone's screen may still be off") }
+            if settingsLeft > 0 { parts.append("\(settingsLeft) window setting\(settingsLeft == 1 ? " was" : "s were") not put back") }
+            return "PC Mode could not fully restore your phone: " + parts.joined(separator: " and ") + ". Use Restore Now to try again."
+        }
+    }
+
+    /// Outcome of one restore pass from what it observed.
+    public static func make(phoneReached: Bool, displayStillOff: Bool, settingsLeft: Int) -> SettingsRestoreOutcome {
+        guard phoneReached else { return .unreachable }
+        if !displayStillOff && settingsLeft == 0 { return .clean }
+        return .partial(displayStillOff: displayStillOff, settingsLeft: settingsLeft)
+    }
+}

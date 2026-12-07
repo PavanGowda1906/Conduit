@@ -1,4 +1,6 @@
 import AppKit
+import ImageIO
+import ConduitHelpers
 import ConduitScrcpy
 
 /// Phone app catalog with launcher icons cached on disk under
@@ -9,7 +11,11 @@ import ConduitScrcpy
 /// they become path components. All disk I/O runs off the main actor.
 @MainActor
 final class AppCatalogStore {
-    private(set) var apps: [AppInfo] = []
+    private(set) var apps: [AppInfo] = [] {
+        didSet { appsVersion &+= 1 }
+    }
+    /// Bumped whenever `apps` is replaced; keys the Apps tab's filtered list (Task 12).
+    private(set) var appsVersion: UInt64 = 0
     private(set) var icons: [String: NSImage] = [:]
     private(set) var isLoading = false
     private(set) var lastError: String?
@@ -21,6 +27,8 @@ final class AppCatalogStore {
 
     private var client: ConduitClient?
     private var loadTask: Task<Void, Never>?
+    /// Only the latest load may set `lastError` / `isLoading` (R-42).
+    private var loads = LatestRequest()
 
     func attach(_ client: ConduitClient) {
         self.client = client
@@ -29,6 +37,7 @@ final class AppCatalogStore {
     /// The client was shut down (R-01): cancel its subscriptions and let go of it.
     func detach() {
         if loadTask != nil {
+            loads.invalidate()
             loadTask?.cancel()
             loadTask = nil
             isLoading = false
@@ -47,32 +56,36 @@ final class AppCatalogStore {
         lastError = nil
         onChange?()
         let dir = Self.cacheDirectory(device: device)
+        let token = loads.begin()
         loadTask = Task { [weak self] in
             do {
                 let list = try await client.listApps(includeSystem: includeSystem)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.loads.isCurrent(token) else { return }
                 self.apps = list
                 self.includesSystemApps = includeSystem
-                self.icons = self.icons.filter { key, _ in list.contains { $0.package == key } }
+                let packages = Set(list.map(\.package))
+                self.icons = self.icons.filter { key, _ in packages.contains(key) }
                 self.onChange?()
-                await self.loadIcons(for: list, client: client, dir: dir)
+                await self.loadIcons(for: list, client: client, dir: dir, token: token)
             } catch {
-                self?.lastError = Self.message(for: error)
+                // R-42: a replaced load's failure must not land over the new load's state.
+                guard let self, !Task.isCancelled, self.loads.isCurrent(token) else { return }
+                self.lastError = Self.message(for: error)
             }
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.loads.isCurrent(token) else { return }
             self.isLoading = false
             self.onChange?()
         }
     }
 
-    private func loadIcons(for list: [AppInfo], client: ConduitClient, dir: URL?) async {
+    private func loadIcons(for list: [AppInfo], client: ConduitClient, dir: URL?, token: UInt64) async {
         let valid = list.filter { ScrcpyCommandBuilder.isValidPackage($0.package) }
+        // Read and decode off the main actor (Task 12); only the dictionary merge runs here.
         let cached = await Self.readCached(valid, dir: dir)
-        for (pkg, data) in cached {
-            if let img = NSImage(data: data) { icons[pkg] = img }
-        }
-        if !cached.isEmpty { onChange?() }
-        let missing = valid.filter { cached[$0.package] == nil }
+        guard !Task.isCancelled, loads.isCurrent(token) else { return }
+        for (pkg, image) in cached.images { icons[pkg] = image.nsImage }
+        if !cached.images.isEmpty { onChange?() }
+        let missing = valid.filter { cached.packages.contains($0.package) == false }
         let stamps = Dictionary(valid.map { ($0.package, $0.lastUpdateMs) }, uniquingKeysWith: { a, _ in a })
         var start = 0
         while start < missing.count, !Task.isCancelled {
@@ -81,12 +94,13 @@ final class AppCatalogStore {
             do {
                 let fetched = try await client.fetchAppIcons(packages: batch)
                 guard !Task.isCancelled else { return }
-                for icon in fetched where Self.isPNG(icon.pngBytes) {
-                    if let img = NSImage(data: icon.pngBytes) { icons[icon.package] = img }
-                }
+                let decoded = await Self.decode(fetched.map { ($0.package, $0.pngBytes) })
+                guard !Task.isCancelled, loads.isCurrent(token) else { return }
+                for (pkg, image) in decoded { icons[pkg] = image.nsImage }
                 onChange?()
                 await Self.writeCache(fetched, stamps: stamps, dir: dir)
             } catch {
+                guard !Task.isCancelled, loads.isCurrent(token) else { return }
                 lastError = Self.message(for: error)
                 return
             }
@@ -129,10 +143,40 @@ final class AppCatalogStore {
         Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
     }
 
-    nonisolated private static func readCached(_ apps: [AppInfo], dir: URL?) async -> [String: Data] {
-        guard let dir else { return [:] }
+    /// A launcher icon decoded off the main actor. `CGImage` is immutable and thread-safe; the
+    /// `NSImage` wrapper is made on the main actor.
+    struct DecodedIcon: @unchecked Sendable {
+        let cgImage: CGImage
+        @MainActor var nsImage: NSImage {
+            NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        }
+    }
+
+    /// Decodes PNG bytes into bitmaps now (not lazily at first draw), off the main actor.
+    nonisolated static func decode(_ items: [(String, Data)]) async -> [String: DecodedIcon] {
+        guard !items.isEmpty else { return [:] }
         return await Task.detached(priority: .utility) {
-            var out: [String: Data] = [:]
+            var out: [String: DecodedIcon] = [:]
+            for (pkg, data) in items {
+                if let image = decodePNG(data) { out[pkg] = DecodedIcon(cgImage: image) }
+            }
+            return out
+        }.value
+    }
+
+    nonisolated private static func decodePNG(_ data: Data) -> CGImage? {
+        guard isPNG(data), let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        return CGImageSourceCreateImageAtIndex(source, 0, options)
+    }
+
+    nonisolated private static func readCached(_ apps: [AppInfo], dir: URL?) async
+        -> (images: [String: DecodedIcon], packages: Set<String>)
+    {
+        guard let dir else { return ([:], []) }
+        return await Task.detached(priority: .utility) {
+            var out: [String: DecodedIcon] = [:]
+            var found: Set<String> = []
             let fm = FileManager.default
             for app in apps {
                 guard let url = iconURL(package: app.package, in: dir),
@@ -140,9 +184,10 @@ final class AppCatalogStore {
                       let mtime = attrs[.modificationDate] as? Date,
                       abs(mtime.timeIntervalSince(stampDate(app.lastUpdateMs))) < 1,
                       let data = try? Data(contentsOf: url), isPNG(data) else { continue }
-                out[app.package] = data
+                found.insert(app.package)
+                if let image = decodePNG(data) { out[app.package] = DecodedIcon(cgImage: image) }
             }
-            return out
+            return (out, found)
         }.value
     }
 
