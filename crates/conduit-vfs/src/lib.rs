@@ -15,5 +15,8 @@ pub use backend::{VfsBackend, VfsFuture};
 pub use cache::CachingVfs;
 pub use error::VfsError;
 pub use meta::{is_macos_metadata_name, is_macos_metadata_path};
-pub use transfer::{download_file, upload_file, TransferDirection, TransferHistory, TransferRecord};
+pub use transfer::{
+    download_file, upload_file, ActiveTransfer, TransferDirection, TransferHistory, TransferProgress, TransferRecord,
+    TransferState,
+};
 pub use tunnel::TunnelVfsBackend;

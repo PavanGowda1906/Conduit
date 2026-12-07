@@ -244,6 +244,10 @@ class MainActivity : ComponentActivity(), CompanionActions {
         startActivity(Intent(this, ClipboardPushActivity::class.java))
     }
 
+    override fun sendFiles() {
+        startActivity(Intent(this, SendFilesActivity::class.java))
+    }
+
     /** Turning on asks Android for the phone permissions first; nothing is enabled until it grants them. */
     override fun setCallAwareness(enabled: Boolean) {
         if (enabled) {

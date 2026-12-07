@@ -195,11 +195,16 @@ private fun HeroCard(status: CompanionStatus, actions: CompanionActions, onOpen:
                 HeroStage.Unpaired -> PixelPillButton("Pair with your Mac", icon = "qr_code_scanner", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::scanQr)
                 HeroStage.Waiting -> PixelPillButton("Connection options", icon = "link", role = PillRole.Tonal, height = 48.dp, fillWidth = true) { onOpen(Destination.Connect) }
                 HeroStage.Paused -> PixelPillButton("Reconnect", icon = "play_arrow", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::resumeMac)
-                HeroStage.Connected -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PixelPillButton("Send clipboard", Modifier.weight(1f), icon = "content_paste", role = PillRole.Primary, height = 48.dp, fillWidth = true) {
-                        actions.sendClipboard()
+                HeroStage.Connected -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PixelPillButton("Send files", Modifier.weight(1f), icon = "upload_file", role = PillRole.Primary, height = 48.dp, fillWidth = true) {
+                            actions.sendFiles()
+                        }
+                        PixelPillButton("Send clipboard", Modifier.weight(1f), icon = "content_paste", role = PillRole.Tonal, height = 48.dp, fillWidth = true) {
+                            actions.sendClipboard()
+                        }
                     }
-                    PixelPillButton("Disconnect", Modifier.weight(1f), icon = "link_off", role = PillRole.Tonal, height = 48.dp, fillWidth = true) {
+                    PixelPillButton("Disconnect", icon = "link_off", role = PillRole.Tonal, height = 44.dp, fillWidth = true) {
                         feedback.ask(
                             ConfirmRequest(
                                 "link_off", "Disconnect your Mac?",

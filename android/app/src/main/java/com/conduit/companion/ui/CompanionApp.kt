@@ -71,6 +71,8 @@ interface CompanionActions {
     fun unpair()
     fun copyText(label: String, text: String, sensitive: Boolean)
     fun sendClipboard()
+    /** Opens the system file picker and sends the picked files to the Mac. */
+    fun sendFiles()
     fun setCallAwareness(enabled: Boolean)
     fun openAccess(id: String)
     fun openAppInfo()

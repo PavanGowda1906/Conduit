@@ -115,6 +115,47 @@ pub struct TransferItem {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TransferState {
+    Running,
+    Done,
+    Failed,
+}
+
+/// A transfer running or just ended: polled by the Mac for progress bars and the speed graph.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ActiveTransferItem {
+    pub id: u64,
+    pub direction: TransferDirection,
+    pub state: TransferState,
+    /// File name only.
+    pub name: String,
+    pub total_bytes: u64,
+    pub done_bytes: u64,
+    pub started_ms: i64,
+}
+
+impl From<conduit_vfs::ActiveTransfer> for ActiveTransferItem {
+    fn from(t: conduit_vfs::ActiveTransfer) -> Self {
+        Self {
+            id: t.id,
+            direction: match t.direction {
+                VfsDirection::ToMac => TransferDirection::ToMac,
+                VfsDirection::ToPhone => TransferDirection::ToPhone,
+            },
+            state: match t.state {
+                conduit_vfs::TransferState::Running => TransferState::Running,
+                conduit_vfs::TransferState::Done => TransferState::Done,
+                conduit_vfs::TransferState::Failed => TransferState::Failed,
+            },
+            name: t.name,
+            total_bytes: t.total_bytes,
+            done_bytes: t.done_bytes,
+            started_ms: t.started_ms,
+        }
+    }
+}
+
 impl From<TransferRecord> for TransferItem {
     fn from(r: TransferRecord) -> Self {
         Self {
@@ -315,6 +356,12 @@ impl ConduitClient {
     /// Recent transfers, newest first (memory only).
     pub fn vfs_transfer_history(&self) -> Vec<TransferItem> {
         self.transfers.snapshot().into_iter().map(TransferItem::from).collect()
+    }
+
+    /// Transfers in flight right now (file uploads, downloads and phone share pulls), oldest
+    /// first. Cheap: one lock and a copy, safe to poll several times a second.
+    pub fn vfs_active_transfers(&self) -> Vec<ActiveTransferItem> {
+        self.transfers.active().into_iter().map(ActiveTransferItem::from).collect()
     }
 
     #[uniffi::method(async_runtime = "tokio")]

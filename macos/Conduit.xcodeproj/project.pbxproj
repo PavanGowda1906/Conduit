@@ -22,6 +22,7 @@
 		134DD5CC052727D8F2F251C8 /* QrCodeRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A67851E65AC5CDC2AC33196E /* QrCodeRenderer.swift */; };
 		143209052DF969BDF1B8385E /* WorkspaceCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 463E84115AB4841BBF25512D /* WorkspaceCommands.swift */; };
 		1B2968063B8203F22BA6822B /* PhoneAppActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5404CAB9E2ADBCE4434352CA /* PhoneAppActions.swift */; };
+		1D87F00E35ED9C08C29895C5 /* TransferRateMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B840B2494B5E5F06E5D5A23F /* TransferRateMeter.swift */; };
 		1DB1404B4C185F937884FAD3 /* PhoneAppCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1376F45863056ACAE8E54DC6 /* PhoneAppCommands.swift */; };
 		271E144FD6BFB3B9A3ADD147 /* NetFS.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7D959FFEE708902EF842A03 /* NetFS.framework */; };
 		27A39986626BAE938CF865F2 /* TerminalTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D07DC5DDF469D88CDAD628C /* TerminalTheme.swift */; };
@@ -83,6 +84,7 @@
 		8F40202A1704214293D46196 /* WirelessMediaController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B99416A62C4528189A542DD2 /* WirelessMediaController.swift */; };
 		909748C1FA14CDD571D85133 /* PixelPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09CFEE1CF8C5DC3C496F763 /* PixelPalette.swift */; };
 		9383CC7ABD1839F8F50FA360 /* PixelMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = E61B4EE2E18B9FDF0FB5B367 /* PixelMotion.swift */; };
+		96C65DC23F461A023CBC0AD8 /* TransferProgressPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A77B1A9B9A151A8EE5BBA74 /* TransferProgressPanel.swift */; };
 		9957C401DEE0843B1BB73812 /* conduit_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44155812900102DF2173EDA /* conduit_ffi.swift */; };
 		9D631ABC0CFA5A41603C28BD /* FilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F28AEDF584F09A5A6206F49E /* FilesView.swift */; };
 		A019C4B744ED298174897CFB /* MaterialSymbolsRounded.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B6F98C9A866A0301BA85D6B2 /* MaterialSymbolsRounded.ttf */; };
@@ -202,6 +204,7 @@
 		885C6D6609867185A917BCF4 /* PixelTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelTypography.swift; sourceTree = "<group>"; };
 		887497CE0EC3EBD3C19CA21A /* HandoffController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffController.swift; sourceTree = "<group>"; };
 		8A54776F5A41E505503BB6E9 /* PixelThemeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelThemeStore.swift; sourceTree = "<group>"; };
+		8A77B1A9B9A151A8EE5BBA74 /* TransferProgressPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferProgressPanel.swift; sourceTree = "<group>"; };
 		8AEBFC08E9128A4A2B47C593 /* NotificationFeedHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationFeedHealth.swift; sourceTree = "<group>"; };
 		8D07DC5DDF469D88CDAD628C /* TerminalTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalTheme.swift; sourceTree = "<group>"; };
 		8FEE4F825DF219778D3A488D /* ThemeLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeLibrary.swift; sourceTree = "<group>"; };
@@ -224,6 +227,7 @@
 		B2D206976672D07F7AD51C19 /* PcModeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PcModeController.swift; sourceTree = "<group>"; };
 		B6F98C9A866A0301BA85D6B2 /* MaterialSymbolsRounded.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = MaterialSymbolsRounded.ttf; sourceTree = "<group>"; };
 		B7F9449F7C2354D7D7BC252E /* AppEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppEnvironment.swift; sourceTree = "<group>"; };
+		B840B2494B5E5F06E5D5A23F /* TransferRateMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferRateMeter.swift; sourceTree = "<group>"; };
 		B8DD4A4FCA6D63DCA2021425 /* LanEndpointHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LanEndpointHelpers.swift; sourceTree = "<group>"; };
 		B99416A62C4528189A542DD2 /* WirelessMediaController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WirelessMediaController.swift; sourceTree = "<group>"; };
 		BA348FB95EBE2BC928794AB7 /* KeyboardShortcutsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardShortcutsSection.swift; sourceTree = "<group>"; };
@@ -348,6 +352,7 @@
 				61B41823D7DBED7F81111D0C /* ThemeColor.swift */,
 				E5B0381F3175A0E159BBD220 /* ThemeRoles.swift */,
 				50FB476DCBE22AEC8773C5D3 /* TileEngine.swift */,
+				B840B2494B5E5F06E5D5A23F /* TransferRateMeter.swift */,
 				839D89C75A612B17E0B1DF38 /* WirelessScrcpyHelpers.swift */,
 			);
 			path = Helpers;
@@ -473,6 +478,7 @@
 				35FF26CC2AF65C56E596BE90 /* SessionSecretStore.swift */,
 				A0D0B3716F90D457500EC175 /* ShortcutCoordinator.swift */,
 				AF3208CEF517CE44FC080023 /* TelemetryStore.swift */,
+				8A77B1A9B9A151A8EE5BBA74 /* TransferProgressPanel.swift */,
 				0D0E7F42AE9429E32B436577 /* TunnelModel.swift */,
 				0945503B1AFC2092465AE08A /* VideoToolboxDecoder.swift */,
 				B99416A62C4528189A542DD2 /* WirelessMediaController.swift */,
@@ -698,6 +704,7 @@
 				CE546329FE2F0099C8B3FD26 /* TelemetryStore.swift in Sources */,
 				2CA27E27CC3BC8E1E9597C73 /* ThemeLibrary.swift in Sources */,
 				0101B27442B19E9B8969E1DB /* ThemeStudioCard.swift in Sources */,
+				96C65DC23F461A023CBC0AD8 /* TransferProgressPanel.swift in Sources */,
 				E5A2745E862A92A1B284FDD1 /* TunnelModel.swift in Sources */,
 				BC054D41008BD2981FF86842 /* VideoToolboxDecoder.swift in Sources */,
 				056556CBEA438508E9B91F3E /* WallpaperThemeSource.swift in Sources */,
@@ -745,6 +752,7 @@
 				E3AAEBC253B1782C9BD27EB6 /* ThemeColor.swift in Sources */,
 				8B2242ED28C27713D702A0B1 /* ThemeRoles.swift in Sources */,
 				4D632F48FB0466F216D333A1 /* TileEngine.swift in Sources */,
+				1D87F00E35ED9C08C29895C5 /* TransferRateMeter.swift in Sources */,
 				5A4427C339E72BF2C2E3A3E5 /* WirelessScrcpyHelpers.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

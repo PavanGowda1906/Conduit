@@ -121,9 +121,11 @@ impl ConduitClient {
     ) -> Result<u64, ConduitError> {
         let local = crate::files::local_path(&local_path)?;
         let handle = self.handle().clone();
+        let transfers = Arc::clone(&self.transfers);
         self.on_runtime(async move {
             // The share's chunks are served by one phone session: never switch routes mid-file.
             let _busy = handle.busy_guard();
+            let mut progress = transfers.begin(conduit_vfs::TransferDirection::ToMac, &local_path, expected_size);
             let mut file = tokio::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -144,11 +146,13 @@ impl ConduitClient {
                     file.write_all(&chunk)
                         .await
                         .map_err(|e| ConduitError::FileSystem { message: e.kind().to_string() })?;
+                    progress.advance(chunk.len() as u64);
                 }
                 file.flush().await.map_err(|e| ConduitError::FileSystem { message: e.kind().to_string() })?;
                 if offset != expected_size {
                     return Err(ConduitError::Conflict);
                 }
+                progress.finish();
                 Ok(offset)
             }
             .await;

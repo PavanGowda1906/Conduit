@@ -21,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var cameraRecording = CameraRecordingController(camera: camera)
     private let appCatalog = AppCatalogStore()
     private let fileBrowser = FileBrowserStore()
+    /// Live file-transfer progress and speed graph (uploads, downloads and phone shares).
+    private let transferMonitor = TransferMonitor()
+    private lazy var transferPanel = TransferProgressPanel(monitor: transferMonitor)
+    private var transferBlurCancellable: AnyCancellable?
     private let flashlight = PhoneFlashlightController()
     private lazy var pairing = PairingController(tunnel: model) { [weak self] in
         self?.mounts.unmountAll()
@@ -186,6 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.pcMode.recoverIfNeeded()
             self.camera.connectionChanged(active: active)
             self.fileBrowser.connectionChanged(active: active)
+            self.transferMonitor.connectionChanged(active: active)
             self.flashlight.connectionChanged(active: active)
             self.lanDiscovery.connectionChanged(active: active)
             if active && !self.wasActive {
@@ -202,6 +207,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 try? SessionSecretStore.updateLastLanHost(host)
             }
         }
+        transferMonitor.onVisibleChange = { [weak self] visible in
+            self?.transferPanel.update(visible: visible)
+        }
+        transferBlurCancellable = fileBrowser.$privacyBlurEnabled.sink { [weak self] blur in
+            self?.transferMonitor.privacyBlur = blur
+        }
         model.onClientCreated = { [weak self] client in
             guard let self else { return }
             self.notifications.attach(client)
@@ -216,6 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.lanDiscovery.attach(client)
             self.appCatalog.attach(client)
             self.fileBrowser.attach(client)
+            self.transferMonitor.attach(client)
             self.flashlight.attach(client)
         }
         // Keep the phone companion's "Match Mac" theme in step with every Mac theme change.

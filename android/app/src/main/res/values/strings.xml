@@ -47,6 +47,14 @@
     <string name="tile_clipboard_label">Clipboard to Mac</string>
     <string name="tile_clipboard_ready">Tap to send</string>
     <string name="tile_clipboard_offline">Mac not connected</string>
+    <string name="tile_files_label">Files to Mac</string>
+    <string name="tile_files_ready">Tap to pick files</string>
+    <string name="send_files_sent">Sent. Your Mac is saving them to Downloads/Conduit.</string>
+    <string name="send_files_no_picker">No file picker is available on this phone</string>
+    <plurals name="send_files_sending">
+        <item quantity="one">Sending %d file to your Mac\u2026</item>
+        <item quantity="other">Sending %d files to your Mac\u2026</item>
+    </plurals>
     <string name="action_send_clipboard">Send Clipboard to Mac</string>
     <string name="clipboard_push_sent">Clipboard sent to your Mac</string>
     <string name="clipboard_push_empty">Clipboard has no text</string>
