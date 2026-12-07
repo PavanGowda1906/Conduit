@@ -91,4 +91,7 @@ mkdir -p "$OUT"
 cp "$SRC/build-conduit/app/scrcpy" "$OUT/scrcpy-conduit"
 chmod +x "$OUT/scrcpy-conduit"
 cp "$SERVER" "$OUT/scrcpy-server"
+# Window icons: the client has no install prefix, so Conduit points SCRCPY_ICON_DIR at these.
+mkdir -p "$OUT/scrcpy-icons"
+cp "$SRC/app/data/scrcpy.png" "$SRC/app/data/disconnected.png" "$OUT/scrcpy-icons/"
 echo "Staged $OUT/scrcpy-conduit"

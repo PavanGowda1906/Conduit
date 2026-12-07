@@ -73,10 +73,14 @@ if [ -x "$ROOT/macos/.build/scrcpy/scrcpy-conduit" ] \
   mkdir -p "$APP/Contents/Resources"
   cp "$ROOT/macos/.build/scrcpy/scrcpy-conduit" "$HELPER"
   cp "$ROOT/macos/.build/scrcpy/scrcpy-server" "$APP/Contents/Resources/scrcpy-server"
+  rm -rf "$APP/Contents/Resources/scrcpy-icons"
+  if [ -d "$ROOT/macos/.build/scrcpy/scrcpy-icons" ]; then
+    cp -R "$ROOT/macos/.build/scrcpy/scrcpy-icons" "$APP/Contents/Resources/scrcpy-icons"
+  fi
   chmod +x "$HELPER"
   echo "== bundled scrcpy-conduit (runtime camera rotation)"
 else
-  rm -f "$HELPER" "$APP/Contents/Resources/scrcpy-server"
+  rm -rf "$HELPER" "$APP/Contents/Resources/scrcpy-server" "$APP/Contents/Resources/scrcpy-icons"
   echo "warning: no patched scrcpy; the camera falls back to Homebrew scrcpy (relaunch on rotation)" >&2
 fi
 

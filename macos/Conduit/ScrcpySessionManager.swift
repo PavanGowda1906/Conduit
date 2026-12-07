@@ -485,6 +485,12 @@ final class ScrcpySessionManager {
         env.removeValue(forKey: "SDL_MAC_BACKGROUND_APP")
         if let adbPath { env["ADB"] = adbPath }
         if let serverPath { env["SCRCPY_SERVER_PATH"] = serverPath }
+        // The bundled client has no install prefix, so without this it looks for its window icons
+        // under /usr/local/share and logs "Could not open icon image" on every launch.
+        if let icons = Bundle.main.url(forResource: "scrcpy-icons", withExtension: nil),
+           FileManager.default.fileExists(atPath: icons.appendingPathComponent("scrcpy.png").path) {
+            env["SCRCPY_ICON_DIR"] = icons.path
+        }
         let extra = ["/opt/homebrew/bin", "/usr/local/bin"]
         let path = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = (extra.filter { !path.contains($0) } + [path]).joined(separator: ":")
