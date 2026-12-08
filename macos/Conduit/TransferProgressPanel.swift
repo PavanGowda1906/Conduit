@@ -2,6 +2,31 @@ import AppKit
 import ConduitHelpers
 import SwiftUI
 
+/// Result of a phone -> Mac file share, shown in the transfer pill with its actions (instead of
+/// a separate toast). File names only, never contents.
+struct TransferReceipt: Equatable {
+    let files: [URL]
+    let total: Int
+    let failure: String?
+    let canOpen: Bool
+
+    var failed: Bool { files.isEmpty }
+
+    var title: String {
+        if files.isEmpty { return "Couldn't receive from phone" }
+        return failure == nil ? "Saved to Downloads/Conduit" : "Partly saved to Downloads/Conduit"
+    }
+
+    var detail: String {
+        if files.isEmpty { return failure ?? "Transfer failed" }
+        if let failure { return "\(files.count) of \(total) saved. \(failure)" }
+        return files.count == 1 ? files[0].lastPathComponent : "\(files.count) files"
+    }
+
+    /// The detail line is a file name (blurred under Privacy Blur).
+    var detailIsName: Bool { files.count == 1 && failure == nil }
+}
+
 /// Polls the Rust core's transfer registry (running transfers plus ones that ended in the last
 /// few seconds, with how they ended) and turns it into progress rows and a rolling throughput
 /// series. Polls 4x a second while anything is listed, once a second while idle and connected,
@@ -21,6 +46,10 @@ final class TransferMonitor: ObservableObject {
     @Published var dismissed = false { didSet { publishVisibility() } }
     /// Mirrors the Files view's Privacy Blur: blur file names in the floating panel too.
     @Published var privacyBlur = false
+    /// The last phone share's outcome, with Open / Show in Finder / Copy; expires on its own.
+    @Published private(set) var receipt: TransferReceipt?
+    /// The pointer rests on the panel: keep the receipt until it leaves.
+    var holdReceipt = false
 
     /// Fires when the panel should appear (`true`) or go away (`false`).
     var onVisibleChange: ((Bool) -> Void)?
@@ -29,6 +58,8 @@ final class TransferMonitor: ObservableObject {
     private var connected = false
     private var loop: Task<Void, Never>?
     private var shownVisible = false
+    private var receiptExpiry: Task<Void, Never>?
+    private static let receiptSeconds: UInt64 = 12
 
     private static let fastPoll: UInt64 = 250_000_000
     private static let idlePoll: UInt64 = 1_000_000_000
@@ -45,8 +76,40 @@ final class TransferMonitor: ObservableObject {
         loop?.cancel()
         loop = nil
         client = nil
+        clearReceipt()
         // Nothing polls any more: clear the rows so the panel doesn't stick on screen.
         apply([], now: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Shows how a phone share ended. Shown even if the user hid the progress: it is the result.
+    func showReceipt(_ r: TransferReceipt) {
+        receiptExpiry?.cancel()
+        receipt = r
+        if dismissed { dismissed = false }
+        publishVisibility()
+        receiptExpiry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.receiptSeconds * 1_000_000_000)
+            while !Task.isCancelled, self?.holdReceipt == true {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            self?.clearReceipt()
+        }
+    }
+
+    func clearReceipt() {
+        receiptExpiry?.cancel()
+        receiptExpiry = nil
+        guard receipt != nil else { return }
+        receipt = nil
+        if rows.isEmpty && dismissed { dismissed = false }
+        publishVisibility()
+    }
+
+    /// The ✕: hide now, and drop the receipt.
+    func close() {
+        dismissed = true
+        clearReceipt()
     }
 
     func connectionChanged(active: Bool) {
@@ -89,7 +152,7 @@ final class TransferMonitor: ObservableObject {
         // Running first, then the ones that just ended.
         let ordered = newRows.filter { $0.state == .running } + newRows.filter { $0.state != .running }
         if ordered != rows { rows = ordered }
-        if rows.isEmpty && dismissed { dismissed = false }
+        if rows.isEmpty && receipt == nil && dismissed { dismissed = false }
         publishVisibility()
     }
 
@@ -102,7 +165,7 @@ final class TransferMonitor: ObservableObject {
     }
 
     private func publishVisibility() {
-        let visible = !rows.isEmpty && !dismissed
+        let visible = (!rows.isEmpty || receipt != nil) && !dismissed
         guard visible != shownVisible else { return }
         shownVisible = visible
         onVisibleChange?(visible)
@@ -121,14 +184,16 @@ struct TransferActivityView: View {
     var body: some View {
         let palette = theme.currentAppKitPalette
         let running = monitor.running
+        let receipt = running.isEmpty ? monitor.receipt : nil
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                PixelIcon(running.isEmpty ? "check_circle" : "sync_alt", size: 18, isFilled: true)
-                    .foregroundStyle(palette.primary)
+                PixelIcon(running.isEmpty ? (receipt?.failed == true ? "error" : "check_circle") : "sync_alt",
+                          size: 18, isFilled: true)
+                    .foregroundStyle(receipt?.failed == true ? palette.error : palette.primary)
                     .frame(width: 30, height: 30)
                     .background(Circle().fill(palette.surfaceContainerLow))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title(running: running.count))
+                    Text(receipt?.title ?? title(running: running.count))
                         .font(PixelTypography.labelLarge)
                         .foregroundStyle(palette.onSurface)
                     Text(subtitle(running))
@@ -160,6 +225,9 @@ struct TransferActivityView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if let receipt, !receipt.files.isEmpty {
+                TransferReceiptActions(receipt: receipt, monitor: monitor, palette: palette)
+            }
         }
         .padding(16)
         .frame(width: 380)
@@ -175,6 +243,7 @@ struct TransferActivityView: View {
     }
 
     private func subtitle(_ running: [TransferSnapshot]) -> String {
+        if running.isEmpty, let receipt = monitor.receipt, !receipt.detailIsName { return receipt.detail }
         guard !running.isEmpty else { return "Peak \(TransferRateMeter.formatRate(TransferSpeedGraph.smoothed(monitor.meter.series).max() ?? 0))" }
         let done = running.reduce(UInt64(0)) { $0 + $1.doneBytes }
         let total = running.reduce(UInt64(0)) { $0 + $1.totalBytes }
@@ -309,33 +378,233 @@ struct TransferRowView: View {
     }
 }
 
+// MARK: - Compact pill
+
+/// Hover and drag state of the floating panel; owned by the panel, read by its views.
+@MainActor
+final class TransferPanelState: ObservableObject {
+    /// The pointer is over the panel: show the full view with the graph and per-file rows.
+    @Published var expanded = false
+}
+
+/// Root of the panel: a compact pill that expands to the full activity view on hover. Dragging
+/// anywhere outside the close button moves the panel.
+struct TransferPanelView: View {
+    @ObservedObject var monitor: TransferMonitor
+    @ObservedObject var state: TransferPanelState
+    var onClose: () -> Void
+    /// `true` while the pointer drags the panel, `false` once on release.
+    var onDrag: (Bool) -> Void
+
+    var body: some View {
+        Group {
+            if state.expanded {
+                TransferActivityView(monitor: monitor, onClose: onClose)
+            } else {
+                TransferPillView(monitor: monitor, onClose: onClose)
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                .onChanged { _ in onDrag(true) }
+                .onEnded { _ in onDrag(false) }
+        )
+    }
+}
+
+/// One line plus a thin bar: what is moving, how fast, how long is left.
+struct TransferPillView: View {
+    @ObservedObject var monitor: TransferMonitor
+    @ObservedObject private var theme = PixelThemeStore.shared
+    var onClose: () -> Void
+
+    var body: some View {
+        let palette = theme.currentAppKitPalette
+        let running = monitor.running
+        let receipt = running.isEmpty ? monitor.receipt : nil
+        let failed = running.isEmpty && (receipt?.failed ?? monitor.rows.contains { $0.state == .failed })
+        let accent = failed ? palette.error : palette.primary
+        VStack(spacing: 7) {
+            HStack(spacing: 9) {
+                PixelIcon(running.isEmpty ? (failed ? "error" : "check_circle") : "sync_alt", size: 15, isFilled: true)
+                    .foregroundStyle(accent)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(palette.surfaceContainerLow))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(receipt?.title ?? title(running, failed: failed))
+                        .font(PixelTypography.labelMedium)
+                        .foregroundStyle(palette.onSurface)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .blur(radius: receipt == nil && running.count == 1 && monitor.privacyBlur ? 6 : 0)
+                    Text(receipt?.detail ?? detail(running))
+                        .font(PixelTypography.numeric(10, weight: .regular))
+                        .foregroundStyle(palette.onSurfaceVariant)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .blur(radius: receipt?.detailIsName == true && monitor.privacyBlur ? 6 : 0)
+                }
+                Spacer(minLength: 6)
+                if receipt == nil {
+                    Text(trailing(running, failed: failed))
+                        .font(PixelTypography.numeric(12, weight: .semibold))
+                        .foregroundStyle(failed ? palette.error : palette.onSurface)
+                }
+                Button(action: onClose) {
+                    PixelIcon("close", size: 14)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Hide until these transfers finish")
+            }
+            if let receipt {
+                if !receipt.files.isEmpty {
+                    TransferReceiptActions(receipt: receipt, monitor: monitor, palette: palette)
+                }
+            } else {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(palette.surfaceContainerHighest)
+                        Capsule()
+                            .fill(accent)
+                            .frame(width: max(4, geo.size.width * CGFloat(Self.fraction(running))))
+                            .animation(.linear(duration: 0.25), value: Self.fraction(running))
+                    }
+                }
+                .frame(height: 4)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(width: 320)
+        .environment(\.pixelPalette, palette)
+        .help("Hover for details, drag to move")
+        .accessibilityElement(children: receipt == nil ? .combine : .contain)
+    }
+
+    /// Bytes done over bytes total across the running transfers; 1 once all have ended.
+    static func fraction(_ running: [TransferSnapshot]) -> Double {
+        let total = running.reduce(UInt64(0)) { $0 + $1.totalBytes }
+        guard total > 0 else { return 1 }
+        return min(1, Double(running.reduce(UInt64(0)) { $0 + $1.doneBytes }) / Double(total))
+    }
+
+    private func title(_ running: [TransferSnapshot], failed: Bool) -> String {
+        switch running.count {
+        case 0: return failed ? "Transfer failed" : "Transfer finished"
+        case 1: return running[0].name.isEmpty ? "File" : running[0].name
+        default: return "\(running.count) files"
+        }
+    }
+
+    private func detail(_ running: [TransferSnapshot]) -> String {
+        guard !running.isEmpty else {
+            let n = monitor.rows.count
+            return n == 1 ? "1 file" : "\(n) files"
+        }
+        let speed = monitor.meter.currentSpeed
+        guard speed > 1 else { return "Starting" }
+        let left = running.reduce(UInt64(0)) { $0 + ($1.totalBytes >= $1.doneBytes ? $1.totalBytes - $1.doneBytes : 0) }
+        return TransferRateMeter.formatRate(speed) + " · " + TransferRateMeter.formatRemaining(Double(left) / speed)
+    }
+
+    private func trailing(_ running: [TransferSnapshot], failed: Bool) -> String {
+        guard !running.isEmpty else { return failed ? "Failed" : "Done" }
+        return "\(Int((Self.fraction(running) * 100).rounded(.down)))%"
+    }
+}
+
+/// Open / Show in Finder / Copy for files the phone just sent.
+struct TransferReceiptActions: View {
+    let receipt: TransferReceipt
+    @ObservedObject var monitor: TransferMonitor
+    let palette: PixelPalette
+    @State private var copied = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if receipt.canOpen {
+                action("Open", primary: true) {
+                    receipt.files.forEach { NSWorkspace.shared.open($0) }
+                    monitor.close()
+                }
+            }
+            action("Show in Finder", primary: !receipt.canOpen) {
+                NSWorkspace.shared.activateFileViewerSelecting(receipt.files)
+            }
+            action(copied ? "Copied" : "Copy", primary: false) {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.writeObjects(receipt.files.map { $0 as NSURL })
+                copied = true
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func action(_ title: String, primary: Bool, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Text(title)
+                .font(PixelTypography.labelMedium)
+                .lineLimit(1)
+                .foregroundStyle(primary ? palette.onPrimary : palette.onSurface)
+                .padding(.horizontal, 12)
+                .frame(height: 26)
+                .background(Capsule().fill(primary ? palette.primary : palette.surfaceContainerHighest))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 // MARK: - Panel
 
-/// Non-activating floating panel, bottom centre of the main screen, shown while files move
-/// between the Mac and the phone (bottom-left is the handoff toast, bottom-right the screenshot
-/// preview, top-right the alert toasts).
+/// Non-activating floating panel shown while files move between the Mac and the phone. It
+/// starts as a compact pill in the bottom-right corner of the main screen (bottom-left is the
+/// handoff toast, top-right the alert toasts; the screenshot preview shares this corner only
+/// briefly), expands while the
+/// pointer is over it, and can be dragged anywhere; the spot it was dropped is remembered.
 @MainActor
 final class TransferProgressPanel: NSPanel {
     private let monitor: TransferMonitor
-    private let hosting: SizeReportingHostingView<TransferActivityView>
-    private let background = NSVisualEffectView()
+    private let state: TransferPanelState
+    private let hosting: SizeReportingHostingView<TransferPanelView>
+    private let background = HoverTrackingEffectView()
+
+    /// Saved drop spot; `nil` means the default bottom-right corner.
+    private var anchor: PanelAnchor?
+    private var dragStart: (mouse: NSPoint, origin: NSPoint)?
+    private var hovering = false
+    private var collapseTask: Task<Void, Never>?
 
     private static let margin: CGFloat = 14
     private static let radius: CGFloat = 24
+    private static let anchorKey = "TransferPanel.anchor"
+    private static let collapseDelay: UInt64 = 350_000_000
 
     init(monitor: TransferMonitor) {
         self.monitor = monitor
+        let state = TransferPanelState()
+        self.state = state
         weak var weakMonitor = monitor
-        hosting = SizeReportingHostingView(rootView: TransferActivityView(monitor: monitor) {
-            weakMonitor?.dismissed = true
-        })
+        weak var weakSelf: TransferProgressPanel?
+        hosting = SizeReportingHostingView(rootView: TransferPanelView(
+            monitor: monitor,
+            state: state,
+            onClose: { weakMonitor?.close() },
+            onDrag: { moving in weakSelf?.drag(moving: moving) }
+        ))
         PixelFonts.registerIfNeeded()
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 200),
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 60),
             styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
             defer: false
         )
+        weakSelf = self
         isFloatingPanel = true
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
@@ -351,6 +620,7 @@ final class TransferProgressPanel: NSPanel {
         background.blendingMode = .behindWindow
         background.state = .active
         background.maskImage = Self.roundedMask(radius: Self.radius)
+        background.onHover = { [weak self] inside in self?.hoverChanged(inside) }
         contentView = background
         hosting.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(hosting)
@@ -361,6 +631,12 @@ final class TransferProgressPanel: NSPanel {
             hosting.bottomAnchor.constraint(equalTo: background.bottomAnchor),
         ])
         hosting.onSizeChange = { [weak self] in self?.refit() }
+        anchor = Self.loadAnchor()
+        // Auto Layout resizes a window by its top-left corner, which would make a bottom-anchored
+        // panel grow downward; whatever resized it, put it back on its anchor.
+        NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: self, queue: .main) {
+            [weak self] _ in MainActor.assumeIsolated { self?.reanchor() }
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -368,23 +644,124 @@ final class TransferProgressPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
+    /// Every resize keeps the anchored edge fixed (except mid-drag, when the pointer leads).
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        super.setFrame(placed(size: frameRect.size) ?? frameRect, display: flag)
+    }
+
     func update(visible: Bool) {
         if visible {
             appearance = PixelThemeStore.shared.nsAppearance
+            collapseTask?.cancel()
+            // A new batch starts compact; tracking reports the pointer if it is already there.
+            if state.expanded { state.expanded = false }
             refit()
             orderFrontRegardless()
         } else {
             orderOut(nil)
+            dragStart = nil
+            // A hidden window gets no mouseExited: forget the hover so it can't leak into the
+            // next batch (the panel would open expanded with the pointer far away).
+            collapseTask?.cancel()
+            background.resetHover()
+            hovering = false
+            monitor.holdReceipt = false
+            if state.expanded { state.expanded = false }
         }
     }
+
+    // MARK: Hover
+
+    private func hoverChanged(_ inside: Bool) {
+        hovering = inside
+        monitor.holdReceipt = inside
+        collapseTask?.cancel()
+        if inside {
+            if !state.expanded { state.expanded = true }
+            return
+        }
+        // While dragging the pointer can briefly outrun the window; the drop decides instead.
+        guard dragStart == nil else { return }
+        collapseTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.collapseDelay)
+            guard let self, !Task.isCancelled, !self.hovering, self.dragStart == nil else { return }
+            self.state.expanded = false
+        }
+    }
+
+    // MARK: Drag
+
+    private func drag(moving: Bool) {
+        let mouse = NSEvent.mouseLocation
+        if moving {
+            if dragStart == nil { dragStart = (mouse, frame.origin) }
+            guard let start = dragStart else { return }
+            setFrameOrigin(NSPoint(x: start.origin.x + mouse.x - start.mouse.x,
+                                   y: start.origin.y + mouse.y - start.mouse.y))
+            return
+        }
+        guard dragStart != nil else { return }
+        dragStart = nil
+        let bounds = Self.usableArea(containing: NSPoint(x: frame.midX, y: frame.midY))
+        let dropped = FloatingPanelPlacement.anchor(for: frame, in: bounds)
+        anchor = dropped
+        Self.saveAnchor(dropped)
+        refit()
+        if !hovering { hoverChanged(false) }
+    }
+
+    // MARK: Placement
 
     private func refit() {
         let size = hosting.fittingSize
         guard size.width > 0, size.height > 0 else { return }
-        setContentSize(size)
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        let visible = screen.visibleFrame
-        setFrameOrigin(NSPoint(x: visible.midX - size.width / 2, y: visible.minY + Self.margin))
+        // Mid-drag the window follows the pointer; only adopt the new size.
+        if dragStart != nil {
+            setContentSize(size)
+            return
+        }
+        if let next = placed(size: size), next != frame { setFrame(next, display: true) }
+    }
+
+    /// Where a panel of `size` belongs; `nil` mid-drag.
+    private func placed(size: NSSize) -> NSRect? {
+        guard dragStart == nil else { return nil }
+        guard let target = anchor else { return Self.defaultFrame(size: size) }
+        return FloatingPanelPlacement.frame(size: size, anchor: target, in: Self.usableArea(containing: target.point))
+    }
+
+    private func reanchor() {
+        if let next = placed(size: frame.size), next != frame { super.setFrame(next, display: true) }
+    }
+
+    /// Default spot: bottom-right corner of the main screen, clear of the Dock, right edges of the
+    /// pill and the expanded view lined up `margin` from the screen edge (both grow up and left).
+    private static func defaultFrame(size: NSSize) -> NSRect {
+        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
+        return FloatingPanelPlacement.clamp(
+            NSRect(x: visible.maxX - margin - size.width, y: visible.minY + margin, width: size.width, height: size.height),
+            to: visible
+        )
+    }
+
+    /// Visible frame (minus menu bar and Dock) of the screen under `point`, else the main one.
+    private static func usableArea(containing point: NSPoint) -> NSRect {
+        let screen = NSScreen.screens.first { $0.frame.insetBy(dx: -1, dy: -1).contains(point) }
+            ?? NSScreen.main ?? NSScreen.screens.first
+        return screen?.visibleFrame ?? NSRect(x: point.x - 500, y: point.y - 500, width: 1000, height: 1000)
+    }
+
+    private static func loadAnchor() -> PanelAnchor? {
+        guard let data = UserDefaults.standard.data(forKey: anchorKey),
+              let saved = try? JSONDecoder().decode(PanelAnchor.self, from: data),
+              FloatingPanelPlacement.isOnScreen(saved, screens: NSScreen.screens.map(\.frame))
+        else { return nil }
+        return saved
+    }
+
+    private static func saveAnchor(_ anchor: PanelAnchor) {
+        guard let data = try? JSONEncoder().encode(anchor) else { return }
+        UserDefaults.standard.set(data, forKey: anchorKey)
     }
 
     private static func roundedMask(radius: CGFloat) -> NSImage {
@@ -398,6 +775,43 @@ final class TransferProgressPanel: NSPanel {
         image.resizingMode = .stretch
         return image
     }
+}
+
+/// The panel's glass background; reports the pointer entering and leaving even while Conduit is
+/// not the active app (`.activeAlways`), which SwiftUI's `onHover` does not guarantee.
+final class HoverTrackingEffectView: NSVisualEffectView {
+    var onHover: ((Bool) -> Void)?
+    private var area: NSTrackingArea?
+
+    private var reported = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let next = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(next)
+        area = next
+        // A resize rebuilds the area and can send a stray exit (or no entry): re-check for real.
+        report(pointerInside)
+    }
+
+    override func mouseEntered(with event: NSEvent) { report(true) }
+    override func mouseExited(with event: NSEvent) { report(pointerInside) }
+
+    private var pointerInside: Bool {
+        guard let window, window.isVisible else { return false }
+        return window.frame.contains(NSEvent.mouseLocation)
+    }
+
+    private func report(_ inside: Bool) {
+        guard inside != reported else { return }
+        reported = inside
+        onHover?(inside)
+    }
+
+    /// The panel was hidden: no exit will come, so start the next showing from "outside".
+    func resetHover() { reported = false }
 }
 
 /// Reports content size changes so the panel can refit as rows come and go.

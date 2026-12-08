@@ -227,6 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 SessionSecretStore.updateLastLanHost(host, expectedPeerId: peerId)
             }
         }
+        handoff.onFilesReceived = { [weak self] receipt in self?.transferMonitor.showReceipt(receipt) }
         transferMonitor.onVisibleChange = { [weak self] visible in
             self?.transferPanel.update(visible: visible)
         }

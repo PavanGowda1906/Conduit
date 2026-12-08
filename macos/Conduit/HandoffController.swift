@@ -12,6 +12,9 @@ final class HandoffController: ObservableObject {
     @Published private(set) var isSending = false
 
     var onChange: (() -> Void)?
+    /// Received files are shown by the transfer pill (which already tracks their progress)
+    /// instead of a second toast; set by the app delegate.
+    var onFilesReceived: ((TransferReceipt) -> Void)?
 
     private let clipboard: ClipboardController
     private var client: ConduitClient?
@@ -120,10 +123,7 @@ final class HandoffController: ObservableObject {
             t.show(autoDismiss: 6)
             return
         }
-        let toast = makeToast(icon: "download", title: "Receiving from phone", detail: p.detail)
-        toast.setButtons([])
-        toast.setBusy(true)
-        toast.show(autoDismiss: 60)
+        // Progress shows in the transfer pill (it polls the same downloads); no toast meanwhile.
         let names = p.safeNames
         let sizes = infos.map(\.sizeBytes)
         Task { [weak self] in
@@ -144,7 +144,6 @@ final class HandoffController: ObservableObject {
                     }.value
                     Self.markDownloaded(dest)
                     saved.append(dest)
-                    toast.setContent(detail: "\(saved.count) of \(names.count) received")
                 } catch {
                     failure = Self.message(for: error)
                     break
@@ -153,47 +152,13 @@ final class HandoffController: ObservableObject {
             // Always let the phone drop its staged copy.
             Task.detached(priority: .utility) { try? await client.handoffReleaseShared(shareId: shareId) }
             guard let self else { return }
-            self.finishReceive(toast: toast, saved: saved, failure: failure, presentation: p)
+            self.onFilesReceived?(TransferReceipt(
+                files: saved,
+                total: names.count,
+                failure: failure,
+                canOpen: p.actions.contains(.open)
+            ))
         }
-    }
-
-    private func finishReceive(toast: HandoffToastPanel, saved: [URL], failure: String?, presentation p: HandoffPresentation) {
-        toast.setBusy(false)
-        // The tunnel dropped or a newer toast replaced this one: it was hidden then, and showing
-        // it again would leave a toast nothing can dismiss (F-26).
-        guard panel.isCurrent(toast) else {
-            toast.hidePanel()
-            return
-        }
-        guard !saved.isEmpty else {
-            toast.setContent(icon: "error", title: "Couldn't receive from phone", detail: failure ?? "Transfer failed")
-            toast.setButtons([])
-            toast.show(autoDismiss: 8)
-            return
-        }
-        toast.setContent(
-            icon: "download_done",
-            title: failure == nil ? "Saved to Downloads/Conduit" : "Partly saved to Downloads/Conduit",
-            detail: failure.map { "\(saved.count) of \(p.safeNames.count) saved. \($0)" } ?? p.detail
-        )
-        var buttons: [HandoffToastPanel.Button] = []
-        if p.actions.contains(.open) {
-            buttons.append(.init(title: "Open", style: .primary) { [weak self] in
-                saved.forEach { NSWorkspace.shared.open($0) }
-                self?.closePanel()
-            })
-        }
-        buttons.append(.init(title: "Reveal in Finder", style: p.actions.contains(.open) ? .tonal : .primary) {
-            NSWorkspace.shared.activateFileViewerSelecting(saved)
-        })
-        buttons.append(.init(title: "Copy", style: .tonal) { [weak toast] in
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.writeObjects(saved.map { $0 as NSURL })
-            toast?.showStatus("Copied")
-        })
-        toast.setButtons(buttons)
-        toast.show(autoDismiss: 20)
     }
 
     // MARK: Mac -> phone
