@@ -16,6 +16,19 @@ public struct DesktopScreenGeometry: Equatable, Sendable {
     }
 }
 
+/// The screen a PC Mode session runs on: display number, full frame and pixel scale (R-35).
+public struct DesktopScreenIdentity: Equatable, Sendable {
+    public var id: UInt32?
+    public var frame: CGRect
+    public var backingScale: CGFloat
+
+    public init(id: UInt32?, frame: CGRect, backingScale: CGFloat) {
+        self.id = id
+        self.frame = frame
+        self.backingScale = backingScale
+    }
+}
+
 /// The PC Mode virtual display and where its window and taskbar strip go on the Mac.
 public struct DesktopDisplayPlan: Equatable, Sendable {
     /// Android virtual display size and density.
@@ -36,12 +49,12 @@ public struct DesktopDisplayPlan: Equatable, Sendable {
 
 public enum DesktopDisplayPlanner {
     /// R-35: after a monitor unplug, rearrange or resolution change the session is kept only when
-    /// planning again for the screens as they are now gives the same virtual display (size and
-    /// density). Window placement alone (a Dock or menu-bar change) does not end the session.
-    public static func stillMatches(sessionPlan: DesktopDisplayPlan?, replanned: DesktopDisplayPlan?) -> Bool {
-        guard let sessionPlan, let replanned else { return false }
-        return sessionPlan.width == replanned.width && sessionPlan.height == replanned.height
-            && sessionPlan.dpi == replanned.dpi
+    /// the screen it started on is still attached with the same frame and scale. The visible
+    /// frame (Dock, menu bar) and PC Mode settings edited mid-session are deliberately ignored:
+    /// they change the plan a new session would get, not the screen this one is drawn on.
+    public static func stillMatches(sessionScreen: DesktopScreenIdentity?, currentScreens: [DesktopScreenIdentity]) -> Bool {
+        guard let sessionScreen else { return false }
+        return currentScreens.contains(sessionScreen)
     }
 
     public static let taskbarHeight: CGFloat = 48

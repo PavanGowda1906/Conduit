@@ -173,30 +173,32 @@ import Testing
     private let air = DesktopScreenGeometry(frame: CGRect(x: 0, y: 0, width: 1470, height: 956),
                                             visibleFrame: CGRect(x: 0, y: 0, width: 1470, height: 923), backingScale: 2)
 
-    /// R-35: a screen change keeps the session only when replanning gives the same plan.
-    @Test func screenChangesEndTheSessionUnlessThePlanStillHolds() throws {
-        let p = try #require(DesktopDisplayPlanner.plan(screen: air, primaryScreenHeight: 956))
-        let same = try #require(DesktopDisplayPlanner.plan(screen: air, primaryScreenHeight: 956))
-        #expect(DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: same))
-        let external = DesktopScreenGeometry(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440),
-                                             visibleFrame: CGRect(x: 0, y: 0, width: 2560, height: 1415), backingScale: 1)
-        let other = DesktopDisplayPlanner.plan(screen: external, primaryScreenHeight: 1440)
-        #expect(!DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: other))
-        #expect(!DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: nil), "the screen is gone")
-        #expect(!DesktopDisplayPlanner.stillMatches(sessionPlan: nil, replanned: same))
+    /// R-35: the session survives only while the screen it started on is attached unchanged.
+    @Test func screenChangesEndTheSessionUnlessItsScreenIsUnchanged() {
+        let laptop = DesktopScreenIdentity(id: 1, frame: CGRect(x: 0, y: 0, width: 1470, height: 956), backingScale: 2)
+        let external = DesktopScreenIdentity(id: 2, frame: CGRect(x: 1470, y: 0, width: 2560, height: 1440), backingScale: 1)
+        #expect(DesktopDisplayPlanner.stillMatches(sessionScreen: external, currentScreens: [laptop, external]))
+        #expect(!DesktopDisplayPlanner.stillMatches(sessionScreen: external, currentScreens: [laptop]), "unplugged")
+        var moved = external
+        moved.frame.origin.x = -2560
+        #expect(!DesktopDisplayPlanner.stillMatches(sessionScreen: external, currentScreens: [laptop, moved]), "rearranged")
+        var rescaled = external
+        rescaled.frame.size = CGSize(width: 1920, height: 1080)
+        #expect(!DesktopDisplayPlanner.stillMatches(sessionScreen: external, currentScreens: [laptop, rescaled]), "resolution")
+        #expect(!DesktopDisplayPlanner.stillMatches(sessionScreen: nil, currentScreens: [laptop]))
     }
 
-    /// R-35: a Dock that appears (smaller visible frame) moves the window but keeps the display.
+    /// R-35: a Dock that appears changes the visible frame only, so the session's screen still matches
+    /// even though a fresh plan for that screen would differ.
     @Test func dockChangeAloneKeepsTheSession() throws {
         let p = try #require(DesktopDisplayPlanner.plan(screen: air, primaryScreenHeight: 956))
         let withDock = DesktopScreenGeometry(frame: air.frame,
                                              visibleFrame: CGRect(x: 0, y: 70, width: 1470, height: 853), backingScale: 2)
-        let moved = try #require(DesktopDisplayPlanner.plan(screen: withDock, primaryScreenHeight: 956))
-        if moved.width == p.width && moved.height == p.height && moved.dpi == p.dpi {
-            #expect(DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: moved))
-        } else {
-            #expect(!DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: moved))
-        }
+        let replanned = try #require(DesktopDisplayPlanner.plan(screen: withDock, primaryScreenHeight: 956))
+        #expect(replanned.height != p.height, "the old whole-plan comparison would have stopped the session")
+        let screen = DesktopScreenIdentity(id: 1, frame: air.frame, backingScale: air.backingScale)
+        let sameScreenWithDock = DesktopScreenIdentity(id: 1, frame: withDock.frame, backingScale: withDock.backingScale)
+        #expect(DesktopDisplayPlanner.stillMatches(sessionScreen: screen, currentScreens: [sameScreenWithDock]))
     }
 
     @Test func retinaLaptopIsPixelExactAt240Dpi() throws {

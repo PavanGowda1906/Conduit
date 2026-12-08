@@ -29,6 +29,8 @@ final class PcModeController {
     private(set) var pendingRestore: SettingsRestoreOutcome?
     /// Placement of the running session's window and taskbar strip.
     private(set) var plan: DesktopDisplayPlan?
+    /// The screen this session's plan was made for (R-35).
+    private var sessionScreen: DesktopScreenIdentity?
     var settings: PcModeSettings {
         didSet {
             guard settings != oldValue else { return }
@@ -130,6 +132,7 @@ final class PcModeController {
         lastDisplayId = nil
         self.serial = serial
         self.plan = plan
+        sessionScreen = chosenScreen().map(Self.identity(of:))
         transition(.start)
         Task { await launch(serial: serial, plan: plan) }
     }
@@ -490,7 +493,8 @@ final class PcModeController {
 
     /// R-35: the screens still give the plan this session was started with.
     func screenLayoutStillMatchesPlan() -> Bool {
-        DesktopDisplayPlanner.stillMatches(sessionPlan: plan, replanned: previewPlan())
+        plan != nil && DesktopDisplayPlanner.stillMatches(sessionScreen: sessionScreen,
+                                                          currentScreens: NSScreen.screens.map(Self.identity(of:)))
     }
 
     /// Ends the session with a message for the PC Mode card (R-35).
@@ -503,6 +507,10 @@ final class PcModeController {
     func chosenScreen() -> NSScreen? {
         if let id = settings.screenID, let s = NSScreen.screens.first(where: { Self.screenID(of: $0) == id }) { return s }
         return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    static func identity(of screen: NSScreen) -> DesktopScreenIdentity {
+        DesktopScreenIdentity(id: screenID(of: screen), frame: screen.frame, backingScale: screen.backingScaleFactor)
     }
 
     nonisolated static func screenID(of screen: NSScreen) -> UInt32? {
@@ -627,6 +635,7 @@ final class PcModeController {
             // R-31: a dead session's serial must not be preferred at quit or by a later restore.
             serial = nil
             plan = nil
+            sessionScreen = nil
             pollErrorShown = false
             actionErrorShown = false
             // The session's restore turned the display back on (journal), whoever turned it off.

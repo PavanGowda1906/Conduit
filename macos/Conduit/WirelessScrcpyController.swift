@@ -543,7 +543,7 @@ final class WirelessScrcpyController: ObservableObject {
             switch e {
             case .NotConnected: return "The phone isn't connected."
             case .Timeout: return "The phone didn't answer in time."
-            case .Remote(let status) where status == 409: return "Turn Wireless scrcpy on first."
+            case .Remote(let status) where status == 409: return "Wireless scrcpy is turned off on the phone. Turn it on in the Conduit app on the phone."
             case .Remote(let status) where status == 404: return "Update Conduit on the phone to use Wireless scrcpy."
             case .Remote(let status) where status == 503: return "Wireless scrcpy isn't available on the phone."
             case .Remote(let status): return "The phone answered with status \(status)."

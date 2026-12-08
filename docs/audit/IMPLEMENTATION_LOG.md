@@ -227,7 +227,7 @@ still refresh when opened).
 
 ## Final summary: before and after
 
-Before = `3f90488` (baseline gate run); after = Batch 6 (`HEAD`), every gate run from a clean
+Before = `3f90488` (baseline gate run); after = Batch 6 (`b5e8a8d`), every gate run from a clean
 `scripts/build-rust-ffi.sh` universal release build. Batch 6's final numbers are in its part 2 section.
 
 | Measure | Before | After | Change |
@@ -249,7 +249,7 @@ Before = `3f90488` (baseline gate run); after = Batch 6 (`HEAD`), every gate run
 | 3 | `8da1759` | Rust Phase 2: Tasks 8-10, R-10..R-12, R-19..R-22, R-24, R-26, F-21 (partial), F-49, test-only memory VFS |
 | 4 | `a4d85e0` | macOS Phase 3: Tasks 11-13, R-05, R-30..R-32, R-34, R-36, R-39 (partial), R-41..R-45 |
 | 5 | `d06bff5` | Android Phase 4: Tasks 14-16, R-52..R-54, R-57, R-59, R-65, R-73, R-75 (partial), F-55 count cursor |
-| 6 | `HEAD` | R-02, R-03, scoped F-17 (phone side), F-19 (off-subnet), F-27 (notification + Stop), docs |
+| 6 | `b5e8a8d` | R-02, R-03, scoped F-17 (phone side), F-19 (off-subnet), F-27 (notification + Stop), docs |
 
 Partial items and why: F-21 (UniFFI records cannot carry a zeroizing `Drop`), R-39 (two PC Mode panels share
 only the mask), R-75 (5 s fallback poll for values with no callback). Excluded by instruction in Wave 1: F-04, the Mac
@@ -461,7 +461,8 @@ above was annotated, since R-16, R-72 and R-74 were in Wave 2's scope.
 | 11 | `09ad320` | Scripts/CI: F-30, F-31, F-35, F-61, F-62 (scoped), 4.4 cuts | 11, +485 / -144 | 1 |
 | 7 | `b004d84` | Rust: F-36..F-48, R-16, R-18, R-23, R-25, R-27..R-29, F-22 probe, 4.1 cuts | 71, +2519 / -1780 | 1 |
 | 8 | `51f31c7` | macOS: F-19 (scoped), F-22, F-56..F-60, F-35 sender, R-06, R-33, R-35, R-37, R-38, R-40, R-46, 4.2 cuts, `ProcessRunner` | 72, +1325 / -508 | 1 |
-| 12 | `HEAD` | Docs sync (5.5) and this summary | docs only | 1 |
+| 12 | `5aa42e5` | Docs sync (5.5) and this summary | docs only | 1 |
+| 8 follow-up | `HEAD` | R-35 screen identity, F-22 rollback, F-18 message (see below) | 6 files | 1 |
 
 Already done in Wave 1 and only verified in Wave 2: F-17 (phone side), F-27 (scoped), F-38 (covered by R-11),
 F-49, F-55 count cursor, memory VFS gating, R-03 listener collapse. Partial: F-35 (identical pending signals still
@@ -493,6 +494,20 @@ Activity/Transfer commits); after = Batch 12 (`HEAD`). Every gate run used a fre
 | `app-optimized.apk` | 5,054,640 B | 4,324,835 B | 4,324,835 B | 4,324,935 B | -729,705 B (-14.4%) |
 | `libconduit_ffi.a` (universal) | 195,428,136 B | 81,961,936 B | 81,961,936 B | 80,988,536 B | -114,439,600 B (-58.6%) |
 | `ShellContext` in `usage.txt` | 6 | 0 | 0 | 0 | build fails if non-zero |
-| Commits | n/a | 6 | n/a | 12 | one per batch |
+| Commits | n/a | 6 | n/a | 13 | one per batch, plus one Batch 8 follow-up |
 
 Wave 2 code diff, `4bda7f8..HEAD` before Batch 12: 222 files, +6643 / -3546.
+
+### Batch 8 follow-up (after the final review)
+
+A review after Batch 12 found that the R-35 check committed in Batch 8 still stopped PC Mode on a Dock change:
+the planner sizes the display from `visibleFrame`, so comparing width, height and dpi was not enough, and its test
+passed on either branch. Amending a committed batch is not authorised in this goal, so the fix is one labelled
+follow-up commit, gated like the others. Gate attempts: 1.
+
+| Item | Change | Tests |
+|---|---|---|
+| R-35 | The session records its screen (`DesktopScreenIdentity`: display number, frame, backing scale) at start and is kept while that screen is attached unchanged. Visible frame (Dock, menu bar) and mid-session settings edits are ignored | `screenChangesEndTheSessionUnlessItsScreenIsUnchanged`, `dockChangeAloneKeepsTheSession` (asserts unconditionally) |
+| F-22 / F-02 | If `SecItemAdd` fails after the F-22 delete, the previous pairing is re-added from the in-memory cache (no Keychain read), so a failed save does not leave the Mac unpaired. Both callers save a new pairing; there are no metadata-only saves on this path | none (tests may not touch the Keychain) |
+| F-18 seam | The Mac's 409 message now says Wireless scrcpy is turned off on the phone and must be turned on there | build |
+| Checks | CI pins keep each action's previous major version; `dialableCandidates` still called after `buildCandidates` changed; no remaining `EXTRA_USER_START` sender in `crates/`, `scripts/` or `macos/`; `rtt_probe` example tests 6/6 on `HEAD` | n/a |

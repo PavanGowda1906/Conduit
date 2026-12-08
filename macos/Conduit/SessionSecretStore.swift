@@ -161,12 +161,14 @@ enum SessionSecretStore {
         service: String = defaultService
     ) throws {
         try locked {
+            let isDefault = legacyURL == fileURL && service == defaultService
             try saveLocked(
                 sessionKey: sessionKey,
                 peerId: peerId,
                 deviceName: deviceName,
                 legacyURL: legacyURL,
-                service: service
+                service: service,
+                previous: isDefault ? cache.cached : nil
             )
             lanHosts.record(peerId: peerId, host: lastLanHost)
             if legacyURL == fileURL, service == defaultService {
@@ -180,7 +182,8 @@ enum SessionSecretStore {
         peerId: String,
         deviceName: String?,
         legacyURL: URL,
-        service: String
+        service: String,
+        previous: Paired? = nil
     ) throws {
         guard sessionKey.count >= minKeyLen else { throw StoreError.tooShort }
         guard !peerId.isEmpty else { throw StoreError.corrupted }
@@ -215,7 +218,19 @@ enum SessionSecretStore {
         var addAttrs = query
         for (k, v) in itemAttrs { addAttrs[k] = v }
         let addStatus = SecItemAdd(addAttrs as CFDictionary, nil)
-        guard addStatus == errSecSuccess else { throw StoreError.keychain(addStatus) }
+        guard addStatus == errSecSuccess else {
+            // F-02 holds through F-22: a failed add must not leave the Mac with no pairing. Put the
+            // previous pairing (from memory, no Keychain read) back, best effort.
+            if let previous, var old = try? PairingSecretPayload.encode(
+                sessionKey: previous.sessionKey, peerId: previous.peerId, deviceName: previous.deviceName) {
+                var restore = query
+                for (k, v) in itemAttrs { restore[k] = v }
+                restore[kSecValueData as String] = old
+                _ = SecItemAdd(restore as CFDictionary, nil)
+                zeroize(&old)
+            }
+            throw StoreError.keychain(addStatus)
+        }
 
         if FileManager.default.fileExists(atPath: legacyURL.path) {
             scrubAndRemove(at: legacyURL)
