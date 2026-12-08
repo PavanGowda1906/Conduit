@@ -252,9 +252,9 @@ Before = `3f90488` (baseline gate run); after = Batch 6 (`HEAD`), every gate run
 | 6 | `HEAD` | R-02, R-03, scoped F-17 (phone side), F-19 (off-subnet), F-27 (notification + Stop), docs |
 
 Partial items and why: F-21 (UniFFI records cannot carry a zeroizing `Drop`), R-39 (two PC Mode panels share
-only the mask), R-75 (5 s fallback poll for values with no callback). Excluded by instruction: F-04, the Mac
+only the mask), R-75 (5 s fallback poll for values with no callback). Excluded by instruction in Wave 1: F-04, the Mac
 Save prompt of F-17, the approval prompts of F-19, F-20, the off-by-default switch of F-27, F-32, R-16/R-17,
-R-56, R-72/R-74, R-78, R-80. The in-scope halves of F-17, F-19 and F-27 were missed by Batches 1-6 and are
+R-56, R-72/R-74, R-78, R-80. (Wave 2 brought R-16 (lenient tails), R-72 and R-74 into scope; see below.) The in-scope halves of F-17, F-19 and F-27 were missed by Batches 1-6 and are
 done in Batch 6 part 2 below. Deviation: Task 9 sends small RPC frames on the control lane only when no bulk
 frame is queued (ordering of pipelined chunks).
 
@@ -440,3 +440,59 @@ Gate attempts: 1 (fresh universal FFI build; Batch 8 adds the `probe_now` FFI me
 
 Not verified on the Mac (no GUI launches in this goal): sleep/wake, PC Mode re-plan, rotation spacing, the
 Keychain re-add prompt behaviour.
+
+### Batch 12: docs sync and final verification
+
+Gate attempts: 1. Section 5.5 corrections: `CLAUDE.md` rule 3 (the Swift `androidUsbSerials` mirror is
+test-only; `hooks.rs::valid_usb_serial` named), rule 5 path (`webdav/dav/`), test counts, `test-all.sh` runs the
+script tests, probes are not read-only, the README `adb install` line already uses `-s`; `AGENTS.md` gate table
+mirrored; `docs/HANDOFF.md` FFI list (4.1) gains `is_shut_down`, `stop_usb_watch`, `probe_now`, `set_route_hold`,
+`usb_presence`, `subscribe_usb_presence`, section 11 no longer calls `perf-baseline.sh` read-only, 10.7a gains a
+Wave 2 status paragraph; `AndroidManifest.xml` DUMP comments no longer claim only the shell can hold DUMP (F-50);
+`SessionSecretStore.swift`'s accessibility comment was corrected in Batch 8 (F-59). The Wave 1 "excluded" line
+above was annotated, since R-16, R-72 and R-74 were in Wave 2's scope.
+
+## Wave 2 summary
+
+| Batch | Commit | Scope | Diff (files, +/-) | Gate attempts |
+|---|---|---|---|---|
+| 9 | `9b42038` | Android services: F-08, F-09, F-18, F-50..F-55, R-55, R-58, R-60..R-64, R-66, R-67, 4.3 cuts, `CompanionPrefs`/`SessionRegistry` | 66, +1673 / -804 | 1 |
+| 10 | `05d2b0b` | Android Compose: R-72, R-74, R-76, R-77, R-79, R-81..R-84 | 19, +650 / -319 | 2 (unrelated Rust flake) |
+| 11 | `09ad320` | Scripts/CI: F-30, F-31, F-35, F-61, F-62 (scoped), 4.4 cuts | 11, +485 / -144 | 1 |
+| 7 | `b004d84` | Rust: F-36..F-48, R-16, R-18, R-23, R-25, R-27..R-29, F-22 probe, 4.1 cuts | 71, +2519 / -1780 | 1 |
+| 8 | `51f31c7` | macOS: F-19 (scoped), F-22, F-56..F-60, F-35 sender, R-06, R-33, R-35, R-37, R-38, R-40, R-46, 4.2 cuts, `ProcessRunner` | 72, +1325 / -508 | 1 |
+| 12 | `HEAD` | Docs sync (5.5) and this summary | docs only | 1 |
+
+Already done in Wave 1 and only verified in Wave 2: F-17 (phone side), F-27 (scoped), F-38 (covered by R-11),
+F-49, F-55 count cursor, memory VFS gating, R-03 listener collapse. Partial: F-35 (identical pending signals still
+coalesce in the kernel; the Mac spaces its rotation steps), staged-write collapse (two windowed loops remain),
+package-name grammar (two copies, module boundary). Deferred: legacy plaintext `session.key` migration (cannot prove
+no install predates it). Kept on purpose: FFI exports with no Swift caller (Windows consumer). Excluded by
+instruction: F-04, F-17 Mac Save prompt, F-19 approval prompts, F-20, F-27 off-by-default switch, F-32, R-17, R-56,
+R-78, R-80.
+
+Still owed (needs the phone or a running app, neither allowed in this goal): install the new APK; on the V2437,
+F-08 over the hotspot interface, F-18 latch display on the Mac, F-53 under load, TalkBack; on the Mac, sleep/wake
+(R-06), PC Mode re-plan (R-35), 180-degree rotation spacing (F-35), the Keychain re-add prompt (F-22); the Release
+probe re-measurements.
+
+## Final summary: Wave 1 + Wave 2
+
+Before = `3f90488` (Wave 1 baseline); Wave 1 end = `b5e8a8d`; Wave 2 base = `4bda7f8` (Wave 1 plus three
+Activity/Transfer commits); after = Batch 12 (`HEAD`). Every gate run used a fresh universal
+`scripts/build-rust-ffi.sh` build when Rust changed.
+
+| Measure | Before | Wave 1 end | Wave 2 base | After | Change (total) |
+|---|---|---|---|---|---|
+| Rust tests (`cargo test --workspace`) | 354 | 404 | 404 | 423 | +69 |
+| `rtt_probe` example tests | 4 | 5 | 5 | 6 | +2 |
+| Swift Testing tests | 216 | 285 | 294 | 319 | +103 |
+| XCTest tests (both bundles) | 77 | 84 | 84 | 84 | +7 |
+| Android unit tests (`testDebugUnitTest`) | 319 | 403 | 403 | 431 | +112 |
+| Python script tests | 0 | 6 | 6 | 18 | +18 |
+| `app-optimized.apk` | 5,054,640 B | 4,324,835 B | 4,324,835 B | 4,324,935 B | -729,705 B (-14.4%) |
+| `libconduit_ffi.a` (universal) | 195,428,136 B | 81,961,936 B | 81,961,936 B | 80,988,536 B | -114,439,600 B (-58.6%) |
+| `ShellContext` in `usage.txt` | 6 | 0 | 0 | 0 | build fails if non-zero |
+| Commits | n/a | 6 | n/a | 12 | one per batch |
+
+Wave 2 code diff, `4bda7f8..HEAD` before Batch 12: 222 files, +6643 / -3546.

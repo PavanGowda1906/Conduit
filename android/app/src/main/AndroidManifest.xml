@@ -88,8 +88,8 @@
         </activity>
 
         <!-- PC Mode launch-with-bounds trampoline: opens an app on the PC Mode display as a
-             freeform window, then finishes. Exported but guarded by DUMP, which only the adb shell
-             (and system) holds, so the Mac can run `cmd activity start-activity` while other apps
+             freeform window, then finishes. Exported but guarded by DUMP, a development permission held by
+             the adb shell and system (it can also be granted to an app by `pm grant` over adb, F-50), so the Mac can run `cmd activity start-activity` while other apps
              cannot start it. -->
         <activity
             android:name=".DesktopLaunchActivity"
@@ -191,7 +191,7 @@
         </service>
 
         <!-- on / paused / off for the Mac's adb hook, so a turned-off or paused companion is never
-             restarted from the Mac. Guarded by DUMP: only the adb shell (and system) can read it. -->
+             restarted from the Mac. Guarded by DUMP (adb shell, system, or an app granted it over adb). -->
         <provider
             android:name=".CompanionStateProvider"
             android:authorities="${applicationId}.state"
@@ -206,7 +206,7 @@
             android:exported="false"
             android:grantUriPermissions="true" />
 
-        <!-- Exported but guarded by DUMP, which only the adb shell (and system) holds, so the
+        <!-- Exported but guarded by DUMP (adb shell, system, or an app granted it over adb), so the
              Mac can run `am start-foreground-service` while other apps cannot start it. -->
         <service
             android:name=".CompanionService"

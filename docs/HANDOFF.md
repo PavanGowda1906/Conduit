@@ -142,7 +142,8 @@ FFI surface:
 - `ConduitClient` (async = *): `connect`, `disconnect`, `send_ping`*, `subscribe_session` (one `SessionSnapshot`:
   state, route, epoch, peer, problem; replaced `state`, `connection_problem`, `peer_info`, `subscribe_state`,
   `active_route`, `subscribe_route`, `session_epoch` in the 2026-12 audit sweep), `shutdown`,
-  `set_lan_endpoints`, `set_transport_mode`, `transport_mode`, `set_hide_sensitive_apps`, `hide_sensitive_apps`, `subscribe_notifications`,
+  `is_shut_down`, `stop_usb_watch`, `probe_now` (wake probe, R-06), `set_route_hold`, `usb_presence`,
+  `subscribe_usb_presence`, `set_lan_endpoints`, `set_transport_mode`, `transport_mode`, `set_hide_sensitive_apps`, `hide_sensitive_apps`, `subscribe_notifications`,
   `list_notifications`*, `reply_notification`*, `invoke_notification_action`*, `dismiss_notification`*,
   `get_permissions`*, `get_lan_status`*; `subscribe_telemetry`, `get_telemetry`*, `set_mac_theme`*,
   `clip_set_text`*, `clip_get_text`*, `clip_set_image`*, `clip_get_image`*, `media_control`*, `call_control`*,
@@ -971,6 +972,15 @@ APK 5.05 MB -> 4.32 MB. None of it was measured or exercised on the V2437 (no `a
 Release probe re-measurements (section 9 targets) and on-device checks listed in the log are still owed, and
 the phone needs the new APK for the alerting flag (R-14) and the Android fixes.
 
+Wave 2 (Batches 7-12, same branch, same gates) finished the remaining approved items: Rust hardening
+(F-36..F-48, lenient message tails except auth/pairing/stream (R-16), typed errors (R-18), `dav.rs` split into
+`dav/`), macOS lifecycles (one `ProcessRunner`, sleep/wake via FFI `probe_now` (R-06), PC Mode re-plan on screen
+changes (R-35), off-subnet dialing dropped with the hotspot gateway kept (F-19)), Android services (interface-scoped
+wildcard listener (F-08), per-source pre-auth slots (F-09), latched Wireless scrcpy kill switch (F-18),
+`CompanionPrefs`/`SessionRegistry` split), Compose accessibility and `QrPairViewModel` (R-72..R-84), and supply
+chain pins (scrcpy commit + server SHA-256, action SHAs, Gradle wrapper checksum; F-30, F-31, F-62). Still not
+exercised on the V2437 or in a running Mac app; see the log's Wave 2 summary for the owed checks.
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).
@@ -994,7 +1004,7 @@ the phone needs the new APK for the alerting flag (R-14) and the Android fixes.
 
 ## 11. Probes and tooling reference
 
-**`scripts/probes/perf-baseline.sh`** (read-only; results in `scripts/probes/results/perf-<timestamp>/`)
+**`scripts/probes/perf-baseline.sh`** (not read-only: it sends key events, launches the app and resets `gfxinfo`; results in `scripts/probes/results/perf-<timestamp>/`)
 
 | Subcommand | Does |
 |---|---|

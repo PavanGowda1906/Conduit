@@ -41,13 +41,13 @@ auth). Mac-side listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1` only. Bonj
    known, so `PairingController.runAdb` and `PhoneAppLauncher` can still run plain `adb` (plan Task 6 fixes it).
 3. **Shizuku coexistence.** Never touch TCP port `5555`. Wireless scrcpy arms adbd on a random port in
    `49152-65535`. USB serial filters must exclude `:5555` and every `host:port` serial, `127.0.0.1:` bridge
-   serials and `._adb-tls-connect._tcp` mDNS serials (`hooks.rs::android_usb_serials`,
-   `AdbDeviceList.androidUsbSerials`).
+   serials and `._adb-tls-connect._tcp` mDNS serials (`hooks.rs::android_usb_serials` and
+   `valid_usb_serial`; the Swift mirror `AdbDeviceList.androidUsbSerials` is test-only).
 4. **scrcpy focus.** Keep `ScrcpySessionManager.environment()` **removing** `SDL_MAC_BACKGROUND_APP`
    (`macos/Conduit/ScrcpySessionManager.swift` ~469-480). Setting it to `1` hides scrcpy windows and blocks
    focus. The old `.kiro` rule asking for `=1` is superseded (approved decision, 2026-12-05).
 5. **Rust panics.** Never set `panic = "abort"`: UniFFI turns panics into Swift errors and tokio `JoinError`
-   handling (`ffi/files.rs` `on_runtime`, `vfs/transfer.rs`, `webdav/dav.rs`) relies on unwinding. Library and
+   handling (`ffi/files.rs` `on_runtime`, `vfs/transfer.rs`, `webdav/dav/`) relies on unwinding. Library and
    daemon code has no `.unwrap()`/`.expect()` outside tests; keep it that way. Use `tokio` + `thiserror`.
 6. **macOS builds.** Always pass `CODE_SIGNING_ALLOWED=NO` to `xcodebuild`. Use `scripts/run-macos.sh` to build,
    sign (Info.plist bound, "Conduit Local Dev" identity) and launch; an unsigned bundle is silently blocked by
@@ -70,35 +70,37 @@ auth). Mac-side listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1` only. Bonj
     checkout is a **git worktree** (branch `ui/pixelos-expressive`); sibling worktrees (`conduit-v2` = `master`,
     `conduit-v2-backend`, `conduit-v2-liquid`) must not be touched.
 
-## Build, test, run (verified 2026-12-05 on this branch)
+## Build, test, run (counts verified 2026-12-08 on `opt/audit-sweep`)
 
 Gates before reporting any code change as done: Rust tests, Android tests, Swift tests, and an unsigned Xcode
-build. `bash scripts/test-all.sh` runs Rust + Android (`testDebugUnitTest assembleDebug`) + FFI + xcodebuild but
-**not** `swift test`.
+build. `bash scripts/test-all.sh` runs Rust + Android (`testDebugUnitTest assembleDebug`) + FFI + xcodebuild +
+the Python script tests, but **not** `swift test`.
 
 ```sh
-# Rust (27 test binaries, 325 tests)
+# Rust (423 tests)
 cargo test --workspace
-cargo test -p conduit-ffi --example rtt_probe          # probe unit tests (4), not part of --workspace
+cargo test -p conduit-ffi --example rtt_probe          # probe unit tests (6), not part of --workspace
 
 # Rust FFI for the Mac app (writes macos/Libs, macos/ConduitFFI, macos/Conduit/Generated; all git-ignored)
 bash scripts/build-rust-ffi.sh                          # universal release (aarch64 + x86_64)
 bash scripts/build-rust-ffi.sh --dev                    # host arch, debug profile (fast, slow crypto)
 
 # macOS (needs the FFI library first)
-swift test --package-path macos                         # 268 tests: 191 Swift Testing + 77 XCTest
+swift test --package-path macos                         # 403 tests: 319 Swift Testing + 84 XCTest
 (cd macos && xcodegen generate)
 xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO
 bash scripts/run-macos.sh                               # Debug app + --dev FFI, signed, staged, launched
 bash scripts/run-macos.sh --release                     # Release app + universal release FFI (use for perf)
 
 # Android (JDK 17 + SDK via android-env.sh)
-. scripts/android-env.sh && (cd android && ./gradlew test)           # 306 tests x 3 variants
+. scripts/android-env.sh && (cd android && ./gradlew test)           # 431 debug unit tests (testDebugUnitTest)
 . scripts/android-env.sh && (cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug)
 . scripts/android-env.sh && (cd android && ./gradlew :app:assembleOptimized)  # R8, debug-signed
 adb -s "$CONDUIT_PHONE_SERIAL" install -r android/app/build/outputs/apk/optimized/app-optimized.apk
 
-# Probes (read-only; resolve the phone safely; see docs/HANDOFF.md section 11)
+# Probes (resolve the phone safely; see docs/HANDOFF.md section 11). Not read-only: perf-baseline.sh sends key
+# events, launches the app and resets gfxinfo; pc-mode-probe.sh writes settings and restores them.
+python3 -m unittest discover -s scripts/tests          # 18 script tests (supply-chain pins, symbols)
 ./scripts/probes/perf-baseline.sh phone|route|sizes|android|android-service|mac <label>|transport|guided|mini
 ./target/release/examples/rtt_probe --selftest|--pairing-check|--auth-check
 SERIAL="$CONDUIT_PHONE_SERIAL" MODE=cp4 bash scripts/probes/pc-mode-probe.sh
@@ -108,7 +110,7 @@ bash scripts/webdav-mount-check.sh
 `scripts/build-scrcpy.sh` (called by `run-macos.sh`) clones scrcpy v5.0.1 from GitHub at build time and applies
 `scripts/scrcpy-*.patch`; it falls back to Homebrew scrcpy if meson/ninja/brew are missing.
 The `optimized` build type is signed with the debug key so it installs over a debug build without losing pairing.
-`adb install` and every other device command needs `-s`; the README's plain `adb install` line is stale.
+`adb install` and every other device command needs `-s`; the README already uses `-s <serial>`.
 
 ## Working agreements
 
