@@ -50,11 +50,6 @@ impl AdbBridgeStatus {
         self.armed_port.is_some()
     }
 
-    /// True when a bridge stream opened now would be forwarded.
-    pub fn is_ready(&self) -> bool {
-        self.enabled && self.armed_port.is_some()
-    }
-
     fn validate(&self) -> Result<(), ProtocolError> {
         match self.armed_port {
             None => Ok(()),
@@ -88,7 +83,7 @@ impl AdbBridgeStatus {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let status = Self::read(&mut r)?;
-        r.finish()?;
+        r.finish_lenient();
         Ok(status)
     }
 }
@@ -100,7 +95,7 @@ pub fn encode_set_enabled(enabled: bool) -> Vec<u8> {
 pub fn decode_set_enabled(buf: &[u8]) -> Result<bool, ProtocolError> {
     let mut r = Reader::new(buf);
     let enabled = r.bool()?;
-    r.finish()?;
+    r.finish_lenient();
     Ok(enabled)
 }
 
@@ -114,7 +109,7 @@ pub fn encode_arm(port: u16) -> Result<Vec<u8>, ProtocolError> {
 pub fn decode_arm(buf: &[u8]) -> Result<u16, ProtocolError> {
     let mut r = Reader::new(buf);
     let port = r.u16()?;
-    r.finish()?;
+    r.finish_lenient();
     if !is_valid_armed_port(port) {
         return Err(ProtocolError::Malformed("armed port out of range"));
     }
@@ -174,15 +169,16 @@ mod tests {
     }
 
     #[test]
-    fn strict_bool_and_trailing_bytes() {
+    fn strict_bool_and_lenient_tail() {
         assert!(AdbBridgeStatus::decode(&[2, 0, 0]).is_err());
-        assert!(AdbBridgeStatus::decode(&[1, 0, 0, 0]).is_err());
+        // R-16: a newer phone's extra bytes are ignored.
+        assert_eq!(AdbBridgeStatus::decode(&[1, 0, 0, 0xAA]), AdbBridgeStatus::decode(&[1, 0, 0]));
         assert!(AdbBridgeStatus::decode(&[1, 0]).is_err());
         assert_eq!(decode_set_enabled(&[1]), Ok(true));
         assert_eq!(decode_set_enabled(&[0]), Ok(false));
         assert!(decode_set_enabled(&[2]).is_err());
-        assert!(decode_set_enabled(&[1, 0]).is_err());
-        assert!(decode_arm(&[0xB2, 0xFD, 0]).is_err());
+        assert_eq!(decode_set_enabled(&[1, 0xAA]), Ok(true));
+        assert_eq!(decode_arm(&[0xB2, 0xFD, 0xAA]), Ok(0xFDB2));
     }
 
     #[test]
@@ -191,10 +187,4 @@ mod tests {
         assert_eq!(encode_set_enabled(true), vec![1]);
     }
 
-    #[test]
-    fn readiness_needs_both_the_switch_and_a_port() {
-        assert!(!AdbBridgeStatus { enabled: false, armed_port: None }.is_ready());
-        assert!(!AdbBridgeStatus { enabled: true, armed_port: None }.is_ready());
-        assert!(AdbBridgeStatus { enabled: true, armed_port: Some(50000) }.is_ready());
-    }
 }

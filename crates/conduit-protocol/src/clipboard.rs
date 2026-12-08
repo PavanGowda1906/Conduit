@@ -199,18 +199,21 @@ impl fmt::Debug for ClipDigest {
 /// echo of that very write is dropped, while a genuinely new phone copy passes through.
 ///
 /// A phone clip is an echo when its digest is either among the pushes made within `ttl`, or equals
-/// the most recent push (Android may re-report after the TTL). Any non-matching phone clip clears
-/// the "most recent push" memory, so copying the same text on the phone later works again.
+/// the most recent push (Android may re-report after the TTL) made within [`Self::LAST_TTL`]. Any
+/// non-matching phone clip clears the "most recent push" memory, and so does time (F-48), so
+/// copying the same text on the phone later works again.
 #[derive(Debug, Clone)]
 pub struct ClipboardEchoGuard {
     ttl: Duration,
     recent: VecDeque<(ClipDigest, Instant)>,
-    last: Option<ClipDigest>,
+    last: Option<(ClipDigest, Instant)>,
 }
 
 impl ClipboardEchoGuard {
     pub const DEFAULT_TTL: Duration = Duration::from_secs(5);
     const MAX_RECENT: usize = 16;
+    /// How long the most recent push still counts as an echo after the short TTL.
+    pub const LAST_TTL: Duration = Duration::from_secs(120);
 
     pub fn new(ttl: Duration) -> Self {
         Self { ttl, recent: VecDeque::new(), last: None }
@@ -219,6 +222,9 @@ impl ClipboardEchoGuard {
     fn prune(&mut self, now: Instant) {
         let ttl = self.ttl;
         self.recent.retain(|(_, at)| now.saturating_duration_since(*at) < ttl);
+        if self.last.is_some_and(|(_, at)| now.saturating_duration_since(at) >= Self::LAST_TTL.max(ttl)) {
+            self.last = None;
+        }
     }
 
     /// Call whenever the Mac writes `data` to the phone clipboard.
@@ -229,14 +235,14 @@ impl ClipboardEchoGuard {
             self.recent.pop_front();
         }
         self.recent.push_back((digest, now));
-        self.last = Some(digest);
+        self.last = Some((digest, now));
         digest
     }
 
     /// Forgets a push that did not reach the phone.
     pub fn revoke(&mut self, digest: ClipDigest) {
         self.recent.retain(|(d, _)| *d != digest);
-        if self.last == Some(digest) {
+        if self.last.is_some_and(|(d, _)| d == digest) {
             self.last = None;
         }
     }
@@ -245,7 +251,7 @@ impl ClipboardEchoGuard {
     pub fn is_echo(&mut self, frame: &ClipFrame, now: Instant) -> bool {
         self.prune(now);
         let digest = frame.digest();
-        if self.recent.iter().any(|(d, _)| *d == digest) || self.last == Some(digest) {
+        if self.recent.iter().any(|(d, _)| *d == digest) || self.last.is_some_and(|(d, _)| d == digest) {
             return true;
         }
         self.last = None;
@@ -370,6 +376,17 @@ mod tests {
         assert!(g.is_echo(&text("x"), t0 + Duration::from_secs(30)));
         assert!(!g.is_echo(&text("y"), t0 + Duration::from_secs(31)));
         assert!(!g.is_echo(&text("x"), t0 + Duration::from_secs(32)));
+    }
+
+    /// F-48: the most recent push stops counting as an echo after `LAST_TTL`, so the same text
+    /// copied on the phone much later is synced.
+    #[test]
+    fn last_hash_expires_after_last_ttl() {
+        let t0 = Instant::now();
+        let mut g = ClipboardEchoGuard::new(Duration::from_secs(1));
+        g.record_push(ClipKind::Text, b"x", t0);
+        assert!(g.is_echo(&text("x"), t0 + ClipboardEchoGuard::LAST_TTL - Duration::from_secs(1)));
+        assert!(!g.is_echo(&text("x"), t0 + ClipboardEchoGuard::LAST_TTL));
     }
 
     #[test]

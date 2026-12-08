@@ -608,6 +608,7 @@ final class FileBrowserStore: ObservableObject {
         case .PermissionDenied: return "Storage permission not granted on the phone"
         case .NotFound: return "File or folder not found"
         case .Conflict: return "A file or folder with that name already exists"
+        case .StorageFull: return "Not enough free space"
         case .FileSystem(let msg): return "File error: \(msg)"
         case .Remote(let status):
             switch status {

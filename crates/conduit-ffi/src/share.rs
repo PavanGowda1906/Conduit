@@ -15,8 +15,12 @@ const DOWNLOAD_CHUNK: u32 = 2 * 1024 * 1024;
 /// `handoff.read_shared` requests in flight during a share download.
 const DOWNLOAD_WINDOW: usize = 2;
 
+/// R-18: a full disk is a kind Swift can match; other local errors keep their kind's text.
 fn fs_err(e: std::io::Error) -> ConduitError {
-    ConduitError::FileSystem { message: e.kind().to_string() }
+    match e.kind() {
+        std::io::ErrorKind::StorageFull => ConduitError::StorageFull,
+        kind => ConduitError::FileSystem { message: kind.to_string() },
+    }
 }
 
 fn read_shared(
@@ -137,7 +141,7 @@ pub trait ShareListener: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct ShareSubscription {
-    task: tokio::task::AbortHandle,
+    task: crate::FeedTask,
 }
 
 #[uniffi::export]
@@ -152,11 +156,8 @@ impl ConduitClient {
     /// Streams `handoff.share` pushes and tunnel drops for as long as the subscription lives.
     pub fn subscribe_shares(&self, listener: Arc<dyn ShareListener>) -> Arc<ShareSubscription> {
         let feed = ShareFeed::run(self.handle().clone(), move |u| listener.on_share(u.into()));
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(feed),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(ShareSubscription { task: task.abort_handle() })
+        let task = self.spawn_feed(feed);
+        Arc::new(ShareSubscription { task })
     }
 
     /// Opens an `http`/`https` URL on the phone. Other schemes are rejected before sending.
@@ -193,7 +194,7 @@ impl ConduitClient {
                 .create_new(true)
                 .open(&local)
                 .await
-                .map_err(|e| ConduitError::FileSystem { message: e.kind().to_string() })?;
+                .map_err(fs_err)?;
             // Removes the partial file on any failure, including a cancelled caller.
             let mut partial = RemoveOnDrop::new(local.clone());
             let read = |offset, length| read_shared(&handle, share_id, index, offset, length);

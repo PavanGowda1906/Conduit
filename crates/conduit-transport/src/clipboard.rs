@@ -61,8 +61,11 @@ impl From<ClipFrame> for ClipboardPushEvent {
 pub enum WatcherError {
     #[error("invalid argument: {0}")]
     InvalidArgument(&'static str),
+    /// R-18: the spawn failure's kind, not its text.
     #[error("could not run adb: {0}")]
-    Spawn(String),
+    Spawn(std::io::ErrorKind),
+    #[error("no Conduit phone on USB or the Wi-Fi bridge")]
+    NoPhone,
     #[error("companion package path unavailable")]
     PackagePath,
     #[error("adb timed out")]
@@ -70,9 +73,7 @@ pub enum WatcherError {
     #[error("protocol error: {0}")]
     Protocol(#[from] ProtocolError),
     #[error("i/o error: {0}")]
-    Io(String),
-    #[error("agent stream ended")]
-    Eof,
+    Io(std::io::ErrorKind),
 }
 
 /// Process handles of a running agent. Dropping it closes stdin and kills the process.
@@ -116,13 +117,8 @@ pub struct AdbAgentLauncher {
 
 impl AdbAgentLauncher {
     pub fn new(adb_path: impl Into<String>, serial: Option<String>, package: &str) -> Result<Self, WatcherError> {
-        if let Some(s) = &serial {
-            let ok = !s.is_empty()
-                && s.len() <= 64
-                && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
-            if !ok {
-                return Err(WatcherError::InvalidArgument("adb serial"));
-            }
+        if serial.as_deref().is_some_and(|s| !crate::hooks::valid_usb_serial(s)) {
+            return Err(WatcherError::InvalidArgument("adb serial"));
         }
         if !valid_package(package) {
             return Err(WatcherError::InvalidArgument("package name"));
@@ -141,7 +137,7 @@ impl AdbAgentLauncher {
                 None => bridge
                     .filter(|b| crate::bridge::is_bridge_serial(b))
                     .map(str::to_owned)
-                    .ok_or(WatcherError::Spawn("no Conduit phone on USB or the Wi-Fi bridge".into()))?,
+                    .ok_or(WatcherError::NoPhone)?,
             },
         };
         let mut cmd = crate::hooks::adb_command(&self.adb_path);
@@ -173,7 +169,7 @@ impl AdbAgentLauncher {
         let out = tokio::time::timeout(Duration::from_secs(10), pm.output())
             .await
             .map_err(|_| WatcherError::Timeout)?
-            .map_err(|e| WatcherError::Spawn(e.kind().to_string()))?;
+            .map_err(|e| WatcherError::Spawn(e.kind()))?;
         if !out.status.success() {
             return Err(WatcherError::PackagePath);
         }
@@ -181,9 +177,9 @@ impl AdbAgentLauncher {
 
         let mut cmd = self.command(&Self::agent_args(&apk), bridge).await?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = cmd.spawn().map_err(|e| WatcherError::Spawn(e.kind().to_string()))?;
-        let stdout = child.stdout.take().ok_or(WatcherError::Io("stdout".into()))?;
-        let stdin = child.stdin.take().ok_or(WatcherError::Io("stdin".into()))?;
+        let mut child = cmd.spawn().map_err(|e| WatcherError::Spawn(e.kind()))?;
+        let stdout = child.stdout.take().ok_or(WatcherError::Io(std::io::ErrorKind::BrokenPipe))?;
+        let stdin = child.stdin.take().ok_or(WatcherError::Io(std::io::ErrorKind::BrokenPipe))?;
         Ok(AgentIo { stdout: Box::new(stdout), stdin: Some(Box::new(stdin)), child: Some(child) })
     }
 }
@@ -247,7 +243,7 @@ impl ClipboardShared {
 
     /// Runs `f` on the echo guard (a poisoned lock still holds consistent data).
     pub(crate) fn with_guard<T>(&self, f: impl FnOnce(&mut ClipboardEchoGuard) -> T) -> T {
-        let mut g = self.guard.lock().unwrap_or_else(|p| p.into_inner());
+        let mut g = crate::lock(&self.guard);
         f(&mut g)
     }
 }
@@ -257,10 +253,6 @@ impl TransportHandle {
     /// and the tunnel is `Active`.
     pub fn set_clipboard_autosync(&self, enabled: bool) {
         self.clip.autosync.send_replace(enabled);
-    }
-
-    pub fn clipboard_autosync(&self) -> bool {
-        *self.clip.autosync.borrow()
     }
 
     pub fn subscribe_clipboard(&self) -> broadcast::Receiver<ClipboardPushEvent> {
@@ -337,7 +329,7 @@ pub async fn pump_frames<R: AsyncRead + Unpin>(
         let mut head = [0u8; CLIP_HEADER_LEN];
         let mut filled = 0;
         while filled < head.len() {
-            let n = rd.read(&mut head[filled..]).await.map_err(|e| WatcherError::Io(e.kind().to_string()))?;
+            let n = rd.read(&mut head[filled..]).await.map_err(|e| WatcherError::Io(e.kind()))?;
             if n == 0 {
                 return if filled == 0 { Ok(()) } else { Err(ProtocolError::Truncated.into()) };
             }
@@ -350,12 +342,12 @@ pub async fn pump_frames<R: AsyncRead + Unpin>(
         let mut payload = vec![0u8; header.len];
         rd.read_exact(&mut payload).await.map_err(|e| match e.kind() {
             std::io::ErrorKind::UnexpectedEof => WatcherError::Protocol(ProtocolError::Truncated),
-            k => WatcherError::Io(k.to_string()),
+            k => WatcherError::Io(k),
         })?;
         let Ok(frame) = ClipFrame::decode_payload(header.kind, &payload) else { continue };
         drop(payload);
         let echo = {
-            let mut g = guard.lock().unwrap_or_else(|p| p.into_inner());
+            let mut g = crate::lock(guard);
             g.is_echo(&frame, Instant::now())
         };
         if !echo {
@@ -444,19 +436,6 @@ async fn changed_opt<T>(rx: &mut Option<watch::Receiver<T>>) -> bool {
         Some(r) => r.changed().await.is_ok(),
         None => std::future::pending().await,
     }
-}
-
-/// Keeps the agent running while `Active` and Auto-Sync is on (ignoring route). Used by unit tests.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn supervise(
-    session: watch::Receiver<SessionSnapshot>,
-    en: watch::Receiver<bool>,
-    watcher: ShellClipboardWatcher,
-    cfg: SupervisorConfig,
-) {
-    let inputs = SupervisorInputs { session, autosync: en, route_aware: false, bridge: None, usb: None };
-    supervise_with_route(inputs, watcher, cfg).await;
 }
 
 /// Keeps the agent running exactly while [`SupervisorInputs::wanted`] holds, and restarts it

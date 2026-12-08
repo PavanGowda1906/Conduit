@@ -823,6 +823,22 @@ mod tests {
         assert_eq!(init_creds.session_key, resp_creds.session_key);
     }
 
+    /// R-16: pairing frames stay strict; a tail on either side is malformed.
+    #[test]
+    fn pairing_frames_reject_a_tail() {
+        let responder = PairingResponder::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 54321, "Pixel 9", TOK).unwrap();
+        let parsed = PairingUri::parse(&responder.uri_string()).unwrap();
+        let (mut init, mut hello) = PairingInitiator::start(&parsed, "MacBook Pro", INONCE).unwrap();
+        hello.payload.push(0xAA);
+        let mut attempt = responder.accept(RNONCE);
+        assert_eq!(attempt.on_hello(&hello).unwrap_err(), ProtocolError::Malformed("trailing bytes"));
+        hello.payload.pop();
+        let mut attempt = responder.accept(RNONCE);
+        let mut challenge = attempt.on_hello(&hello).unwrap();
+        challenge.payload.push(0xAA);
+        assert_eq!(init.on_challenge(&challenge).unwrap_err(), ProtocolError::Malformed("trailing bytes"));
+    }
+
     #[test]
     fn pairing_rejects_bad_version() {
         let responder = PairingResponder::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 54321, "Pixel 9", TOK).unwrap();

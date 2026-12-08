@@ -176,11 +176,14 @@ impl PairingListener {
         F: FnMut(&PairedCredentials, IpAddr) -> Result<(), TransportError>,
     {
         let deadline = Instant::now() + ttl;
+        // R-25: the monotonic clock may stand still while the Mac sleeps; the QR must not outlive
+        // a lid-close, so the wall clock can end the window too. Waits still use tokio's timer.
+        let wall_deadline = std::time::SystemTime::now() + ttl;
         let mut failed_attempts = 0usize;
 
         loop {
             let now = Instant::now();
-            if now >= deadline {
+            if now >= deadline || window_closed(wall_deadline, std::time::SystemTime::now()) {
                 return Err(TransportError::Timeout);
             }
             let remaining = deadline - now;
@@ -205,14 +208,25 @@ impl PairingListener {
             }
             let _ = stream.set_nodelay(true);
 
-            match handle_attempt(&self.responder, &mut stream, remote_host, read_timeout, &mut on_paired).await {
+            // F-44: an attempt never runs past the pairing window.
+            let attempt = tokio::time::timeout_at(
+                deadline,
+                handle_attempt(&self.responder, &mut stream, remote_host, read_timeout, &mut on_paired),
+            )
+            .await
+            .unwrap_or(Err(AttemptError { err: TransportError::Timeout, guessed: false }));
+            match attempt {
                 Ok(credentials) => {
                     let _ = stream.shutdown().await;
                     drop(self.listener);
                     return Ok(PairingOutcome { credentials, remote_host });
                 }
-                Err(err) => {
-                    failed_attempts += 1;
+                Err(AttemptError { err, guessed }) => {
+                    // F-44: only a wrong proof is a guess at the token. A probe, a stalled or
+                    // malformed connection, or a local save failure does not use up a try.
+                    if guessed {
+                        failed_attempts += 1;
+                    }
                     let reject = match &err {
                         TransportError::Protocol(pe) => PairingResponder::reject_frame(pe),
                         _ => pair_err_frame(PairErrorCode::Malformed),
@@ -235,13 +249,36 @@ impl PairingListener {
     }
 }
 
+/// `true` once the wall clock passed the pairing window's end (R-25).
+fn window_closed(wall_deadline: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now >= wall_deadline
+}
+
+/// A failed pairing attempt; `guessed` when the peer sent a confirm whose proof was checked.
+struct AttemptError {
+    err: TransportError,
+    guessed: bool,
+}
+
+impl From<TransportError> for AttemptError {
+    fn from(err: TransportError) -> Self {
+        Self { err, guessed: false }
+    }
+}
+
+impl From<ProtocolError> for AttemptError {
+    fn from(e: ProtocolError) -> Self {
+        Self { err: e.into(), guessed: false }
+    }
+}
+
 async fn handle_attempt<F>(
     responder: &PairingResponder,
     stream: &mut TcpStream,
     remote_host: IpAddr,
     read_timeout: Duration,
     on_paired: &mut F,
-) -> Result<PairedCredentials, TransportError>
+) -> Result<PairedCredentials, AttemptError>
 where
     F: FnMut(&PairedCredentials, IpAddr) -> Result<(), TransportError>,
 {
@@ -257,10 +294,28 @@ where
     let confirm = tokio::time::timeout(read_timeout, read_frame(stream, PAIRING_MAX_PAYLOAD))
         .await
         .map_err(|_| TransportError::Timeout)??;
-    let (ok, creds) = attempt.on_confirm(&confirm)?;
+    let (ok, creds) = attempt
+        .on_confirm(&confirm)
+        .map_err(|e| AttemptError { err: e.into(), guessed: true })?;
     on_paired(&creds, remote_host)?;
     tokio::time::timeout(read_timeout, write_frame(stream, &ok))
         .await
         .map_err(|_| TransportError::Timeout)??;
     Ok(creds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    /// R-25: the wall clock alone closes the window (a sleep that froze the monotonic clock).
+    #[test]
+    fn wall_clock_closes_the_window() {
+        let start = SystemTime::now();
+        let end = start + Duration::from_secs(120);
+        assert!(!window_closed(end, start));
+        assert!(window_closed(end, start + Duration::from_secs(120)));
+        assert!(window_closed(end, start + Duration::from_secs(3600)));
+    }
 }

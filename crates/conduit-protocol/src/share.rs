@@ -217,7 +217,7 @@ impl ShareEvent {
             }
             _ => return Err(ProtocolError::Malformed("unknown share kind")),
         };
-        r.finish()?;
+        r.finish_lenient();
         Ok(Self { share_id, content })
     }
 
@@ -270,7 +270,7 @@ impl ReadSharedRequest {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let req = Self { share_id: r.u64()?, index: r.u16()?, offset: r.u64()?, length: r.u32()? };
-        r.finish()?;
+        r.finish_lenient();
         req.validate()?;
         Ok(req)
     }
@@ -290,7 +290,7 @@ pub fn encode_release_shared(share_id: u64) -> Vec<u8> {
 pub fn decode_release_shared(body: &[u8]) -> Result<u64, ProtocolError> {
     let mut r = Reader::new(body);
     let id = r.u64()?;
-    r.finish()?;
+    r.finish_lenient();
     if id == 0 {
         return Err(ProtocolError::Malformed("empty share id"));
     }
@@ -309,7 +309,7 @@ pub fn encode_open_url(url: &str) -> Result<Vec<u8>, ProtocolError> {
 pub fn decode_open_url(body: &[u8]) -> Result<String, ProtocolError> {
     let mut r = Reader::new(body);
     let url = r.string(MAX_SHARE_URL_LEN)?;
-    r.finish()?;
+    r.finish_lenient();
     if !is_allowed_share_url(&url) {
         return Err(ProtocolError::Malformed("url scheme not allowed"));
     }
@@ -328,7 +328,7 @@ pub fn encode_open_file(vfs_path: &str) -> Result<Vec<u8>, ProtocolError> {
 pub fn decode_open_file(body: &[u8]) -> Result<String, ProtocolError> {
     let mut r = Reader::new(body);
     let path = r.string(MAX_OPEN_FILE_PATH_LEN)?;
-    r.finish()?;
+    r.finish_lenient();
     if !is_open_file_path(&path) {
         return Err(ProtocolError::Malformed("open_file path outside the Conduit download folder"));
     }
@@ -433,8 +433,8 @@ mod tests {
         }
         let good = files_event().encode().expect("encode");
         let mut trailing = good.clone();
-        trailing.push(0);
-        assert!(ShareEvent::decode(&trailing).is_err());
+        trailing.push(0xAA);
+        assert_eq!(ShareEvent::decode(&trailing).expect("tail ignored"), files_event());
         assert!(ShareEvent::decode(&good[..good.len() - 1]).is_err());
         let mut unknown = good;
         unknown[8] = 9;

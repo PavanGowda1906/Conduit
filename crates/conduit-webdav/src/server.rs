@@ -5,6 +5,7 @@ use crate::dav::{handle, Ctx};
 use crate::http::read_head;
 use crate::junk::{MetaStore, DEFAULT_CAP};
 use crate::locks::LockTable;
+use crate::stall::Stall;
 use crate::BIND_ADDR;
 use conduit_vfs::VfsBackend;
 use std::io;
@@ -19,6 +20,11 @@ use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_CONNECTIONS: usize = 64;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// F-45: a connection that has not presented the credentials gets a short leash, so idle
+/// unauthenticated sockets cannot hold every slot.
+const UNAUTHENTICATED_TIMEOUT: Duration = Duration::from_secs(10);
+/// F-45: longest wait for body bytes to move in either direction once authenticated.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `Debug` is intentionally not derived: the server holds the mount password.
 pub struct WebDavServer {
@@ -151,10 +157,14 @@ async fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>) {
 async fn serve(stream: TcpStream, ctx: &Ctx) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let (rd, wr) = stream.into_split();
-    let mut r = BufReader::with_capacity(64 * 1024, rd);
-    let mut w = BufWriter::with_capacity(64 * 1024, wr);
+    let mut r = Stall::new(BufReader::with_capacity(64 * 1024, rd), UNAUTHENTICATED_TIMEOUT);
+    let mut w = Stall::new(BufWriter::with_capacity(64 * 1024, wr), UNAUTHENTICATED_TIMEOUT);
+    let mut authenticated = false;
     loop {
-        let req = match tokio::time::timeout(IDLE_TIMEOUT, read_head(&mut r)).await {
+        let idle = if authenticated { IDLE_TIMEOUT } else { UNAUTHENTICATED_TIMEOUT };
+        // Between requests only the idle deadline applies; the stall limit covers the head too.
+        r.set_limit(idle);
+        let req = match tokio::time::timeout(idle, read_head(&mut r)).await {
             Err(_) | Ok(Ok(None)) => break,
             Ok(Err(_)) => {
                 let _ = w.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
@@ -163,6 +173,12 @@ async fn serve(stream: TcpStream, ctx: &Ctx) -> io::Result<()> {
             }
             Ok(Ok(Some(req))) => req,
         };
+        if !authenticated && ctx.creds.verify(req.header("authorization")) {
+            authenticated = true;
+        }
+        let stall = if authenticated { STALL_TIMEOUT } else { UNAUTHENTICATED_TIMEOUT };
+        r.set_limit(stall);
+        w.set_limit(stall);
         if !handle(ctx, &req, &mut r, &mut w).await? {
             break;
         }

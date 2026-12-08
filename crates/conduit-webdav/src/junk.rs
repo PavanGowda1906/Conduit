@@ -8,6 +8,9 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_CAP: usize = 16 * 1024 * 1024;
+/// F-47: files and folders kept at most, so empty entries cannot grow the store (and every
+/// eviction scan) without bound.
+pub const MAX_ENTRIES: usize = 4096;
 
 struct File {
     data: Vec<u8>,
@@ -61,7 +64,7 @@ impl MetaStore {
             if let Some(old) = s.files.remove(path) {
                 s.total -= old.data.len();
             }
-            while s.total + data.len() > self.cap {
+            while s.total + data.len() > self.cap || s.files.len() + s.dirs.len() >= MAX_ENTRIES {
                 let Some(oldest) = s.files.iter().min_by_key(|(_, f)| f.seq).map(|(k, _)| k.clone()) else { break };
                 if let Some(f) = s.files.remove(&oldest) {
                     s.total -= f.data.len();
@@ -82,7 +85,7 @@ impl MetaStore {
     /// `false` if something already exists there.
     pub fn mkdir(&self, path: &str) -> bool {
         self.with(|s| {
-            if s.dirs.contains_key(path) || s.files.contains_key(path) {
+            if s.dirs.contains_key(path) || s.files.contains_key(path) || s.files.len() + s.dirs.len() >= MAX_ENTRIES {
                 return false;
             }
             s.dirs.insert(path.to_owned(), now_ms());
@@ -116,11 +119,6 @@ impl MetaStore {
             }
             found
         })
-    }
-
-    /// Drops metadata stored at or below a real path that was deleted or moved away.
-    pub fn forget_under(&self, path: &str) {
-        let _ = self.delete(path);
     }
 
     pub fn rename(&self, from: &str, to: &str) -> bool {
@@ -175,5 +173,18 @@ mod tests {
         assert!(m.stat("/.Trashes/501").is_none());
         assert!(m.rename("/a/._x", "/a/._y"));
         assert_eq!(m.get("/a/._y").map(|d| d.0), Some(vec![2; 4]));
+    }
+
+    /// F-47: zero-byte files cannot grow the store past `MAX_ENTRIES`; folders stop at the cap.
+    #[test]
+    fn entry_count_is_bounded() {
+        let m = MetaStore::new(DEFAULT_CAP);
+        for i in 0..MAX_ENTRIES + 50 {
+            m.put(&format!("/._{i}"), Vec::new()).expect("put");
+        }
+        assert!(m.with(|s| s.files.len() + s.dirs.len()) <= MAX_ENTRIES);
+        assert!(m.get(&format!("/._{}", MAX_ENTRIES + 49)).is_some(), "newest kept");
+        assert!(m.get("/._0").is_none(), "oldest evicted");
+        assert!(!m.mkdir("/.Trashes"), "no room for another folder");
     }
 }

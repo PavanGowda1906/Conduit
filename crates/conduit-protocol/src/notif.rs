@@ -151,7 +151,7 @@ impl NotificationRecord {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let rec = Self::decode_from(&mut r)?;
-        r.finish()?;
+        r.finish_lenient();
         Ok(rec)
     }
 
@@ -260,7 +260,7 @@ impl NotificationRef {
             id: r.i32()?,
             tag: r.opt_string(MAX_TAG_LEN)?,
         };
-        r.finish()?;
+        r.finish_lenient();
         if v.key.is_empty() || v.package.is_empty() {
             return Err(ProtocolError::Malformed("empty notification key or package"));
         }
@@ -300,7 +300,7 @@ impl NotificationPushEvent {
             TOPIC_NOTIF_LISTENER => {
                 let mut r = Reader::new(&p.body);
                 let bound = r.bool()?;
-                r.finish()?;
+                r.finish_lenient();
                 Self::ListenerState { bound }
             }
             _ => return Ok(None),
@@ -340,7 +340,7 @@ impl NotificationSnapshot {
         for _ in 0..n {
             records.push(NotificationRecord::decode_from(&mut r)?);
         }
-        r.finish()?;
+        r.finish_lenient();
         Ok(Self { listener_bound, records })
     }
 }
@@ -372,7 +372,7 @@ impl PermissionsState {
             post_notifications_granted: r.bool()?,
             all_files_access: r.bool()?,
         };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -530,8 +530,8 @@ mod tests {
     #[test]
     fn rejects_malformed() {
         let mut bytes = sample().encode().expect("enc");
-        bytes.push(0);
-        assert!(NotificationRecord::decode(&bytes).is_err(), "trailing bytes");
+        bytes.push(0xAA);
+        assert_eq!(NotificationRecord::decode(&bytes).expect("tail ignored"), sample(), "tail ignored");
         let bytes = sample().encode().expect("enc");
         assert!(NotificationRecord::decode(&bytes[..bytes.len() - 1]).is_err(), "truncated");
         assert!(PermissionsState::decode(&[1, 2, 0, 0]).is_err(), "non-bool");

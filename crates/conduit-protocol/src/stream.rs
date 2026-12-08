@@ -98,11 +98,6 @@ impl StreamCloseReason {
         self as u8
     }
 
-    /// True when retrying is pointless until the user does something (arm the port, flip the
-    /// switch), so the Mac should fall back rather than reconnect.
-    pub fn is_permanent(self) -> bool {
-        matches!(self, Self::Disabled | Self::NotArmed)
-    }
 }
 
 /// One message on a bridge stream.
@@ -356,14 +351,6 @@ mod tests {
             StreamMessage::decode(&[StreamOp::Close.code(), 6]),
             Err(ProtocolError::Malformed("invalid stream close reason"))
         );
-    }
-
-    #[test]
-    fn permanent_reasons_stop_the_mac_from_retrying() {
-        assert!(StreamCloseReason::Disabled.is_permanent());
-        assert!(StreamCloseReason::NotArmed.is_permanent());
-        assert!(!StreamCloseReason::Normal.is_permanent());
-        assert!(!StreamCloseReason::ConnectFailed.is_permanent());
     }
 
     /// Stream bytes must never reach a log or a crash report.

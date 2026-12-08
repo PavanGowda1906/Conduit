@@ -12,6 +12,7 @@ mod http;
 mod junk;
 mod locks;
 mod server;
+mod stall;
 
 use std::net::{IpAddr, Ipv4Addr};
 

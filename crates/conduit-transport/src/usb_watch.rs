@@ -142,10 +142,8 @@ pub struct UsbWatch {
 impl UsbWatch {
     pub fn stop(&self) {
         self.task.abort();
-        if let Ok(mut c) = self.child.lock() {
-            if let Some(mut child) = c.take() {
-                let _ = child.start_kill();
-            }
+        if let Some(mut child) = crate::lock(&self.child).take() {
+            let _ = child.start_kill();
         }
     }
 }
@@ -314,19 +312,15 @@ struct ChildSlot<'a>(&'a Arc<Mutex<Option<tokio::process::Child>>>);
 
 impl<'a> ChildSlot<'a> {
     fn park(slot: &'a Arc<Mutex<Option<tokio::process::Child>>>, child: tokio::process::Child) -> Self {
-        if let Ok(mut s) = slot.lock() {
-            *s = Some(child);
-        }
+        *crate::lock(slot) = Some(child);
         Self(slot)
     }
 }
 
 impl Drop for ChildSlot<'_> {
     fn drop(&mut self) {
-        if let Ok(mut s) = self.0.lock() {
-            if let Some(mut c) = s.take() {
-                let _ = c.start_kill();
-            }
+        if let Some(mut c) = crate::lock(self.0).take() {
+            let _ = c.start_kill();
         }
     }
 }

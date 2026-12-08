@@ -32,15 +32,27 @@ pub enum VfsError {
     Timeout,
     #[error("phone answered with status {0}")]
     Remote(u16),
-    #[error("protocol error: {0}")]
-    Protocol(String),
+    /// R-18: the protocol kind is kept, not flattened to text.
+    #[error(transparent)]
+    Protocol(ProtocolError),
+    /// R-18: the local error kind, so callers can tell a full disk from a denied path.
     #[error("local i/o error: {0}")]
-    Io(String),
+    Io(std::io::ErrorKind),
+    /// A transport failure with no file-level meaning of its own (a hook error, the phone's user
+    /// paused or turned off Conduit, a local socket error).
+    #[error(transparent)]
+    Transport(TransportError),
     #[error("too large")]
     TooLarge,
 }
 
 impl VfsError {
+    /// The phone's user paused this Mac or turned Conduit off: the phone is unavailable by
+    /// choice, which is not a gateway failure.
+    pub fn is_phone_refusal(&self) -> bool {
+        matches!(self, Self::Transport(TransportError::PhonePaused | TransportError::PhoneOff))
+    }
+
     pub fn from_status(status: u16) -> Self {
         match status {
             STATUS_BAD_REQUEST => Self::InvalidPath,
@@ -61,20 +73,24 @@ impl From<TransportError> for VfsError {
             TransportError::NotConnected | TransportError::Aborted | TransportError::Closed => Self::Unavailable,
             TransportError::Timeout => Self::Timeout,
             TransportError::Remote(s) => Self::from_status(s),
-            TransportError::Protocol(p) => Self::Protocol(p.to_string()),
-            other => Self::Protocol(other.to_string()),
+            TransportError::Protocol(p) => Self::Protocol(p),
+            other => Self::Transport(other),
         }
     }
 }
 
 impl From<ProtocolError> for VfsError {
     fn from(e: ProtocolError) -> Self {
-        Self::Protocol(e.to_string())
+        Self::Protocol(e)
     }
 }
 
 impl From<std::io::Error> for VfsError {
     fn from(e: std::io::Error) -> Self {
-        Self::Io(e.kind().to_string())
+        match e.kind() {
+            // A full Mac disk is the same answer as a full phone: 507, "not enough free space".
+            std::io::ErrorKind::StorageFull => Self::InsufficientStorage,
+            kind => Self::Io(kind),
+        }
     }
 }

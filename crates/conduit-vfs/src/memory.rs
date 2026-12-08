@@ -1,7 +1,7 @@
 //! In-memory [`VfsBackend`] with the same status semantics as the Android companion.
 //! Used as the mock phone in tests (here and in `conduit-webdav`).
 
-use crate::backend::{VfsBackend, VfsFuture};
+use crate::backend::{Depth, IfExists, VfsBackend, VfsFuture};
 use crate::error::VfsError;
 use crate::path::{ensure_mutable, file_name, is_within, normalize, parent};
 use conduit_protocol::vfs::{ListPage, MediaPage, ReadChunk, Thumbnail, MAX_CHUNK, MAX_PAGE_LIMIT, MAX_SEARCH_RESULTS};
@@ -197,7 +197,7 @@ impl VfsBackend for MemoryVfs {
         })
     }
 
-    fn write_open<'a>(&'a self, path: &'a str, expected_size: u64, overwrite: bool) -> VfsFuture<'a, u32> {
+    fn write_open<'a>(&'a self, path: &'a str, expected_size: u64, overwrite: IfExists) -> VfsFuture<'a, u32> {
         Box::pin(async move {
             let p = normalize(path)?;
             let mut s = self.lock();
@@ -205,12 +205,12 @@ impl VfsBackend for MemoryVfs {
             Self::require_dir(&s, par).map_err(|e| if e == VfsError::Conflict { VfsError::NotFound } else { e })?;
             match s.nodes.get(&p) {
                 Some(Node::Dir { .. }) => return Err(VfsError::Conflict),
-                Some(Node::File { .. }) if !overwrite => return Err(VfsError::Conflict),
+                Some(Node::File { .. }) if !overwrite.replaces() => return Err(VfsError::Conflict),
                 _ => {}
             }
             let id = s.next_id;
             s.next_id += 1;
-            s.writes.insert(id, Staged { path: p, expected: expected_size, overwrite, data: Vec::new() });
+            s.writes.insert(id, Staged { path: p, expected: expected_size, overwrite: overwrite.replaces(), data: Vec::new() });
             Ok(id)
         })
     }
@@ -274,7 +274,7 @@ impl VfsBackend for MemoryVfs {
         })
     }
 
-    fn rename<'a>(&'a self, from: &'a str, to: &'a str, overwrite: bool) -> VfsFuture<'a, ()> {
+    fn rename<'a>(&'a self, from: &'a str, to: &'a str, overwrite: IfExists) -> VfsFuture<'a, ()> {
         Box::pin(async move {
             let (from, to) = (ensure_mutable(from)?, ensure_mutable(to)?);
             let mut s = self.lock();
@@ -292,7 +292,7 @@ impl VfsBackend for MemoryVfs {
             Self::require_dir(&s, to_parent).map_err(|_| VfsError::NotFound)?;
             match s.nodes.get(&to) {
                 Some(Node::Dir { .. }) => return Err(VfsError::Conflict),
-                Some(Node::File { .. }) if !overwrite || src_is_dir => return Err(VfsError::Conflict),
+                Some(Node::File { .. }) if !overwrite.replaces() || src_is_dir => return Err(VfsError::Conflict),
                 _ => {}
             }
             let moved: Vec<String> = s.nodes.keys().filter(|k| is_within(k, &from)).cloned().collect();
@@ -307,7 +307,7 @@ impl VfsBackend for MemoryVfs {
         })
     }
 
-    fn delete<'a>(&'a self, path: &'a str, recursive: bool) -> VfsFuture<'a, ()> {
+    fn delete<'a>(&'a self, path: &'a str, recursive: Depth) -> VfsFuture<'a, ()> {
         Box::pin(async move {
             let p = ensure_mutable(path)?;
             let mut s = self.lock();
@@ -315,7 +315,7 @@ impl VfsBackend for MemoryVfs {
                 return Err(VfsError::NotFound);
             }
             let doomed: Vec<String> = s.nodes.keys().filter(|k| is_within(k, &p)).cloned().collect();
-            if doomed.len() > 1 && !recursive {
+            if doomed.len() > 1 && !recursive.is_recursive() {
                 return Err(VfsError::Conflict);
             }
             for k in doomed {

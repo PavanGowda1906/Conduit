@@ -32,7 +32,7 @@ pub trait AdbBridgeListener: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct AdbBridgeSubscription {
-    task: tokio::task::AbortHandle,
+    task: crate::FeedTask,
 }
 
 #[uniffi::export]
@@ -63,8 +63,7 @@ impl ConduitClient {
     pub fn subscribe_adb_bridge(&self, listener: Arc<dyn AdbBridgeListener>) -> Arc<AdbBridgeSubscription> {
         let mut rx = self.handle.subscribe_adb_bridge();
         let handle = self.handle.clone();
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(async move {
+        let task = self.spawn_feed(async move {
                 loop {
                     let status = *rx.borrow_and_update();
                     listener.on_adb_bridge(AdbBridgeInfo::new(handle.peer_supports_adb_bridge(), status));
@@ -72,10 +71,8 @@ impl ConduitClient {
                         return;
                     }
                 }
-            }),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(AdbBridgeSubscription { task: task.abort_handle() })
+            });
+        Arc::new(AdbBridgeSubscription { task })
     }
 
     /// Turns the phone's `wireless_scrcpy_enabled` switch on or off. Off also forgets the port.
@@ -132,12 +129,12 @@ impl ConduitClient {
 
     /// Stops the proxy and closes every connection through it. Run `adb disconnect` first.
     pub fn stop_adb_bridge(&self) {
-        let taken = self.adb_bridge.lock().ok().and_then(|mut slot| slot.take());
+        let taken = conduit_transport::lock(&self.adb_bridge).take();
         drop(taken);
     }
 
     pub fn adb_bridge_local_port(&self) -> Option<u16> {
-        self.adb_bridge.lock().ok().and_then(|slot| slot.as_ref().map(|b| b.local_port()))
+        conduit_transport::lock(&self.adb_bridge).as_ref().map(|b| b.local_port())
     }
 
     /// Publishes the verified bridge serial (`127.0.0.1:<port>`) so phone -> Mac clipboard
@@ -158,7 +155,7 @@ fn install_or_reuse(
     slot: &Mutex<Option<BridgeHandle>>,
     bridge: BridgeHandle,
 ) -> (u16, Option<BridgeHandle>) {
-    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = conduit_transport::lock(slot);
     match guard.as_ref() {
         Some(current) if current.phone() == bridge.phone() => (current.local_port(), Some(bridge)),
         _ => {
@@ -170,8 +167,8 @@ fn install_or_reuse(
 
 impl ConduitClient {
     fn bridge_port_for(&self, phone: SocketAddr) -> Option<u16> {
-        let slot = self.adb_bridge.lock().ok()?;
-        slot.as_ref().filter(|b| b.phone() == phone).map(|b| b.local_port())
+        conduit_transport::lock(&self.adb_bridge)
+            .as_ref().filter(|b| b.phone() == phone).map(|b| b.local_port())
     }
 }
 

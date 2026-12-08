@@ -9,15 +9,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::AbortHandle;
 
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
+use conduit_protocol::hex_lower;
 
 fn map_pairing_err(e: TransportError) -> ConduitError {
     match e {
@@ -118,10 +110,8 @@ pub struct PairingSessionHandle {
 
 impl Drop for PairingSessionHandle {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.cancel_tx.lock() {
-            if let Some(tx) = guard.take() {
-                let _ = tx.send(());
-            }
+        if let Some(tx) = conduit_transport::lock(&self.cancel_tx).take() {
+            let _ = tx.send(());
         }
         self.abort.abort();
     }
@@ -134,10 +124,8 @@ impl PairingSessionHandle {
     }
 
     pub fn cancel(&self) {
-        if let Ok(mut guard) = self.cancel_tx.lock() {
-            if let Some(tx) = guard.take() {
-                let _ = tx.send(());
-            }
+        if let Some(tx) = conduit_transport::lock(&self.cancel_tx).take() {
+            let _ = tx.send(());
         }
         self.abort.abort();
     }

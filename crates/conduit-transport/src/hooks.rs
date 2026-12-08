@@ -13,7 +13,7 @@ pub enum HookError {
     #[error("invalid argument: {0}")]
     InvalidArgument(&'static str),
     #[error("failed to run adb: {0}")]
-    Spawn(String),
+    Spawn(std::io::ErrorKind),
     #[error("adb exited with status {0}")]
     Status(i32),
     #[error("adb timed out")]
@@ -64,7 +64,7 @@ pub fn android_usb_serials(devices_l_output: &str) -> Vec<String> {
         }
         let mut fields = line.split_whitespace();
         let (Some(serial), Some(state)) = (fields.next(), fields.next()) else { continue };
-        if state != "device" || serial.contains(':') || serial.contains("._tcp") || !valid_serial(serial) {
+        if state != "device" || !valid_usb_serial(serial) {
             continue;
         }
         if fields.any(|f| f.starts_with("model:")) {
@@ -74,8 +74,14 @@ pub fn android_usb_serials(devices_l_output: &str) -> Vec<String> {
     out
 }
 
-fn valid_serial(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
+/// The one serial check for every USB adb target (F-43): letters, digits, `.`, `_` and `-`, at
+/// most 64 characters. `host:port` serials (ADB over TCP, Shizuku's `:5555`, the Wi-Fi bridge's
+/// `127.0.0.1:<port>`) and `._adb-tls-connect._tcp` mDNS serials are never USB phones.
+pub(crate) fn valid_usb_serial(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.contains("._tcp")
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// An `adb` command for a GUI app: on Windows it must not open a console window per spawn
@@ -167,13 +173,8 @@ impl AdbCliHooks {
         package: &str,
         device_port: u16,
     ) -> Result<Self, HookError> {
-        if let Some(s) = &serial {
-            let ok = !s.is_empty()
-                && s.len() <= 64
-                && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
-            if !ok {
-                return Err(HookError::InvalidArgument("adb serial"));
-            }
+        if serial.as_deref().is_some_and(|s| !valid_usb_serial(s)) {
+            return Err(HookError::InvalidArgument("adb serial"));
         }
         if !valid_package(package) {
             return Err(HookError::InvalidArgument("package name"));
@@ -220,7 +221,7 @@ impl AdbCliHooks {
         let status = tokio::time::timeout(Duration::from_secs(10), cmd.status())
             .await
             .map_err(|_| HookError::Timeout)?
-            .map_err(|e| HookError::Spawn(e.kind().to_string()))?;
+            .map_err(|e| HookError::Spawn(e.kind()))?;
         if status.success() {
             Ok(())
         } else {
@@ -250,7 +251,7 @@ impl AdbHooks for AdbCliHooks {
         Box::pin(async move {
             // Respect the phone user's choice before starting anything: a turned-off companion
             // stays off, and a paused one is left alone (no service start, no notification).
-            match self.companion_state().await {
+            match self.companion_state().await? {
                 CompanionState::Off => return Err(HookError::PhoneOff),
                 CompanionState::Paused => return Err(HookError::PhonePaused),
                 CompanionState::On => {}
@@ -261,28 +262,28 @@ impl AdbHooks for AdbCliHooks {
 }
 
 impl AdbCliHooks {
-    async fn companion_state(&self) -> CompanionState {
-        let Ok(mut args) = self.base_args().await else { return CompanionState::On };
+    /// Fails closed (F-42): when adb cannot run or answer, the phone's choice is unknown and the
+    /// service is not started. Only a completed query whose output carries no state (an older
+    /// companion without the provider) counts as [`CompanionState::On`].
+    async fn companion_state(&self) -> Result<CompanionState, HookError> {
+        let mut args = self.base_args().await?;
         let uri = format!("content://{}.state/state", self.package);
         args.extend(["shell".to_string(), "content".into(), "query".into(), "--uri".into(), uri]);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        match adb_output(&self.adb_path, &refs).await {
-            Some(out) => parse_companion_state(&String::from_utf8_lossy(&out.stdout)),
-            None => CompanionState::On,
-        }
+        companion_state_from(adb_output(&self.adb_path, &refs).await)
     }
 }
 
-pub(crate) fn valid_package(p: &str) -> bool {
-    !p.is_empty()
-        && p.len() <= 128
-        && p.contains('.')
-        && p.split('.').all(|seg| {
-            let mut chars = seg.chars();
-            matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
+/// `None` is a spawn failure or timeout of the state query.
+fn companion_state_from(out: Option<std::process::Output>) -> Result<CompanionState, HookError> {
+    match out {
+        Some(out) => Ok(parse_companion_state(&String::from_utf8_lossy(&out.stdout))),
+        None => Err(HookError::Timeout),
+    }
 }
+
+/// One package grammar for every adb argument (R-29): the protocol crate's.
+pub(crate) use conduit_protocol::is_valid_package as valid_package;
 
 #[cfg(test)]
 mod tests {
@@ -298,10 +299,32 @@ mod tests {
         assert_eq!(parse_companion_state(""), CompanionState::On);
     }
 
+    /// F-42: an unanswered state query never reads as "on".
+    #[test]
+    fn unknown_companion_state_fails_closed() {
+        assert_eq!(companion_state_from(None), Err(HookError::Timeout));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            let out = |s: &str| std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: s.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            };
+            assert_eq!(companion_state_from(Some(out("Row: 0 state=off"))), Ok(CompanionState::Off));
+            assert_eq!(companion_state_from(Some(out("Error while accessing provider"))), Ok(CompanionState::On));
+        }
+    }
+
     #[test]
     fn validates_inputs() {
         assert!(AdbCliHooks::new("adb", Some("emulator-5554".into()), "com.conduit.companion", 27777).is_ok());
         assert!(AdbCliHooks::new("adb", Some("x; rm -rf /".into()), "com.conduit.companion", 27777).is_err());
+        // F-43: TCP, Shizuku, bridge and mDNS serials are never a configured USB phone.
+        for tcp in ["192.168.1.5:5555", "127.0.0.1:51234", "adb-ABC._adb-tls-connect._tcp"] {
+            assert!(AdbCliHooks::new("adb", Some(tcp.into()), "com.conduit.companion", 27777).is_err(), "{tcp}");
+            assert!(crate::clipboard::AdbAgentLauncher::new("adb", Some(tcp.into()), "com.conduit.companion").is_err(), "{tcp}");
+        }
         assert!(AdbCliHooks::new("adb", None, "com.x; reboot", 27777).is_err());
         assert!(AdbCliHooks::new("adb", None, "nodots", 27777).is_err());
     }

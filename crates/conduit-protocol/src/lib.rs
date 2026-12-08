@@ -35,7 +35,7 @@ pub use auth::{
     new_nonce, AuthErrorCode, ClientHandshake, ServerHandshake, SessionRole, MAC_LEN, NONCE_LEN,
     PROTOCOL_VERSION,
 };
-pub use ecdh::{PUB_KEY_LEN, SHARED_SECRET_LEN};
+pub use ecdh::{ct_eq, hex_lower, PUB_KEY_LEN, SHARED_SECRET_LEN};
 pub use error::ProtocolError;
 pub use frame::{
     Frame, FrameKind, Header, HEADER_LEN, MAGIC, MAX_PAYLOAD, MAX_WIRE_PAYLOAD, TAG_LEN,

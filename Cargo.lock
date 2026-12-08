@@ -324,7 +324,6 @@ dependencies = [
  "conduit-transport",
  "conduit-vfs",
  "getrandom 0.2.17",
- "thiserror",
  "tokio",
 ]
 

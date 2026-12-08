@@ -13,13 +13,13 @@ pub mod pipeline;
 pub mod transfer;
 pub mod tunnel;
 
-pub use backend::{VfsBackend, VfsFuture};
+pub use backend::{Depth, IfExists, VfsBackend, VfsFuture};
 pub use cache::CachingVfs;
 pub use error::VfsError;
 pub use pipeline::{AbortOnDrop, BoxFuture, Window};
 pub use meta::{is_macos_metadata_name, is_macos_metadata_path};
 pub use transfer::{
-    download_file, upload_file, AbortWriteOnDrop, ActiveTransfer, RemoveOnDrop, TransferDirection, TransferHistory,
+    download_file, upload_file, StagedWrite, ActiveTransfer, RemoveOnDrop, PART_SUFFIX, TransferDirection, TransferHistory,
     TransferProgress, TransferRecord, TransferState,
 };
 pub use tunnel::TunnelVfsBackend;

@@ -20,6 +20,9 @@ impl From<VfsError> for ConduitError {
             VfsError::Conflict => Self::Conflict,
             VfsError::Unavailable => Self::NotConnected,
             VfsError::Timeout => Self::Timeout,
+            VfsError::InsufficientStorage => Self::StorageFull,
+            // R-18: transport kinds keep their own mapping (paused, off, focus, hook).
+            VfsError::Transport(t) => t.into(),
             other => Self::FileSystem { message: other.to_string() },
         }
     }
@@ -278,13 +281,13 @@ impl ConduitClient {
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn vfs_rename(&self, from: String, to: String, overwrite: bool) -> Result<(), ConduitError> {
         let b = self.backend();
-        self.on_runtime(async move { Ok(b.rename(&from, &to, overwrite).await?) }).await
+        self.on_runtime(async move { Ok(b.rename(&from, &to, overwrite.into()).await?) }).await
     }
 
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn vfs_delete(&self, path: String, recursive: bool) -> Result<(), ConduitError> {
         let b = self.backend();
-        self.on_runtime(async move { Ok(b.delete(&path, recursive).await?) }).await
+        self.on_runtime(async move { Ok(b.delete(&path, recursive.into()).await?) }).await
     }
 
     #[uniffi::method(async_runtime = "tokio")]
@@ -354,7 +357,7 @@ impl ConduitClient {
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn vfs_upload_file(&self, local_path: String, remote_path: String, overwrite: bool) -> Result<FileItem, ConduitError> {
         let (b, h, local) = (self.backend(), Arc::clone(&self.transfers), self::local_path(&local_path)?);
-        self.on_runtime(async move { Ok(conduit_vfs::upload_file(b, &local, &remote_path, overwrite, &h).await?.into()) })
+        self.on_runtime(async move { Ok(conduit_vfs::upload_file(b, &local, &remote_path, overwrite.into(), &h).await?.into()) })
             .await
     }
 
@@ -414,9 +417,8 @@ impl ConduitClient {
 
     /// Stops the WebDAV server and drops its connections (idempotent).
     pub fn stop_webdav_mount_server(&self) {
-        if let Ok(mut slot) = self.webdav.lock() {
-            slot.take();
-        }
+        let server = conduit_transport::lock(&self.webdav).take();
+        drop(server);
     }
 }
 

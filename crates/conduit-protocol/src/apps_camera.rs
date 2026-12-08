@@ -142,7 +142,7 @@ pub fn decode_app_list(buf: &[u8]) -> Result<Vec<AppEntry>, ProtocolError> {
     for _ in 0..n {
         apps.push(AppEntry::decode_from(&mut r)?);
     }
-    r.finish()?;
+    r.finish_lenient();
     Ok(apps)
 }
 
@@ -212,7 +212,7 @@ pub fn decode_icons_request(buf: &[u8]) -> Result<Vec<String>, ProtocolError> {
         check_package(&p)?;
         out.push(p);
     }
-    r.finish()?;
+    r.finish_lenient();
     Ok(out)
 }
 
@@ -239,7 +239,7 @@ pub fn decode_icons(buf: &[u8]) -> Result<Vec<AppIcon>, ProtocolError> {
     for _ in 0..n {
         out.push(AppIcon::decode_from(&mut r)?);
     }
-    r.finish()?;
+    r.finish_lenient();
     Ok(out)
 }
 
@@ -269,7 +269,7 @@ impl CameraSensorInfo {
             has_back: r.bool()?,
             has_front: r.bool()?,
         };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -300,7 +300,7 @@ impl OrientationEvent {
         if display_rotation > 3 {
             return Err(ProtocolError::Malformed("display rotation out of range"));
         }
-        r.finish()?;
+        r.finish_lenient();
         Ok(Self { physical_deg, display_rotation })
     }
 
@@ -338,7 +338,7 @@ impl TorchAction {
             2 => Self::Query,
             _ => return Err(ProtocolError::Malformed("unknown torch action")),
         };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -358,7 +358,7 @@ impl TorchState {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { available: r.bool()?, on: r.bool()? };
-        r.finish()?;
+        r.finish_lenient();
         if v.on && !v.available {
             return Err(ProtocolError::Malformed("torch on without a flash unit"));
         }
@@ -432,8 +432,8 @@ mod tests {
         let bytes = encode_app_list(&sample_apps()).unwrap();
         assert!(decode_app_list(&bytes[..bytes.len() - 1]).is_err());
         let mut long = bytes.clone();
-        long.push(0);
-        assert!(decode_app_list(&long).is_err());
+        long.push(0xAA);
+        assert_eq!(decode_app_list(&long).unwrap(), sample_apps(), "R-16: tail ignored");
         assert!(decode_app_list(&((MAX_APPS + 1) as u16).to_le_bytes()).is_err());
         let many = vec![sample_apps()[0].clone(); MAX_APPS + 1];
         assert!(encode_app_list(&many).is_err());
@@ -504,7 +504,7 @@ mod tests {
         assert_eq!(TorchAction::On.encode(), [1]);
         assert_eq!(TorchAction::decode(&[2]).unwrap(), TorchAction::Query);
         assert!(TorchAction::decode(&[3]).is_err());
-        assert!(TorchAction::decode(&[0, 0]).is_err());
+        assert_eq!(TorchAction::decode(&[0, 0xAA]).unwrap(), TorchAction::decode(&[0]).unwrap());
         let t = TorchState { available: true, on: true };
         assert_eq!(t.encode(), [1, 1]);
         assert_eq!(TorchState::decode(&[1, 0]).unwrap(), TorchState { available: true, on: false });

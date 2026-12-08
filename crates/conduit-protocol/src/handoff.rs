@@ -161,7 +161,7 @@ impl ScreenshotEvent {
             taken_ms: r.i64()?,
             preview_jpeg: r.bytes(MAX_PREVIEW_JPEG_BYTES)?.to_vec(),
         };
-        r.finish()?;
+        r.finish_lenient();
         event.validate()?;
         Ok(event)
     }
@@ -187,7 +187,7 @@ pub fn encode_screenshot_watch(enabled: bool) -> Vec<u8> {
 pub fn decode_screenshot_watch(body: &[u8]) -> Result<bool, ProtocolError> {
     let mut r = Reader::new(body);
     let enabled = r.bool()?;
-    r.finish()?;
+    r.finish_lenient();
     Ok(enabled)
 }
 
@@ -289,8 +289,8 @@ mod tests {
         }
 
         let mut bytes = good.encode().expect("encode");
-        bytes.push(0);
-        assert!(ScreenshotEvent::decode(&bytes).is_err(), "trailing bytes");
+        bytes.push(0xAA);
+        assert_eq!(ScreenshotEvent::decode(&bytes).expect("tail ignored"), good, "tail ignored");
         let bytes = good.encode().expect("encode");
         assert!(ScreenshotEvent::decode(&bytes[..bytes.len() - 1]).is_err(), "truncated");
         assert!(is_jpeg(&[0xFF, 0xD8, 0xFF]));
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(decode_screenshot_watch(&[0]).expect("off"), false);
         assert!(decode_screenshot_watch(&[]).is_err());
         assert!(decode_screenshot_watch(&[2]).is_err());
-        assert!(decode_screenshot_watch(&[1, 0]).is_err());
+        assert_eq!(decode_screenshot_watch(&[1, 0xAA]).expect("tail ignored"), true);
     }
 
     #[test]

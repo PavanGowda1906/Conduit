@@ -85,7 +85,7 @@ async fn answer(mem: &MemoryVfs, req: &RpcRequest) -> Result<Vec<u8>, u16> {
         }
         METHOD_VFS_WRITE_OPEN => {
             let r = WriteOpenRequest::decode(b).map_err(bad)?;
-            encode_write_id(mem.write_open(&r.path, r.expected_size, r.overwrite).await.map_err(e)?)
+            encode_write_id(mem.write_open(&r.path, r.expected_size, r.overwrite.into()).await.map_err(e)?)
         }
         METHOD_VFS_WRITE_CHUNK => {
             let r = WriteChunkRequest::decode(b).map_err(bad)?;
@@ -103,12 +103,12 @@ async fn answer(mem: &MemoryVfs, req: &RpcRequest) -> Result<Vec<u8>, u16> {
         }
         METHOD_VFS_RENAME => {
             let r = RenameRequest::decode(b).map_err(bad)?;
-            mem.rename(&r.from, &r.to, r.overwrite).await.map_err(e)?;
+            mem.rename(&r.from, &r.to, r.overwrite.into()).await.map_err(e)?;
             Vec::new()
         }
         METHOD_VFS_DELETE => {
             let r = DeleteRequest::decode(b).map_err(bad)?;
-            mem.delete(&r.path, r.recursive).await.map_err(e)?;
+            mem.delete(&r.path, r.recursive.into()).await.map_err(e)?;
             Vec::new()
         }
         METHOD_VFS_STORAGE_SUMMARY => mem.storage_summary().await.map_err(e)?.encode(),

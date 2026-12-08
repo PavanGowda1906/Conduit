@@ -21,11 +21,7 @@ pub const STATUS_FORBIDDEN: u16 = 403;
 pub const STATUS_NOT_FOUND: u16 = 404;
 /// The target exists but cannot be acted on (e.g. dismissing a non-clearable notification).
 pub const STATUS_CONFLICT: u16 = 409;
-/// The action's `PendingIntent` was cancelled by its app.
-pub const STATUS_GONE: u16 = 410;
 /// Read offset past the end of the file, or a write chunk out of sequence.
-/// Request body exceeds the method's size cap (clipboard text / image).
-pub const STATUS_PAYLOAD_TOO_LARGE: u16 = 413;
 pub const STATUS_RANGE_NOT_SATISFIABLE: u16 = 416;
 pub const STATUS_INTERNAL: u16 = 500;
 /// A required phone capability is unavailable (e.g. notification listener not bound).
@@ -176,10 +172,6 @@ pub struct PeerFeatures {
 impl PeerFeatures {
     pub const WIRE_LEN: usize = 4 + crate::adb_bridge::AdbBridgeStatus::WIRE_LEN;
 
-    pub fn supports_session_roles(&self) -> bool {
-        self.capabilities & CAP_SESSION_ROLES != 0
-    }
-
     /// True only when the phone advertises both pieces the bridge needs.
     pub fn supports_adb_bridge(&self) -> bool {
         let needed = CAP_SESSION_ROLES | CAP_ADB_BRIDGE;
@@ -214,7 +206,7 @@ impl HelloInfo {
             let adb_bridge = crate::adb_bridge::AdbBridgeStatus::read(&mut r)?;
             Some(PeerFeatures { capabilities, adb_bridge })
         };
-        r.finish()?;
+        r.finish_lenient();
         Ok(Self { protocol_version, sdk_int, app_version, device_model, features })
     }
 }
@@ -297,7 +289,6 @@ mod tests {
         assert_eq!(crate::ecdh::hex_lower(&bytes), golden);
         assert_eq!(HelloInfo::decode(&bytes).unwrap(), info);
         let f = info.features.unwrap();
-        assert!(f.supports_session_roles());
         assert!(f.supports_adb_bridge());
         assert!(f.adb_bridge.has_armed_port());
     }
@@ -321,7 +312,6 @@ mod tests {
         let back = HelloInfo::decode(&info.encode().unwrap()).unwrap();
         let f = back.features.unwrap();
         assert_eq!(f.capabilities, 0x8000_0001);
-        assert!(f.supports_session_roles());
         assert!(!f.supports_adb_bridge(), "the bridge bit alone is required too");
     }
 
@@ -351,11 +341,12 @@ mod tests {
         bad.extend_from_slice(&3u32.to_le_bytes());
         bad.extend_from_slice(&[0, 0x50, 0xC3]);
         assert!(HelloInfo::decode(&bad).is_err());
-        // Extra bytes after a complete tail.
+        // F-48 / R-16: extra bytes after a complete tail are a newer phone's additions.
         let mut long = base;
         long.extend_from_slice(&3u32.to_le_bytes());
         long.extend_from_slice(&[1, 0, 0, 9]);
-        assert!(HelloInfo::decode(&long).is_err());
+        let info = HelloInfo::decode(&long).expect("longer tail");
+        assert_eq!(info.features.map(|f| f.capabilities), Some(3));
     }
 
     #[test]

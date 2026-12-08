@@ -477,3 +477,86 @@ async fn a_gone_watcher_changes_nothing() {
     assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
     h.disconnect();
 }
+
+/// F-36: switching to Wi-Fi Only while the upgrade is committing (the phone already closed the
+/// Wi-Fi session and has not answered the proof yet) must not leave a USB session in Wi-Fi Only.
+#[tokio::test]
+async fn wifi_only_chosen_during_the_finish_keeps_wifi() {
+    let r = rig_with(UsbPresence::Absent, true, Behavior::SwapBeforeOk, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    let before = r.phone.sessions.load(Ordering::SeqCst);
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    // The phone swaps, then answers the proof 150 ms later: change the mode in that gap.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while r.phone.sessions.load(Ordering::SeqCst) == before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the phone accepted the USB proof");
+    r.h.set_transport_mode(TransportMode::WifiOnly);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(r.h.active_route(), Some(lan(r.lan_port)), "Wi-Fi Only ends on Wi-Fi");
+    assert_eq!(r.h.call("x", vec![]).await.expect("call").body, b"LAN-Node");
+    r.h.disconnect();
+}
+
+/// F-40: a call queued while the finish is pending (old socket already closed) is not stalled
+/// behind an inline await and is answered on USB.
+#[tokio::test]
+async fn calls_during_a_pending_finish_are_answered_on_usb() {
+    let r = rig_with(UsbPresence::Absent, true, Behavior::SwapBeforeOk, |_| {}).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    let before = r.phone.sessions.load(Ordering::SeqCst);
+    r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while r.phone.sessions.load(Ordering::SeqCst) == before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("swap");
+    let reply = tokio::time::timeout(Duration::from_secs(2), r.h.call("x", vec![]))
+        .await
+        .expect("answered")
+        .expect("call");
+    assert_eq!(reply.body, b"USB-Node");
+    r.h.disconnect();
+}
+
+/// Hooks that report the cable gone while `adb forward` runs, so the USB session starts with
+/// presence already `Absent` and no later change to wake on.
+struct UnplugDuringForward(watch::Sender<UsbPresence>);
+
+impl AdbHooks for UnplugDuringForward {
+    fn ensure_forward(&self, _port: u16) -> HookFuture<'_> {
+        self.0.send_replace(UsbPresence::Absent);
+        Box::pin(async { Ok(()) })
+    }
+    fn start_service(&self) -> HookFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// F-37: a USB session that starts after the watcher saw the unplug fails over at once.
+#[tokio::test]
+async fn a_usb_session_starting_unplugged_ends_at_once() {
+    let phone = Arc::new(Phone::default());
+    let usb_port = listen("USB-Node", Arc::clone(&phone), Arc::new(AtomicBool::new(true)), Behavior::Normal).await;
+    let (presence, rx) = presence_channel();
+    presence.send_replace(UsbPresence::Present("PHONE0001".into()));
+    let mut cfg = TransportConfig::new(usb_port, SECRET.to_vec());
+    cfg.mode = TransportMode::UsbOnly;
+    cfg.ping_interval = Duration::from_millis(50);
+    cfg.usb_presence = Some(rx);
+    let h = TransportHandle::spawn(cfg, Arc::new(UnplugDuringForward(presence)));
+    h.connect();
+    // The session authenticates (the phone counts it) but must not stay Active: pings would keep
+    // it alive for the whole ping timeout otherwise.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(phone.sessions.load(Ordering::SeqCst) >= 1, "the USB session was reached");
+    assert_ne!(h.state(), ConnectionState::Active, "an unplugged USB session ended at once");
+    h.disconnect();
+}

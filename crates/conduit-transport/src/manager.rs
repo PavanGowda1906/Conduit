@@ -5,13 +5,13 @@ use crate::clipboard::{
 use crate::config::{LanEndpoint, SessionSecret, TransportConfig, TransportMode, TransportRoute};
 use crate::error::TransportError;
 use crate::hooks::{AdbHooks, HookError};
-use crate::io::{read_encrypted_frame, read_frame, write_frame};
+use crate::io::{client_handshake_finish, client_handshake_start, read_encrypted_frame};
 use crate::lanes::{spawn_writer, Lanes};
 use crate::media::MediaQueue;
 use crate::state::{Backoff, ConnectionState, SessionSnapshot};
 use crate::usb_watch::UsbPresence;
 use conduit_protocol::{
-    is_allowed_lan_ip, new_nonce, AdbBridgeStatus, ClientHandshake, Frame, FrameKind, HelloInfo,
+    is_allowed_lan_ip, AdbBridgeStatus, ClientHandshake, Frame, FrameKind, HelloInfo,
     ProtocolError, Push, RpcRequest, RpcResponse, SessionCipher, MAX_PAYLOAD, METHOD_SYS_HELLO,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -24,9 +24,6 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-
-/// Pre-auth frames are tiny; refuse anything larger.
-const HANDSHAKE_MAX_PAYLOAD: usize = 256;
 
 type PingReply = oneshot::Sender<Result<Duration, TransportError>>;
 type CallReply = oneshot::Sender<Result<RpcResponse, TransportError>>;
@@ -70,7 +67,7 @@ fn is_refusal(e: &TransportError) -> bool {
 }
 
 fn no_phone_on_usb() -> TransportError {
-    TransportError::Hook(HookError::NoPhone.to_string())
+    TransportError::Hook(HookError::NoPhone)
 }
 
 type UpgradeDial<'a> = Pin<Box<dyn Future<Output = Result<(TcpStream, SessionCipher), TransportError>> + Send + 'a>>;
@@ -97,9 +94,7 @@ async fn finish_usb_upgrade(
     timeout: Duration,
 ) -> Result<(TcpStream, SessionCipher), TransportError> {
     tokio::time::timeout(timeout, async {
-        write_frame(&mut stream, &proof).await?;
-        let ok = read_frame(&mut stream, HANDSHAKE_MAX_PAYLOAD).await?;
-        let cipher = hs.on_ok(&ok)?;
+        let cipher = client_handshake_finish(&mut stream, hs, &proof).await?;
         Ok((stream, cipher))
     })
     .await
@@ -366,7 +361,7 @@ impl TransportHandle {
     pub fn set_lan_endpoints(&self, endpoints: Vec<LanEndpoint>) -> Result<(), TransportError> {
         let normalized = normalize_endpoints(endpoints)?;
         let changed = {
-            let mut guard = self.route_settings.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = crate::lock(&self.route_settings);
             if guard.endpoints == normalized {
                 false
             } else {
@@ -384,7 +379,7 @@ impl TransportHandle {
     /// is incompatible with the new mode.
     pub fn set_transport_mode(&self, mode: TransportMode) {
         let changed = {
-            let mut guard = self.route_settings.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = crate::lock(&self.route_settings);
             if guard.mode == mode {
                 false
             } else {
@@ -430,6 +425,17 @@ impl TransportHandle {
     /// its own answer.
     pub async fn call(&self, method: &str, body: Vec<u8>) -> Result<RpcResponse, TransportError> {
         self.call_within(default_deadline(method, self.rpc_timeout), method, body).await
+    }
+
+    /// [`call`](Self::call) for the common case: the body of a `200`, any other status as
+    /// [`TransportError::Remote`]. The one copy of this check (audit 4.1).
+    pub(crate) async fn call_ok(&self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
+        let resp = self.call(method, body).await?;
+        if resp.status == conduit_protocol::rpc::STATUS_OK {
+            Ok(resp.body)
+        } else {
+            Err(TransportError::Remote(resp.status))
+        }
     }
 
     /// Like [`call`](Self::call) with an explicit deadline. On `Timeout` the call is forgotten:
@@ -509,7 +515,7 @@ fn hook_result(r: Result<Result<(), HookError>, tokio::time::error::Elapsed>) ->
         Err(_) => Err(TransportError::Timeout),
         Ok(Err(HookError::PhoneOff)) => Err(TransportError::PhoneOff),
         Ok(Err(HookError::PhonePaused)) => Err(TransportError::PhonePaused),
-        Ok(Err(e)) => Err(TransportError::Hook(e.to_string())),
+        Ok(Err(e)) => Err(TransportError::Hook(e)),
         Ok(Ok(())) => Ok(()),
     }
 }
@@ -565,12 +571,12 @@ impl Shared {
     }
 
     fn route_snapshot(&self) -> (TransportMode, Vec<LanEndpoint>) {
-        let guard = self.route_settings.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = crate::lock(&self.route_settings);
         (guard.mode, guard.endpoints.clone())
     }
 
     fn is_current_route_allowed(&self) -> bool {
-        let mode = self.route_settings.lock().unwrap_or_else(|e| e.into_inner()).mode;
+        let mode = crate::lock(&self.route_settings).mode;
         match (mode, self.session_tx.borrow().route.as_ref()) {
             (TransportMode::UsbOnly, Some(TransportRoute::LanTcp { .. })) => false,
             (TransportMode::WifiOnly, Some(TransportRoute::UsbLoopback)) => false,
@@ -800,6 +806,16 @@ impl Shared {
         loop {
             match self.active(cmd_rx, stream, cipher, route.clone(), backoff, held).await {
                 CycleEnd::Upgraded { stream: s, cipher: c, held: h } => {
+                    // F-36: the user picked Wi-Fi Only while the upgrade was committing. The phone
+                    // already moved to USB, so this session is not used: reconnect on Wi-Fi.
+                    if !upgrade_mode_allows_usb(self.route_snapshot().0) {
+                        drop((s, c));
+                        for cmd in h {
+                            reject_aborted(cmd);
+                        }
+                        self.ended_on_usb.store(false, Ordering::SeqCst);
+                        return Err(CycleEnd::Interrupted(Interrupt::RetryRoute));
+                    }
                     stream = s;
                     cipher = c;
                     held = h;
@@ -839,10 +855,7 @@ impl Shared {
                 .await
                 .map_err(|_| TransportError::Timeout)??;
             stream.set_nodelay(true)?;
-            let (mut hs, hello) = ClientHandshake::start(&cfg.secret, new_nonce()?)?;
-            write_frame(&mut stream, &hello).await?;
-            let challenge = read_frame(&mut stream, HANDSHAKE_MAX_PAYLOAD).await?;
-            let proof = hs.on_challenge(&challenge)?;
+            let (hs, proof) = client_handshake_start(&mut stream, &cfg.secret, None).await?;
             Ok((stream, hs, proof))
         })
         .await
@@ -946,7 +959,9 @@ impl Shared {
         // Any failure resumes this session, replays the held commands, and retries later with a
         // growing wait. Busy (transfer, live media, bridge streams) never starts one.
         let mut presence = self.presence.clone();
-        presence.borrow_and_update();
+        // F-37: a USB session that starts after the watcher already saw the cable go has no
+        // change left to wake on, so check the current value once here.
+        let presence_at_start = presence.borrow_and_update().clone();
         let mut presence_alive = true;
         let mut prep: Option<UpgradePrep<'_>> = None;
         let mut prepared: Option<(TcpStream, ClientHandshake, Frame, Instant)> = None;
@@ -954,6 +969,9 @@ impl Shared {
         let mut drained: Option<(TcpStream, SessionCipher, tokio::time::Instant)> = None;
         let mut upgrade_retry = cfg.upgrade_retry_min;
         let mut next_upgrade = Instant::now();
+        // The phone closed this socket while the proof's answer was still on its way (F-40):
+        // the loop keeps serving events until the finish resolves instead of awaiting it inline.
+        let mut reader_done = false;
 
         // Introduce ourselves; the answer populates `peer_info`.
         let hello_id = alloc();
@@ -963,6 +981,9 @@ impl Shared {
             Ok(f) => lanes.send(f),
             Err(e) => Err(e.into()),
         };
+        if on_usb && presence_at_start == UsbPresence::Absent {
+            first = Err(TransportError::Closed);
+        }
         // Commands that waited out the previous session's upgrade go first, in order.
         while first.is_ok() {
             let Some(cmd) = held.pop_front() else { break };
@@ -981,8 +1002,9 @@ impl Shared {
                 };
                 // Prepared and quiet: finish now, unless something got busy meanwhile.
                 if prepared.is_some() {
-                    // A call whose caller gave up (deadline passed) is not worth waiting for.
-                    let calls_out = pending.values().any(|p| matches!(p, Pending::Call(r) if !r.is_closed()));
+                    // A call whose caller gave up (deadline passed) is not worth waiting for. A
+                    // user ping waits like a call (F-39): the upgrade would abort it.
+                    let calls_out = pending.values().any(awaits_answer);
                     let late = prepared.as_ref().is_some_and(|p| p.3.elapsed() >= cfg.quiesce_timeout);
                     if !self.upgrade_allowed(on_lan, media_idle()) || (calls_out && late) {
                         prepared = None; // closes the USB socket; the phone never swapped
@@ -1010,18 +1032,17 @@ impl Shared {
                 }
                 let drain_deadline = drained.as_ref().map(|d| d.2);
                 let step: Result<(), CycleEnd> = tokio::select! {
-                    frame = frame_rx.recv() => match frame {
+                    frame = frame_rx.recv(), if !reader_done => match frame {
                         None | Some(Err(_)) if drained.is_some() || finish.is_some() => {
-                            // The phone swapped and closed this socket: the upgrade is done (or,
-                            // when the proof's answer is still on its way, about to be).
-                            let done = match (drained.take(), finish.take()) {
-                                (Some((stream, cipher, _)), _) => Some((stream, cipher)),
-                                (None, Some(f)) => f.await.ok(),
-                                (None, None) => None,
-                            };
-                            match done {
-                                Some((stream, cipher)) => Err(CycleEnd::Upgraded { stream, cipher, held: std::mem::take(&mut held) }),
-                                None => Err(CycleEnd::Failed(TransportError::Closed)),
+                            // The phone swapped and closed this socket: the upgrade is done, or,
+                            // when the proof's answer is still on its way, about to be (the
+                            // finish branch completes it).
+                            match drained.take() {
+                                Some((stream, cipher, _)) => Err(CycleEnd::Upgraded { stream, cipher, held: std::mem::take(&mut held) }),
+                                None => {
+                                    reader_done = true;
+                                    Ok(())
+                                }
                             }
                         }
                         None => Err(CycleEnd::Failed(TransportError::Closed)),
@@ -1036,7 +1057,14 @@ impl Shared {
                     },
                     () = async { if let Some(at) = drain_deadline { tokio::time::sleep_until(at).await } }, if drain_deadline.is_some() => {
                         match drained.take() {
-                            Some((stream, cipher, _)) => Err(CycleEnd::Upgraded { stream, cipher, held: std::mem::take(&mut held) }),
+                            Some((stream, cipher, _)) => {
+                                // F-40: answers the old socket already delivered still reach
+                                // their callers instead of being dropped with the channel.
+                                while let Ok(Ok(f)) = frame_rx.try_recv() {
+                                    let _ = self.handle_frame(f, &mut pending, &lanes);
+                                }
+                                Err(CycleEnd::Upgraded { stream, cipher, held: std::mem::take(&mut held) })
+                            }
                             None => Ok(()),
                         }
                     },
@@ -1054,15 +1082,21 @@ impl Shared {
                     res = async { match finish.as_mut() { Some(f) => f.await, None => std::future::pending().await } }, if finish.is_some() => {
                         finish = None;
                         match res {
+                            // The old socket is already closed: nothing left to drain.
+                            Ok((stream, cipher)) if reader_done => {
+                                Err(CycleEnd::Upgraded { stream, cipher, held: std::mem::take(&mut held) })
+                            }
                             Ok((stream, cipher)) => {
                                 drained = Some((stream, cipher, tokio::time::Instant::now() + cfg.drain_timeout));
+                                Ok(())
                             }
+                            Err(_) if reader_done => Err(CycleEnd::Failed(TransportError::Closed)),
                             Err(_) => {
                                 next_upgrade = Instant::now() + upgrade_retry;
                                 upgrade_retry = (upgrade_retry * 2).min(cfg.upgrade_retry_max);
+                                Ok(())
                             }
                         }
-                        Ok(())
                     },
                     changed = presence.changed(), if presence_alive => {
                         if changed.is_err() {
@@ -1282,6 +1316,21 @@ impl Shared {
     }
 }
 
+/// A pending entry someone still waits on: a live call or a user ping (F-39). Keepalive pings
+/// and the hello are not worth holding an upgrade for.
+fn awaits_answer(p: &Pending) -> bool {
+    match p {
+        Pending::Call(r) => !r.is_closed(),
+        Pending::Ping { reply: Some(r), .. } => !r.is_closed(),
+        _ => false,
+    }
+}
+
+/// F-36: an upgrade that finishes after the user left Auto mode is not used.
+fn upgrade_mode_allows_usb(mode: TransportMode) -> bool {
+    mode != TransportMode::WifiOnly
+}
+
 /// Gap between starting successive LAN dials. Earlier (preferred) endpoints get a head start,
 /// but a stale address (an old USB-tether IP, a previous network) never holds up a reachable one.
 const LAN_DIAL_STAGGER: Duration = Duration::from_millis(250);
@@ -1344,13 +1393,8 @@ async fn client_handshake(
     stream: &mut TcpStream,
     secret: &[u8],
 ) -> Result<SessionCipher, TransportError> {
-    let (mut hs, hello) = ClientHandshake::start(secret, new_nonce()?)?;
-    write_frame(stream, &hello).await?;
-    let challenge = read_frame(stream, HANDSHAKE_MAX_PAYLOAD).await?;
-    let proof = hs.on_challenge(&challenge)?;
-    write_frame(stream, &proof).await?;
-    let ok = read_frame(stream, HANDSHAKE_MAX_PAYLOAD).await?;
-    Ok(hs.on_ok(&ok)?)
+    let (hs, proof) = client_handshake_start(stream, secret, None).await?;
+    client_handshake_finish(stream, hs, &proof).await
 }
 
 #[cfg(test)]
@@ -1451,5 +1495,32 @@ mod race_tests {
             ),
             "expected the refusal (or a blocked route), got {err:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    /// F-39: a user ping waits like a call; keepalives and abandoned callers do not.
+    #[test]
+    fn user_pings_hold_the_upgrade_like_calls() {
+        let (ping_tx, _ping_rx) = oneshot::channel();
+        assert!(awaits_answer(&Pending::Ping { sent: Instant::now(), reply: Some(ping_tx) }));
+        assert!(!awaits_answer(&Pending::Ping { sent: Instant::now(), reply: None }));
+        let (gone_tx, gone_rx) = oneshot::channel();
+        drop(gone_rx);
+        assert!(!awaits_answer(&Pending::Ping { sent: Instant::now(), reply: Some(gone_tx) }));
+        let (call_tx, _call_rx) = oneshot::channel();
+        assert!(awaits_answer(&Pending::Call(call_tx)));
+        assert!(!awaits_answer(&Pending::Hello));
+    }
+
+    /// F-36: only Wi-Fi Only refuses a finished upgrade.
+    #[test]
+    fn only_wifi_only_refuses_a_finished_upgrade() {
+        assert!(upgrade_mode_allows_usb(TransportMode::Auto));
+        assert!(upgrade_mode_allows_usb(TransportMode::UsbOnly));
+        assert!(!upgrade_mode_allows_usb(TransportMode::WifiOnly));
     }
 }

@@ -129,7 +129,15 @@ fn parse_payload(p: &[u8]) -> Res<Stored> {
     Ok(Stored { key, peer_id, last_lan_host })
 }
 
+/// F-22: "Always Allow" would add `/usr/bin/security` to the item's access list for good, and
+/// any local process could then print the key with no prompt. The app's pairing save resets the
+/// list, but only on the next pairing.
+const KEYCHAIN_PROMPT_WARNING: &str = "macOS will ask whether /usr/bin/security may read the Conduit pairing key. \
+Click \"Allow\" (this read only), NOT \"Always Allow\": that would let any local program read the key \
+without asking until the phone is paired again.";
+
 fn read_stored_credentials() -> Res<Stored> {
+    eprintln!("{KEYCHAIN_PROMPT_WARNING}");
     let out = StdCommand::new("/usr/bin/security")
         .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"])
         .stdin(Stdio::null())
@@ -789,13 +797,34 @@ enum Progress {
     /// Upload: this process's read offset in the local source file (`lsof -o`). The bytes the
     /// phone has acknowledged trail it by at most one 256 KiB chunk.
     UploadReadOffset(PathBuf),
-    /// Download: size of `<local>.conduit-part`, the staged file conduit-vfs writes into.
+    /// Download: size of the hidden `.<name>.<tag>.conduit-part` beside this final path, the
+    /// staged file conduit-vfs writes into (its tag is unique per download).
     DownloadPartSize(PathBuf),
+}
+
+/// Staged download files for `local`: `.<name>.<tag>.conduit-part` in the same folder.
+fn part_files(local: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (local.parent(), local.file_name()) else { return Vec::new() };
+    let prefix = format!(".{}.", name.to_string_lossy());
+    std::fs::read_dir(dir)
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name().map(|n| n.to_string_lossy().into_owned()).is_some_and(|n| {
+                        n.starts_with(&prefix) && n.ends_with(conduit_vfs::PART_SUFFIX)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn sample_progress(p: &Progress) -> Option<u64> {
     match p {
-        Progress::DownloadPartSize(part) => std::fs::metadata(part).ok().map(|m| m.len()),
+        Progress::DownloadPartSize(local) => {
+            part_files(local).iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).max()
+        }
         Progress::UploadReadOffset(file) => {
             let pid = std::process::id().to_string();
             let path = file.to_string_lossy().into_owned();
@@ -885,7 +914,6 @@ async fn bench_route(client: &Arc<ConduitClient>, route: &str, idle_secs: u64, s
     let created_dir = client.vfs_mkdir(REMOTE_DIR.to_owned()).await.is_ok();
     let up_local = scratch.join("probe.bin");
     let down_local = scratch.join("probe-down.bin");
-    let down_part = scratch.join("probe-down.bin.conduit-part");
     let up = up_local.to_string_lossy().into_owned();
     let down = down_local.to_string_lossy().into_owned();
 
@@ -894,7 +922,7 @@ async fn bench_route(client: &Arc<ConduitClient>, route: &str, idle_secs: u64, s
             client.vfs_upload_file(up.clone(), REMOTE_FILE.to_owned(), true).await.map(|_| ()).map_err(|e| format!("upload: {e}"))
         })
         .await?;
-        measured_transfer(client, route, "download", size, Progress::DownloadPartSize(down_part.clone()), async {
+        measured_transfer(client, route, "download", size, Progress::DownloadPartSize(down_local.clone()), async {
             client.vfs_download_file(REMOTE_FILE.to_owned(), down.clone()).await.map(|_| ()).map_err(|e| format!("download: {e}"))
         })
         .await?;
@@ -911,7 +939,9 @@ async fn bench_route(client: &Arc<ConduitClient>, route: &str, idle_secs: u64, s
         let _ = client.vfs_delete(REMOTE_DIR.to_owned(), false).await;
     }
     let _ = std::fs::remove_file(&down_local);
-    let _ = std::fs::remove_file(&down_part);
+    for part in part_files(&down_local) {
+        let _ = std::fs::remove_file(part);
+    }
     result
 }
 
@@ -1488,6 +1518,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F-22: the probe tells the user to grant a one-time read, never a lasting one.
+    #[test]
+    fn keychain_warning_asks_for_a_one_time_allow() {
+        assert!(KEYCHAIN_PROMPT_WARNING.contains("\"Allow\""));
+        assert!(KEYCHAIN_PROMPT_WARNING.contains("NOT \"Always Allow\""));
+    }
 
     #[test]
     fn proc_net_listeners_decodes_v4_v6_and_mapped() {

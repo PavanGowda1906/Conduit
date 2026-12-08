@@ -127,7 +127,7 @@ pub trait CameraOrientationListener: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct CameraOrientationSubscription {
-    task: tokio::task::AbortHandle,
+    task: crate::FeedTask,
 }
 
 #[uniffi::export]
@@ -192,11 +192,8 @@ impl ConduitClient {
         listener: Arc<dyn CameraOrientationListener>,
     ) -> Arc<CameraOrientationSubscription> {
         let feed = CameraOrientationFeed::run(self.handle().clone(), move |u| listener.on_orientation(u.into()));
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(feed),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(CameraOrientationSubscription { task: task.abort_handle() })
+        let task = self.spawn_feed(feed);
+        Arc::new(CameraOrientationSubscription { task })
     }
 }
 

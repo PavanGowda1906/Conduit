@@ -8,7 +8,8 @@ pub enum TransportError {
     #[error("i/o error: {0:?}")]
     Io(std::io::ErrorKind),
     #[error("adb hook failed: {0}")]
-    Hook(String),
+    /// R-18: the hook's own kind (no phone, adb status, spawn failure), not its text.
+    Hook(crate::hooks::HookError),
     #[error("operation timed out")]
     Timeout,
     #[error("connection closed by peer")]

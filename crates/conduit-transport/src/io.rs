@@ -161,3 +161,38 @@ mod tests {
         assert_eq!(read.await.expect("join"), expected);
     }
 }
+
+/// Pre-auth frames are tiny (version, nonces, public keys, proofs): the one cap for every
+/// client handshake (audit 4.1, defined once).
+pub(crate) const HANDSHAKE_MAX_PAYLOAD: usize = 256;
+
+/// Client handshake, first half: `AUTH_HELLO` out, `AUTH_CHALLENGE` in, proof computed but not
+/// sent. The USB upgrade holds the proof back because the phone swaps sessions as it accepts it;
+/// everyone else passes it straight to [`client_handshake_finish`]. `role: None` sends no role
+/// byte (the pre-role transcript every paired phone accepts).
+pub(crate) async fn client_handshake_start<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    secret: &[u8],
+    role: Option<conduit_protocol::SessionRole>,
+) -> Result<(conduit_protocol::ClientHandshake, Frame), TransportError> {
+    use conduit_protocol::{new_nonce, ClientHandshake};
+    let (mut hs, hello) = match role {
+        None => ClientHandshake::start(secret, new_nonce()?)?,
+        Some(r) => ClientHandshake::start_with_role(secret, new_nonce()?, r)?,
+    };
+    write_frame(stream, &hello).await?;
+    let challenge = read_frame(stream, HANDSHAKE_MAX_PAYLOAD).await?;
+    let proof = hs.on_challenge(&challenge)?;
+    Ok((hs, proof))
+}
+
+/// Client handshake, second half: sends the proof and turns `AUTH_OK` into the session cipher.
+pub(crate) async fn client_handshake_finish<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    hs: conduit_protocol::ClientHandshake,
+    proof: &Frame,
+) -> Result<conduit_protocol::SessionCipher, TransportError> {
+    write_frame(stream, proof).await?;
+    let ok = read_frame(stream, HANDSHAKE_MAX_PAYLOAD).await?;
+    Ok(hs.on_ok(&ok)?)
+}

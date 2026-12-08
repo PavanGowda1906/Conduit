@@ -22,21 +22,26 @@ mod state;
 pub mod telemetry;
 pub mod usb_watch;
 
+/// The one mutex-poisoning policy (R-23): a panic under a lock never makes later work silently
+/// skip (a stream with no credit forever, a child not killed, a server not stopped); the data is
+/// still used, as the caches already do.
+pub fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+// R-27: only what another crate or the integration tests use is re-exported.
 pub use clipboard::{
-    parse_pm_path, pump_frames, valid_apk_path, AdbAgentLauncher, AgentIo, AgentLauncher, ClipboardPushEvent,
-    LaunchFuture, ShellClipboardWatcher, WatcherError, AGENT_CLASS,
+    pump_frames, AdbAgentLauncher, AgentIo, AgentLauncher, ClipboardPushEvent, LaunchFuture, ShellClipboardWatcher,
+    WatcherError,
 };
 pub use config::{LanEndpoint, SessionSecret, TransportConfig, TransportMode, TransportRoute, DEFAULT_RPC_TIMEOUT};
-pub use bridge::{
-    bind_loopback_listener, is_bridge_serial, is_reserved_local_port, BridgeConfig, BridgeError, BridgeHandle,
-    RecvWindow, SendWindow,
-};
+pub use bridge::{is_bridge_serial, is_reserved_local_port, BridgeConfig, BridgeError, BridgeHandle, SendWindow};
 pub use error::TransportError;
 pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
-pub use manager::{BusyGuard, TransportHandle, LONG_RPC_TIMEOUT};
+pub use manager::{BusyGuard, TransportHandle};
 pub use pairing::{pair_with_uri, PairingListener, PairingOutcome};
 pub use session_feed::{run_session_feed, SessionDown, SessionFeed};
-pub use state::{Backoff, ConnectionState, SessionSnapshot};
+pub use state::{ConnectionState, SessionSnapshot};
 pub use usb_watch::{presence_channel, spawn_adb_usb_watch, UsbPresence, UsbWatch};
 pub use conduit_protocol::{is_allowed_lan_ip, PairedCredentials, PairingUri};
 

@@ -7,22 +7,12 @@ use conduit_protocol::apps_camera::{
     decode_app_list, decode_icons, decode_watch_response, encode_icons_request, METHOD_APPS_ICONS,
     METHOD_APPS_LIST, METHOD_CAMERA_SENSORS, METHOD_CAMERA_TORCH, METHOD_CAMERA_WATCH_ORIENTATION,
 };
-use conduit_protocol::rpc::STATUS_OK;
 use conduit_protocol::{AppEntry, AppIcon, CameraSensorInfo, OrientationEvent, Push, TorchAction, TorchState};
 
 impl TransportHandle {
-    async fn call_ok_body(&self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
-        let resp = self.call(method, body).await?;
-        if resp.status == STATUS_OK {
-            Ok(resp.body)
-        } else {
-            Err(TransportError::Remote(resp.status))
-        }
-    }
-
     /// Launchable apps on the phone, sorted by label (at most 1024).
     pub async fn list_apps(&self, include_system: bool) -> Result<Vec<AppEntry>, TransportError> {
-        let body = self.call_ok_body(METHOD_APPS_LIST, vec![u8::from(include_system)]).await?;
+        let body = self.call_ok(METHOD_APPS_LIST, vec![u8::from(include_system)]).await?;
         Ok(decode_app_list(&body)?)
     }
 
@@ -30,7 +20,7 @@ impl TransportHandle {
     /// resolve are left out of the answer instead of failing the batch.
     pub async fn fetch_app_icons(&self, packages: &[String]) -> Result<Vec<AppIcon>, TransportError> {
         let req = encode_icons_request(packages)?;
-        let body = self.call_ok_body(METHOD_APPS_ICONS, req).await?;
+        let body = self.call_ok(METHOD_APPS_ICONS, req).await?;
         let mut icons = decode_icons(&body)?;
         // Never hand out icons for packages that were not asked for.
         icons.retain(|i| packages.iter().any(|p| p == &i.package));
@@ -39,7 +29,7 @@ impl TransportHandle {
 
     /// Back / front camera sensor mounting, read from Android `CameraManager`.
     pub async fn get_camera_sensors(&self) -> Result<CameraSensorInfo, TransportError> {
-        let body = self.call_ok_body(METHOD_CAMERA_SENSORS, Vec::new()).await?;
+        let body = self.call_ok(METHOD_CAMERA_SENSORS, Vec::new()).await?;
         Ok(CameraSensorInfo::decode(&body)?)
     }
 
@@ -47,7 +37,7 @@ impl TransportHandle {
     /// `Remote(409)` while a camera app holds the back lens, `Remote(503)` without a flash unit,
     /// `Remote(404)` on a phone app that predates `camera.torch`.
     pub async fn camera_torch(&self, action: TorchAction) -> Result<TorchState, TransportError> {
-        let body = self.call_ok_body(METHOD_CAMERA_TORCH, action.encode()).await?;
+        let body = self.call_ok(METHOD_CAMERA_TORCH, action.encode()).await?;
         Ok(TorchState::decode(&body)?)
     }
 
@@ -57,7 +47,7 @@ impl TransportHandle {
         &self,
         enabled: bool,
     ) -> Result<Option<OrientationEvent>, TransportError> {
-        let body = self.call_ok_body(METHOD_CAMERA_WATCH_ORIENTATION, vec![u8::from(enabled)]).await?;
+        let body = self.call_ok(METHOD_CAMERA_WATCH_ORIENTATION, vec![u8::from(enabled)]).await?;
         Ok(decode_watch_response(enabled, &body)?)
     }
 }

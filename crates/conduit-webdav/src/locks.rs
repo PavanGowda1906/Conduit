@@ -3,7 +3,7 @@
 use conduit_vfs::path::is_within;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -17,6 +17,14 @@ pub struct Lock {
     pub owner: String,
     pub timeout: Duration,
     expires: Instant,
+    /// R-25: the monotonic clock may pause while the Mac sleeps; the wall clock ends a lock too.
+    wall_expires: SystemTime,
+}
+
+impl Lock {
+    fn live(&self, now: Instant, wall_now: SystemTime) -> bool {
+        self.expires > now && wall_now < self.wall_expires
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -39,15 +47,8 @@ fn new_token() -> Result<String, LockError> {
     getrandom::getrandom(&mut b).map_err(|_| LockError::Random)?;
     b[6] = (b[6] & 0x0F) | 0x40; // UUID v4
     b[8] = (b[8] & 0x3F) | 0x80;
-    let h: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
-    Ok(format!(
-        "opaquelocktoken:{}-{}-{}-{}-{}",
-        h[0..4].concat(),
-        h[4..6].concat(),
-        h[6..8].concat(),
-        h[8..10].concat(),
-        h[10..16].concat()
-    ))
+    let h = conduit_protocol::hex_lower(&b);
+    Ok(format!("opaquelocktoken:{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
 }
 
 /// Tokens (`<...>` contents) mentioned in an `If` or `Lock-Token` header.
@@ -67,8 +68,8 @@ pub(crate) fn covers(lock: &Lock, path: &str) -> bool {
 impl LockTable {
     fn with<T>(&self, f: impl FnOnce(&mut HashMap<String, Lock>) -> T) -> T {
         let mut g = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        g.retain(|_, l| l.expires > now);
+        let (now, wall_now) = (Instant::now(), SystemTime::now());
+        g.retain(|_, l| l.live(now, wall_now));
         f(&mut g)
     }
 
@@ -90,6 +91,7 @@ impl LockTable {
                 owner: owner.to_owned(),
                 timeout,
                 expires: Instant::now() + timeout,
+                wall_expires: SystemTime::now() + timeout,
             };
             m.insert(token, lock.clone());
             Ok(lock)
@@ -102,6 +104,7 @@ impl LockTable {
             let l = m.get_mut(token).ok_or(LockError::NoSuchLock)?;
             l.timeout = timeout;
             l.expires = Instant::now() + timeout;
+            l.wall_expires = SystemTime::now() + timeout;
             Ok(l.clone())
         })
     }
@@ -142,6 +145,22 @@ impl LockTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-25: a lock whose wall-clock end passed is gone even if the monotonic clock did not move.
+    #[tokio::test(start_paused = true)]
+    async fn wall_clock_expiry_ends_a_lock() {
+        let t = LockTable::default();
+        let l = t.lock("/a", false, "x", Duration::from_secs(600)).expect("lock");
+        assert!(l.live(Instant::now(), SystemTime::now()));
+        assert!(!l.live(Instant::now(), SystemTime::now() + Duration::from_secs(600)));
+        t.with(|m| {
+            if let Some(stored) = m.get_mut(&l.token) {
+                stored.wall_expires = SystemTime::now() - Duration::from_secs(1);
+            }
+        });
+        assert!(t.snapshot().is_empty());
+        assert!(t.may_modify("/a", false, None));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn lock_lifecycle() {

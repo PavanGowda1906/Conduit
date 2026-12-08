@@ -106,7 +106,7 @@ impl FileEntry {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let e = Self::decode_from(&mut r)?;
-        r.finish()?;
+        r.finish_lenient();
         Ok(e)
     }
 }
@@ -156,7 +156,7 @@ impl StorageSummary {
             free_bytes: r.u64()?,
             all_files_access: r.bool()?,
         };
-        r.finish()?;
+        r.finish_lenient();
         Ok(s)
     }
 }
@@ -215,7 +215,7 @@ pub fn encode_path_request(path: &str) -> Result<Vec<u8>, ProtocolError> {
 pub fn decode_path_request(buf: &[u8]) -> Result<String, ProtocolError> {
     let mut r = Reader::new(buf);
     let p = read_path(&mut r)?;
-    r.finish()?;
+    r.finish_lenient();
     Ok(p)
 }
 
@@ -227,7 +227,7 @@ pub fn encode_write_id(id: u32) -> Vec<u8> {
 pub fn decode_write_id(buf: &[u8]) -> Result<u32, ProtocolError> {
     let mut r = Reader::new(buf);
     let id = r.u32()?;
-    r.finish()?;
+    r.finish_lenient();
     Ok(id)
 }
 
@@ -249,7 +249,7 @@ impl ListRequest {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { path: read_path(&mut r)?, offset: r.u32()?, limit: r.u32()? };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -271,7 +271,7 @@ impl ListPage {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { entries: decode_entries(&mut r)?, has_more: r.bool()? };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -297,7 +297,7 @@ impl ReadRequest {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { path: read_path(&mut r)?, offset: r.u64()?, length: r.u32()? };
-        r.finish()?;
+        r.finish_lenient();
         if v.length as usize > MAX_CHUNK {
             return Err(ProtocolError::Malformed("read length over chunk cap"));
         }
@@ -324,7 +324,7 @@ impl ReadChunk {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { total_size: r.u64()?, eof: r.bool()?, data: r.bytes(MAX_CHUNK)?.to_vec() };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 
@@ -335,9 +335,11 @@ impl ReadChunk {
         let total_size = r.u64()?;
         let eof = r.bool()?;
         let len = r.bytes(MAX_CHUNK)?.len();
-        r.finish()?;
-        let start = buf.len() - len;
-        buf.drain(..start);
+        // A newer phone's tail follows the data: keep it out of `data`.
+        let end = buf.len() - r.rest_len();
+        r.finish_lenient();
+        buf.truncate(end);
+        buf.drain(..end - len);
         Ok(Self { total_size, eof, data: buf })
     }
 }
@@ -360,7 +362,7 @@ impl WriteOpenRequest {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { path: read_path(&mut r)?, expected_size: r.u64()?, overwrite: r.bool()? };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -389,7 +391,7 @@ impl WriteChunkRequest {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { write_id: r.u32()?, offset: r.u64()?, data: r.bytes(MAX_CHUNK)?.to_vec() };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -412,7 +414,7 @@ impl RenameRequest {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { from: read_path(&mut r)?, to: read_path(&mut r)?, overwrite: r.bool()? };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -433,7 +435,7 @@ impl DeleteRequest {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { path: read_path(&mut r)?, recursive: r.bool()? };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -463,7 +465,7 @@ impl MediaQueryRequest {
             offset: r.u32()?,
             limit: r.u32()?,
         };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -485,7 +487,7 @@ impl MediaPage {
         let mut r = Reader::new(buf);
         let total_count = r.u32()?;
         let v = Self { entries: decode_entries(&mut r)?, total_count };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -516,7 +518,7 @@ impl SearchRequest {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { root: read_path(&mut r)?, query: r.string(MAX_SEARCH_LEN)?, limit: r.u32()? };
-        r.finish()?;
+        r.finish_lenient();
         check_query(&v.query)?;
         Ok(v)
     }
@@ -538,7 +540,7 @@ impl ThumbRequest {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { path: read_path(&mut r)?, max_px: r.u16()? };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -560,7 +562,7 @@ impl Thumbnail {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self { mime: r.string(MAX_MIME_LEN)?, data: r.bytes(MAX_THUMB_BYTES)?.to_vec() };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -624,9 +626,11 @@ mod tests {
         let c = ReadChunk { total_size: 10, eof: true, data: vec![9; 10] };
         assert_eq!(ReadChunk::decode(&c.encode().expect("e")).expect("d"), c);
         assert_eq!(ReadChunk::decode_owned(c.encode().expect("e")).expect("owned"), c);
+        // R-16: a newer phone's tail is ignored and never leaks into `data`.
         let mut trailing = c.encode().expect("e");
-        trailing.push(0);
-        assert!(ReadChunk::decode_owned(trailing).is_err());
+        trailing.push(0xAA);
+        assert_eq!(ReadChunk::decode_owned(trailing.clone()).expect("lenient"), c);
+        assert_eq!(ReadChunk::decode(&trailing).expect("lenient"), c);
         assert!(ReadChunk::decode_owned(vec![0; 5]).is_err());
         let s = StorageSummary { total_bytes: 128 << 30, used_bytes: 100 << 30, free_bytes: 28 << 30, all_files_access: true };
         assert_eq!(s.encode().len(), 25);
@@ -650,8 +654,8 @@ mod tests {
         assert!(MediaQueryRequest::decode(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "bad category");
         assert!(ListPage::decode(&[0xFF, 0xFF, 0, 0, 0]).is_err(), "count over cap");
         let mut e = entry().encode().expect("e");
-        e.push(0);
-        assert!(FileEntry::decode(&e).is_err(), "trailing bytes");
+        e.push(0xAA);
+        assert_eq!(FileEntry::decode(&e).expect("tail ignored"), entry(), "tail ignored");
         assert!(StorageSummary::decode(&[0; 24]).is_err(), "truncated");
         assert!(SearchRequest { root: "/".into(), query: "  ".into(), limit: 10 }.encode().is_err(), "blank query");
         assert!(SearchRequest { root: "rel".into(), query: "a".into(), limit: 10 }.encode().is_err(), "relative root");

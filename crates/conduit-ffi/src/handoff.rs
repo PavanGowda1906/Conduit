@@ -73,7 +73,7 @@ pub trait ScreenshotListener: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct ScreenshotSubscription {
-    task: tokio::task::AbortHandle,
+    task: crate::FeedTask,
 }
 
 #[uniffi::export]
@@ -95,11 +95,8 @@ impl ConduitClient {
     /// Streams `handoff.screenshot` pushes and tunnel drops for as long as the subscription lives.
     pub fn subscribe_screenshots(&self, listener: Arc<dyn ScreenshotListener>) -> Arc<ScreenshotSubscription> {
         let feed = ScreenshotFeed::run(self.handle().clone(), move |u| listener.on_screenshot(u.into()));
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(feed),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(ScreenshotSubscription { task: task.abort_handle() })
+        let task = self.spawn_feed(feed);
+        Arc::new(ScreenshotSubscription { task })
     }
 }
 

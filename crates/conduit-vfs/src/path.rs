@@ -77,6 +77,20 @@ pub fn join(dir: &str, name: &str) -> String {
     }
 }
 
+/// `dir` joined with one entry name taken from a phone listing (F-47): the name must be a single
+/// plain component (no `/`, NUL, `.` or `..`), so a hostile listing cannot steer a recursive
+/// copy outside the folder it lists.
+pub fn child_path(dir: &str, name: &str) -> Result<String, VfsError> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+        return Err(VfsError::InvalidPath);
+    }
+    let joined = normalize(&join(dir, name))?;
+    if parent(&joined) != Some(dir) {
+        return Err(VfsError::InvalidPath);
+    }
+    Ok(joined)
+}
+
 /// `path` equals `ancestor` or lies below it (both normalized).
 pub fn is_within(path: &str, ancestor: &str) -> bool {
     ancestor == "/" || path == ancestor || path.strip_prefix(ancestor).is_some_and(|r| r.starts_with('/'))
@@ -85,6 +99,15 @@ pub fn is_within(path: &str, ancestor: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_paths_accept_only_plain_names() {
+        assert_eq!(child_path("/DCIM", "a.jpg").as_deref(), Ok("/DCIM/a.jpg"));
+        assert_eq!(child_path("/", "Music").as_deref(), Ok("/Music"));
+        for bad in ["", ".", "..", "../x", "a/b", "a\0b", "/abs"] {
+            assert!(child_path("/DCIM", bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn normalizes_and_maps_aliases() {

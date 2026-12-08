@@ -103,6 +103,12 @@ impl<'a> Reader<'a> {
         self.buf.len()
     }
 
+    /// Top-level decoders of every message except auth, pairing and bridge streams (R-16): bytes
+    /// after the last known field are a newer peer's additions and are ignored, so a phone and a
+    /// Mac released separately keep understanding each other.
+    pub fn finish_lenient(self) {}
+
+    /// Strict end for auth, pairing and bridge-stream frames: any tail is malformed.
     pub fn finish(self) -> Result<(), ProtocolError> {
         if self.buf.is_empty() {
             Ok(())

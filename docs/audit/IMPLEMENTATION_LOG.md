@@ -370,3 +370,39 @@ Every hash below was fetched, not written from memory.
 |---|---|
 | Python script tests (`scripts/tests`) | 18 (+12; now also run by `test-all.sh` and macOS CI) |
 | Other gates | Rust 404, Swift 294 + 84, Android 431, APK 4,324,935 B, `ShellContext` 0 |
+
+### Batch 7: Rust hardening and cleanup
+
+Gate attempts: 1 (fresh universal `scripts/build-rust-ffi.sh`). Diff: 70 files, +2483 / -1780.
+
+| Item | Change | Tests |
+|---|---|---|
+| F-36 | Wi-Fi Only chosen during the upgrade finish reconnects on Wi-Fi, not USB | integration test (fails without fix) |
+| F-37 | A USB session that starts with presence already Absent ends at once | test (fails without fix) |
+| F-38 | Already done: R-11's closed-caller filter (`!r.is_closed()`) | existing |
+| F-39 | A user ping in flight holds the upgrade like a call | unit test |
+| F-40 | No inline await while the finish is pending; frames still queued at the drain deadline are delivered | test |
+| F-41 | Bridge: write timeout, `try_send` (drops only that stream), `Close` sent on every reset, pause after an accept error | test (Close) |
+| F-42 | Companion state check fails closed when the query cannot run | test |
+| F-43 | One `valid_usb_serial` replaces three copies; rejects `host:port` and mDNS serials | test |
+| F-44 | Only a checked proof counts toward the pairing lockout; attempts cannot overrun the window | test |
+| F-45 | `stall.rs`: per-operation WebDAV body stall timeout, 10 s limit before a client authenticates | tests |
+| F-46 | Unique hidden partial names opened with `create_new` (no symlink follow), removed on failure | tests |
+| F-47 | `MetaStore` capped at 4096 entries; `child_path` rejects bad phone-supplied names in `copy_tree` | tests |
+| F-48 | Echo-guard memory expires after 120 s; `HelloInfo` accepts a longer tail | tests |
+| F-49 | Already done in Wave 1 | existing |
+| R-16 | `finish_lenient` for every message except auth, pairing and stream (strict, with tests on both sides); `ReadChunk::decode_owned` no longer lets a tail leak into `data`; clipboard agent framing stays strict. Kotlin decoders unchanged | tests |
+| R-18 | Error kinds kept through VFS, transport hook and clipboard; one new FFI case `ConduitError.StorageFull` handled at three Swift sites | test |
+| R-23 | One `conduit_transport::lock` helper replaces every skip-on-poison site | existing |
+| R-25 | Pairing window and WebDAV locks also expire on the wall clock (sleep-safe) | tests |
+| R-27 | `IfExists` and `Depth` enums replace boolean parameters; 7 unused re-exports dropped | existing |
+| R-28 | `dav.rs` split into `dav/` modules (pure moves) | existing |
+| R-29 | One `hex_lower`, one `ct_eq` (`subtle`, already in the tree), one package grammar | existing |
+| F-22 (probe side) | `rtt_probe` tells the user to choose "Allow", not "Always Allow" | example test |
+| 4.1 | Removed `notif_clear`, `MediaQueue::generation`, the `clipboard_autosync` getter, `WatcherError::Eof`, `BridgeError::Refused`/`TooManyStreams`, `supervise`, `CachingVfs::clear`, `MetaStore::forget_under`, two status constants and three helpers; `thiserror` dropped from conduit-webdav. Collapsed the call-and-check helper and the client handshake. `None => tokio::spawn` arms (reachable only in `Drop`) replaced by a non-panicking `spawn_feed`. Memory VFS gating was Wave 1. Kept: `try_pop`, `adb_bridge_serial`, `busy_count` (integration tests use them) and every FFI export (Windows consumer). Staged-write collapse partial: one `StagedWrite` lifecycle, two windowed loops remain (different sources) | existing |
+
+| Measure | Value |
+|---|---|
+| Rust tests | 421 (+17) plus 6 `rtt_probe` example tests |
+| `libconduit_ffi.a` | 80,955,856 B (-1,006,080) |
+| Other gates | Swift 294 + 84, Android 431, APK 4,324,935 B, `ShellContext` 0 |

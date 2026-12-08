@@ -26,20 +26,11 @@ impl TransportHandle {
         }
     }
 
-    async fn call_status(&self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
-        let resp = self.call(method, body).await?;
-        if resp.status == STATUS_OK {
-            Ok(resp.body)
-        } else {
-            Err(TransportError::Remote(resp.status))
-        }
-    }
-
     /// Replaces the phone clipboard with `text` (at most 256 KiB).
     pub async fn clip_set_text(&self, text: &str) -> Result<(), TransportError> {
         let body = encode_clip_text(text)?;
         let digest = self.clip.with_guard(|g| g.record_push(ClipKind::Text, text.as_bytes(), Instant::now()));
-        let r = self.call_status(METHOD_CLIP_SET_TEXT, body).await.map(drop);
+        let r = self.call_ok(METHOD_CLIP_SET_TEXT, body).await.map(drop);
         if r.is_err() {
             self.clip.with_guard(|g| g.revoke(digest));
         }
@@ -58,7 +49,7 @@ impl TransportHandle {
         let body = img.encode()?;
         let digest = self.clip.with_guard(|g| g.record_push(ClipKind::Image, &img.bytes, Instant::now()));
         drop(img);
-        let r = self.call_status(METHOD_CLIP_SET_IMAGE, body).await.map(drop);
+        let r = self.call_ok(METHOD_CLIP_SET_IMAGE, body).await.map(drop);
         if r.is_err() {
             self.clip.with_guard(|g| g.revoke(digest));
         }
@@ -71,36 +62,36 @@ impl TransportHandle {
     }
 
     pub async fn telemetry_get(&self, include_artwork: bool) -> Result<TelemetrySnapshot, TransportError> {
-        let body = self.call_status(METHOD_TELEMETRY_GET, encode_bool_body(include_artwork)).await?;
+        let body = self.call_ok(METHOD_TELEMETRY_GET, encode_bool_body(include_artwork)).await?;
         Ok(TelemetrySnapshot::decode(&body)?)
     }
 
     pub async fn media_control(&self, action: MediaAction) -> Result<(), TransportError> {
-        self.call_status(METHOD_MEDIA_CONTROL, encode_action_body(action.code())).await.map(drop)
+        self.call_ok(METHOD_MEDIA_CONTROL, encode_action_body(action.code())).await.map(drop)
     }
 
     pub async fn call_control(&self, action: CallAction) -> Result<(), TransportError> {
-        self.call_status(METHOD_CALL_CONTROL, encode_action_body(action.code())).await.map(drop)
+        self.call_ok(METHOD_CALL_CONTROL, encode_action_body(action.code())).await.map(drop)
     }
 
     /// Rings the phone at alarm volume; `duration_ms` is clamped to 1 s ..= 30 s.
     pub async fn ring_start(&self, duration_ms: u32) -> Result<(), TransportError> {
-        self.call_status(METHOD_RING_START, encode_ring_start(duration_ms)).await.map(drop)
+        self.call_ok(METHOD_RING_START, encode_ring_start(duration_ms)).await.map(drop)
     }
 
     pub async fn ring_stop(&self) -> Result<(), TransportError> {
-        self.call_status(METHOD_RING_STOP, Vec::new()).await.map(drop)
+        self.call_ok(METHOD_RING_STOP, Vec::new()).await.map(drop)
     }
 
     /// The phone's Material You palette. Older companions answer `404`.
     pub async fn theme_get(&self) -> Result<PhoneTheme, TransportError> {
-        let body = self.call_status(METHOD_THEME_GET, Vec::new()).await?;
+        let body = self.call_ok(METHOD_THEME_GET, Vec::new()).await?;
         Ok(PhoneTheme::decode(&body)?)
     }
 
     /// Sends the Mac's active palette so the companion UI matches. Older companions answer `404`.
     pub async fn theme_set(&self, theme: &MacTheme) -> Result<(), TransportError> {
-        self.call_status(METHOD_THEME_SET, theme.encode()?).await.map(drop)
+        self.call_ok(METHOD_THEME_SET, theme.encode()?).await.map(drop)
     }
 }
 

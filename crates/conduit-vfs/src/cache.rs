@@ -5,7 +5,7 @@
 //! cached. Every mutation invalidates the affected directories (whether or not it succeeded) and
 //! bumps a generation counter so a listing fetched concurrently with a mutation is never cached.
 
-use crate::backend::{VfsBackend, VfsFuture};
+use crate::backend::{Depth, IfExists, VfsBackend, VfsFuture};
 use crate::error::VfsError;
 use crate::path::{file_name, is_within, normalize, parent};
 use conduit_protocol::vfs::{ListPage, MediaPage, ReadChunk, Thumbnail};
@@ -116,13 +116,6 @@ impl CachingVfs {
         s.dirs.retain(|k, _| !is_within(k, path));
     }
 
-    /// Drops every cached listing (used when the phone reconnects).
-    pub fn clear(&self) {
-        let mut s = self.lock();
-        s.generation += 1;
-        s.dirs.clear();
-    }
-
     #[cfg(test)]
     fn cached_dirs(&self) -> usize {
         self.lock().dirs.len()
@@ -170,7 +163,7 @@ impl VfsBackend for CachingVfs {
         self.inner.read(path, offset, length)
     }
 
-    fn write_open<'a>(&'a self, path: &'a str, expected_size: u64, overwrite: bool) -> VfsFuture<'a, u32> {
+    fn write_open<'a>(&'a self, path: &'a str, expected_size: u64, overwrite: IfExists) -> VfsFuture<'a, u32> {
         Box::pin(async move {
             let p = normalize(path)?;
             let id = self.inner.write_open(&p, expected_size, overwrite).await?;
@@ -210,7 +203,7 @@ impl VfsBackend for CachingVfs {
         })
     }
 
-    fn rename<'a>(&'a self, from: &'a str, to: &'a str, overwrite: bool) -> VfsFuture<'a, ()> {
+    fn rename<'a>(&'a self, from: &'a str, to: &'a str, overwrite: IfExists) -> VfsFuture<'a, ()> {
         Box::pin(async move {
             let (f, t) = (normalize(from)?, normalize(to)?);
             let r = self.inner.rename(&f, &t, overwrite).await;
@@ -220,7 +213,7 @@ impl VfsBackend for CachingVfs {
         })
     }
 
-    fn delete<'a>(&'a self, path: &'a str, recursive: bool) -> VfsFuture<'a, ()> {
+    fn delete<'a>(&'a self, path: &'a str, recursive: Depth) -> VfsFuture<'a, ()> {
         Box::pin(async move {
             let p = normalize(path)?;
             let r = self.inner.delete(&p, recursive).await;
@@ -285,7 +278,7 @@ mod tests {
         let (mem, cache) = setup();
         cache.list_all("/DCIM").await.expect("list");
 
-        let id = cache.write_open("/DCIM/c.jpg", 2, false).await.expect("open");
+        let id = cache.write_open("/DCIM/c.jpg", 2, IfExists::Fail).await.expect("open");
         cache.write_chunk(id, 0, b"cc").await.expect("chunk");
         cache.write_commit(id).await.expect("commit");
         assert_eq!(cache.list_all("/DCIM").await.expect("list").len(), 3, "commit invalidated");
@@ -294,12 +287,12 @@ mod tests {
         assert_eq!(cache.list_all("/DCIM").await.expect("list").len(), 4, "mkdir invalidated");
 
         cache.list_all("/DCIM/sub").await.expect("sub");
-        cache.rename("/DCIM/sub", "/DCIM/sub2", false).await.expect("rename");
+        cache.rename("/DCIM/sub", "/DCIM/sub2", IfExists::Fail).await.expect("rename");
         let names: Vec<String> = cache.list_all("/DCIM").await.expect("list").iter().map(|e| e.name.clone()).collect();
         assert!(names.contains(&"sub2".to_owned()) && !names.contains(&"sub".to_owned()));
         assert_eq!(cache.list_all("/DCIM/sub").await, Err(VfsError::NotFound), "descendant listing dropped");
 
-        cache.delete("/DCIM/a.jpg", false).await.expect("delete");
+        cache.delete("/DCIM/a.jpg", Depth::Single).await.expect("delete");
         assert_eq!(cache.stat("/DCIM/a.jpg").await, Err(VfsError::NotFound));
         assert!(mem.calls.list.load(Ordering::Relaxed) >= 5);
     }

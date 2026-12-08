@@ -171,7 +171,7 @@ impl MediaChunk {
         let width = r.u16()?;
         let height = r.u16()?;
         let rotation = r.u16()?;
-        r.finish()?;
+        r.finish_lenient();
         payload.drain(..MEDIA_HEADER_LEN);
         let chunk = Self { stream_id, flags, pts_us, width, height, rotation, data: payload };
         chunk.validate()?;
@@ -313,7 +313,7 @@ impl CameraConfig {
             torch: r.bool()?,
             rotation_lock: r.u16()?,
         };
-        r.finish()?;
+        r.finish_lenient();
         check_encoder(Some(c.max_edge), Some(c.fps), c.bitrate_bps)?;
         check_camera(c.zoom_x100, c.rotation_lock)?;
         Ok(c)
@@ -351,7 +351,7 @@ impl CameraUpdate {
             bitrate_bps: r.u32()?,
             rotation_lock: r.u16()?,
         };
-        r.finish()?;
+        r.finish_lenient();
         check_encoder(None, None, u.bitrate_bps)?;
         check_camera(u.zoom_x100, u.rotation_lock)?;
         Ok(u)
@@ -378,7 +378,7 @@ impl MirrorConfig {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let c = Self { max_edge: r.u16()?, fps: r.u8()?, bitrate_bps: r.u32()? };
-        r.finish()?;
+        r.finish_lenient();
         check_encoder(Some(c.max_edge), Some(c.fps), c.bitrate_bps)?;
         Ok(c)
     }
@@ -400,7 +400,7 @@ impl StartReply {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let reply = Self { stream_id: r.u32()?, phase: MediaPhase::try_from(r.u8()?)? };
-        r.finish()?;
+        r.finish_lenient();
         if reply.stream_id == 0 {
             return Err(ProtocolError::Malformed("empty media stream id"));
         }
@@ -452,7 +452,7 @@ impl InputEvent {
             y1: r.u16()?,
             duration_ms: r.u16()?,
         };
-        r.finish()?;
+        r.finish_lenient();
         e.validate()?;
         Ok(e)
     }
@@ -472,7 +472,7 @@ pub fn encode_stream_id(stream_id: u32) -> Vec<u8> {
 pub fn decode_stream_id(buf: &[u8]) -> Result<u32, ProtocolError> {
     let mut r = Reader::new(buf);
     let id = r.u32()?;
-    r.finish()?;
+    r.finish_lenient();
     if id == 0 {
         return Err(ProtocolError::Malformed("empty media stream id"));
     }
@@ -520,7 +520,7 @@ impl StreamState {
             max_zoom_x100: r.u16()?,
             lens: CameraLens::try_from(r.u8()?)?,
         };
-        r.finish()?;
+        r.finish_lenient();
         if s.stream_id == 0 {
             return Err(ProtocolError::Malformed("empty media stream id"));
         }

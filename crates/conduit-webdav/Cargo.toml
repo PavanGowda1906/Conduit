@@ -8,7 +8,6 @@ license.workspace = true
 conduit-protocol.workspace = true
 conduit-vfs = { path = "../conduit-vfs" }
 getrandom.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

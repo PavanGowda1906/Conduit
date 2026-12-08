@@ -334,7 +334,7 @@ pub trait NotificationListener: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct NotificationSubscription {
-    task: tokio::task::AbortHandle,
+    task: crate::FeedTask,
 }
 
 #[uniffi::export]
@@ -380,6 +380,9 @@ pub enum ConduitError {
     Conflict,
     #[error("file system error: {message}")]
     FileSystem { message: String },
+    /// Not enough free space, on the phone or on this Mac (R-18: a kind, not English text).
+    #[error("not enough free space")]
+    StorageFull,
     /// Android blocks background clipboard reads; open the Conduit app on the phone and retry.
     #[error("clipboard read needs the Conduit app in the foreground on the phone")]
     FocusRequired,
@@ -432,7 +435,7 @@ pub trait UsbPresenceListener: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct StateSubscription {
-    task: tokio::task::AbortHandle,
+    task: crate::FeedTask,
 }
 
 #[uniffi::export]
@@ -577,18 +580,15 @@ impl ConduitClient {
     /// Streams USB presence (current value first) until cancelled or the client is dropped.
     pub fn subscribe_usb_presence(&self, listener: Arc<dyn UsbPresenceListener>) -> Arc<StateSubscription> {
         let mut rx = self.handle.subscribe_usb_presence();
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(async move {
+        let task = self.spawn_feed(async move {
                 let first = UsbPhonePresence::from(&*rx.borrow_and_update());
                 listener.on_usb_presence(first);
                 while rx.changed().await.is_ok() {
                     let p = UsbPhonePresence::from(&*rx.borrow_and_update());
                     listener.on_usb_presence(p);
                 }
-            }),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(StateSubscription { task: task.abort_handle() })
+            });
+        Arc::new(StateSubscription { task })
     }
 
     /// Streams the session snapshot (R-02) to `listener`: the current one at once, then every
@@ -596,8 +596,7 @@ impl ConduitClient {
     /// and route subscriptions and the epoch / peer / problem getters.
     pub fn subscribe_session(&self, listener: Arc<dyn SessionListener>) -> Arc<StateSubscription> {
         let mut rx = self.handle.subscribe_session();
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(async move {
+        let task = self.spawn_feed(async move {
                 let first = SessionSnapshot::from(&*rx.borrow_and_update());
                 listener.on_session(first);
                 while rx.changed().await.is_ok() {
@@ -605,10 +604,8 @@ impl ConduitClient {
                     let next = SessionSnapshot::from(&*rx.borrow_and_update());
                     listener.on_session(next);
                 }
-            }),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(StateSubscription { task: task.abort_handle() })
+            });
+        Arc::new(StateSubscription { task })
     }
 
     pub fn set_lan_endpoints(&self, endpoints: Vec<LanEndpoint>) -> Result<(), ConduitError> {
@@ -669,11 +666,8 @@ impl ConduitClient {
             };
             listener.on_event(out);
         });
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(feed),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(NotificationSubscription { task: task.abort_handle() })
+        let task = self.spawn_feed(feed);
+        Arc::new(NotificationSubscription { task })
     }
 
     #[uniffi::method(async_runtime = "tokio")]
@@ -744,8 +738,8 @@ impl ConduitClient {
     }
 
     pub(crate) fn runtime(&self) -> Option<&Runtime> {
-        // Stays available after `shutdown()`: subscriptions fall back to `tokio::spawn`, which
-        // panics outside a runtime, and RPCs already fail with `NotConnected` once the tunnel ends.
+        // Stays available after `shutdown()` (subscribing then still starts no-op tasks, and RPCs
+        // fail with `NotConnected` once the tunnel ends); `None` only inside `Drop`.
         self.runtime.as_ref()
     }
 
@@ -753,14 +747,34 @@ impl ConduitClient {
         if let Some(w) = &self.usb_watch {
             w.stop();
         }
-        if let Ok(mut w) = self.webdav.lock() {
-            w.take();
-        }
+        let webdav = conduit_transport::lock(&self.webdav).take();
+        drop(webdav);
         // Stop the ADB bridge while its runtime still exists.
-        if let Ok(mut b) = self.adb_bridge.lock() {
-            b.take();
-        }
+        let bridge = conduit_transport::lock(&self.adb_bridge).take();
+        drop(bridge);
         self.handle.disconnect();
+    }
+}
+
+/// A subscription's task. Empty only while the client itself is being dropped (its runtime is
+/// gone), so subscribing then starts nothing instead of panicking in `tokio::spawn` (audit 4.1:
+/// the nine `None => tokio::spawn(async {})` arms collapsed into this one place).
+pub(crate) struct FeedTask(Option<tokio::task::AbortHandle>);
+
+impl FeedTask {
+    pub(crate) fn abort(&self) {
+        if let Some(h) = &self.0 {
+            h.abort();
+        }
+    }
+}
+
+impl ConduitClient {
+    pub(crate) fn spawn_feed<F>(&self, fut: F) -> FeedTask
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        FeedTask(self.runtime().map(|rt| rt.spawn(fut).abort_handle()))
     }
 }
 
@@ -868,7 +882,7 @@ mod tests {
             ConnectionProblem::from(&TransportError::Protocol(conduit_protocol::ProtocolError::AuthFailed)),
             ConnectionProblem::AuthRejected
         );
-        assert_eq!(ConnectionProblem::from(&TransportError::Hook("x".into())), ConnectionProblem::UsbUnavailable);
+        assert_eq!(ConnectionProblem::from(&TransportError::Hook(conduit_transport::HookError::Timeout)), ConnectionProblem::UsbUnavailable);
         assert_eq!(ConnectionProblem::from(&TransportError::PhonePaused), ConnectionProblem::PausedOnPhone);
         assert_eq!(
             ConnectionProblem::from(&TransportError::Protocol(conduit_protocol::ProtocolError::PeerPaused)),

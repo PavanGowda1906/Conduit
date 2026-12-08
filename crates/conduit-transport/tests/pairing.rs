@@ -177,6 +177,29 @@ async fn pairing_listener_shuts_down_after_three_failed_attempts() {
     assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
 }
 
+/// F-44: connections that never present a proof (probes, garbage, stalls) do not use up the
+/// failed-attempt budget, so the real phone can still pair afterwards.
+#[tokio::test]
+async fn junk_connections_do_not_count_toward_the_lockout() {
+    let listener = PairingListener::bind_loopback("Pixel 9").await.expect("bind");
+    let uri = listener.uri_string();
+    let port = listener.port();
+    let server_task = tokio::spawn(async move {
+        listener
+            .serve_with_limits(Duration::from_secs(10), Duration::from_millis(200), 2, |_| Ok(()))
+            .await
+    });
+    for _ in 0..4 {
+        let mut junk = TcpStream::connect(("127.0.0.1", port)).await.expect("connect");
+        let _ = junk.write_all(b"GET / HTTP/1.1\r\n\r\n").await;
+        let mut sink = Vec::new();
+        let _ = junk.read_to_end(&mut sink).await;
+    }
+    let creds = pair_with_uri(&uri, "MacBook").await.expect("pair after junk");
+    let server = server_task.await.expect("join").expect("server paired");
+    assert_eq!(creds.session_key, server.session_key);
+}
+
 #[tokio::test]
 async fn pairing_listener_enforces_ttl_and_read_timeout() {
     let listener = PairingListener::bind_loopback("Pixel 9").await.expect("bind");

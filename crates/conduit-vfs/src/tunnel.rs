@@ -1,6 +1,6 @@
 //! [`VfsBackend`] over the authenticated tunnel (`vfs.*` / `media.*` RPCs).
 
-use crate::backend::{VfsBackend, VfsFuture};
+use crate::backend::{Depth, IfExists, VfsBackend, VfsFuture};
 use crate::error::VfsError;
 use crate::path::{ensure_mutable, normalize};
 use conduit_protocol::rpc::STATUS_OK;
@@ -54,9 +54,9 @@ impl VfsBackend for TunnelVfsBackend {
         })
     }
 
-    fn write_open<'a>(&'a self, path: &'a str, expected_size: u64, overwrite: bool) -> VfsFuture<'a, u32> {
+    fn write_open<'a>(&'a self, path: &'a str, expected_size: u64, overwrite: IfExists) -> VfsFuture<'a, u32> {
         Box::pin(async move {
-            let req = WriteOpenRequest { path: normalize(path)?, expected_size, overwrite };
+            let req = WriteOpenRequest { path: normalize(path)?, expected_size, overwrite: overwrite.replaces() };
             Ok(decode_write_id(&self.call(METHOD_VFS_WRITE_OPEN, req.encode()?).await?)?)
         })
     }
@@ -82,16 +82,16 @@ impl VfsBackend for TunnelVfsBackend {
         Box::pin(async move { self.call_empty(METHOD_VFS_MKDIR, encode_path_request(&normalize(path)?)?).await })
     }
 
-    fn rename<'a>(&'a self, from: &'a str, to: &'a str, overwrite: bool) -> VfsFuture<'a, ()> {
+    fn rename<'a>(&'a self, from: &'a str, to: &'a str, overwrite: IfExists) -> VfsFuture<'a, ()> {
         Box::pin(async move {
-            let req = RenameRequest { from: ensure_mutable(from)?, to: ensure_mutable(to)?, overwrite };
+            let req = RenameRequest { from: ensure_mutable(from)?, to: ensure_mutable(to)?, overwrite: overwrite.replaces() };
             self.call_empty(METHOD_VFS_RENAME, req.encode()?).await
         })
     }
 
-    fn delete<'a>(&'a self, path: &'a str, recursive: bool) -> VfsFuture<'a, ()> {
+    fn delete<'a>(&'a self, path: &'a str, recursive: Depth) -> VfsFuture<'a, ()> {
         Box::pin(async move {
-            let req = DeleteRequest { path: ensure_mutable(path)?, recursive };
+            let req = DeleteRequest { path: ensure_mutable(path)?, recursive: recursive.is_recursive() };
             self.call_empty(METHOD_VFS_DELETE, req.encode()?).await
         })
     }
@@ -127,7 +127,7 @@ impl VfsBackend for TunnelVfsBackend {
             let req = SearchRequest { root: normalize(root)?, query: query.to_owned(), limit: limit.clamp(1, MAX_SEARCH_RESULTS) };
             let page = ListPage::decode(&self.call(METHOD_VFS_SEARCH, req.encode()?).await?)?;
             if page.entries.len() > MAX_SEARCH_RESULTS as usize {
-                return Err(VfsError::Protocol("too many search results".into()));
+                return Err(VfsError::Protocol(conduit_protocol::ProtocolError::Malformed("too many search results")));
             }
             Ok(page)
         })

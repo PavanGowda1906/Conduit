@@ -358,6 +358,7 @@ final class HandoffController: ObservableObject {
             }
         case .PermissionDenied: return "Allow All Files Access for Conduit on the phone"
         case .Conflict: return "A file with that name already exists"
+        case .StorageFull: return "Not enough free space"
         case .InvalidArgument: return "That item can't be sent"
         default: return "Could not complete the handoff"
         }

@@ -160,7 +160,7 @@ impl BatteryState {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self::decode_from(&mut r)?;
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 
@@ -224,7 +224,7 @@ impl MediaState {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self::decode_from(&mut r)?;
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 
@@ -309,7 +309,7 @@ impl CallState {
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
         let v = Self::decode_from(&mut r)?;
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 
@@ -362,7 +362,7 @@ impl TelemetrySnapshot {
             call: CallState::decode_from(&mut r)?,
             is_ringing_phone: r.bool()?,
         };
-        r.finish()?;
+        r.finish_lenient();
         Ok(v)
     }
 }
@@ -431,7 +431,7 @@ impl MacTheme {
                 Ok(rgb)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        r.finish()?;
+        r.finish_lenient();
         Ok(Self { name, is_dark, colors })
     }
 }
@@ -508,7 +508,7 @@ impl PhoneTheme {
             theme.neutral1 = read(&mut r)?;
             theme.neutral2 = read(&mut r)?;
         }
-        r.finish()?;
+        r.finish_lenient();
         Ok(theme)
     }
 }
@@ -536,7 +536,7 @@ pub fn decode_clip_text(buf: &[u8]) -> Result<String, ProtocolError> {
     let mut r = Reader::new(buf);
     let bytes = r.bytes(MAX_CLIP_TEXT_BYTES)?;
     let text = String::from_utf8(bytes.to_vec()).map_err(|_| ProtocolError::Malformed("invalid utf-8"))?;
-    r.finish()?;
+    r.finish_lenient();
     Ok(text)
 }
 
@@ -554,7 +554,7 @@ impl ClipImage {
         let mut r = Reader::new(buf);
         let mime = r.string(MAX_MIME_LEN)?;
         let bytes = r.bytes(MAX_CLIP_IMAGE_BYTES)?.to_vec();
-        r.finish()?;
+        r.finish_lenient();
         validate_image(&mime, &bytes)?;
         Ok(Self { mime, bytes })
     }
@@ -619,7 +619,7 @@ pub fn encode_bool_body(v: bool) -> Vec<u8> {
 pub fn decode_bool_body(buf: &[u8]) -> Result<bool, ProtocolError> {
     let mut r = Reader::new(buf);
     let v = r.bool()?;
-    r.finish()?;
+    r.finish_lenient();
     Ok(v)
 }
 
@@ -630,7 +630,7 @@ pub fn encode_action_body(code: u8) -> Vec<u8> {
 pub fn decode_action_body(buf: &[u8]) -> Result<u8, ProtocolError> {
     let mut r = Reader::new(buf);
     let v = r.u8()?;
-    r.finish()?;
+    r.finish_lenient();
     Ok(v)
 }
 
@@ -642,7 +642,7 @@ pub fn encode_ring_start(duration_ms: u32) -> Vec<u8> {
 pub fn decode_ring_start(buf: &[u8]) -> Result<u32, ProtocolError> {
     let mut r = Reader::new(buf);
     let v = r.u32()?;
-    r.finish()?;
+    r.finish_lenient();
     Ok(clamp_ring_duration(v))
 }
 
@@ -762,12 +762,12 @@ mod tests {
     }
 
     #[test]
-    fn truncated_and_trailing_rejected() {
+    fn truncated_rejected_and_tail_ignored() {
         let bytes = sample().encode().unwrap();
         assert!(TelemetrySnapshot::decode(&bytes[..bytes.len() - 1]).is_err());
         let mut long = bytes;
-        long.push(0);
-        assert!(TelemetrySnapshot::decode(&long).is_err());
+        long.push(0xAA);
+        assert_eq!(TelemetrySnapshot::decode(&long).unwrap(), sample());
     }
 
     #[test]
@@ -827,8 +827,8 @@ mod tests {
 
         assert!(MacTheme::decode(&bytes[..bytes.len() - 1]).is_err(), "truncated");
         let mut trailing = bytes.clone();
-        trailing.push(0);
-        assert!(MacTheme::decode(&trailing).is_err(), "trailing");
+        trailing.push(0xAA);
+        assert_eq!(MacTheme::decode(&trailing).unwrap(), sample_mac_theme(), "tail ignored");
         let mut short = sample_mac_theme();
         short.colors.pop();
         assert!(short.encode().is_err());
@@ -844,7 +844,7 @@ mod tests {
         let off = PhoneTheme::unavailable();
         assert_eq!(off.encode().unwrap(), [0]);
         assert_eq!(PhoneTheme::decode(&[0]).unwrap(), off);
-        assert!(PhoneTheme::decode(&[0, 0]).is_err(), "trailing bytes");
+        assert_eq!(PhoneTheme::decode(&[0, 0xAA]).unwrap(), off, "tail ignored");
         assert!(PhoneTheme::decode(&[2]).is_err(), "strict bool");
 
         let bytes = sample_theme().encode().unwrap();
@@ -903,7 +903,7 @@ mod tests {
         assert!(encode_clip_text(&format!("{max}a")).is_err());
         assert_eq!(decode_clip_text(&encode_clip_text("héllo ✓").unwrap()).unwrap(), "héllo ✓");
         assert!(decode_clip_text(&[2, 0, 0, 0, 0xFF, 0xFE]).is_err());
-        assert!(decode_clip_text(&[1, 0, 0, 0, b'a', b'b']).is_err());
+        assert_eq!(decode_clip_text(&[1, 0, 0, 0, b'a', 0xAA]).unwrap(), "a", "R-16: tail ignored");
     }
 
     #[test]

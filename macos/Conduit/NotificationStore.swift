@@ -288,6 +288,7 @@ final class NotificationStore {
         case .PermissionDenied: return "Not allowed on the phone"
         case .Conflict: return "Conflicts with the phone's current state"
         case .FileSystem: return "File error on the phone"
+        case .StorageFull: return "Not enough free space"
         case .FocusRequired: return "Open Conduit on the phone to read its clipboard"
         case .Remote(let status):
             switch status {

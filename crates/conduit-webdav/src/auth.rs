@@ -24,7 +24,7 @@ impl Credentials {
     pub fn generate() -> io::Result<Self> {
         let mut raw = [0u8; 32];
         getrandom::getrandom(&mut raw).map_err(|_| io::Error::other("random source unavailable"))?;
-        let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let token = conduit_protocol::hex_lower(&raw);
         Ok(Self::from_token(token))
     }
 
@@ -45,18 +45,10 @@ impl Credentials {
             return false;
         }
         let Some(decoded) = base64_decode(value.trim()) else { return false };
-        constant_time_eq(&decoded, &self.expected)
+        // Length is not secret (the token length is fixed and public); `subtle` compares the
+        // content without short-circuiting (R-29).
+        conduit_protocol::ct_eq(&decoded, &self.expected)
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    // Length is not secret (the token length is fixed and public); content comparison does not
-    // short-circuit.
-    if a.len() != b.len() {
-        return false;
-    }
-    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
-    std::hint::black_box(diff) == 0
 }
 
 /// Standard base64 (RFC 4648 §4), padding optional; `None` on any invalid input.

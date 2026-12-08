@@ -251,7 +251,7 @@ pub trait TelemetryListener: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct TelemetrySubscription {
-    task: tokio::task::AbortHandle,
+    task: crate::FeedTask,
 }
 
 #[uniffi::export]
@@ -266,11 +266,8 @@ impl ConduitClient {
     /// Streams live phone telemetry; re-syncs a full snapshot on every (re)connect.
     pub fn subscribe_telemetry(&self, listener: Arc<dyn TelemetryListener>) -> Arc<TelemetrySubscription> {
         let feed = TelemetryFeed::run(self.handle().clone(), move |ev| listener.on_update(ev.into()));
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(feed),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(TelemetrySubscription { task: task.abort_handle() })
+        let task = self.spawn_feed(feed);
+        Arc::new(TelemetrySubscription { task })
     }
 
     #[uniffi::method(async_runtime = "tokio")]
@@ -415,7 +412,7 @@ pub trait ClipboardListener: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct ClipboardSubscription {
-    task: tokio::task::AbortHandle,
+    task: crate::FeedTask,
 }
 
 #[uniffi::export]
@@ -445,10 +442,7 @@ impl ConduitClient {
                 }
             }
         };
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(fut),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(ClipboardSubscription { task: task.abort_handle() })
+        let task = self.spawn_feed(fut);
+        Arc::new(ClipboardSubscription { task })
     }
 }

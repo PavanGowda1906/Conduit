@@ -208,7 +208,7 @@ final class ScreenshotHandoffController {
         preview.showStatus("Saving…")
         Task { [weak self, weak preview] in
             do {
-                // Streams to the final file (via a sibling .conduit-part) so no temp folder is used.
+                // Streams to the final file (via a hidden sibling partial file) so no temp folder is used.
                 _ = try await Task.detached(priority: .userInitiated) {
                     try await client.vfsDownloadFile(remotePath: screenshot.vfsPath, localPath: destination.path)
                 }.value

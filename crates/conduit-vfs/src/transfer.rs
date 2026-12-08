@@ -1,7 +1,7 @@
 //! Streaming file transfers between the Mac and the phone in bounded `MAX_CHUNK` pieces, so memory
 //! stays flat regardless of file size, plus an in-memory history of recent transfers.
 
-use crate::backend::VfsBackend;
+use crate::backend::{IfExists, VfsBackend};
 use crate::error::VfsError;
 use crate::path::normalize;
 use crate::pipeline::Window;
@@ -214,14 +214,35 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)).unwrap_or(0)
 }
 
-fn part_path(local: &Path) -> PathBuf {
-    let mut name = local.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    name.push(".conduit-part");
-    local.with_file_name(name)
+/// Suffix of a download that is still arriving.
+pub const PART_SUFFIX: &str = ".conduit-part";
+
+/// `.<name>.<tag>.conduit-part` beside `local`, unique per call.
+fn part_path(local: &Path, attempt: u64) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    local.with_file_name(format!(".{name}.{:x}-{n:x}-{nanos:x}-{attempt}{PART_SUFFIX}", std::process::id()))
 }
 
-/// Copies phone `remote` to Mac `local` (replacing it). Data lands in `<local>.conduit-part`
-/// first and is renamed into place only when complete.
+/// Creates a fresh partial file for `local` (F-46): a unique name, so two downloads to the same
+/// place never share one, and `create_new` (`O_EXCL`), which never follows a symlink planted at
+/// that name and never truncates someone else's file.
+async fn create_part(local: &Path) -> Result<(PathBuf, tokio::fs::File), VfsError> {
+    for attempt in 0..8 {
+        let part = part_path(local, attempt);
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&part).await {
+            Ok(file) => return Ok((part, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(VfsError::Conflict)
+}
+
+/// Copies phone `remote` to Mac `local` (replacing it). Data lands in a hidden
+/// `.<name>.<tag>.conduit-part` first and is renamed into place only when complete.
 pub async fn download_file(
     backend: Arc<dyn VfsBackend>,
     remote: &str,
@@ -251,8 +272,7 @@ async fn download_inner(
     }
     let size = entry.size;
     let mut progress = history.begin(TransferDirection::ToMac, &remote, size);
-    let part = part_path(local);
-    let mut file = tokio::fs::File::create(&part).await?;
+    let (part, mut file) = create_part(local).await?;
     // Removes the partial file on any failure, including the caller being cancelled.
     let mut part_guard = RemoveOnDrop::new(part.clone());
     let b: &dyn VfsBackend = &*backend;
@@ -278,7 +298,7 @@ async fn download_inner(
             }
             let expected = chunk.min(size.saturating_sub(offset));
             if got.data.len() as u64 != expected {
-                return Err(VfsError::Protocol("short read".into()));
+                return Err(VfsError::Protocol(conduit_protocol::ProtocolError::Truncated));
             }
             file.write_all(&got.data).await?;
             written += expected;
@@ -323,30 +343,70 @@ impl Drop for RemoveOnDrop {
     }
 }
 
-/// Aborts a staged phone write when dropped unless disarmed, so a cancelled upload does not leave
-/// its staged file on the phone until the session ends. The abort is sent from a detached task
-/// because `Drop` cannot await; outside a tokio runtime nothing is sent.
-pub struct AbortWriteOnDrop {
+/// One staged phone write, the single place for its lifecycle (audit 4.1 collapse, F-13): the
+/// busy guard is held from `write_open` until the write ends, a failure is aborted, and a
+/// cancelled caller (the future dropped) aborts it from a detached task because `Drop` cannot
+/// await; outside a tokio runtime nothing is sent.
+pub struct StagedWrite {
     backend: Arc<dyn VfsBackend>,
-    write_id: Option<u32>,
+    id: u32,
+    armed: bool,
+    _busy: Option<conduit_transport::BusyGuard>,
 }
 
-impl AbortWriteOnDrop {
-    pub fn new(backend: Arc<dyn VfsBackend>, write_id: u32) -> Self {
-        Self { backend, write_id: Some(write_id) }
+impl StagedWrite {
+    pub async fn open(
+        backend: Arc<dyn VfsBackend>,
+        path: &str,
+        expected_size: u64,
+        overwrite: IfExists,
+    ) -> Result<Self, VfsError> {
+        let busy = backend.busy_guard();
+        let id = backend.write_open(path, expected_size, overwrite).await?;
+        Ok(Self { backend, id, armed: true, _busy: busy })
     }
 
-    /// The write was committed or aborted by the caller.
-    pub fn disarm(&mut self) {
-        self.write_id = None;
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Sends in-memory bytes from offset 0 in `MAX_CHUNK` pieces.
+    pub async fn write_all(&self, data: &[u8]) -> Result<(), VfsError> {
+        for (i, chunk) in data.chunks(MAX_CHUNK).enumerate() {
+            self.backend.write_chunk(self.id, (i * MAX_CHUNK) as u64, chunk).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn commit(mut self) -> Result<FileEntry, VfsError> {
+        self.armed = false;
+        self.backend.write_commit(self.id).await
+    }
+
+    pub async fn abort(mut self) {
+        self.armed = false;
+        let _ = self.backend.write_abort(self.id).await;
+    }
+
+    /// Commits after `Ok`, aborts after `Err` (and returns that error).
+    pub async fn finish<T>(self, sent: Result<T, VfsError>) -> Result<FileEntry, VfsError> {
+        match sent {
+            Ok(_) => self.commit().await,
+            Err(e) => {
+                self.abort().await;
+                Err(e)
+            }
+        }
     }
 }
 
-impl Drop for AbortWriteOnDrop {
+impl Drop for StagedWrite {
     fn drop(&mut self) {
-        let Some(id) = self.write_id.take() else { return };
+        if !self.armed {
+            return;
+        }
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            let b = Arc::clone(&self.backend);
+            let (b, id) = (Arc::clone(&self.backend), self.id);
             rt.spawn(async move {
                 let _ = b.write_abort(id).await;
             });
@@ -371,7 +431,7 @@ pub async fn upload_file(
     backend: Arc<dyn VfsBackend>,
     local: &Path,
     remote: &str,
-    overwrite: bool,
+    overwrite: IfExists,
     history: &TransferHistory,
 ) -> Result<FileEntry, VfsError> {
     // From write_open through write_commit: the phone drops a replaced session's staged file.
@@ -385,7 +445,7 @@ async fn upload_inner(
     backend: Arc<dyn VfsBackend>,
     local: &Path,
     remote: &str,
-    overwrite: bool,
+    overwrite: IfExists,
     history: &TransferHistory,
 ) -> Result<FileEntry, VfsError> {
     if !local.is_absolute() {
@@ -399,8 +459,8 @@ async fn upload_inner(
     }
     let size = meta.len();
     let mut progress = history.begin(TransferDirection::ToPhone, &remote, size);
-    let id = backend.write_open(&remote, size, overwrite).await?;
-    let mut staged = AbortWriteOnDrop::new(Arc::clone(&backend), id);
+    let staged = StagedWrite::open(Arc::clone(&backend), &remote, size, overwrite).await?;
+    let id = staged.id();
     let b: &dyn VfsBackend = &*backend;
     let sent = async {
         // Up to WRITE_WINDOW chunks in flight, sent in offset order; each owns its buffer.
@@ -445,15 +505,7 @@ async fn upload_inner(
         Ok::<(), VfsError>(())
     }
     .await;
-    let result = match sent {
-        Ok(()) => backend.write_commit(id).await,
-        Err(e) => {
-            let _ = backend.write_abort(id).await;
-            Err(e)
-        }
-    };
-    staged.disarm();
-    let entry = result?;
+    let entry = staged.finish(sent).await?;
     progress.finish();
     Ok(entry)
 }
@@ -506,13 +558,13 @@ mod tests {
             self.check();
             self.inner.read(p, o, l)
         }
-        fn write_open<'a>(&'a self, p: &'a str, e: u64, o: bool) -> crate::backend::VfsFuture<'a, u32> { self.check(); self.inner.write_open(p, e, o) }
+        fn write_open<'a>(&'a self, p: &'a str, e: u64, o: IfExists) -> crate::backend::VfsFuture<'a, u32> { self.check(); self.inner.write_open(p, e, o) }
         fn write_chunk<'a>(&'a self, id: u32, o: u64, d: &'a [u8]) -> crate::backend::VfsFuture<'a, ()> { self.check(); self.inner.write_chunk(id, o, d) }
         fn write_commit(&self, id: u32) -> crate::backend::VfsFuture<'_, FileEntry> { self.check(); self.inner.write_commit(id) }
         fn write_abort(&self, id: u32) -> crate::backend::VfsFuture<'_, ()> { self.inner.write_abort(id) }
         fn mkdir<'a>(&'a self, p: &'a str) -> crate::backend::VfsFuture<'a, ()> { self.inner.mkdir(p) }
-        fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: bool) -> crate::backend::VfsFuture<'a, ()> { self.inner.rename(f, t, o) }
-        fn delete<'a>(&'a self, p: &'a str, r: bool) -> crate::backend::VfsFuture<'a, ()> { self.inner.delete(p, r) }
+        fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: IfExists) -> crate::backend::VfsFuture<'a, ()> { self.inner.rename(f, t, o) }
+        fn delete<'a>(&'a self, p: &'a str, r: crate::backend::Depth) -> crate::backend::VfsFuture<'a, ()> { self.inner.delete(p, r) }
         fn storage_summary(&self) -> crate::backend::VfsFuture<'_, conduit_protocol::StorageSummary> { self.inner.storage_summary() }
         fn media_query<'a>(&'a self, c: conduit_protocol::MediaCategory, q: &'a str, o: u32, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::MediaPage> { self.inner.media_query(c, q, o, l) }
         fn media_thumb<'a>(&'a self, p: &'a str, m: u16) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::Thumbnail> { self.inner.media_thumb(p, m) }
@@ -535,7 +587,7 @@ mod tests {
         let local = dir.join("in.bin");
         let h = TransferHistory::default();
         download_file(g.clone(), "/Download/in.bin", &local, &h).await.expect("download");
-        upload_file(g.clone(), &local, "/Download/out.bin", false, &h).await.expect("upload");
+        upload_file(g.clone(), &local, "/Download/out.bin", IfExists::Fail, &h).await.expect("upload");
         assert_eq!(g.unguarded.load(std::sync::atomic::Ordering::SeqCst), 0, "every call ran under the guard");
         assert_eq!(handle.busy_count(), 0, "released when the transfer ends");
     }
@@ -588,7 +640,7 @@ mod tests {
         let size = data.len() as u64;
 
         std::fs::write(&local, &data).expect("write");
-        upload_file(g.clone(), &local, "/Download/up.bin", false, &h).await.expect("upload");
+        upload_file(g.clone(), &local, "/Download/up.bin", IfExists::Fail, &h).await.expect("upload");
         let seen: Vec<_> = std::mem::take(&mut *g.seen.lock().expect("seen"));
         let done: Vec<u64> = seen.iter().filter_map(|v| v.first()).map(|t| t.done_bytes).collect();
         assert!(seen.iter().all(|v| v.len() == 1 && v[0].direction == TransferDirection::ToPhone && v[0].total_bytes == size));
@@ -617,11 +669,64 @@ mod tests {
         let local = dir.join("x.bin");
         std::fs::write(&local, pattern(10)).expect("write");
         // No parent folder on the phone: write_open fails after the transfer registered.
-        assert!(upload_file(mem, &local, "/Missing/dir/x.bin", false, &h).await.is_err());
+        assert!(upload_file(mem, &local, "/Missing/dir/x.bin", IfExists::Fail, &h).await.is_err());
         let ended = h.active();
         assert_eq!(ended.len(), 1, "the download failed before it knew the size, so it never registered");
         assert_eq!((ended[0].state, ended[0].direction), (TransferState::Failed, TransferDirection::ToPhone));
         assert_eq!(h.snapshot().len(), 2);
+    }
+
+    /// 4.1 collapse: one staged-write lifecycle. Dropped (a cancelled caller) aborts; a failed
+    /// body aborts; a good one commits once.
+    #[tokio::test]
+    async fn staged_writes_abort_when_dropped_or_failed_and_commit_once() {
+        let mem = Arc::new(MemoryVfs::new());
+        let backend: Arc<dyn VfsBackend> = mem.clone();
+        let dropped = StagedWrite::open(Arc::clone(&backend), "/a.bin", 3, IfExists::Fail).await.expect("open");
+        assert_eq!(mem.open_writes(), 1);
+        drop(dropped);
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_eq!(mem.open_writes(), 0, "aborted on drop");
+
+        let failed = StagedWrite::open(Arc::clone(&backend), "/b.bin", 3, IfExists::Fail).await.expect("open");
+        assert_eq!(failed.finish::<()>(Err(VfsError::Conflict)).await, Err(VfsError::Conflict));
+        assert_eq!(mem.open_writes(), 0);
+        assert!(!mem.exists("/b.bin"));
+
+        let good = StagedWrite::open(Arc::clone(&backend), "/c.bin", 3, IfExists::Fail).await.expect("open");
+        let sent = good.write_all(b"abc").await;
+        assert_eq!(good.finish(sent).await.expect("commit").size, 3);
+        assert!(mem.exists("/c.bin"));
+    }
+
+    fn no_parts(dir: &Path) -> bool {
+        std::fs::read_dir(dir)
+            .expect("dir")
+            .all(|e| !e.expect("entry").file_name().to_string_lossy().ends_with(PART_SUFFIX))
+    }
+
+    /// F-46: the partial file is never opened through a symlink planted at its name, and two
+    /// downloads to the same place get different partial files.
+    #[tokio::test]
+    async fn partial_files_are_unique_and_never_follow_symlinks() {
+        let dir = tmpdir("part");
+        let local = dir.join("x.bin");
+        let (a, fa) = create_part(&local).await.expect("first");
+        let (b, fb) = create_part(&local).await.expect("second");
+        assert_ne!(a, b);
+        assert!(a.file_name().expect("name").to_string_lossy().starts_with(".x.bin."));
+        drop((fa, fb));
+        #[cfg(unix)]
+        {
+            let victim = dir.join("victim");
+            std::fs::write(&victim, b"keep").expect("write");
+            let planted = part_path(&local, 99);
+            std::os::unix::fs::symlink(&victim, &planted).expect("symlink");
+            let opened = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&planted).await;
+            assert_eq!(opened.expect_err("O_EXCL").kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&victim).expect("read"), b"keep");
+        }
     }
 
     #[tokio::test]
@@ -635,7 +740,7 @@ mod tests {
         let n = download_file(mem.clone(), "/sdcard/Movies/big.mp4", &local, &h).await.expect("download");
         assert_eq!(n, data.len() as u64);
         assert_eq!(std::fs::read(&local).expect("read"), data);
-        assert!(!part_path(&local).exists());
+        assert!(no_parts(&dir));
         assert_eq!(mem.calls.read.load(std::sync::atomic::Ordering::Relaxed), 6, "one read per 256 KiB chunk");
         let rec = &h.snapshot()[0];
         assert_eq!((rec.direction, rec.succeeded, rec.bytes), (TransferDirection::ToMac, true, n));
@@ -652,7 +757,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("e.txt")).expect("read").len(), 0);
         let err = download_file(mem.clone(), "/nope", &dir.join("n"), &h).await;
         assert_eq!(err, Err(VfsError::NotFound));
-        assert!(!dir.join("n").exists() && !part_path(&dir.join("n")).exists());
+        assert!(!dir.join("n").exists() && no_parts(&dir));
         let latest = &h.snapshot()[0];
         assert!(!latest.succeeded && latest.error.is_some());
         assert_eq!(download_file(mem, "/empty.txt", Path::new("relative"), &h).await, Err(VfsError::InvalidPath));
@@ -667,7 +772,7 @@ mod tests {
         let data = pattern(MAX_CHUNK * 3 + 7);
         std::fs::write(&local, &data).expect("write");
         let h = TransferHistory::default();
-        let entry = upload_file(mem.clone(), &local, "/Download/doc.pdf", false, &h).await.expect("upload");
+        let entry = upload_file(mem.clone(), &local, "/Download/doc.pdf", IfExists::Fail, &h).await.expect("upload");
         assert_eq!(entry.size, data.len() as u64);
         assert_eq!(mem.file("/Download/doc.pdf").expect("on phone"), data);
         assert_eq!(mem.calls.write_chunk.load(std::sync::atomic::Ordering::Relaxed), 4);
@@ -675,11 +780,11 @@ mod tests {
         assert_eq!(h.snapshot()[0].direction, TransferDirection::ToPhone);
 
         // Existing target without overwrite: rejected at open, nothing staged.
-        assert_eq!(upload_file(mem.clone(), &local, "/Download/doc.pdf", false, &h).await, Err(VfsError::Conflict));
+        assert_eq!(upload_file(mem.clone(), &local, "/Download/doc.pdf", IfExists::Fail, &h).await, Err(VfsError::Conflict));
         // Missing parent directory.
-        assert_eq!(upload_file(mem.clone(), &local, "/Nope/doc.pdf", false, &h).await, Err(VfsError::NotFound));
+        assert_eq!(upload_file(mem.clone(), &local, "/Nope/doc.pdf", IfExists::Fail, &h).await, Err(VfsError::NotFound));
         assert_eq!(mem.open_writes(), 0);
-        assert!(upload_file(mem.clone(), &local, "/Download/doc.pdf", true, &h).await.is_ok());
+        assert!(upload_file(mem.clone(), &local, "/Download/doc.pdf", IfExists::Replace, &h).await.is_ok());
     }
 
     #[test]
@@ -760,7 +865,7 @@ mod tests {
         fn list<'a>(&'a self, p: &'a str, o: u32, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::ListPage> { self.inner.list(p, o, l) }
         fn stat<'a>(&'a self, p: &'a str) -> crate::backend::VfsFuture<'a, FileEntry> { self.inner.stat(p) }
         fn read<'a>(&'a self, p: &'a str, o: u64, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::ReadChunk> { self.track(o, self.inner.read(p, o, l)) }
-        fn write_open<'a>(&'a self, p: &'a str, e: u64, o: bool) -> crate::backend::VfsFuture<'a, u32> { self.inner.write_open(p, e, o) }
+        fn write_open<'a>(&'a self, p: &'a str, e: u64, o: IfExists) -> crate::backend::VfsFuture<'a, u32> { self.inner.write_open(p, e, o) }
         fn write_chunk<'a>(&'a self, id: u32, o: u64, d: &'a [u8]) -> crate::backend::VfsFuture<'a, ()> { self.track(o, self.inner.write_chunk(id, o, d)) }
         fn write_commit(&self, id: u32) -> crate::backend::VfsFuture<'_, FileEntry> {
             self.commits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -768,8 +873,8 @@ mod tests {
         }
         fn write_abort(&self, id: u32) -> crate::backend::VfsFuture<'_, ()> { self.inner.write_abort(id) }
         fn mkdir<'a>(&'a self, p: &'a str) -> crate::backend::VfsFuture<'a, ()> { self.inner.mkdir(p) }
-        fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: bool) -> crate::backend::VfsFuture<'a, ()> { self.inner.rename(f, t, o) }
-        fn delete<'a>(&'a self, p: &'a str, r: bool) -> crate::backend::VfsFuture<'a, ()> { self.inner.delete(p, r) }
+        fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: IfExists) -> crate::backend::VfsFuture<'a, ()> { self.inner.rename(f, t, o) }
+        fn delete<'a>(&'a self, p: &'a str, r: crate::backend::Depth) -> crate::backend::VfsFuture<'a, ()> { self.inner.delete(p, r) }
         fn storage_summary(&self) -> crate::backend::VfsFuture<'_, conduit_protocol::StorageSummary> { self.inner.storage_summary() }
         fn media_query<'a>(&'a self, c: conduit_protocol::MediaCategory, q: &'a str, o: u32, l: u32) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::MediaPage> { self.inner.media_query(c, q, o, l) }
         fn media_thumb<'a>(&'a self, p: &'a str, m: u16) -> crate::backend::VfsFuture<'a, conduit_protocol::vfs::Thumbnail> { self.inner.media_thumb(p, m) }
@@ -793,7 +898,7 @@ mod tests {
         let up = Arc::new(Slow::new(Arc::clone(&mem)));
         let local = dir.join("src.bin");
         std::fs::write(&local, &data).expect("write");
-        let entry = upload_file(up.clone(), &local, "/Download/up.bin", false, &h).await.expect("upload");
+        let entry = upload_file(up.clone(), &local, "/Download/up.bin", IfExists::Fail, &h).await.expect("upload");
         assert_eq!(entry.size, data.len() as u64);
         assert!(mem.file("/Download/up.bin").expect("on phone") == data, "upload byte-identical");
         assert_eq!(up.arrivals(), chunk_offsets(data.len()), "write_chunks reach the phone in offset order");
@@ -806,7 +911,7 @@ mod tests {
         let n = download_file(down.clone(), "/Download/in.bin", &out, &h).await.expect("download");
         assert_eq!(n, data.len() as u64);
         assert!(std::fs::read(&out).expect("read") == data, "download byte-identical");
-        assert!(!part_path(&out).exists(), ".conduit-part renamed into place");
+        assert!(no_parts(&dir), ".conduit-part renamed into place");
         assert_eq!(down.arrivals(), chunk_offsets(data.len()));
         assert_eq!(down.peak(), READ_WINDOW);
         assert_eq!(down.handle.busy_count(), 0);
@@ -825,7 +930,7 @@ mod tests {
         let mut up = Slow::new(Arc::clone(&mem));
         up.fail_at = Some(2 * MAX_CHUNK as u64);
         let up = Arc::new(up);
-        assert_eq!(upload_file(up.clone(), &local, "/Download/up.bin", false, &h).await, Err(VfsError::Unavailable));
+        assert_eq!(upload_file(up.clone(), &local, "/Download/up.bin", IfExists::Fail, &h).await, Err(VfsError::Unavailable));
         assert!(!mem.exists("/Download/up.bin"), "nothing committed");
         assert_eq!(mem.open_writes(), 0, "staged write aborted");
         assert_eq!(up.commits.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -837,7 +942,7 @@ mod tests {
         let down = Arc::new(down);
         let out = dir.join("down.bin");
         assert_eq!(download_file(down.clone(), "/Download/in.bin", &out, &h).await, Err(VfsError::Unavailable));
-        assert!(!out.exists() && !part_path(&out).exists(), "no partial file left");
+        assert!(!out.exists() && no_parts(&dir), "no partial file left");
         assert!(down.arrivals().len() <= 3 + READ_WINDOW);
         assert!(h.snapshot().iter().take(2).all(|r| !r.succeeded));
     }
@@ -858,7 +963,7 @@ mod tests {
         let run = download_file(down.clone(), "/Download/in.bin", &out, &h);
         assert!(tokio::time::timeout(Duration::from_millis(100), run).await.is_err(), "hung");
         let reads = down.arrivals().len();
-        assert!(!out.exists() && !part_path(&out).exists(), "partial file removed on cancel");
+        assert!(!out.exists() && no_parts(&dir), "partial file removed on cancel");
         assert_eq!(down.handle.busy_count(), 0, "busy guard released");
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(down.arrivals().len(), reads, "no reads after cancellation");
@@ -868,7 +973,7 @@ mod tests {
         let up = Arc::new(up);
         let local = dir.join("src.bin");
         std::fs::write(&local, &data).expect("write");
-        let run = upload_file(up.clone(), &local, "/Download/up.bin", false, &h);
+        let run = upload_file(up.clone(), &local, "/Download/up.bin", IfExists::Fail, &h);
         assert!(tokio::time::timeout(Duration::from_millis(100), run).await.is_err(), "hung");
         assert_eq!(up.handle.busy_count(), 0, "busy guard released");
         for _ in 0..50 {

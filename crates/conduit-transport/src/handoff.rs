@@ -4,7 +4,6 @@ use crate::error::TransportError;
 use crate::manager::TransportHandle;
 use crate::session_feed::{run_session_feed, SessionDown, SessionFeed};
 use conduit_protocol::handoff::{encode_screenshot_watch, METHOD_HANDOFF_SET_SCREENSHOT_WATCH};
-use conduit_protocol::rpc::STATUS_OK;
 use conduit_protocol::{Push, ScreenshotEvent};
 
 impl TransportHandle {
@@ -17,12 +16,7 @@ impl TransportHandle {
     }
 
     async fn call_screenshot_watch(&self, enabled: bool) -> Result<(), TransportError> {
-        let resp = self.call(METHOD_HANDOFF_SET_SCREENSHOT_WATCH, encode_screenshot_watch(enabled)).await?;
-        if resp.status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(TransportError::Remote(resp.status))
-        }
+        self.call_ok(METHOD_HANDOFF_SET_SCREENSHOT_WATCH, encode_screenshot_watch(enabled)).await.map(drop)
     }
 }
 

@@ -69,7 +69,7 @@ impl LanStatus {
         for _ in 0..n {
             hosts.push(Ipv4Addr::from(r.array::<4>()?));
         }
-        r.finish()?;
+        r.finish_lenient();
         let listening = flags & FLAG_LISTENING != 0;
         Self::check(listening, port, &hosts)?;
         Ok(Self { wireless_enabled: flags & FLAG_WIRELESS_ENABLED != 0, listening, port, hosts })
@@ -161,7 +161,8 @@ mod tests {
         assert!(LanStatus::decode(&many).is_err());
         // Truncated and trailing bytes.
         assert!(LanStatus::decode(&[0b11, 0x81, 0x6C, 1, 10, 0]).is_err());
-        assert!(LanStatus::decode(&[0, 0x81, 0x6C, 0, 9]).is_err());
+        // R-16: bytes after a complete body are a newer phone's additions.
+        assert_eq!(LanStatus::decode(&[0, 0x81, 0x6C, 0, 9]), LanStatus::decode(&[0, 0x81, 0x6C, 0]));
         assert!(LanStatus::decode(&[]).is_err());
     }
 }

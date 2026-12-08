@@ -18,7 +18,7 @@
 
 use crate::config::{SessionSecret, TransportRoute};
 use crate::error::TransportError;
-use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
+use crate::io::{client_handshake_finish, client_handshake_start, read_encrypted_frame, write_encrypted_frame};
 use crate::manager::TransportHandle;
 use crate::state::SessionSnapshot;
 use conduit_protocol::adb_bridge::{
@@ -29,7 +29,7 @@ use conduit_protocol::stream::{
     StreamCloseReason, StreamMessage, INITIAL_STREAM_WINDOW, MAX_STREAM_CHUNK, MIN_STREAM_ID,
 };
 use conduit_protocol::{
-    new_nonce, AdbBridgeStatus, ClientHandshake, DirectionalCipher, Frame, FrameKind, HelloInfo, Push,
+    AdbBridgeStatus, DirectionalCipher, Frame, FrameKind, HelloInfo, Push,
     SessionRole,
 };
 use std::io;
@@ -54,15 +54,15 @@ const SCRCPY_TUNNEL_PORTS: std::ops::RangeInclusive<u16> = 27183..=27199;
 /// One `DATA` frame is at most an op byte plus [`MAX_STREAM_CHUNK`].
 const BRIDGE_MAX_PAYLOAD: usize = MAX_STREAM_CHUNK + 1;
 
-/// Pre-auth frames are tiny (version, nonces, public keys, proofs).
-const HANDSHAKE_MAX_PAYLOAD: usize = 256;
-
 /// Inbound chunks buffered per stream before a slow local socket is treated as a contract
 /// violation. The credit window admits at most 8 full chunks, so this never fills in practice.
 const INBOUND_CHUNKS: usize = 16;
 
 /// Frames queued toward the phone across all streams.
 const OUTBOUND_FRAMES: usize = 32;
+
+/// Pause after a failed `accept` before trying again.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 
 /// Grant fresh credit once the receiver has drained this fraction of the window, which keeps the
 /// sender moving without a Credit frame per chunk.
@@ -78,10 +78,6 @@ pub enum BridgeError {
     /// The phone did not advertise `CAP_SESSION_ROLES | CAP_ADB_BRIDGE` in `sys.hello`.
     #[error("the phone app does not support the encrypted ADB bridge yet")]
     Unsupported,
-    #[error("the phone refused the bridge: {0:?}")]
-    Refused(StreamCloseReason),
-    #[error("too many bridge streams are open")]
-    TooManyStreams,
     #[error("transport error: {0}")]
     Transport(#[from] TransportError),
     #[error("protocol error: {0}")]
@@ -316,16 +312,16 @@ impl StreamCredit {
     }
 
     fn allowance(&self) -> usize {
-        self.window.lock().map(|w| w.allowance()).unwrap_or(0)
+        crate::lock(&self.window).allowance()
     }
 
     fn consume(&self, n: usize) -> bool {
-        self.window.lock().map(|mut w| w.consume(n)).unwrap_or(false)
+        crate::lock(&self.window).consume(n)
     }
 
     /// `false` when the peer granted more than it could legitimately owe.
     fn grant(&self, n: u32) -> bool {
-        let ok = self.window.lock().map(|mut w| w.grant(n)).unwrap_or(false);
+        let ok = crate::lock(&self.window).grant(n);
         if ok {
             // notify_one stores a permit, so a grant that lands before the reader awaits is
             // not lost.
@@ -349,7 +345,7 @@ impl Session {
         &self,
         max_streams: usize,
     ) -> Option<(u32, mpsc::Receiver<StreamMessage>, Arc<StreamCredit>)> {
-        let mut streams = self.streams.lock().ok()?;
+        let mut streams = crate::lock(&self.streams);
         if streams.len() >= max_streams {
             return None;
         }
@@ -365,16 +361,27 @@ impl Session {
     }
 
     fn remove(&self, id: u32) {
-        if let Ok(mut streams) = self.streams.lock() {
-            if let Some(pos) = streams.iter().position(|s| s.id == id) {
-                let entry = streams.remove(pos);
-                entry.send.close();
+        let mut streams = crate::lock(&self.streams);
+        if let Some(pos) = streams.iter().position(|s| s.id == id) {
+            let entry = streams.remove(pos);
+            entry.send.close();
+        }
+    }
+
+    /// Drops a stream the phone still thinks is open and tells it so (F-41). Never waits: a full
+    /// outbound queue loses the `Close`, and the phone's own idle handling ends the stream.
+    fn reset(&self, id: u32, reason: StreamCloseReason) {
+        let known = crate::lock(&self.streams).iter().any(|s| s.id == id);
+        self.remove(id);
+        if known {
+            if let Ok(frame) = StreamMessage::Close(reason).to_frame(id) {
+                let _ = self.out.try_send(frame);
             }
         }
     }
 
     fn lookup(&self, id: u32) -> Option<(mpsc::Sender<StreamMessage>, Arc<StreamCredit>)> {
-        let streams = self.streams.lock().ok()?;
+        let streams = crate::lock(&self.streams);
         streams
             .iter()
             .find(|s| s.id == id)
@@ -383,10 +390,8 @@ impl Session {
 
     fn shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        if let Ok(mut streams) = self.streams.lock() {
-            for entry in streams.drain(..) {
-                entry.send.close();
-            }
+        for entry in crate::lock(&self.streams).drain(..) {
+            entry.send.close();
         }
     }
 
@@ -413,7 +418,11 @@ async fn serve(
         };
         // Reap finished pumps so a long-lived bridge does not accumulate them.
         while tasks.try_join_next().is_some() {}
-        let Ok((local, _)) = accepted else { continue };
+        let Ok((local, _)) = accepted else {
+            // F-41: a persistent accept error (out of descriptors) must not spin this task.
+            tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
+            continue;
+        };
         let _ = local.set_nodelay(true);
 
         if session.as_ref().is_some_and(|s| s.is_closed()) {
@@ -465,24 +474,20 @@ async fn connect_session(
     let socket = tokio::time::timeout(config.connect_timeout, TcpStream::connect(config.phone))
         .await
         .map_err(|_| BridgeError::Transport(TransportError::Timeout))??;
+    let mut socket = socket;
     socket.set_nodelay(true)?;
-    let (mut rd, mut wr) = socket.into_split();
 
     // The handshake runs inline in the accept loop: bound it like the connect, or a silent peer
     // parks `serve` and no further local connection is accepted (audit F-14).
     let handshake = async {
-        let (mut hs, hello) =
-            ClientHandshake::start_with_role(&config.secret, new_nonce()?, SessionRole::AdbBridge)?;
-        write_frame(&mut wr, &hello).await?;
-        let challenge = read_frame(&mut rd, HANDSHAKE_MAX_PAYLOAD).await?;
-        let proof = hs.on_challenge(&challenge)?;
-        write_frame(&mut wr, &proof).await?;
-        let ok = read_frame(&mut rd, HANDSHAKE_MAX_PAYLOAD).await?;
-        Ok::<_, BridgeError>(hs.on_ok(&ok)?)
+        let (hs, proof) =
+            client_handshake_start(&mut socket, &config.secret, Some(SessionRole::AdbBridge)).await?;
+        client_handshake_finish(&mut socket, hs, &proof).await
     };
     let cipher = tokio::time::timeout(config.connect_timeout, handshake)
         .await
         .map_err(|_| BridgeError::Transport(TransportError::Timeout))??;
+    let (rd, wr) = socket.into_split();
     let (send, recv) = cipher.split();
 
     let (out_tx, out_rx) = mpsc::channel(OUTBOUND_FRAMES);
@@ -493,7 +498,7 @@ async fn connect_session(
         next_id: AtomicU32::new(MIN_STREAM_ID),
         closed: closed.clone(),
     });
-    tasks.spawn(write_loop(wr, send, out_rx, session.clone()));
+    tasks.spawn(write_loop(wr, send, out_rx, session.clone(), config.ping_timeout));
     tasks.spawn(read_loop(rd, recv, session.clone(), config.ping_timeout));
     tasks.spawn(heartbeat(out_tx, closed, config.ping_interval));
     Ok(session)
@@ -504,10 +509,13 @@ async fn write_loop(
     mut send: DirectionalCipher,
     mut out: mpsc::Receiver<Frame>,
     session: Arc<Session>,
+    write_timeout: Duration,
 ) {
     while let Some(frame) = out.recv().await {
-        if write_encrypted_frame(&mut wr, &mut send, frame).await.is_err() {
-            break;
+        // F-41: a phone that stops reading must not park every stream forever.
+        match tokio::time::timeout(write_timeout, write_encrypted_frame(&mut wr, &mut send, frame)).await {
+            Ok(Ok(())) => {}
+            _ => break,
         }
     }
     session.shutdown();
@@ -540,17 +548,24 @@ async fn read_loop(
                 match message {
                     StreamMessage::Credit(n) => {
                         if !credit.grant(n) {
+                            session.reset(id, StreamCloseReason::ProtocolError);
+                        }
+                    }
+                    StreamMessage::Close(_) => {
+                        // The phone ended it: no Close back. A full queue drops the stream now.
+                        if inbound.try_send(message).is_err() {
                             session.remove(id);
                         }
                     }
-                    StreamMessage::Data(_) | StreamMessage::Close(_) => {
-                        // A full queue means the peer ignored its window; drop that stream only.
-                        if inbound.send(message).await.is_err() {
-                            session.remove(id);
+                    StreamMessage::Data(_) => {
+                        // F-41: a full queue means the peer ignored its window. Drop that stream
+                        // only, without blocking the reader that serves every other stream.
+                        if inbound.try_send(message).is_err() {
+                            session.reset(id, StreamCloseReason::ProtocolError);
                         }
                     }
                     // Only the Mac opens streams.
-                    StreamMessage::Open => session.remove(id),
+                    StreamMessage::Open => session.reset(id, StreamCloseReason::ProtocolError),
                 }
             }
             _ => continue,
@@ -626,7 +641,10 @@ async fn pump_phone_to_local(
         match message {
             StreamMessage::Data(bytes) => {
                 if wr.write_all(&bytes).await.is_err() {
-                    break;
+                    // F-41: the local adb socket is gone; the phone must hear about it.
+                    let _ = wr.shutdown().await;
+                    session.reset(id, StreamCloseReason::Normal);
+                    return;
                 }
                 window.record_drained(bytes.len());
                 if let Some(grant) = window.take_grant() {
@@ -708,11 +726,7 @@ impl TransportHandle {
     }
 
     async fn adb_bridge_call(&self, method: &str, body: Vec<u8>) -> Result<AdbBridgeStatus, TransportError> {
-        let resp = self.call(method, body).await?;
-        if resp.status != conduit_protocol::rpc::STATUS_OK {
-            return Err(TransportError::Remote(resp.status));
-        }
-        let status = AdbBridgeStatus::decode(&resp.body)?;
+        let status = AdbBridgeStatus::decode(&self.call_ok(method, body).await?)?;
         self.adb_bridge.send_replace(Some(status));
         Ok(status)
     }
@@ -871,6 +885,28 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         assert!(addr.ip().is_loopback(), "bridge must never leave loopback");
         assert!(!is_reserved_local_port(addr.port()));
+    }
+
+    /// F-41: a stream dropped by the Mac (bad credit, full queue, local socket gone) is closed
+    /// on the phone too; an unknown id sends nothing.
+    #[tokio::test]
+    async fn reset_streams_send_close_to_the_phone() {
+        let (out, mut out_rx) = mpsc::channel(4);
+        let session = Session {
+            out,
+            streams: Mutex::new(Vec::new()),
+            next_id: AtomicU32::new(MIN_STREAM_ID),
+            closed: Arc::new(AtomicBool::new(false)),
+        };
+        let (id, _inbound, credit) = session.register(4).expect("register");
+        session.reset(id, StreamCloseReason::ProtocolError);
+        assert!(credit.is_closed());
+        let frame = out_rx.try_recv().expect("close frame");
+        let (got, msg) = StreamMessage::from_frame_owned(frame).expect("stream frame");
+        assert_eq!(got, id);
+        assert_eq!(msg, StreamMessage::Close(StreamCloseReason::ProtocolError));
+        session.reset(id, StreamCloseReason::ProtocolError);
+        assert!(out_rx.try_recv().is_err(), "no second Close for a stream already gone");
     }
 
     /// F-14: a phone endpoint that accepts TCP and never answers the handshake must fail within

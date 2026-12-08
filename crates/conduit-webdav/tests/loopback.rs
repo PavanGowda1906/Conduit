@@ -1,7 +1,7 @@
 //! Class 2 WebDAV behavior over real loopback sockets against the in-memory mock phone.
 
 use conduit_vfs::memory::MemoryVfs;
-use conduit_vfs::VfsBackend;
+use conduit_vfs::{Depth, IfExists, VfsBackend};
 use conduit_webdav::WebDavServer;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -509,7 +509,7 @@ impl VfsBackend for Faulty {
         self.check();
         self.inner.read(p, o, l)
     }
-    fn write_open<'a>(&'a self, p: &'a str, e: u64, o: bool) -> VfsFuture<'a, u32> {
+    fn write_open<'a>(&'a self, p: &'a str, e: u64, o: IfExists) -> VfsFuture<'a, u32> {
         self.check();
         self.inner.write_open(p, e, o)
     }
@@ -531,14 +531,14 @@ impl VfsBackend for Faulty {
     }
     fn write_abort(&self, id: u32) -> VfsFuture<'_, ()> { self.inner.write_abort(id) }
     fn mkdir<'a>(&'a self, p: &'a str) -> VfsFuture<'a, ()> { self.inner.mkdir(p) }
-    fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: bool) -> VfsFuture<'a, ()> {
+    fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: IfExists) -> VfsFuture<'a, ()> {
         self.check();
         if self.fail_rename.load(Ordering::SeqCst) {
             return Box::pin(async { Err(VfsError::Unavailable) });
         }
         self.inner.rename(f, t, o)
     }
-    fn delete<'a>(&'a self, p: &'a str, r: bool) -> VfsFuture<'a, ()> { self.inner.delete(p, r) }
+    fn delete<'a>(&'a self, p: &'a str, r: Depth) -> VfsFuture<'a, ()> { self.inner.delete(p, r) }
     fn storage_summary(&self) -> VfsFuture<'_, StorageSummary> { self.inner.storage_summary() }
     fn media_query<'a>(&'a self, c: MediaCategory, q: &'a str, o: u32, l: u32) -> VfsFuture<'a, MediaPage> {
         self.inner.media_query(c, q, o, l)
@@ -691,7 +691,7 @@ impl VfsBackend for Slow {
     fn list<'a>(&'a self, p: &'a str, o: u32, l: u32) -> VfsFuture<'a, ListPage> { self.inner.list(p, o, l) }
     fn stat<'a>(&'a self, p: &'a str) -> VfsFuture<'a, FileEntry> { self.inner.stat(p) }
     fn read<'a>(&'a self, p: &'a str, o: u64, l: u32) -> VfsFuture<'a, ReadChunk> { self.track(o, false, self.inner.read(p, o, l)) }
-    fn write_open<'a>(&'a self, p: &'a str, e: u64, o: bool) -> VfsFuture<'a, u32> { self.inner.write_open(p, e, o) }
+    fn write_open<'a>(&'a self, p: &'a str, e: u64, o: IfExists) -> VfsFuture<'a, u32> { self.inner.write_open(p, e, o) }
     fn write_chunk<'a>(&'a self, id: u32, o: u64, d: &'a [u8]) -> VfsFuture<'a, ()> {
         let fail = *self.fail_write_at.lock().expect("fail") == Some(o);
         self.track(o, fail, self.inner.write_chunk(id, o, d))
@@ -699,8 +699,8 @@ impl VfsBackend for Slow {
     fn write_commit(&self, id: u32) -> VfsFuture<'_, FileEntry> { self.inner.write_commit(id) }
     fn write_abort(&self, id: u32) -> VfsFuture<'_, ()> { self.inner.write_abort(id) }
     fn mkdir<'a>(&'a self, p: &'a str) -> VfsFuture<'a, ()> { self.inner.mkdir(p) }
-    fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: bool) -> VfsFuture<'a, ()> { self.inner.rename(f, t, o) }
-    fn delete<'a>(&'a self, p: &'a str, r: bool) -> VfsFuture<'a, ()> { self.inner.delete(p, r) }
+    fn rename<'a>(&'a self, f: &'a str, t: &'a str, o: IfExists) -> VfsFuture<'a, ()> { self.inner.rename(f, t, o) }
+    fn delete<'a>(&'a self, p: &'a str, r: Depth) -> VfsFuture<'a, ()> { self.inner.delete(p, r) }
     fn storage_summary(&self) -> VfsFuture<'_, StorageSummary> { self.inner.storage_summary() }
     fn media_query<'a>(&'a self, c: MediaCategory, q: &'a str, o: u32, l: u32) -> VfsFuture<'a, MediaPage> {
         self.inner.media_query(c, q, o, l)

@@ -44,8 +44,6 @@ struct Inner {
     last_keyframe_request: Option<Instant>,
     delivered: u64,
     dropped: u64,
-    /// Bumped by [`MediaQueue::reset`] so a blocked consumer can tell sessions apart.
-    generation: u64,
 }
 
 /// Why [`MediaQueue::wait_next`] returned.
@@ -84,7 +82,6 @@ impl MediaQueue {
                 last_keyframe_request: None,
                 delivered: 0,
                 dropped: 0,
-                generation: 0,
             }),
             ready: Condvar::new(),
             max_frames: max_frames.max(2),
@@ -93,7 +90,7 @@ impl MediaQueue {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        crate::lock(&self.inner)
     }
 
     /// Enqueues one chunk without ever blocking the caller (the session reader).
@@ -274,13 +271,8 @@ impl MediaQueue {
         g.bytes = 0;
         g.awaiting_key = false;
         g.keyframe_wanted = false;
-        g.generation = g.generation.wrapping_add(1);
         drop(g);
         self.ready.notify_all();
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.lock().generation
     }
 
     pub fn stats(&self) -> MediaQueueStats {
@@ -435,10 +427,8 @@ mod tests {
         q.push(chunk(MEDIA_FLAG_KEY, 9, 8));
         assert_eq!(t.join().ok().flatten(), Some(9));
         q.push(chunk(0, 10, 8));
-        let gen = q.generation();
         q.reset();
         assert_eq!(q.stats().queued, 0);
-        assert_eq!(q.generation(), gen + 1);
     }
 
     /// R-26: the consumer blocks with no timer while idle, wakes for a frame, and ends as soon
