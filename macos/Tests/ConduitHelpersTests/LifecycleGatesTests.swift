@@ -151,3 +151,17 @@ private final class Dummy {}
         #expect(QrPairingPolicy.needsReplaceConfirmation(isPaired: true))
     }
 }
+
+/// R-06: sleep ends PC Mode while the phone is reachable; wake probes the tunnel at once.
+@Suite struct SleepWakePolicyTests {
+    @Test func sleepStopsOnlyAnActivePcMode() {
+        #expect(SleepWakePolicy.actions(for: .willSleep, pcModeActive: true) == [.stopPcMode])
+        #expect(SleepWakePolicy.actions(for: .willSleep, pcModeActive: false).isEmpty)
+    }
+
+    @Test func wakeProbesTheTunnelAndLooksForThePhone() {
+        let actions = SleepWakePolicy.actions(for: .didWake, pcModeActive: false)
+        #expect(actions.first == .probeTunnel)
+        #expect(actions.contains(.refreshDiscovery))
+    }
+}

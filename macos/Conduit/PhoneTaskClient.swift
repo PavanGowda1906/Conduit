@@ -48,9 +48,7 @@ enum PhoneShell {
         if r.timedOut { throw PhoneShellError.timedOut }
         if rejectTruncated && r.truncated { throw PhoneShellError.failed("The phone's answer was too long and was cut") }
         let output = r.output
-        let refused = !checkRefusal ? nil : output.split(whereSeparator: \.isNewline).first {
-            $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Unknown command")
-        }
+        let refused = checkRefusal ? PhoneShellOutput.refusal(in: output) : nil
         guard r.status == 0, refused == nil else {
             throw PhoneShellError.failed(String((refused ?? "adb exited with status \(r.status)").prefix(160)))
         }
@@ -59,11 +57,9 @@ enum PhoneShell {
 }
 
 /// Reads and drives the tasks on a PC Mode / App Window virtual display. Shell calls run off the
-/// main actor; resizes coalesce so only the latest layout is sent.
+/// main actor.
 actor PhoneTaskClient {
     private var launcherCache: [String: String] = [:]
-    private var resizeInFlight = false
-    private var pendingResize: (serial: String, entries: [(taskId: Int, bounds: PixelRect)])?
 
     /// Stack list plus windowing modes in one round trip.
     func snapshot(serial: String) async throws -> [PhoneTask] {
@@ -178,20 +174,6 @@ actor PhoneTaskClient {
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.key(key, display: display), timeout: 3)
     }
 
-    /// The phone's own screen off (`cmd display power-off 0`) or back on (`power-reset 0`; phones
-    /// before Android 16 only know `power-on 0`, G9). Mirroring keeps streaming either way.
-    func setMainDisplayPower(serial: String, on: Bool) async throws {
-        guard on else {
-            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerOff)
-            return
-        }
-        do {
-            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerReset)
-        } catch PhoneShellError.failed {
-            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerOnLegacy)
-        }
-    }
-
     /// A PNG of `display` (nil: the phone's own screen) in memory: `screencap -p` over `exec-out`,
     /// through the display's SurfaceFlinger id for a virtual display (G8). nil unless adb exited
     /// cleanly with a complete PNG (signature and IHDR checked). Never logged or written to disk.
@@ -264,16 +246,11 @@ actor PhoneTaskClient {
 
     /// Sends `entries` as one shell call. While a call is in flight, newer requests replace older
     /// pending ones, so a burst of layout changes costs at most two round trips.
+    /// R-37: sent as asked. Callers already serialise through PC Mode's action queue; the old
+    /// actor-level coalescing could never run, and would have reported success for a dropped
+    /// layout.
     func resize(serial: String, entries: [(taskId: Int, bounds: PixelRect)]) async throws {
-        _ = try PhoneShellCommand.resize(entries)
-        pendingResize = (serial, entries)
-        guard !resizeInFlight else { return }
-        resizeInFlight = true
-        defer { resizeInFlight = false }
-        while let next = pendingResize {
-            pendingResize = nil
-            _ = try await PhoneShell.run(serial: next.serial, PhoneShellCommand.resize(next.entries))
-        }
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.resize(entries))
     }
 
     private func launcherComponent(serial: String, package: String) async throws -> String {

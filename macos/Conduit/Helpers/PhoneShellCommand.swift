@@ -253,3 +253,13 @@ public enum PhoneShellCommand {
         return component
     }
 }
+
+/// How the phone's shell says no (audit 4.2: one copy of the refusal-line check).
+public enum PhoneShellOutput {
+    /// The first line that reports a refusal: `Error...`, `Unknown command...` or an exception.
+    public static func refusal(in output: String) -> String? {
+        output.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Unknown command") }
+    }
+}

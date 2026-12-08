@@ -567,6 +567,12 @@ impl ConduitClient {
         }
     }
 
+    /// R-06: call when the Mac wakes. A live session has two seconds to answer a ping or it is
+    /// treated as lost; a reconnect waiting out its backoff retries at once.
+    pub fn probe_now(&self) {
+        self.handle.probe_now();
+    }
+
     /// Set while scrcpy (Mirror, PC Mode, App Windows, Camera) streams over the Wi-Fi ADB bridge:
     /// Auto mode then keeps the control session on Wi-Fi instead of moving it to USB.
     pub fn set_route_hold(&self, hold: bool) {

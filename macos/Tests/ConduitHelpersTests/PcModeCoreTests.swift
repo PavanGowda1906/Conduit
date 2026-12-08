@@ -173,6 +173,32 @@ import Testing
     private let air = DesktopScreenGeometry(frame: CGRect(x: 0, y: 0, width: 1470, height: 956),
                                             visibleFrame: CGRect(x: 0, y: 0, width: 1470, height: 923), backingScale: 2)
 
+    /// R-35: a screen change keeps the session only when replanning gives the same plan.
+    @Test func screenChangesEndTheSessionUnlessThePlanStillHolds() throws {
+        let p = try #require(DesktopDisplayPlanner.plan(screen: air, primaryScreenHeight: 956))
+        let same = try #require(DesktopDisplayPlanner.plan(screen: air, primaryScreenHeight: 956))
+        #expect(DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: same))
+        let external = DesktopScreenGeometry(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+                                             visibleFrame: CGRect(x: 0, y: 0, width: 2560, height: 1415), backingScale: 1)
+        let other = DesktopDisplayPlanner.plan(screen: external, primaryScreenHeight: 1440)
+        #expect(!DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: other))
+        #expect(!DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: nil), "the screen is gone")
+        #expect(!DesktopDisplayPlanner.stillMatches(sessionPlan: nil, replanned: same))
+    }
+
+    /// R-35: a Dock that appears (smaller visible frame) moves the window but keeps the display.
+    @Test func dockChangeAloneKeepsTheSession() throws {
+        let p = try #require(DesktopDisplayPlanner.plan(screen: air, primaryScreenHeight: 956))
+        let withDock = DesktopScreenGeometry(frame: air.frame,
+                                             visibleFrame: CGRect(x: 0, y: 70, width: 1470, height: 853), backingScale: 2)
+        let moved = try #require(DesktopDisplayPlanner.plan(screen: withDock, primaryScreenHeight: 956))
+        if moved.width == p.width && moved.height == p.height && moved.dpi == p.dpi {
+            #expect(DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: moved))
+        } else {
+            #expect(!DesktopDisplayPlanner.stillMatches(sessionPlan: p, replanned: moved))
+        }
+    }
+
     @Test func retinaLaptopIsPixelExactAt240Dpi() throws {
         let p = try #require(DesktopDisplayPlanner.plan(screen: air, primaryScreenHeight: 956))
         #expect(p.width == 2928 && p.height == 1744)

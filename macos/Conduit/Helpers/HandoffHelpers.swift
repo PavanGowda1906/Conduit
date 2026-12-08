@@ -51,14 +51,33 @@ public enum HandoffFileNames {
 extension HandoffFileNames {
     /// Extensions that launch code or installers when opened. Files with these are only revealed in
     /// Finder, never opened straight from a handoff toast.
+    /// F-58: also scripts for other shells and runtimes, AppleScript, system plug-ins and
+    /// bundles, disk images, configuration profiles and local web pages (they run script with
+    /// `file://` access).
     private static let riskyExtensions: Set<String> = [
-        "app", "command", "sh", "zsh", "bash", "tool", "pkg", "mpkg", "dmg", "scpt", "scptd",
-        "workflow", "action", "jar", "exe", "bat", "cmd", "com", "msi", "pif", "terminal",
-        "webloc", "url", "inetloc", "fileloc", "py", "pl", "rb", "js", "vbs", "ps1", "apk",
+        "app", "command", "sh", "zsh", "bash", "csh", "ksh", "tcsh", "fish", "tool", "pkg", "mpkg",
+        "dmg", "iso", "img", "sparseimage", "sparsebundle", "scpt", "scptd", "applescript", "osax",
+        "workflow", "action", "jar", "class", "exe", "bat", "cmd", "com", "msi", "pif", "terminal",
+        "webloc", "url", "inetloc", "fileloc", "py", "pyc", "pl", "rb", "php", "lua", "tcl", "swift",
+        "js", "jse", "vbs", "ps1", "apk", "kext", "prefpane", "plugin", "bundle", "framework",
+        "dylib", "so", "service", "qlgenerator", "saver", "mobileconfig", "configprofile",
+        "html", "htm", "xhtml", "shtml", "svg", "xml", "desktop", "lnk", "scr", "hta", "wsf",
     ]
 
     public static func isRiskyToOpen(_ name: String) -> Bool {
         riskyExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
+    /// A phone screenshot's file name for the Mac (F-58): sanitized like every handoff name, and
+    /// always ending in the image extension its MIME type implies, so a hostile name can never
+    /// save something that opens as code.
+    public static func screenshotName(_ raw: String, mime: String) -> String {
+        let ext = mime.lowercased() == "image/jpeg" ? "jpg" : "png"
+        let safe = sanitize(raw, fallback: "Screenshot.\(ext)")
+        let current = (safe as NSString).pathExtension.lowercased()
+        if ["png", "jpg", "jpeg"].contains(current) { return safe }
+        let base = (safe as NSString).deletingPathExtension
+        return (base.isEmpty ? "Screenshot" : base) + "." + ext
     }
 }
 

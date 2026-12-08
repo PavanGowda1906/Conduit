@@ -109,6 +109,13 @@ public struct PhoneTask: Equatable, Sendable {
 
     public var package: String { AndroidName.package(ofComponent: component) ?? "" }
 
+    /// The same task at other bounds (R-38: a raise re-sends the tiler's pending target, not the
+    /// bounds from the last poll).
+    public func withBounds(_ newBounds: PixelRect) -> PhoneTask {
+        PhoneTask(taskId: taskId, rootTaskId: rootTaskId, displayId: displayId, component: component, bounds: newBounds,
+                  isVisible: isVisible, zOrder: zOrder, windowingMode: windowingMode, rootActivityType: rootActivityType)
+    }
+
     public init(taskId: Int, rootTaskId: Int, displayId: Int, component: String, bounds: PixelRect,
                 isVisible: Bool, zOrder: Int, windowingMode: TaskWindowingMode? = nil,
                 rootActivityType: TaskActivityType? = nil) {

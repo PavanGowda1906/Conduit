@@ -334,7 +334,7 @@ struct AppsView: View {
     private func appCard(_ app: AppInfo) -> some View {
         let windowPhase = env.appWindows.phase(app.package)
         let running = windowPhase != .closed
-        let validPkg = ScrcpyCommandBuilder.isValidPackage(app.package)
+        let validPkg = AndroidName.isValidPackage(app.package)
 
         PixelCard(radius: 24, padding: 18, surfaceColor: palette.surfaceContainer) {
             VStack(alignment: .leading, spacing: 16) {

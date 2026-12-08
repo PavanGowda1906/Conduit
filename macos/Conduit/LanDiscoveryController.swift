@@ -107,14 +107,6 @@ enum LanHostInspector {
         LanEndpointHelpers.interfaceContaining(host: host, in: localSubnets())
     }
 
-    static func localPrivateIPv4s() -> [String] {
-        localPrivateInterfaces().map(\.ip)
-    }
-
-    static func preferredPrivateInterface() -> LanEndpointHelpers.LocalInterfaceEndpoint? {
-        localPrivateInterfaces().first
-    }
-
     /// Ranked QR-pairing candidates with display badges (`Wi-Fi (en0) · 192.168.1.20`).
     /// Active IEEE 802.11 interfaces always sort before `en*` Ethernet and `bridge*` gateways.
     static func pairingInterfaceOptions() -> [PairingInterfaceOption] {
@@ -126,10 +118,6 @@ enum LanHostInspector {
                 badge: LanEndpointHelpers.interfaceBadge(for: ep, wifiInterfaceNames: wifiNames)
             )
         }
-    }
-
-    static func preferredPrivateIPv4() -> String? {
-        preferredPrivateInterface()?.ip
     }
 
     /// Reads the current macOS Wi-Fi default gateway IPv4 via `SCDynamicStore` (which equals the
@@ -763,17 +751,10 @@ final class LanDiscoveryController: ObservableObject {
             wifiGatewayHost: wifiGatewayHost,
             defaultPort: 27777
         )
-        // The Wi-Fi gateway (the phone when this Mac is on its hotspot) is always worth a try,
-        // even when Bonjour answered: mDNS often goes quiet on Android hotspots.
-        var all = candidates
-        if let gw = wifiGatewayHost, pairedPeerId != nil,
-           LanEndpointHelpers.isAllowedPeerHost(gw, allowLoopback: false),
-           !all.contains(where: { $0.host == gw }) {
-            all.append(.init(host: gw, port: 27777))
-        }
         // Only addresses on a network this Mac is connected to are dialled (F-19): a stale one (an
-        // old hotspot, an unplugged USB tether) now belongs to some other device.
-        let routable = LanEndpointHelpers.dialableCandidates(all, subnets: LanHostInspector.localSubnets())
+        // old hotspot, an unplugged USB tether) now belongs to some other device. The gateway
+        // (kept by `buildCandidates`) is always on one.
+        let routable = LanEndpointHelpers.dialableCandidates(candidates, subnets: LanHostInspector.localSubnets())
         let ffiEndpoints = routable.map { LanEndpoint(host: $0.host, port: $0.port) }
         tunnel.setLanEndpoints(ffiEndpoints)
         onChange?()

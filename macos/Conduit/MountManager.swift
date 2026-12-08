@@ -273,24 +273,10 @@ final class MountManager {
     /// Runs a tool with an argument array (no shell), discarding output; returns its exit status
     /// or -1 on launch failure / timeout.
     nonisolated private static func run(_ tool: String, _ args: [String], timeout: TimeInterval) -> Int32 {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: tool)
-        p.arguments = args
-        p.standardInput = FileHandle.nullDevice
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        let done = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in done.signal() }
-        do {
-            try p.run()
-        } catch {
+        guard let out = ProcessRunner.runBlocking(tool, args, options: .init(timeout: timeout)), !out.timedOut else {
             return -1
         }
-        if done.wait(timeout: .now() + timeout) == .timedOut {
-            p.terminate()
-            return -1
-        }
-        return p.terminationStatus
+        return out.status
     }
 
     nonisolated static func isMountPoint(_ path: String) -> Bool {

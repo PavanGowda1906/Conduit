@@ -33,6 +33,9 @@ enum Command {
     Disconnect,
     ModeChanged,
     EndpointsChanged,
+    /// R-06: the Mac just woke. Prove the session with a short deadline instead of the normal
+    /// ping timeout; when not connected, end a backoff wait at once.
+    Probe,
     Ping(PingReply),
     Call { method: String, body: Vec<u8>, reply: CallReply },
 }
@@ -81,7 +84,7 @@ fn reject_aborted(cmd: Command) {
         Command::Call { reply, .. } => {
             let _ = reply.send(Err(TransportError::Aborted));
         }
-        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged => {}
+        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged | Command::Probe => {}
     }
 }
 
@@ -343,6 +346,13 @@ impl TransportHandle {
         let _ = self.cmd.send(Command::Disconnect);
     }
 
+    /// R-06: call after the Mac wakes. A live session must answer a ping within
+    /// [`PROBE_TIMEOUT`] or it is treated as lost (the phone dropped it while the Mac slept);
+    /// a reconnect waiting out its backoff retries at once.
+    pub fn probe_now(&self) {
+        let _ = self.cmd.send(Command::Probe);
+    }
+
     pub fn state(&self) -> ConnectionState {
         self.session.borrow().state
     }
@@ -473,7 +483,7 @@ fn reject(cmd: Command) {
         Command::Call { reply, .. } => {
             let _ = reply.send(Err(TransportError::NotConnected));
         }
-        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged => {}
+        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged | Command::Probe => {}
     }
 }
 
@@ -496,6 +506,10 @@ async fn interruptible<T>(
                     return Err(Interrupt::RetryRoute);
                 }
                 Some(Command::EndpointsChanged) => {}
+                // After a wake, a backoff wait (or a dial to addresses from before the sleep)
+                // starts over at once.
+                Some(Command::Probe) if interrupt_on_endpoints => return Err(Interrupt::RetryRoute),
+                Some(Command::Probe) => {}
                 Some(other) => reject(other),
             },
         }
@@ -972,6 +986,8 @@ impl Shared {
         // The phone closed this socket while the proof's answer was still on its way (F-40):
         // the loop keeps serving events until the finish resolves instead of awaiting it inline.
         let mut reader_done = false;
+        // R-06: set by a wake probe; cleared by any frame from the phone.
+        let mut probe_deadline: Option<tokio::time::Instant> = None;
 
         // Introduce ourselves; the answer populates `peer_info`.
         let hello_id = alloc();
@@ -1049,6 +1065,7 @@ impl Shared {
                         Some(Err(e)) => Err(CycleEnd::Failed(e)),
                         Some(Ok(f)) => {
                             last_rx = Instant::now();
+                            probe_deadline = None;
                             let r = self.handle_frame(f, &mut pending, &lanes);
                             // Once the proof is out the phone may be closing this socket: a failed
                             // write is the swap happening, not a lost session.
@@ -1148,11 +1165,24 @@ impl Shared {
                             lanes.send(Frame::ping(id)).map_err(CycleEnd::Failed)
                         }
                     },
+                    () = async { if let Some(at) = probe_deadline { tokio::time::sleep_until(at).await } }, if probe_deadline.is_some() => {
+                        // Nothing came back since the wake probe: the socket died during sleep.
+                        Err(CycleEnd::Failed(TransportError::Timeout))
+                    },
                     () = tokio::time::sleep(Duration::from_millis(50)), if prepared.is_some() => Ok(()),
                     cmd = cmd_rx.recv() => match cmd {
                         None => Err(CycleEnd::Interrupted(Interrupt::Shutdown)),
                         Some(Command::Disconnect) => Err(CycleEnd::Interrupted(Interrupt::Disconnect)),
                         Some(Command::Connect) | Some(Command::EndpointsChanged) => Ok(()),
+                        Some(Command::Probe) if holding => Ok(()),
+                        Some(Command::Probe) => {
+                            if probe_deadline.is_none() {
+                                probe_deadline = Some(tokio::time::Instant::now() + PROBE_TIMEOUT);
+                            }
+                            let id = alloc();
+                            pending.insert(id, Pending::Ping { sent: Instant::now(), reply: None });
+                            lanes.send(Frame::ping(id)).map_err(CycleEnd::Failed)
+                        }
                         Some(Command::ModeChanged) => {
                             if self.is_current_route_allowed() {
                                 Ok(())
@@ -1244,7 +1274,7 @@ impl Shared {
                     }
                 }
             }
-            Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged => Ok(()),
+            Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged | Command::Probe => Ok(()),
         }
     }
 
@@ -1315,6 +1345,9 @@ impl Shared {
         }
     }
 }
+
+/// How long a session has to answer the wake probe (R-06).
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A pending entry someone still waits on: a live call or a user ping (F-39). Keepalive pings
 /// and the hello are not worth holding an upgrade for.

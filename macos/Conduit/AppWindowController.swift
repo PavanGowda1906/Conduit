@@ -62,7 +62,7 @@ final class AppWindowController {
     }
 
     func open(package: String, label: String) {
-        guard ScrcpyCommandBuilder.isValidPackage(package) else {
+        guard AndroidName.isValidPackage(package) else {
             report("\(label) can't be opened in a window (invalid app identifier)")
             return
         }

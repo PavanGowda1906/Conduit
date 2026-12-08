@@ -38,7 +38,7 @@ pub use config::{LanEndpoint, SessionSecret, TransportConfig, TransportMode, Tra
 pub use bridge::{is_bridge_serial, is_reserved_local_port, BridgeConfig, BridgeError, BridgeHandle, SendWindow};
 pub use error::TransportError;
 pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
-pub use manager::{BusyGuard, TransportHandle};
+pub use manager::{BusyGuard, TransportHandle, PROBE_TIMEOUT};
 pub use pairing::{pair_with_uri, PairingListener, PairingOutcome};
 pub use session_feed::{run_session_feed, SessionDown, SessionFeed};
 pub use state::{ConnectionState, SessionSnapshot};

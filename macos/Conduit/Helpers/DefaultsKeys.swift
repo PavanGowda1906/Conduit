@@ -1,0 +1,81 @@
+import Foundation
+
+/// Every UserDefaults key the app uses, in one place (R-46), so a reset or a "clear on unpair"
+/// can be written from this list instead of a grep. Raw values are the strings already on disk:
+/// nothing is renamed, so no setting is lost. The PC Mode restore journal is recovery state and no
+/// longer lives here (`RecoveryJournalFile`).
+public enum DefaultsKey: String, CaseIterable, Sendable {
+    // Connection
+    case transportMode = "conduit.transportMode"
+    case lastLanHost = "conduit.pairing.lastLanHost"
+    case lastLanHostPeer = "conduit.pairing.lastLanHostPeer"
+    // Wireless scrcpy
+    case wirelessArmedSerialNo = "conduit.wirelessScrcpy.armedSerialNo"
+    case wirelessArmedPort = "conduit.wirelessScrcpy.armedPort"
+    case wirelessLastBridgeSerial = "conduit.wirelessScrcpy.lastBridgeSerial"
+    case wirelessIdleAutoDisarm = "conduit.wirelessScrcpy.idleAutoDisarm"
+    // PC Mode
+    case pcModeOptions = "conduit.pcMode.options"
+    case pcModeAutoTile = "conduit.pcMode.autoTile"
+    case pcModePinnedPackages = "conduit.pcMode.pinnedPackages"
+    /// Legacy location of the restore journal; read once and moved to `RecoveryJournalFile`.
+    case pcModeLegacySettingsJournal = "conduit.pcMode.settingsJournal"
+    // Features (older bare keys kept as they are)
+    case clipboardAutoSync = "clipboardAutoSync"
+    case floatingAlerts = "floatingAlertsEnabled"
+    case hideSensitiveApps = "hideSensitiveApps"
+    case screenshotHandoff = "screenshotHandoffEnabled"
+    case screenshotAutoCopy = "screenshotAutoCopyEnabled"
+    case shortcuts = "conduit.shortcuts.v1"
+    case cameraRecording = "conduit.cameraRecording.v1"
+    case transferPanelAnchor = "TransferPanel.anchor"
+    // Theme
+    case themeLegacyPreset = "pixelMonetPreset"
+    case themeLegacyDynamicMedia = "pixelDynamicFromNowPlaying"
+    case themeAppearance = "pixelAppearancePreference"
+    case themeStatic = "pixelThemeStatic"
+    case themeDynamicSource = "pixelThemeDynamicSource"
+    case themeAccent = "pixelThemeAccent"
+    case themePhoneTones = "pixelThemeLastPhoneTones"
+}
+
+/// Recovery state written atomically to its own file (R-46): `Application Support/Conduit/<name>`,
+/// mode 0600. A failed write is reported, never silently dropped.
+public struct RecoveryJournalFile: Sendable {
+    public let url: URL
+
+    public init(url: URL) {
+        self.url = url
+    }
+
+    /// `Application Support/Conduit/pcmode-restore-journal.json`.
+    public static func pcModeJournal(appSupport: URL) -> RecoveryJournalFile {
+        RecoveryJournalFile(url: appSupport.appendingPathComponent("Conduit", isDirectory: true)
+            .appendingPathComponent("pcmode-restore-journal.json", isDirectory: false))
+    }
+
+    public func read() -> Data? {
+        try? Data(contentsOf: url)
+    }
+
+    /// `nil` removes the file.
+    public func write(_ data: Data?) throws {
+        guard let data else {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            return
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    /// Moves a journal an older build kept in UserDefaults into the file once (the file wins when
+    /// both exist), then forgets the old copy.
+    public func adoptLegacy(from defaults: UserDefaults, key: DefaultsKey) {
+        guard let legacy = defaults.data(forKey: key.rawValue) else { return }
+        if read() == nil {
+            guard (try? write(legacy)) != nil else { return }
+        }
+        defaults.removeObject(forKey: key.rawValue)
+    }
+}

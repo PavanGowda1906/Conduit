@@ -74,3 +74,32 @@ struct HandoffHelpersTests {
         #expect(clip?.detail.contains("hunter2") == false)
     }
 }
+
+/// F-58: screenshot Save shares the handoff sanitiser; the Open denylist covers more launchers.
+@Suite struct ScreenshotSaveNameTests {
+    @Test func screenshotNamesAlwaysEndInAnImageExtension() {
+        #expect(HandoffFileNames.screenshotName("Screenshot_2026.png", mime: "image/png") == "Screenshot_2026.png")
+        #expect(HandoffFileNames.screenshotName("shot.jpeg", mime: "image/jpeg") == "shot.jpeg")
+        #expect(HandoffFileNames.screenshotName("evil.app", mime: "image/png") == "evil.png")
+        #expect(HandoffFileNames.screenshotName("../../x.command", mime: "image/jpeg") == "x.jpg")
+        #expect(HandoffFileNames.screenshotName(".hidden", mime: "image/png") == "hidden.png")
+        #expect(HandoffFileNames.screenshotName("", mime: "image/png") == "Screenshot.png")
+    }
+
+    @Test func savePlansAUniqueNameInsideTheFolder() {
+        let root = URL(fileURLWithPath: "/tmp/desk", isDirectory: true)
+        let taken: Set<String> = ["/tmp/desk/a.png"]
+        let url = HandoffDestination.unique(in: root, name: HandoffFileNames.screenshotName("a.png", mime: "image/png")) {
+            taken.contains($0.path)
+        }
+        #expect(url?.lastPathComponent == "a (2).png")
+    }
+
+    @Test func moreLaunchersAreNeverOpenedDirectly() {
+        for name in ["x.applescript", "x.html", "x.mobileconfig", "x.prefPane", "x.zsh", "x.dylib", "x.svg"] {
+            #expect(HandoffFileNames.isRiskyToOpen(name), "\(name)")
+        }
+        #expect(!HandoffFileNames.isRiskyToOpen("photo.jpg"))
+        #expect(!HandoffFileNames.isRiskyToOpen("notes.pdf"))
+    }
+}

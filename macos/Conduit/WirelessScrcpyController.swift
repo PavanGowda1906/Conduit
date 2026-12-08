@@ -67,10 +67,10 @@ final class WirelessScrcpyController: ObservableObject {
     private var healthCheckRunning = false
 
     private enum Keys {
-        static let armedSerialNo = "conduit.wirelessScrcpy.armedSerialNo"
-        static let armedPort = "conduit.wirelessScrcpy.armedPort"
-        static let lastBridgeSerial = "conduit.wirelessScrcpy.lastBridgeSerial"
-        static let idleAutoDisarm = "conduit.wirelessScrcpy.idleAutoDisarm"
+        static let armedSerialNo = DefaultsKey.wirelessArmedSerialNo.rawValue
+        static let armedPort = DefaultsKey.wirelessArmedPort.rawValue
+        static let lastBridgeSerial = DefaultsKey.wirelessLastBridgeSerial.rawValue
+        static let idleAutoDisarm = DefaultsKey.wirelessIdleAutoDisarm.rawValue
     }
 
     init() {
@@ -83,7 +83,6 @@ final class WirelessScrcpyController: ObservableObject {
     var isReady: Bool { bridgeSerial != nil }
     var isArmed: Bool { info.armedPort != nil }
     var isEnabled: Bool { info.enabled }
-    var usbAttached: Bool { usbSerial != nil }
     /// The phone's `sys.hello` has arrived, so "no bridge support" is a real answer. From the
     /// session snapshot (R-02), through `update`.
     private var peerKnown = false

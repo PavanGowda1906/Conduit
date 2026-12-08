@@ -94,7 +94,6 @@ final class WirelessMediaController: ObservableObject {
         }
     }
 
-    var isStreaming: Bool { phase != .idle }
 
     func isActive(_ k: WirelessStreamKind) -> Bool { phase != .idle && kind == k }
 

@@ -306,15 +306,24 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
 
     // MARK: Phone system controls
 
+    /// Orders the periodic poll and the read-backs (R-40).
+    private var systemReads = OrderedReads()
+
     private func startSystemPolling() {
         guard systemPoll == nil else { return }
         let pcMode = environment.pcMode
         systemPoll = Task { [weak self] in
+            var failures = 0
             while !Task.isCancelled {
+                guard let ticket = self?.systemReads.begin() else { return }
                 let state = await pcMode.systemState()
                 guard !Task.isCancelled, let self else { return }
-                self.applySystemState(state)
-                try? await Task.sleep(for: Self.systemPollInterval)
+                failures = state == nil ? failures + 1 : 0
+                self.applySystemState(state, ticket: ticket)
+                // R-40: back off while the phone does not answer; a cancelled sleep ends the loop.
+                do {
+                    try await Task.sleep(for: PollBackoff.delay(after: failures, interval: Self.systemPollInterval))
+                } catch { return }
             }
         }
     }
@@ -330,7 +339,9 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
 
     /// A read-back: the phone's state replaces the tiles, and each pending change ends once the
     /// phone reports it (or after `pendingLifetime`, when the phone's answer wins).
-    private func applySystemState(_ state: PhoneSystemState?) {
+    private func applySystemState(_ state: PhoneSystemState?, ticket: UInt64) {
+        // R-40: the poll and the read-back share one ordering; an older answer is dropped.
+        guard systemReads.accept(ticket) else { return }
         let m = quickSettingsModel
         guard let state else {
             m.set(\.systemLoaded, true)
@@ -364,7 +375,8 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
             for delay in [700, 2000] {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard let self, self.systemPoll != nil else { return }
-                self.applySystemState(await pcMode.systemState())
+                let ticket = self.systemReads.begin()
+                self.applySystemState(await pcMode.systemState(), ticket: ticket)
             }
         }
     }

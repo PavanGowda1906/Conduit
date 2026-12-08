@@ -331,8 +331,20 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         }
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                                 object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.applyVisibility() }
+            MainActor.assumeIsolated { self?.screensChanged() }
         })
+    }
+
+    /// R-35: a monitor unplug, rearrange or resolution change. The taskbar and popovers sit on
+    /// coordinates planned at start; when the screens no longer give that plan, the session ends
+    /// with a clear message instead of drawing on a screen that is gone.
+    private func screensChanged() {
+        guard sessionActive else { return }
+        if pcMode.screenLayoutStillMatchesPlan() {
+            applyVisibility()
+        } else {
+            pcMode.stop(reason: "The display PC Mode was running on changed. Start PC Mode again.")
+        }
     }
 
     private func contextMayHaveChanged() {
@@ -826,7 +838,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     private func focus(_ window: PhoneTask) {
         setOptimisticFocus(window.taskId)
         tiling.noteFocused(taskId: window.taskId)
-        pcMode.focus(window)
+        pcMode.focus(tiling.raising(window))
         reactivateScrcpy()
     }
 

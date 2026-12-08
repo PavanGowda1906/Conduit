@@ -4,7 +4,7 @@ import Foundation
 /// Applies the global settings a PC Mode session needs (`FreeformSettingsPlan.targets`: freeform
 /// windows on, forced desktop decorations off) and puts the phone's own values back afterwards.
 ///
-/// Before the first write, the original values are journaled in UserDefaults per phone
+/// Before the first write, the original values are journaled per phone (`RecoveryJournalFile`)
 /// (`ro.serialno`). The journal is replayed when PC Mode stops, after an unexpected exit, at quit,
 /// and on the next launch after a crash. Settings that already have the needed value are never
 /// written and never journaled. Quick Settings' Screen Off is journaled the same way
@@ -24,7 +24,18 @@ actor FreeformSettingsGuard {
         }
     }
 
-    nonisolated static let journalKey = "conduit.pcMode.settingsJournal"
+    /// One instance, so every journal update (PC Mode settings, Screen Off from either path)
+    /// runs on the same actor (R-33).
+    static let shared = FreeformSettingsGuard()
+
+    /// R-46: recovery state in its own atomically written file, not in UserDefaults.
+    nonisolated static let journalFile: RecoveryJournalFile? = {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return nil }
+        let file = RecoveryJournalFile.pcModeJournal(appSupport: appSupport)
+        file.adoptLegacy(from: .standard, key: .pcModeLegacySettingsJournal)
+        return file
+    }()
 
     /// A journal from an earlier session is waiting to be replayed.
     nonisolated static var hasPendingRestore: Bool {
@@ -147,11 +158,9 @@ actor FreeformSettingsGuard {
 
     // MARK: Helpers
 
-    /// The same refusal lines `PhoneShell.exec` rejects (`Unknown command`, `Error...`, exceptions).
+    /// The same refusal lines `PhoneShell.exec` rejects (`PhoneShellOutput`).
     nonisolated private static func isRefusal(_ output: String) -> Bool {
-        output.split(whereSeparator: \.isNewline).contains {
-            $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Unknown command")
-        }
+        PhoneShellOutput.refusal(in: output) != nil
     }
 
     /// The ways to store `value`, tried in order until a read-back matches: `settings put`, then the
@@ -186,7 +195,7 @@ actor FreeformSettingsGuard {
     }
 
     nonisolated private static func loadJournals() -> [FreeformSettingsJournal] {
-        FreeformSettingsPlan.decodeJournals(UserDefaults.standard.data(forKey: journalKey))
+        FreeformSettingsPlan.decodeJournals(journalFile?.read())
     }
 
     /// Load, change and save with no suspension in between, so a write made while another call
@@ -195,11 +204,14 @@ actor FreeformSettingsGuard {
         saveJournals(change(loadJournals()))
     }
 
+    /// A journal that cannot be encoded or written keeps the previous file, so recovery never
+    /// loses what it already knew (R-46: no silent `try?` drop of the whole journal).
     nonisolated private static func saveJournals(_ list: [FreeformSettingsJournal]) {
+        guard let file = journalFile else { return }
         if list.isEmpty {
-            UserDefaults.standard.removeObject(forKey: journalKey)
+            try? file.write(nil)
         } else if let data = FreeformSettingsPlan.encodeJournals(list) {
-            UserDefaults.standard.set(data, forKey: journalKey)
+            try? file.write(data)
         }
     }
 }

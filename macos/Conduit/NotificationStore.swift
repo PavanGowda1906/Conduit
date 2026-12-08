@@ -69,8 +69,8 @@ final class NotificationStore {
     }
 
     private enum Keys {
-        static let floatingAlerts = "floatingAlertsEnabled"
-        static let hideSensitive = "hideSensitiveApps"
+        static let floatingAlerts = DefaultsKey.floatingAlerts.rawValue
+        static let hideSensitive = DefaultsKey.hideSensitiveApps.rawValue
     }
 
     private static let testKeyPrefix = "conduit.test."

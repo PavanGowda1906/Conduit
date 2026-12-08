@@ -700,7 +700,7 @@ final class TransferProgressPanel: NSPanel {
 
     private static let margin: CGFloat = 14
     private static let radius: CGFloat = 24
-    private static let anchorKey = "TransferPanel.anchor"
+    private static let anchorKey = DefaultsKey.transferPanelAnchor.rawValue
     private static let collapseDelay: UInt64 = 350_000_000
 
     init(monitor: TransferMonitor) {

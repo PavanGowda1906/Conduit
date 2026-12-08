@@ -238,3 +238,38 @@ public struct WorkspaceNavigation<Section: Equatable & Sendable>: Sendable {
         return pendingFocusSearch
     }
 }
+
+/// R-40: how long a poll loop waits. Normal cadence while it works; after failures it backs off
+/// (doubling, capped) instead of spawning `adb` every interval against a phone that does not answer.
+public enum PollBackoff {
+    public static let maxDelay: Duration = .seconds(8)
+
+    public static func delay(after failures: Int, interval: Duration) -> Duration {
+        guard failures > 0 else { return interval }
+        let factor = 1 << min(failures, 3)
+        return min(interval * factor, maxDelay)
+    }
+}
+
+/// R-40: two readers of the same phone state (a periodic poll and a read-back after a change)
+/// apply their answers in the order the reads started, so an older answer never overwrites a
+/// newer one.
+public struct OrderedReads: Sendable {
+    private var issued: UInt64 = 0
+    private var applied: UInt64 = 0
+
+    public init() {}
+
+    /// Call before the read starts.
+    public mutating func begin() -> UInt64 {
+        issued &+= 1
+        return issued
+    }
+
+    /// `true` when the read that got `ticket` is newer than every answer applied so far.
+    public mutating func accept(_ ticket: UInt64) -> Bool {
+        guard ticket > applied else { return false }
+        applied = ticket
+        return true
+    }
+}

@@ -3,7 +3,10 @@ import Foundation
 import Security
 
 /// Persists the paired `(sessionKey, peerId, deviceName)` credentials in the macOS Keychain
-/// (`kSecClassGenericPassword`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
+/// (`kSecClassGenericPassword`). The item lives in the login (file-based) keychain, which ignores
+/// `kSecAttrAccessible` (F-59): the item is protected by the keychain's lock and its access list,
+/// not by a data-protection class. The attribute is still set so a later move to the
+/// data-protection keychain keeps the intended class.
 /// Cleanly migrates any legacy plaintext `session.key` file on first load and supports `unpair()`.
 /// The phone's last LAN host is kept in UserDefaults (`LastLanHostStore`), not in the payload.
 enum SessionSecretStore {
@@ -77,26 +80,6 @@ enum SessionSecretStore {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Conduit", isDirectory: true)
             .appendingPathComponent("session.key")
-    }
-
-    static var isPaired: Bool {
-        (try? loadCredentials()) != nil
-    }
-
-    static func currentMetadata(
-        from legacyURL: URL = fileURL,
-        service: String = defaultService
-    ) -> (peerId: String, deviceName: String?)? {
-        guard let creds = try? loadCredentials(from: legacyURL, service: service) else { return nil }
-        return (creds.peerId, creds.deviceName)
-    }
-
-    static func currentLastLanHost(
-        from legacyURL: URL = fileURL,
-        service: String = defaultService
-    ) -> String? {
-        guard let creds = try? loadCredentials(from: legacyURL, service: service) else { return nil }
-        return creds.lastLanHost
     }
 
     /// Records the phone's LAN address after a Wi-Fi route came up. Touches only UserDefaults,
@@ -215,27 +198,24 @@ enum SessionSecretStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let updateAttrs: [String: Any] = [
+        let itemAttrs: [String: Any] = [
             kSecAttrLabel as String: "Conduit Session Key",
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData as String: encoded,
         ]
 
-        let status = SecItemUpdate(query as CFDictionary, updateAttrs as CFDictionary)
-        if status == errSecItemNotFound {
-            var addAttrs = query
-            for (k, v) in updateAttrs { addAttrs[k] = v }
-            let addStatus = SecItemAdd(addAttrs as CFDictionary, nil)
-            if addStatus == errSecDuplicateItem {
-                SecItemDelete(query as CFDictionary)
-                let retry = SecItemAdd(addAttrs as CFDictionary, nil)
-                guard retry == errSecSuccess else { throw StoreError.keychain(retry) }
-            } else if addStatus != errSecSuccess {
-                throw StoreError.keychain(addStatus)
-            }
-        } else if status != errSecSuccess {
-            throw StoreError.keychain(status)
+        // F-22: delete, then add. Updating in place would keep the item's access list, so a tool
+        // once granted "Always Allow" (for example `/usr/bin/security`, run by the probe) could
+        // keep reading every later pairing's key without a prompt. A fresh item starts with only
+        // this app on its list.
+        let deleteStatus = SecItemDelete(query as CFDictionary)
+        guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
+            throw StoreError.keychain(deleteStatus)
         }
+        var addAttrs = query
+        for (k, v) in itemAttrs { addAttrs[k] = v }
+        let addStatus = SecItemAdd(addAttrs as CFDictionary, nil)
+        guard addStatus == errSecSuccess else { throw StoreError.keychain(addStatus) }
 
         if FileManager.default.fileExists(atPath: legacyURL.path) {
             scrubAndRemove(at: legacyURL)

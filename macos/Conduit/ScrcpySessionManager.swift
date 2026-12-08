@@ -286,13 +286,20 @@ final class ScrcpySessionManager {
     /// SIGUSR2). Returns false when the running scrcpy is not the patched bundled client.
     @discardableResult
     func rotateDisplay(_ key: ScrcpySessionKey, clockwise steps: Int) -> Bool {
-        guard supportsRuntimeRotation, steps != 0 else { return false }
+        guard supportsRuntimeRotation, let plan = RuntimeRotationPlan.plan(clockwise: steps) else { return false }
         guard let session = sessions[key], session.process.process.isRunning else { return false }
-        let signal = steps > 0 ? SIGUSR1 : SIGUSR2
-        let pid = session.process.pid
-        guard kill(pid, signal) == 0 else { return false }
-        for _ in 1..<abs(steps) {
-            _ = kill(pid, signal)
+        let signal = plan.direction == .clockwise ? SIGUSR1 : SIGUSR2
+        let proc = session.process
+        guard kill(proc.pid, signal) == 0 else { return false }
+        guard plan.count > 1 else { return true }
+        // F-35 (sender): identical pending signals coalesce, so later steps are spaced out
+        // (an awaited sleep, never blocking the main actor), and stop if scrcpy is gone.
+        Task { @MainActor in
+            for _ in 1..<plan.count {
+                try? await Task.sleep(for: RuntimeRotationPlan.spacing)
+                guard proc.exit.exitStatus == nil else { return }
+                _ = kill(proc.pid, signal)
+            }
         }
         return true
     }
@@ -343,6 +350,13 @@ final class ScrcpySessionManager {
         let cancelled = launching.removeValue(forKey: key) ?? false
         let recording = config.recordPath != nil
         sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge)
+        // F-56: scrcpy may have exited before this registration; its exit callback then found no
+        // session and did nothing, which left a zombie entry. Settle it now.
+        if proc.exit.exitStatus != nil {
+            exited(key, proc)
+            onChange?()
+            return
+        }
         // The display line may already have been scanned before the session was registered.
         if !cancelled, let info = proc.displayWatcher.display { displayReported(key, proc, info) }
         // A stop request arrived while spawning: honour it now.
@@ -408,10 +422,6 @@ final class ScrcpySessionManager {
         if sessions[key]?.process === proc { sessions[key] = nil }
         onChange?()
         return outcome
-    }
-
-    func stopAll() {
-        for key in Array(sessions.keys) + Array(launching.keys) { stop(key) }
     }
 
     /// Synchronous best effort: SIGTERM every child, SIGINT for recordings (scrcpy finalizes

@@ -79,7 +79,7 @@ final class AppCatalogStore {
     }
 
     private func loadIcons(for list: [AppInfo], client: ConduitClient, dir: URL?, token: UInt64) async {
-        let valid = list.filter { ScrcpyCommandBuilder.isValidPackage($0.package) }
+        let valid = list.filter { AndroidName.isValidPackage($0.package) }
         // Read and decode off the main actor (Task 12); only the dictionary merge runs here.
         let cached = await Self.readCached(valid, dir: dir)
         guard !Task.isCancelled, loads.isCurrent(token) else { return }
@@ -121,14 +121,13 @@ final class AppCatalogStore {
         guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
-        return base.appendingPathComponent("Conduit", isDirectory: true)
-            .appendingPathComponent("AppIcons", isDirectory: true)
+        return AppIconCache.root(appSupport: base)
             .appendingPathComponent(sanitizedDeviceName(device), isDirectory: true)
     }
 
     /// `nil` unless `package` passes the Android package grammar (no `/`, no `..`).
     nonisolated static func iconURL(package: String, in dir: URL) -> URL? {
-        guard ScrcpyCommandBuilder.isValidPackage(package) else { return nil }
+        guard AndroidName.isValidPackage(package) else { return nil }
         let url = dir.appendingPathComponent(package + ".png", isDirectory: false)
         guard url.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL else { return nil }
         return url

@@ -167,10 +167,6 @@ final class CameraController {
         }
     }
 
-    func switchLens() {
-        setFacing(facing.toggled)
-    }
-
     func setFacing(_ next: ScrcpyCameraFacing) {
         guard next != facing, !isRecordingLocked else { return }
         if let s = sensors, !(next == .front ? s.hasFront : s.hasBack) {

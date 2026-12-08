@@ -7,8 +7,8 @@ import ConduitHelpers
 @MainActor
 final class ScreenshotHandoffController {
     private enum Keys {
-        static let enabled = "screenshotHandoffEnabled"
-        static let autoCopy = "screenshotAutoCopyEnabled"
+        static let enabled = DefaultsKey.screenshotHandoff.rawValue
+        static let autoCopy = DefaultsKey.screenshotAutoCopy.rawValue
     }
 
     /// Cap for the full-resolution fetch; the protocol preview is only 64 KiB.
@@ -212,6 +212,7 @@ final class ScreenshotHandoffController {
                 _ = try await Task.detached(priority: .userInitiated) {
                     try await client.vfsDownloadFile(remotePath: screenshot.vfsPath, localPath: destination.path)
                 }.value
+                HandoffController.markDownloaded(destination)
                 guard let preview, preview === self?.panel else { return }
                 preview.showStatus("Saved to Desktop")
                 preview.setBusy(false)
@@ -251,6 +252,7 @@ final class ScreenshotHandoffController {
             _ = try await Task.detached(priority: .userInitiated) {
                 try await client.vfsDownloadFile(remotePath: screenshot.vfsPath, localPath: destination.path)
             }.value
+            HandoffController.markDownloaded(destination)
             NSWorkspace.shared.activateFileViewerSelecting([destination])
             return "Saved to Desktop"
         } catch {
@@ -259,29 +261,13 @@ final class ScreenshotHandoffController {
     }
 
     /// `~/Desktop/<unique name>`, adding " (2)", " (3)"… rather than overwriting an existing file.
+    /// Uses the handoff sanitiser and destination planner (F-58; audit 4.2 collapse).
     private static func desktopDestination(for name: String, mime: String) -> URL? {
         guard let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first else {
             return nil
         }
-        let fallbackExtension = mime == "image/jpeg" ? "jpg" : "png"
-        let lastComponent = URL(fileURLWithPath: name).lastPathComponent
-        var safeName = lastComponent
-        if safeName.isEmpty || safeName == "." || safeName == ".." || safeName.hasPrefix(".") {
-            safeName = "Screenshot.\(fallbackExtension)"
+        return HandoffDestination.unique(in: desktop, name: HandoffFileNames.screenshotName(name, mime: mime)) {
+            FileManager.default.fileExists(atPath: $0.path)
         }
-        let nsName = safeName as NSString
-        var base = nsName.deletingPathExtension
-        var ext = nsName.pathExtension
-        if base.isEmpty { base = "Screenshot" }
-        if ext.isEmpty { ext = fallbackExtension }
-        // Keep well under the 255-byte filesystem name limit even for long OEM names.
-        while base.utf8.count > 180 { base.removeLast() }
-        var candidate = desktop.appendingPathComponent("\(base).\(ext)")
-        var index = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = desktop.appendingPathComponent("\(base) (\(index)).\(ext)")
-            index += 1
-        }
-        return candidate
     }
 }

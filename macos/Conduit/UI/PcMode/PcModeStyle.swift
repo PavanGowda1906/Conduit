@@ -22,9 +22,6 @@ enum PcModeStyle {
     static let active = color(0xF4F4F6)
     static let onActive = color(0x111113)
 
-    static var nsSurfaceTaskbar: NSColor { nsColor(0x141417) }
-    static var nsContainer: NSColor { nsColor(0x18181B) }
-    static var nsOutline: NSColor { nsColor(0x2F2F35) }
     static var nsOnSurface: NSColor { nsColor(0xF4F4F6) }
     static var nsOnSurfaceVariant: NSColor { nsColor(0x9A9AA3) }
 

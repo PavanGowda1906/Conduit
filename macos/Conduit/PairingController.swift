@@ -10,12 +10,10 @@ final class PairingController: ObservableObject {
     @Published private(set) var isPairing = false
     @Published private(set) var pairedPeerId: String?
     @Published private(set) var pairedDeviceName: String?
-    @Published private(set) var lastSasCode: String?
     @Published private(set) var lastError: String?
     @Published private(set) var lastLanHost: String?
 
     var isPaired: Bool { pairedPeerId != nil }
-    var isQrPanelVisible: Bool { qrPanel.isVisible }
     var onChange: (() -> Void)?
     /// Fired the instant credentials are stored, before the tunnel reconnects. `remoteHost` is the
     /// phone's LAN address when pairing ran over the network (nil for USB-forwarded codes).
@@ -77,25 +75,19 @@ final class PairingController: ObservableObject {
         lastError = nil
         onChange?()
 
-        let hostName = ProcessInfo.processInfo.hostName.isEmpty ? "Mac" : ProcessInfo.processInfo.hostName
         let adbPath = TunnelModel.locateADB()
 
         let result: Result<(creds: PairedCredentials, lastLanHost: String?), Error> = await Task.detached(priority: .userInitiated) {
+            var forwardedPort: UInt16?
+            let outcome: Result<(creds: PairedCredentials, lastLanHost: String?), Error>
             do {
                 let parsed = try parsePairingUri(uri: trimmed)
-                var forwardedPort: UInt16?
-                if parsed.host == "127.0.0.1", let adbPath {
-                    if Self.runAdb(adbPath: adbPath, args: ["forward", "tcp:\(parsed.port)", "tcp:\(parsed.port)"]) {
-                        forwardedPort = parsed.port
-                    }
+                if parsed.host == "127.0.0.1", let adbPath,
+                   await Self.runAdb(adbPath: adbPath, args: ["forward", "tcp:\(parsed.port)", "tcp:\(parsed.port)"]) {
+                    forwardedPort = parsed.port
                 }
-                defer {
-                    if let port = forwardedPort, let adbPath {
-                        _ = Self.runAdb(adbPath: adbPath, args: ["forward", "--remove", "tcp:\(port)"])
-                    }
-                }
-
-                let creds = try await pairFromUri(uri: trimmed, hostName: hostName)
+                // F-60: `hostName` may do a blocking name lookup: never on the main actor.
+                let creds = try await pairFromUri(uri: trimmed, hostName: Self.pairingDeviceName())
                 let lanHost = parsed.host == "127.0.0.1" ? nil : parsed.host
                 try SessionSecretStore.save(
                     sessionKey: creds.sessionKey,
@@ -103,10 +95,14 @@ final class PairingController: ObservableObject {
                     deviceName: creds.deviceName,
                     lastLanHost: lanHost
                 )
-                return .success((creds, lanHost))
+                outcome = .success((creds, lanHost))
             } catch {
-                return .failure(error)
+                outcome = .failure(error)
             }
+            if let port = forwardedPort, let adbPath {
+                _ = await Self.runAdb(adbPath: adbPath, args: ["forward", "--remove", "tcp:\(port)"])
+            }
+            return outcome
         }.value
 
         isPairing = false
@@ -114,7 +110,6 @@ final class PairingController: ObservableObject {
         case .success(let outcome):
             pairedPeerId = outcome.creds.peerId
             pairedDeviceName = outcome.creds.deviceName
-            lastSasCode = outcome.creds.sasCode
             lastLanHost = outcome.lastLanHost
             lastError = nil
             finishPairing(peerId: outcome.creds.peerId, remoteHost: outcome.lastLanHost)
@@ -125,10 +120,6 @@ final class PairingController: ObservableObject {
             onChange?()
             return .failure(error)
         }
-    }
-
-    func focusQrPanel() {
-        qrPanel.bringToFront()
     }
 
     /// Opens the QR panel, or focuses it if a pairing window is already showing. When a phone is
@@ -182,11 +173,10 @@ final class PairingController: ObservableObject {
         lastError = nil
         onChange?()
 
-        let hostName = ProcessInfo.processInfo.hostName.isEmpty ? "Mac" : ProcessInfo.processInfo.hostName
         Task { [weak self] in
             guard let self else { return }
-            let options = await Task.detached(priority: .userInitiated) {
-                LanHostInspector.pairingInterfaceOptions()
+            let (options, hostName) = await Task.detached(priority: .userInitiated) {
+                (LanHostInspector.pairingInterfaceOptions(), Self.pairingDeviceName())
             }.value
             guard gen == self.qrGeneration, !self.qrCancelledByUser else { return }
 
@@ -253,7 +243,6 @@ final class PairingController: ObservableObject {
             isPairing = false
             pairedPeerId = res.peerId
             pairedDeviceName = res.deviceName
-            lastSasCode = res.sasCode
             lastLanHost = res.remoteHost
             lastError = nil
             if stillShown {
@@ -357,6 +346,11 @@ final class PairingController: ObservableObject {
             let err: Error? = await Task.detached(priority: .userInitiated) {
                 do {
                     try SessionSecretStore.unpair()
+                    // F-59: the phone's app icons go with its pairing.
+                    if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory,
+                                                                 in: .userDomainMask).first {
+                        AppIconCache.removeAll(appSupport: appSupport)
+                    }
                     return nil
                 } catch {
                     return error
@@ -368,7 +362,6 @@ final class PairingController: ObservableObject {
             } else {
                 self.pairedPeerId = nil
                 self.pairedDeviceName = nil
-                self.lastSasCode = nil
                 self.lastLanHost = nil
                 self.lastError = nil
             }
@@ -376,27 +369,15 @@ final class PairingController: ObservableObject {
         }
     }
 
-    nonisolated private static func runAdb(adbPath: String, args: [String]) -> Bool {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: adbPath)
-        proc.arguments = AdbTarget.shared.selector + args
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-        } catch {
-            return false
-        }
-        let deadline = Date().addingTimeInterval(3.0)
-        while proc.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-        if proc.isRunning {
-            proc.terminate()
-            return false
-        }
-        return proc.terminationStatus == 0
+    /// The name this Mac pairs under. `ProcessInfo.hostName` can block on a name lookup (F-60).
+    nonisolated private static func pairingDeviceName() -> String {
+        let name = ProcessInfo.processInfo.hostName
+        return name.isEmpty ? "Mac" : name
+    }
+
+    nonisolated private static func runAdb(adbPath: String, args: [String]) async -> Bool {
+        let out = await ProcessRunner.run(adbPath, AdbTarget.shared.selector + args, options: .init(timeout: 3))
+        return out?.succeeded ?? false
     }
 }
 

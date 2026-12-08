@@ -97,7 +97,6 @@ final class TunnelModel {
         }
     }
 
-    var usbStreamingBlocked: Bool { isWifiRoute && !usbAdbAttached }
 
     /// Live route badge, e.g. `USB · 2 ms` or `Wi-Fi · 4 ms`; nil when not connected.
     var routeBadge: String? {
@@ -202,6 +201,11 @@ final class TunnelModel {
 
     private var routeHold = false
 
+    /// R-06: the Mac woke; see `ConduitClient.probeNow`.
+    func probeNow() {
+        client?.probeNow()
+    }
+
     func disconnect() {
         autoConnectTask?.cancel()
         autoConnectTask = nil
@@ -255,10 +259,6 @@ final class TunnelModel {
             self.autoConnectTask = nil
             self.connect()
         }
-    }
-
-    func reconnectAfterPairing() {
-        connectAfterPairing(lanHost: nil, grace: .zero)
     }
 
     func ping() {
@@ -471,7 +471,7 @@ final class TunnelModel {
 
     // MARK: Transport mode persistence
 
-    private static let modePrefKey = "conduit.transportMode"
+    private static let modePrefKey = DefaultsKey.transportMode.rawValue
 
     private static func loadSavedTransportMode() -> TransportMode {
         switch UserDefaults.standard.string(forKey: modePrefKey) {

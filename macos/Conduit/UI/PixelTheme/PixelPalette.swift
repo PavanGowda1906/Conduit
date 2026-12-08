@@ -109,7 +109,6 @@ public struct PixelPalette: Equatable, Sendable {
     public let onErrorContainer: Color
 
     public static let pixelBlueDark = PixelPalette.forPreset(.pixelBlue, isDark: true)
-    public static let pixelBlueLight = PixelPalette.forPreset(.pixelBlue, isDark: false)
 
     public static func forPreset(_ preset: MonetSeedPreset, isDark: Bool) -> PixelPalette {
         if preset == .pixelBlue && isDark {

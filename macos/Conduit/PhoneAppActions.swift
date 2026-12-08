@@ -59,7 +59,7 @@ enum PhoneAppActions {
         if r.timedOut { throw ActionError.phone("The phone did not answer in time") }
         if let reason = PhoneAppCommands.failureReason(r.output) { throw ActionError.phone(reason) }
         let lines = r.output.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-        if checkRefusal, let refused = lines.first(where: { $0.hasPrefix("Error") || $0.contains("Exception") }) {
+        if checkRefusal, let refused = PhoneShellOutput.refusal(in: r.output) {
             throw ActionError.phone(String(refused.prefix(160)))
         }
         guard r.status == 0 else {

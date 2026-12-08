@@ -75,13 +75,13 @@ public final class PixelThemeStore: ObservableObject {
     public static let shared = PixelThemeStore()
 
     private enum Keys {
-        static let legacyPreset = "pixelMonetPreset"
-        static let legacyDynamicMedia = "pixelDynamicFromNowPlaying"
-        static let appearance = "pixelAppearancePreference"
-        static let staticTheme = "pixelThemeStatic"
-        static let dynamicSource = "pixelThemeDynamicSource"
-        static let accent = "pixelThemeAccent"
-        static let phoneTones = "pixelThemeLastPhoneTones"
+        static let legacyPreset = DefaultsKey.themeLegacyPreset.rawValue
+        static let legacyDynamicMedia = DefaultsKey.themeLegacyDynamicMedia.rawValue
+        static let appearance = DefaultsKey.themeAppearance.rawValue
+        static let staticTheme = DefaultsKey.themeStatic.rawValue
+        static let dynamicSource = DefaultsKey.themeDynamicSource.rawValue
+        static let accent = DefaultsKey.themeAccent.rawValue
+        static let phoneTones = DefaultsKey.themePhoneTones.rawValue
     }
 
     private let defaults = UserDefaults.standard

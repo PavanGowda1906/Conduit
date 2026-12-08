@@ -59,6 +59,8 @@ enum Behavior {
     SwapBeforeOk,
     /// Holds a different key: every proof fails (BadProof).
     WrongKey,
+    /// Answers `sys.hello`, then nothing (a socket the phone dropped while the Mac slept).
+    SilentAfterHello,
 }
 
 async fn serve(mut s: TcpStream, model: &'static str, phone: Arc<Phone>, behavior: Behavior) {
@@ -99,7 +101,10 @@ async fn serve(mut s: TcpStream, model: &'static str, phone: Arc<Phone>, behavio
             } => f,
         };
         let Some(f) = f else { return };
+        let silent = behavior == Behavior::SilentAfterHello;
         let reply = match f.kind {
+            _ if silent && !(f.kind == FrameKind::RpcRequest
+                && RpcRequest::from_frame(&f).is_ok_and(|r| r.method == "sys.hello")) => None,
             FrameKind::Ping => Some(Frame::pong(f.stream_id)),
             FrameKind::RpcRequest => {
                 let Ok(req) = RpcRequest::from_frame(&f) else { return };
@@ -559,4 +564,54 @@ async fn a_usb_session_starting_unplugged_ends_at_once() {
     assert!(phone.sessions.load(Ordering::SeqCst) >= 1, "the USB session was reached");
     assert_ne!(h.state(), ConnectionState::Active, "an unplugged USB session ended at once");
     h.disconnect();
+}
+
+/// R-06: after a wake, a session that no longer answers ends within the probe deadline instead
+/// of waiting out the normal ping timeout.
+#[tokio::test]
+async fn a_wake_probe_ends_a_dead_session_quickly() {
+    let phone = Arc::new(Phone::default());
+    let lan_port = listen("LAN-Node", Arc::clone(&phone), Arc::new(AtomicBool::new(true)), Behavior::SilentAfterHello).await;
+    let mut cfg = TransportConfig::new(1, SECRET.to_vec());
+    cfg.mode = TransportMode::WifiOnly;
+    cfg.lan_endpoints = vec![LanEndpoint::new(LOCAL, lan_port).expect("ep")];
+    // The normal liveness check would take 60 s here.
+    cfg.ping_interval = Duration::from_secs(30);
+    cfg.ping_timeout = Duration::from_secs(60);
+    let h = TransportHandle::spawn(cfg, Arc::new(CountingHooks::default()));
+    h.connect();
+    wait_route(&h, lan(lan_port), Duration::from_secs(3)).await;
+    let mut st = h.subscribe_session();
+    // The hello answer is the last frame this phone sends; probe after it.
+    tokio::time::timeout(Duration::from_secs(3), st.wait_for(|s| s.peer.is_some()))
+        .await
+        .expect("hello answered")
+        .expect("watch");
+    let epoch = h.session_epoch();
+    let t = std::time::Instant::now();
+    h.probe_now();
+    // The session ends (a reconnect then starts a new one, with a new number).
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        st.wait_for(|s| s.state != ConnectionState::Active || s.epoch != epoch),
+    )
+    .await
+    .expect("the dead session ended after the probe")
+    .expect("watch");
+    assert!(t.elapsed() >= conduit_transport::PROBE_TIMEOUT - Duration::from_millis(100));
+    h.disconnect();
+}
+
+/// R-06: a probe on a healthy session changes nothing.
+#[tokio::test]
+async fn a_wake_probe_keeps_a_live_session() {
+    let r = rig(UsbPresence::Absent, true, |c| c.mode = TransportMode::WifiOnly).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    let epoch = r.h.session_epoch();
+    r.h.probe_now();
+    tokio::time::sleep(conduit_transport::PROBE_TIMEOUT + Duration::from_millis(500)).await;
+    assert_eq!(r.h.state(), ConnectionState::Active);
+    assert_eq!(r.h.session_epoch(), epoch, "same session");
+    r.h.disconnect();
 }

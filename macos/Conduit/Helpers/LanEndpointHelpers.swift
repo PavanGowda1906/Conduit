@@ -85,9 +85,9 @@ public enum LanEndpointHelpers {
     /// Builds prioritized, deduplicated, allowlist-validated candidate LAN endpoints:
     /// 1. Verified Bonjour/mDNS resolved endpoints (IPv4 preferred before IPv6)
     /// 2. Persisted `lastKnownHost`
-    /// 3. Current Wi-Fi default gateway IPv4 ONLY when paired and no Bonjour peer answered.
+    /// 3. Current Wi-Fi default gateway IPv4 whenever paired (the hotspot case).
     /// Bonjour answers, then the addresses the phone reported over the authenticated session
-    /// (`sys.lan`), then the last host that worked, then (only without Bonjour) the Wi-Fi
+    /// (`sys.lan`), then the last host that worked, then always the Wi-Fi
     /// gateway. Every entry is validated and deduplicated; each is only a dial candidate that
     /// still has to pass the paired handshake.
     public static func buildCandidates(
@@ -131,7 +131,10 @@ public enum LanEndpointHelpers {
             appendIfValid(lastKnownHost, defaultPort)
         }
 
-        if validBonjour.isEmpty, let wifiGatewayHost {
+        // The Wi-Fi gateway (the phone when this Mac is on its hotspot) is always a candidate,
+        // even when Bonjour answered: mDNS often goes quiet on Android hotspots (HANDOFF 5.1).
+        // It is on a connected subnet by definition, so `dialableCandidates` keeps it (F-19).
+        if let wifiGatewayHost {
             appendIfValid(wifiGatewayHost, defaultPort)
         }
 

@@ -35,6 +35,15 @@ public struct DesktopDisplayPlan: Equatable, Sendable {
 }
 
 public enum DesktopDisplayPlanner {
+    /// R-35: after a monitor unplug, rearrange or resolution change the session is kept only when
+    /// planning again for the screens as they are now gives the same virtual display (size and
+    /// density). Window placement alone (a Dock or menu-bar change) does not end the session.
+    public static func stillMatches(sessionPlan: DesktopDisplayPlan?, replanned: DesktopDisplayPlan?) -> Bool {
+        guard let sessionPlan, let replanned else { return false }
+        return sessionPlan.width == replanned.width && sessionPlan.height == replanned.height
+            && sessionPlan.dpi == replanned.dpi
+    }
+
     public static let taskbarHeight: CGFloat = 48
     /// Title bar of a `windowed` scrcpy window.
     public static let titleBarHeight: CGFloat = 28

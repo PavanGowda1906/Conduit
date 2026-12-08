@@ -34,7 +34,7 @@ final class ClipboardController {
         }
     }
 
-    private enum Keys { static let autoSync = "clipboardAutoSync" }
+    private enum Keys { static let autoSync = DefaultsKey.clipboardAutoSync.rawValue }
 
     private let defaults = UserDefaults.standard
     private let pasteboard = NSPasteboard.general

@@ -8,7 +8,7 @@ import Foundation
 /// at most `maxCount`. Saved in UserDefaults under `defaultsKey` as a JSON array of strings.
 public struct PinnedApps: Equatable, Sendable {
     public static let maxCount = 12
-    public static let defaultsKey = "conduit.pcMode.pinnedPackages"
+    public static let defaultsKey = DefaultsKey.pcModePinnedPackages.rawValue
 
     public private(set) var packages: [String]
 

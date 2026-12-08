@@ -14,7 +14,6 @@ final class PhoneBatteryModel: ObservableObject {
 final class PhoneMediaModel: ObservableObject {
     @Published fileprivate(set) var media: MediaInfo?
 
-    var hasMedia: Bool { media?.available == true }
     var isPlaying: Bool { media?.isPlaying == true }
 }
 
@@ -185,16 +184,6 @@ final class TelemetryStore {
 
     // MARK: Menu text
 
-    var batteryLine: String {
-        guard let b = battery else { return "Phone battery: —" }
-        var line = "Phone battery: \(b.levelPct)%"
-        if b.isCharging {
-            let source = Self.chargeSourceLabel(b.chargeSource)
-            line += source.isEmpty ? " (charging)" : " (charging, \(source))"
-        }
-        return line
-    }
-
     static func chargeSourceLabel(_ source: ChargeSource) -> String {
         switch source {
         case .wireless: return "wireless"
@@ -204,12 +193,6 @@ final class TelemetryStore {
         }
     }
 
-    var nowPlayingLine: String {
-        guard let m = media, m.available, !m.title.isEmpty else { return "Now Playing: nothing" }
-        return m.artist.isEmpty ? "Now Playing: \(m.title)" : "Now Playing: \(m.title) — \(m.artist)"
-    }
-
-    var hasMedia: Bool { media?.available == true }
     var isPlaying: Bool { media?.isPlaying == true }
     var canNext: Bool { media?.canNext == true }
     var canPrev: Bool { media?.canPrev == true }

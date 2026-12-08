@@ -26,7 +26,7 @@ public enum ShortcutAssignment: Equatable, Sendable {
 /// `didChange` fires after every change, once the new bindings are readable.
 @MainActor
 public final class ShortcutStore: ObservableObject {
-    public static let defaultsKey = "conduit.shortcuts.v1"
+    public static let defaultsKey = DefaultsKey.shortcuts.rawValue
 
     @Published public private(set) var overrides: [ShortcutAction: ShortcutOverride] = [:]
     /// Fires after each change (`objectWillChange` fires before it).

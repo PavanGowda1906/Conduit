@@ -1,3 +1,4 @@
+import ConduitHelpers
 import Foundation
 
 /// Opens an Android app's launcher activity with `adb shell monkey`.
@@ -18,37 +19,21 @@ enum PhoneAppLauncher {
         }
     }
 
+    /// The one package grammar (`AndroidName`, audit 4.2 collapse).
     static func isValidPackage(_ name: String) -> Bool {
-        guard !name.isEmpty, name.utf8.count <= 255 else { return false }
-        let segments = name.split(separator: ".", omittingEmptySubsequences: false)
-        guard segments.count >= 2 else { return false }
-        return segments.allSatisfy { seg in
-            guard let first = seg.unicodeScalars.first, first.isASCII, first.properties.isAlphabetic else { return false }
-            return seg.unicodeScalars.allSatisfy { $0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0) || $0 == "_") }
-        }
+        AndroidName.isValidPackage(name)
     }
 
-    /// Runs off the main thread; never blocks the caller's actor.
-    static func launch(package: String, adbPath: String?) async throws {
+    /// Runs through the shared runner: never blocks the caller's actor, and a phone that never
+    /// answers ends after `timeout` instead of holding the task forever (F-60).
+    static func launch(package: String, adbPath: String?, timeout: TimeInterval = 15) async throws {
         guard isValidPackage(package) else { throw LaunchError.invalidPackage }
         guard let adbPath else { throw LaunchError.adbNotFound }
-        let status: Int32 = try await withCheckedThrowingContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: adbPath)
-                p.arguments = AdbTarget.shared.streamingSelector + ["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"]
-                p.standardInput = FileHandle.nullDevice
-                p.standardOutput = FileHandle.nullDevice
-                p.standardError = FileHandle.nullDevice
-                p.terminationHandler = { cont.resume(returning: $0.terminationStatus) }
-                do {
-                    try p.run()
-                } catch {
-                    p.terminationHandler = nil
-                    cont.resume(throwing: error)
-                }
-            }
+        let args = AdbTarget.shared.streamingSelector
+            + ["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"]
+        guard let out = await ProcessRunner.run(adbPath, args, options: .init(timeout: timeout)) else {
+            throw LaunchError.failed(-1)
         }
-        guard status == 0 else { throw LaunchError.failed(status) }
+        guard out.succeeded else { throw LaunchError.failed(out.timedOut ? -1 : out.status) }
     }
 }

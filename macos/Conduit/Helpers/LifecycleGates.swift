@@ -162,3 +162,26 @@ public enum QrPairingPolicy {
         resultGeneration == currentGeneration && !cancelledByUser
     }
 }
+
+/// What the app does around a Mac sleep (R-06). The transport's own ping timer may not advance
+/// while the Mac sleeps, so nothing would notice a socket the phone dropped meanwhile.
+public enum SleepWakePolicy {
+    public enum Event: Sendable { case willSleep, didWake }
+
+    public enum Action: Equatable, Sendable {
+        /// End PC Mode while the phone is still reachable, so its display and settings are
+        /// restored now instead of failing after the wake.
+        case stopPcMode
+        /// Ask the tunnel to prove its session with a short deadline (and retry a reconnect now).
+        case probeTunnel
+        /// Look for the phone again: the Mac may have woken on another network.
+        case refreshDiscovery
+    }
+
+    public static func actions(for event: Event, pcModeActive: Bool) -> [Action] {
+        switch event {
+        case .willSleep: return pcModeActive ? [.stopPcMode] : []
+        case .didWake: return [.probeTunnel, .refreshDiscovery]
+        }
+    }
+}

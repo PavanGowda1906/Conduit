@@ -44,7 +44,7 @@ public struct CameraRecordingSettings: Codable, Equatable, Sendable {
 
 /// Reads and writes `CameraRecordingSettings` in UserDefaults.
 public struct CameraRecordingStore {
-    public static let defaultsKey = "conduit.cameraRecording.v1"
+    public static let defaultsKey = DefaultsKey.cameraRecording.rawValue
 
     private let defaults: UserDefaults
     private let key: String

@@ -29,7 +29,7 @@ struct LanEndpointHelpersTests {
         #expect(!LanEndpointHelpers.matchesPairedTxtRecord(["v": "2", "id": "deadbeefcafebabe0123456789abcdef"], pairedPeerId: "deadbeefcafebabe0123456789abcdef"))
     }
 
-    @Test func hotspotGatewayUsedOnlyWhenPairedAndNoBonjourAnswered() {
+    @Test func hotspotGatewayIsAlwaysACandidateWhenPaired() {
         // Unpaired -> empty even with gateway & lastKnown.
         #expect(
             LanEndpointHelpers.buildCandidates(
@@ -40,7 +40,8 @@ struct LanEndpointHelpersTests {
             ).isEmpty
         )
 
-        // Paired + Bonjour answered -> Bonjour (IPv4 first), plus lastKnown, NOT gateway.
+        // Paired + Bonjour answered -> Bonjour (IPv4 first), lastKnown, then the gateway too
+        // (mDNS goes quiet on Android hotspots; the app appended it anyway before F-19 moved it here).
         let withBonjour = LanEndpointHelpers.buildCandidates(
             isPaired: true,
             bonjourEndpoints: [
@@ -54,6 +55,7 @@ struct LanEndpointHelpersTests {
             .init(host: "192.168.1.42", port: 27777),
             .init(host: "fe80::1", port: 27777),
             .init(host: "192.168.1.50", port: 27777),
+            .init(host: "192.168.43.1", port: 27777),
         ])
 
         // Paired + no Bonjour answered (e.g. Android Mobile Hotspot) -> lastKnown + gateway!
@@ -105,7 +107,7 @@ struct LanEndpointHelpersTests {
             .init(host: "192.168.1.1", port: 27777),
         ])
 
-        // Order with Bonjour: Bonjour, reported (deduplicated), last host; no gateway.
+        // Order with Bonjour: Bonjour, reported (deduplicated), last host, gateway.
         let mixed = LanEndpointHelpers.buildCandidates(
             isPaired: true,
             bonjourEndpoints: [.init(host: "192.168.1.42", port: 27777)],
@@ -117,6 +119,7 @@ struct LanEndpointHelpersTests {
             .init(host: "192.168.1.42", port: 27777),
             .init(host: "10.0.0.7", port: 27778),
             .init(host: "192.168.1.50", port: 27777),
+            .init(host: "192.168.1.1", port: 27777),
         ])
 
         // Public, loopback, CGNAT and port-0 reports are dropped; nothing at all when unpaired.
@@ -138,6 +141,22 @@ struct LanEndpointHelpersTests {
             lastKnownHost: nil,
             wifiGatewayHost: nil
         ).isEmpty)
+    }
+
+    /// F-19 (scoped): off-subnet stale addresses are dropped, the hotspot gateway is kept.
+    @Test func dialingKeepsTheGatewayAndDropsOffSubnetAddresses() {
+        let candidates = LanEndpointHelpers.buildCandidates(
+            isPaired: true,
+            bonjourEndpoints: [.init(host: "192.168.43.20", port: 27777)],
+            reportedEndpoints: [.init(host: "10.9.9.9", port: 27777)],
+            lastKnownHost: "172.16.99.9",
+            wifiGatewayHost: "192.168.43.1"
+        )
+        let subnets = [LanEndpointHelpers.LocalSubnet(name: "en0", ip: "192.168.43.198", netmask: "255.255.255.0")]
+        #expect(LanEndpointHelpers.dialableCandidates(candidates, subnets: subnets) == [
+            .init(host: "192.168.43.20", port: 27777),
+            .init(host: "192.168.43.1", port: 27777),
+        ])
     }
 
     @Test func phoneHotspotLinkIsTheMacsWifiGateway() {

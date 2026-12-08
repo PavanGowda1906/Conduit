@@ -126,6 +126,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var floatingAlertsItem = makeItem("Floating Alerts", #selector(toggleFloatingAlerts))
     private lazy var hideSensitiveItem = makeItem("Hide Sensitive Apps", #selector(toggleHideSensitive))
 
+    /// R-06: explicit sleep and wake handling (see `SleepWakePolicy`).
+    private func observeSleepAndWake() {
+        let center = NSWorkspace.shared.notificationCenter
+        for (name, event) in [(NSWorkspace.willSleepNotification, SleepWakePolicy.Event.willSleep),
+                              (NSWorkspace.didWakeNotification, SleepWakePolicy.Event.didWake)] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handle(event) }
+            }
+        }
+    }
+
+    private func handle(_ event: SleepWakePolicy.Event) {
+        for action in SleepWakePolicy.actions(for: event, pcModeActive: pcMode.isActive) {
+            switch action {
+            case .stopPcMode: pcMode.stop()
+            case .probeTunnel: model.probeNow()
+            case .refreshDiscovery: lanDiscovery.refreshMetadataAndPush()
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         PixelFonts.registerIfNeeded()
         setupMainMenu()
@@ -179,6 +200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         screenshotHandoffItem.toolTip = "Shows a floating preview when you take a photo or screenshot on the phone."
         screenshotAutoCopyItem.toolTip = "Copies each new phone photo or screenshot to the Mac clipboard automatically."
         cameraRecordItem.toolTip = "Records the phone camera to a file on this Mac (Mirror & Camera sets the folder, format and audio)."
+
+        observeSleepAndWake()
 
         model.onChange = { [weak self] in
             guard let self else { return }

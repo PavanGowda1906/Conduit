@@ -7,7 +7,7 @@ import ConduitHelpers
 /// `PcModeController`, off the main actor.
 @MainActor
 final class PcModeTilingController {
-    static let autoTileKey = "conduit.pcMode.autoTile"
+    static let autoTileKey = DefaultsKey.pcModeAutoTile.rawValue
     /// How long a taskbar focus counts before a poll confirms it.
     private static let pendingFocusLifetime: TimeInterval = 3
 
@@ -145,6 +145,11 @@ final class PcModeTilingController {
 
     /// The taskbar focused `taskId`: it takes the master slot of the next layout until a poll
     /// reports the phone's focus.
+    /// The window as a raise should send it (R-38): at the pending tile target when there is one.
+    func raising(_ window: PhoneTask) -> PhoneTask {
+        tracker.raising(window)
+    }
+
     func noteFocused(taskId: Int) {
         pendingFocus = (taskId, Date().addingTimeInterval(Self.pendingFocusLifetime))
     }

@@ -13,7 +13,7 @@ import ConduitScrcpy
 @MainActor
 final class PcModeController {
     static let windowTitle = ConduitWindowTitle.pcMode
-    static let settingsKey = "conduit.pcMode.options"
+    static let settingsKey = DefaultsKey.pcModeOptions.rawValue
     /// H.264: scrcpy decodes in software on the Mac, and H.264 costs far less CPU than H.265 at
     /// desktop sizes. The Wi-Fi bridge caps this at 8 Mbit/s.
     static let codec = ScrcpyVideoCodec.h264
@@ -46,7 +46,7 @@ final class PcModeController {
 
     private let scrcpy: ScrcpySessionManager
     private let tasks = PhoneTaskClient()
-    private let freeform = FreeformSettingsGuard()
+    private let freeform = FreeformSettingsGuard.shared
     private var serial: String?
     /// The running session's display id (also known while stopping).
     private var lastDisplayId: Int?
@@ -79,7 +79,8 @@ final class PcModeController {
 
     /// Quick Settings' Screen Off: the phone's own display is powered off while PC Mode runs. Set
     /// as soon as it is asked for; a failed request puts it back.
-    private(set) var isScreenOff = false
+    /// Shared with the Mirror shortcut (R-33): one flag, one journal.
+    var isScreenOff: Bool { PhoneScreenPower.shared.isOff }
     /// Largest screenshot Conduit takes from the phone (the clipboard's own cap).
     nonisolated static let maxScreenshotBytes = 16 * 1024 * 1024
 
@@ -367,11 +368,10 @@ final class PcModeController {
             completion?(nil)
             return
         }
-        isScreenOff = on
+        PhoneScreenPower.shared.isOff = on
         screenOffRequest += 1
         let request = screenOffRequest
         onChange?()
-        let freeform = self.freeform
         screenOffQueue.enqueue { [weak self] in
             // A stop that came first has already put the display back; do not turn it off again.
             guard let running = self?.phase.display, running.displayId == display else {
@@ -380,18 +380,12 @@ final class PcModeController {
             }
             var failure: String?
             do {
-                if on {
-                    try await freeform.markDisplayPoweredOff(serial: serial)
-                    _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerOff)
-                } else {
-                    try await freeform.powerOnDisplay(serial: serial)
-                    try await freeform.clearDisplayPoweredOff(serial: serial)
-                }
+                try await PhoneScreenPower.apply(off: on, serial: serial)
             } catch {
                 failure = "\(on ? "Could not turn the phone screen off" : "Could not turn the phone screen on"): \(error.localizedDescription)"
             }
             if let failure, let self, self.phase.display?.displayId == display {
-                if request == self.screenOffRequest { self.isScreenOff = !on }
+                if request == self.screenOffRequest { PhoneScreenPower.shared.isOff = !on }
                 self.lastError = failure
                 self.actionErrorShown = true
                 self.onChange?()
@@ -492,6 +486,18 @@ final class PcModeController {
                                           backingScale: screen.backingScaleFactor),
             primaryScreenHeight: primary.frame.height
         )
+    }
+
+    /// R-35: the screens still give the plan this session was started with.
+    func screenLayoutStillMatchesPlan() -> Bool {
+        DesktopDisplayPlanner.stillMatches(sessionPlan: plan, replanned: previewPlan())
+    }
+
+    /// Ends the session with a message for the PC Mode card (R-35).
+    func stop(reason: String) {
+        lastError = reason
+        onChange?()
+        stop()
     }
 
     func chosenScreen() -> NSScreen? {
@@ -623,7 +629,8 @@ final class PcModeController {
             plan = nil
             pollErrorShown = false
             actionErrorShown = false
-            isScreenOff = false
+            // The session's restore turned the display back on (journal), whoever turned it off.
+            PhoneScreenPower.shared.isOff = false
             desktopReady = false
             desktopUnhealthyPolls = 0
             lastDesktopRepair = nil
@@ -662,7 +669,9 @@ final class PcModeController {
                     failures += 1
                     if failures == 3 { self.pollFailed(error) }
                 }
-                try? await Task.sleep(for: self.nextPollDelay(interval))
+                // R-40: back off while the phone does not answer; a cancelled sleep ends the loop.
+                let delay = failures == 0 ? self.nextPollDelay(interval) : PollBackoff.delay(after: failures, interval: interval)
+                do { try await Task.sleep(for: delay) } catch { return }
             }
         }
     }
@@ -748,37 +757,12 @@ final class PcModeController {
 }
 
 /// `screencapture -x -c -o -l <window id>`: one window, no sound, no shadow, written to the
-/// clipboard only (`-c`, nothing on disk). Runs off the main actor with a timeout; the arguments
-/// are constants plus a window number.
+/// clipboard only (`-c`, nothing on disk). Runs through the shared runner with a timeout; the
+/// arguments are constants plus a window number.
 private enum MacWindowCapture {
     static func copyToPasteboard(windowID: UInt32, timeout: TimeInterval = 5) async -> Bool {
-        await Task.detached(priority: .userInitiated) {
-            runBlocking(windowID: windowID, timeout: timeout)
-        }.value
-    }
-
-    /// Blocks the calling (background) thread until screencapture exits or times out.
-    private static func runBlocking(windowID: UInt32, timeout: TimeInterval) -> Bool {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        proc.arguments = ["-x", "-c", "-o", "-l", String(windowID)]
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-        } catch {
-            return false
-        }
-        let deadline = Date().addingTimeInterval(timeout)
-        while proc.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-        if proc.isRunning {
-            proc.terminate()
-            proc.waitUntilExit()
-            return false
-        }
-        return proc.terminationStatus == 0
+        let out = await ProcessRunner.run("/usr/sbin/screencapture", ["-x", "-c", "-o", "-l", String(windowID)],
+                                          options: .init(timeout: timeout))
+        return out?.succeeded ?? false
     }
 }

@@ -184,6 +184,12 @@ public struct TileTracker: Equatable, Sendable {
 
     public func state(of taskId: Int) -> State? { entries[taskId] }
 
+    /// `window` with the bounds the tiler last sent for it, when it tracks one (R-38): a raise
+    /// that lands between a tile resize and the next poll must not put the old bounds back.
+    public func raising(_ window: PhoneTask) -> PhoneTask {
+        target(of: window.taskId).map(window.withBounds) ?? window
+    }
+
     /// Where the last batch put `taskId`, while it is tracked.
     public func target(of taskId: Int) -> PixelRect? {
         switch entries[taskId] {

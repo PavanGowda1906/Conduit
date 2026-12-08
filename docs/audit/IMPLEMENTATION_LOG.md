@@ -406,3 +406,37 @@ Gate attempts: 1 (fresh universal `scripts/build-rust-ffi.sh`). Diff: 70 files, 
 | Rust tests | 421 (+17) plus 6 `rtt_probe` example tests |
 | `libconduit_ffi.a` | 80,955,856 B (-1,006,080) |
 | Other gates | Swift 294 + 84, Android 431, APK 4,324,935 B, `ShellContext` 0 |
+
+### Batch 8: macOS lifecycles and cleanup
+
+Gate attempts: 1 (fresh universal FFI build; Batch 8 adds the `probe_now` FFI method). Diff: 71 files,
++1276 / -508, plus the R-35 loosening below.
+
+| Item | Change | Tests |
+|---|---|---|
+| F-19 (scoped) | The Wi-Fi gateway is always a candidate inside `buildCandidates` (hotspot kept); off-subnet addresses still dropped; dead branch and the controller's extra append removed. No approval prompt | `LanEndpointHelpers` test |
+| F-22 (Mac side) | Pairing save deletes and re-adds the Keychain item, so an "Always Allow" granted to `/usr/bin/security` does not survive a re-pair; `rtt_probe` warns to choose "Allow" (Batch 7) | none (tests may not touch the Keychain) |
+| F-56 | A scrcpy process that exits before registration is settled at once | build |
+| F-57 | Per-transfer counter instead of a shared flag; load generation; paging capped at 100k entries | tests |
+| F-58 | Screenshot Save uses the sanitiser and `HandoffDestination` planner, forces an image extension, sets quarantine; longer Open denylist | tests |
+| F-59 | Honest file-keychain accessibility comment; app-icon cache deleted on unpair | test |
+| F-60 | `hostName` lookup off the main actor; no blocking sleeps; app launcher has a timeout | `ProcessRunner` tests |
+| F-35 (sender) | Rotation reduced to the fewest quarter turns, steps spaced 150 ms with an awaited sleep (identical pending signals coalesce in the kernel) | test |
+| R-06 | Rust `probe_now` (2 s ping deadline that also ends a backoff wait), FFI `probe_now`; on sleep PC Mode stops, on wake the tunnel is probed and discovery refreshed | Rust + Swift tests |
+| R-33 | One `PhoneScreenPower` owner and one journal for both the shortcut and PC Mode | build |
+| R-35 | PC Mode re-plans when screens change and stops with a message if the virtual display (width, height, dpi) no longer matches. Lead change before commit: the comparison was narrowed from the whole plan to the display geometry, so a Dock or menu-bar change alone does not end the session | `screenChangesEnd...`, `dockChangeAloneKeepsTheSession` |
+| R-37 | Dead resize coalescing removed | build |
+| R-38 | Focus re-sends the tiler's pending target, not stale polled bounds | test |
+| R-40 | Poll loops back off after failure; tray readers ordered; cancelling a poll terminates its child | tests |
+| R-46 | `DefaultsKey` registry (no key renamed); recovery journal moved to an atomically written 0600 file with a one-time migration | tests |
+| 4.2 | One `ProcessRunner` (terminationHandler + continuation + timeout) replaces the four spawn loops; one refusal-line check and one display power-on fallback; listed dead code cut (re-grepped after the Activity/Transfer commits). Partial: two package-name grammars remain because ConduitScrcpy cannot depend on ConduitHelpers. `AdbDeviceList.androidUsbSerials` kept (test-only now; CLAUDE.md rule 3 corrected in Batch 12) | tests |
+
+| Measure | Value |
+|---|---|
+| Rust tests | 423 (+2) |
+| Swift tests | 319 Swift Testing (+25) + 84 XCTest |
+| `libconduit_ffi.a` | 80,988,536 B |
+| Other gates | Android 431, APK 4,324,935 B, `ShellContext` 0 |
+
+Not verified on the Mac (no GUI launches in this goal): sleep/wake, PC Mode re-plan, rotation spacing, the
+Keychain re-add prompt behaviour.

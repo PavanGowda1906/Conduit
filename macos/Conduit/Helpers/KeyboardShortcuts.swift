@@ -101,7 +101,6 @@ public enum KeyCode {
     public static let delete: UInt32 = 0x33
     public static let escape: UInt32 = 0x35
     public static let forwardDelete: UInt32 = 0x75
-    public static let grave: UInt32 = 0x32
     public static let leftArrow: UInt32 = 0x7B
     public static let rightArrow: UInt32 = 0x7C
     public static let downArrow: UInt32 = 0x7D

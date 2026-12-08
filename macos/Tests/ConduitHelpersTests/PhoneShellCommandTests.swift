@@ -142,3 +142,14 @@ import Testing
         }
     }
 }
+
+/// Audit 4.2: the one refusal-line check shared by every adb shell caller.
+@Suite struct PhoneShellOutputTests {
+    @Test func findsTheFirstRefusalLine() {
+        #expect(PhoneShellOutput.refusal(in: "ok\nError: no such display\n") == "Error: no such display")
+        #expect(PhoneShellOutput.refusal(in: "Unknown command: power-reset") == "Unknown command: power-reset")
+        #expect(PhoneShellOutput.refusal(in: "  java.lang.SecurityException: denied") == "java.lang.SecurityException: denied")
+        #expect(PhoneShellOutput.refusal(in: "Success\n") == nil)
+        #expect(PhoneShellOutput.refusal(in: "") == nil)
+    }
+}

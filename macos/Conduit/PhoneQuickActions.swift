@@ -17,8 +17,11 @@ final class PhoneQuickActions {
     private let queue = SerialTaskQueue()
     private var screenshotInFlight = false
 
-    /// The phone's own screen was powered off from a shortcut.
-    private(set) var isScreenOff = false
+    /// The phone's own screen is off (shared with PC Mode, R-33).
+    private var isScreenOff: Bool {
+        get { PhoneScreenPower.shared.isOff }
+        set { PhoneScreenPower.shared.isOff = newValue }
+    }
     /// Turned off while mirroring: it comes back on when the mirror stops.
     private var screenOffWithMirror = false
 
@@ -96,8 +99,9 @@ final class PhoneQuickActions {
         run(failure, onFailure: { [weak self] in
             // A refused change leaves the screen as it was.
             self?.isScreenOff = screenOn
-        }) { tasks, serial in
-            try await tasks.setMainDisplayPower(serial: serial, on: screenOn)
+        }) { _, serial in
+            // Journaled like PC Mode's Screen Off, so a crash still gets the display back (R-33).
+            try await PhoneScreenPower.apply(off: !screenOn, serial: serial)
             guard announce else { return nil }
             return screenOn ? Message(icon: "smartphone", title: "Phone screen on")
                 : Message(icon: "mobile_off", title: "Phone screen off", detail: "Mirroring keeps streaming. Press the shortcut again to turn it back on.")
@@ -106,16 +110,11 @@ final class PhoneQuickActions {
 
     /// App termination: turns a screen this class switched off back on, best effort within about
     /// two seconds, blocking the calling thread (as PC Mode's restore does).
+    /// The journal replay powers it on with the same fallback PC Mode uses (audit 4.2 collapse).
     func restoreScreenBlocking() {
-        guard isScreenOff, let serial, let adb = TunnelModel.locateADB() else { return }
+        guard isScreenOff, let serial else { return }
         isScreenOff = false
-        let base = ["-s", serial, "shell"]
-        for command in [PhoneShellCommand.displayPowerReset, PhoneShellCommand.displayPowerOnLegacy] {
-            if let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 1), r.succeeded,
-               !r.output.contains("Unknown command"), !r.output.contains("Exception") {
-                return
-            }
-        }
+        FreeformSettingsGuard.restoreBlocking(serial: serial)
     }
 
     // MARK: Quick Settings toggles

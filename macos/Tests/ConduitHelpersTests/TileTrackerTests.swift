@@ -119,4 +119,17 @@ import Testing
         #expect(TileTracker.isWithin(r(0, 0, 100, 100), r(8, 8, 108, 108)))
         #expect(!TileTracker.isWithin(r(0, 0, 100, 100), r(0, 0, 100, 109)))
     }
+
+    /// R-38: a focus between a tile resize and the next poll raises at the tile target, not at
+    /// the stale polled bounds; untracked windows keep their own bounds.
+    @Test func raisingUsesThePendingTileTarget() {
+        var tracker = TileTracker()
+        let stale = task(7, before)
+        #expect(tracker.raising(stale) == stale)
+        tracker.recordSent(taskId: 7, target: target, before: before, sentAt: t0)
+        let raised = tracker.raising(stale)
+        #expect(raised.bounds == target)
+        #expect(raised.taskId == 7 && raised.component == stale.component)
+        #expect(tracker.raising(task(8, before)).bounds == before)
+    }
 }

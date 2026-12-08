@@ -15,7 +15,11 @@ final class FileBrowserStore: ObservableObject {
     @Published var currentPath: String = "/"
     @Published var entries: [FileItem] = [] { didSet { recomputeDisplay() } }
     @Published var isLoading = false
-    @Published var isTransferring = false
+    /// F-57: one count per running transfer, so overlapping ones do not clear each other.
+    @Published private var transferCounter = TransferCounter()
+    var isTransferring: Bool { transferCounter.isBusy }
+    /// F-57: only the newest directory load publishes.
+    private var directoryLoads = LoadGeneration()
     @Published var errorMessage: String?
     /// Bound to the search pill. Call `searchQueryChanged(inMedia:)` after it changes.
     @Published var searchFilter: String = ""
@@ -189,29 +193,28 @@ final class FileBrowserStore: ObservableObject {
         errorMessage = nil
         let path = currentPath
         let key = SessionPathKey(generation: sessionGeneration, path: path)
+        let token = directoryLoads.next()
         Task { [weak self] in
             do {
                 let allEntries = try await Task.detached(priority: .userInitiated) {
                     var items: [FileItem] = []
-                    var offset: UInt32 = 0
+                    var paging = DirectoryPaging()
                     let batchSize: UInt32 = 500
-                    var hasMore = true
-                    while hasMore {
-                        let page = try await client.vfsList(path: path, offset: offset, limit: batchSize)
+                    var more = true
+                    while more {
+                        let page = try await client.vfsList(path: path, offset: paging.offset, limit: batchSize)
                         items.append(contentsOf: page.entries)
-                        if page.entries.isEmpty { break }
-                        hasMore = page.hasMore
-                        offset += UInt32(page.entries.count)
+                        more = paging.accept(pageCount: page.entries.count, hasMore: page.hasMore)
                     }
                     return items
                 }.value
-                guard let self, self.currentPath == path else { return }
+                guard let self, self.directoryLoads.isCurrent(token), self.currentPath == path else { return }
                 self.entries = allEntries
                 self.isLoading = false
                 self.errorMessage = nil
                 self.listingStamp.markLoaded(key)
             } catch {
-                guard let self, self.currentPath == path else { return }
+                guard let self, self.directoryLoads.isCurrent(token), self.currentPath == path else { return }
                 self.isLoading = false
                 self.setError(Self.message(for: error))
             }
@@ -435,9 +438,9 @@ final class FileBrowserStore: ObservableObject {
         panel.nameFieldStringValue = item.name
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        isTransferring = true
+        transferCounter.begin()
         Task { [weak self] in
-            defer { self?.isTransferring = false }
+            defer { self?.transferCounter.end() }
             do {
                 _ = try await Task.detached(priority: .userInitiated) {
                     try await client.vfsDownloadFile(remotePath: item.path, localPath: url.path)
@@ -477,9 +480,9 @@ final class FileBrowserStore: ObservableObject {
 
     private func uploadFiles(_ urls: [URL], to directory: String) {
         guard let client, connected else { return setError("Phone not connected") }
-        isTransferring = true
+        transferCounter.begin()
         Task { [weak self] in
-            defer { self?.isTransferring = false }
+            defer { self?.transferCounter.end() }
             for url in urls {
                 let remotePath = directory == "/" ? "/\(url.lastPathComponent)" : "\(directory)/\(url.lastPathComponent)"
                 do {

@@ -34,8 +34,6 @@ final class VideoToolboxDecoder: @unchecked Sendable {
     private var pps = Data()
     private var needKey = true
     private var streamId: UInt32 = 0
-    private var decodedCount: UInt64 = 0
-    private var droppedCount: UInt64 = 0
 
     func enqueue(_ frame: VideoFrame) {
         queue.async { [self] in decode(frame) }
@@ -51,10 +49,6 @@ final class VideoToolboxDecoder: @unchecked Sendable {
             needKey = true
             streamId = 0
         }
-    }
-
-    func stats(_ done: @escaping @Sendable (_ decoded: UInt64, _ dropped: UInt64) -> Void) {
-        queue.async { [self] in done(decodedCount, droppedCount) }
     }
 
     deinit {
@@ -81,7 +75,6 @@ final class VideoToolboxDecoder: @unchecked Sendable {
         }
         let isKey = frame.isKeyframe || AnnexB.containsIDR(nals)
         if needKey && !isKey {
-            droppedCount += 1
             return
         }
         guard let format else {
@@ -191,11 +184,8 @@ final class VideoToolboxDecoder: @unchecked Sendable {
             guard let picture = Self.displayable(imageBuffer, pts: pts, rotation: rotation) else { return }
             deliver(picture)
         }
-        if status == noErr {
-            decodedCount += 1
-        } else {
+        if status != noErr {
             // kVTInvalidSessionErr after sleep / GPU reset, or a corrupt frame: rebuild on the next IDR.
-            droppedCount += 1
             invalidate()
             requestKeyframe()
         }

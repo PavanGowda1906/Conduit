@@ -333,7 +333,7 @@ final class HandoffController: ObservableObject {
     }
 
     /// Marks a received file as downloaded so Gatekeeper treats it like a browser download.
-    private static func markDownloaded(_ url: URL) {
+    static func markDownloaded(_ url: URL) {
         var values = URLResourceValues()
         values.quarantineProperties = [
             kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String,

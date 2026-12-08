@@ -134,8 +134,8 @@ public enum PairingSecretPayload {
 /// a route-up that races an Unpair or a re-pair can never resurrect or overwrite pairing state.
 /// All access is serialised by an internal lock.
 public final class LastLanHostStore: @unchecked Sendable {
-    public static let hostKey = "conduit.pairing.lastLanHost"
-    public static let peerKey = "conduit.pairing.lastLanHostPeer"
+    public static let hostKey = DefaultsKey.lastLanHost.rawValue
+    public static let peerKey = DefaultsKey.lastLanHostPeer.rawValue
 
     private let defaults: UserDefaults
     private let lock = NSLock()

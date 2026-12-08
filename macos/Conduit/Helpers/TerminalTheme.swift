@@ -68,9 +68,6 @@ public enum TerminalThemeFormat: String, Sendable, CaseIterable {
     case iterm = "iTerm2"
     case windowsTerminal = "Windows Terminal"
     case generic = "Key/value"
-
-    /// File extensions offered in the import panel.
-    public static let importExtensions = ["", "conf", "toml", "yml", "yaml", "json", "itermcolors", "xresources", "theme", "colors", "txt"]
 }
 
 public enum TerminalThemeParseError: Error, Equatable, LocalizedError, Sendable {
