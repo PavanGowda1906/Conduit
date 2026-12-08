@@ -12,8 +12,9 @@ android {
         applicationId = "com.conduit.companion"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Release builds pass -PconduitVersionCode=<yyyymmddN> -PconduitVersionName=<yyyy.mm.dd[.N]>.
+        versionCode = (project.findProperty("conduitVersionCode") as String?)?.toInt() ?: 1
+        versionName = (project.findProperty("conduitVersionName") as String?) ?: "0.1.0"
         // Task 16: the UI is English only; keep only default and "en" strings from libraries.
         // AGP 8.7.3 has no androidResources.localeFilters (added in 8.8), so use the older form.
         @Suppress("DEPRECATION")

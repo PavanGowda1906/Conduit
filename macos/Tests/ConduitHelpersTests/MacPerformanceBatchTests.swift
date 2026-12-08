@@ -389,6 +389,8 @@ import Testing
         #expect(!StatusMenuPolicy.rebuildOnStoreChange(menuOpen: false))
         #expect(StatusMenuPolicy.title(connected: true) == "Conduit ●")
         #expect(StatusMenuPolicy.title(connected: false) == "Conduit")
+        #expect(StatusMenuPolicy.imageName(connected: true) == "MenuBarConnected")
+        #expect(StatusMenuPolicy.imageName(connected: false) == "MenuBarDisconnected")
     }
 
     @Test func computedOnceUntilInvalidated() {

@@ -48,14 +48,26 @@ class WorkflowPinning(unittest.TestCase):
         self.assertNotIn("rust-cache", release)
         self.assertIn("cache-disabled: true", release)
 
-    def test_release_tags_are_gated_on_main(self):
+    def test_releases_come_only_from_main(self):
         release = read(".github", "workflows", "release.yml")
-        self.assertNotRegex(release, r'tags:\s*\[\s*"v\*"\s*\]')
+        # Released on pushes to main; a pushed tag never starts a release.
+        self.assertNotRegex(release, r"(?m)^\s+tags:", "release.yml must not trigger on tags")
+        self.assertRegex(release, r"push:\n\s+branches: \[main\]")
         self.assertIn("git merge-base --is-ancestor HEAD origin/main", release)
-        for job in ("android", "macos"):
-            block = re.search(rf"^  {job}:\n(.*?)(?=^  \S|\Z)", release, re.M | re.S)
-            self.assertIsNotNone(block, job)
-            self.assertIn("needs: [gate]", block.group(1), job)
+        self.assertIn('if [ "$GITHUB_REF" != "refs/heads/main" ]; then publish=false; fi', release)
+
+        def job(name):
+            block = re.search(rf"^  {name}:\n(.*?)(?=^  \S|\Z)", release, re.M | re.S)
+            self.assertIsNotNone(block, name)
+            return block.group(1)
+
+        for name in ("android", "macos"):
+            self.assertIn("needs: [version]", job(name), name)
+            self.assertNotIn("contents: write", job(name), name)
+        publish = job("publish")
+        self.assertIn("if: needs.version.outputs.publish == 'true'", publish)
+        self.assertIn("contents: write", publish)
+        self.assertRegex(release, r"(?m)^permissions:\n  contents: read")
 
     def test_rust_toolchain_is_explicit(self):
         for name in self.workflow_files():

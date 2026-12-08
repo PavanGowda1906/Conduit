@@ -1,6 +1,12 @@
-# Continuous delivery: a version tag (v1.2.3) builds the Android companion and the macOS app and
-# publishes both on a GitHub Release. Run it by hand (workflow_dispatch) to build the same
-# artifacts without publishing a release.
+# Continuous delivery: every push to main builds the Android companion and the macOS app and
+# publishes both on a new GitHub Release, tagged with the date: v2026.12.08 for the first release
+# of a day (UTC), then v2026.12.08.2, v2026.12.08.3, ... The workflow creates the tag itself.
+#
+#   - Pushes that only touch docs or Markdown don't release. Neither does a head commit whose
+#     message contains "[skip release]".
+#   - A commit that already carries a v* tag is built again but not released twice.
+#   - Run it by hand (workflow_dispatch): on main it releases like a push; on any other branch it
+#     only builds the artifacts (kept 14 days on the run page).
 #
 # What these builds are, honestly:
 #   - Android: the `optimized` build type (R8, release code) signed with the runner's throwaway
@@ -14,19 +20,23 @@
 #     back to Homebrew scrcpy.
 #
 # Supply chain: every action is pinned to a full commit SHA (tag in the trailing comment), no
-# build cache is restored into a release job, and a release tag must point at a commit on main.
+# build cache is restored into a release job, only the publish job can write to the repository,
+# and it releases only commits on main.
 name: Release
 
 on:
   push:
-    # Version tags only (v1.2.3, v1.2.3-rc.1); the gate job also requires the commit on main.
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-*"
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - ".kiro/**"
+      - "**/*.md"
+      - "LICENSE"
   workflow_dispatch:
 
+# One release run at a time, so two pushes in a row can't claim the same date tag.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions:
@@ -36,32 +46,65 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # A tag can be pushed from any branch; only build and publish tags whose commit is on main.
-  gate:
-    name: Release tag is on main
+  # Picks the date tag and the version numbers every build job stamps into its artifact.
+  version:
+    name: Release version
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      name: ${{ steps.v.outputs.name }}
+      code: ${{ steps.v.outputs.code }}
+      publish: ${{ steps.v.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
 
-      - name: Tagged commit must be on main
-        if: startsWith(github.ref, 'refs/tags/')
+      - id: v
+        name: Date tag
+        env:
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::$GITHUB_REF_NAME points at $(git rev-parse HEAD), which is not on main"
-            exit 1
+          set -euo pipefail
+          base="$(date -u +%Y.%m.%d)"
+          n=1
+          if git rev-parse -q --verify "refs/tags/v$base" >/dev/null; then
+            n=2
+            while git rev-parse -q --verify "refs/tags/v$base.$n" >/dev/null; do n=$((n + 1)); done
           fi
+          if [ "$n" -gt 99 ]; then echo "::error::more than 99 releases on $base"; exit 1; fi
+          name="$base"; [ "$n" -gt 1 ] && name="$base.$n"
+          code="$(date -u +%Y%m%d)$(printf '%02d' "$n")"   # Android versionCode / CFBundleVersion
+
+          publish=true
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then publish=false; fi
+          if git merge-base --is-ancestor HEAD origin/main; then :; else publish=false; fi
+          if [ -n "$(git tag --points-at HEAD --list 'v*')" ]; then
+            echo "::notice::HEAD already has a release tag; building without releasing"
+            publish=false
+          fi
+          case "${HEAD_MESSAGE:-}" in *"[skip release]"*) publish=false ;; esac
+
+          {
+            echo "tag=v$name"
+            echo "name=$name"
+            echo "code=$code"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release v$name (code $code), publish=$publish"
 
   android:
     name: Android APK
-    needs: [gate]
+    needs: [version]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -75,12 +118,20 @@ jobs:
 
       - name: Tests + optimized APK
         working-directory: android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleOptimized
+        env:
+          VERSION_NAME: ${{ needs.version.outputs.name }}
+          VERSION_CODE: ${{ needs.version.outputs.code }}
+        run: |
+          ./gradlew --no-daemon \
+            -PconduitVersionName="$VERSION_NAME" -PconduitVersionCode="$VERSION_CODE" \
+            :app:testDebugUnitTest :app:assembleOptimized
 
       - name: Stage APK
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/optimized/app-optimized.apk "dist/Conduit-Companion-${GITHUB_REF_NAME//\//-}.apk"
+          cp android/app/build/outputs/apk/optimized/app-optimized.apk "dist/Conduit-Companion-$TAG.apk"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -90,11 +141,13 @@ jobs:
 
   macos:
     name: macOS app
-    needs: [gate]
+    needs: [version]
     runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -119,6 +172,14 @@ jobs:
       - name: Swift tests
         run: swift test --package-path macos
 
+      - name: Stamp the release version
+        env:
+          VERSION_NAME: ${{ needs.version.outputs.name }}
+          VERSION_CODE: ${{ needs.version.outputs.code }}
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION_NAME" macos/Conduit/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION_CODE" macos/Conduit/Info.plist
+
       - name: Xcode build (Release, unsigned)
         run: |
           (cd macos && xcodegen generate --quiet)
@@ -137,13 +198,16 @@ jobs:
           grep -qx "Identifier=$BUNDLE_ID" <<<"$SIG"
           codesign --verify --strict --deep "$APP"
           lipo -info "$APP/Contents/MacOS/Conduit"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$APP/Contents/Info.plist"
 
       - name: Build DMG
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           mkdir -p dist dmg-root
           ditto macos/.build/Build/Products/Release/Conduit.app dmg-root/Conduit.app
           ln -s /Applications dmg-root/Applications
-          DMG="dist/Conduit-macOS-${GITHUB_REF_NAME//\//-}.dmg"
+          DMG="dist/Conduit-macOS-$TAG.dmg"
           hdiutil create -volname "Conduit" -srcfolder dmg-root -fs HFS+ -format UDZO -ov "$DMG"
           hdiutil verify "$DMG"
 
@@ -155,9 +219,10 @@ jobs:
 
   publish:
     name: GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [android, macos]
+    if: needs.version.outputs.publish == 'true'
+    needs: [version, android, macos]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -173,9 +238,10 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           cat > notes.md <<'EOF'
-          Built by GitHub Actions from this tag.
+          Built by GitHub Actions from the latest push to main.
 
           - **Conduit-Companion-*.apk**: Android 10+ companion (`optimized` build, R8). Signed with the CI
             runner's throwaway debug key, so it won't install over a locally built Conduit; uninstall the
@@ -187,7 +253,6 @@ jobs:
             Phone mirroring uses Homebrew `scrcpy` (the patched helper isn't bundled).
           - **SHA256SUMS.txt**: checksums.
           EOF
-          prerelease=""
-          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "Conduit $GITHUB_REF_NAME" --notes-file notes.md --verify-tag $prerelease
+          # Creates the tag on this exact commit. A tag made with GITHUB_TOKEN starts no other workflow.
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Conduit $TAG" --notes-file notes.md --generate-notes --latest

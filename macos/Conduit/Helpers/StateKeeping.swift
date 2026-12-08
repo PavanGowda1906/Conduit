@@ -151,11 +151,17 @@ public enum TelemetryRouting {
     }
 }
 
-/// The status item's title and whether a store change must touch the status menu (Task 11):
+/// The status item's title, its icon, and whether a store change must touch the status menu (Task 11):
 /// closed, the menu is rebuilt only when it opens (`menuNeedsUpdate`).
 public enum StatusMenuPolicy {
+    /// Shown when the icon is missing, and used as the item's accessibility label and tooltip.
     public static func title(connected: Bool) -> String {
         connected ? "Conduit ●" : "Conduit"
+    }
+
+    /// Template image in the app's asset catalog: the filled hub while connected, outlined otherwise.
+    public static func imageName(connected: Bool) -> String {
+        connected ? "MenuBarConnected" : "MenuBarDisconnected"
     }
 
     public static func rebuildOnStoreChange(menuOpen: Bool) -> Bool { menuOpen }

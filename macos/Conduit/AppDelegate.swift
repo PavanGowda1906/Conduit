@@ -536,12 +536,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         environment.notifyChanged()
     }
 
-    /// `Conduit ●` while connected; assigned only on a change of state.
+    /// The hub icon (filled while connected, outlined otherwise), or the `Conduit ●` title when the
+    /// asset catalog has no icon; assigned only on a change of state.
     private func updateStatusTitle() {
-        let title = StatusMenuPolicy.title(connected: model.state == .active)
-        guard title != statusTitle else { return }
+        let connected = model.state == .active
+        let title = StatusMenuPolicy.title(connected: connected)
+        guard title != statusTitle, let button = statusItem?.button else { return }
         statusTitle = title
-        statusItem?.button?.title = title
+        if let image = NSImage(named: StatusMenuPolicy.imageName(connected: connected)) {
+            image.isTemplate = true
+            image.accessibilityDescription = title
+            button.image = image
+            button.title = ""
+        } else {
+            button.image = nil
+            button.title = title
+        }
+        button.toolTip = connected ? "Conduit: connected" : "Conduit: not connected"
     }
 
     // MARK: NSMenuDelegate (status menu)
