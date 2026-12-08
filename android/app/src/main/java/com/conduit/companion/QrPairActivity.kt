@@ -19,7 +19,6 @@ import android.media.Image
 import android.media.ImageReader
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -33,9 +32,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import com.conduit.companion.ui.CompanionTheme
@@ -49,7 +45,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
-import java.util.concurrent.Executors
+import androidx.activity.viewModels
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
@@ -59,39 +55,29 @@ import java.util.concurrent.TimeUnit
  * manual URI paste fallback.
  */
 class QrPairActivity : ComponentActivity(), QrPairUi {
-    private val pairingExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "conduit-qr-pair").apply { isDaemon = true }
-    }
+    /** R-77: the screen's state and the pairing work, kept across recreation. */
+    private val vm: QrPairViewModel by viewModels()
     private val cameraOpenCloseLock = Semaphore(1)
 
     private lateinit var textureView: TextureView
 
-    // Compose UI state (main thread only).
-    override var statusMessage by mutableStateOf("")
-        private set
-    override var cameraGranted by mutableStateOf(false)
-        private set
-    override var showTorch by mutableStateOf(false)
-        private set
-    override var torchOn by mutableStateOf(false)
-        private set
-    override var submitting by mutableStateOf(false)
-        private set
-    override var pairedName by mutableStateOf<String?>(null)
-        private set
-    override var pairedSas by mutableStateOf<String?>(null)
-        private set
-    override var manualUri by mutableStateOf("")
-    override var confirmReplace by mutableStateOf(false)
-        private set
-    override var canRetry by mutableStateOf(false)
-        private set
+    // QrPairUi: read from the view model's one state value (R-77).
+    private val ui: QrPairState get() = vm.state
+    override val statusMessage: String get() = ui.message
+    override val cameraGranted: Boolean get() = ui.cameraGranted
+    override val showTorch: Boolean get() = ui.showTorch
+    override val torchOn: Boolean get() = ui.torchOn
+    override val submitting: Boolean get() = ui.submitting
+    override val pairedName: String? get() = (ui.phase as? QrPhase.Paired)?.name
+    override val pairedSas: String? get() = (ui.phase as? QrPhase.Paired)?.sas
+    override var manualUri: String
+        get() = vm.manualUri
+        set(value) {
+            vm.manualUri = value
+        }
+    override val confirmReplace: Boolean get() = ui.confirmReplace
+    override val canRetry: Boolean get() = ui.canRetry
 
-    /** R-70: the code that just failed (or whose replace prompt was cancelled). Main thread only. */
-    private val submitGate = QrSubmitGate()
-
-    /** F-01: the scanned code waiting for "Replace" while a pairing is already stored. Main thread. */
-    private var pendingReplaceUri: String? = null
     private val permissionRouter = PermissionRouter(this)
 
     private var cameraThread: HandlerThread? = null
@@ -104,14 +90,9 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
     private var decodeSize: Size = Size(1280, 960)
     private var sensorOrientation: Int = 90
     private var chosenAfMode: Int? = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-    private var hasFlash: Boolean = false
-    private var torchEnabled: Boolean = false
-
-    @Volatile
-    private var pairingInProgress = false
-
-    @Volatile
-    private var pairedDone = false
+    /** Read on the camera thread too: snapshot state reads are thread-safe. */
+    private val pairingInProgress: Boolean get() = vm.state.busy
+    private val pairedDone: Boolean get() = vm.state.pairedDone
 
     @Volatile
     private var lastDecodeMs = 0L
@@ -158,7 +139,6 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
         // Task 15: high refresh only while something moves; the scanning PulseDot does not count.
         DisplayMotion.enableTouchBoost(this)
         motion.boost()
-        statusMessage = getString(R.string.qr_pair_scanning)
         textureView = TextureView(this).apply {
             addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                 val newW = right - left
@@ -180,6 +160,8 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
                     }
                     window.setBackgroundDrawable(ColorDrawable(palette.surface.toArgb()))
                 }
+                // A finished pairing (also after recreation) never keeps the camera open.
+                LaunchedEffect(vm.state.pairedDone) { if (vm.state.pairedDone) closeCamera() }
                 QrPairScreen(this, textureView)
             }
         }
@@ -219,21 +201,16 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
         return super.dispatchTouchEvent(ev)
     }
 
-    override fun onDestroy() {
-        pairingExecutor.shutdownNow()
-        super.onDestroy()
-    }
-
     private fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     private fun updatePermissionUi() {
         val granted = hasCameraPermission()
-        cameraGranted = granted
+        vm.update { it.copy(cameraGranted = granted) }
         if (!granted && !pairedDone && !pairingInProgress) {
-            statusMessage = getString(R.string.qr_pair_camera_denied)
-        } else if (granted && !pairedDone && !pairingInProgress && !submitGate.hasBlocked) {
-            statusMessage = getString(R.string.qr_pair_scanning)
+            vm.update { it.copy(message = getString(R.string.qr_pair_camera_denied)) }
+        } else if (granted && !pairedDone && !pairingInProgress && !vm.submitGate.hasBlocked) {
+            vm.update { it.copy(message = getString(R.string.qr_pair_scanning)) }
         }
     }
 
@@ -248,37 +225,15 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
         val entered = manualUri.trim()
         if (entered.isEmpty() || pairingInProgress) return
         // Typing or pasting a code is an explicit request, even for the one that just failed.
-        submitGate.reset()
-        canRetry = false
-        submitPairingUri(entered)
+        vm.submitGate.reset()
+        vm.submit(entered)
     }
 
-    override fun retryScan() {
-        if (pairingInProgress || pairedDone) return
-        submitGate.reset()
-        canRetry = false
-        statusMessage = getString(R.string.qr_pair_scanning)
-    }
+    override fun retryScan() = vm.retry()
 
-    override fun confirmReplacePairing() {
-        val uri = pendingReplaceUri ?: return
-        pendingReplaceUri = null
-        confirmReplace = false
-        pairingInProgress = false
-        submitPairingUri(uri, replaceConfirmed = true)
-    }
+    override fun confirmReplacePairing() = vm.confirmReplace()
 
-    override fun cancelReplacePairing() {
-        val uri = pendingReplaceUri ?: return
-        pendingReplaceUri = null
-        confirmReplace = false
-        pairingInProgress = false
-        submitting = false
-        // The QR is probably still in frame: don't ask again on the next decode tick.
-        submitGate.block(uri)
-        canRetry = true
-        statusMessage = getString(R.string.qr_pair_replace_kept)
-    }
+    override fun cancelReplacePairing() = vm.cancelReplace()
 
     override fun toggleTorchClicked() = toggleTorch()
 
@@ -303,14 +258,14 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
         val handler = cameraHandler ?: return
         val manager = getSystemService(CameraManager::class.java) ?: return
         val cameraId = selectCameraId(manager) ?: run {
-            statusMessage = getString(R.string.qr_pair_no_camera)
+            vm.update { it.copy(message = getString(R.string.qr_pair_no_camera)) }
             return
         }
         try {
             if (!cameraOpenCloseLock.tryAcquire(1500, TimeUnit.MILLISECONDS)) return
             val chars = manager.getCameraCharacteristics(cameraId)
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-            hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            val flash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
             chosenAfMode = when {
                 afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) ->
@@ -330,7 +285,7 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
             decodeSize = Size(chosen.decodeSize.width, chosen.decodeSize.height)
 
             runOnUiThread {
-                showTorch = hasFlash && !pairedDone
+                vm.update { it.cameraOpened(flash) }
                 configureTransform(textureView.width, textureView.height)
             }
 
@@ -367,7 +322,7 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
                         cameraDevice = null
                         runOnUiThread {
                             if (!pairedDone) {
-                                statusMessage = getString(R.string.qr_pair_camera_error)
+                                vm.update { it.copy(message = getString(R.string.qr_pair_camera_error)) }
                             }
                         }
                     }
@@ -376,7 +331,7 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
             )
         } catch (_: CameraAccessException) {
             cameraOpenCloseLock.release()
-            statusMessage = getString(R.string.qr_pair_camera_error)
+            vm.update { it.copy(message = getString(R.string.qr_pair_camera_error)) }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -428,7 +383,7 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         set(
             CaptureRequest.FLASH_MODE,
-            if (torchEnabled && hasFlash) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF,
+            if (vm.state.torchOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF,
         )
     }
 
@@ -437,10 +392,9 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
         val session = captureSession ?: return
         val pSurface = previewSurface ?: return
         val handler = cameraHandler ?: return
-        if (!hasFlash) return
+        if (!vm.state.hasFlash) return
 
-        torchEnabled = !torchEnabled
-        torchOn = torchEnabled
+        vm.update { it.torchToggled() }
         runCatching {
             val builder = buildPreviewRequestBuilder(camera, pSurface, imageReader?.surface)
             session.setRepeatingRequest(builder.build(), null, handler)
@@ -448,7 +402,8 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
     }
 
     private fun closeCamera() {
-        torchEnabled = false
+        // R-77: the LED goes out with the camera, and so does the button's "on".
+        if (Looper.myLooper() == Looper.getMainLooper()) vm.update { it.cameraClosed() }
         runCatching {
             cameraOpenCloseLock.acquire()
             runCatching { captureSession?.close() }
@@ -497,87 +452,8 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
     private fun submitFromCamera(rawUri: String) {
         if (pairingInProgress || pairedDone || confirmReplace) return
         // R-70: the code that just failed is not retried until a different code or "Try again".
-        if (!submitGate.admitFromCamera(rawUri)) return
-        canRetry = false
-        submitPairingUri(rawUri)
-    }
-
-    private fun submitPairingUri(rawUri: String, replaceConfirmed: Boolean = false) {
-        if (pairingInProgress || pairedDone) return
-        pairingInProgress = true
-        submitting = true
-        statusMessage = getString(R.string.qr_pair_connecting)
-
-        val appCtx = applicationContext
-        val deviceName = Build.MODEL.orEmpty().ifBlank { "Android" }.take(64)
-        // F-51: a submit racing onDestroy's shutdownNow() must not crash with RejectedExecutionException.
-        val queued = BackgroundWork.tryExecute(pairingExecutor) {
-            try {
-                // F-01: an existing pairing is replaced only after the user confirms, and before
-                // the Mac is contacted, so "Keep current" leaves both sides exactly as they were.
-                val paired = PairingReplacePolicy.pairIfAllowed({ hasStoredPairing(appCtx) }, replaceConfirmed) {
-                    val creds = PairingClient.pair(rawUri, deviceName, routeBinder = lanRouteBinder(appCtx))
-                    try {
-                        SecureKeyStore(appCtx.filesDir).save(
-                            sessionKey = creds.sessionKey,
-                            peerId = creds.peerId,
-                            deviceName = creds.deviceName,
-                        )
-                        creds.deviceName to creds.sasCode
-                    } finally {
-                        creds.wipe()
-                    }
-                }
-                if (paired == null) {
-                    runOnUiThread {
-                        if (pairedDone) return@runOnUiThread
-                        // pairingInProgress stays true: the camera submits nothing while asking.
-                        pendingReplaceUri = rawUri
-                        confirmReplace = true
-                        submitting = false
-                        statusMessage = getString(R.string.qr_pair_replace_title)
-                    }
-                    return@tryExecute
-                }
-                val (peerName, sasCode) = paired
-                // Sessions and handshakes on the previous key are revoked before anything else.
-                CompanionService.onCredentialsSaved(appCtx)
-
-                // Wireless Mode on (durably), then start / reload CompanionService so it drops the
-                // old-key session, rebinds 0.0.0.0:27777 and advertises NSD before the Mac dials in.
-                CompanionPrefs.persistWirelessEnabled(appCtx, enabled = true, commitNow = true)
-                CompanionService.start(appCtx, reloadWireless = true, credentialsChanged = true)
-                PairingSessionManager.refreshAsync(appCtx)
-
-                runOnUiThread {
-                    pairedDone = true
-                    pairingInProgress = false
-                    submitting = false
-                    closeCamera()
-                    showTorch = false
-                    torchOn = false
-                    statusMessage = getString(R.string.qr_pair_success, peerName)
-                    pairedName = peerName
-                    pairedSas = sasCode
-                    setResult(RESULT_OK)
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    pairingInProgress = false
-                    submitting = false
-                    submitGate.block(rawUri)
-                    canRetry = true
-                    statusMessage = getString(
-                        R.string.qr_pair_failed,
-                        e.message?.take(120) ?: "Unable to connect to Mac",
-                    )
-                }
-            }
-        }
-        if (!queued) {
-            pairingInProgress = false
-            submitting = false
-        }
+        if (!vm.submitGate.admitFromCamera(rawUri)) return
+        vm.submit(rawUri)
     }
 
     private fun configureTransform(viewWidth: Int, viewHeight: Int) {
@@ -612,7 +488,7 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
         return ids.firstOrNull()
     }
 
-    private companion object {
+    internal companion object {
         const val DECODE_THROTTLE_MS = 120L
 
         /** Reads the store off the main thread; an unreadable store counts as "not paired". */

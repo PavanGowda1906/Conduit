@@ -92,7 +92,7 @@ class Batch5UiTest {
         assertTrue(r.required)
         val ok = CompanionStatus.filesAccessItem(sdkInt = 36, granted = true)
         assertTrue(ok.granted)
-        assertEquals("files", ok.id)
+        assertEquals(AccessId.Files, ok.id)
     }
 
     // ---- R-73: press bookkeeping for the PressScale indication

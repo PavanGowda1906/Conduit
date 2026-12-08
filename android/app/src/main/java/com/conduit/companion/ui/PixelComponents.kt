@@ -1,5 +1,10 @@
 package com.conduit.companion.ui
 
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.foundation.selection.toggleable
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -25,7 +30,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.ColumnScope
@@ -46,7 +51,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -64,6 +68,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -101,6 +106,37 @@ fun Modifier.pixelClickable(
     // R-73: the press is followed and drawn by the PressScale indication node, not read here.
     return this.clickable(interactionSource = null, indication = PressScale(pressedScale), enabled = enabled, role = role) {
         if (haptic) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        onClick()
+    }
+}
+
+/**
+ * [pixelClickable] for an on/off control: reports a switch with its value, and "disabled" when
+ * [enabled] is false (the tap still reaches [onToggle], which shows the hint). R-72.
+ */
+@Composable
+fun Modifier.pixelToggleable(
+    value: Boolean,
+    enabled: Boolean,
+    pressedScale: Float,
+    haptic: Boolean = false,
+    onToggle: () -> Unit,
+): Modifier {
+    val view = LocalView.current
+    return this
+        .toggleable(value = value, interactionSource = null, indication = PressScale(pressedScale), role = Role.Switch) {
+            if (haptic) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            onToggle()
+        }
+        .semantics { if (!enabled) disabled() }
+}
+
+/** [pixelClickable] for an item that is one of a set (nav tabs): it reports its selection (R-72). */
+@Composable
+fun Modifier.pixelSelectable(selected: Boolean, pressedScale: Float, role: Role, onClick: () -> Unit): Modifier {
+    val view = LocalView.current
+    return this.selectable(selected = selected, interactionSource = null, indication = PressScale(pressedScale), role = role) {
+        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         onClick()
     }
 }
@@ -216,14 +252,25 @@ fun PixelToggleRow(
 ) {
     val p = LocalPixelPalette.current
     val view = LocalView.current
-    PixelGroupRow(position, onClick = {
-        if (enabled) {
-            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-            onCheckedChange(!checked)
-        } else {
-            onDisabledClick?.invoke()
+    val interaction = remember { MutableInteractionSource() }
+    // R-72: a switch with an on/off value (and "disabled") for accessibility, not a plain button.
+    // A disabled row still answers a tap with its hint.
+    val toggle = Modifier
+        .toggleable(
+            value = checked,
+            interactionSource = interaction,
+            indication = PressScale(0.985f),
+            role = Role.Switch,
+        ) {
+            if (enabled) {
+                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                onCheckedChange(it)
+            } else {
+                onDisabledClick?.invoke()
+            }
         }
-    }) {
+        .semantics { if (!enabled) disabled() }
+    PixelGroupRow(position, modifier = toggle) {
         CircleBadge(icon, highlighted = checked)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -231,7 +278,7 @@ fun PixelToggleRow(
             PixelText(subtitle, PixelType.bodySmall, p.onSurfaceVariant)
         }
         Spacer(Modifier.width(12.dp))
-        PixelSwitch(checked, enabled = enabled)
+        PixelSwitch(checked, enabled = enabled, interaction = interaction)
     }
 }
 
@@ -293,7 +340,8 @@ fun PixelQuickTile(
     Row(
         modifier
             .height(76.dp)
-            .pixelClickable(pressedScale = 0.96f, haptic = enabled) { if (enabled) onClick() else onDisabledClick?.invoke() }
+            // R-72: a quick tile is an on/off switch for accessibility; disabled ones still hint.
+            .pixelToggleable(active, enabled, pressedScale = 0.96f, haptic = enabled) { if (enabled) onClick() else onDisabledClick?.invoke() }
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
             .drawBehind { drawRoundRect(fill.value, cornerRadius = CornerRadius(corner.value.toPx())) }
             .padding(horizontal = 14.dp),
@@ -314,14 +362,12 @@ fun PixelQuickTile(
 
 /**
  * M3 Expressive switch: 52×32 track, thumb grows 20→24dp when on and stretches to 28dp while
- * pressed. Pass [onCheckedChange] = null when a parent row handles the tap.
+ * the owning row ([interaction]) is pressed. Drawing only: the row is the toggleable control.
  */
 @Composable
-fun PixelSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? = null, enabled: Boolean = true) {
+fun PixelSwitch(checked: Boolean, enabled: Boolean = true, interaction: InteractionSource? = null) {
     val p = LocalPixelPalette.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val view = LocalView.current
+    val pressed = interaction?.collectIsPressedAsState()?.value == true
     val thumbW = animateDpAsState(if (pressed) 28.dp else if (checked) 24.dp else 20.dp, PixelMotion.fastSpatial(), label = "tw")
     val thumbH = animateDpAsState(if (checked) 24.dp else 20.dp, PixelMotion.fastSpatial(), label = "th")
     val travel = animateFloatAsState(if (checked) 1f else 0f, PixelMotion.fastSpatial(), label = "travel")
@@ -333,16 +379,6 @@ fun PixelSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? = null, 
         Modifier
             .size(52.dp, 32.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .then(
-                if (onCheckedChange != null) {
-                    Modifier.clickable(interaction, indication = null, enabled = enabled, role = Role.Switch) {
-                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                        onCheckedChange(!checked)
-                    }
-                } else {
-                    Modifier
-                },
-            )
             .drawBehind {
                 val r = CornerRadius(size.height / 2)
                 drawRoundRect(border.value, cornerRadius = r)
@@ -460,62 +496,75 @@ fun <T> PixelSegmentedButtons(
     val view = LocalView.current
     val index = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     val glide = animateFloatAsState(index.toFloat(), PixelMotion.fastSpatial(), label = "glide")
-    BoxWithConstraints(
+    val gap = 4.dp
+    val pill = p.primaryContainer
+    val count = options.size
+    // R-81: no BoxWithConstraints; the gliding pill is placed in the draw phase from the
+    // measured size, and the segments share the width through weight(1f).
+    Row(
         modifier
             .fillMaxWidth()
             .height(48.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
             .drawBehind { drawRoundRect(track, cornerRadius = CornerRadius(size.height / 2)) }
-            .padding(4.dp),
+            .padding(4.dp)
+            .drawBehind {
+                val gapPx = gap.toPx()
+                val segment = (size.width - gapPx * (count - 1)) / count
+                drawRoundRect(
+                    pill,
+                    topLeft = Offset((segment + gapPx) * glide.value, 0f),
+                    size = Size(segment, size.height),
+                    cornerRadius = CornerRadius(size.height / 2),
+                )
+            }
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(gap),
     ) {
-        val gap = 4.dp
-        val rowHeight = maxHeight
-        val segment = (maxWidth - gap * (options.size - 1)) / options.size
-        val pill = p.primaryContainer
-        Box(
-            Modifier
-                .size(segment, rowHeight)
-                .offset { IntOffset(((segment + gap).toPx() * glide.value).roundToInt(), 0) }
-                .drawBehind { drawRoundRect(pill, cornerRadius = CornerRadius(size.height / 2)) },
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            options.forEachIndexed { i, (value, label) ->
-                val active = i == index
-                val fg = animatedColor(if (active) p.onPrimaryContainer else p.onSurfaceVariant, fast = true)
-                val check = animateFloatAsState(if (active) 1f else 0f, PixelMotion.fastSpatial(), label = "check")
-                Row(
-                    Modifier
-                        .width(segment)
-                        .height(rowHeight)
-                        .clip(CircleShape)
-                        .clickable(enabled = enabled && !active, role = Role.Tab, indication = null, interactionSource = remember { MutableInteractionSource() }) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                            onSelect(value)
-                        },
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // Checkmark width and alpha follow a spring at layout/draw time.
-                    Box(
-                        Modifier
-                            .layout { measurable, constraints ->
-                                val placeable = measurable.measure(constraints)
-                                val w = (placeable.width * check.value.coerceIn(0f, 1.2f)).roundToInt().coerceAtLeast(0)
-                                layout(w, placeable.height) { placeable.place(0, 0) }
-                            }
-                            .graphicsLayer {
-                                alpha = check.value.coerceIn(0f, 1f)
-                                scaleX = 0.4f + 0.6f * check.value
-                                scaleY = 0.4f + 0.6f * check.value
-                            },
+        options.forEachIndexed { i, (value, label) ->
+            val active = i == index
+            val fg = animatedColor(if (active) p.onPrimaryContainer else p.onSurfaceVariant, fast = true)
+            val check = animateFloatAsState(if (active) 1f else 0f, PixelMotion.fastSpatial(), label = "check")
+            Row(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    // R-72: "selected" (not "disabled") for the active segment, as a radio group.
+                    .selectable(
+                        selected = active,
+                        enabled = enabled,
+                        role = Role.RadioButton,
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
                     ) {
-                        Row {
-                            PixelIcon("check", tint = p.onPrimaryContainer, size = 15.dp, weight = 700)
-                            Spacer(Modifier.width(4.dp))
+                        if (active) return@selectable
+                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        onSelect(value)
+                    },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Checkmark width and alpha follow a spring at layout/draw time.
+                Box(
+                    Modifier
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            val w = (placeable.width * check.value.coerceIn(0f, 1.2f)).roundToInt().coerceAtLeast(0)
+                            layout(w, placeable.height) { placeable.place(0, 0) }
                         }
+                        .graphicsLayer {
+                            alpha = check.value.coerceIn(0f, 1f)
+                            scaleX = 0.4f + 0.6f * check.value
+                            scaleY = 0.4f + 0.6f * check.value
+                        },
+                ) {
+                    Row {
+                        PixelIcon("check", tint = p.onPrimaryContainer, size = 15.dp, weight = 700)
+                        Spacer(Modifier.width(4.dp))
                     }
-                    PixelText(label, PixelType.labelMedium, { fg.value }, maxLines = 1)
                 }
+                PixelText(label, PixelType.labelMedium, { fg.value }, maxLines = 1)
             }
         }
     }
@@ -716,4 +765,32 @@ fun Modifier.pixelElevated(radius: Dp): Modifier {
         .shadow(12.dp, RoundedCornerShape(radius), ambientColor = shadow, spotColor = shadow)
         .clip(RoundedCornerShape(radius))
         .background(p.surfaceContainerHighest)
+}
+
+// MARK: - Security code
+
+/**
+ * The pairing security code as digit boxes, split after the third digit: the one renderer for
+ * code pairing and QR pairing (R-83). Spoken as one code, not one node per digit (R-74).
+ */
+@Composable
+fun SasCode(code: String) {
+    val p = LocalPixelPalette.current
+    Row(
+        Modifier.clearAndSetSemantics { contentDescription = UiText.sasCode(code) },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        code.forEachIndexed { i, ch ->
+            if (i == 3) Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .size(40.dp, 54.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(p.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                PixelText(ch.toString(), PixelType.numeric(26, 700), p.onPrimaryContainer)
+            }
+        }
+    }
 }

@@ -32,8 +32,7 @@ fun AccessScreen(status: CompanionStatus, actions: CompanionActions) {
     AccessGroup("Required", required, actions)
     AccessGroup("Optional", optional, actions)
 
-    val notifications = status.access("notifications")
-    if (!notifications.granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    if (status.showRestrictedHelp(Build.VERSION.SDK_INT)) {
         PixelCard(color = p.surfaceContainer, padding = PaddingValues(18.dp)) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 PixelIcon("info", tint = p.primary, size = 20.dp)

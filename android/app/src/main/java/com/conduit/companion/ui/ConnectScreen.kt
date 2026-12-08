@@ -1,5 +1,9 @@
 package com.conduit.companion.ui
 
+import com.conduit.companion.NsdAdvertiser
+import com.conduit.companion.CompanionService
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -17,7 +21,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -191,11 +194,11 @@ private fun bridgeLine(status: CompanionStatus): String {
 }
 
 private fun wirelessLine(status: CompanionStatus): String = when {
-    !status.wirelessEnabled -> "Off: your Mac connects over USB only (127.0.0.1:27777)."
+    !status.wirelessEnabled -> "Off: your Mac connects over USB only (127.0.0.1:${CompanionService.PORT})."
     !status.paired -> "Pair with your Mac before Wi-Fi connections are accepted."
     status.link == LinkState.ServiceStopped -> "Turn Conduit on to listen on Wi-Fi."
     status.link == LinkState.Paused -> "Paused: your Mac can't connect until you tap Reconnect on Home."
-    status.lanListening -> "Listening on port 27777 as _conduit._tcp."
+    status.lanListening -> "Listening on port ${CompanionService.PORT} as ${NsdAdvertiser.SERVICE_TYPE.trimEnd('.')}."
     else -> "Waiting for a Wi-Fi or hotspot address."
 }
 
@@ -239,7 +242,11 @@ private fun PairingCodeBox(state: PairingServerState.Listening, actions: Compani
             ) {
                 val fg = if (urgent) p.onErrorContainer else p.onPrimaryContainer
                 PixelIcon("schedule", tint = fg, size = 14.dp, filled = true)
-                RollingText("%d:%02d".format(remaining / 60, remaining % 60), PixelType.numeric(12, 600), fg, countsDown = true)
+                RollingText(
+                    "%d:%02d".format(remaining / 60, remaining % 60), PixelType.numeric(12, 600), fg, countsDown = true,
+                    // R-74: one spoken value, not one node per rolling character.
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = A11yText.countdown(remaining) },
+                )
             }
             PixelText("Paste this code in Conduit on your Mac", PixelType.labelMedium, p.onSurfaceVariant)
         }
@@ -277,25 +284,12 @@ private fun PairingEvent(status: CompanionStatus) {
                 PixelText("Paired with ${s.peerName}", PixelType.titleMedium, p.onSurface, maxLines = 1)
             }
             PixelText("Confirm this security code matches your Mac", PixelType.labelMedium, p.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                s.sasCode.forEachIndexed { i, ch ->
-                    if (i == 3) Spacer(Modifier.width(6.dp))
-                    Box(
-                        Modifier
-                            .size(36.dp, 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(p.primaryContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PixelText(ch.toString(), PixelType.numeric(24, 700), p.onPrimaryContainer)
-                    }
-                }
-            }
+            SasCode(s.sasCode)
         }
         else -> {
             val message = when (s) {
-                PairingServerState.FailedLocked -> "Pairing closed after 3 failed attempts."
-                PairingServerState.Expired -> "Pairing window expired after 120 seconds."
+                PairingServerState.FailedLocked -> UiText.pairingLocked()
+                PairingServerState.Expired -> UiText.pairingExpired()
                 PairingServerState.Cancelled -> "Pairing cancelled."
                 else -> status.pairingError
             }

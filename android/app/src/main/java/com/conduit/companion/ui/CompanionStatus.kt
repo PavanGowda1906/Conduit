@@ -21,10 +21,13 @@ import com.conduit.companion.PairingSessionManager
 /** How the Mac is reaching this phone right now. */
 enum class LinkState { ServiceStopped, Paused, Waiting, ConnectedUsb, ConnectedWifi }
 
+/** R-79: the permissions and settings Conduit depends on; every `when` over it is exhaustive. */
+enum class AccessId { Notifications, Files, Post, Battery, Camera, Input }
+
 /** One permission or system setting Conduit depends on. */
 @Immutable
 data class AccessItem(
-    val id: String,
+    val id: AccessId,
     val title: String,
     val subtitle: String,
     val icon: String,
@@ -38,12 +41,33 @@ data class AccessItem(
  * Everything the companion screens show, read from the service, pairing manager and Android
  * permission APIs. A plain value: screens recompose only when something actually changed.
  */
+/** R-76: whether this phone is paired, with "not read yet" kept apart from "not paired". */
+enum class PairState {
+    Loading, Paired, Unpaired;
+
+    companion object {
+        fun of(loaded: Boolean, isPaired: Boolean): PairState = when {
+            !loaded -> Loading
+            isPaired -> Paired
+            else -> Unpaired
+        }
+
+        /**
+         * The UI shows a status only once its pairing is known, so a cold start never renders a
+         * paired phone as "No Mac yet" (whose status pill would open the QR scanner).
+         */
+        fun shouldShow(next: CompanionStatus?, current: CompanionStatus?): Boolean =
+            next != null && next.pairState != Loading && next != current
+    }
+}
+
 @Immutable
 data class CompanionStatus(
     val link: LinkState,
     val lanListening: Boolean,
     val wirelessEnabled: Boolean,
-    val paired: Boolean,
+    /** R-76: Loading until the stored pairing has been read; never shown as "not paired". */
+    val pairState: PairState,
     val peerId: String?,
     val macName: String?,
     val pairing: PairingServerState?,
@@ -61,9 +85,21 @@ data class CompanionStatus(
     /** F-18: turned off on this phone; the Mac cannot turn it on until the user allows it here. */
     val bridgeUserRevoked: Boolean = false,
 ) {
+    val paired get() = pairState == PairState.Paired
     val connected get() = link == LinkState.ConnectedUsb || link == LinkState.ConnectedWifi
     val attentionCount get() = access.count { it.required && !it.granted }
-    fun access(id: String) = access.first { it.id == id }
+    /** R-79: null instead of a throw during composition when an item is missing. */
+    fun access(id: AccessId): AccessItem? = access.firstOrNull { it.id == id }
+
+    /** Granted per [access]; a missing item counts as not granted. */
+    fun granted(id: AccessId): Boolean = access(id)?.granted == true
+
+    /**
+     * R-84: Android 13+ "Restricted settings" blocks both notification access and accessibility
+     * services for sideloaded apps, so the help shows while either is missing.
+     */
+    fun showRestrictedHelp(sdkInt: Int): Boolean =
+        sdkInt >= Build.VERSION_CODES.TIRAMISU && (!granted(AccessId.Notifications) || !granted(AccessId.Input))
 
     companion object {
         /**
@@ -73,15 +109,15 @@ data class CompanionStatus(
          */
         fun filesAccessItem(sdkInt: Int, granted: Boolean): AccessItem = when {
             granted -> AccessItem(
-                "files", "All files access", "Your Mac can browse and copy files",
+                AccessId.Files, "All files access", "Your Mac can browse and copy files",
                 "folder_shared", true, required = true, actionLabel = "Allow",
             )
             sdkInt < Build.VERSION_CODES.R -> AccessItem(
-                "files", "All files access", "Needs Android 11 or later; your Mac can't browse files on this phone",
+                AccessId.Files, "All files access", "Needs Android 11 or later; your Mac can't browse files on this phone",
                 "folder_shared", false, required = false, actionLabel = "Info",
             )
             else -> AccessItem(
-                "files", "All files access", "Your Mac can't see any files yet",
+                AccessId.Files, "All files access", "Your Mac can't see any files yet",
                 "folder_shared", false, required = true, actionLabel = "Allow",
             )
         }
@@ -109,7 +145,7 @@ data class CompanionStatus(
 
             val access = listOf(
                 AccessItem(
-                    "notifications", "Notification access",
+                    AccessId.Notifications, "Notification access",
                     when {
                         notifGranted && NotificationRelayService.bound -> "Relaying notifications to your Mac"
                         notifGranted -> "Granted, waiting for Android to connect the listener"
@@ -119,22 +155,22 @@ data class CompanionStatus(
                 ),
                 filesAccessItem(Build.VERSION.SDK_INT, filesGranted),
                 AccessItem(
-                    "post", "Show notifications",
+                    AccessId.Post, "Show notifications",
                     if (postGranted) "Status notification is visible" else "Service runs, but its status is hidden",
                     "notifications", postGranted, required = true, actionLabel = "Allow",
                 ),
                 AccessItem(
-                    "battery", "Unrestricted battery",
+                    AccessId.Battery, "Unrestricted battery",
                     if (battery) "Android won't stop Conduit in the background" else "Android may stop Conduit in the background",
                     "battery_saver", battery, required = true, actionLabel = "Open",
                 ),
                 AccessItem(
-                    "camera", "Camera",
+                    AccessId.Camera, "Camera",
                     if (camera) "Wireless Phone Camera and QR pairing can use it" else "Needed for Phone Camera and QR pairing",
                     "photo_camera", camera, required = false, actionLabel = "Allow",
                 ),
                 AccessItem(
-                    "input", "Conduit Input",
+                    AccessId.Input, "Conduit Input",
                     if (input) "Your Mac can tap and swipe while mirroring" else "Optional: lets your Mac control the phone while mirroring",
                     "touch_app", input, required = false, actionLabel = "Settings",
                 ),
@@ -145,7 +181,7 @@ data class CompanionStatus(
                 link = link,
                 lanListening = CompanionService.isLanListening,
                 wirelessEnabled = CompanionPrefs.isWirelessEnabled(context),
-                paired = snap.isPaired,
+                pairState = PairState.of(loaded = snap.loaded, isPaired = snap.isPaired),
                 peerId = snap.peerId,
                 macName = snap.deviceName?.takeIf { it.isNotBlank() },
                 pairing = snap.serverState,

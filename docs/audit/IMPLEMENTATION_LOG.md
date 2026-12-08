@@ -326,3 +326,28 @@ Gate attempts: 1. Diff: 65 files, +1635 / -804.
 | Other gates | Rust 404, Swift 294 + 84, `ShellContext` 0 |
 
 Not verified on the phone: F-08 over the hotspot interface, F-53 under load, the Mac's display of the 409 latch.
+
+### Batch 10: Android Compose polish
+
+Gate attempts: 2. Attempt 1 had one unrelated Rust flake (`adb_launcher_runs_validated_argument_array_and_kills_on_drop`,
+a process-liveness check, while another lane was compiling); the test passed 5/5 alone and the full
+`cargo test --workspace` passed on the rerun. The other three gates passed on attempt 1 on the same tree.
+Diff: 18 files, +625 / -319.
+
+| Item | Change | Tests |
+|---|---|---|
+| R-72 | Toggle rows and quick tiles expose switch role, value and disabled state; segments are a selectable radio group; nav tabs are selectable | build |
+| R-74 | Icon glyphs hidden from accessibility; close, torch, countdown, security code and nav badge labelled; hint snackbar announced | `Batch10UiTest` |
+| R-76 | Pairing state is Loading / Paired / Unpaired; no status until known; the status pill opens the scanner only when unpaired | `Batch10UiTest` |
+| R-77 | `QrPairViewModel` holds one state value and the pairing work (survives recreation); torch state held once. `lifecycle-viewmodel` 2.8.7 declared (already in the APK via `activity-compose`) | `Batch10UiTest` |
+| R-79 | `AccessId` enum with a non-throwing lookup | `Batch10UiTest` |
+| R-81..R-84 | Root and segmented `BoxWithConstraints` removed; dead switch parameter and `setResult` removed (R-82's `readPending` already gone); protocol constants interpolated, one `SasCode` composable; Restricted Settings help also shown when Conduit Input is missing | `Batch10UiTest` |
+
+| Measure | Value |
+|---|---|
+| Android unit tests | 431 (+6) |
+| `app-optimized.apk` | 4,324,935 B (-16,384 from Batch 9) |
+| Other gates | Rust 404, Swift 294 + 84, `ShellContext` 0 |
+
+Not verified on the phone: TalkBack announcements. No Robolectric/Compose UI test deps, so semantics are checked
+through extracted logic only.

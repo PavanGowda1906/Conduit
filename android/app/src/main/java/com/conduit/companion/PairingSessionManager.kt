@@ -16,6 +16,8 @@ object PairingSessionManager {
         val deviceName: String?,
         val serverState: PairingServerState?,
         val lastError: String?,
+        /** R-76: the stored pairing has been read at least once in this process. */
+        val loaded: Boolean = false,
     )
 
     // R-57: the lock only guards field swaps; disk, Keystore and socket work happen outside it,
@@ -49,7 +51,7 @@ object PairingSessionManager {
             val peerId = creds?.peerId
             val name = creds?.deviceName
             creds?.wipe()
-            publish { it.copy(isPaired = peerId != null, peerId = peerId, deviceName = name) }
+            publish { it.copy(isPaired = peerId != null, peerId = peerId, deviceName = name, loaded = true) }
             onDone()
         }
     }
@@ -132,7 +134,7 @@ object PairingSessionManager {
         val appCtx = context.applicationContext
         ioExecutor.execute {
             CompanionService.unpair(appCtx)
-            publish { Snapshot(false, null, null, null, null) }
+            publish { Snapshot(false, null, null, null, null, loaded = true) }
         }
     }
 }

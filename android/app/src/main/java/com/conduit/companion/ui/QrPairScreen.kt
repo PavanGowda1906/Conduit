@@ -1,5 +1,7 @@
 package com.conduit.companion.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import android.view.TextureView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -98,6 +100,7 @@ fun QrPairScreen(ui: QrPairUi, textureView: TextureView) {
                 Modifier
                     .size(44.dp)
                     .pixelClickable(pressedScale = 0.92f, onClick = ui::done)
+                    .semantics { contentDescription = "Close" }
                     .clip(CircleShape)
                     .background(p.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
@@ -166,6 +169,7 @@ private fun ScannerCard(ui: QrPairUi, textureView: TextureView) {
                     Modifier
                         .size(52.dp)
                         .pixelClickable(pressedScale = 0.92f, haptic = true, onClick = ui::toggleTorchClicked)
+                        .semantics { contentDescription = A11yText.torch(ui.torchOn) }
                         .clip(CircleShape)
                         .background(if (ui.torchOn) p.primaryContainer else Color.Black.copy(alpha = 0.55f)),
                     contentAlignment = Alignment.Center,
@@ -302,20 +306,7 @@ private fun PairedCard(ui: QrPairUi) {
                 }
                 PixelText("Paired with ${ui.pairedName ?: "your Mac"}", PixelType.titleLarge, p.onSurface, maxLines = 2)
                 PixelText("Confirm this security code matches your Mac", PixelType.labelMedium, p.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (ui.pairedSas ?: "").forEachIndexed { i, ch ->
-                        if (i == 3) Spacer(Modifier.width(8.dp))
-                        Box(
-                            Modifier
-                                .size(40.dp, 54.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(p.primaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            PixelText(ch.toString(), PixelType.numeric(26, 700), p.onPrimaryContainer)
-                        }
-                    }
-                }
+                SasCode(ui.pairedSas ?: "")
                 PixelText("Encrypted Wi-Fi is now on. Your Mac connects automatically.", PixelType.bodySmall, p.onSurfaceVariant)
             }
         }

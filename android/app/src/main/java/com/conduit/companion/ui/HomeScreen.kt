@@ -1,5 +1,6 @@
 package com.conduit.companion.ui
 
+import com.conduit.companion.CompanionService
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -52,7 +53,7 @@ fun HomeScreen(status: CompanionStatus, actions: CompanionActions, onOpen: (Dest
     HeroCard(status, actions, onOpen)
 
     // Quick toggles: every tile is a real on/off switch and says which state it is in.
-    val input = status.access("input")
+    val inputOn = status.granted(AccessId.Input)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionLabel("Quick toggles")
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -62,7 +63,7 @@ fun HomeScreen(status: CompanionStatus, actions: CompanionActions, onOpen: (Dest
                 when {
                     !running -> "Off · stays off"
                     status.link == LinkState.Paused -> "On · paused"
-                    else -> "On · port 27777"
+                    else -> "On · port ${CompanionService.PORT}"
                 },
                 "power_settings_new", running, Modifier.weight(1f),
             ) { if (running) stopService() else actions.toggleService() }
@@ -87,10 +88,10 @@ fun HomeScreen(status: CompanionStatus, actions: CompanionActions, onOpen: (Dest
                 onDisabledClick = { feedback.showHint("This device has no phone calls to share.") },
             ) { actions.setCallAwareness(!status.callAwareness) }
             PixelQuickTile(
-                "Mac control", if (input.granted) "On · while mirroring" else "Off · view only", "touch_app", input.granted, Modifier.weight(1f),
+                "Mac control", if (inputOn) "On · while mirroring" else "Off · view only", "touch_app", inputOn, Modifier.weight(1f),
             ) {
-                feedback.showHint(if (input.granted) "Turn off Conduit Input in Accessibility." else "Turn on Conduit Input in Accessibility.")
-                actions.openAccess("input")
+                feedback.showHint(if (inputOn) "Turn off Conduit Input in Accessibility." else "Turn on Conduit Input in Accessibility.")
+                actions.openAccess(AccessId.Input)
             }
         }
     }

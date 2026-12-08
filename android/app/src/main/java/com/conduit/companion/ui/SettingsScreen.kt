@@ -109,10 +109,10 @@ fun SettingsScreen(
             }
             PixelNavRow(
                 SegmentPosition.Last, "touch_app",
-                if (status.access("input").granted) "Conduit Input · On" else "Conduit Input · Off",
+                if (status.granted(AccessId.Input)) "Conduit Input · On" else "Conduit Input · Off",
                 stringResource(R.string.wireless_media_input_disclosure),
-                highlighted = status.access("input").granted,
-            ) { actions.openAccess("input") }
+                highlighted = status.granted(AccessId.Input),
+            ) { actions.openAccess(AccessId.Input) }
         }
     }
 
@@ -121,7 +121,7 @@ fun SettingsScreen(
         SectionLabel("Background")
         PixelCard(padding = PaddingValues(18.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                CircleBadge("battery_saver", highlighted = status.access("battery").granted)
+                CircleBadge("battery_saver", highlighted = status.granted(AccessId.Battery))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     PixelText("Battery & autostart", PixelType.labelLarge, p.onSurface)
                     PixelText(stringResource(R.string.battery_autostart_hint), PixelType.bodySmall, p.onSurfaceVariant)

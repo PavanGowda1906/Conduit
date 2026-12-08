@@ -1,5 +1,7 @@
 package com.conduit.companion.ui
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -90,7 +92,9 @@ private fun NavItem(item: Destination, active: Boolean, badge: Int, onClick: () 
             },
             modifier = Modifier
                 .height(48.dp)
-                .pixelClickable(pressedScale = 0.92f, haptic = true, role = Role.Tab, onClick = onClick)
+                .pixelSelectable(selected = active, pressedScale = 0.92f, role = Role.Tab, onClick = onClick)
+                // The label and rolling badge digits become one spoken name; role and selection stay.
+                .clearAndSetSemantics { contentDescription = A11yText.navItem(item.label, badge) }
                 .clipToBounds()
                 .drawBehind {
                     val v = progress.value.coerceIn(0f, 1f)
@@ -123,6 +127,7 @@ private fun NavItem(item: Destination, active: Boolean, badge: Int, onClick: () 
         ) {
             Box(
                 Modifier
+                    .clearAndSetSemantics { } // spoken with the tab's name
                     .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
                     .clip(CircleShape)
                     .background(p.primary)

@@ -77,6 +77,8 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.activity:activity-compose:1.10.1")
+    // QrPairViewModel (R-77). Already on the classpath through activity-compose; declared because it is imported.
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.8.7")
     // Installs the Compose baseline profiles so first frames are AOT-compiled, not interpreted.
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     compileOnly(project(":hidden-stubs"))

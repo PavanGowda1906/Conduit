@@ -1,5 +1,6 @@
 package com.conduit.companion.ui
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -89,7 +90,8 @@ private fun SymbolGlyph(name: String, size: Dp, filled: Boolean, weight: Int, ti
     val opsz = size.value.toInt().coerceIn(20, 48)
     BasicText(
         text = glyph.toString(),
-        modifier = modifier,
+        // R-74: an icon-font code point is not text; callers label the control, not the glyph.
+        modifier = modifier.clearAndSetSemantics { },
         color = tint,
         style = TextStyle(
             fontFamily = PixelSymbols.family(filled, weight, opsz),

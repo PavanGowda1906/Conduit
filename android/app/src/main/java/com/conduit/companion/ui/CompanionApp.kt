@@ -1,5 +1,8 @@
 package com.conduit.companion.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -13,7 +16,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -76,7 +79,7 @@ interface CompanionActions {
     /** Opens the system file picker and sends the picked files to the Mac. */
     fun sendFiles()
     fun setCallAwareness(enabled: Boolean)
-    fun openAccess(id: String)
+    fun openAccess(id: AccessId)
     fun openAppInfo()
     fun openBatterySettings()
 }
@@ -147,9 +150,11 @@ fun CompanionApp(
     BackHandler(enabled = selected != Destination.Home) { select(Destination.Home) }
 
     CompositionLocalProvider(LocalFeedback provides feedback) {
-        BoxWithConstraints(Modifier.fillMaxSize().background(p.surface)) {
+        // R-81: a plain Box; the window width comes from the configuration, so the whole app is
+        // no longer subcomposed inside the layout pass for one boolean.
+        val roomy = LocalConfiguration.current.screenWidthDp >= ROOMY_WIDTH_DP
+        Box(Modifier.fillMaxSize().background(p.surface)) {
             // Room for nav pill + labelled status pill; below this the status pill drops its label.
-            val roomy = maxWidth >= 460.dp
             // Every screen stays composed once built (prewarmed right after launch), so switching
             // tabs only animates alpha / translation in the draw phase: no first-frame composition.
             LaunchedEffect(Unit) {
@@ -212,7 +217,8 @@ fun CompanionApp(
                         when {
                             status.link == LinkState.ServiceStopped -> actions.toggleService()
                             status.link == LinkState.Paused -> actions.resumeMac()
-                            !status.paired -> actions.scanQr()
+                            // R-76: only a pairing known to be absent opens the scanner.
+                            status.pairState == PairState.Unpaired -> actions.scanQr()
                             else -> select(Destination.Connect)
                         }
                     })
@@ -277,6 +283,8 @@ private fun HintSnackbar(feedback: CompanionFeedback) {
             Modifier
                 .padding(horizontal = 24.dp)
                 .widthIn(max = 460.dp)
+                // R-74: the only feedback for a disabled control, so it is announced.
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
                 .pixelElevated(20.dp)
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -303,3 +311,6 @@ fun ScreenHeader(title: String, subtitle: String, trailing: (@Composable () -> U
         }
     }
 }
+
+/** Room for the nav pill plus a labelled status pill (R-81). */
+private const val ROOMY_WIDTH_DP = 460

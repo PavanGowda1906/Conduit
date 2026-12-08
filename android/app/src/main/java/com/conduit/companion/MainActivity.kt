@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
+import com.conduit.companion.ui.AccessId
 import com.conduit.companion.ui.CompanionActions
 import com.conduit.companion.ui.CompanionApp
 import com.conduit.companion.ui.CompanionStatus
@@ -41,6 +42,7 @@ import com.conduit.companion.ui.CompanionTheme
 import com.conduit.companion.ui.DisplayMotion
 import com.conduit.companion.ui.LocalMotionBoost
 import com.conduit.companion.ui.LocalReduceMotion
+import com.conduit.companion.ui.PairState
 import com.conduit.companion.ui.PixelMotion
 import com.conduit.companion.ui.ThemePrefs
 
@@ -137,7 +139,8 @@ class MainActivity : ComponentActivity(), CompanionActions {
         DisplayMotion.enableTouchBoost(this)
         motion.boost()
         val maxRefresh = DisplayMotion.maxRefreshRate(this)
-        status = CompanionStatus.read(this)
+        // R-76: no synchronous read here; the first status is shown once the pairing is loaded
+        // (refreshAsync in onResume announces it), so nothing actionable renders as "unpaired".
         val prefs = ThemePrefs.get(this)
 
         setContent {
@@ -195,8 +198,8 @@ class MainActivity : ComponentActivity(), CompanionActions {
             val next = runCatching { CompanionStatus.read(app) }.getOrNull()
             handler.post {
                 reads.finished()
-                // Equal values don't recompose (structural equality).
-                if (next != null && next != status) {
+                // Equal values don't recompose (structural equality); Loading is never shown (R-76).
+                if (PairState.shouldShow(next, status)) {
                     if (status != null) motion.boost()
                     status = next
                 }
@@ -331,19 +334,19 @@ class MainActivity : ComponentActivity(), CompanionActions {
         refresh()
     }
 
-    override fun openAccess(id: String) {
+    override fun openAccess(id: AccessId) {
         when (id) {
-            "notifications" -> openNotificationAccess()
-            "files" -> openAllFilesAccess()
-            "post" -> requestPostNotifications()
-            "battery" -> openBatterySettings()
-            "camera" -> if (hasPermission(Manifest.permission.CAMERA)) {
+            AccessId.Notifications -> openNotificationAccess()
+            AccessId.Files -> openAllFilesAccess()
+            AccessId.Post -> requestPostNotifications()
+            AccessId.Battery -> openBatterySettings()
+            AccessId.Camera -> if (hasPermission(Manifest.permission.CAMERA)) {
                 openAppInfo()
             } else {
                 permissionRouter.beforeLaunch(Manifest.permission.CAMERA)
                 requestCameraPermission.launch(Manifest.permission.CAMERA)
             }
-            "input" -> tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            AccessId.Input -> tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
     }
 
