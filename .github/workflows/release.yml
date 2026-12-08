@@ -3,7 +3,7 @@
 # of a day (UTC), then v2026.12.08.2, v2026.12.08.3, ... The workflow creates the tag itself.
 #
 #   - Pushes that only touch docs or Markdown don't release. Neither does a head commit whose
-#     message contains "[skip release]".
+#     subject line (first line) contains "[skip release]".
 #   - A commit that already carries a v* tag is built again but not released twice.
 #   - Run it by hand (workflow_dispatch): on main it releases like a push; on any other branch it
 #     only builds the artifacts (kept 14 days on the run page).
@@ -86,7 +86,9 @@ jobs:
             echo "::notice::HEAD already has a release tag; building without releasing"
             publish=false
           fi
-          case "${HEAD_MESSAGE:-}" in *"[skip release]"*) publish=false ;; esac
+          # Only the subject line opts out, so a message that merely mentions the marker still releases.
+          subject="${HEAD_MESSAGE%%$'\n'*}"
+          case "$subject" in *"[skip release]"*) publish=false ;; esac
 
           {
             echo "tag=v$name"

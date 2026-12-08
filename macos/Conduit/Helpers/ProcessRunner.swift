@@ -85,6 +85,9 @@ public enum ProcessRunner {
         private var stoppedEarly = false
         private var cancelled = false
         private var completion: (@Sendable (ProcessOutcome?) -> Void)?
+        /// One entry per captured pipe, left when its reader sees end of file: the outcome is built
+        /// only after every chunk a reader took off a pipe is in its buffer.
+        private let drained = DispatchGroup()
 
         init(executable: String, arguments: [String], options: Options) {
             self.options = options
@@ -125,11 +128,13 @@ public enum ProcessRunner {
             for (pipe, buffer) in [(outPipe, stdout), (errPipe, stderr)] {
                 guard let pipe else { continue }
                 let watchesCap = buffer === stdout && options.stopWhenTruncated
+                drained.enter()
                 // Strong captures: the child's handlers keep this object alive until it exits.
                 pipe.fileHandleForReading.readabilityHandler = { fh in
                     let chunk = fh.availableData
                     if chunk.isEmpty {
                         fh.readabilityHandler = nil
+                        self.drained.leave()
                         return
                     }
                     buffer.append(chunk)
@@ -141,8 +146,11 @@ public enum ProcessRunner {
                 try process.run()
             } catch {
                 process.terminationHandler = nil
-                outPipe?.fileHandleForReading.readabilityHandler = nil
-                errPipe?.fileHandleForReading.readabilityHandler = nil
+                for pipe in [outPipe, errPipe] {
+                    guard let pipe else { continue }
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    drained.leave()
+                }
                 finish(nil)
                 return
             }
@@ -168,19 +176,19 @@ public enum ProcessRunner {
             if running { process.terminate() }
         }
 
+        /// The child is gone; its output is complete once each pipe's reader has hit end of file.
+        /// (Taking the handlers away here and reading the rest raced a reader that had already
+        /// taken a chunk off the pipe but not yet stored it, and lost that chunk.)
         private func exited() {
             process.terminationHandler = nil
-            for pipe in [outPipe, errPipe] {
-                guard let pipe else { continue }
-                pipe.fileHandleForReading.readabilityHandler = nil
+            drained.notify(queue: .global(qos: .utility)) {
+                self.lock.lock()
+                let early = self.stoppedEarly
+                self.lock.unlock()
+                self.finish(ProcessOutcome(status: self.process.terminationStatus, output: self.stdout.data,
+                                           errorOutput: self.stderr.data, timedOut: early,
+                                           truncated: self.stdout.overflowed))
             }
-            if let outPipe { stdout.append(outPipe.fileHandleForReading.readDataToEndOfFile()) }
-            if let errPipe { stderr.append(errPipe.fileHandleForReading.readDataToEndOfFile()) }
-            lock.lock()
-            let early = stoppedEarly
-            lock.unlock()
-            finish(ProcessOutcome(status: process.terminationStatus, output: stdout.data,
-                                  errorOutput: stderr.data, timedOut: early, truncated: stdout.overflowed))
         }
 
         private func finish(_ outcome: ProcessOutcome?) {
