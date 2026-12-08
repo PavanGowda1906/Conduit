@@ -146,4 +146,28 @@ class WirelessMediaCoordinatorTest {
             media.cameraUpdate(owner, CameraUpdate(CameraLens.Back, 100, false, 6_000_000, 0))
         }.status)
     }
+
+    @Test
+    fun stopCameraFromPhoneEndsAnyOwnersCameraWithStoppedOnPhone() {
+        val id = replyId(media.cameraStart(Any(), cam, sink))
+        assertTrue(media.stopCameraFromPhone())
+        assertEquals("stop", camera.calls.last())
+        val last = sink.states.last()
+        assertEquals(id, last.streamId)
+        assertEquals(MediaPhase.Stopped, last.phase)
+        assertEquals(StopReason.StoppedOnPhone, last.reason)
+        assertNull(media.activeKind)
+        // A second (stale) tap is a no-op.
+        assertEquals(false, media.stopCameraFromPhone())
+    }
+
+    @Test
+    fun stopCameraFromPhoneNeverStopsAMirror() {
+        media.mirrorStart(owner, MirrorConfig(1600, 60, 8_000_000), sink)
+        val before = sink.states.size
+        assertEquals(false, media.stopCameraFromPhone())
+        assertEquals(MediaKind.Mirror, media.activeKind)
+        assertTrue(mirror.calls.none { it == "stop" })
+        assertEquals(before, sink.states.size)
+    }
 }

@@ -248,6 +248,25 @@ class WirelessMediaCoordinator(
         a?.let { stopPlatform(it, StopReason.Disconnected, notify = false) }
     }
 
+    /**
+     * The phone user tapped "Stop camera" (F-27): ends the camera stream whichever Mac session
+     * owns it and tells that Mac. Never touches a mirror stream, so a stale tap is harmless.
+     * Returns true when a camera stream was stopped.
+     */
+    fun stopCameraFromPhone(): Boolean {
+        val a = synchronized(lock) {
+            val cur = active
+            if (cur != null && cur.kind == MediaKind.Camera) {
+                active = null
+                cur
+            } else {
+                null
+            }
+        } ?: return false
+        stopPlatform(a, StopReason.StoppedOnPhone, notify = true)
+        return true
+    }
+
     /** Stops whatever is running (service shutting down). */
     fun stopAll() {
         val a = synchronized(lock) { active.also { active = null } }

@@ -206,11 +206,11 @@ async fn rig_with(initial: UsbPresence, with_lan: bool, usb: Behavior, tune: imp
     let hooks = Arc::new(CountingHooks::default());
     let h = TransportHandle::spawn(cfg, Arc::clone(&hooks) as Arc<dyn AdbHooks>);
     let states = Arc::new(Mutex::new(Vec::new()));
-    let mut st = h.subscribe_state();
+    let mut st = h.subscribe_session();
     let log = Arc::clone(&states);
     tokio::spawn(async move {
         while st.changed().await.is_ok() {
-            let s = *st.borrow_and_update();
+            let s = st.borrow_and_update().state;
             log.lock().expect("lock").push(s);
         }
     });
@@ -218,8 +218,8 @@ async fn rig_with(initial: UsbPresence, with_lan: bool, usb: Behavior, tune: imp
 }
 
 async fn wait_route(h: &TransportHandle, want: TransportRoute, within: Duration) {
-    let mut r = h.subscribe_route();
-    tokio::time::timeout(within, r.wait_for(|x| x.as_ref() == Some(&want)))
+    let mut r = h.subscribe_session();
+    tokio::time::timeout(within, r.wait_for(|x| x.route.as_ref() == Some(&want)))
         .await
         .unwrap_or_else(|_| panic!("route {want:?} not reached; now {:?}", h.active_route()))
         .expect("watch");
@@ -238,11 +238,28 @@ async fn plugging_in_moves_a_wifi_session_to_usb_without_reconnecting() {
     assert_eq!(r.h.call("x", vec![]).await.expect("call").body, b"LAN-Node");
     let epoch = r.h.session_epoch();
     r.states.lock().expect("lock").clear();
+    // R-02: the USB route and the new session number arrive in the same snapshot.
+    let mut snaps = r.h.subscribe_session();
+    let torn = tokio::spawn(async move {
+        let mut torn = Vec::new();
+        while snaps.changed().await.is_ok() {
+            let s = snaps.borrow_and_update().clone();
+            if s.route == Some(TransportRoute::UsbLoopback) && s.epoch != epoch + 1 {
+                torn.push(s.clone());
+            }
+            if s.route == Some(TransportRoute::UsbLoopback) {
+                break;
+            }
+        }
+        torn
+    });
 
     r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
     wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(3)).await;
 
     assert_eq!(r.h.session_epoch(), epoch + 1, "one new session");
+    let torn = tokio::time::timeout(Duration::from_secs(1), torn).await.expect("watcher").expect("join");
+    assert!(torn.is_empty(), "USB route published with a stale epoch: {torn:?}");
     assert_eq!(r.h.call("x", vec![]).await.expect("call").body, b"USB-Node");
     let seen = r.states.lock().expect("lock").clone();
     assert!(
@@ -339,8 +356,8 @@ async fn plugging_in_ends_the_retry_wait() {
     })
     .await;
     r.h.connect();
-    let mut st = r.h.subscribe_state();
-    tokio::time::timeout(Duration::from_secs(2), st.wait_for(|s| *s == ConnectionState::Reconnecting))
+    let mut st = r.h.subscribe_session();
+    tokio::time::timeout(Duration::from_secs(2), st.wait_for(|s| s.state == ConnectionState::Reconnecting))
         .await
         .expect("reconnecting")
         .expect("watch");
@@ -429,8 +446,8 @@ async fn disconnect_is_honoured_during_an_upgrade() {
     r.presence.send_replace(UsbPresence::Present("PHONE0001".into()));
     tokio::time::sleep(Duration::from_millis(60)).await;
     r.h.disconnect();
-    let mut st = r.h.subscribe_state();
-    tokio::time::timeout(Duration::from_secs(1), st.wait_for(|s| *s == ConnectionState::Disconnected))
+    let mut st = r.h.subscribe_session();
+    tokio::time::timeout(Duration::from_secs(1), st.wait_for(|s| s.state == ConnectionState::Disconnected))
         .await
         .expect("disconnect not held up by the upgrade")
         .expect("watch");

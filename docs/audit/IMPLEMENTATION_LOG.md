@@ -26,7 +26,7 @@ All four gates passed. Universal release FFI (`scripts/build-rust-ffi.sh`, no `-
 | Measure | Value |
 |---|---|
 | Rust tests (`cargo test --workspace`) | 354 passed, 0 failed |
-| Swift tests (`swift test`) | 216 Swift Testing + 50 XCTest |
+| Swift tests (`swift test`) | 216 Swift Testing + 77 XCTest |
 | Android unit tests (`testDebugUnitTest`) | 319 |
 | `app-optimized.apk` | 5,054,640 B |
 | `macos/Libs/libconduit_ffi.a` (universal, static) | 195,428,136 B |
@@ -57,7 +57,7 @@ phone never sets the alerting bit, so the identical re-post fix needs the new AP
 | Measure | Value |
 |---|---|
 | Rust tests | 363 |
-| Swift tests | 217 Swift Testing + 50 XCTest |
+| Swift tests | 217 Swift Testing + 77 XCTest |
 | Android unit tests | 322 |
 | `app-optimized.apk` | 5,054,640 B |
 | `libconduit_ffi.a` | 195,508,376 B |
@@ -65,8 +65,8 @@ phone never sets the alerting bit, so the identical re-post fix needs the new AP
 
 ### Batch 2: pairing and lifecycle
 
-Batch 1 commit: `439b148`. Gate attempts: 1 (passed first time). XCTest totals are the `Executed N tests`
-line for the whole run; the Batch 1 entry first said 27 (a per-suite line) and was corrected to 50.
+Batch 1 commit: `439b148`. Gate attempts: 1 (passed first time). XCTest totals are the sum of the two XCTest
+bundles (`ConduitScrcpyTests` + `ConduitHelpersTests`); earlier drafts counted one bundle only.
 
 | Item | Change | Tests |
 |---|---|---|
@@ -98,7 +98,7 @@ handshake). Not verified on the phone: the new replace card, permission routing 
 | Measure | Value |
 |---|---|
 | Rust tests | 365 |
-| Swift tests | 236 Swift Testing + 50 XCTest |
+| Swift tests | 236 Swift Testing + 77 XCTest |
 | Android unit tests | 350 |
 | `app-optimized.apk` | 5,058,760 B |
 | `libconduit_ffi.a` | 195,561,496 B |
@@ -131,7 +131,7 @@ Not measured: Release throughput, CPU per GB and ping-under-load numbers on the 
 | Measure | Value |
 |---|---|
 | Rust tests | 401 |
-| Swift tests | 236 Swift Testing + 50 XCTest |
+| Swift tests | 236 Swift Testing + 77 XCTest |
 | Android unit tests | 350 |
 | `app-optimized.apk` | 5,058,760 B |
 | `libconduit_ffi.a` | 82,531,960 B (-58% from 195,561,496 B: release `debug = 0` + `strip`, uniffi without `cargo-metadata`) |
@@ -165,7 +165,7 @@ CPU, RSS after close, Keychain prompts per rebuild, ⌘1-⌘6 / ⌘, / ⌘F land
 | Measure | Value |
 |---|---|
 | Rust tests | 401 |
-| Swift tests | 273 Swift Testing + 57 XCTest |
+| Swift tests | 273 Swift Testing + 84 XCTest |
 | Android unit tests | 350 |
 | `app-optimized.apk` | 5,058,760 B |
 | `libconduit_ffi.a` | 82,531,960 B |
@@ -196,8 +196,95 @@ Not verified on the phone: cipher reuse under Conscrypt, refresh-rate switching 
 | Measure | Value |
 |---|---|
 | Rust tests | 401 |
-| Swift tests | 273 Swift Testing + 57 XCTest |
+| Swift tests | 273 Swift Testing + 84 XCTest |
 | Android unit tests | 390 |
 | `app-optimized.apk` | 4,324,663 B (-14.4% from 5,058,760 B) |
 | `libconduit_ffi.a` | 82,531,960 B |
+| `ShellContext` in `usage.txt` | 0 |
+
+### Batch 6: cross-layer session state (R-02, R-03) and wrap-up
+
+Batch 5 commit: `d06bff5`. Gate attempts: 1 (passed first time). Built in a scratch worktree from `a4d85e0`
+(Rust + macOS only), then applied here and gated with a fresh universal FFI build.
+
+| Item | Change | Tests |
+|---|---|---|
+| R-02 | `SessionSnapshot` (state, route, epoch, peer, problem) in `conduit-transport/src/state.rs`, published by one `watch` sender that replaces the whole value atomically (session start sets route, epoch, `Active` and clears the problem together; the `sys.hello` reply is a later update of the same session; teardown clears route and peer with the next state). FFI: one `subscribe_session` (current snapshot first) replaces `state()`, `active_route()`, `session_epoch()`, `peer_info()`, `connection_problem()`, `subscribe_state`, `subscribe_route` and their listener types (Rust-only `session()` / `connection_problem()` kept for `rtt_probe` and tests). Swift: `TunnelModel.apply(_:)` and typed edges (started, replaced, ended, peerIdentified); `AppDelegate`'s `wasActive`/`lastSessionEpoch`, `readSessionEpoch` and `MountManager`'s 2 s peer poll removed; the app catalog refreshes when the phone model arrives (fixes the nil `deviceModel` race) | `session_snapshot_is_published_atomically`, USB-upgrade epoch assertion, `subscribe_session_delivers_the_current_snapshot_first`, `snapshot_conversion_keeps_every_field`, `SessionEdgeTrackerTests` |
+| R-03 | `FfiStream` (AsyncStream, one main-actor consumer per subscription, cancelled with it; `.bufferingNewest(2)` for decoded video pictures) and `FfiSubscription`; `FfiListeners.swift` replaces the listener bridge classes in TunnelModel, Clipboard, Camera, Telemetry, Handoff, Screenshot, Notifications and WirelessScrcpy. `VideoFrameSink` stays as the adapter for the two-callback video listener | `FfiStreamTests` (ordering, finish, newest-buffer drop, cancel) |
+| Housekeeping | `__pycache__/` and `*.pyc` ignored; `docs/HANDOFF.md` 4.1 (uniffi features), 10.7a (sweep status) and 12 (step 0: on-device verification) updated | n/a |
+
+Known gap: if the phone's hello never decodes, the app catalog does not refresh on its own (the Apps views
+still refresh when opened).
+
+| Measure | Value |
+|---|---|
+| Rust tests | 404 (plus 5 `rtt_probe` example tests) |
+| Swift tests | 284 Swift Testing + 84 XCTest |
+| Android unit tests | 390 |
+| `app-optimized.apk` | 4,324,663 B |
+| `libconduit_ffi.a` | 81,961,936 B |
+| `ShellContext` in `usage.txt` | 0 |
+
+## Final summary: before and after
+
+Before = `3f90488` (baseline gate run); after = Batch 6 (`HEAD`), every gate run from a clean
+`scripts/build-rust-ffi.sh` universal release build. Batch 6's final numbers are in its part 2 section.
+
+| Measure | Before | After | Change |
+|---|---|---|---|
+| Rust tests (`cargo test --workspace`) | 354 | 404 | +50 |
+| Swift Testing tests | 216 | 284 | +68 |
+| XCTest tests (two bundles: ConduitScrcpyTests + ConduitHelpersTests) | 77 | 84 | +7 |
+| Android unit tests (`testDebugUnitTest`) | 319 | 390 | +71 |
+| Python script tests (`scripts/tests`) | 0 | 6 | +6 |
+| `app-optimized.apk` | 5,054,640 B | 4,324,663 B | -729,977 B (-14.4%) |
+| `macos/Libs/libconduit_ffi.a` (universal, static) | 195,428,136 B | 81,961,936 B | -113,466,200 B (-58.1%) |
+| `ShellContext` lines in R8 `usage.txt` | 6 | 0 | build now fails if non-zero |
+| Gate attempts per batch | n/a | 1, 1, 1, 1, 1, 1 | no batch needed a retry |
+
+| Batch | Commit | Scope |
+|---|---|---|
+| 1 | `439b148` | Hotfixes: F-03, R-04, F-11..F-13, F-28, R-13..R-15 |
+| 2 | `e7ae30f` | Pairing and lifecycles: F-01 (scoped), F-02, F-05..F-07, F-10, F-14..F-16, F-23..F-26, F-29, F-33, F-34, R-01, R-50, R-51, R-70, R-71 |
+| 3 | `8da1759` | Rust Phase 2: Tasks 8-10, R-10..R-12, R-19..R-22, R-24, R-26, F-21 (partial), F-49, test-only memory VFS |
+| 4 | `a4d85e0` | macOS Phase 3: Tasks 11-13, R-05, R-30..R-32, R-34, R-36, R-39 (partial), R-41..R-45 |
+| 5 | `d06bff5` | Android Phase 4: Tasks 14-16, R-52..R-54, R-57, R-59, R-65, R-73, R-75 (partial), F-55 count cursor |
+| 6 | `HEAD` | R-02, R-03, scoped F-17 (phone side), F-19 (off-subnet), F-27 (notification + Stop), docs |
+
+Partial items and why: F-21 (UniFFI records cannot carry a zeroizing `Drop`), R-39 (two PC Mode panels share
+only the mask), R-75 (5 s fallback poll for values with no callback). Excluded by instruction: F-04, the Mac
+Save prompt of F-17, the approval prompts of F-19, F-20, the off-by-default switch of F-27, F-32, R-16/R-17,
+R-56, R-72/R-74, R-78, R-80. The in-scope halves of F-17, F-19 and F-27 were missed by Batches 1-6 and are
+done in Batch 6 part 2 below. Deviation: Task 9 sends small RPC frames on the control lane only when no bulk
+frame is queued (ordering of pipelined chunks).
+
+Still owed (needs the phone, not possible without `adb`): install the new APK, the Release probe
+re-measurements against the HANDOFF section 9/10 targets, and the on-device checks listed per batch.
+
+### Batch 6, part 2: missed scoped items and corrections
+
+The in-scope parts of F-17, F-19 and F-27 were not in Batches 1-6 as first committed; they are part of the Batch 6
+commit. Gate attempts: 1.
+
+| Item | Change | Tests |
+|---|---|---|
+| F-17 (phone side only) | `ShareIntakeGuard`: only `content://` URIs, never an authority of Conduit's own providers (read from `PackageManager`, `userId@` prefix stripped); per-file limit, a 16 GiB per-intent running total and a 64 MiB free-space margin enforced while copying (re-checked every 16 MiB), partial file deleted on refusal or copy failure; staging swept every 10 min off main (never a share still being copied); share extras read under `runCatching`. No Mac Save prompt | `ShareIntakeGuardTest` (5), `ShareStagingTest` (+2) |
+| F-19 (off-subnet only) | `LanEndpointHelpers.dialableCandidates`: the Mac dials only addresses on a directly connected subnet; stale remembered or reported addresses are dropped, not tried last. Gateway behaviour unchanged; no approval prompt | `dropsCandidatesOutsideEveryConnectedSubnet` |
+| F-27 (notification + Stop only) | Ongoing notification shows "Your Mac is using this phone's camera" with a "Stop camera" action (explicit immutable PendingIntent); `WirelessMediaCoordinator.stopCameraFromPhone()` stops only a camera stream and reports the existing `StoppedOnPhone` reason (wire unchanged); notification rebuilt on camera start/stop. No off-by-default switch | `OngoingNotificationModelTest` (4), `WirelessMediaCoordinatorTest` (+2) |
+| Log | XCTest totals corrected to the sum of both bundles (77 -> 84) | n/a |
+| HANDOFF | FFI surface (4.1) and feed description updated for `subscribe_session` / `session_feed.rs` | n/a |
+
+History rewrite (approved by the user on 2026-12-08): the first Batch 5 commit (`ad47f7c`) accidentally
+contained two Python bytecode files whose bytecode embedded the checkout's absolute path, and the scoped items
+above first landed as a seventh commit. Batch 5 was rebuilt without the two files (`d06bff5`, otherwise
+identical), and Batch 6 (`1ab3a31`) and the follow-up (`0f3b421`) were folded into one Batch 6 commit. Those three
+hashes are superseded; nothing had been pushed. All four gates were re-run on the rewritten `HEAD`.
+
+| Measure (Batch 6 final, `HEAD`) | Value |
+|---|---|
+| Rust tests | 404 |
+| Swift tests | 285 Swift Testing + 84 XCTest |
+| Android unit tests | 403 |
+| `app-optimized.apk` | 4,324,835 B (-14.4% from 5,054,640 B baseline) |
+| `libconduit_ffi.a` | 81,961,936 B (-58.1% from 195,428,136 B baseline) |
 | `ShellContext` in `usage.txt` | 0 |

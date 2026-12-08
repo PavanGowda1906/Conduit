@@ -98,4 +98,48 @@ class ShareStagingTest {
         assertEquals("a.png", ShareIntentClassifier.sanitizeName("a\u0000.png", 0))
         assertEquals("win.txt", ShareIntentClassifier.sanitizeName("C:\\dir\\win.txt", 0))
     }
+
+    @Test
+    fun sweepDropsOrphansButNeverAShareStillBeingCopied() {
+        now = System.currentTimeMillis()
+        staging = ShareStaging(root, clock = { now })
+        val copying = staging.beginShare()
+        val partial = staging.slotFile(copying, 0).apply { writeBytes(ByteArray(4)) }
+        // Leftover of a copy whose process died: unregistered, not in progress, old.
+        val orphan = File(root, "12345").apply { mkdirs() }
+        File(orphan, "0").apply { writeBytes(ByteArray(4)) }
+        val old = now - ShareStaging.TTL_MS - 60_000
+        orphan.listFiles()!!.forEach { it.setLastModified(old) }
+        orphan.setLastModified(old)
+        partial.setLastModified(old)
+        partial.parentFile!!.setLastModified(old)
+
+        staging.sweep()
+        assertFalse(orphan.exists())
+        assertTrue(partial.exists())
+
+        staging.register(copying, listOf(StagedFile(SharedFileMeta("a", "application/octet-stream", 4), partial)))
+        now += ShareStaging.TTL_MS + 1
+        staging.sweep()
+        assertFalse(partial.exists())
+    }
+
+    @Test
+    fun releaseEndsAnInProgressShare() {
+        now = System.currentTimeMillis()
+        staging = ShareStaging(root, clock = { now })
+        val id = staging.beginShare()
+        val f = staging.slotFile(id, 0).apply { writeBytes(ByteArray(1)) }
+        f.setLastModified(now - ShareStaging.TTL_MS - 60_000)
+        f.parentFile!!.setLastModified(now - ShareStaging.TTL_MS - 60_000)
+        staging.release(id)
+        assertFalse(f.exists())
+        // The id is no longer protected: an old directory under it is swept like any orphan.
+        val again = staging.slotFile(id, 0).apply { writeBytes(ByteArray(1)) }
+        again.setLastModified(now - ShareStaging.TTL_MS - 60_000)
+        again.parentFile!!.setLastModified(now - ShareStaging.TTL_MS - 60_000)
+        staging.sweep()
+        assertFalse(again.exists())
+        assertTrue(staging.usableSpace() > 0)
+    }
 }

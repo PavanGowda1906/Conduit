@@ -15,18 +15,11 @@ final class HandoffController: ObservableObject {
 
     private let clipboard: ClipboardController
     private var client: ConduitClient?
-    private var subscription: ShareSubscription?
+    private var subscription: FfiSubscription?
     private var connected = false
     /// The toast on screen. A replaced or closed toast is an orphan (F-26).
     private var panel = ToastSlot<HandoffToastPanel>()
     private var statusClear: Task<Void, Never>?
-
-    /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
-    private final class Bridge: ShareListener, @unchecked Sendable {
-        let forward: @Sendable (ShareUpdate) -> Void
-        init(_ forward: @escaping @Sendable (ShareUpdate) -> Void) { self.forward = forward }
-        func onShare(update: ShareUpdate) { forward(update) }
-    }
 
     init(clipboard: ClipboardController) {
         self.clipboard = clipboard
@@ -37,11 +30,12 @@ final class HandoffController: ObservableObject {
     func attach(_ client: ConduitClient) {
         subscription?.cancel()
         self.client = client
-        subscription = client.subscribeShares(listener: Bridge { [weak self] update in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.received(update) }
-            }
-        })
+        // R-03: an ordered stream drained by one main-actor task.
+        subscription = FfiSubscription(
+            FfiStream<ShareUpdate>(),
+            subscribe: { client.subscribeShares(listener: $0).cancel },
+            handle: { [weak self] event in self?.received(event) }
+        )
     }
 
     func connectionChanged(active: Bool) {

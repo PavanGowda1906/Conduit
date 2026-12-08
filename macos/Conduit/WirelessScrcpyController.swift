@@ -53,7 +53,7 @@ final class WirelessScrcpyController: ObservableObject {
     var activityProbe: (() -> Bool)?
 
     private var client: ConduitClient?
-    private var subscription: AdbBridgeSubscription?
+    private var subscription: FfiSubscription?
     private var tunnelActive = false
     private var wifiHost: String?
     private var usbSerial: String?
@@ -73,12 +73,6 @@ final class WirelessScrcpyController: ObservableObject {
         static let idleAutoDisarm = "conduit.wirelessScrcpy.idleAutoDisarm"
     }
 
-    private final class Listener: AdbBridgeListener, @unchecked Sendable {
-        let forward: @Sendable (AdbBridgeInfo) -> Void
-        init(_ forward: @escaping @Sendable (AdbBridgeInfo) -> Void) { self.forward = forward }
-        func onAdbBridge(info: AdbBridgeInfo) { forward(info) }
-    }
-
     init() {
         startIdleTimer()
     }
@@ -90,8 +84,9 @@ final class WirelessScrcpyController: ObservableObject {
     var isArmed: Bool { info.armedPort != nil }
     var isEnabled: Bool { info.enabled }
     var usbAttached: Bool { usbSerial != nil }
-    /// The phone's `sys.hello` has arrived, so "no bridge support" is a real answer.
-    private var peerKnown: Bool { client?.peerInfo() != nil }
+    /// The phone's `sys.hello` has arrived, so "no bridge support" is a real answer. From the
+    /// session snapshot (R-02), through `update`.
+    private var peerKnown = false
 
     /// This Mac armed the phone before, the switch is still on, but the phone no longer has a
     /// port: it restarted (adbd's TCP port does not survive a reboot) or adb was reset.
@@ -165,9 +160,12 @@ final class WirelessScrcpyController: ObservableObject {
         }
         subscription?.cancel()
         client = newClient
-        subscription = newClient.subscribeAdbBridge(listener: Listener { [weak self] info in
-            Task { @MainActor in self?.received(info) }
-        })
+        // R-03: an ordered stream drained by one main-actor task.
+        subscription = FfiSubscription(
+            FfiStream<AdbBridgeInfo>(),
+            subscribe: { newClient.subscribeAdbBridge(listener: $0).cancel },
+            handle: { [weak self] event in self?.received(event) }
+        )
     }
 
     /// The client was shut down (R-01): its bridge is gone with it. `bridgeSerial` stays set so
@@ -179,9 +177,11 @@ final class WirelessScrcpyController: ObservableObject {
     }
 
     /// Tunnel state from `TunnelModel`: `wifiHost` is nil unless the route is Wi-Fi/LAN.
-    func update(tunnelActive: Bool, wifiHost: String?, usbSerial: String?) {
+    func update(tunnelActive: Bool, wifiHost: String?, usbSerial: String?, peerKnown: Bool) {
         let changed = tunnelActive != self.tunnelActive || wifiHost != self.wifiHost || usbSerial != self.usbSerial
+            || peerKnown != self.peerKnown
         self.tunnelActive = tunnelActive
+        self.peerKnown = peerKnown
         self.wifiHost = wifiHost
         self.usbSerial = usbSerial
         if changed {

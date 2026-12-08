@@ -8,7 +8,7 @@ use crate::hooks::{AdbHooks, HookError};
 use crate::io::{read_encrypted_frame, read_frame, write_frame};
 use crate::lanes::{spawn_writer, Lanes};
 use crate::media::MediaQueue;
-use crate::state::{Backoff, ConnectionState};
+use crate::state::{Backoff, ConnectionState, SessionSnapshot};
 use crate::usb_watch::UsbPresence;
 use conduit_protocol::{
     is_allowed_lan_ip, new_nonce, AdbBridgeStatus, ClientHandshake, Frame, FrameKind, HelloInfo,
@@ -159,13 +159,11 @@ pub(crate) fn default_deadline(method: &str, default: Duration) -> Duration {
 #[derive(Clone)]
 pub struct TransportHandle {
     cmd: mpsc::UnboundedSender<Command>,
-    state: watch::Receiver<ConnectionState>,
-    route: watch::Receiver<Option<TransportRoute>>,
+    /// State, route, epoch, peer and last problem as one atomically replaced value (R-02).
+    session: watch::Receiver<SessionSnapshot>,
     mode: watch::Sender<TransportMode>,
     route_settings: Arc<Mutex<RouteSettings>>,
-    peer: watch::Receiver<Option<HelloInfo>>,
     push: broadcast::Sender<Arc<Push>>,
-    last_error: watch::Receiver<Option<TransportError>>,
     /// Desired state of the phone screenshot watcher; the feed re-arms it after a reconnect.
     screenshot_enabled: watch::Sender<bool>,
     pub(crate) clip: Arc<ClipboardShared>,
@@ -179,8 +177,6 @@ pub struct TransportHandle {
     /// Latest known phone bridge status: from `sys.hello`, `adb.bridge.state` pushes and
     /// `adb.bridge.*` replies. `None` until a phone that supports the bridge has said hello.
     pub(crate) adb_bridge: Arc<watch::Sender<Option<AdbBridgeStatus>>>,
-    /// Bumped each time a new authenticated session goes live (reconnect or USB upgrade).
-    epoch: watch::Receiver<u64>,
     presence: watch::Receiver<UsbPresence>,
     busy: Arc<AtomicUsize>,
     route_hold: Arc<AtomicBool>,
@@ -201,8 +197,7 @@ impl TransportHandle {
         launcher: Option<Arc<dyn AgentLauncher>>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (state_tx, state_rx) = watch::channel(ConnectionState::Disconnected);
-        let (route_tx, route_rx) = watch::channel(None);
+        let (session_tx, session_rx) = watch::channel(SessionSnapshot::default());
         let initial_mode = config.mode;
         let (mode_tx, _) = watch::channel(initial_mode);
         let initial_endpoints = normalize_endpoints(
@@ -218,16 +213,13 @@ impl TransportHandle {
             mode: initial_mode,
             endpoints: initial_endpoints,
         }));
-        let (peer_tx, peer_rx) = watch::channel(None);
         let (push_tx, _) = broadcast::channel(256);
-        let (error_tx, error_rx) = watch::channel(None);
         let (screenshot_tx, _screenshot_rx) = watch::channel(false);
         let media = Arc::new(MediaQueue::default());
         let secret = Arc::new(config.secret.clone());
         let rpc_timeout = config.rpc_timeout;
         let adb_bridge = Arc::new(watch::channel(None).0);
-        crate::bridge::track_status(peer_rx.clone(), push_tx.subscribe(), Arc::clone(&adb_bridge));
-        let (epoch_tx, epoch_rx) = watch::channel(0u64);
+        crate::bridge::track_status(session_rx.clone(), push_tx.subscribe(), Arc::clone(&adb_bridge));
         // Without a watcher presence stays Unknown; keep a sender so `changed()` never errors.
         let (presence_keep, presence) = match config.usb_presence.clone() {
             Some(rx) => (None, rx),
@@ -241,18 +233,14 @@ impl TransportHandle {
         let shared = Shared {
             route_hold: Arc::clone(&route_hold),
             ended_on_usb: AtomicBool::new(false),
-            epoch_tx,
+            session_tx,
             presence: presence.clone(),
             _presence_keep: presence_keep,
             busy: Arc::clone(&busy),
             media: Arc::clone(&media),
             config,
             hooks,
-            state_tx,
-            route_tx,
             route_settings: Arc::clone(&route_settings),
-            peer_tx,
-            error_tx,
             push_tx: push_tx.clone(),
         };
         tokio::spawn(shared.run(cmd_rx));
@@ -262,9 +250,9 @@ impl TransportHandle {
                 .with_bridge_serial(clip.bridge_serial.subscribe());
             tokio::spawn(supervise_with_route(
                 SupervisorInputs {
-                    state: state_rx.clone(),
+                    session: session_rx.clone(),
                     autosync: clip.autosync.subscribe(),
-                    route: Some(route_rx.clone()),
+                    route_aware: true,
                     bridge: Some(clip.bridge_serial.subscribe()),
                     usb: Some(presence.clone()),
                 },
@@ -274,20 +262,16 @@ impl TransportHandle {
         }
         Self {
             cmd: cmd_tx,
-            state: state_rx,
-            route: route_rx,
+            session: session_rx,
             mode: mode_tx,
             route_settings,
-            peer: peer_rx,
             push: push_tx,
-            last_error: error_rx,
             screenshot_enabled: screenshot_tx,
             clip,
             media,
             secret,
             rpc_timeout,
             adb_bridge,
-            epoch: epoch_rx,
             presence,
             busy,
             route_hold,
@@ -298,11 +282,19 @@ impl TransportHandle {
     /// from Wi-Fi to USB that never leaves `Active`. Anything the phone keeps per session
     /// (watches, streams, staged uploads, the flashlight) must be set up again when it changes.
     pub fn session_epoch(&self) -> u64 {
-        *self.epoch.borrow()
+        self.session.borrow().epoch
     }
 
-    pub fn subscribe_session_epoch(&self) -> watch::Receiver<u64> {
-        self.epoch.clone()
+    /// The whole session as one value (R-02): the current snapshot first, then every change.
+    /// State, route, epoch, peer and problem always belong together, so a subscriber never sees
+    /// `Active` with an old epoch or route.
+    pub fn subscribe_session(&self) -> watch::Receiver<SessionSnapshot> {
+        self.session.clone()
+    }
+
+    /// The current session snapshot.
+    pub fn session(&self) -> SessionSnapshot {
+        self.session.borrow().clone()
     }
 
     /// The USB watcher's view of the paired phone (`Unknown` without a watcher).
@@ -357,20 +349,12 @@ impl TransportHandle {
     }
 
     pub fn state(&self) -> ConnectionState {
-        *self.state.borrow()
-    }
-
-    pub fn subscribe_state(&self) -> watch::Receiver<ConnectionState> {
-        self.state.clone()
+        self.session.borrow().state
     }
 
     /// Active transport route while connected (`None` when not `Active`).
     pub fn active_route(&self) -> Option<TransportRoute> {
-        self.route.borrow().clone()
-    }
-
-    pub fn subscribe_route(&self) -> watch::Receiver<Option<TransportRoute>> {
-        self.route.clone()
+        self.session.borrow().route.clone()
     }
 
     pub fn transport_mode(&self) -> TransportMode {
@@ -422,12 +406,12 @@ impl TransportHandle {
 
     /// Peer info from `sys.hello`, available while `Active`.
     pub fn peer_info(&self) -> Option<HelloInfo> {
-        self.peer.borrow().clone()
+        self.session.borrow().peer.clone()
     }
 
     /// Why the most recent connection attempt or session failed (cleared on `Active`).
     pub fn last_error(&self) -> Option<TransportError> {
-        self.last_error.borrow().clone()
+        self.session.borrow().problem.clone()
     }
 
     /// Sends `PING` and returns the round-trip time. Gives up with `Timeout` after the
@@ -533,14 +517,12 @@ fn hook_result(r: Result<Result<(), HookError>, tokio::time::error::Elapsed>) ->
 struct Shared {
     config: TransportConfig,
     hooks: Arc<dyn AdbHooks>,
-    state_tx: watch::Sender<ConnectionState>,
-    route_tx: watch::Sender<Option<TransportRoute>>,
+    /// The only publisher of state, route, epoch, peer and problem (R-02). Written through
+    /// [`Shared::publish`], which replaces the whole value in one step.
+    session_tx: watch::Sender<SessionSnapshot>,
     route_settings: Arc<Mutex<RouteSettings>>,
-    peer_tx: watch::Sender<Option<HelloInfo>>,
-    error_tx: watch::Sender<Option<TransportError>>,
     push_tx: broadcast::Sender<Arc<Push>>,
     media: Arc<MediaQueue>,
-    epoch_tx: watch::Sender<u64>,
     presence: watch::Receiver<UsbPresence>,
     _presence_keep: Option<watch::Sender<UsbPresence>>,
     busy: Arc<AtomicUsize>,
@@ -550,10 +532,36 @@ struct Shared {
 }
 
 impl Shared {
+    /// Applies `update` to the session snapshot as one atomic replacement. Subscribers are woken
+    /// only when something actually changed.
+    fn publish(&self, update: impl FnOnce(&mut SessionSnapshot)) {
+        self.session_tx.send_if_modified(|s| {
+            let before = s.clone();
+            update(s);
+            debug_assert!(
+                before.state.can_transition_to(s.state),
+                "illegal transition {:?} -> {:?}",
+                before.state,
+                s.state
+            );
+            *s != before
+        });
+    }
+
     fn set_state(&self, next: ConnectionState) {
-        let cur = *self.state_tx.borrow();
-        debug_assert!(cur.can_transition_to(next), "illegal transition {cur:?} -> {next:?}");
-        self.state_tx.send_replace(next);
+        self.publish(|s| s.state = next);
+    }
+
+    /// The session ended (or never started): route and peer go in the same step as `state`.
+    fn end_session(&self, next: ConnectionState, problem: Option<TransportError>) {
+        self.publish(|s| {
+            s.state = next;
+            s.route = None;
+            s.peer = None;
+            if problem.is_some() {
+                s.problem = problem;
+            }
+        });
     }
 
     fn route_snapshot(&self) -> (TransportMode, Vec<LanEndpoint>) {
@@ -563,7 +571,7 @@ impl Shared {
 
     fn is_current_route_allowed(&self) -> bool {
         let mode = self.route_settings.lock().unwrap_or_else(|e| e.into_inner()).mode;
-        match (mode, self.route_tx.borrow().as_ref()) {
+        match (mode, self.session_tx.borrow().route.as_ref()) {
             (TransportMode::UsbOnly, Some(TransportRoute::LanTcp { .. })) => false,
             (TransportMode::WifiOnly, Some(TransportRoute::UsbLoopback)) => false,
             _ => true,
@@ -574,9 +582,7 @@ impl Shared {
         let mut backoff = Backoff::new(self.config.backoff_min, self.config.backoff_max);
         loop {
             // Idle until asked to connect.
-            self.route_tx.send_replace(None);
-            self.peer_tx.send_replace(None);
-            self.set_state(ConnectionState::Disconnected);
+            self.end_session(ConnectionState::Disconnected, None);
             loop {
                 match cmd_rx.recv().await {
                     None => return,
@@ -596,23 +602,21 @@ impl Shared {
                     && *self.presence.borrow() == UsbPresence::Absent
                     && self.route_snapshot().0 == TransportMode::Auto;
                 match end {
-                    CycleEnd::Interrupted(Interrupt::Shutdown) => return,
+                    CycleEnd::Interrupted(Interrupt::Shutdown) => {
+                        self.end_session(ConnectionState::Disconnected, None);
+                        return;
+                    }
                     CycleEnd::Interrupted(Interrupt::Disconnect) => {
-                        self.route_tx.send_replace(None);
-                        self.peer_tx.send_replace(None);
+                        self.end_session(ConnectionState::Disconnected, None);
                         break;
                     }
                     CycleEnd::Interrupted(Interrupt::RetryRoute) => {
-                        self.route_tx.send_replace(None);
-                        self.peer_tx.send_replace(None);
-                        self.set_state(ConnectionState::Reconnecting);
+                        self.end_session(ConnectionState::Reconnecting, None);
                         backoff.reset();
                         continue;
                     }
                     CycleEnd::Failed(e) => {
-                        self.route_tx.send_replace(None);
-                        self.peer_tx.send_replace(None);
-                        self.error_tx.send_replace(Some(e));
+                        self.end_session(ConnectionState::Reconnecting, Some(e));
                     }
                     // `cycle` keeps upgraded sessions itself; never seen here.
                     CycleEnd::Upgraded { .. } => continue,
@@ -802,9 +806,9 @@ impl Shared {
                     route = TransportRoute::UsbLoopback;
                 }
                 end => {
+                    // Route and peer are cleared by `run`, together with the next state, so no
+                    // subscriber ever sees `Active` without a route.
                     self.ended_on_usb.store(route == TransportRoute::UsbLoopback, Ordering::SeqCst);
-                    self.route_tx.send_replace(None);
-                    self.peer_tx.send_replace(None);
                     return Err(end);
                 }
             }
@@ -909,11 +913,13 @@ impl Shared {
 
         let on_lan = matches!(route, TransportRoute::LanTcp { .. });
         let on_usb = route == TransportRoute::UsbLoopback;
-        self.route_tx.send_replace(Some(route));
-        // Epoch first: whoever wakes on `Active` must already see the new session number.
-        self.epoch_tx.send_modify(|e| *e = e.wrapping_add(1));
-        self.set_state(ConnectionState::Active);
-        self.error_tx.send_replace(None);
+        // One step: whoever wakes on `Active` sees this session's route and number with it.
+        self.publish(|s| {
+            s.route = Some(route);
+            s.epoch = s.epoch.wrapping_add(1);
+            s.state = ConnectionState::Active;
+            s.problem = None;
+        });
         backoff.reset();
 
         let mut pending: HashMap<u32, Pending> = HashMap::new();
@@ -1234,7 +1240,7 @@ impl Shared {
                     Some(Pending::Hello) if resp.status == conduit_protocol::rpc::STATUS_OK => {
                         // A malformed hello is non-fatal; the tunnel still works.
                         if let Ok(info) = HelloInfo::decode(&resp.body) {
-                            self.peer_tx.send_replace(Some(info));
+                            self.publish(|s| s.peer = Some(info));
                         }
                     }
                     _ => {}

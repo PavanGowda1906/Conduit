@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use conduit_ffi::{
-    ActiveRoute, ConduitClient, ConnState, LanEndpoint, RouteListener, StateListener, TransportMode,
+    ActiveRoute, ConduitClient, ConnState, LanEndpoint, SessionListener, SessionSnapshot, TransportMode,
 };
 use tokio::sync::watch;
 
@@ -366,17 +366,19 @@ impl Tap {
     }
 }
 
-impl StateListener for Tap {
-    fn on_state(&self, state: ConnState) {
-        self.state_tx.send_replace(state);
-        self.record(Ev::State(state));
-    }
-}
-
-impl RouteListener for Tap {
-    fn on_route(&self, route: ActiveRoute) {
-        self.route_tx.send_replace(route.clone());
-        self.record(Ev::Route(route));
+/// One session snapshot carries state and route together; the log keeps one event per actual
+/// change of each, as the separate state and route subscriptions used to produce.
+impl SessionListener for Tap {
+    fn on_session(&self, snapshot: SessionSnapshot) {
+        let state = snapshot.state;
+        let route = snapshot.route;
+        // The route first: a new session's route is in place when `Active` is logged.
+        if self.route_tx.send_if_modified(|r| if *r != route { *r = route.clone(); true } else { false }) {
+            self.record(Ev::Route(route));
+        }
+        if self.state_tx.send_if_modified(|s| if *s != state { *s = state; true } else { false }) {
+            self.record(Ev::State(state));
+        }
     }
 }
 
@@ -1156,8 +1158,7 @@ async fn run(args: Args) -> Res<()> {
         answered: Mutex::new(HashSet::new()),
         last_probe: Mutex::new(Vec::new()),
     });
-    let _state_sub = client.subscribe_state(Arc::clone(&tap) as Arc<dyn StateListener>);
-    let _route_sub = client.subscribe_route(Arc::clone(&tap) as Arc<dyn RouteListener>);
+    let _session_sub = client.subscribe_session(Arc::clone(&tap) as Arc<dyn SessionListener>);
     let usb_watch = tokio::spawn(watch_usb(adb.clone(), serial.clone(), Arc::clone(&tap), present_tx));
     let diag_task = tokio::spawn(run_diag(Arc::clone(&client), Arc::clone(&diag), state.clone(), route.clone()));
 

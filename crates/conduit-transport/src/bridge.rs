@@ -20,6 +20,7 @@ use crate::config::{SessionSecret, TransportRoute};
 use crate::error::TransportError;
 use crate::io::{read_encrypted_frame, read_frame, write_encrypted_frame, write_frame};
 use crate::manager::TransportHandle;
+use crate::state::SessionSnapshot;
 use conduit_protocol::adb_bridge::{
     encode_arm, encode_set_enabled, METHOD_ADB_BRIDGE_ARM, METHOD_ADB_BRIDGE_DISARM,
     METHOD_ADB_BRIDGE_SET_ENABLED, TOPIC_ADB_BRIDGE_STATE,
@@ -645,22 +646,30 @@ async fn pump_phone_to_local(
 
 // MARK: Phone-side control (adb.bridge.* on the Control session)
 
-/// Keeps `status` current from `sys.hello` (via `peer`) and `adb.bridge.state` pushes.
-/// `biased` so a hello and a push queued together apply in arrival order, hello first.
+/// Keeps `status` current from `sys.hello` (the session snapshot's `peer`) and
+/// `adb.bridge.state` pushes. `biased` so a hello and a push queued together apply in arrival
+/// order, hello first. Only a changed `peer` counts: the snapshot also wakes for state, route
+/// and epoch, and re-applying an old hello would overwrite a newer pushed status.
 pub(crate) fn track_status(
-    mut peer: watch::Receiver<Option<HelloInfo>>,
+    mut session: watch::Receiver<SessionSnapshot>,
     mut pushes: broadcast::Receiver<Arc<Push>>,
     status: Arc<watch::Sender<Option<AdbBridgeStatus>>>,
 ) {
     tokio::spawn(async move {
+        let mut last_peer: Option<HelloInfo> = session.borrow_and_update().peer.clone();
         loop {
             tokio::select! {
                 biased;
-                changed = peer.changed() => {
+                changed = session.changed() => {
                     if changed.is_err() {
                         return;
                     }
-                    let next = peer.borrow_and_update().as_ref().and_then(|info| {
+                    let peer = session.borrow_and_update().peer.clone();
+                    if peer == last_peer {
+                        continue;
+                    }
+                    last_peer = peer;
+                    let next = last_peer.as_ref().and_then(|info| {
                         info.features.filter(|f| f.supports_adb_bridge()).map(|f| f.adb_bridge)
                     });
                     // A disconnect clears peer info; keep the last known status for the UI.

@@ -29,7 +29,9 @@ class ShareHandoffActivity : AppCompatActivity() {
         }
         val uris = streamUris(intent)
         val textContent = if (uris.isEmpty()) {
-            ShareIntentClassifier.classifyText(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+            // A sender controls the extras: a bad Parcelable must not crash the activity (F-17).
+            val raw = runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }.getOrNull()
+            ShareIntentClassifier.classifyText(raw)
                 ?: run {
                     toast(R.string.share_nothing)
                     finish()
@@ -66,10 +68,12 @@ class ShareHandoffActivity : AppCompatActivity() {
         return CompanionService.pushShare(ShareEvent(id, content))
     }
 
+    /** Unparcels guarded: a malformed or hostile `EXTRA_STREAM` yields no URIs instead of a crash. */
     private fun streamUris(intent: Intent): List<Uri> {
         val out = ArrayList<Uri>()
-        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(out::add)
-        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(out::addAll)
+        runCatching { IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) }.getOrNull()?.let(out::add)
+        runCatching { IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) }
+            .getOrNull()?.filterNotNull()?.let(out::addAll)
         return out.distinct()
     }
 

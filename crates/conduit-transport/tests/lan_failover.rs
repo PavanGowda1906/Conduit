@@ -183,8 +183,8 @@ async fn usb_failure_fails_over_to_ordered_lan_candidate_over_pfs() {
     .expect("set endpoints");
 
     h.connect();
-    let mut rx = h.subscribe_state();
-    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| *s == ConnectionState::Active))
+    let mut rx = h.subscribe_session();
+    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| s.state == ConnectionState::Active))
         .await
         .expect("timeout")
         .expect("watch");
@@ -229,8 +229,8 @@ async fn usb_is_preferred_over_lan_when_both_available_in_auto_mode() {
 
     let h = TransportHandle::spawn(cfg, hooks);
     h.connect();
-    let mut rx = h.subscribe_state();
-    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| *s == ConnectionState::Active))
+    let mut rx = h.subscribe_session();
+    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| s.state == ConnectionState::Active))
         .await
         .expect("timeout")
         .expect("watch");
@@ -273,8 +273,8 @@ async fn wifi_only_skips_adb_hooks_and_mode_switch_reconnects() {
     let h = TransportHandle::spawn(cfg, hooks);
     h.connect();
 
-    let mut rx = h.subscribe_state();
-    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| *s == ConnectionState::Active))
+    let mut rx = h.subscribe_session();
+    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| s.state == ConnectionState::Active))
         .await
         .expect("timeout")
         .expect("watch");
@@ -333,8 +333,8 @@ async fn shell_clipboard_watcher_is_suspended_on_lan_tcp_and_resumed_on_usb() {
     h.set_clipboard_autosync(true);
     h.connect();
 
-    let mut rx = h.subscribe_state();
-    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| *s == ConnectionState::Active))
+    let mut rx = h.subscribe_session();
+    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| s.state == ConnectionState::Active))
         .await
         .expect("active lan")
         .expect("watch");

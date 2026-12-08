@@ -22,13 +22,26 @@ class ShareStaging(
 
     private val entries = HashMap<Long, Entry>()
 
+    /** File shares still being copied: [sweep] never deletes their directories. */
+    private val inProgress = HashSet<Long>()
+
     /** A fresh non-zero positive id. */
     @Synchronized
     fun newShareId(): Long {
         while (true) {
             val id = random.nextLong() and Long.MAX_VALUE
-            if (id != 0L && id !in entries) return id
+            if (id != 0L && id !in entries && id !in inProgress) return id
         }
+    }
+
+    /** A fresh id for a file share whose copy starts now; ends with [register] or [release]. */
+    @Synchronized
+    fun beginShare(): Long = newShareId().also { inProgress.add(it) }
+
+    /** Usable bytes on the staging volume (0 when it cannot be read). */
+    fun usableSpace(): Long {
+        if (!root.isDirectory) root.mkdirs()
+        return root.usableSpace
     }
 
     /** Directory the caller copies file `index` into (as plain file name `index`). */
@@ -41,6 +54,7 @@ class ShareStaging(
     @Synchronized
     fun register(shareId: Long, files: List<StagedFile>) {
         sweepLocked()
+        inProgress.remove(shareId)
         entries[shareId] = Entry(files, clock())
     }
 
@@ -68,7 +82,10 @@ class ShareStaging(
     }
 
     fun release(shareId: Long) {
-        synchronized(this) { entries.remove(shareId) }
+        synchronized(this) {
+            entries.remove(shareId)
+            inProgress.remove(shareId)
+        }
         deleteDir(shareId)
     }
 
@@ -78,6 +95,27 @@ class ShareStaging(
         ids.forEach(::deleteDir)
         root.listFiles()?.forEach { it.deleteRecursively() }
     }
+
+    /**
+     * Periodic sweep (F-17): drops expired shares and any leftover directory that is neither
+     * registered nor still being copied and has not been written for [TTL_MS] (for example the
+     * remains of a copy whose process died).
+     */
+    fun sweep() {
+        val orphans = synchronized(this) {
+            sweepLocked()
+            val now = clock()
+            root.listFiles().orEmpty().filter { dir ->
+                val id = dir.name.toLongOrNull()
+                val known = id != null && (id in entries || id in inProgress)
+                !known && now - newestWrite(dir) > TTL_MS
+            }
+        }
+        orphans.forEach { it.deleteRecursively() }
+    }
+
+    private fun newestWrite(f: File): Long =
+        maxOf(f.lastModified(), f.listFiles().orEmpty().maxOfOrNull { it.lastModified() } ?: 0L)
 
     private fun sweepLocked() {
         val now = clock()
@@ -94,6 +132,9 @@ class ShareStaging(
 
     companion object {
         const val TTL_MS = 30L * 60 * 1000
+
+        /** How often the service runs [sweep]. */
+        const val SWEEP_INTERVAL_MS = 10L * 60 * 1000
     }
 }
 

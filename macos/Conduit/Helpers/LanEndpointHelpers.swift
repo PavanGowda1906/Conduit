@@ -269,6 +269,13 @@ public enum LanEndpointHelpers {
         }
     }
 
+    /// Candidates the Mac may dial: only addresses on a directly connected subnet (audit F-19). A
+    /// remembered or reported RFC 1918 address from a network the Mac has left belongs to someone
+    /// else's device, so it is dropped instead of tried last. IPv6 literals pass (link-scoped).
+    public static func dialableCandidates(_ candidates: [EndpointCandidate], subnets: [LocalSubnet]) -> [EndpointCandidate] {
+        candidates.filter { $0.host.contains(":") || interfaceContaining(host: $0.host, in: subnets) != nil }
+    }
+
     /// Name of the interface whose subnet contains `host`, preferring the longest prefix.
     /// Nil when `host` is not on any directly connected IPv4 subnet (no route to it).
     public static func interfaceContaining(host: String, in subnets: [LocalSubnet]) -> String? {

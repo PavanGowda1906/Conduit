@@ -1,4 +1,5 @@
 import AppKit
+import ConduitHelpers
 
 /// Owns instant photo/screenshot handoff: subscribes to the Rust feed while a client exists,
 /// forwards the enable toggle, and presents a floating preview with Copy / Save / Dismiss.
@@ -16,7 +17,7 @@ final class ScreenshotHandoffController {
     private let clipboard: ClipboardController
     private let defaults = UserDefaults.standard
     private var client: ConduitClient?
-    private var subscription: ScreenshotSubscription?
+    private var subscription: FfiSubscription?
     private var connected = false
     private var panel: ScreenshotPreviewPanel?
 
@@ -28,13 +29,6 @@ final class ScreenshotHandoffController {
             defaults.set(autoCopyEnabled, forKey: Keys.autoCopy)
             onChange?()
         }
-    }
-
-    /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
-    private final class Bridge: ScreenshotListener, @unchecked Sendable {
-        let forward: @Sendable (ScreenshotUpdate) -> Void
-        init(_ forward: @escaping @Sendable (ScreenshotUpdate) -> Void) { self.forward = forward }
-        func onScreenshot(update: ScreenshotUpdate) { forward(update) }
     }
 
     init(clipboard: ClipboardController) {
@@ -50,12 +44,12 @@ final class ScreenshotHandoffController {
     func attach(_ client: ConduitClient) {
         subscription?.cancel()
         self.client = client
-        subscription = client.subscribeScreenshots(listener: Bridge { [weak self] update in
-            // DispatchQueue.main keeps screenshot panels strictly ordered.
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.received(update) }
-            }
-        })
+        // R-03: an ordered stream drained by one main-actor task.
+        subscription = FfiSubscription(
+            FfiStream<ScreenshotUpdate>(),
+            subscribe: { client.subscribeScreenshots(listener: $0).cancel },
+            handle: { [weak self] event in self?.received(event) }
+        )
     }
 
     /// The client was shut down (R-01): cancel its subscriptions and let go of it.

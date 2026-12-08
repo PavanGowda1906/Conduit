@@ -72,8 +72,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Every store handed the Rust client, with its matching release (R-01).
     private let clientAttachments = ClientAttachments<ConduitClient>()
 
-    private var wasActive = false
-    private var lastSessionEpoch: UInt64 = 0
     private var themeSyncCancellable: AnyCancellable?
     private var statusItem: NSStatusItem?
     /// Task 11: the status menu is rebuilt only when it opens (`menuNeedsUpdate`) and live while
@@ -184,13 +182,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard let self else { return }
             self.mounts.tunnelStateChanged(self.model.state)
             let active = self.model.state == .active
-            // Auto mode moved the live session onto USB (or any session was replaced without
-            // leaving Active): the phone dropped what it kept for the old one.
-            let epoch = self.model.sessionEpoch
-            if active && self.wasActive && epoch != self.lastSessionEpoch {
-                self.sessionReplaced()
-            }
-            self.lastSessionEpoch = epoch
             self.clipboard.connectionChanged(active: active)
             self.screenshotHandoff.connectionChanged(active: active)
             self.handoff.connectionChanged(active: active)
@@ -202,12 +193,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.transferMonitor.connectionChanged(active: active)
             self.flashlight.connectionChanged(active: active)
             self.lanDiscovery.connectionChanged(active: active)
-            if active && !self.wasActive {
-                self.appCatalog.refresh(device: self.model.deviceModel)
-                self.notifications.sessionStarted()
-            }
-            self.wasActive = active
             self.pairing.tunnelDidChange()
+            self.storeDidChange()
+        }
+        // Typed session edges from the snapshot (R-02 / R-04), after `onChange` for the same
+        // snapshot: no `wasActive` / last-epoch bookkeeping here.
+        model.onSessionEdge = { [weak self] edge in
+            guard let self else { return }
+            switch edge {
+            case .started:
+                self.notifications.sessionStarted()
+            case .replaced:
+                // Auto mode moved the live session onto USB without leaving Active: the phone
+                // dropped what it kept for the old one.
+                self.sessionReplaced()
+            case .peerIdentified:
+                // The icon cache is per phone model, which only `sys.hello` tells: refresh once
+                // it is in the snapshot, never with a nil model at the Active edge.
+                self.appCatalog.refresh(device: self.model.deviceModel)
+                self.mounts.peerIdentified()
+            case .ended:
+                break
+            }
+            // These ran inside `onChange` before its trailing refresh; keep the UI in step.
             self.storeDidChange()
         }
         model.onLanRouteConnected = { [weak self] host in
@@ -782,7 +790,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         wirelessScrcpy.update(
             tunnelActive: model.state == .active,
             wifiHost: host,
-            usbSerial: model.usbAdbAttached ? AdbTarget.shared.serial : nil
+            usbSerial: model.usbAdbAttached ? AdbTarget.shared.serial : nil,
+            peerKnown: model.peer != nil
         )
     }
 

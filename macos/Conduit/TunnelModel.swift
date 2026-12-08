@@ -42,6 +42,10 @@ final class TunnelModel {
     /// LAN addresses the tunnel will dial, in order.
     var lanEndpointHosts: [String] { pendingEndpoints.map(\.host) }
     var onChange: (() -> Void)?
+    /// Typed session transitions (R-02 / R-04), delivered after `onChange` for the same
+    /// snapshot: started, replaced (new epoch without leaving Active), ended, and the phone's
+    /// `sys.hello` arriving. Stores act on these instead of guessing edges from `onChange`.
+    var onSessionEdge: ((SessionEdgeTracker.Edge) -> Void)?
     /// Called once, when the Rust client is first created.
     var onClientCreated: ((ConduitClient) -> Void)?
     /// Called after `resetClient()` shut the Rust client down and dropped it: every store handed
@@ -51,33 +55,17 @@ final class TunnelModel {
     var onLanRouteConnected: ((String) -> Void)?
 
     private var client: ConduitClient?
-    private var subscription: StateSubscription?
-    private var routeSubscription: RouteSubscription?
+    /// The one session subscription (R-02): state, route, epoch, peer and problem together.
+    private var sessionSubscription: FfiSubscription?
     private var pendingEndpoints: [LanEndpoint] = []
     private var autoConnectTask: Task<Void, Never>?
     private var latencyTask: Task<Void, Never>?
-    private var usbSubscription: StateSubscription?
+    private var usbSubscription: FfiSubscription?
+    private var sessionEdges = SessionEdgeTracker()
 
-    private final class Bridge: StateListener, @unchecked Sendable {
-        let forward: @Sendable (ConnState) -> Void
-        init(_ forward: @escaping @Sendable (ConnState) -> Void) { self.forward = forward }
-        func onState(state: ConnState) { forward(state) }
-    }
-
-    private final class UsbBridge: UsbPresenceListener, @unchecked Sendable {
-        let forward: @Sendable (UsbPhonePresence) -> Void
-        init(_ forward: @escaping @Sendable (UsbPhonePresence) -> Void) { self.forward = forward }
-        func onUsbPresence(presence: UsbPhonePresence) { forward(presence) }
-    }
-
-    private final class RouteBridge: RouteListener, @unchecked Sendable {
-        let forward: @Sendable (ActiveRoute) -> Void
-        init(_ forward: @escaping @Sendable (ActiveRoute) -> Void) { self.forward = forward }
-        func onRoute(route: ActiveRoute) { forward(route) }
-    }
-
-    /// The phone's model and API level, read across the FFI only when the state or route
-    /// changes, never on render (R-05).
+    /// The phone's `sys.hello`, from the session snapshot; nil until it arrives.
+    private(set) var peer: PeerInfo?
+    /// The phone's model and API level, set from the snapshot, never read on render (R-05).
     private(set) var deviceModel: String?
     private(set) var peerDescription: String?
 
@@ -165,15 +153,17 @@ final class TunnelModel {
                 }
                 client = c
                 onClientCreated?(c)
-                subscription = c.subscribeState(listener: Bridge { [weak self] state in
-                    Task { @MainActor in self?.apply(state) }
-                })
-                routeSubscription = c.subscribeRoute(listener: RouteBridge { [weak self] route in
-                    Task { @MainActor in self?.applyRoute(route) }
-                })
-                usbSubscription = c.subscribeUsbPresence(listener: UsbBridge { [weak self] presence in
-                    Task { @MainActor in self?.applyUsbPresence(presence) }
-                })
+                // R-03: one ordered stream per subscription, drained by one main-actor task.
+                sessionSubscription = FfiSubscription(
+                    FfiStream<SessionSnapshot>(),
+                    subscribe: { c.subscribeSession(listener: $0).cancel },
+                    handle: { [weak self] snapshot in self?.apply(snapshot) }
+                )
+                usbSubscription = FfiSubscription(
+                    FfiStream<UsbPhonePresence>(),
+                    subscribe: { c.subscribeUsbPresence(listener: $0).cancel },
+                    handle: { [weak self] presence in self?.applyUsbPresence(presence) }
+                )
             }
             lastError = nil
             client?.connect()
@@ -222,10 +212,8 @@ final class TunnelModel {
         autoConnectTask?.cancel()
         autoConnectTask = nil
         stopLatencyProbe()
-        subscription?.cancel()
-        subscription = nil
-        routeSubscription?.cancel()
-        routeSubscription = nil
+        sessionSubscription?.cancel()
+        sessionSubscription = nil
         usbSubscription?.cancel()
         usbSubscription = nil
         // Releases the runtime's work, the adb watcher, WebDAV and the bridge now, instead of
@@ -239,10 +227,12 @@ final class TunnelModel {
         state = .disconnected
         activeRoute = .disconnected
         latency.set(nil)
-        deviceModel = nil
-        peerDescription = nil
+        setPeer(nil)
         lastError = nil
+        // The next client counts sessions from 0 again; the tracker keys starts on the level.
+        let edges = sessionEdges.observe(active: false, epoch: sessionEpoch, peerKnown: false)
         onChange?()
+        edges.forEach { onSessionEdge?($0) }
     }
 
     /// Rebuilds the client with the freshly stored session key and connects automatically.
@@ -294,34 +284,37 @@ final class TunnelModel {
 
     private static let log = Logger(subsystem: "com.conduit.mac", category: "tunnel")
 
-    private func apply(_ newState: ConnState) {
-        if newState != state {
-            Self.log.info("state: \(String(describing: newState), privacy: .public)")
+    /// The only entry point for tunnel state (R-02): one snapshot, applied as a whole.
+    private func apply(_ snapshot: SessionSnapshot) {
+        if snapshot.state != state {
+            Self.log.info("state: \(String(describing: snapshot.state), privacy: .public)")
         }
-        state = newState
-        if newState != .active {
-            activeRoute = .disconnected
-            latency.set(nil)
-        }
-        readSessionEpoch()
-        refreshPeerInfo()
-        updateConnectionProblem()
+        state = snapshot.state
+        sessionEpoch = snapshot.epoch
+        if snapshot.peer != peer { setPeer(snapshot.peer) }
+        let route: ActiveRoute = snapshot.state == .active ? snapshot.route : .disconnected
+        if snapshot.state != .active { latency.set(nil) }
+        if route != activeRoute { applyRoute(route) }
+        updateConnectionProblem(snapshot.problem)
         updateLatencyProbe()
+        let edges = sessionEdges.observe(active: snapshot.state == .active,
+                                         epoch: snapshot.epoch,
+                                         peerKnown: snapshot.peer != nil)
         onChange?()
+        edges.forEach { onSessionEdge?($0) }
     }
 
+    /// A changed route only: snapshots also arrive for the peer and the problem, and the
+    /// interface lookup and LAN-host persistence must not run for those.
     private func applyRoute(_ newRoute: ActiveRoute) {
-        if newRoute != activeRoute {
-            // Route kind only: never the phone's address.
-            let kind: String
-            switch newRoute {
-            case .usb: kind = "usb"
-            case .wifi: kind = "wifi"
-            case .disconnected: kind = "none"
-            }
-            Self.log.info("route: \(kind, privacy: .public)")
+        // Route kind only: never the phone's address.
+        let kind: String
+        switch newRoute {
+        case .usb: kind = "usb"
+        case .wifi: kind = "wifi"
+        case .disconnected: kind = "none"
         }
-        readSessionEpoch()
+        Self.log.info("route: \(kind, privacy: .public)")
         activeRoute = newRoute
         if case .wifi(let host, _) = newRoute {
             routeInterface = LanHostInspector.interface(reaching: host)
@@ -329,21 +322,13 @@ final class TunnelModel {
             routeInterface = nil
         }
         updateRouteMedium()
-        refreshPeerInfo()
         if case .wifi(let host, _) = newRoute {
             onLanRouteConnected?(host)
         }
-        updateLatencyProbe()
-        onChange?()
     }
 
-    private func readSessionEpoch() {
-        if let epoch = client?.sessionEpoch() { sessionEpoch = epoch }
-    }
-
-    /// One FFI read per state or route event (they arrive in either order), not per render.
-    private func refreshPeerInfo() {
-        let info = client?.peerInfo()
+    private func setPeer(_ info: PeerInfo?) {
+        peer = info
         deviceModel = info?.deviceModel
         peerDescription = info.map { "\($0.deviceModel) (Android API \($0.sdkInt))" }
     }
@@ -367,9 +352,9 @@ final class TunnelModel {
         if medium != routeMedium || blocked != lanDialBlocked { onChange?() }
     }
 
-    /// Reads the transport's last failure so "Reconnecting…" can say why. Contains no secrets.
-    private func updateConnectionProblem() {
-        let problem: ConnectionProblem? = state == .active ? nil : client?.connectionProblem()
+    /// The transport's last failure, so "Reconnecting…" can say why. Contains no secrets.
+    private func updateConnectionProblem(_ reported: ConnectionProblem?) {
+        let problem: ConnectionProblem? = state == .active ? nil : reported
         guard problem != connectionProblem else { return }
         connectionProblem = problem
         updateLanDialBlocked()
@@ -442,8 +427,6 @@ final class TunnelModel {
 
     /// Measures round-trip latency right after a route comes up and then every 15 s. Failures
     /// are not surfaced: the tunnel's own keepalive reports real disconnects.
-    /// Route and state callbacks arrive as separate main-actor hops in either order, so the
-    /// probe runs only once both report a live tunnel.
     private func updateLatencyProbe() {
         guard state == .active, activeRoute != .disconnected, let client else {
             stopLatencyProbe()
@@ -456,12 +439,6 @@ final class TunnelModel {
                 guard !Task.isCancelled, let self else { return }
                 // Task 11: only the latency labels re-render; no app-wide store change.
                 if let ms { self.latency.set(ms) }
-                // `sys.hello` is answered before this ping (same ordered channel): fill in the
-                // phone's model if Active was published before the hello reply.
-                if self.deviceModel == nil {
-                    self.refreshPeerInfo()
-                    if self.deviceModel != nil { self.onChange?() }
-                }
                 try? await Task.sleep(for: Self.latencyInterval)
             }
         }

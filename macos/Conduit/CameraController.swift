@@ -1,3 +1,4 @@
+import ConduitHelpers
 import Foundation
 import ConduitScrcpy
 
@@ -74,7 +75,7 @@ final class CameraController {
 
     private let manager: ScrcpySessionManager
     private var client: ConduitClient?
-    private var subscription: CameraOrientationSubscription?
+    private var subscription: FfiSubscription?
     private var tunnelActive = false
     private var watching = false
     private var sensors: CameraSensors?
@@ -98,13 +99,6 @@ final class CameraController {
     /// Typical phone mounting, used until (or if) the phone answers `camera.sensors`.
     private static let fallbackSensors = CameraSensors(backOrientation: 90, frontOrientation: 270, hasBack: true, hasFront: true)
 
-    /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
-    private final class Bridge: CameraOrientationListener, @unchecked Sendable {
-        let forward: @Sendable (CameraOrientationUpdate) -> Void
-        init(_ forward: @escaping @Sendable (CameraOrientationUpdate) -> Void) { self.forward = forward }
-        func onOrientation(update: CameraOrientationUpdate) { forward(update) }
-    }
-
     init(manager: ScrcpySessionManager) {
         self.manager = manager
     }
@@ -112,11 +106,12 @@ final class CameraController {
     func attach(_ client: ConduitClient) {
         subscription?.cancel()
         self.client = client
-        subscription = client.subscribeCameraOrientation(listener: Bridge { [weak self] update in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.handle(update) }
-            }
-        })
+        // R-03: an ordered stream drained by one main-actor task.
+        subscription = FfiSubscription(
+            FfiStream<CameraOrientationUpdate>(),
+            subscribe: { client.subscribeCameraOrientation(listener: $0).cancel },
+            handle: { [weak self] event in self?.handle(event) }
+        )
     }
 
     /// The client was shut down (R-01): cancel its subscriptions and let go of it.

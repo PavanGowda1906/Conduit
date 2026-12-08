@@ -14,10 +14,10 @@ async fn wifi_only_without_endpoints_retries_then_dials_new_endpoint() {
     let mut cfg = TransportConfig::new(port, vec![7; 32]);
     cfg.mode = TransportMode::WifiOnly;
     let h = TransportHandle::spawn(cfg, Arc::new(NoopHooks));
-    let mut st = h.subscribe_state();
+    let mut st = h.subscribe_session();
     h.connect();
     tokio::time::timeout(Duration::from_secs(3), async {
-        while *st.borrow_and_update() != ConnectionState::Reconnecting {
+        while st.borrow_and_update().state != ConnectionState::Reconnecting {
             st.changed().await.expect("manager alive");
         }
     })

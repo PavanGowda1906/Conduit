@@ -771,12 +771,10 @@ final class LanDiscoveryController: ObservableObject {
            !all.contains(where: { $0.host == gw }) {
             all.append(.init(host: gw, port: 27777))
         }
-        // Addresses on a network this Mac is connected to go first; stale ones (an old hotspot,
-        // an unplugged USB tether) are still tried, last.
-        let subnets = LanHostInspector.localSubnets()
-        let routable = all.filter { $0.host.contains(":") || LanEndpointHelpers.interfaceContaining(host: $0.host, in: subnets) != nil }
-        let stale = all.filter { !routable.contains($0) }
-        let ffiEndpoints = (routable + stale).map { LanEndpoint(host: $0.host, port: $0.port) }
+        // Only addresses on a network this Mac is connected to are dialled (F-19): a stale one (an
+        // old hotspot, an unplugged USB tether) now belongs to some other device.
+        let routable = LanEndpointHelpers.dialableCandidates(all, subnets: LanHostInspector.localSubnets())
+        let ffiEndpoints = routable.map { LanEndpoint(host: $0.host, port: $0.port) }
         tunnel.setLanEndpoints(ffiEndpoints)
         onChange?()
     }

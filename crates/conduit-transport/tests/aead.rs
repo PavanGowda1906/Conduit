@@ -112,10 +112,10 @@ async fn listener() -> (TcpListener, u16) {
 }
 
 async fn wait_for(h: &TransportHandle, want: ConnectionState) {
-    let mut rx = h.subscribe_state();
+    let mut rx = h.subscribe_session();
     let res = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if *rx.borrow_and_update() == want {
+            if rx.borrow_and_update().state == want {
                 return;
             }
             if rx.changed().await.is_err() {

@@ -85,10 +85,10 @@ async fn connected(lan: (u16, Vec<u8>)) -> TransportHandle {
     tokio::spawn(mock(listener, lan));
     let h = TransportHandle::spawn(TransportConfig::new(port, SECRET.to_vec()), Arc::new(NoopHooks));
     h.connect();
-    let mut rx = h.subscribe_state();
+    let mut rx = h.subscribe_session();
     let res = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if *rx.borrow_and_update() == ConnectionState::Active {
+            if rx.borrow_and_update().state == ConnectionState::Active {
                 return;
             }
             if rx.changed().await.is_err() {

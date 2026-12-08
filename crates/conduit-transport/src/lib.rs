@@ -36,7 +36,7 @@ pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
 pub use manager::{BusyGuard, TransportHandle, LONG_RPC_TIMEOUT};
 pub use pairing::{pair_with_uri, PairingListener, PairingOutcome};
 pub use session_feed::{run_session_feed, SessionDown, SessionFeed};
-pub use state::{Backoff, ConnectionState};
+pub use state::{Backoff, ConnectionState, SessionSnapshot};
 pub use usb_watch::{presence_channel, spawn_adb_usb_watch, UsbPresence, UsbWatch};
 pub use conduit_protocol::{is_allowed_lan_ip, PairedCredentials, PairingUri};
 

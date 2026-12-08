@@ -129,8 +129,9 @@ screenshot_handoff, share_handoff, telemetry, tunnel, wifi_only_retry.
 **`conduit-webdav`**: `server.rs`, `dav.rs`, `http.rs`, `auth.rs`, `locks.rs`, `junk.rs` (16 MiB Finder metadata
 store), `encode.rs`; `examples/mock_server.rs`; `tests/loopback.rs` (16 tests).
 
-**`conduit-ffi`**: crate-type `staticlib, cdylib, lib`; bin `uniffi-bindgen`; `uniffi = 0.33` with `tokio` and
-`cli` features; proc-macro scaffolding (`setup_scaffolding!`, no UDL). `ConduitClient::new(secret, port,
+**`conduit-ffi`**: crate-type `staticlib, cdylib, lib`; bin `uniffi-bindgen` (needs `--features bindgen`); `uniffi = 0.33`
+with `default-features = false` plus `tokio` and `macro-scaffolding` (the `bindgen` feature adds `cli` and
+`cargo-metadata` for the generator only); proc-macro scaffolding (`setup_scaffolding!`, no UDL). `ConduitClient::new(secret, port,
 adb_path, adb_serial)` builds a 2-worker tokio runtime named `conduit-net`. Modules: `lib.rs`, `device.rs`,
 `files.rs`, `apps_camera.rs`, `handoff.rs`, `share.rs`, `media.rs`, `adb_bridge.rs`, `pairing.rs`.
 `examples/rtt_probe.rs` is the Phase 0 probe (section 11).
@@ -138,9 +139,10 @@ adb_path, adb_serial)` builds a 2-worker tokio runtime named `conduit-net`. Modu
 FFI surface:
 - Free functions: `extract_otp`, `compute_camera_capture_orientation`, `webdav_username`, `parse_pairing_uri`,
   `start_pairing_session` (async), `pair_from_uri` (async).
-- `ConduitClient` (async = *): `connect`, `disconnect`, `send_ping`*, `state`, `connection_problem`, `peer_info`,
-  `subscribe_state`, `set_lan_endpoints`, `set_transport_mode`, `transport_mode`, `active_route`,
-  `subscribe_route`, `set_hide_sensitive_apps`, `hide_sensitive_apps`, `subscribe_notifications`,
+- `ConduitClient` (async = *): `connect`, `disconnect`, `send_ping`*, `subscribe_session` (one `SessionSnapshot`:
+  state, route, epoch, peer, problem; replaced `state`, `connection_problem`, `peer_info`, `subscribe_state`,
+  `active_route`, `subscribe_route`, `session_epoch` in the 2026-12 audit sweep), `shutdown`,
+  `set_lan_endpoints`, `set_transport_mode`, `transport_mode`, `set_hide_sensitive_apps`, `hide_sensitive_apps`, `subscribe_notifications`,
   `list_notifications`*, `reply_notification`*, `invoke_notification_action`*, `dismiss_notification`*,
   `get_permissions`*, `get_lan_status`*; `subscribe_telemetry`, `get_telemetry`*, `set_mac_theme`*,
   `clip_set_text`*, `clip_get_text`*, `clip_set_image`*, `clip_get_image`*, `media_control`*, `call_control`*,
@@ -167,7 +169,8 @@ FFI surface:
   Conflict, FileSystem, FocusRequired. `ConnectionProblem`: LocalNetworkBlocked, NoLanAddress,
   PhoneUnreachable, ConnectionRefused, AuthRejected, UsbUnavailable, PausedOnPhone, TurnedOffOnPhone, Other.
 
-**The six per-session feeds** (each calls `handle.subscribe_state()` and re-arms on Active):
+**The six per-session feeds** (since the audit sweep they share one runner, `session_feed.rs`, which reads
+`handle.subscribe_session()` and re-arms once per session epoch):
 
 | # | Location | Feed | On state change |
 |---|---|---|---|
@@ -955,6 +958,19 @@ Targets: sealed-frame allocations 3 -> 1; progress-notification pushes ≤4/s pe
 while waiting; APK size re-estimated per 10.3. Verify: `./gradlew test`, `dumpsys meminfo` / `gfxinfo` / `power`,
 unchanged notification latency.
 
+### 10.7a Status 2026-12-08: audit sweep on `opt/audit-sweep`
+
+Phases 2-4 (Tasks 8-16) and the approved audit fixes from `docs/audit/fable-5-2-audit.md` and
+`docs/audit/senior-code-review.md` were implemented in six commits, each gated by `cargo test --workspace`,
+`swift test`, the unsigned Debug `xcodebuild` and the Gradle unit tests + `assembleOptimized`. Item-by-item
+changes, deviations, test names and before/after numbers are in `docs/audit/IMPLEMENTATION_LOG.md`. Highlights:
+in-place AEAD and control/bulk writer lanes with pipelined transfers (wire bytes unchanged); one
+`SessionSnapshot` watch and FFI `subscribe_session` replacing the five session channels (R-02) and one Swift
+`FfiStream` replacing the listener bridge classes (R-03); `libconduit_ffi.a` 195.4 MB -> about 82 MB; optimized
+APK 5.05 MB -> 4.32 MB. None of it was measured or exercised on the V2437 (no `adb` in the sweep): the
+Release probe re-measurements (section 9 targets) and on-device checks listed in the log are still owed, and
+the phone needs the new APK for the alerting flag (R-14) and the Android fixes.
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).
@@ -1016,6 +1032,9 @@ phone keeps one control session).
 
 ## 12. Exact next steps, in order
 
+0. **After the audit sweep (10.7a):** install the new optimized APK on the V2437, run the Release probes
+   (`perf-baseline.sh mini`, `rtt_probe` replug/failover) and the on-device checks listed in
+   `docs/audit/IMPLEMENTATION_LOG.md`, and record the numbers in `docs/perf/`.
 1. **Fix the notification bugs (7.1) first**: stale/out-of-sync rows and missing WhatsApp/Telegram/Instagram
    messages. Start with the read-only diagnostics on the V2437 to confirm which causes apply, then fix phone
    extraction/sensitivity/rebind, Rust resync retry and fingerprint, and Mac stale-state handling, with content-free

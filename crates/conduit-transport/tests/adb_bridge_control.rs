@@ -125,9 +125,9 @@ async fn connected(features: bool, initial: AdbBridgeStatus) -> TransportHandle 
     cfg.handshake_timeout = Duration::from_millis(500);
     let h = TransportHandle::spawn(cfg, Arc::new(NoopHooks));
     h.connect();
-    let mut rx = h.subscribe_state();
+    let mut rx = h.subscribe_session();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while *rx.borrow_and_update() != ConnectionState::Active {
+        while rx.borrow_and_update().state != ConnectionState::Active {
             rx.changed().await.expect("state");
         }
     })

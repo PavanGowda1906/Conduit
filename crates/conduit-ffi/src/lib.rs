@@ -162,29 +162,58 @@ impl From<Option<TransportRoute>> for ActiveRoute {
     }
 }
 
-#[uniffi::export(with_foreign)]
-pub trait RouteListener: Send + Sync {
-    fn on_route(&self, route: ActiveRoute);
-}
-
-#[derive(uniffi::Object)]
-pub struct RouteSubscription {
-    task: tokio::task::AbortHandle,
-}
-
-#[uniffi::export]
-impl RouteSubscription {
-    pub fn cancel(&self) {
-        self.task.abort();
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PeerInfo {
     pub protocol_version: u32,
     pub sdk_int: u32,
     pub app_version: String,
     pub device_model: String,
+}
+
+impl From<&conduit_protocol::HelloInfo> for PeerInfo {
+    fn from(i: &conduit_protocol::HelloInfo) -> Self {
+        Self {
+            protocol_version: u32::from(i.protocol_version),
+            sdk_int: i.sdk_int,
+            app_version: i.app_version.clone(),
+            device_model: i.device_model.clone(),
+        }
+    }
+}
+
+/// The tunnel as one value (R-02): state, route, session number, the phone's `sys.hello` and
+/// why the last attempt failed always arrive together, replaced atomically.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SessionSnapshot {
+    pub state: ConnState,
+    /// `Disconnected` unless `state` is `Active`.
+    pub route: ActiveRoute,
+    /// Counts up each time a new phone session goes live, including an Auto-mode move from
+    /// Wi-Fi to USB that stays `Active`. Per-session phone state has to be set up again when
+    /// it changes.
+    pub epoch: u64,
+    /// The phone's model and versions; arrives as a later snapshot of the same session.
+    pub peer: Option<PeerInfo>,
+    /// Why the last attempt failed (cleared once the tunnel is `Active`). Contains no secrets.
+    pub problem: Option<ConnectionProblem>,
+}
+
+impl From<&conduit_transport::SessionSnapshot> for SessionSnapshot {
+    fn from(s: &conduit_transport::SessionSnapshot) -> Self {
+        Self {
+            state: s.state.into(),
+            route: s.route.clone().into(),
+            epoch: s.epoch,
+            peer: s.peer.as_ref().map(PeerInfo::from),
+            problem: s.problem.as_ref().map(ConnectionProblem::from),
+        }
+    }
+}
+
+/// Receives the current session snapshot on subscribe, then every change, in order.
+#[uniffi::export(with_foreign)]
+pub trait SessionListener: Send + Sync {
+    fn on_session(&self, snapshot: SessionSnapshot);
 }
 
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
@@ -367,12 +396,6 @@ impl From<TransportError> for ConduitError {
     }
 }
 
-/// Receives every state change (and the current state immediately on subscribe).
-#[uniffi::export(with_foreign)]
-pub trait StateListener: Send + Sync {
-    fn on_state(&self, state: ConnState);
-}
-
 /// The paired phone's USB attachment, as the adb watcher sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum UsbPhoneState {
@@ -519,31 +542,6 @@ impl ConduitClient {
         Ok(u64::try_from(rtt.as_millis()).unwrap_or(u64::MAX))
     }
 
-    pub fn state(&self) -> ConnState {
-        self.handle.state().into()
-    }
-
-    /// Why the last attempt failed (cleared once the tunnel is `Active`).
-    pub fn connection_problem(&self) -> Option<ConnectionProblem> {
-        self.handle.last_error().as_ref().map(ConnectionProblem::from)
-    }
-
-    pub fn peer_info(&self) -> Option<PeerInfo> {
-        self.handle.peer_info().map(|i| PeerInfo {
-            protocol_version: u32::from(i.protocol_version),
-            sdk_int: i.sdk_int,
-            app_version: i.app_version,
-            device_model: i.device_model,
-        })
-    }
-
-    /// Counts up each time a new phone session goes live, including an Auto-mode move from
-    /// Wi-Fi to USB that stays `Active`. Per-session phone state (watches, streams, staged
-    /// uploads, the flashlight) has to be set up again whenever it changes.
-    pub fn session_epoch(&self) -> u64 {
-        self.handle.session_epoch()
-    }
-
     /// Kills the `adb track-devices` watcher now (synchronous: call it while the app quits, when
     /// async cleanup no longer runs). USB presence then stays at its last value.
     /// Releases everything the client runs, now, instead of when the last reference drops (R-01):
@@ -593,16 +591,19 @@ impl ConduitClient {
         Arc::new(StateSubscription { task: task.abort_handle() })
     }
 
-    /// Streams state changes to `listener` until cancelled or the client is dropped.
-    pub fn subscribe_state(&self, listener: Arc<dyn StateListener>) -> Arc<StateSubscription> {
-        let mut rx = self.handle.subscribe_state();
+    /// Streams the session snapshot (R-02) to `listener`: the current one at once, then every
+    /// change, in order, until cancelled or the client is dropped. Replaces the separate state
+    /// and route subscriptions and the epoch / peer / problem getters.
+    pub fn subscribe_session(&self, listener: Arc<dyn SessionListener>) -> Arc<StateSubscription> {
+        let mut rx = self.handle.subscribe_session();
         let task = match self.runtime() {
             Some(rt) => rt.spawn(async move {
-                let first = *rx.borrow_and_update();
-                listener.on_state(first.into());
+                let first = SessionSnapshot::from(&*rx.borrow_and_update());
+                listener.on_session(first);
                 while rx.changed().await.is_ok() {
-                    let s = *rx.borrow_and_update();
-                    listener.on_state(s.into());
+                    // Converted under the borrow, delivered after it is released.
+                    let next = SessionSnapshot::from(&*rx.borrow_and_update());
+                    listener.on_session(next);
                 }
             }),
             None => tokio::spawn(async {}),
@@ -634,26 +635,6 @@ impl ConduitClient {
 
     pub fn transport_mode(&self) -> TransportMode {
         self.handle.transport_mode().into()
-    }
-
-    pub fn active_route(&self) -> ActiveRoute {
-        self.handle.active_route().into()
-    }
-
-    pub fn subscribe_route(&self, listener: Arc<dyn RouteListener>) -> Arc<RouteSubscription> {
-        let mut rx = self.handle.subscribe_route();
-        let task = match self.runtime() {
-            Some(rt) => rt.spawn(async move {
-                let first = rx.borrow_and_update().clone();
-                listener.on_route(first.into());
-                while rx.changed().await.is_ok() {
-                    let route = rx.borrow_and_update().clone();
-                    listener.on_route(route.into());
-                }
-            }),
-            None => tokio::spawn(async {}),
-        };
-        Arc::new(RouteSubscription { task: task.abort_handle() })
     }
 
     /// Redact banking / wallet / authenticator / password-manager apps (default on). Records the
@@ -746,7 +727,18 @@ impl ConduitClient {
     }
 }
 
+/// Rust-only reads (tests and `examples/rtt_probe.rs`); Swift uses `subscribe_session`.
 impl ConduitClient {
+    /// The current session snapshot.
+    pub fn session(&self) -> SessionSnapshot {
+        SessionSnapshot::from(&self.handle.session())
+    }
+
+    /// Why the last attempt failed (cleared once the tunnel is `Active`).
+    pub fn connection_problem(&self) -> Option<ConnectionProblem> {
+        self.handle.last_error().as_ref().map(ConnectionProblem::from)
+    }
+
     pub(crate) fn handle(&self) -> &TransportHandle {
         &self.handle
     }
@@ -794,13 +786,66 @@ mod tests {
         client.shutdown();
         assert!(client.is_shut_down());
         // Subscribing after shutdown must not panic (the runtime is still there for no-op tasks).
-        let sub = client.subscribe_state(Arc::new(NoopState));
+        let sub = client.subscribe_session(Arc::new(NoopSession));
         sub.cancel();
     }
 
-    struct NoopState;
-    impl StateListener for NoopState {
-        fn on_state(&self, _state: ConnState) {}
+    struct Snapshots(std::sync::Mutex<Vec<SessionSnapshot>>);
+    impl SessionListener for Snapshots {
+        fn on_session(&self, snapshot: SessionSnapshot) {
+            if let Ok(mut v) = self.0.lock() {
+                v.push(snapshot);
+            }
+        }
+    }
+
+    #[test]
+    fn subscribe_session_delivers_the_current_snapshot_first() {
+        let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
+        let sink = Arc::new(Snapshots(Default::default()));
+        let sub = c.subscribe_session(sink.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while sink.0.lock().map(|v| v.is_empty()).unwrap_or(true) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        sub.cancel();
+        let got = sink.0.lock().expect("lock").clone();
+        assert_eq!(
+            got.first(),
+            Some(&SessionSnapshot {
+                state: ConnState::Disconnected,
+                route: ActiveRoute::Disconnected,
+                epoch: 0,
+                peer: None,
+                problem: None,
+            })
+        );
+    }
+
+    #[test]
+    fn snapshot_conversion_keeps_every_field() {
+        let t = conduit_transport::SessionSnapshot {
+            state: ConnectionState::Active,
+            route: Some(TransportRoute::UsbLoopback),
+            epoch: 3,
+            peer: Some(conduit_protocol::HelloInfo {
+                protocol_version: 3,
+                sdk_int: 36,
+                app_version: "1.0".into(),
+                device_model: "Pixel".into(),
+                features: None,
+            }),
+            problem: Some(TransportError::Timeout),
+        };
+        let f = SessionSnapshot::from(&t);
+        assert_eq!((f.state, f.route, f.epoch), (ConnState::Active, ActiveRoute::Usb, 3));
+        assert_eq!(f.peer.map(|p| (p.sdk_int, p.device_model)), Some((36, "Pixel".to_owned())));
+        assert_eq!(f.problem, Some(ConnectionProblem::PhoneUnreachable));
+    }
+
+    struct NoopSession;
+    impl SessionListener for NoopSession {
+        fn on_session(&self, _snapshot: SessionSnapshot) {}
     }
 
     #[test]
@@ -863,8 +908,11 @@ mod tests {
     #[test]
     fn starts_disconnected() {
         let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
-        assert_eq!(c.state(), ConnState::Disconnected);
-        assert!(c.peer_info().is_none());
+        let s = c.session();
+        assert_eq!(s.state, ConnState::Disconnected);
+        assert_eq!(s.route, ActiveRoute::Disconnected);
+        assert_eq!(s.epoch, 0);
+        assert!(s.peer.is_none() && s.problem.is_none());
     }
 
     fn assert_send_sync<T: Send + Sync>() {}
@@ -883,7 +931,7 @@ mod tests {
         assert_send_sync::<TransportMode>();
         assert_send_sync::<LanEndpoint>();
         assert_send_sync::<ActiveRoute>();
-        assert_send_sync::<RouteSubscription>();
+        assert_send_sync::<SessionSnapshot>();
         assert_send_sync::<PairingSessionHandle>();
         assert_send_sync::<LanPairingResult>();
     }
@@ -892,7 +940,7 @@ mod tests {
     fn route_config_validates_endpoints_and_modes() {
         let c = ConduitClient::new(vec![7; 32], 27777, None, None).expect("client");
         assert_eq!(c.transport_mode(), TransportMode::Auto);
-        assert_eq!(c.active_route(), ActiveRoute::Disconnected);
+        assert_eq!(c.session().route, ActiveRoute::Disconnected);
 
         assert!(matches!(
             c.set_lan_endpoints(vec![LanEndpoint { host: "8.8.8.8".into(), port: 27777 }]),

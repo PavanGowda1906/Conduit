@@ -127,8 +127,8 @@ async fn loopback_pairing_then_immediate_v3_pfs_tunnel() {
     let h = TransportHandle::spawn(cfg, Arc::new(NoopHooks));
     h.connect();
 
-    let mut rx = h.subscribe_state();
-    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| *s == ConnectionState::Active))
+    let mut rx = h.subscribe_session();
+    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| s.state == ConnectionState::Active))
         .await
         .expect("timeout")
         .expect("watch");

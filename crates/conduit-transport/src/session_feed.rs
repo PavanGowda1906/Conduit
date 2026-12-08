@@ -1,12 +1,12 @@
 //! One runner for every per-session push feed (R-10).
 //!
-//! Each feed used to hand-write the same loop over `subscribe_state()` and `subscribe_push()`
+//! Each feed used to hand-write the same loop over the state channel and `subscribe_push()`
 //! with its own idea of "a new session started". The runner owns that decision:
 //!
 //! * **up:** the tunnel is `Active` with a session number ([`TransportHandle::session_epoch`])
 //!   the feed has not seen yet. That covers the first session, every reconnect and an Auto-mode
-//!   Wi-Fi -> USB move that never leaves `Active`. The epoch is published before `Active`, so
-//!   reading it on the state wake is enough.
+//!   Wi-Fi -> USB move that never leaves `Active`. State and epoch come from one
+//!   [`SessionSnapshot`](crate::SessionSnapshot) (R-02), so they always belong together.
 //! * **down:** the session that was up is gone, either because the tunnel left `Active`
 //!   ([`SessionDown::Left`]) or because a new session replaced it ([`SessionDown::Replaced`],
 //!   always followed by `up`).
@@ -16,7 +16,6 @@
 //! stuck phone can no longer park a feed forever.
 
 use crate::manager::TransportHandle;
-use crate::state::ConnectionState;
 use conduit_protocol::Push;
 use std::future::Future;
 use tokio::sync::broadcast::error::RecvError;
@@ -98,22 +97,28 @@ async fn until(deadline: Option<Instant>) {
 
 /// Runs `feed` until the transport is gone. Hooks run on this task, in event order.
 pub async fn run_session_feed<S: SessionFeed>(handle: TransportHandle, mut feed: S) {
-    let mut state = handle.subscribe_state();
+    let mut session = handle.subscribe_session();
     let mut push = handle.subscribe_push();
     let mut edge = SessionEdge::default();
-    let active = *state.borrow_and_update() == ConnectionState::Active;
-    if edge.observe(active, handle.session_epoch()) == Edge::Up {
+    let (active, epoch) = {
+        let s = session.borrow_and_update();
+        (s.is_active(), s.epoch)
+    };
+    if edge.observe(active, epoch) == Edge::Up {
         feed.up(&handle).await;
     }
     loop {
         tokio::select! {
-            changed = state.changed() => {
+            changed = session.changed() => {
                 if changed.is_err() {
                     feed.closed();
                     return;
                 }
-                let active = *state.borrow_and_update() == ConnectionState::Active;
-                match edge.observe(active, handle.session_epoch()) {
+                let (active, epoch) = {
+                    let s = session.borrow_and_update();
+                    (s.is_active(), s.epoch)
+                };
+                match edge.observe(active, epoch) {
                     Edge::None => {}
                     Edge::Up => feed.up(&handle).await,
                     Edge::Down => feed.down(&handle, SessionDown::Left),

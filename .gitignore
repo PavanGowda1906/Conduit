@@ -19,3 +19,7 @@ android/local.properties
 CLAUDE.local.md
 # Device probe output (serials, addresses, dumpsys logs): stays on the machine that ran it.
 scripts/probes/results/
+
+# Python bytecode from scripts/tests
+__pycache__/
+*.pyc

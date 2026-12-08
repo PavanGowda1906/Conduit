@@ -14,7 +14,7 @@ use crate::config::TransportRoute;
 use crate::error::TransportError;
 use crate::hooks::valid_package;
 use crate::manager::TransportHandle;
-use crate::state::{Backoff, ConnectionState};
+use crate::state::{Backoff, ConnectionState, SessionSnapshot};
 use crate::usb_watch::UsbPresence;
 use conduit_protocol::clipboard::{ClipFrame, ClipHeader, ClipKind, CLIP_HEADER_LEN};
 use conduit_protocol::{ClipboardEchoGuard, ProtocolError};
@@ -384,10 +384,11 @@ impl Default for SupervisorConfig {
 
 /// Everything that decides whether the agent should run.
 pub(crate) struct SupervisorInputs {
-    pub(crate) state: watch::Receiver<ConnectionState>,
+    /// State and route, read together from one snapshot (R-02).
+    pub(crate) session: watch::Receiver<SessionSnapshot>,
     pub(crate) autosync: watch::Receiver<bool>,
-    /// `None` ignores the route (unit tests).
-    pub(crate) route: Option<watch::Receiver<Option<TransportRoute>>>,
+    /// `false` ignores the route (unit tests).
+    pub(crate) route_aware: bool,
     /// The verified Wi-Fi bridge serial: with it the agent also runs on a LAN route.
     pub(crate) bridge: Option<watch::Receiver<Option<String>>>,
     /// The paired phone on USB adb. On a LAN route (Wi-Fi Only, or before the USB route is back)
@@ -400,15 +401,17 @@ impl SupervisorInputs {
     /// verified bridge serial exists or the phone is still on USB adb (`app_process` is otherwise
     /// unreachable on Wi-Fi).
     fn wanted(&self) -> bool {
-        let route_ok = match &self.route {
-            None => true,
-            Some(r) => match *r.borrow() {
+        let (active, route) = {
+            let s = self.session.borrow();
+            (s.state == ConnectionState::Active, s.route.clone())
+        };
+        let route_ok = !self.route_aware
+            || match route {
                 Some(TransportRoute::UsbLoopback) => true,
                 Some(TransportRoute::LanTcp { .. }) => self.bridge_serial().is_some() || self.usb_present(),
                 None => false,
-            },
-        };
-        *self.state.borrow() == ConnectionState::Active && *self.autosync.borrow() && route_ok
+            };
+        active && *self.autosync.borrow() && route_ok
     }
 
     fn usb_present(&self) -> bool {
@@ -421,17 +424,14 @@ impl SupervisorInputs {
 
     /// On Wi-Fi the agent runs through the bridge, so a different bridge means a restart.
     fn on_lan(&self) -> bool {
-        self.route
-            .as_ref()
-            .is_some_and(|r| matches!(*r.borrow(), Some(TransportRoute::LanTcp { .. })))
+        self.route_aware && matches!(self.session.borrow().route, Some(TransportRoute::LanTcp { .. }))
     }
 
     /// Waits for any input to change; `false` once a sender is gone.
     async fn changed(&mut self) -> bool {
         tokio::select! {
-            res = self.state.changed() => res.is_ok(),
+            res = self.session.changed() => res.is_ok(),
             res = self.autosync.changed() => res.is_ok(),
-            res = changed_opt(&mut self.route) => res,
             res = changed_opt(&mut self.bridge) => res,
             res = changed_opt(&mut self.usb) => res,
         }
@@ -450,12 +450,12 @@ async fn changed_opt<T>(rx: &mut Option<watch::Receiver<T>>) -> bool {
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) async fn supervise(
-    st: watch::Receiver<ConnectionState>,
+    session: watch::Receiver<SessionSnapshot>,
     en: watch::Receiver<bool>,
     watcher: ShellClipboardWatcher,
     cfg: SupervisorConfig,
 ) {
-    let inputs = SupervisorInputs { state: st, autosync: en, route: None, bridge: None, usb: None };
+    let inputs = SupervisorInputs { session, autosync: en, route_aware: false, bridge: None, usb: None };
     supervise_with_route(inputs, watcher, cfg).await;
 }
 
@@ -603,8 +603,7 @@ mod tests {
     }
 
     struct BridgeRig {
-        state: watch::Sender<ConnectionState>,
-        route: watch::Sender<Option<TransportRoute>>,
+        session: watch::Sender<SessionSnapshot>,
         bridge: watch::Sender<Option<String>>,
         usb: watch::Sender<UsbPresence>,
         launcher: Arc<BridgeLauncher>,
@@ -617,9 +616,9 @@ mod tests {
     }
 
     fn bridge_rig(route: Option<TransportRoute>) -> BridgeRig {
-        let (state, state_rx) = watch::channel(ConnectionState::Active);
+        let (session, session_rx) =
+            watch::channel(SessionSnapshot { state: ConnectionState::Active, route, ..Default::default() });
         let (autosync, autosync_rx) = watch::channel(true);
-        let (route_tx, route_rx) = watch::channel(route);
         let (bridge, bridge_rx) = watch::channel(None);
         let (usb, usb_rx) = watch::channel(UsbPresence::Absent);
         let (agents_tx, agents) = tokio::sync::mpsc::unbounded_channel();
@@ -628,9 +627,9 @@ mod tests {
         let watcher = ShellClipboardWatcher::new(launcher.clone(), Arc::new(Mutex::new(ClipboardEchoGuard::default())), events)
             .with_bridge_serial(bridge_rx.clone());
         let inputs = SupervisorInputs {
-            state: state_rx,
+            session: session_rx,
             autosync: autosync_rx,
-            route: Some(route_rx),
+            route_aware: true,
             bridge: Some(bridge_rx),
             usb: Some(usb_rx),
         };
@@ -640,7 +639,7 @@ mod tests {
             stable_after: Duration::from_secs(10),
         };
         tokio::spawn(supervise_with_route(inputs, watcher, cfg));
-        BridgeRig { state, route: route_tx, bridge, usb, launcher, agents, _autosync: autosync }
+        BridgeRig { session, bridge, usb, launcher, agents, _autosync: autosync }
     }
 
     impl BridgeRig {
@@ -752,9 +751,9 @@ mod tests {
         let mut r = bridge_rig(lan());
         r.bridge.send_replace(Some("127.0.0.1:51234".into()));
         let (_out, mut stdin) = r.next_agent().await;
-        r.state.send_replace(ConnectionState::Reconnecting);
+        r.session.send_modify(|s| s.state = ConnectionState::Reconnecting);
         assert!(stdin_closed(&mut stdin).await);
-        r.route.send_replace(None);
+        r.session.send_modify(|s| s.route = None);
         r.no_launch(Duration::from_millis(150)).await;
     }
 }

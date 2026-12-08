@@ -76,6 +76,10 @@ class CompanionService : Service() {
 
     @Volatile
     private var projectionTypeHeld = false
+
+    /** A wireless camera stream holds the camera right now; shown on the ongoing notification (F-27). */
+    @Volatile
+    private var cameraStreaming = false
     private val fgsLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val networkRebind = Runnable {
@@ -83,6 +87,19 @@ class CompanionService : Service() {
         triggerRebind(disconnectLanSessions = false)
     }
     private val forceNsdRefresh = AtomicBoolean(false)
+
+    /** Sweeps stale share staging on a timer (F-17); the deletes run off the main thread. */
+    private val shareSweep = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val staging = ShareHandoff.staging(this@CompanionService)
+            Thread({ runCatching { staging.sweep() } }, "conduit-share-sweep").apply {
+                isDaemon = true
+                start()
+            }
+            mainHandler.postDelayed(this, ShareStaging.SWEEP_INTERVAL_MS)
+        }
+    }
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var apStateReceiver: BroadcastReceiver? = null
     private var appsBridge: AppsBridge? = null
@@ -132,7 +149,18 @@ class CompanionService : Service() {
         )
         val camera = WirelessCameraStreamer(
             this,
-            promote = { on -> setStreamingType(camera = on) },
+            promote = { on ->
+                // Set first: a successful re-promotion rebuilds the notification from this flag.
+                cameraStreaming = on
+                val ok = setStreamingType(camera = on)
+                if (!ok) {
+                    if (on) cameraStreaming = false
+                    // A refused re-promotion posts nothing itself, and another refresh may have
+                    // shown the flag meanwhile: repost so the row matches the camera state.
+                    updateNotification(false)
+                }
+                ok
+            },
             // Only a notification is offered here (no activity start), so only it counts (R-53).
             needsPhoneTap = { postMediaPrompt(MEDIA_CAMERA_PROMPT_ID, CameraStreamActivity::class.java, 0) },
             clearPhoneTap = { cancelMediaPrompt(MEDIA_CAMERA_PROMPT_ID) },
@@ -146,6 +174,7 @@ class CompanionService : Service() {
         cameraStreamer = camera
         mirrorStreamer = mirror
         mediaCoordinator = WirelessMediaCoordinator(camera, mirror, AccessibilityInputPlatform)
+        mainHandler.postDelayed(shareSweep, ShareStaging.SWEEP_INTERVAL_MS)
     }
 
     /** `connectedDevice` always; `camera` / `mediaProjection` only while a wireless stream runs. */
@@ -254,6 +283,15 @@ class CompanionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val type = foregroundTypes()
         if (intent?.action == ACTION_STOP_RING) telemetryBridge?.ring?.stop()
+        if (intent?.action == ACTION_STOP_CAMERA) {
+            // Tells the Mac over the session socket, so never on the main thread.
+            mediaCoordinator?.let { coordinator ->
+                Thread({ coordinator.stopCameraFromPhone() }, "conduit-stop-camera").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
         // startForegroundService() requires startForeground() before any stop, even when refusing.
         // A sticky restart from the background can be refused (F-29): stop cleanly instead of crashing.
         if (!ForegroundStart.attempt { ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type) }) {
@@ -303,6 +341,7 @@ class CompanionService : Service() {
         isLanListening = false
         if (activeInstance === this) activeInstance = null
         unregisterNetworkWatchers()
+        mainHandler.removeCallbacks(shareSweep)
         nsdAdvertiser?.stop()
         nsdAdvertiser = null
         accessGuard.clear()
@@ -334,35 +373,48 @@ class CompanionService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val ringing = telemetryBridge?.ring?.isRinging == true
-        val contentRes = when {
-            ringing -> R.string.notification_ringing_text
-            paused -> R.string.notification_text_paused
-            isLanListening -> R.string.notification_text_wireless
-            else -> R.string.notification_text
+        val content = OngoingNotificationModel.select(
+            ringing = telemetryBridge?.ring?.isRinging == true,
+            cameraActive = cameraStreaming,
+            paused = paused,
+            lanListening = isLanListening,
+        )
+        val contentRes = when (content.text) {
+            OngoingText.Ringing -> R.string.notification_ringing_text
+            OngoingText.Camera -> R.string.notification_camera_text
+            OngoingText.Paused -> R.string.notification_text_paused
+            OngoingText.Wireless -> R.string.notification_text_wireless
+            OngoingText.Usb -> R.string.notification_text
         }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(if (ringing) R.string.notification_ringing_title else R.string.notification_title))
+            .setContentTitle(getString(if (content.ringingTitle) R.string.notification_ringing_title else R.string.notification_title))
             .setContentText(getString(contentRes))
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-        if (ringing) {
-            val stop = PendingIntent.getService(
-                this, 0,
-                Intent(this, CompanionService::class.java).setAction(ACTION_STOP_RING),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            builder.addAction(0, getString(R.string.action_stop_ringing), stop)
+        for (action in content.actions) {
+            when (action) {
+                OngoingAction.StopRinging -> builder.addAction(0, getString(R.string.action_stop_ringing), serviceAction(0, ACTION_STOP_RING))
+                // Explicit intent to this service, immutable (F-27).
+                OngoingAction.StopCamera -> builder.addAction(0, getString(R.string.action_stop_camera), serviceAction(2, ACTION_STOP_CAMERA))
+                OngoingAction.SendClipboard -> {
+                    val sendClipboard = PendingIntent.getActivity(
+                        this, 1,
+                        Intent(this, ClipboardPushActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                    builder.addAction(0, getString(R.string.action_send_clipboard), sendClipboard)
+                }
+            }
         }
-        val sendClipboard = PendingIntent.getActivity(
-            this, 1,
-            Intent(this, ClipboardPushActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        builder.addAction(0, getString(R.string.action_send_clipboard), sendClipboard)
         return builder.build()
     }
+
+    private fun serviceAction(requestCode: Int, action: String): PendingIntent = PendingIntent.getService(
+        this, requestCode,
+        Intent(this, CompanionService::class.java).setAction(action),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     /** Swaps the ongoing row to show (or drop) the "Stop ringing" action. */
     private fun updateNotification(@Suppress("UNUSED_PARAMETER") ringing: Boolean) {
@@ -774,6 +826,7 @@ class CompanionService : Service() {
         /** Id of the ongoing service row (filtered out of the notification relay). */
         const val NOTIFICATION_ID = 1
         const val ACTION_STOP_RING = "com.conduit.companion.action.STOP_RING"
+        const val ACTION_STOP_CAMERA = "com.conduit.companion.action.STOP_CAMERA"
         /** Re-reads Wireless Mode + credentials and rebinds the listener / NSD immediately. */
         const val ACTION_RELOAD_WIRELESS = "com.conduit.companion.action.RELOAD_WIRELESS"
         const val EXTRA_CREDENTIALS_CHANGED = "com.conduit.companion.extra.CREDENTIALS_CHANGED"

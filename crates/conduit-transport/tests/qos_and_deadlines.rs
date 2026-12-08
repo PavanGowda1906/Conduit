@@ -145,9 +145,9 @@ async fn start(how: Behaviour, tweak: impl FnOnce(&mut TransportConfig)) -> Tran
     tweak(&mut cfg);
     let h = TransportHandle::spawn(cfg, Arc::new(NoopHooks));
     h.connect();
-    let mut rx = h.subscribe_state();
+    let mut rx = h.subscribe_session();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while *rx.borrow_and_update() != ConnectionState::Active {
+        while rx.borrow_and_update().state != ConnectionState::Active {
             if rx.changed().await.is_err() {
                 return;
             }

@@ -25,10 +25,13 @@ final class MountManager {
 
     private var client: ConduitClient?
     private var tunnelActive = false
-    /// Latest phone model (from `sys.hello`), read when a mount starts. It is not known yet when
-    /// the tunnel first turns active, so it must not be captured at that moment.
+    /// Latest phone model, from the session snapshot's `sys.hello` (R-02), read when a mount
+    /// starts. It is not known yet when the tunnel first turns active, so it must not be
+    /// captured at that moment.
     var deviceName: () -> String? = { nil }
     private var graceTask: Task<Void, Never>?
+    /// Mounts waiting for the snapshot that carries `sys.hello` (no polling).
+    private var helloWaiters: [CheckedContinuation<Void, Never>] = []
 
     private static let gracePeriod: Duration = .seconds(2)
     /// How long a mount request waits for `sys.hello` before falling back to "Phone".
@@ -51,6 +54,7 @@ final class MountManager {
     func detach() {
         graceTask?.cancel()
         graceTask = nil
+        peerIdentified()
         if mountedURL != nil { unmount() }
         client = nil
     }
@@ -107,14 +111,28 @@ final class MountManager {
         }
     }
 
-    /// The phone model, waiting briefly if `sys.hello` has not arrived yet. The server sanitizes it.
+    /// The session snapshot now carries the phone's `sys.hello`: wake mounts waiting for it.
+    func peerIdentified() {
+        let waiters = helloWaiters
+        helloWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
+    /// The phone model; when `sys.hello` has not arrived yet, waits for the snapshot that brings
+    /// it (`peerIdentified`), at most `helloWait`. The server sanitizes the name.
     private func currentDeviceName() async -> String {
-        let deadline = ContinuousClock.now + Self.helloWait
-        while ContinuousClock.now < deadline {
-            if let name = deviceName(), !name.isEmpty { return name }
-            try? await Task.sleep(for: .milliseconds(100))
+        if let name = knownDeviceName() { return name }
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(for: Self.helloWait)
+            if !Task.isCancelled { self?.peerIdentified() }
         }
-        return deviceName().flatMap { $0.isEmpty ? nil : $0 } ?? "Phone"
+        await withCheckedContinuation { helloWaiters.append($0) }
+        timeout.cancel()
+        return knownDeviceName() ?? "Phone"
+    }
+
+    private func knownDeviceName() -> String? {
+        deviceName().flatMap { $0.isEmpty ? nil : $0 }
     }
 
     func openInFinder() {

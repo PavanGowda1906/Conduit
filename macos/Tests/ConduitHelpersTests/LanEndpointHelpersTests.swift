@@ -209,6 +209,19 @@ struct LanEndpointHelpersTests {
         #expect(ranked == [.init(name: "en3", ip: "192.168.43.9")])
     }
 
+    @Test func dropsCandidatesOutsideEveryConnectedSubnet() {
+        let subnets: [LanEndpointHelpers.LocalSubnet] = [
+            .init(name: "en0", ip: "10.20.30.198", netmask: "255.255.255.0"),
+        ]
+        let all: [LanEndpointHelpers.EndpointCandidate] = [
+            .init(host: "10.20.30.175", port: 27777),   // gateway / phone on this network
+            .init(host: "192.168.2.1", port: 27777),    // remembered from another network
+            .init(host: "fe80::1", port: 27777),
+        ]
+        #expect(LanEndpointHelpers.dialableCandidates(all, subnets: subnets).map(\.host) == ["10.20.30.175", "fe80::1"])
+        #expect(LanEndpointHelpers.dialableCandidates(all, subnets: []).map(\.host) == ["fe80::1"])
+    }
+
     @Test func findsTheInterfaceThatReachesAHost() {
         let subnets: [LanEndpointHelpers.LocalSubnet] = [
             .init(name: "en0", ip: "10.20.30.198", netmask: "255.255.255.0"),

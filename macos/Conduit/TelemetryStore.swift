@@ -39,26 +39,20 @@ final class TelemetryStore {
     var onMediaChange: (() -> Void)?
 
     private var client: ConduitClient?
-    private var subscription: TelemetrySubscription?
+    private var subscription: FfiSubscription?
     /// Track whose artwork was last requested, so a track without art is asked for only once.
     private var artworkRequestedFor: String?
     private var artworkTask: Task<Void, Never>?
 
-    /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
-    private final class Bridge: TelemetryListener, @unchecked Sendable {
-        let forward: @Sendable (TelemetryUpdate) -> Void
-        init(_ forward: @escaping @Sendable (TelemetryUpdate) -> Void) { self.forward = forward }
-        func onUpdate(update: TelemetryUpdate) { forward(update) }
-    }
-
     func attach(_ client: ConduitClient) {
         subscription?.cancel()
         self.client = client
-        subscription = client.subscribeTelemetry(listener: Bridge { [weak self] update in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.handle(update) }
-            }
-        })
+        // R-03: an ordered stream drained by one main-actor task.
+        subscription = FfiSubscription(
+            FfiStream<TelemetryUpdate>(),
+            subscribe: { client.subscribeTelemetry(listener: $0).cancel },
+            handle: { [weak self] event in self?.handle(event) }
+        )
     }
 
     /// The client was shut down (R-01): cancel its subscriptions and let go of it.

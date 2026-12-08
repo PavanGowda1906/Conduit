@@ -160,8 +160,8 @@ async fn tunnel_backend(mem: Arc<MemoryVfs>) -> Result<Arc<dyn VfsBackend>, Box<
     });
     let handle = TransportHandle::spawn(TransportConfig::new(port, SECRET.to_vec()), Arc::new(NoopHooks));
     handle.connect();
-    let mut state = handle.subscribe_state();
-    tokio::time::timeout(Duration::from_secs(5), state.wait_for(|s| *s == conduit_transport::ConnectionState::Active)).await??;
+    let mut state = handle.subscribe_session();
+    tokio::time::timeout(Duration::from_secs(5), state.wait_for(|s| s.state == conduit_transport::ConnectionState::Active)).await??;
     let tunnel: Arc<dyn VfsBackend> = Arc::new(TunnelVfsBackend::new(handle));
     Ok(Arc::new(CachingVfs::new(tunnel)))
 }

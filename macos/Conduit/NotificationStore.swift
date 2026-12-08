@@ -78,14 +78,7 @@ final class NotificationStore {
     private let defaults = UserDefaults.standard
     private let toasts = FloatingToastController()
     private var client: ConduitClient?
-    private var subscription: NotificationSubscription?
-
-    /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
-    private final class Bridge: NotificationListener, @unchecked Sendable {
-        let forward: @Sendable (NotificationEvent) -> Void
-        init(_ forward: @escaping @Sendable (NotificationEvent) -> Void) { self.forward = forward }
-        func onEvent(event: NotificationEvent) { forward(event) }
-    }
+    private var subscription: FfiSubscription?
 
     init() {
         defaults.register(defaults: [Keys.floatingAlerts: true, Keys.hideSensitive: true])
@@ -100,12 +93,12 @@ final class NotificationStore {
         if !active.isEmpty { markStale(.disconnected) }
         self.client = client
         client.setHideSensitiveApps(hide: hideSensitiveApps)
-        subscription = client.subscribeNotifications(listener: Bridge { [weak self] event in
-            // DispatchQueue.main keeps events strictly ordered (a toast before its removal).
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.handle(event) }
-            }
-        })
+        // R-03: an ordered stream drained by one main-actor task.
+        subscription = FfiSubscription(
+            FfiStream<NotificationEvent>(),
+            subscribe: { client.subscribeNotifications(listener: $0).cancel },
+            handle: { [weak self] event in self?.handle(event) }
+        )
     }
 
     /// The client was shut down (R-01): cancel its subscriptions and let go of it.

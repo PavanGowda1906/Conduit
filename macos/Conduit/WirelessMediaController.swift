@@ -59,7 +59,11 @@ final class WirelessMediaController: ObservableObject {
     private let clipboard: ClipboardController
     private let decoder = VideoToolboxDecoder()
     private var client: ConduitClient?
-    private var subscription: VideoSubscription?
+    private var subscription: FfiSubscription?
+    /// Decoded pictures to the main actor, newest two kept (R-03): a stalled main thread drops
+    /// old pictures instead of queueing them. Lives as long as the decoder.
+    private let pictures = FfiStream<DecodedPicture>(bufferingPolicy: .bufferingNewest(2))
+    private var pictureConsumer: Task<Void, Never>?
     private var connected = false
     private var streamId: UInt32?
     private var pendingKind: WirelessStreamKind?
@@ -78,25 +82,11 @@ final class WirelessMediaController: ObservableObject {
     private static let mirrorMaxEdge: UInt16 = 1600
     private static let mirrorBitrate: UInt32 = 8_000_000
 
-    /// Forwards Rust callbacks: frames to the decoder queue, state to the main actor.
-    private final class Bridge: VideoFrameListener, @unchecked Sendable {
-        let decoder: VideoToolboxDecoder
-        let state: @Sendable (WirelessStreamState) -> Void
-        init(decoder: VideoToolboxDecoder, state: @escaping @Sendable (WirelessStreamState) -> Void) {
-            self.decoder = decoder
-            self.state = state
-        }
-        func onVideoFrame(frame: VideoFrame) { decoder.enqueue(frame) }
-        func onStreamState(state: WirelessStreamState) { self.state(state) }
-    }
-
     init(clipboard: ClipboardController) {
         self.clipboard = clipboard
-        decoder.onPicture = { [weak self] picture in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.show(picture) }
-            }
-        }
+        let pictures = self.pictures
+        decoder.onPicture = { picture in pictures.yield(picture) }
+        pictureConsumer = pictures.consume { [weak self] picture in self?.show(picture) }
         decoder.onNeedKeyframe = { [weak self] id in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.requestKeyframe(id) }
@@ -111,11 +101,13 @@ final class WirelessMediaController: ObservableObject {
     func attach(_ client: ConduitClient) {
         subscription?.cancel()
         self.client = client
-        subscription = client.subscribeVideoFrames(listener: Bridge(decoder: decoder) { [weak self] state in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.received(state) }
-            }
-        })
+        // Frames go straight to the decoder queue; stream state through one ordered stream.
+        let decoder = self.decoder
+        subscription = FfiSubscription(
+            FfiStream<WirelessStreamState>(),
+            subscribe: { client.subscribeVideoFrames(listener: VideoFrameSink(decoder: decoder, states: $0)).cancel },
+            handle: { [weak self] state in self?.received(state) }
+        )
     }
 
     func connectionChanged(active: Bool) {

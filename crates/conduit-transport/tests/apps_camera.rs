@@ -171,9 +171,9 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<OrientationUpdate>) -> Orientatio
 }
 
 async fn wait_active(handle: &TransportHandle) {
-    let mut st = handle.subscribe_state();
+    let mut st = handle.subscribe_session();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while *st.borrow_and_update() != conduit_transport::ConnectionState::Active {
+        while st.borrow_and_update().state != conduit_transport::ConnectionState::Active {
             if st.changed().await.is_err() {
                 return;
             }

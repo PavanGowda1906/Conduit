@@ -1,3 +1,6 @@
+use crate::config::TransportRoute;
+use crate::error::TransportError;
+use conduit_protocol::HelloInfo;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,6 +36,36 @@ impl ConnectionState {
                 | (Reconnecting, EnsuringForward | Connecting)
                 | (_, Disconnected)
         )
+    }
+}
+
+/// Everything a consumer needs to know about the tunnel, published as one value (R-02): the
+/// manager replaces it atomically, so no subscriber ever sees `Active` with a stale epoch or
+/// route, or has to re-assemble the pieces from several channels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSnapshot {
+    pub state: ConnectionState,
+    /// The route carrying the session; `None` unless `Active`.
+    pub route: Option<TransportRoute>,
+    /// Bumped each time a new authenticated session goes live, including an Auto-mode move
+    /// from Wi-Fi to USB that never leaves `Active`.
+    pub epoch: u64,
+    /// The phone's `sys.hello` answer. It arrives after `Active` as a later update of the same
+    /// session; cleared when the session ends. A USB upgrade keeps it until the new hello lands.
+    pub peer: Option<HelloInfo>,
+    /// Why the most recent attempt or session failed; cleared when a session goes `Active`.
+    pub problem: Option<TransportError>,
+}
+
+impl Default for SessionSnapshot {
+    fn default() -> Self {
+        Self { state: ConnectionState::Disconnected, route: None, epoch: 0, peer: None, problem: None }
+    }
+}
+
+impl SessionSnapshot {
+    pub fn is_active(&self) -> bool {
+        self.state == ConnectionState::Active
     }
 }
 

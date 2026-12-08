@@ -47,14 +47,7 @@ final class ClipboardController {
     private var externalWrites = 0
     private var connection = ConnectionEdge()
     private var connected: Bool { connection.isActive }
-    private var subscription: ClipboardSubscription?
-
-    /// Forwards Rust callbacks (background thread) to the main actor in FIFO order.
-    private final class Bridge: ClipboardListener, @unchecked Sendable {
-        let forward: @Sendable (ClipboardPushEvent) -> Void
-        init(_ forward: @escaping @Sendable (ClipboardPushEvent) -> Void) { self.forward = forward }
-        func onClipboard(event: ClipboardPushEvent) { forward(event) }
-    }
+    private var subscription: FfiSubscription?
 
     init() {
         autoSyncEnabled = UserDefaults.standard.bool(forKey: Keys.autoSync)
@@ -66,12 +59,12 @@ final class ClipboardController {
         subscription?.cancel()
         self.client = client
         client.setClipboardAutosync(enabled: autoSyncEnabled)
-        subscription = client.subscribeClipboard(listener: Bridge { [weak self] event in
-            // DispatchQueue.main keeps phone copies strictly ordered.
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.received(event) }
-            }
-        })
+        // R-03: an ordered stream drained by one main-actor task.
+        subscription = FfiSubscription(
+            FfiStream<ClipboardPushEvent>(),
+            subscribe: { client.subscribeClipboard(listener: $0).cancel },
+            handle: { [weak self] event in self?.received(event) }
+        )
     }
 
     /// The client was shut down (R-01): cancel its subscriptions and let go of it.
