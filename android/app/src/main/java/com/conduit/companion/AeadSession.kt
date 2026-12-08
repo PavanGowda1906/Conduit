@@ -142,23 +142,19 @@ class AeadSession internal constructor(
     }
 
     /** Parses a post-auth wire header and opens the matching payload. */
-    fun openFrame(header: ByteArray, wirePayload: ByteArray): Frame {
-        if (header.size != ProtocolCodec.HEADER_LEN) throw ProtocolException("bad header")
-        val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-        val magic = buf.short.toInt() and 0xFFFF
-        if (magic != ProtocolCodec.MAGIC) throw ProtocolException("bad magic 0x%04x".format(magic))
-        val flags = buf.get().toInt() and 0xFF
-        val kind = FrameKind.fromCode(buf.get().toInt() and 0xFF)
-        val streamId = buf.int.toLong() and 0xFFFFFFFFL
-        val len = buf.int
-        if (flags and FLAG_ENCRYPTED == 0) {
+    fun openFrame(header: ByteArray, wirePayload: ByteArray): Frame =
+        openParsed(ProtocolCodec.parseHead(header), wirePayload)
+
+    /** Opens [wirePayload] under a header [ProtocolCodec.parseHead] already parsed (R-67). */
+    internal fun openParsed(h: ProtocolCodec.Head, wirePayload: ByteArray): Frame {
+        if (h.flags and FLAG_ENCRYPTED == 0) {
             throw ProtocolException("post-auth frame is missing FLAG_ENCRYPTED")
         }
-        if (len < TAG_LEN) throw ProtocolException("truncated AEAD payload")
-        if (len != wirePayload.size) throw ProtocolException("payload length mismatch")
-        val plaintext = open(header, wirePayload)
+        if (h.len < TAG_LEN) throw ProtocolException("truncated AEAD payload")
+        if (h.len != wirePayload.size) throw ProtocolException("payload length mismatch")
+        val plaintext = open(h.raw, wirePayload)
         // The encryption bit is a wire concern; callers see application flags only.
-        return Frame(kind, streamId, plaintext, flags and FLAG_ENCRYPTED.inv())
+        return Frame(h.kind, h.streamId, plaintext, h.flags and FLAG_ENCRYPTED.inv())
     }
 
     /** Zeroes both keys; takes the send lock, then the receive lock (fixed order). */

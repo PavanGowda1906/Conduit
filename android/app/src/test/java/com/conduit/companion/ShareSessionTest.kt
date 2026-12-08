@@ -48,9 +48,7 @@ class ShareSessionTest {
         server = ServerSocket(0, 1, lo)
         client = Socket(lo, server.localPort).apply { soTimeout = 5_000 }
         serverSide = server.accept()
-        session = CompanionSession(
-            secret.copyOf(), serverSide.getInputStream(), serverSide.getOutputStream(),
-            Rpc.encodeHello(35, "0.1.0", "Test"), { sn }, share = share,
+        session = CompanionSession(serverSide.getInputStream(), serverSide.getOutputStream(), controlAuth(secret, serverSide, sn), helloProvider = { Rpc.encodeHello(35, "0.1.0", "Test") }, share = share,
         )
         Thread { runCatching { session.run() } }.apply { isDaemon = true; start() }
         val kp = EcdhP256.generateKeyPair()

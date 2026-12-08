@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.content.Context
 import android.database.ContentObserver
 import android.database.Cursor
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
@@ -12,7 +11,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -395,42 +393,10 @@ class AndroidScreenshotWatchPlatform(
             null
         } ?: return null
         return try {
-            encodeBounded(bitmap)
+            JpegFit.encode(bitmap, HandoffCodec.PREVIEW_MAX_EDGE, HandoffCodec.MAX_PREVIEW_JPEG_BYTES, HandoffCodec::isJpeg)
         } finally {
             bitmap.recycle()
         }
-    }
-
-    private fun encodeBounded(source: Bitmap): ByteArray? {
-        val out = ByteArrayOutputStream(16 * 1024)
-        var edge = HandoffCodec.PREVIEW_MAX_EDGE
-        while (edge >= 32) {
-            val scale = edge.toFloat() / maxOf(source.width, source.height)
-            val scaled = if (scale < 1f) {
-                Bitmap.createScaledBitmap(
-                    source,
-                    maxOf(1, (source.width * scale).toInt()),
-                    maxOf(1, (source.height * scale).toInt()),
-                    true,
-                )
-            } else {
-                source
-            }
-            try {
-                for (quality in intArrayOf(85, 70, 55, 40)) {
-                    out.reset()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                    val bytes = out.toByteArray()
-                    if (bytes.size <= HandoffCodec.MAX_PREVIEW_JPEG_BYTES && HandoffCodec.isJpeg(bytes)) {
-                        return bytes
-                    }
-                }
-            } finally {
-                if (scaled !== source) scaled.recycle()
-            }
-            edge /= 2
-        }
-        return null
     }
 
     private companion object {

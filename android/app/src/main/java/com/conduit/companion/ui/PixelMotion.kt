@@ -24,17 +24,11 @@ object PixelMotion {
     /** Nav pill glide, card insertion / recoil, FAB expand. */
     fun <T> defaultSpatial(): FiniteAnimationSpec<T> = spatial(stiffness = 380f, ratio = 0.8f)
 
-    /** Tab content transitions, sheets. */
-    fun <T> slowSpatial(): FiniteAnimationSpec<T> = spatial(stiffness = 200f, ratio = 0.8f)
-
     /** Hover / press overlays, outlined ↔ filled icon swaps. */
     fun <T> fastEffects(): FiniteAnimationSpec<T> = spring(Spring.DampingRatioNoBouncy, 3800f)
 
     /** Active fills, theme transitions. */
     fun <T> defaultEffects(): FiniteAnimationSpec<T> = spring(Spring.DampingRatioNoBouncy, 1600f)
-
-    /** Large cross-fades. */
-    fun <T> slowEffects(): FiniteAnimationSpec<T> = spring(Spring.DampingRatioNoBouncy, 800f)
 
     /** Set from [DisplayMotion.reduceMotion]; spatial springs stop overshooting when true. */
     @Volatile

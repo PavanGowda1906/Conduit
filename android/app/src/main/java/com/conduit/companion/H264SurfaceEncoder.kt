@@ -85,18 +85,21 @@ class H264SurfaceEncoder private constructor(
                         throw IllegalStateException("no H.264 encoder", e)
                     }
                     val thread = HandlerThread("conduit-h264").apply { start() }
+                    // F-55: a surface made before a failed start() must be released with the codec.
+                    var surface: android.view.Surface? = null
                     try {
                         val format = buildFormat(codec, size, EncoderSettings.clampFps(fps), EncoderSettings.clampBitrate(bitrateBps), lowLatency)
                         val encoder = arrayOfNulls<H264SurfaceEncoder>(1)
                         codec.setCallback(callback(sink, onError) { encoder[0] }, Handler(thread.looper))
                         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                        val surface = codec.createInputSurface()
-                        val e = H264SurfaceEncoder(codec, size, thread, surface)
+                        val input = codec.createInputSurface().also { surface = it }
+                        val e = H264SurfaceEncoder(codec, size, thread, input)
                         encoder[0] = e
                         codec.start()
                         return e
                     } catch (e: Exception) {
                         lastError = e
+                        surface?.let { runCatching { it.release() } }
                         runCatching { codec.release() }
                         thread.quitSafely()
                     }

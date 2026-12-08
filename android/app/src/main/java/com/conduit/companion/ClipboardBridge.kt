@@ -15,7 +15,6 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.io.InputStream
 
 /*
  * Super Clipboard on the phone. Text and images only ever live in memory: no logging, and no
@@ -146,7 +145,10 @@ class AndroidClipboardPlatform(context: Context) : ClipboardPlatform {
         if (clip.itemCount == 0) return null
         // An image clip would otherwise coerce to its content:// URI text.
         if (!clip.description.hasMimeType("text/*")) return null
-        return clip.getItemAt(0).coerceToText(app)?.toString()?.takeIf { it.isNotEmpty() }
+        // F-52: never coerceToText: for a URI item it reads the whole stream on this (main)
+        // thread with no bound. Plain and HTML items carry their text; a URI-only item is skipped.
+        // The size cap (413) is applied by the caller on the text already in memory.
+        return clip.getItemAt(0).text?.toString()?.takeIf { it.isNotEmpty() }
     }
 
     override fun writeImage(img: ClipImage) {
@@ -167,7 +169,7 @@ class AndroidClipboardPlatform(context: Context) : ClipboardPlatform {
         return try {
             val mime = app.contentResolver.getType(uri) ?: return null
             if (!mime.startsWith("image/")) return null
-            val bytes = app.contentResolver.openInputStream(uri)?.use { readCapped(it, maxBytes) } ?: return null
+            val bytes = app.contentResolver.openInputStream(uri)?.use { BoundedRead.readAtMost(it, maxBytes) } ?: return null
             ClipImage(mime, bytes)
         } catch (_: IOException) {
             null
@@ -176,17 +178,7 @@ class AndroidClipboardPlatform(context: Context) : ClipboardPlatform {
         }
     }
 
-    private fun readCapped(input: InputStream, max: Int): ByteArray? {
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(64 * 1024)
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            if (out.size() + n > max) return null
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
-    }
+
 }
 
 /**
@@ -201,17 +193,16 @@ class ClipImageProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("read-only")
         val img = current(uri) ?: throw FileNotFoundException("gone")
-        val pipe = ParcelFileDescriptor.createPipe()
-        Thread({
-            ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
+        // F-55: openPipeHelper writes on the platform's shared pool, not a new thread per open.
+        return openPipeHelper(uri, img.mime, null, img) { output, _, _, _, data ->
+            ParcelFileDescriptor.AutoCloseOutputStream(output).use { out ->
                 try {
-                    out.write(img.bytes)
+                    data?.let { out.write(it.bytes) }
                 } catch (_: IOException) {
                     // reader went away
                 }
             }
-        }, "conduit-clip-image").apply { isDaemon = true; start() }
-        return pipe[0]
+        }
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {

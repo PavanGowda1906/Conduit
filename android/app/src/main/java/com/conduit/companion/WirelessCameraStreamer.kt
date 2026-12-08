@@ -34,7 +34,7 @@ import java.util.concurrent.Executor
  */
 class WirelessCameraStreamer(
     context: Context,
-    private val promote: (Boolean) -> Boolean,
+    promote: (Boolean) -> Boolean,
     /** Posts the "tap to start" prompt; false when it could not be shown (R-53). */
     private val needsPhoneTap: () -> Boolean,
     private val clearPhoneTap: () -> Unit,
@@ -47,6 +47,8 @@ class WirelessCameraStreamer(
         post = { delay, task -> handler.postDelayed(task, delay) },
         cancel = { task -> handler.removeCallbacks(task) },
     )
+    /** R-61: demotes only a stream that was promoted (camera thread only). */
+    private val promotion = PromotionLatch(promote)
     private val main = Handler(Looper.getMainLooper())
     private val hysteresis = OrientationHysteresis(20)
 
@@ -101,7 +103,7 @@ class WirelessCameraStreamer(
                 finish(StopReason.PermissionMissing)
                 return@post
             }
-            if (!promote(true)) {
+            if (!promotion.promote()) {
                 // Android 14+ refuses a `camera` foreground service started from the background.
                 pending = true
                 callbacks.phase(MediaPhase.AwaitingConsent)
@@ -118,7 +120,7 @@ class WirelessCameraStreamer(
     fun resumePending() {
         handler.post {
             if (!pending || callbacks == null) return@post
-            if (!promote(true)) return@post
+            if (!promotion.promote()) return@post
             pending = false
             consentWait.done()
             clearPhoneTap()
@@ -155,17 +157,23 @@ class WirelessCameraStreamer(
         handler.post { encoder?.requestKeyframe() }
     }
 
-    override fun stop() {
+    override fun stop(streamId: Int) {
         handler.post {
-            closeCamera()
-            stopOrientation()
-            if (pending) clearPhoneTap()
-            pending = false
-            consentWait.done()
-            callbacks = null
-            config = null
-            promote(false)
+            // R-61: a stop for a stream that was already replaced is stale.
+            if (callbacks?.streamId == streamId) stopNow()
         }
+    }
+
+    /** Camera thread: ends whatever stream holds the camera. */
+    private fun stopNow() {
+        closeCamera()
+        stopOrientation()
+        if (pending) clearPhoneTap()
+        pending = false
+        consentWait.done()
+        callbacks = null
+        config = null
+        promotion.demote()
     }
 
     // MARK: Camera lifecycle (camera thread)
@@ -358,7 +366,7 @@ class WirelessCameraStreamer(
         consentWait.done()
         callbacks = null
         config = null
-        promote(false)
+        promotion.demote()
         cb?.phase(MediaPhase.Stopped, reason)
     }
 
@@ -396,7 +404,27 @@ class WirelessCameraStreamer(
     }
 
     fun release() {
-        stop()
-        handler.post { thread.quitSafely() }
+        handler.post {
+            stopNow()
+            thread.quitSafely()
+        }
+    }
+}
+
+/**
+ * R-61: pairs every successful `promote(true)` with exactly one `promote(false)`, so a stop of a
+ * stream that never got the camera type does not re-issue `startForeground`. Not thread-safe:
+ * the camera thread owns it.
+ */
+internal class PromotionLatch(private val setPromoted: (Boolean) -> Boolean) {
+    var promoted = false
+        private set
+
+    fun promote(): Boolean = setPromoted(true).also { if (it) promoted = true }
+
+    fun demote() {
+        if (!promoted) return
+        promoted = false
+        setPromoted(false)
     }
 }

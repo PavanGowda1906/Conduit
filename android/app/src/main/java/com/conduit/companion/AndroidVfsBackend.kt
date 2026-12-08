@@ -5,6 +5,8 @@ import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.webkit.MimeTypeMap
+import android.system.ErrnoException
+import android.system.OsConstants
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -28,6 +30,45 @@ interface VfsPlatform {
     /** Tell MediaStore about created, changed or deleted paths. */
     fun scan(paths: List<String>)
     val media: MediaSource
+
+    /** R-58: the errno behind [e] (its `ErrnoException` cause on Android); null when unknown. */
+    fun errnoOf(e: Throwable): IoErrno? = null
+}
+
+/** The errnos the file backend maps to a status (R-58); everything else is [Other]. */
+enum class IoErrno {
+    NoSpace, Quota, Access, Perm, ReadOnly, NotFound, NameTooLong, CrossDevice, Other;
+
+    companion object {
+        /**
+         * NIO's `FileSystemException` carries only libc's strerror text as its reason, never an
+         * errno cause, so this is the one place a reason string is read.
+         */
+        fun fromReason(reason: String?): IoErrno {
+            val r = reason ?: return Other
+            return when {
+                r.contains("No space left") -> NoSpace
+                r.contains("quota", ignoreCase = true) -> Quota
+                r.contains("Permission denied") -> Access
+                r.contains("Operation not permitted") -> Perm
+                r.contains("Read-only file system") -> ReadOnly
+                r.contains("No such file") -> NotFound
+                r.contains("File name too long") -> NameTooLong
+                r.contains("Cross-device link") -> CrossDevice
+                else -> Other
+            }
+        }
+
+        /** The status a failed file operation answers with. */
+        fun status(errno: IoErrno, e: IOException): Int = when (errno) {
+            NoSpace, Quota -> Rpc.STATUS_INSUFFICIENT_STORAGE
+            Access, Perm, ReadOnly -> Rpc.STATUS_FORBIDDEN
+            NameTooLong -> Rpc.STATUS_BAD_REQUEST
+            NotFound -> Rpc.STATUS_NOT_FOUND
+            CrossDevice, Other ->
+                if (e is java.io.FileNotFoundException || e is java.nio.file.NoSuchFileException) Rpc.STATUS_NOT_FOUND else Rpc.STATUS_INTERNAL
+        }
+    }
 }
 
 class MediaRow(val absolutePath: String, val name: String, val size: Long, val mtimeMs: Long, val mime: String)
@@ -100,15 +141,11 @@ class AndroidVfsBackend(
         return f
     }
 
-    private fun ioStatus(e: IOException): Int {
-        val m = e.message.orEmpty()
-        return when {
-            m.contains("ENOSPC") || m.contains("No space left") -> Rpc.STATUS_INSUFFICIENT_STORAGE
-            m.contains("EACCES") || m.contains("Permission denied") || m.contains("EPERM") -> Rpc.STATUS_FORBIDDEN
-            e is FileNotFoundException -> Rpc.STATUS_NOT_FOUND
-            else -> Rpc.STATUS_INTERNAL
-        }
-    }
+    /** R-58: typed errno first (platform seam), NIO's reason second; never the message text. */
+    private fun errnoOf(e: IOException): IoErrno =
+        platform.errnoOf(e) ?: (e as? java.nio.file.FileSystemException)?.let { IoErrno.fromReason(it.reason) } ?: IoErrno.Other
+
+    private fun ioStatus(e: IOException): Int = IoErrno.status(errnoOf(e), e)
 
     private inline fun <T> io(block: () -> T): T = try {
         block()
@@ -242,7 +279,7 @@ class AndroidVfsBackend(
             return
         } catch (_: AtomicMoveNotSupportedException) {
         } catch (e: IOException) {
-            if (e.message?.contains("EXDEV") != true && e.message?.contains("cross-device") != true) throw e
+            if (errnoOf(e) != IoErrno.CrossDevice) throw e
         }
         val sibling = File(target.parentFile, ".${target.name}.conduit-${s.id}.part")
         try {
@@ -474,5 +511,28 @@ private class AndroidPlatform(private val context: Context) : VfsPlatform {
 
     override fun scan(paths: List<String>) {
         if (paths.isNotEmpty()) MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
+    }
+
+    override fun errnoOf(e: Throwable): IoErrno? {
+        var t: Throwable? = e
+        var depth = 0
+        while (t != null && depth < 8) {
+            if (t is ErrnoException) {
+                return when (t.errno) {
+                    OsConstants.ENOSPC -> IoErrno.NoSpace
+                    OsConstants.EDQUOT -> IoErrno.Quota
+                    OsConstants.EACCES -> IoErrno.Access
+                    OsConstants.EPERM -> IoErrno.Perm
+                    OsConstants.EROFS -> IoErrno.ReadOnly
+                    OsConstants.ENOENT -> IoErrno.NotFound
+                    OsConstants.ENAMETOOLONG -> IoErrno.NameTooLong
+                    OsConstants.EXDEV -> IoErrno.CrossDevice
+                    else -> IoErrno.Other
+                }
+            }
+            t = t.cause
+            depth++
+        }
+        return null
     }
 }

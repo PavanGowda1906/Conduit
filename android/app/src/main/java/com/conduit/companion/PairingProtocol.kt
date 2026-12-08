@@ -37,7 +37,6 @@ object PairingProtocol {
     const val ERR_BAD_VERSION = 1
     const val ERR_BAD_PROOF = 2
     const val ERR_MALFORMED = 3
-    const val ERR_LOCKED = 4
 
     private val INFO_PAIR_MAC = "conduit-v3-pair-mac".toByteArray(StandardCharsets.US_ASCII)
     private val INFO_PAIRED_KEY = "conduit-v3-paired-key".toByteArray(StandardCharsets.US_ASCII)
@@ -220,12 +219,7 @@ object PairingProtocol {
         val c2sMac: ByteArray,
         val s2cMac: ByteArray,
         val credentials: PairedCredentials,
-    ) {
-        fun wipeMacs() {
-            Arrays.fill(c2sMac, 0)
-            Arrays.fill(s2cMac, 0)
-        }
-    }
+    )
 }
 
 class PairingUri(

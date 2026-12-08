@@ -18,7 +18,6 @@ import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -28,7 +27,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -55,7 +53,12 @@ class CompanionService : Service() {
             }
         }
     }
+    /** Set on the main thread, read on the accept thread (R-55). */
+    @Volatile
     private var nsdAdvertiser: NsdAdvertiser? = null
+
+    /** This service's accept loop owns [listenerStatus] while it runs (R-55). */
+    private val listenerOwner = Any()
 
     @Volatile
     private var running = false
@@ -115,17 +118,18 @@ class CompanionService : Service() {
         running = true
         isRunning = true
         activeInstance = this
-        loadPaused(this)
+        listenerStatus.claim(listenerOwner)
+        CompanionPrefs.loadPaused(this)
         accessGuard.clear()
         bridgeInstance = AdbBridgeController(PrefsAdbBridgeStore(this), onSessionsChanged = CompanionLiveState::changed) { status ->
             // Keep the Mac's view current when the switch or port changes from either side.
-            currentSession?.sendPush(AdbBridgeWire.TOPIC_STATE, AdbBridgeWire.encodeStatus(status))
+            sessions.current?.sendPush(AdbBridgeWire.TOPIC_STATE, AdbBridgeWire.encodeStatus(status))
             CompanionLiveState.changed()
         }
         nsdAdvertiser = NsdAdvertiser(this)
         val telemetry = TelemetryBridge(
             context = this,
-            push = { event -> currentSession?.pushTelemetry(event) },
+            push = { event -> sessions.current?.pushTelemetry(event) },
             onRingChanged = ::updateNotification,
         )
         telemetryBridge = telemetry
@@ -145,7 +149,7 @@ class CompanionService : Service() {
         screenshotBridge = ScreenshotObserverBridge(
             platform = AndroidScreenshotWatchPlatform(this, jail),
             jail = jail,
-            emit = { event -> currentSession?.pushScreenshot(event) ?: false },
+            emit = { event -> sessions.current?.pushScreenshot(event) ?: false },
         )
         val camera = WirelessCameraStreamer(
             this,
@@ -298,12 +302,10 @@ class CompanionService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        val userStart = intent?.getBooleanExtra(EXTRA_USER_START, false) == true
-        if (userStart) {
-            setUserDisabled(this, false)
-        } else if (isUserDisabled(this)) {
-            // The user turned Conduit off in the app: the Mac's adb `am start-foreground-service`
-            // (or a sticky restart) must not turn it back on.
+        // F-50: no intent extra can undo "turned off by you" (the service is exported to DUMP
+        // holders). The app's own starts clear the flag in-process before starting ([start],
+        // [startByUser]); the Mac's adb `am start-foreground-service` and sticky restarts cannot.
+        if (CompanionPrefs.isUserDisabled(this)) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
             return START_NOT_STICKY
@@ -317,7 +319,7 @@ class CompanionService : Service() {
                 // Detach now so only the stale session is closed; close() can wait on an
                 // in-flight write, so it never runs on the main thread. Revoking also refuses any
                 // handshake that started with the previous key (R-50).
-                val stale = revokeAndDetach()
+                val stale = sessions.revokeAndDetach()
                 secretCache.wipe()
                 Thread({
                     stale?.close()
@@ -338,7 +340,7 @@ class CompanionService : Service() {
     override fun onDestroy() {
         running = false
         isRunning = false
-        isLanListening = false
+        listenerStatus.publish(listenerOwner, ListenerState.Stopped)
         if (activeInstance === this) activeInstance = null
         unregisterNetworkWatchers()
         mainHandler.removeCallbacks(shareSweep)
@@ -346,7 +348,7 @@ class CompanionService : Service() {
         nsdAdvertiser = null
         accessGuard.clear()
         runCatching { serverSocket?.close() }
-        revokeAndDetach()?.close()
+        sessions.revokeAndDetach()?.close()
         secretCache.wipe()
         // Settings are kept; the sessions cannot outlive the service.
         bridgeInstance?.closeAllSessions()
@@ -376,13 +378,15 @@ class CompanionService : Service() {
         val content = OngoingNotificationModel.select(
             ringing = telemetryBridge?.ring?.isRinging == true,
             cameraActive = cameraStreaming,
-            paused = paused,
-            lanListening = isLanListening,
+            paused = CompanionPrefs.paused,
+            lanListening = listenerStatus.isLanListening,
+            bindFailing = listenerStatus.state is ListenerState.BindFailing,
         )
         val contentRes = when (content.text) {
             OngoingText.Ringing -> R.string.notification_ringing_text
             OngoingText.Camera -> R.string.notification_camera_text
             OngoingText.Paused -> R.string.notification_text_paused
+            OngoingText.BindFailing -> R.string.notification_text_bind_failing
             OngoingText.Wireless -> R.string.notification_text_wireless
             OngoingText.Usb -> R.string.notification_text
         }
@@ -442,12 +446,13 @@ class CompanionService : Service() {
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "0"
 
     private fun acceptLoop(keyStore: SecureKeyStore) {
+        var bindFailures = 0
         while (running) {
             val generation = bindGeneration.get()
             val creds = keyStore.load()
             val peerId = creds?.peerId
             creds?.wipe()
-            val lanEnabled = isWirelessEnabled(this) && !peerId.isNullOrBlank()
+            val lanEnabled = CompanionPrefs.isWirelessEnabled(this) && !peerId.isNullOrBlank()
 
             val server = try {
                 ServerSocket().apply {
@@ -459,7 +464,11 @@ class CompanionService : Service() {
                     }
                 }
             } catch (_: IOException) {
-                isLanListening = false
+                // R-55: a closed port is shown as such, not as "waiting for your Mac".
+                bindFailures += 1
+                if (listenerStatus.publish(listenerOwner, ListenerState.BindFailing(bindFailures)) && bindFailures == 1) {
+                    updateNotification(telemetryBridge?.ring?.isRinging == true)
+                }
                 nsdAdvertiser?.stop()
                 sleepQuietly(BIND_RETRY_MS)
                 continue
@@ -471,8 +480,9 @@ class CompanionService : Service() {
                 runCatching { server.close() }
                 continue
             }
+            bindFailures = 0
             // Advertise only once the listener is actually accepting on the LAN.
-            isLanListening = lanEnabled
+            listenerStatus.publish(listenerOwner, if (lanEnabled) ListenerState.Lan else ListenerState.Loopback)
             if (forceNsdRefresh.getAndSet(false)) {
                 nsdAdvertiser?.refresh(enabled = lanEnabled, peerId = peerId, port = PORT)
             } else {
@@ -483,11 +493,18 @@ class CompanionService : Service() {
                 while (running) {
                     val client = server.accept()
                     val remoteAddr = client.inetAddress
-                    if (!lanEnabled && remoteAddr?.isLoopbackAddress != true) {
+                    val loopback = remoteAddr?.isLoopbackAddress == true
+                    if (!lanEnabled && !loopback) {
                         runCatching { client.close() }
                         continue
                     }
-                    val admit = accessGuard.tryAdmit(remoteAddr)
+                    // F-08: the wildcard bind also hears cellular and VPN interfaces; only a peer
+                    // on a Wi-Fi, hotspot or Ethernet subnet gets as far as the handshake.
+                    if (!loopback && !NetworkAddressHelper.isLanPeer(client.localAddress, remoteAddr)) {
+                        runCatching { client.close() }
+                        continue
+                    }
+                    val (admit, permit) = accessGuard.admit(remoteAddr)
                     if (admit != LanAccessGuard.AdmitResult.LOOPBACK &&
                         admit != LanAccessGuard.AdmitResult.LAN_PERMIT
                     ) {
@@ -499,7 +516,7 @@ class CompanionService : Service() {
                         runCatching { client.close() }
                         continue
                     }
-                    if (paused) {
+                    if (CompanionPrefs.paused) {
                         // Disconnected from the phone: answer the Mac's reconnects with "paused"
                         // (it waits quietly instead of asking to re-pair) until Reconnect. Admitted
                         // through the same LAN guard and unauthenticated-slot limit as a session.
@@ -507,7 +524,7 @@ class CompanionService : Service() {
                             try {
                                 refusePaused(client)
                             } finally {
-                                releaseAdmission(admit)
+                                releaseAdmission(admit, permit)
                             }
                         }, "conduit-paused").apply {
                             isDaemon = true
@@ -515,7 +532,7 @@ class CompanionService : Service() {
                         }
                         continue
                     }
-                    Thread({ serve(client, remoteAddr, admit) }, "conduit-session").apply {
+                    Thread({ serve(client, remoteAddr, admit, permit) }, "conduit-session").apply {
                         isDaemon = true
                         start()
                     }
@@ -527,16 +544,16 @@ class CompanionService : Service() {
                 runCatching { server.close() }
             }
         }
-        isLanListening = false
+        listenerStatus.publish(listenerOwner, ListenerState.Stopped)
         nsdAdvertiser?.stop()
     }
 
     /** Gives back the unauthenticated slot [admit] took: the LAN guard's or the loopback cap's. */
-    private fun releaseAdmission(admit: LanAccessGuard.AdmitResult) {
+    private fun releaseAdmission(admit: LanAccessGuard.AdmitResult, permit: LanAccessGuard.Permit?) {
         if (admit == LanAccessGuard.AdmitResult.LOOPBACK) {
             loopbackLimiter.release()
         } else {
-            accessGuard.releaseUnauthSlot(admit)
+            accessGuard.releaseUnauthSlot(permit)
         }
     }
 
@@ -554,17 +571,18 @@ class CompanionService : Service() {
         socket: Socket,
         remoteAddr: InetAddress?,
         admit: LanAccessGuard.AdmitResult,
+        permit: LanAccessGuard.Permit?,
     ) {
         val slotReleased = AtomicBoolean(false)
         fun releaseSlotOnce() {
             if (slotReleased.compareAndSet(false, true)) {
-                releaseAdmission(admit)
+                releaseAdmission(admit, permit)
             }
         }
 
         // The admission token is taken before the key is read (R-50): a revoke after this point
         // makes the session uninstallable even if its handshake succeeds.
-        val token = admission.token()
+        val token = sessions.token()
         val secret = secretCache.copyFor(token)
         if (secret == null) {
             releaseSlotOnce()
@@ -591,19 +609,8 @@ class CompanionService : Service() {
                 SessionRole.Control -> serveControl(auth.aead, input, output, isLanSocket, token)
                 SessionRole.AdbBridge -> serveBridge(auth.aead, input, output, token)
             }
-        } catch (_: SocketTimeoutException) {
-            if (!authCompleted && running) {
-                accessGuard.recordFailure(remoteAddr)
-            }
-        } catch (_: AuthException) {
-            if (!authCompleted && running) {
-                accessGuard.recordFailure(remoteAddr)
-            }
-        } catch (_: ProtocolException) {
-            if (!authCompleted && running) {
-                accessGuard.recordFailure(remoteAddr)
-            }
         } catch (_: IOException) {
+            // Timeouts, AuthException and ProtocolException are all IOExceptions (audit 4.3).
             if (!authCompleted && running) {
                 accessGuard.recordFailure(remoteAddr)
             }
@@ -627,12 +634,10 @@ class CompanionService : Service() {
             return
         }
         val session = CompanionSession(
-            // Already authenticated by SessionAuth; the session never sees the secret.
-            secret = ByteArray(0),
             input = input,
             output = output,
-            helloBody = ByteArray(0),
-            nonce = { ByteArray(0) },
+            // Already authenticated by SessionAuth; the session never sees the secret.
+            authenticate = { aead },
             // Refused (and closed) when Unpair, Pause, a new pairing or a stop came in meanwhile.
             onAuthenticated = { next -> if (!swapSession(next, isLan, token)) next.close() },
             backend = NotificationRelayService.backend(this),
@@ -644,7 +649,6 @@ class CompanionService : Service() {
             share = shareBackend,
             media = mediaCoordinator ?: MediaBackend.Unavailable,
             helloProvider = ::helloBody,
-            preAuthenticated = aead,
             bridge = bridgeInstance ?: AdbBridgeBackend.Unavailable,
             lanStatus = ::lanStatusBody,
         )
@@ -652,7 +656,7 @@ class CompanionService : Service() {
             session.run()
         } finally {
             session.close()
-            clearSession(session)
+            sessions.clear(session)
         }
     }
 
@@ -704,10 +708,10 @@ class CompanionService : Service() {
      * whether or not `wlan0` is up) only while Wireless Mode is on and the phone is paired.
      */
     private fun lanStatusBody(): ByteArray {
-        val listening = isLanListening
+        val listening = listenerStatus.isLanListening
         return LanStatusCodec.encode(
             LanStatusCodec.LanStatus(
-                wirelessEnabled = isWirelessEnabled(this),
+                wirelessEnabled = CompanionPrefs.isWirelessEnabled(this),
                 listening = listening,
                 port = PORT,
                 hosts = if (listening) NetworkAddressHelper.lanReportIps() else emptyList(),
@@ -777,7 +781,8 @@ class CompanionService : Service() {
 
     private fun triggerRebind(disconnectLanSessions: Boolean) {
         if (disconnectLanSessions) {
-            disconnectLanSession()
+            // F-54: callers run on the main thread; close() can wait on an in-flight write.
+            closeInBackground(sessions.detachLan())
         }
         secretCache.wipe()
         bindGeneration.incrementAndGet()
@@ -785,32 +790,18 @@ class CompanionService : Service() {
     }
 
     /** Whether a session holding admission [token] may still be served (R-50). */
-    private fun isAdmitted(token: Int): Boolean =
-        synchronized(sessionLock) { admission.mayInstall(token, paused, running) }
+    private fun isAdmitted(token: Int): Boolean = sessions.mayServe(token, CompanionPrefs.paused, running)
 
     /** Installs [next] unless its admission [token] was revoked meanwhile; false means refused. */
-    private fun swapSession(next: CompanionSession, isLan: Boolean, token: Int): Boolean {
-        val prev = synchronized(sessionLock) {
-            if (!admission.mayInstall(token, paused, running)) return false
-            val p = currentSession
-            currentSession = next
-            currentSessionIsLan = isLan
-            currentSessionRouteIsLan = isLan
-            p
-        }
-        if (prev !== next) prev?.close()
-        return true
-    }
-
-    private fun clearSession(s: CompanionSession) {
-        synchronized(sessionLock) {
-            if (currentSession === s) {
-                currentSession = null
-                currentSessionIsLan = false
-                currentSessionRouteIsLan = false
+    private fun swapSession(next: CompanionSession, isLan: Boolean, token: Int): Boolean =
+        when (val result = sessions.install(next, isLan, token, CompanionPrefs.paused, running)) {
+            SessionRegistry.Install.Refused -> false
+            is SessionRegistry.Install.Installed -> {
+                // On the new session's own thread, never the main thread.
+                result.replaced?.close()
+                true
             }
         }
-    }
 
     private fun sleepQuietly(ms: Long) {
         try {
@@ -839,54 +830,24 @@ class CompanionService : Service() {
         // Protected system broadcasts; the SDK has no public constants for them.
         private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
         private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
-        private const val PREFS_NAME = "conduit_prefs"
-        private const val KEY_WIRELESS_ENABLED = "wireless_enabled"
         private const val PRE_AUTH_TIMEOUT_MS = 3_000
         private const val READ_TIMEOUT_MS = 15_000
         /** Loopback connect to adbd: refused instantly when nothing listens, so keep it short. */
         private const val BRIDGE_CONNECT_TIMEOUT_MS = 2_000
-        private const val KEY_WIRELESS_SCRCPY_ENABLED = "wireless_scrcpy_enabled"
-        private const val KEY_ADB_BRIDGE_ARMED_PORT = "adb_bridge_armed_port"
-        /** `Settings.Global.BOOT_COUNT` when the port was armed. */
-        private const val KEY_ADB_BRIDGE_ARMED_BOOT = "adb_bridge_armed_boot"
         private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+
+        /** The live Control session and its admission epoch (audit 4.3: [SessionRegistry]). */
+        private val sessions = SessionRegistry.shared
+
+        /** The `:27777` listener's state, owned by the running service's accept loop (R-55). */
+        private val listenerStatus = ListenerStatus()
 
         @Volatile
         private var bridgeInstance: AdbBridgeController? = null
 
-        /**
-         * `wireless_scrcpy_enabled` and the armed port in `conduit_prefs`. Written with commit():
-         * revoking must be on disk before unpair returns. Anything invalid on disk reads as off,
-         * and a port armed during an earlier boot reads as not armed ([AdbBridgeBoot]).
-         */
-        private class PrefsAdbBridgeStore(context: Context) : AdbBridgeStore {
-            private val prefs = prefs(context)
-            private val resolver = context.applicationContext.contentResolver
-
-            private fun currentBoot(): Int? =
-                runCatching { Settings.Global.getInt(resolver, Settings.Global.BOOT_COUNT, -1) }
-                    .getOrNull()?.takeIf { it >= 0 }
-
-            override fun load(): AdbBridgeStatus {
-                val enabled = prefs.getBoolean(KEY_WIRELESS_SCRCPY_ENABLED, false)
-                val port = prefs.getInt(KEY_ADB_BRIDGE_ARMED_PORT, 0)
-                val armed = port.takeIf { enabled && AdbBridgeWire.isValidArmedPort(it) }
-                val stored = AdbBridgeStatus(enabled, armed)
-                val armedBoot = prefs.getInt(KEY_ADB_BRIDGE_ARMED_BOOT, -1).takeIf { it >= 0 }
-                val fresh = AdbBridgeBoot.reconcile(stored, armedBoot, currentBoot())
-                if (fresh != stored) save(fresh)
-                return fresh
-            }
-
-            override fun save(status: AdbBridgeStatus) {
-                val boot = if (status.armedPort != null) currentBoot() ?: -1 else -1
-                prefs.edit()
-                    .putBoolean(KEY_WIRELESS_SCRCPY_ENABLED, status.enabled)
-                    .putInt(KEY_ADB_BRIDGE_ARMED_PORT, status.armedPort ?: 0)
-                    .putInt(KEY_ADB_BRIDGE_ARMED_BOOT, boot)
-                    .commit()
-            }
-        }
+        /** The running service's bridge controller, or one over the stored state when it is down. */
+        private fun bridge(context: Context): AdbBridgeController =
+            bridgeInstance ?: AdbBridgeController(PrefsAdbBridgeStore(context))
 
         /**
          * Unpair, re-pair or key wipe: closes every bridge session, forgets the armed port and
@@ -894,51 +855,39 @@ class CompanionService : Service() {
          * Blocks on disk, so call it off the main thread.
          */
         fun revokeAdbBridge(context: Context) {
-            bridgeInstance?.revoke() ?: PrefsAdbBridgeStore(context).save(AdbBridgeStatus.DISABLED)
+            bridge(context).revoke()
+        }
+
+        /**
+         * The phone's Wireless scrcpy kill switch (F-18): like [revokeAdbBridge], and latched,
+         * so the Mac cannot turn it back on until [allowAdbBridge]. Blocks on disk.
+         */
+        fun userTurnOffAdbBridge(context: Context) {
+            bridge(context).userTurnOff()
+        }
+
+        /** The user turned Wireless scrcpy back on on the phone (clears the F-18 latch). Blocks on disk. */
+        fun allowAdbBridge(context: Context) {
+            bridge(context).userAllow()
         }
 
         /** Current bridge state for the app's own UI; reads storage when the service is down. */
-        fun adbBridgeStatus(context: Context): AdbBridgeStatus =
-            bridgeInstance?.status() ?: PrefsAdbBridgeStore(context).load()
+        fun adbBridgeStatus(context: Context): AdbBridgeStatus = bridge(context).status()
+
+        /** The phone's kill switch is latched off (F-18). */
+        fun adbBridgeUserRevoked(context: Context): Boolean = bridge(context).isUserRevoked
 
         /** Live bridge sessions from the Mac (0 when the service is down). */
         fun adbBridgeSessionCount(): Int = bridgeInstance?.sessionCount ?: 0
 
-        private val sessionLock = Any()
-
-        /** Admission epoch, bumped under [sessionLock] by every revoking action (R-50). */
-        private val admission = AdmissionGate()
-
         @Volatile
         private var activeInstance: CompanionService? = null
 
-        // R-75: the UI-visible fields announce their changes through CompanionLiveState.
-        @Volatile
-        private var currentSession: CompanionSession? = null
-            set(value) {
-                val changed = field !== value
-                field = value
-                if (changed) CompanionLiveState.changed()
-            }
+        /** The listener accepts on the LAN right now. */
+        val isLanListening: Boolean get() = listenerStatus.isLanListening
 
-        @Volatile
-        private var currentSessionIsLan: Boolean = false
-
-        @Volatile
-        var currentSessionRouteIsLan: Boolean = false
-            private set(value) {
-                val changed = field != value
-                field = value
-                if (changed) CompanionLiveState.changed()
-            }
-
-        @Volatile
-        var isLanListening: Boolean = false
-            private set(value) {
-                val changed = field != value
-                field = value
-                if (changed) CompanionLiveState.changed()
-            }
+        /** The live session came over Wi-Fi (R-60: read together with the session itself). */
+        val currentSessionRouteIsLan: Boolean get() = sessions.currentRouteIsLan
 
         @Volatile
         var isRunning = false
@@ -951,30 +900,13 @@ class CompanionService : Service() {
         @Volatile
         private var telemetryInstance: TelemetryBridge? = null
 
-        fun isWirelessEnabled(context: Context): Boolean =
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean(KEY_WIRELESS_ENABLED, false)
-
-        private const val KEY_USER_DISABLED = "user_disabled"
-        private const val KEY_PAUSED = "connections_paused"
-        const val EXTRA_USER_START = "com.conduit.companion.extra.USER_START"
-
-        /** Connections refused until the user taps Resume (survives restarts). */
-        @Volatile
-        var paused: Boolean = false
-            private set
-        private var pausedLoaded = false
-
-        private fun prefs(context: Context) =
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-        fun loadPaused(context: Context): Boolean {
-            if (!pausedLoaded) {
-                paused = prefs(context).getBoolean(KEY_PAUSED, false)
-                pausedLoaded = true
+        /** Closes [session] on a daemon thread: close() can wait on an in-flight write (F-54). */
+        private fun closeInBackground(session: CompanionSession?) {
+            session ?: return
+            Thread({ session.close() }, "conduit-close").apply {
+                isDaemon = true
+                start()
             }
-            return paused
         }
 
         /**
@@ -982,12 +914,10 @@ class CompanionService : Service() {
          * resumed. Closing waits on in-flight writes, so it happens off the main thread.
          */
         fun setPaused(context: Context, value: Boolean) {
-            paused = value
-            pausedLoaded = true
-            prefs(context).edit().putBoolean(KEY_PAUSED, value).apply()
+            CompanionPrefs.storePaused(context, value)
             if (value) {
                 // Flag first, then revoke: a handshake in flight can no longer install (R-50).
-                val stale = revokeAndDetach()
+                val stale = sessions.revokeAndDetach()
                 Thread({
                     stale?.close()
                     // Pause stops every connection from this Mac, bridge included.
@@ -1001,47 +931,24 @@ class CompanionService : Service() {
             CompanionLiveState.changed()
         }
 
-        /** The user turned Conduit off in the app; only the app (not the Mac) turns it back on. */
-        fun isUserDisabled(context: Context): Boolean = prefs(context).getBoolean(KEY_USER_DISABLED, false)
-
-        fun setUserDisabled(context: Context, value: Boolean) {
-            prefs(context).edit().putBoolean(KEY_USER_DISABLED, value).apply()
-        }
-
         /** Starts the service on the user's behalf (clears "turned off" and resumes connections). */
         fun startByUser(context: Context) {
-            setUserDisabled(context, false)
-            if (loadPaused(context)) setPaused(context, false)
+            CompanionPrefs.setUserDisabled(context, false)
+            if (CompanionPrefs.loadPaused(context)) setPaused(context, false)
             val appCtx = context.applicationContext
-            ContextCompat.startForegroundService(
-                appCtx,
-                Intent(appCtx, CompanionService::class.java).putExtra(EXTRA_USER_START, true),
-            )
+            ContextCompat.startForegroundService(appCtx, Intent(appCtx, CompanionService::class.java))
         }
 
         /** Stops the service and keeps it off until [startByUser]. */
         fun stopByUser(context: Context) {
-            setUserDisabled(context, true)
+            CompanionPrefs.setUserDisabled(context, true)
             val appCtx = context.applicationContext
             appCtx.stopService(Intent(appCtx, CompanionService::class.java))
         }
 
         fun setWirelessEnabled(context: Context, enabled: Boolean) {
-            persistWirelessEnabled(context, enabled, commitNow = false)
+            CompanionPrefs.persistWirelessEnabled(context, enabled, commitNow = false)
             onWirelessSettingsChanged(context)
-        }
-
-        /**
-         * Writes `wireless_enabled`. [commitNow] blocks on disk (call off the main thread) so the
-         * flag survives the process being killed right after pairing.
-         */
-        fun persistWirelessEnabled(context: Context, enabled: Boolean, commitNow: Boolean) {
-            val editor = context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_WIRELESS_ENABLED, enabled)
-            if (commitNow) editor.commit() else editor.apply()
-            CompanionLiveState.changed()
         }
 
         /**
@@ -1051,8 +958,10 @@ class CompanionService : Service() {
          */
         fun start(context: Context, reloadWireless: Boolean = false, credentialsChanged: Boolean = false) {
             val appCtx = context.applicationContext
-            // Only called for user actions (pairing), so it also clears "turned off by you".
-            val intent = Intent(appCtx, CompanionService::class.java).putExtra(EXTRA_USER_START, true)
+            // Only called for user actions (pairing), so it also clears "turned off by you",
+            // in-process: no intent extra carries that (F-50).
+            CompanionPrefs.setUserDisabled(appCtx, false)
+            val intent = Intent(appCtx, CompanionService::class.java)
             if (reloadWireless) {
                 intent.action = ACTION_RELOAD_WIRELESS
                 intent.putExtra(EXTRA_CREDENTIALS_CHANGED, credentialsChanged)
@@ -1061,7 +970,7 @@ class CompanionService : Service() {
         }
 
         fun onWirelessSettingsChanged(context: Context) {
-            val enabled = isWirelessEnabled(context)
+            val enabled = CompanionPrefs.isWirelessEnabled(context)
             activeInstance?.let { instance ->
                 if (!enabled) {
                     instance.nsdAdvertiser?.stop()
@@ -1080,15 +989,11 @@ class CompanionService : Service() {
             telemetryInstance?.refreshSources()
         }
 
-        /** An authenticated Mac is attached right now. */
-        val isClientConnected: Boolean get() = currentSession?.authenticated == true
+        /** An authenticated Mac is attached right now (USB or Wi-Fi). */
+        val isClientConnected: Boolean get() = sessions.isClientConnected
 
         /** Live notification push to the attached Mac; false when none is attached. */
-        fun pushNotification(event: NotificationEvent): Boolean = currentSession?.pushNotification(event) ?: false
-
-        /** Push an event to the connected Mac. Returns false when no authenticated client is attached. */
-        fun pushEvent(topic: String, body: ByteArray = ByteArray(0)): Boolean =
-            currentSession?.sendPush(topic, body) ?: false
+        fun pushNotification(event: NotificationEvent): Boolean = sessions.current?.pushNotification(event) ?: false
 
         /** From [MirrorConsentActivity]: the one-time screen-capture consent for [streamId]. */
         fun onMirrorConsent(streamId: Int, resultCode: Int, data: Intent?) {
@@ -1100,31 +1005,8 @@ class CompanionService : Service() {
             activeInstance?.cameraStreamer?.resumePending()
         }
 
-        /** True while an authenticated Mac session (USB or Wi-Fi) is connected. */
-        fun hasActiveSession(): Boolean = synchronized(sessionLock) { currentSession?.authenticated == true }
-
         /** Pushes a phone -> Mac share to the active session; false when no Mac is connected. */
-        fun pushShare(event: ShareEvent): Boolean {
-            val session = synchronized(sessionLock) { currentSession } ?: return false
-            return session.pushShare(event)
-        }
-
-        /**
-         * Revokes every admission token handed out so far and detaches the live session, in one
-         * [sessionLock] block. The caller closes the returned session off the main thread.
-         */
-        private fun revokeAndDetach(): CompanionSession? = synchronized(sessionLock) {
-            admission.revoke()
-            detachLocked()
-        }
-
-        private fun detachLocked(): CompanionSession? {
-            val p = currentSession
-            currentSession = null
-            currentSessionIsLan = false
-            currentSessionRouteIsLan = false
-            return p
-        }
+        fun pushShare(event: ShareEvent): Boolean = sessions.current?.pushShare(event) ?: false
 
         /**
          * Call right after new pairing credentials are saved (QR or code), off the main thread:
@@ -1132,36 +1014,24 @@ class CompanionService : Service() {
          * reload intent reaches the service (which may be refused from the background).
          */
         fun onCredentialsSaved(context: Context) {
-            val stale = revokeAndDetach()
+            val stale = sessions.revokeAndDetach()
             activeInstance?.secretCache?.wipe()
             stale?.close()
             // A new pairing never inherits the previous one's bridge switch or port.
             revokeAdbBridge(context)
         }
 
-        private fun disconnectLanSession() {
-            val prev = synchronized(sessionLock) {
-                if (!currentSessionIsLan) return
-                val p = currentSession
-                currentSession = null
-                currentSessionIsLan = false
-                currentSessionRouteIsLan = false
-                p
-            }
-            prev?.close()
-        }
-
         /**
          * Immediately severs active sessions (control and ADB bridge), stops the LAN listener and
          * NSD, turns the bridge off, forgets the armed port, and wipes credentials. This is the
-         * only production caller of [SecureKeyStore.wipe].
+         * only production caller of [SecureKeyStore.wipe]. Blocks on disk: call it off the main thread.
          */
         fun unpair(context: Context) {
             PairingSessionManager.cancel()
             // Key first, then revoke (R-50): a connection that takes a fresh token after this can
             // only read the wiped store, and any older token is refused at install time.
             SecureKeyStore(context.filesDir).wipe()
-            val stale = revokeAndDetach()
+            val stale = sessions.revokeAndDetach()
             activeInstance?.secretCache?.wipe()
             // Loopback (USB) sessions included: revokeAndDetach does not filter by route.
             stale?.close()

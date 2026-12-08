@@ -10,6 +10,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.conduit.companion.AndroidVfsBackend
 import com.conduit.companion.CallAwarenessPrefs
+import com.conduit.companion.CompanionPrefs
 import com.conduit.companion.CompanionService
 import com.conduit.companion.ConduitInputAccessibilityService
 import com.conduit.companion.NetworkAddressHelper
@@ -57,6 +58,8 @@ data class CompanionStatus(
     val bridgeArmedPort: Int? = null,
     /** Live bridge sessions from the Mac. */
     val bridgeSessions: Int = 0,
+    /** F-18: turned off on this phone; the Mac cannot turn it on until the user allows it here. */
+    val bridgeUserRevoked: Boolean = false,
 ) {
     val connected get() = link == LinkState.ConnectedUsb || link == LinkState.ConnectedWifi
     val attentionCount get() = access.count { it.required && !it.granted }
@@ -87,7 +90,7 @@ data class CompanionStatus(
             val running = CompanionService.isRunning
             val link = when {
                 !running -> LinkState.ServiceStopped
-                CompanionService.loadPaused(context) -> LinkState.Paused
+                CompanionPrefs.loadPaused(context) -> LinkState.Paused
                 CompanionService.isClientConnected && CompanionService.currentSessionRouteIsLan -> LinkState.ConnectedWifi
                 CompanionService.isClientConnected -> LinkState.ConnectedUsb
                 else -> LinkState.Waiting
@@ -141,7 +144,7 @@ data class CompanionStatus(
             return CompanionStatus(
                 link = link,
                 lanListening = CompanionService.isLanListening,
-                wirelessEnabled = CompanionService.isWirelessEnabled(context),
+                wirelessEnabled = CompanionPrefs.isWirelessEnabled(context),
                 paired = snap.isPaired,
                 peerId = snap.peerId,
                 macName = snap.deviceName?.takeIf { it.isNotBlank() },
@@ -154,6 +157,7 @@ data class CompanionStatus(
                 bridgeEnabled = bridge.enabled,
                 bridgeArmedPort = bridge.armedPort,
                 bridgeSessions = CompanionService.adbBridgeSessionCount(),
+                bridgeUserRevoked = CompanionService.adbBridgeUserRevoked(context),
             )
         }
     }

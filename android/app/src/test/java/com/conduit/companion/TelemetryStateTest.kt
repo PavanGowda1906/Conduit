@@ -52,6 +52,17 @@ class TelemetryStateTest {
     }
 
     @Test
+    fun callTrackerPublishesOneImmutableSnapshot() {
+        // R-66: readers take one value; an update replaces it, never mutates it.
+        val t = CallTracker()
+        t.update(CallPhase.Ringing, 100)
+        val seen = t.current
+        t.update(CallPhase.OffHook, 200)
+        assertEquals(CallTracker.Call(CallPhase.Ringing, true, 100), seen)
+        assertEquals(CallTracker.Call(CallPhase.OffHook, true, 200), t.current)
+    }
+
+    @Test
     fun mediaStyleDetection() {
         assertTrue(NotificationFilter.isMediaStyle("android.app.Notification\$MediaStyle", false))
         assertTrue(NotificationFilter.isMediaStyle(null, true))

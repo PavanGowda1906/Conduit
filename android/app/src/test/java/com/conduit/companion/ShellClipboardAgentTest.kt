@@ -127,8 +127,8 @@ class ShellClipboardAgentTest {
 
     @Test
     fun readBoundedStopsAtTheLimit() {
-        assertArrayEquals(png, ShellClipboardAgent.readBounded(ByteArrayInputStream(png), png.size))
-        assertNull(ShellClipboardAgent.readBounded(ByteArrayInputStream(png), png.size - 1))
+        assertArrayEquals(png, BoundedRead.readAtMost(ByteArrayInputStream(png), png.size))
+        assertNull(BoundedRead.readAtMost(ByteArrayInputStream(png), png.size - 1))
     }
 
     @Test

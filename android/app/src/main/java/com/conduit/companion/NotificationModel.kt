@@ -1,8 +1,5 @@
 package com.conduit.companion
 
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 
 /*
@@ -228,18 +225,18 @@ object NotificationCodec {
         is NotificationEvent.ListenerState -> byteArrayOf(if (ev.bound) 1 else 0)
     }
 
-    fun encodeRecord(r: NotificationRecord): ByteArray = Writer().also { it.record(r) }.bytes()
+    fun encodeRecord(r: NotificationRecord): ByteArray = WireWriter().also { it.record(r) }.bytes()
 
-    fun encodeRef(r: NotificationRef): ByteArray = Writer().apply {
-        string(r.key, MAX_KEY_LEN)
-        string(r.packageName, MAX_PACKAGE_LEN)
-        i32(r.id)
-        optString(r.tag, MAX_TAG_LEN)
+    fun encodeRef(r: NotificationRef): ByteArray = WireWriter().apply {
+        text(r.key, MAX_KEY_LEN)
+        text(r.packageName, MAX_PACKAGE_LEN)
+        u32(r.id.toLong())
+        optText(r.tag, MAX_TAG_LEN)
     }.bytes()
 
     fun encodeSnapshot(s: NotificationSnapshot): ByteArray {
         val records = s.records.take(MAX_LIST_LEN)
-        return Writer().apply {
+        return WireWriter().apply {
             bool(s.listenerBound)
             u16(records.size)
             records.forEach { record(it) }
@@ -253,13 +250,13 @@ object NotificationCodec {
         if (p.allFilesAccess) 1 else 0,
     )
 
-    fun decodeKeyRequest(body: ByteArray): String = Reader(body).run {
+    fun decodeKeyRequest(body: ByteArray): String = WireReader(body).run {
         val key = key()
         finish()
         key
     }
 
-    fun decodeReplyRequest(body: ByteArray): Pair<String, String> = Reader(body).run {
+    fun decodeReplyRequest(body: ByteArray): Pair<String, String> = WireReader(body).run {
         val key = key()
         val text = string(MAX_REPLY_LEN)
         finish()
@@ -267,87 +264,45 @@ object NotificationCodec {
         key to text
     }
 
-    fun decodeActionRequest(body: ByteArray): Pair<String, Int> = Reader(body).run {
+    fun decodeActionRequest(body: ByteArray): Pair<String, Int> = WireReader(body).run {
         val key = key()
         val index = u8()
         finish()
         key to index
     }
 
-    private class Writer {
-        private val out = ByteArrayOutputStream()
-        fun bytes(): ByteArray = out.toByteArray()
-        fun u8(v: Int) = out.write(v and 0xFF)
-        fun bool(v: Boolean) = u8(if (v) 1 else 0)
-        fun u16(v: Int) {
-            u8(v)
-            u8(v ushr 8)
-        }
-        fun i32(v: Int) = out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array())
-        fun i64(v: Long) = out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array())
+    /** Identity fields (key/package) must fit; free text is clamped at a code-point boundary. */
+    private fun WireWriter.text(s: String, max: Int, clamp: Boolean = false) =
+        string(if (clamp) Utf8.truncate(s, max) else s, max)
 
-        /** Identity fields (key/package) must fit; free text is clamped at a code-point boundary. */
-        fun string(s: String, max: Int, clamp: Boolean = false) {
-            val b = (if (clamp) Utf8.truncate(s, max) else s).toByteArray(StandardCharsets.UTF_8)
-            if (b.size > max) throw ProtocolException("string too long")
-            u16(b.size)
-            out.write(b)
-        }
+    private fun WireWriter.optText(s: String?, max: Int) {
+        bool(s != null)
+        if (s != null) text(s, max, clamp = true)
+    }
 
-        fun optString(s: String?, max: Int) {
-            bool(s != null)
-            if (s != null) string(s, max, clamp = true)
-        }
-
-        fun record(r: NotificationRecord) {
-            string(r.key, MAX_KEY_LEN)
-            string(r.packageName, MAX_PACKAGE_LEN)
-            string(r.appLabel, MAX_LABEL_LEN, clamp = true)
-            i32(r.id)
-            optString(r.tag, MAX_TAG_LEN)
-            i64(r.postTimeMs)
-            u8(
-                (if (r.isOngoing) FLAG_ONGOING else 0) or (if (r.isSensitive) FLAG_SENSITIVE else 0) or
-                    (if (r.isMedia) FLAG_MEDIA else 0) or (if (r.isSilent) FLAG_SILENT else 0) or
-                    (if (r.isAlerting) FLAG_ALERTING else 0),
-            )
-            string(r.title, MAX_TITLE_LEN, clamp = true)
-            string(r.text, MAX_BODY_LEN, clamp = true)
-            val actions = r.actions.take(MAX_ACTIONS)
-            u8(actions.size)
-            for (a in actions) {
-                u8(a.index)
-                string(a.title, MAX_ACTION_TITLE_LEN, clamp = true)
-                bool(a.hasReply)
-            }
+    private fun WireWriter.record(r: NotificationRecord) {
+        text(r.key, MAX_KEY_LEN)
+        text(r.packageName, MAX_PACKAGE_LEN)
+        text(r.appLabel, MAX_LABEL_LEN, clamp = true)
+        u32(r.id.toLong())
+        optText(r.tag, MAX_TAG_LEN)
+        i64(r.postTimeMs)
+        u8(
+            (if (r.isOngoing) FLAG_ONGOING else 0) or (if (r.isSensitive) FLAG_SENSITIVE else 0) or
+                (if (r.isMedia) FLAG_MEDIA else 0) or (if (r.isSilent) FLAG_SILENT else 0) or
+                (if (r.isAlerting) FLAG_ALERTING else 0),
+        )
+        text(r.title, MAX_TITLE_LEN, clamp = true)
+        text(r.text, MAX_BODY_LEN, clamp = true)
+        val actions = r.actions.take(MAX_ACTIONS)
+        u8(actions.size)
+        for (a in actions) {
+            u8(a.index)
+            text(a.title, MAX_ACTION_TITLE_LEN, clamp = true)
+            bool(a.hasReply)
         }
     }
 
-    private class Reader(body: ByteArray) {
-        private val buf = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN)
+    private fun WireReader.key(): String = string(MAX_KEY_LEN).also { if (it.isEmpty()) throw ProtocolException("empty key") }
 
-        fun u8(): Int {
-            if (buf.remaining() < 1) throw ProtocolException("truncated")
-            return buf.get().toInt() and 0xFF
-        }
-
-        fun string(max: Int): String {
-            if (buf.remaining() < 2) throw ProtocolException("truncated")
-            val len = buf.short.toInt() and 0xFFFF
-            if (len > max || len > buf.remaining()) throw ProtocolException("bad string length")
-            val b = ByteArray(len).also { buf.get(it) }
-            val decoder = StandardCharsets.UTF_8.newDecoder()
-            return try {
-                decoder.decode(ByteBuffer.wrap(b)).toString()
-            } catch (_: java.nio.charset.CharacterCodingException) {
-                throw ProtocolException("invalid utf-8")
-            }
-        }
-
-        fun key(): String = string(MAX_KEY_LEN).also { if (it.isEmpty()) throw ProtocolException("empty key") }
-
-        fun finish() {
-            if (buf.hasRemaining()) throw ProtocolException("trailing bytes")
-        }
-    }
 }

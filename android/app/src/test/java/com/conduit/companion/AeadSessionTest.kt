@@ -294,8 +294,7 @@ class AeadSessionTest {
             Socket(lo, srv.localPort).use { client ->
                 client.soTimeout = 5_000
                 srv.accept().use { server ->
-                    val session = CompanionSession(
-                        secret.copyOf(), server.getInputStream(), server.getOutputStream(), helloBody, { sn },
+                    val session = CompanionSession(server.getInputStream(), server.getOutputStream(), controlAuth(secret, server, sn), helloProvider = { helloBody },
                     )
                     val thread = Thread { runCatching { session.run() } }.apply {
                         isDaemon = true

@@ -106,9 +106,6 @@ class PhoneTheme private constructor(val available: Boolean, private val colors:
         const val TONES = 13
         const val COLORS = PALETTES * TONES
 
-        /** Tone levels in wire order, matching `android.R.color.system_<palette>_<tone>`. */
-        val TONE_LEVELS = intArrayOf(0, 10, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000)
-
         val UNAVAILABLE = PhoneTheme(false, IntArray(0))
 
         /** [rgb] holds 65 colors, palette-major; the alpha byte is dropped. */
@@ -268,8 +265,6 @@ object DeviceCodec {
 
     fun encodeCall(c: CallState): ByteArray = WireWriter().call(c).bytes()
 
-    fun decodeCall(body: ByteArray): CallState = WireReader(body).let { it.call().also { _ -> it.finish() } }
-
     fun encodeSnapshot(s: TelemetrySnapshot): ByteArray =
         WireWriter(128).battery(s.battery).media(s.media).call(s.call).bool(s.isRingingPhone).bytes()
 
@@ -347,9 +342,8 @@ object DeviceCodec {
         val r = WireReader(body)
         val raw = try {
             r.blob(MAX_CLIP_TEXT_BYTES)
-        } catch (e: ProtocolException) {
-            if (e.message == "bytes too long") throw DeviceException(Rpc.STATUS_PAYLOAD_TOO_LARGE, "text too large")
-            throw e
+        } catch (_: PayloadTooLargeException) {
+            throw DeviceException(Rpc.STATUS_PAYLOAD_TOO_LARGE, "text too large")
         }
         r.finish()
         return try {
@@ -370,9 +364,8 @@ object DeviceCodec {
         val mime = r.string(MAX_MIME_LEN)
         val bytes = try {
             r.blob(MAX_CLIP_IMAGE_BYTES).toByteArray()
-        } catch (e: ProtocolException) {
-            if (e.message == "bytes too long") throw DeviceException(Rpc.STATUS_PAYLOAD_TOO_LARGE, "image too large")
-            throw e
+        } catch (_: PayloadTooLargeException) {
+            throw DeviceException(Rpc.STATUS_PAYLOAD_TOO_LARGE, "image too large")
         }
         r.finish()
         ClipboardValidation.validateImage(mime, bytes)

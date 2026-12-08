@@ -24,18 +24,12 @@ data class DesktopLaunchRequest(
         /** Bounds edges must lie within +-16384 px, the same limit as the Mac's `PixelRect`. */
         const val COORDINATE_LIMIT = 16_384
 
-        private const val MAX_PACKAGE_BYTES = 255
-
-        /** The Mac's `AndroidName.isValidPackage` grammar: >= 2 dot-separated `[A-Za-z][A-Za-z0-9_]*`. */
-        private val PACKAGE = Regex("""[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+""")
-
         /**
          * Same rules as the Mac: at least two dot-separated segments of `[A-Za-z][A-Za-z0-9_]*`,
          * at most 255 UTF-8 bytes. A name that matches is ASCII, so its length is its byte count;
          * a longer string always has more than 255 bytes.
          */
-        fun isValidPackage(name: String): Boolean =
-            name.length <= MAX_PACKAGE_BYTES && PACKAGE.matches(name)
+        fun isValidPackage(name: String): Boolean = PackageNames.isValid(name)
 
         /**
          * `null` when the package is missing or invalid, is [ownPackage], or when only some of the

@@ -45,7 +45,7 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
     fun confirmBridgeOff() = feedback.ask(
         ConfirmRequest(
             "wifi_tethering", "Turn off Wireless scrcpy?",
-            "Your Mac's scrcpy windows and clipboard sync over Wi-Fi stop right away. To use it again, turn it on from Conduit on your Mac with the cable plugged in.",
+            "Your Mac's scrcpy windows and clipboard sync over Wi-Fi stop right away, and your Mac can't turn it back on. To use it again, turn it on here, then arm it from Conduit on your Mac with the cable plugged in.",
             DialogAction("Turn off", PillRole.Destructive, actions::turnOffWirelessScrcpy),
         ),
     )
@@ -161,8 +161,9 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
                 SegmentPosition.First, "wifi_tethering", "Wireless scrcpy",
                 bridgeLine(status),
                 checked = status.bridgeEnabled,
-                onCheckedChange = { on -> if (!on) confirmBridgeOff() },
-                enabled = status.bridgeEnabled,
+                onCheckedChange = { on -> if (on) actions.allowWirelessScrcpy() else confirmBridgeOff() },
+                // Off by this phone's switch: only this phone turns it back on (F-18).
+                enabled = status.bridgeEnabled || status.bridgeUserRevoked,
                 onDisabledClick = {
                     feedback.showHint("Turn it on from Conduit on your Mac (Settings › Wireless scrcpy) with the cable plugged in.")
                 },
@@ -181,6 +182,7 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
 private fun bridgeLine(status: CompanionStatus): String {
     val port = status.bridgeArmedPort
     return when {
+        !status.bridgeEnabled && status.bridgeUserRevoked -> "Off on this phone. Your Mac can't turn it on until you do."
         !status.bridgeEnabled -> "Off. Your Mac can turn it on while plugged in."
         port == null -> "On · waiting for your Mac to arm it over USB (needed once after every restart)."
         status.bridgeSessions > 0 -> "On · forwarding to adb on port $port · your Mac is connected"

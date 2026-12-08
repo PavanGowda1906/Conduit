@@ -63,8 +63,10 @@ interface CompanionActions {
     fun disconnectMac()
     fun resumeMac()
     fun setWireless(enabled: Boolean)
-    /** Phone-side kill switch for Wireless scrcpy: drops every bridge session at once. */
+    /** Phone-side kill switch for Wireless scrcpy: drops every bridge session at once and latches (F-18). */
     fun turnOffWirelessScrcpy()
+    /** Clears the kill switch's latch; the Mac then arms the bridge over USB as before. */
+    fun allowWirelessScrcpy()
     fun scanQr()
     fun startCodePairing()
     fun cancelPairing()

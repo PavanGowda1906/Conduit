@@ -135,4 +135,53 @@ class NetworkAddressHelperTest {
         assertTrue(NetworkAddressHelper.sameSubnet(bits("172.16.0.1"), bits("172.31.255.255"), 12))
         assertFalse(NetworkAddressHelper.sameSubnet(bits("10.0.0.1"), bits("10.0.0.2"), 32))
     }
+
+    private fun iface(name: String, ip: String, prefix: Int, up: Boolean = true) = InetAddress.getByName(ip).let { a ->
+        NetworkAddressHelper.InterfaceSnapshot(name, up, false, listOf(a), listOf(a to prefix))
+    }
+
+    private val lanInterfaces = listOf(
+        iface("wlan0", "192.168.1.20", 24),
+        iface("ap0", "10.42.0.1", 24),
+        iface("eth0", "172.16.5.9", 16),
+        iface("rmnet_data0", "10.22.33.44", 30),
+        iface("ccmni1", "10.100.0.7", 8),
+        iface("tun0", "10.8.0.2", 24),
+        iface("rndis0", "192.168.42.129", 24),
+        iface("wlan1", "fe80::1", 64),
+    )
+
+    private fun peer(local: String, remote: String) =
+        NetworkAddressHelper.isLanPeer(InetAddress.getByName(local), InetAddress.getByName(remote), lanInterfaces)
+
+    @Test
+    fun wildcardListenerAcceptsOnlyWifiHotspotAndEthernetSubnets() {
+        // F-08: the interface that received the socket decides, not only the source range.
+        assertTrue(peer("192.168.1.20", "192.168.1.50"))
+        assertTrue(peer("10.42.0.1", "10.42.0.77"))
+        assertTrue(peer("172.16.5.9", "172.16.200.3"))
+        assertTrue(peer("fe80::1", "fe80::abcd"))
+        assertTrue(peer("::ffff:192.168.1.20", "::ffff:192.168.1.50")) // IPv4-mapped on a dual-stack socket
+        // Cellular, VPN and USB tethering interfaces are refused even with private sources.
+        assertFalse(peer("10.22.33.44", "10.22.33.45"))
+        assertFalse(peer("10.100.0.7", "10.1.2.3"))
+        assertFalse(peer("10.8.0.2", "10.8.0.9"))
+        assertFalse(peer("192.168.42.129", "192.168.42.10"))
+        // A LAN interface, but the peer is not on its subnet.
+        assertFalse(peer("192.168.1.20", "192.168.2.50"))
+        // Unknown local address (interface went away).
+        assertFalse(peer("192.168.9.9", "192.168.9.10"))
+        assertFalse(NetworkAddressHelper.isLanPeer(null, InetAddress.getByName("192.168.1.50"), lanInterfaces))
+    }
+
+    @Test
+    fun everyReportedLanAddressIsAcceptedByTheListener() {
+        // F-08: what sys.lan tells the Mac to dial must pass the listener's own check.
+        val reported = NetworkAddressHelper.selectLanReportIps(lanInterfaces)
+        assertTrue(reported.isNotEmpty())
+        for (ip in reported) {
+            val b = ip.address.copyOf().also { it[3] = (it[3] + 1).toByte() }
+            assertTrue(ip.hostAddress, NetworkAddressHelper.isLanPeer(ip, InetAddress.getByAddress(b), lanInterfaces))
+        }
+    }
 }

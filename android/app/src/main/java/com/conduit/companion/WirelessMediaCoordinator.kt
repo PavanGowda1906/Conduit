@@ -45,7 +45,12 @@ interface CameraStreamPlatform {
     fun start(config: CameraConfig, callbacks: StreamCallbacks)
     fun update(update: CameraUpdate)
     fun requestKeyframe()
-    fun stop()
+
+    /**
+     * Stops stream [streamId]. R-61: ignored when another stream already took the camera, so a
+     * late stop for a replaced stream can never close its successor.
+     */
+    fun stop(streamId: Int)
 }
 
 interface MirrorStreamPlatform {
@@ -165,7 +170,7 @@ class WirelessMediaCoordinator(
     private fun stopPlatform(a: Active, reason: StopReason, notify: Boolean) {
         a.sender.close()
         when (a.kind) {
-            MediaKind.Camera -> camera.stop()
+            MediaKind.Camera -> camera.stop(a.id)
             MediaKind.Mirror -> mirror.stop()
         }
         if (notify) a.sink.sendState(a.state(MediaPhase.Stopped, reason))

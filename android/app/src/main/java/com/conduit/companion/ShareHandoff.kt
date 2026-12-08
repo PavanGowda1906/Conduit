@@ -37,7 +37,7 @@ object ShareHandoff {
 
     fun staging(context: Context): ShareStaging =
         staging ?: synchronized(this) {
-            staging ?: ShareStaging(File(context.applicationContext.cacheDir, "handoff")).also { staging = it }
+            staging ?: ShareStaging(File(context.applicationContext.cacheDir, "handoff"), clock = android.os.SystemClock::elapsedRealtime).also { staging = it }
         }
 
     const val CHANNEL_ID = "conduit_handoff"

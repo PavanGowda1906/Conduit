@@ -20,7 +20,7 @@ class ShareStagingTest {
     @Before
     fun setUp() {
         root = Files.createTempDirectory("share-staging").toFile()
-        staging = ShareStaging(root, clock = { now })
+        staging = ShareStaging(root, clock = { now }, wallClock = { now })
     }
 
     @After
@@ -102,7 +102,7 @@ class ShareStagingTest {
     @Test
     fun sweepDropsOrphansButNeverAShareStillBeingCopied() {
         now = System.currentTimeMillis()
-        staging = ShareStaging(root, clock = { now })
+        staging = ShareStaging(root, clock = { now }, wallClock = { now })
         val copying = staging.beginShare()
         val partial = staging.slotFile(copying, 0).apply { writeBytes(ByteArray(4)) }
         // Leftover of a copy whose process died: unregistered, not in progress, old.
@@ -127,7 +127,7 @@ class ShareStagingTest {
     @Test
     fun releaseEndsAnInProgressShare() {
         now = System.currentTimeMillis()
-        staging = ShareStaging(root, clock = { now })
+        staging = ShareStaging(root, clock = { now }, wallClock = { now })
         val id = staging.beginShare()
         val f = staging.slotFile(id, 0).apply { writeBytes(ByteArray(1)) }
         f.setLastModified(now - ShareStaging.TTL_MS - 60_000)
@@ -141,5 +141,33 @@ class ShareStagingTest {
         staging.sweep()
         assertFalse(again.exists())
         assertTrue(staging.usableSpace() > 0)
+    }
+
+    @Test
+    fun expiryCountsFromLastUseOnAMonotonicClock() {
+        // R-64: a share read every few minutes outlives TTL_MS from its creation.
+        val id = staging.newShareId()
+        val f = staging.slotFile(id, 0).apply { writeBytes(ByteArray(8)) }
+        staging.register(id, listOf(StagedFile(SharedFileMeta("a", "application/octet-stream", 8), f)))
+        repeat(4) {
+            now += ShareStaging.TTL_MS / 2
+            assertEquals(1, staging.read(id, 0, it.toLong(), 1).size)
+        }
+        // Idle past the TTL: gone, and its directory with it.
+        now += ShareStaging.TTL_MS + 1
+        staging.sweep()
+        assertFalse(f.exists())
+    }
+
+    @Test
+    fun aWallClockJumpDoesNotExpireShares() {
+        var wall = 10_000_000L
+        staging = ShareStaging(root, clock = { now }, wallClock = { wall })
+        val id = staging.newShareId()
+        val f = staging.slotFile(id, 0).apply { writeBytes(ByteArray(2)) }
+        staging.register(id, listOf(StagedFile(SharedFileMeta("a", "application/octet-stream", 2), f)))
+        wall += 10 * ShareStaging.TTL_MS
+        staging.sweep()
+        assertEquals(2, staging.read(id, 0, 0, 2).size)
     }
 }

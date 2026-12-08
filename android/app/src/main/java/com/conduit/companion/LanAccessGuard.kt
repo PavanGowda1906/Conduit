@@ -9,13 +9,18 @@ import java.util.Locale
  * Pure-JVM LAN access controller protecting the phone's TCP listener (`CompanionService`):
  * - Accepts only loopback (`127.0.0.0/8`, `::1`), RFC 1918 private IPv4 (`10/8`, `172.16/12`,
  *   `192.168/16`), IPv4 link-local (`169.254/16`), and IPv6 ULA (`fc00::/7`) / link-local (`fe80::/10`).
- * - Caps concurrent unauthenticated non-loopback handshakes at [maxConcurrentUnauth] (default 2);
- *   loopback USB sockets are never throttled.
- * - Enforces bounded LRU per-IP exponential lockout on pre-auth auth/protocol failures
+ * - F-09: caps concurrent unauthenticated non-loopback handshakes per source address at
+ *   [maxUnauthPerSource] (default 2: the Mac's control and bridge sessions can reconnect at once)
+ *   and overall at [maxConcurrentUnauth] (default 8), so one LAN peer cannot take every slot;
+ *   loopback USB sockets are never throttled here.
+ * - Enforces a bounded per-IP exponential lockout on pre-auth auth/protocol failures
  *   (5 failures -> 30s, doubling up to 15 minutes; cleared on successful auth or service reset).
+ *   A record that is locked out is never evicted: when the table is full of them, new sources
+ *   are refused instead, so a peer with many addresses cannot evict its own lockouts.
  */
 class LanAccessGuard(
     private val maxConcurrentUnauth: Int = DEFAULT_MAX_CONCURRENT_UNAUTH,
+    private val maxUnauthPerSource: Int = DEFAULT_MAX_UNAUTH_PER_SOURCE,
     private val failureThreshold: Int = DEFAULT_FAILURE_THRESHOLD,
     private val baseLockoutMs: Long = DEFAULT_BASE_LOCKOUT_MS,
     private val maxLockoutMs: Long = DEFAULT_MAX_LOCKOUT_MS,
@@ -37,37 +42,64 @@ class LanAccessGuard(
 
     private val lock = Any()
     private var inFlightUnauth = 0
-    private val ipFailures = object : LinkedHashMap<String, FailureRecord>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FailureRecord>?): Boolean =
-            size > maxTrackedIps
+
+    /** Unauthenticated sockets in flight per source key (F-09). */
+    private val inFlightBySource = HashMap<String, Int>()
+
+    /** Bumped by [clear]: a slot taken before it is not given back twice. */
+    private var generation = 0
+
+    /** Access-ordered: the eldest entry is the least recently seen source. */
+    private val ipFailures = LinkedHashMap<String, FailureRecord>(16, 0.75f, true)
+
+    /** One admitted LAN socket; hand it back to [releaseUnauthSlot] exactly once. */
+    class Permit internal constructor(internal val key: String, internal val generation: Int) {
+        /** Guarded by the guard's lock. */
+        internal var released = false
     }
 
-    fun tryAdmit(address: InetAddress?): AdmitResult {
-        if (!isAllowedSource(address)) return AdmitResult.REJECT_DISALLOWED_IP
-        val addr = address ?: return AdmitResult.REJECT_DISALLOWED_IP
-        if (addr.isLoopbackAddress) return AdmitResult.LOOPBACK
+    fun tryAdmit(address: InetAddress?): AdmitResult = admit(address).first
+
+    /**
+     * Like [tryAdmit], plus the [Permit] a [AdmitResult.LAN_PERMIT] holds until the handshake
+     * ends ([releaseUnauthSlot]).
+     */
+    fun admit(address: InetAddress?): Pair<AdmitResult, Permit?> {
+        if (!isAllowedSource(address)) return AdmitResult.REJECT_DISALLOWED_IP to null
+        val addr = address ?: return AdmitResult.REJECT_DISALLOWED_IP to null
+        if (addr.isLoopbackAddress) return AdmitResult.LOOPBACK to null
 
         val key = canonicalIpKey(addr)
         val now = clockMs()
         synchronized(lock) {
             val rec = ipFailures[key]
             if (rec != null && rec.lockedUntilMs > now) {
-                return AdmitResult.REJECT_LOCKED_OUT
+                return AdmitResult.REJECT_LOCKED_OUT to null
             }
-            if (inFlightUnauth >= maxConcurrentUnauth) {
-                return AdmitResult.REJECT_TOO_MANY_CONCURRENT
+            // A source that could not be tracked if it failed: refused while the table is full
+            // of live lockouts (never evict one to make room).
+            if (rec == null && ipFailures.size >= maxTrackedIps && !hasEvictableLocked(now)) {
+                return AdmitResult.REJECT_LOCKED_OUT to null
+            }
+            val mine = inFlightBySource[key] ?: 0
+            if (inFlightUnauth >= maxConcurrentUnauth || mine >= maxUnauthPerSource) {
+                return AdmitResult.REJECT_TOO_MANY_CONCURRENT to null
             }
             inFlightUnauth += 1
-            return AdmitResult.LAN_PERMIT
+            inFlightBySource[key] = mine + 1
+            return AdmitResult.LAN_PERMIT to Permit(key, generation)
         }
     }
 
-    fun releaseUnauthSlot(admit: AdmitResult) {
-        if (admit != AdmitResult.LAN_PERMIT) return
+    /** Gives back the slot [permit] holds; a permit from before [clear] is ignored. */
+    fun releaseUnauthSlot(permit: Permit?) {
+        val p = permit ?: return
         synchronized(lock) {
-            if (inFlightUnauth > 0) {
-                inFlightUnauth -= 1
-            }
+            if (p.generation != generation || p.released) return
+            p.released = true
+            val mine = inFlightBySource[p.key] ?: return
+            if (mine <= 1) inFlightBySource.remove(p.key) else inFlightBySource[p.key] = mine - 1
+            if (inFlightUnauth > 0) inFlightUnauth -= 1
         }
     }
 
@@ -77,7 +109,10 @@ class LanAccessGuard(
         val key = canonicalIpKey(addr)
         val now = clockMs()
         synchronized(lock) {
-            val rec = ipFailures.getOrPut(key) { FailureRecord() }
+            val rec = ipFailures[key] ?: run {
+                if (ipFailures.size >= maxTrackedIps && !evictOneLocked(now)) return
+                FailureRecord().also { ipFailures[key] = it }
+            }
             rec.failures += 1
             if (rec.failures >= failureThreshold) {
                 val shift = (rec.failures - failureThreshold).coerceAtMost(10)
@@ -100,7 +135,23 @@ class LanAccessGuard(
         synchronized(lock) {
             ipFailures.clear()
             inFlightUnauth = 0
+            inFlightBySource.clear()
+            generation += 1
         }
+    }
+
+    private fun hasEvictableLocked(now: Long): Boolean = ipFailures.values.any { it.lockedUntilMs <= now }
+
+    /** Drops the least recently seen record that is not locked out; false when all are. */
+    private fun evictOneLocked(now: Long): Boolean {
+        val it = ipFailures.entries.iterator()
+        while (it.hasNext()) {
+            if (it.next().value.lockedUntilMs <= now) {
+                it.remove()
+                return true
+            }
+        }
+        return false
     }
 
     internal fun inFlightCountForTest(): Int = synchronized(lock) { inFlightUnauth }
@@ -108,7 +159,8 @@ class LanAccessGuard(
     internal fun trackedIpCountForTest(): Int = synchronized(lock) { ipFailures.size }
 
     companion object {
-        const val DEFAULT_MAX_CONCURRENT_UNAUTH = 2
+        const val DEFAULT_MAX_CONCURRENT_UNAUTH = 8
+        const val DEFAULT_MAX_UNAUTH_PER_SOURCE = 2
         const val DEFAULT_FAILURE_THRESHOLD = 5
         const val DEFAULT_BASE_LOCKOUT_MS = 30_000L
         const val DEFAULT_MAX_LOCKOUT_MS = 15 * 60_000L

@@ -510,7 +510,8 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
 
         val appCtx = applicationContext
         val deviceName = Build.MODEL.orEmpty().ifBlank { "Android" }.take(64)
-        pairingExecutor.execute {
+        // F-51: a submit racing onDestroy's shutdownNow() must not crash with RejectedExecutionException.
+        val queued = BackgroundWork.tryExecute(pairingExecutor) {
             try {
                 // F-01: an existing pairing is replaced only after the user confirms, and before
                 // the Mac is contacted, so "Keep current" leaves both sides exactly as they were.
@@ -536,7 +537,7 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
                         submitting = false
                         statusMessage = getString(R.string.qr_pair_replace_title)
                     }
-                    return@execute
+                    return@tryExecute
                 }
                 val (peerName, sasCode) = paired
                 // Sessions and handshakes on the previous key are revoked before anything else.
@@ -544,7 +545,7 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
 
                 // Wireless Mode on (durably), then start / reload CompanionService so it drops the
                 // old-key session, rebinds 0.0.0.0:27777 and advertises NSD before the Mac dials in.
-                CompanionService.persistWirelessEnabled(appCtx, enabled = true, commitNow = true)
+                CompanionPrefs.persistWirelessEnabled(appCtx, enabled = true, commitNow = true)
                 CompanionService.start(appCtx, reloadWireless = true, credentialsChanged = true)
                 PairingSessionManager.refreshAsync(appCtx)
 
@@ -572,6 +573,10 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
                     )
                 }
             }
+        }
+        if (!queued) {
+            pairingInProgress = false
+            submitting = false
         }
     }
 

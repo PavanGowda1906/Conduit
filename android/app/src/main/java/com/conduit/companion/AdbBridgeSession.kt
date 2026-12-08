@@ -104,7 +104,6 @@ class AdbBridgeSession(
     private val closed = AtomicBoolean(false)
 
     val isClosed: Boolean get() = closed.get()
-    val openStreams: Int get() = streams.size
 
     fun run() {
         try {
@@ -147,18 +146,12 @@ class AdbBridgeSession(
         val port = status.armedPort ?: return sendClose(id, StreamCloseReason.NotArmed)
         // Defence in depth: AdbBridgeStatus already guarantees the range.
         if (!AdbBridgeWire.isValidArmedPort(port)) return sendClose(id, StreamCloseReason.NotArmed)
-        val socket = try {
-            connect(port)
-        } catch (_: IOException) {
-            return sendClose(id, StreamCloseReason.ConnectFailed)
-        }
-        if (closed.get()) {
-            runCatching { socket.close() }
-            return
-        }
-        val stream = BridgeStream(id, socket)
+        // R-63: register first and dial on the stream's own thread, so this reader keeps
+        // answering PING and serving the other streams while adbd is connected. Data the Mac
+        // sends meanwhile waits in the stream's inbound queue (bounded by the credit window).
+        val stream = BridgeStream(id)
         streams[id] = stream
-        stream.start()
+        stream.start(port)
     }
 
     private fun sendClose(id: Long, reason: StreamCloseReason) {
@@ -181,16 +174,36 @@ class AdbBridgeSession(
     }
 
     /** One ADB connection: the Mac's adb on one side, the phone's adbd on the other. */
-    private inner class BridgeStream(val id: Long, private val socket: Socket) {
+    private inner class BridgeStream(val id: Long) {
+        @Volatile
+        private var socket: Socket? = null
         val send = BridgeSendWindow()
         private val recv = BridgeRecvWindow()
         private val inbound = LinkedBlockingQueue<ByteArray>()
         private val inboundBytes = AtomicInteger(0)
         private val done = AtomicBoolean(false)
 
-        fun start() {
-            Thread(::pumpToMac, "conduit-bridge-up-$id").apply { isDaemon = true; start() }
-            Thread(::pumpToAdbd, "conduit-bridge-down-$id").apply { isDaemon = true; start() }
+        /** Dials adbd on [port] off the session's reader thread, then runs both pumps. */
+        fun start(port: Int) {
+            Thread({
+                val s = try {
+                    connect(port)
+                } catch (_: IOException) {
+                    fail(StreamCloseReason.ConnectFailed)
+                    return@Thread
+                } catch (_: IllegalArgumentException) {
+                    fail(StreamCloseReason.ConnectFailed)
+                    return@Thread
+                }
+                socket = s
+                // A teardown that ran while dialing could not see the socket yet.
+                if (done.get() || closed.get()) {
+                    runCatching { s.close() }
+                    return@Thread
+                }
+                Thread({ pumpToMac(s) }, "conduit-bridge-up-$id").apply { isDaemon = true; start() }
+                pumpToAdbd(s)
+            }, "conduit-bridge-down-$id").apply { isDaemon = true; start() }
         }
 
         /** Mac -> phone bytes. More than one window outstanding means the Mac ignored credit. */
@@ -226,11 +239,11 @@ class AdbBridgeSession(
             send.close()
             inbound.clear()
             inbound.offer(END)
-            runCatching { socket.close() }
+            runCatching { socket?.close() }
         }
 
         /** adbd -> Mac, paced by the credit the Mac returns. */
-        private fun pumpToMac() {
+        private fun pumpToMac(socket: Socket) {
             val buf = ByteArray(StreamWire.MAX_CHUNK)
             try {
                 val local = socket.getInputStream()
@@ -254,7 +267,7 @@ class AdbBridgeSession(
         }
 
         /** Mac -> adbd, returning credit as bytes are drained. */
-        private fun pumpToAdbd() {
+        private fun pumpToAdbd(socket: Socket) {
             try {
                 val local = socket.getOutputStream()
                 while (true) {

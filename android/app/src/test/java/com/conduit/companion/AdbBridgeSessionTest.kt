@@ -42,6 +42,10 @@ class AdbBridgeSessionTest {
     private val sessionEnded = CountDownLatch(1)
 
     /** Fake adbd: uppercases what it reads, or runs [adbdBehaviour] when set. */
+    /** When set, the dial to adbd waits for it (a slow connect). */
+    @Volatile
+    private var dialGate: CountDownLatch? = null
+
     @Volatile
     private var adbdBehaviour: ((Socket) -> Unit)? = null
 
@@ -76,6 +80,7 @@ class AdbBridgeSessionTest {
             // reaches the fake adbd wherever the OS put it.
             connect = { port ->
                 requestedPorts += port
+                dialGate?.await(5, TimeUnit.SECONDS)
                 Socket(lo, adbd.localPort)
             },
             maxStreams = 2,
@@ -165,6 +170,21 @@ class AdbBridgeSessionTest {
         val pong = recv()
         assertEquals(FrameKind.Pong, pong.kind)
         assertEquals(42L, pong.streamId)
+    }
+
+    @Test
+    fun `a slow adbd connect never blocks the session reader (R-63)`() {
+        val gate = CountDownLatch(1)
+        dialGate = gate
+        send(1, StreamMessage.Open)
+        // Sent while the dial is still waiting; held in the stream until it connects.
+        send(1, StreamMessage.Data("host:version".toByteArray()))
+        send(Frame(FrameKind.Ping, 7))
+        val pong = recv()
+        assertEquals(FrameKind.Pong, pong.kind)
+        assertEquals(7L, pong.streamId)
+        gate.countDown()
+        assertArrayEquals("HOST:VERSION".toByteArray(), recvData(1, 12))
     }
 
     @Test

@@ -22,7 +22,7 @@ class SendFilesActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!CompanionService.hasActiveSession()) {
+        if (!CompanionService.isClientConnected) {
             toast(getString(R.string.share_not_connected))
             finish()
             return

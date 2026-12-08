@@ -44,29 +44,49 @@ class LanAccessGuardTest {
         assertFalse(LanAccessGuard.isAllowedSource(null))
     }
 
+    /** Admits and releases at once (a finished handshake). */
+    private fun LanAccessGuard.once(a: InetAddress) = admit(a).also { releaseUnauthSlot(it.second) }.first
+
     @Test
-    fun capsConcurrentUnauthLanHandshakesAtTwoWhileLoopbackRemainsUnaffected() {
-        val guard = LanAccessGuard()
-        val lan1 = InetAddress.getByName("192.168.1.10")
-        val lan2 = InetAddress.getByName("192.168.1.11")
-        val lan3 = InetAddress.getByName("192.168.1.12")
+    fun capsUnauthHandshakesPerSourceAndOverallWhileLoopbackRemainsUnaffected() {
+        // F-09: one peer can hold at most two slots, so it can never take all of them.
+        val guard = LanAccessGuard(maxConcurrentUnauth = 4)
+        val peer = InetAddress.getByName("192.168.1.10")
+        val mac = InetAddress.getByName("192.168.1.20")
         val loopback = InetAddress.getByName("127.0.0.1")
 
-        val s1 = guard.tryAdmit(lan1)
-        val s2 = guard.tryAdmit(lan2)
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, s1)
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, s2)
-        assertEquals(2, guard.inFlightCountForTest())
-
-        // Third concurrent unauthenticated LAN peer is rejected.
-        assertEquals(LanAccessGuard.AdmitResult.REJECT_TOO_MANY_CONCURRENT, guard.tryAdmit(lan3))
-        // Loopback USB peer is unaffected.
+        val p1 = guard.admit(peer)
+        val p2 = guard.admit(peer)
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, p1.first)
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, p2.first)
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_TOO_MANY_CONCURRENT, guard.tryAdmit(peer))
+        // The paired Mac still gets in (control and bridge at once).
+        val m1 = guard.admit(mac)
+        val m2 = guard.admit(mac)
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, m1.first)
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, m2.first)
+        assertEquals(4, guard.inFlightCountForTest())
+        // Global cap.
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_TOO_MANY_CONCURRENT, guard.tryAdmit(InetAddress.getByName("192.168.1.30")))
         assertEquals(LanAccessGuard.AdmitResult.LOOPBACK, guard.tryAdmit(loopback))
 
-        // Releasing slot allows another LAN attempt.
-        guard.releaseUnauthSlot(s1)
+        guard.releaseUnauthSlot(p1.second)
+        guard.releaseUnauthSlot(p1.second) // released twice: counted once
+        assertEquals(3, guard.inFlightCountForTest())
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(peer))
+    }
+
+    @Test
+    fun aReleaseFromBeforeClearIsIgnored() {
+        val guard = LanAccessGuard()
+        val peer = InetAddress.getByName("192.168.1.10")
+        val stale = guard.admit(peer).second
+        guard.clear()
+        val fresh = guard.admit(peer)
+        guard.releaseUnauthSlot(stale)
         assertEquals(1, guard.inFlightCountForTest())
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(lan3))
+        guard.releaseUnauthSlot(fresh.second)
+        assertEquals(0, guard.inFlightCountForTest())
     }
 
     @Test
@@ -77,44 +97,45 @@ class LanAccessGuardTest {
         val bystander = InetAddress.getByName("192.168.43.99")
 
         repeat(4) {
-            assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(attacker).also { guard.releaseUnauthSlot(it) })
+            assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(attacker))
             guard.recordFailure(attacker)
         }
         // Still permitted before 5th failure.
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(attacker).also { guard.releaseUnauthSlot(it) })
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(attacker))
 
         // 5th failure triggers 30s lockout.
         guard.recordFailure(attacker)
         assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.tryAdmit(attacker))
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(bystander).also { guard.releaseUnauthSlot(it) })
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(bystander))
 
         now += 29_999L
         assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.tryAdmit(attacker))
         now += 1L
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(attacker).also { guard.releaseUnauthSlot(it) })
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(attacker))
 
         // 6th failure -> 60s lockout.
         guard.recordFailure(attacker)
         now += 59_000L
         assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.tryAdmit(attacker))
         now += 1_000L
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(attacker).also { guard.releaseUnauthSlot(it) })
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(attacker))
 
         // Multiple further failures cap at 15 min (900_000 ms).
         repeat(10) { guard.recordFailure(attacker) }
         now += 899_999L
         assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.tryAdmit(attacker))
         now += 1L
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(attacker).also { guard.releaseUnauthSlot(it) })
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(attacker))
 
         // Successful auth clears backoff completely.
         guard.recordSuccess(attacker)
         repeat(4) { guard.recordFailure(attacker) }
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(attacker).also { guard.releaseUnauthSlot(it) })
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(attacker))
     }
 
     @Test
-    fun lockoutMapIsBoundedLru() {
+    fun lockoutTableIsBoundedButNeverEvictsALiveLockout() {
+        // F-09: more sources than the table holds cannot evict their own lockouts.
         var now = 0L
         val guard = LanAccessGuard(maxTrackedIps = 2, failureThreshold = 1, clockMs = { now })
         val ip1 = InetAddress.getByName("10.0.0.1")
@@ -126,7 +147,15 @@ class LanAccessGuardTest {
         assertEquals(2, guard.trackedIpCountForTest())
         guard.recordFailure(ip3)
         assertEquals(2, guard.trackedIpCountForTest())
-        // Oldest LRU entry (ip1) was evicted.
-        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(ip1).also { guard.releaseUnauthSlot(it) })
+        // ip1 is still locked out; the full table refuses the untracked ip3 instead.
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.tryAdmit(ip1))
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.tryAdmit(ip3))
+
+        // Once lockouts expire their records can make room again (least recently seen first).
+        now += LanAccessGuard.DEFAULT_BASE_LOCKOUT_MS
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(ip3))
+        guard.recordFailure(ip3)
+        assertEquals(2, guard.trackedIpCountForTest())
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.tryAdmit(ip3))
     }
 }

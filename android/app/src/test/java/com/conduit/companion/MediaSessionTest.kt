@@ -55,9 +55,7 @@ class MediaSessionTest {
         server = ServerSocket(0, 1, lo)
         client = Socket(lo, server.localPort).apply { soTimeout = 5_000 }
         serverSide = server.accept()
-        session = CompanionSession(
-            secret.copyOf(), serverSide.getInputStream(), serverSide.getOutputStream(),
-            Rpc.encodeHello(35, "0.1.0", "Test"), { sn }, media = media,
+        session = CompanionSession(serverSide.getInputStream(), serverSide.getOutputStream(), controlAuth(secret, serverSide, sn), helloProvider = { Rpc.encodeHello(35, "0.1.0", "Test") }, media = media,
         )
         Thread { runCatching { session.run() } }.apply { isDaemon = true; start() }
         val kp = EcdhP256.generateKeyPair()

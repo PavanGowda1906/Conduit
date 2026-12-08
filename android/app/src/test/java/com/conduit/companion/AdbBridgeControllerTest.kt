@@ -151,6 +151,8 @@ class AdbBridgeControllerTest {
         val broken = object : AdbBridgeStore {
             override fun load(): AdbBridgeStatus = AdbBridgeStatus(false, 5555)
             override fun save(status: AdbBridgeStatus) = Unit
+            override fun loadUserRevoked() = false
+            override fun saveUserRevoked(revoked: Boolean) = Unit
         }
         assertEquals(AdbBridgeStatus.DISABLED, controller(broken).status())
     }
@@ -217,6 +219,8 @@ class AdbBridgeControllerTest {
                 saving.countDown()
                 release.await(5, java.util.concurrent.TimeUnit.SECONDS)
             }
+            override fun loadUserRevoked() = false
+            override fun saveUserRevoked(revoked: Boolean) = Unit
         }
         val c = controller(store)
         val writer = Thread { c.setEnabled(true) }.apply { start() }
@@ -242,5 +246,40 @@ class AdbBridgeControllerTest {
         assertEquals(2, announced)
         c.unregister(s) // already gone: no announcement
         assertEquals(2, announced)
+    }
+
+    @Test
+    fun `phone kill switch latches until the user allows it again (F-18)`() {
+        val store = InMemoryAdbBridgeStore(AdbBridgeStatus(true, 50000))
+        val c = controller(store)
+        val s = session()
+        c.register(s)
+        assertEquals(AdbBridgeStatus.DISABLED, c.userTurnOff())
+        assertTrue(s.isClosed)
+        assertTrue(c.isUserRevoked)
+        assertTrue(store.loadUserRevoked())
+        // The Mac can neither switch it on nor arm, on any route.
+        assertEquals(Rpc.STATUS_CONFLICT, assertThrows(DeviceException::class.java) { c.setEnabled(true) }.status)
+        assertEquals(Rpc.STATUS_CONFLICT, assertThrows(DeviceException::class.java) { c.arm(50001) }.status)
+        assertEquals(AdbBridgeStatus.DISABLED, c.status())
+        // Turning it off again from the Mac is still fine.
+        assertEquals(AdbBridgeStatus.DISABLED, c.setEnabled(false))
+        // The latch survives a restart (a new controller over the same store).
+        val restarted = controller(store)
+        assertTrue(restarted.isUserRevoked)
+        assertThrows(DeviceException::class.java) { restarted.setEnabled(true) }
+        // Only the phone clears it; arming still comes from the Mac.
+        assertEquals(AdbBridgeStatus(true, null), restarted.userAllow())
+        assertFalse(store.loadUserRevoked())
+        assertEquals(AdbBridgeStatus(true, 50002), restarted.arm(50002))
+    }
+
+    @Test
+    fun `unpair and re-pair revoke without latching`() {
+        val store = InMemoryAdbBridgeStore(AdbBridgeStatus(true, 50000))
+        val c = controller(store)
+        c.revoke()
+        assertFalse(c.isUserRevoked)
+        assertEquals(AdbBridgeStatus(true, null), c.setEnabled(true))
     }
 }

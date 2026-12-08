@@ -29,7 +29,7 @@ class ClipboardPushTileService : TileService() {
 
     private fun refresh() {
         val tile = qsTile ?: return
-        val connected = CompanionService.hasActiveSession()
+        val connected = CompanionService.isClientConnected
         tile.state = if (connected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = getString(if (connected) R.string.tile_clipboard_ready else R.string.tile_clipboard_offline)

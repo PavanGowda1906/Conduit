@@ -22,7 +22,7 @@ class ShareHandoffActivity : AppCompatActivity() {
             finish()
             return
         }
-        if (!CompanionService.hasActiveSession()) {
+        if (!CompanionService.isClientConnected) {
             toast(R.string.share_not_connected)
             finish()
             return

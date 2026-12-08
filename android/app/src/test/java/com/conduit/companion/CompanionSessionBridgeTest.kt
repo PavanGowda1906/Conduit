@@ -31,8 +31,7 @@ class CompanionSessionBridgeTest {
         server = ServerSocket(0, 1, lo)
         client = Socket(lo, server.localPort).apply { soTimeout = 5_000 }
         serverSide = server.accept()
-        val session = CompanionSession(
-            secret.copyOf(), serverSide.getInputStream(), serverSide.getOutputStream(), ByteArray(0), { sn },
+        val session = CompanionSession(serverSide.getInputStream(), serverSide.getOutputStream(), controlAuth(secret, serverSide, sn),
             helloProvider = hello,
             bridge = bridge,
         )

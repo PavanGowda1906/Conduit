@@ -288,3 +288,41 @@ hashes are superseded; nothing had been pushed. All four gates were re-run on th
 | `app-optimized.apk` | 4,324,835 B (-14.4% from 5,054,640 B baseline) |
 | `libconduit_ffi.a` | 81,961,936 B (-58.1% from 195,428,136 B baseline) |
 | `ShellContext` in `usage.txt` | 0 |
+
+## Wave 2 (Batches 7-12)
+
+Wave 2 baseline = `4bda7f8` (Batch 6 plus three Activity/Transfer commits), all four gates green:
+Rust 404, Swift Testing 294, XCTest 84 (57 + 27), Android 403, `app-optimized.apk` 4,324,835 B,
+`libconduit_ffi.a` 81,961,936 B, `ShellContext` in `usage.txt` 0. Batches were built in detached scratch
+worktrees in parallel lanes ({7, 8}, {9, 10}, {11}) and applied here one at a time, each gated before its
+commit. Commits land in the order they passed (Batch 9 before 7). Commit hashes are in the Wave 2 summary.
+
+### Batch 9: Android services hardening
+
+Gate attempts: 1. Diff: 65 files, +1635 / -804.
+
+| Item | Change | Tests |
+|---|---|---|
+| F-08 | Wildcard listener accepts a socket only if it arrived on a Wi-Fi, hotspot or Ethernet interface and the peer is on that interface's subnet; cellular, VPN and USB-tether interfaces refused | `NetworkAddressHelperTest` (+2) |
+| F-09 | Unauthenticated slots: at most 2 per source address, 8 overall; a locked-out address is never evicted from the LRU | `LanAccessGuardTest` (rewritten, +2) |
+| F-17 (phone side) | Already done in Wave 1 (`ShareIntakeGuard`, used by `ShareSender`) | n/a |
+| F-18 | `bridge_user_revoked` latch: turning Wireless scrcpy off on the phone makes Mac enable/arm return 409 on every route until the user re-enables it on the phone | `AdbBridgeControllerTest` (+2) |
+| F-27 (scoped) | Already done in Wave 1 (`OngoingAction.StopCamera`) | n/a |
+| F-50 | `EXTRA_USER_START` removed; the app clears "turned off" in-process before starting the service | n/a (Intent not JVM-testable) |
+| F-51 | Both executor sites use `BackgroundWork.tryExecute` | existing |
+| F-52 | Clipboard reads the item's own text, never `coerceToText` | build |
+| F-53 | RPC queue has count and byte budgets; the reader never blocks; over budget answers 503 | `Batch9ServiceTest` |
+| F-54 | LAN `close()` off the main thread; `DesktopActivity` finishes on Back on the phone's own display | `Batch9ServiceTest` |
+| F-55 (rest) | Encoder surface released on a failed start; clipboard image served through `openPipeHelper` (no thread per open). Count cursor was Wave 1 | build |
+| R-55, R-60, R-66 | One listener state (adds a "can't open port" notification); one session + route value; one call snapshot | `Batch9ServiceTest`, `OngoingNotificationModelTest`, `TelemetryStateTest` |
+| R-58 | Error status by errno type; oversize fields raise `PayloadTooLargeException` | `Batch9ServiceTest` |
+| R-61..R-64, R-67 | Camera stop tied to stream id; mDNS registration state machine with retry; bridge dials adbd off the reader thread; share expiry from last use on a monotonic clock; one frame-header parser | `WirelessMediaCoordinatorTest`, `NsdAdvertCoreTest`, `AdbBridgeSessionTest`, `ShareStagingTest` |
+| 4.3 cuts | `CompanionSession`'s own handshake path removed (fixtures use `TestAuth.kt`); dead members cut; JPEG, bounded-read and package-name helpers collapsed; catch bodies merged; `CompanionPrefs` and `SessionRegistry` split out of `CompanionService`; private wire Reader/Writer copies collapsed onto `Wire.kt` (layout unchanged, golden vectors pass; not the excluded R-17 rewrite). Legacy `session.key` migration kept (deferred: cannot prove no install predates it) | existing |
+
+| Measure | Value |
+|---|---|
+| Android unit tests | 425 (+22) |
+| `app-optimized.apk` | 4,341,319 B (+16,484) |
+| Other gates | Rust 404, Swift 294 + 84, `ShellContext` 0 |
+
+Not verified on the phone: F-08 over the hotspot interface, F-53 under load, the Mac's display of the 409 latch.

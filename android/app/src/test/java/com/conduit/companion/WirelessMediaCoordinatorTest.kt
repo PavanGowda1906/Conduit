@@ -1,6 +1,7 @@
 package com.conduit.companion
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -29,7 +30,11 @@ class WirelessMediaCoordinatorTest {
         }
         override fun update(update: CameraUpdate) { calls += "update:${update.zoomX100}" }
         override fun requestKeyframe() { calls += "keyframe" }
-        override fun stop() { calls += "stop" }
+        override fun stop(streamId: Int) {
+            calls += "stop"
+            stoppedIds += streamId
+        }
+        val stoppedIds = CopyOnWriteArrayList<Int>()
     }
 
     private class FakeMirror : MirrorStreamPlatform {
@@ -86,6 +91,8 @@ class WirelessMediaCoordinatorTest {
 
         media.cameraStop(owner)
         assertEquals("stop", camera.calls.last())
+        // R-61: the stop names the stream it ends.
+        assertEquals(listOf(id), camera.stoppedIds)
         assertEquals(StreamState(id, MediaKind.Camera, MediaPhase.Stopped, StopReason.StoppedByMac, torchAvailable = true, maxZoomX100 = 800), sink.states.last())
         assertNull(media.activeKind)
         // Late frames from the stopped stream are ignored.
@@ -169,5 +176,22 @@ class WirelessMediaCoordinatorTest {
         assertEquals(MediaKind.Mirror, media.activeKind)
         assertTrue(mirror.calls.none { it == "stop" })
         assertEquals(before, sink.states.size)
+    }
+
+    @Test
+    fun promotionLatchDemotesOnlyAPromotedStream() {
+        // R-61: every stop of a promoted stream demotes once; a never-promoted one does not.
+        val calls = mutableListOf<Boolean>()
+        var allow = false
+        val latch = PromotionLatch { on -> calls += on; if (on) allow else true }
+        assertFalse(latch.promote()) // refused from the background: awaiting the tap
+        latch.demote()
+        assertEquals(listOf(true), calls)
+        allow = true
+        assertTrue(latch.promote())
+        latch.demote()
+        latch.demote()
+        assertEquals(listOf(true, true, false), calls)
+        assertFalse(latch.promoted)
     }
 }

@@ -208,7 +208,7 @@ object ShellClipboardAgent {
         val imageMime = IMAGE_MIMES.firstOrNull { desc.hasMimeType(it) }
         val frame = ShellClipFrames.frameFor(sensitive, text, imageMime) {
             val uri = item.uri ?: return@frameFor null
-            ctx.contentResolver.openInputStream(uri)?.use { readBounded(it, DeviceCodec.MAX_CLIP_IMAGE_BYTES) }
+            ctx.contentResolver.openInputStream(uri)?.use { BoundedRead.readAtMost(it, DeviceCodec.MAX_CLIP_IMAGE_BYTES) }
         } ?: return
         if (isDuplicate(frame)) return
         try {
@@ -250,19 +250,6 @@ object ShellClipboardAgent {
         lastDigest = digest
         lastAt = now
         return dup
-    }
-
-    /** Reads at most [max] bytes; null when the stream holds more (oversize images are dropped). */
-    internal fun readBounded(input: InputStream, max: Int): ByteArray? {
-        val buf = java.io.ByteArrayOutputStream()
-        val chunk = ByteArray(16 * 1024)
-        while (true) {
-            val n = input.read(chunk)
-            if (n < 0) break
-            if (buf.size() + n > max) return null
-            buf.write(chunk, 0, n)
-        }
-        return buf.toByteArray()
     }
 
     /**

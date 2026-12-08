@@ -16,13 +16,15 @@ import java.util.concurrent.LinkedBlockingQueue
  * slow call (a file commit, a thumbnail) never delays heartbeats.
  */
 class CompanionSession(
-    private val secret: ByteArray,
     private val input: InputStream,
     private val output: OutputStream,
-    private val helloBody: ByteArray,
-    private val nonce: () -> ByteArray,
+    /**
+     * The authenticated AEAD session for this socket. Production passes the result of the
+     * service's own [SessionAuth.accept] (which also learned the role); a test may run the
+     * handshake here. Must be a `Control` session: bridge sessions never reach this class.
+     */
+    private val authenticate: () -> AeadSession,
     private val onAuthenticated: (CompanionSession) -> Unit = {},
-    private val onPostAuthSocketReady: () -> Unit = {},
     private val backend: NotificationBackend = NotificationBackend.Unavailable,
     private val vfs: VfsBackend = VfsBackend.Unavailable,
     private val device: DeviceBackend = DeviceBackend.Unavailable,
@@ -32,12 +34,7 @@ class CompanionSession(
     private val share: ShareBackend = ShareBackend.Unavailable,
     private val media: MediaBackend = MediaBackend.Unavailable,
     /** Built per `sys.hello` call so capabilities and bridge status are always current. */
-    private val helloProvider: () -> ByteArray = { helloBody },
-    /**
-     * Set when the caller already ran [SessionAuth] (to learn the role). The session then skips
-     * its own handshake. Must be a `Control` session: bridge sessions never reach this class.
-     */
-    private val preAuthenticated: AeadSession? = null,
+    private val helloProvider: () -> ByteArray = { ByteArray(0) },
     private val bridge: AdbBridgeBackend = AdbBridgeBackend.Unavailable,
     /** `sys.lan` body (see [LanStatusCodec]); `null` answers 404. */
     private val lanStatus: () -> ByteArray? = { null },
@@ -53,7 +50,9 @@ class CompanionSession(
         runCatching { input.close() }
         runCatching { output.close() }
     }
-    private val rpcQueue = LinkedBlockingQueue<Frame>(RPC_QUEUE)
+    /** Bounded by [rpcBudget] (count and bytes), not by capacity: the reader never blocks (F-53). */
+    private val rpcQueue = LinkedBlockingQueue<Frame>()
+    private val rpcBudget = RpcBudget()
     private val worker = Thread(::rpcLoop, "conduit-rpc").apply { isDaemon = true }
 
     private class Reply(val status: Int, val parts: List<ByteArray> = emptyList()) {
@@ -72,7 +71,7 @@ class CompanionSession(
 
     fun run() {
         try {
-            val session = preAuthenticated ?: handshake()
+            val session = authenticate()
             writeLock.withLock {
                 if (closed) {
                     session.close()
@@ -81,19 +80,19 @@ class CompanionSession(
                 aead = session
             }
             authenticated = true
-            onPostAuthSocketReady()
             onAuthenticated(this)
             worker.start()
             while (!closed) {
                 val frame = ProtocolCodec.readEncrypted(input, session)
                 when (frame.kind) {
                     FrameKind.Ping -> write(Frame(FrameKind.Pong, frame.streamId))
-                    // Blocks when the worker is far behind: back-pressure instead of reordering.
-                    FrameKind.RpcRequest -> try {
-                        rpcQueue.put(frame)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        return
+                    // F-53: never block the reader (a PING behind a full queue would go
+                    // unanswered and the Mac would drop the link). Over budget, the request is
+                    // answered 503 at once; order is kept for everything that was queued.
+                    FrameKind.RpcRequest -> if (rpcBudget.tryReserve(frame.payload.size)) {
+                        rpcQueue.add(frame)
+                    } else {
+                        write(Rpc.response(frame.streamId, Rpc.STATUS_UNAVAILABLE))
                     }
                     FrameKind.Pong, FrameKind.Push, FrameKind.RpcResponse -> Unit
                     else -> throw ProtocolException("unexpected ${frame.kind} after handshake")
@@ -196,7 +195,7 @@ class CompanionSession(
     private fun rpcLoop() {
         while (!closed) {
             val frame = try {
-                rpcQueue.take()
+                rpcQueue.take().also { rpcBudget.release(it.payload.size) }
             } catch (_: InterruptedException) {
                 return
             }
@@ -213,14 +212,6 @@ class CompanionSession(
             }
         }
     }
-
-    /** Only Control is served here: a bridge role must never get the RPC surface. */
-    private fun handshake(): AeadSession =
-        SessionAuth.accept(
-            secret, input, output, nonce(),
-            allowed = setOf(SessionRole.Control),
-            writePlain = ::writePlain,
-        ).aead
 
     private fun handleRpc(frame: Frame) {
         val req = try {
@@ -475,11 +466,36 @@ class CompanionSession(
         writeLock.withLock { ProtocolCodec.writeEncrypted(output, session, frame) }
     }
 
-    private fun writePlain(frame: Frame) {
-        writeLock.withLock { ProtocolCodec.writeFrame(output, frame) }
+}
+
+/**
+ * F-53: what the RPC worker may have queued: at most [maxFrames] requests and [maxBytes] of
+ * payload. One request is always admitted into an empty queue, whatever its size, so a single
+ * large call can never be refused. Thread-safe.
+ */
+internal class RpcBudget(
+    private val maxFrames: Int = MAX_FRAMES,
+    private val maxBytes: Long = MAX_BYTES,
+) {
+    private var frames = 0
+    private var bytes = 0L
+
+    @Synchronized
+    fun tryReserve(size: Int): Boolean {
+        if (frames > 0 && (frames >= maxFrames || bytes + size > maxBytes)) return false
+        frames += 1
+        bytes += size
+        return true
     }
 
-    private companion object {
-        const val RPC_QUEUE = 64
+    @Synchronized
+    fun release(size: Int) {
+        frames = (frames - 1).coerceAtLeast(0)
+        bytes = (bytes - size).coerceAtLeast(0)
+    }
+
+    companion object {
+        const val MAX_FRAMES = 64
+        const val MAX_BYTES = 16L * 1024 * 1024
     }
 }

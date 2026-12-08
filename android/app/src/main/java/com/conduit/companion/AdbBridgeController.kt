@@ -26,12 +26,24 @@ interface AdbBridgeBackend {
 interface AdbBridgeStore {
     fun load(): AdbBridgeStatus
     fun save(status: AdbBridgeStatus)
+
+    /** F-18: the phone's kill switch latch (never on the wire). */
+    fun loadUserRevoked(): Boolean
+    fun saveUserRevoked(revoked: Boolean)
 }
 
-class InMemoryAdbBridgeStore(private var status: AdbBridgeStatus = AdbBridgeStatus.DISABLED) : AdbBridgeStore {
+class InMemoryAdbBridgeStore(
+    private var status: AdbBridgeStatus = AdbBridgeStatus.DISABLED,
+    private var userRevoked: Boolean = false,
+) : AdbBridgeStore {
     override fun load() = status
     override fun save(status: AdbBridgeStatus) {
         this.status = status
+    }
+
+    override fun loadUserRevoked() = userRevoked
+    override fun saveUserRevoked(revoked: Boolean) {
+        userRevoked = revoked
     }
 }
 
@@ -74,6 +86,15 @@ class AdbBridgeController(
     private val ioLock = Any()
     private var current: AdbBridgeStatus = sanitize { store.load() }
 
+    /**
+     * F-18: set when the user turns Wireless scrcpy off on the phone. While set, the Mac's
+     * `set_enabled(true)` and `arm` answer 409 on every route; only [userAllow] clears it.
+     */
+    private var userRevoked: Boolean = runCatching { store.loadUserRevoked() }.getOrDefault(true)
+
+    /** The phone's kill switch is latched off (the app shows "Allow again"). */
+    val isUserRevoked: Boolean get() = synchronized(lock) { userRevoked }
+
     /** Oldest first, so a reconnecting Mac evicts the stale session it is replacing. */
     private val sessions = ArrayDeque<AdbBridgeSession>()
 
@@ -83,12 +104,18 @@ class AdbBridgeController(
 
     override fun setEnabled(enabled: Boolean): AdbBridgeStatus =
         update(closeSessions = !enabled) { s ->
-            if (enabled) s.copy(enabled = true) else AdbBridgeStatus.DISABLED
+            if (enabled) {
+                if (userRevoked) throw DeviceException(Rpc.STATUS_CONFLICT, LATCHED)
+                s.copy(enabled = true)
+            } else {
+                AdbBridgeStatus.DISABLED
+            }
         }
 
     override fun arm(port: Int): AdbBridgeStatus {
         if (!AdbBridgeWire.isValidArmedPort(port)) throw DeviceException(Rpc.STATUS_BAD_REQUEST, "armed port out of range")
         return update(closeSessions = { old -> old.armedPort != port }) { s ->
+            if (userRevoked) throw DeviceException(Rpc.STATUS_CONFLICT, LATCHED)
             if (!s.enabled) throw DeviceException(Rpc.STATUS_CONFLICT, "wireless scrcpy is off")
             s.copy(armedPort = port)
         }
@@ -101,6 +128,28 @@ class AdbBridgeController(
      * the armed port is forgotten and every bridge session closes immediately.
      */
     fun revoke(): AdbBridgeStatus = update(closeSessions = true) { AdbBridgeStatus.DISABLED }
+
+    /**
+     * The phone's kill switch (F-18): like [revoke], and latched, so the Mac cannot turn the
+     * bridge back on over any route until the user does on the phone ([userAllow]).
+     */
+    fun userTurnOff(): AdbBridgeStatus {
+        setLatch(true)
+        return revoke()
+    }
+
+    /** The user turned Wireless scrcpy back on on the phone: clears the latch; arming still needs the Mac. */
+    fun userAllow(): AdbBridgeStatus {
+        setLatch(false)
+        return update(closeSessions = false) { s -> s.copy(enabled = true) }
+    }
+
+    private fun setLatch(revoked: Boolean) {
+        val changed = synchronized(lock) {
+            (userRevoked != revoked).also { userRevoked = revoked }
+        }
+        if (changed) synchronized(ioLock) { store.saveUserRevoked(revoked) }
+    }
 
     /** Pause, Wireless Mode off or service stop: sessions close, settings are kept. */
     fun closeAllSessions() {
@@ -161,6 +210,8 @@ class AdbBridgeController(
     private companion object {
         /** One live bridge plus one being replaced after a reconnect. */
         const val MAX_SESSIONS = 2
+
+        const val LATCHED = "wireless scrcpy was turned off on the phone"
 
         /** A corrupt or hand-edited store must never yield a forwarding target. */
         inline fun sanitize(read: () -> AdbBridgeStatus): AdbBridgeStatus =

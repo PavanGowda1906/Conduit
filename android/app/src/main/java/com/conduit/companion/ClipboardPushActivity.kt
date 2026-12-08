@@ -15,7 +15,7 @@ class ClipboardPushActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!CompanionService.hasActiveSession()) {
+        if (!CompanionService.isClientConnected) {
             finishWith(R.string.clipboard_push_not_connected)
         }
     }

@@ -13,7 +13,10 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /** Wire-compatible with the Rust `conduit-protocol` crate. All integers are little-endian. */
-class ProtocolException(message: String) : IOException(message)
+open class ProtocolException(message: String) : IOException(message)
+
+/** A length-prefixed field longer than its cap (R-58): callers map the type, never the message. */
+class PayloadTooLargeException : ProtocolException("bytes too long")
 
 enum class FrameKind(val code: Int) {
     AuthHello(1), AuthChallenge(2), AuthOk(3), AuthErr(4),
@@ -92,15 +95,6 @@ object ProtocolCodec {
         out.flush()
     }
 
-    /** Writes one plaintext frame (handshake only). */
-    fun writeFrameParts(out: OutputStream, kind: FrameKind, streamId: Long, parts: List<ByteArray>) {
-        val len = parts.sumOf { it.size.toLong() }
-        if (len > MAX_PAYLOAD) throw ProtocolException("payload too large")
-        out.write(headerBytes(0, kind, streamId, len.toInt()))
-        for (p in parts) out.write(p)
-        out.flush()
-    }
-
     /** Reads one plaintext frame; [maxPayload] bounds allocation (use a small cap before auth). */
     fun readFrame(input: InputStream, maxPayload: Int = MAX_PAYLOAD): Frame {
         val h = readHead(input)
@@ -122,10 +116,11 @@ object ProtocolCodec {
         }
         val payload = ByteArray(h.len)
         readFully(input, payload)
-        return session.openFrame(h.raw, payload)
+        // R-67: the header parsed above is the one the session checks; no second parser.
+        return session.openParsed(h, payload)
     }
 
-    private class Head(
+    internal class Head(
         val raw: ByteArray,
         val flags: Int,
         val kind: FrameKind,
@@ -136,6 +131,12 @@ object ProtocolCodec {
     private fun readHead(input: InputStream): Head {
         val head = ByteArray(HEADER_LEN)
         readFully(input, head)
+        return parseHead(head)
+    }
+
+    /** The one 12-byte header parser (plaintext and post-auth frames). */
+    internal fun parseHead(head: ByteArray): Head {
+        if (head.size != HEADER_LEN) throw ProtocolException("bad header")
         val buf = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
         val magic = buf.short.toInt() and 0xFFFF
         if (magic != MAGIC) throw ProtocolException("bad magic 0x%04x".format(magic))
@@ -337,11 +338,9 @@ object Rpc {
 
     fun parseRequest(frame: Frame): Request {
         if (frame.kind != FrameKind.RpcRequest) throw ProtocolException("not an rpc request")
-        val buf = ByteBuffer.wrap(frame.payload).order(ByteOrder.LITTLE_ENDIAN)
-        val method = readString(buf, MAX_NAME_LEN)
-        val body = ByteArray(buf.remaining())
-        buf.get(body)
-        return Request(frame.streamId, method, body)
+        val r = WireReader(frame.payload)
+        val method = r.string(MAX_NAME_LEN)
+        return Request(frame.streamId, method, r.rest())
     }
 
     fun response(id: Long, status: Int, body: ByteArray = ByteArray(0)): Frame {
@@ -352,15 +351,17 @@ object Rpc {
     }
 
     fun push(topic: String, body: ByteArray = ByteArray(0)): Frame {
-        val t = encodeString(topic, MAX_NAME_LEN)
-        return Frame(FrameKind.Push, 0, t + body)
+        return Frame(FrameKind.Push, 0, WireWriter(2 + topic.length + body.size).string(topic, MAX_NAME_LEN).bytes() + body)
     }
 
     fun encodeHello(sdkInt: Int, appVersion: String, deviceModel: String): ByteArray {
-        val head = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
-        head.put(Auth.VERSION.toByte())
-        head.putInt(sdkInt)
-        return head.array() + encodeString(appVersion, MAX_TEXT_LEN) + encodeString(deviceModel, MAX_TEXT_LEN)
+        // Bounded text is clamped at a code-point boundary, never split mid-character.
+        return WireWriter()
+            .u8(Auth.VERSION)
+            .u32(sdkInt.toLong())
+            .string(Utf8.truncate(appVersion, MAX_TEXT_LEN), MAX_TEXT_LEN)
+            .string(Utf8.truncate(deviceModel, MAX_TEXT_LEN), MAX_TEXT_LEN)
+            .bytes()
     }
 
     /** `sys.hello` capability bit: AUTH_HELLO understands the optional session role byte. */
@@ -382,23 +383,5 @@ object Rpc {
     ): ByteArray {
         val caps = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(capabilities).array()
         return encodeHello(sdkInt, appVersion, deviceModel) + caps + AdbBridgeWire.encodeStatus(bridge)
-    }
-
-    private fun encodeString(s: String, max: Int): ByteArray {
-        var bytes = s.toByteArray(StandardCharsets.UTF_8)
-        if (bytes.size > max) bytes = bytes.copyOf(max) // callers pass bounded text; truncate defensively
-        val buf = ByteBuffer.allocate(2 + bytes.size).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putShort(bytes.size.toShort())
-        buf.put(bytes)
-        return buf.array()
-    }
-
-    private fun readString(buf: ByteBuffer, max: Int): String {
-        if (buf.remaining() < 2) throw ProtocolException("truncated")
-        val len = buf.short.toInt() and 0xFFFF
-        if (len > max || len > buf.remaining()) throw ProtocolException("bad string length")
-        val bytes = ByteArray(len)
-        buf.get(bytes)
-        return String(bytes, StandardCharsets.UTF_8)
     }
 }

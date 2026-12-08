@@ -28,9 +28,13 @@ class DesktopActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // `input -d <id> keyevent 4` from the taskbar reaches the desktop whenever no app window
-        // has focus; swallow it instead of finishing the home task.
+        // has focus; swallow it instead of finishing the home task. F-54: on the phone's own
+        // display (an exported activity anyone can start there) Back finishes as usual.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = Unit
+            override fun handleOnBackPressed() {
+                if (DesktopBack.swallows(currentDisplayId())) return
+                finish()
+            }
         })
         bindContent()
     }
@@ -44,6 +48,10 @@ class DesktopActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         if (newConfig.densityDpi != densityDpi) bindContent()
     }
+
+    @Suppress("DEPRECATION") // Activity.getDisplay() is API 30; minSdk is 29.
+    private fun currentDisplayId(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.displayId ?: 0 else windowManager.defaultDisplay.displayId
 
     private fun bindContent() {
         densityDpi = resources.configuration.densityDpi
@@ -64,4 +72,11 @@ class DesktopActivity : AppCompatActivity() {
         /** Stitch label-sm. */
         const val WEIGHT_PILL = "'wght' 500"
     }
+}
+
+/** F-54: Back is swallowed only on PC Mode's virtual display, never on the phone's own (id 0). */
+internal object DesktopBack {
+    private const val DEFAULT_DISPLAY = 0 // android.view.Display.DEFAULT_DISPLAY
+
+    fun swallows(displayId: Int): Boolean = displayId != DEFAULT_DISPLAY
 }

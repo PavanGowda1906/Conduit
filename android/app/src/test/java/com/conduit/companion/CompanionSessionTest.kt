@@ -66,8 +66,7 @@ class CompanionSessionTest {
         server = ServerSocket(0, 1, lo)
         client = Socket(lo, server.localPort).apply { soTimeout = 5_000 }
         serverSide = server.accept()
-        session = CompanionSession(
-            secret.copyOf(), serverSide.getInputStream(), serverSide.getOutputStream(), helloBody, { sn },
+        session = CompanionSession(serverSide.getInputStream(), serverSide.getOutputStream(), controlAuth(secret, serverSide, sn), helloProvider = { helloBody },
             backend = backend,
             vfs = vfs,
             lanStatus = { lanBody },
@@ -251,7 +250,7 @@ class CompanionSessionTest {
             Socket(lo, srv.localPort).use { c ->
                 c.soTimeout = 5_000
                 srv.accept().use { s ->
-                    val plain = CompanionSession(secret.copyOf(), s.getInputStream(), s.getOutputStream(), helloBody, { sn })
+                    val plain = CompanionSession(s.getInputStream(), s.getOutputStream(), controlAuth(secret, s, sn), helloProvider = { helloBody })
                     Thread { runCatching { plain.run() } }.apply { isDaemon = true; start() }
                     val kp = EcdhP256.generateKeyPair()
                     ProtocolCodec.writeFrame(c.getOutputStream(), Frame(FrameKind.AuthHello, 0, byteArrayOf(Auth.VERSION.toByte()) + cn + kp.publicBytes))

@@ -11,82 +11,163 @@ import android.net.nsd.NsdServiceInfo
  */
 class NsdAdvertiser(context: Context) {
     private val nsdManager: NsdManager? = context.applicationContext.getSystemService(NsdManager::class.java)
-    private val lock = Any()
-    private var activePeerId: String? = null
-    private var activePort: Int = 0
-    private var activeListener: NsdManager.RegistrationListener? = null
+    private val core: NsdAdvertCore? = nsdManager?.let { NsdAdvertCore(AndroidNsdPort(it)) }
 
     fun sync(enabled: Boolean, peerId: String?, port: Int = CompanionService.PORT) {
-        val manager = nsdManager ?: return
-        synchronized(lock) {
-            if (!enabled || peerId.isNullOrBlank()) {
-                stopLocked(manager)
-                return
-            }
-            if (activeListener != null && activePeerId == peerId && activePort == port) {
-                return
-            }
-            stopLocked(manager)
-
-            val serviceInfo = NsdServiceInfo().apply {
-                serviceType = SERVICE_TYPE
-                serviceName = "Conduit-${peerId.take(8)}"
-                setPort(port)
-                setAttribute("v", PROTOCOL_VERSION_STR)
-                setAttribute("id", peerId)
-            }
-            val listener = object : NsdManager.RegistrationListener {
-                override fun onServiceRegistered(info: NsdServiceInfo) = Unit
-                override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                    synchronized(lock) {
-                        if (activeListener === this) {
-                            activeListener = null
-                            activePeerId = null
-                            activePort = 0
-                        }
-                    }
-                }
-                override fun onServiceUnregistered(arg0: NsdServiceInfo) = Unit
-                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-            }
-            activePeerId = peerId
-            activePort = port
-            activeListener = listener
-            runCatching {
-                manager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, listener)
-            }.onFailure {
-                activeListener = null
-                activePeerId = null
-                activePort = 0
-            }
-        }
+        core?.sync(advertOf(enabled, peerId, port))
     }
 
-    /** Drops and re-registers the record so mDNS announces on interfaces that just came up. */
+    /** Withdraws and re-registers the record so mDNS announces on interfaces that just came up. */
     fun refresh(enabled: Boolean, peerId: String?, port: Int = CompanionService.PORT) {
-        stop()
-        sync(enabled, peerId, port)
+        core?.refresh(advertOf(enabled, peerId, port))
     }
 
     fun stop() {
-        val manager = nsdManager ?: return
-        synchronized(lock) {
-            stopLocked(manager)
-        }
+        core?.stop()
     }
 
-    private fun stopLocked(manager: NsdManager) {
-        val listener = activeListener
-        activeListener = null
-        activePeerId = null
-        activePort = 0
-        if (listener != null) {
-            runCatching { manager.unregisterService(listener) }
+    private fun advertOf(enabled: Boolean, peerId: String?, port: Int): NsdAdvert? =
+        if (enabled && !peerId.isNullOrBlank()) NsdAdvert(peerId, port) else null
+
+    private class AndroidNsdPort(private val manager: NsdManager) : NsdPort {
+        override fun register(advert: NsdAdvert, events: NsdPort.Events): Any? {
+            val info = NsdServiceInfo().apply {
+                serviceType = SERVICE_TYPE
+                serviceName = "Conduit-${advert.peerId.take(8)}"
+                setPort(advert.port)
+                setAttribute("v", PROTOCOL_VERSION_STR)
+                setAttribute("id", advert.peerId)
+            }
+            val listener = object : NsdManager.RegistrationListener {
+                override fun onServiceRegistered(info: NsdServiceInfo) = events.registered(this)
+                override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = events.failed(this)
+                override fun onServiceUnregistered(arg0: NsdServiceInfo) = events.unregistered(this)
+                // Nothing more will come for this record; treat it as gone.
+                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = events.unregistered(this)
+            }
+            return runCatching { manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener) }
+                .map { listener }
+                .getOrNull()
         }
+
+        override fun unregister(handle: Any): Boolean =
+            runCatching { manager.unregisterService(handle as NsdManager.RegistrationListener) }.isSuccess
     }
 
     companion object {
         const val SERVICE_TYPE = "_conduit._tcp."
         private const val PROTOCOL_VERSION_STR = "3"
+    }
+}
+
+/** What is advertised; equal adverts are never re-registered by [NsdAdvertCore.sync]. */
+data class NsdAdvert(val peerId: String, val port: Int)
+
+/** The two `NsdManager` calls [NsdAdvertCore] makes, faked in JVM tests. */
+interface NsdPort {
+    /** Starts an asynchronous registration; returns its handle, or null when the call threw. */
+    fun register(advert: NsdAdvert, events: Events): Any?
+
+    /** Starts withdrawing [handle]; false when the call threw (the record is then treated as gone). */
+    fun unregister(handle: Any): Boolean
+
+    interface Events {
+        fun registered(handle: Any)
+        fun failed(handle: Any)
+        fun unregistered(handle: Any)
+    }
+}
+
+/**
+ * R-62: the advert state machine. Unregistering is asynchronous, so a re-register (refresh or a
+ * changed advert) waits for `onServiceUnregistered` of the old record instead of colliding with
+ * it; a failed registration is retried once. Thread-safe; callbacks may arrive on any thread.
+ */
+class NsdAdvertCore(private val port: NsdPort) : NsdPort.Events {
+    private val lock = Any()
+    private var handle: Any? = null
+    private var advert: NsdAdvert? = null
+
+    /** A record is being withdrawn; [pending] (if any) is registered once it is gone. */
+    private var withdrawing: Any? = null
+    private var pending: NsdAdvert? = null
+    private var retried = false
+
+    fun sync(next: NsdAdvert?) = synchronized(lock) {
+        if (next == null) return@synchronized stopLocked()
+        if (withdrawing != null) {
+            pending = next
+            return@synchronized
+        }
+        if (handle != null && advert == next) return@synchronized
+        if (handle != null) {
+            pending = next
+            withdrawLocked()
+        } else {
+            retried = false
+            registerLocked(next)
+        }
+    }
+
+    fun refresh(next: NsdAdvert?) = synchronized(lock) {
+        if (next == null) return@synchronized stopLocked()
+        if (handle == null && withdrawing == null) {
+            retried = false
+            return@synchronized registerLocked(next)
+        }
+        pending = next
+        if (handle != null) withdrawLocked()
+    }
+
+    fun stop() = synchronized(lock) { stopLocked() }
+
+    /** Currently advertised (or being registered); for tests. */
+    val current: NsdAdvert? get() = synchronized(lock) { advert }
+
+    override fun registered(handle: Any) = synchronized(lock) {
+        if (handle == this.handle) retried = false
+    }
+
+    override fun failed(handle: Any) = synchronized(lock) {
+        if (handle != this.handle) return@synchronized
+        val failedAdvert = advert
+        this.handle = null
+        advert = null
+        if (!retried && failedAdvert != null) {
+            retried = true
+            registerLocked(failedAdvert)
+        }
+    }
+
+    override fun unregistered(handle: Any) = synchronized(lock) { unregisteredLocked(handle) }
+
+    private fun stopLocked() {
+        pending = null
+        if (handle != null) withdrawLocked()
+    }
+
+    private fun withdrawLocked() {
+        val h = handle ?: return
+        handle = null
+        advert = null
+        withdrawing = h
+        if (!port.unregister(h)) unregisteredLocked(h)
+    }
+
+    private fun unregisteredLocked(h: Any) {
+        if (h != withdrawing) return
+        withdrawing = null
+        val next = pending ?: return
+        pending = null
+        retried = false
+        registerLocked(next)
+    }
+
+    private fun registerLocked(next: NsdAdvert) {
+        val h = port.register(next, this)
+        if (h != null) {
+            handle = h
+            advert = next
+        }
     }
 }

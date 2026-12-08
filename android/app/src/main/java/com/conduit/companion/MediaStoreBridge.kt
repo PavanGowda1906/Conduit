@@ -3,14 +3,12 @@ package com.conduit.companion
 import android.content.ContentResolver
 import android.content.Context
 import android.database.Cursor
-import android.graphics.Bitmap
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Size
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 
@@ -135,34 +133,10 @@ class MediaStoreBridge(private val context: Context) : MediaSource {
             return null // corrupt media can make decoders throw
         }
         return try {
-            encodeBounded(bmp, maxPx)
+            JpegFit.encode(bmp, maxPx, VfsCodec.MAX_THUMB_BYTES)
         } finally {
             bmp.recycle()
         }
-    }
-
-    /** Scales to fit [maxPx] and lowers quality (then size) until the JPEG fits the byte cap. */
-    private fun encodeBounded(src: Bitmap, maxPx: Int): ByteArray? {
-        var edge = maxPx
-        while (edge >= 32) {
-            val scale = edge.toFloat() / maxOf(src.width, src.height)
-            val scaled = if (scale < 1f) {
-                Bitmap.createScaledBitmap(src, maxOf(1, (src.width * scale).toInt()), maxOf(1, (src.height * scale).toInt()), true)
-            } else {
-                src
-            }
-            try {
-                for (quality in intArrayOf(85, 70, 55, 40)) {
-                    val out = ByteArrayOutputStream(16 * 1024)
-                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                    if (out.size() <= VfsCodec.MAX_THUMB_BYTES) return out.toByteArray()
-                }
-            } finally {
-                if (scaled !== src) scaled.recycle()
-            }
-            edge /= 2
-        }
-        return null
     }
 
     private companion object {

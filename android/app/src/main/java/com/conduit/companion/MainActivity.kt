@@ -238,7 +238,15 @@ class MainActivity : ComponentActivity(), CompanionActions {
         val app = applicationContext
         // Revoking commits to disk and closes sockets: never on the main thread.
         BackgroundWork.tryExecute(statusReader) {
-            CompanionService.revokeAdbBridge(app)
+            CompanionService.userTurnOffAdbBridge(app)
+            handler.post { refresh() }
+        }
+    }
+
+    override fun allowWirelessScrcpy() {
+        val app = applicationContext
+        BackgroundWork.tryExecute(statusReader) {
+            CompanionService.allowAdbBridge(app)
             handler.post { refresh() }
         }
     }

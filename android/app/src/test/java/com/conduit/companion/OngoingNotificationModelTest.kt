@@ -38,4 +38,11 @@ class OngoingNotificationModelTest {
         assertFalse(OngoingAction.StopCamera in c.actions)
         assertFalse(c.text == OngoingText.Camera)
     }
+
+    @Test
+    fun aFailingBindIsShownInsteadOfWaiting() {
+        // R-55: the listener is down, so "waiting for your Mac" would be false.
+        assertEquals(OngoingText.BindFailing, OngoingNotificationModel.select(false, false, paused = false, lanListening = false, bindFailing = true).text)
+        assertEquals(OngoingText.Paused, OngoingNotificationModel.select(false, false, paused = true, lanListening = false, bindFailing = true).text)
+    }
 }

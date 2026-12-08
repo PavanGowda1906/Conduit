@@ -27,8 +27,10 @@ object NetworkAddressHelper {
         val prefixLength: Int,
     )
 
+    /** Cellular (`rmnet`, `ccmni`, `seth_lte`, `wwan`, `pdp`), CLAT, tunnels and VPNs. */
     private val EXCLUDED_PREFIXES = listOf(
-        "rmnet", "ccmni", "tun", "tap", "ppp", "dummy", "v4-", "clat", "ipsec", "lo",
+        "rmnet", "r_rmnet", "rev_rmnet", "ccmni", "seth", "wwan", "pdp", "tun", "tap", "ppp", "dummy", "v4-", "clat",
+        "ipsec", "lo",
     )
 
     private val PREFERRED_LAN_PREFIXES = listOf(
@@ -51,6 +53,55 @@ object NetworkAddressHelper {
             val lower = iface.name.lowercase(Locale.US)
             USB_TETHER_PREFIXES.any { lower.startsWith(it) }
         }).mapNotNull { ip -> runCatching { InetAddress.getByName(ip) as? Inet4Address }.getOrNull() }
+
+    /**
+     * F-08: whether a socket accepted on the wildcard listener arrived from a LAN peer: its
+     * [local] address must belong to an up Wi-Fi, hotspot or Ethernet interface (never cellular,
+     * CLAT, a tunnel / VPN or USB tethering) and [remote] must be on that interface's subnet.
+     */
+    fun isLanPeer(local: InetAddress?, remote: InetAddress?): Boolean = isLanPeer(local, remote, snapshotInterfaces())
+
+    internal fun isLanPeer(local: InetAddress?, remote: InetAddress?, interfaces: List<InterfaceSnapshot>): Boolean {
+        val l = local?.address?.let(::unmapIpv4) ?: return false
+        val r = remote?.address?.let(::unmapIpv4) ?: return false
+        if (l.size != r.size) return false
+        for (iface in interfaces) {
+            if (!iface.isUp || iface.isLoopback || !isLanInterfaceName(iface.name)) continue
+            for ((addr, prefix) in iface.prefixes) {
+                if (!unmapIpv4(addr.address).contentEquals(l)) continue
+                return prefixMatches(l, r, prefix)
+            }
+        }
+        return false
+    }
+
+    /** Wi-Fi, hotspot and Ethernet; not cellular, CLAT, tunnels or USB tethering. */
+    internal fun isLanInterfaceName(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        if (lower.isEmpty()) return false
+        return EXCLUDED_PREFIXES.none { lower.startsWith(it) } && USB_TETHER_PREFIXES.none { lower.startsWith(it) }
+    }
+
+    private fun unmapIpv4(raw: ByteArray): ByteArray {
+        if (raw.size != 16) return raw
+        for (i in 0 until 10) if (raw[i].toInt() != 0) return raw
+        if ((raw[10].toInt() and 0xFF) != 0xFF || (raw[11].toInt() and 0xFF) != 0xFF) return raw
+        return raw.copyOfRange(12, 16)
+    }
+
+    private fun prefixMatches(a: ByteArray, b: ByteArray, prefixLength: Int): Boolean {
+        if (prefixLength <= 0 || prefixLength > a.size * 8) return false
+        var bits = prefixLength
+        var i = 0
+        while (bits >= 8) {
+            if (a[i] != b[i]) return false
+            bits -= 8
+            i++
+        }
+        if (bits == 0) return true
+        val mask = (0xFF shl (8 - bits)) and 0xFF
+        return (a[i].toInt() and mask) == (b[i].toInt() and mask)
+    }
 
     /**
      * Returns the local Wi-Fi / hotspot IPv4 address on the same subnet as [target], so pairing

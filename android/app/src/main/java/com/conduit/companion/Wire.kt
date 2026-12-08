@@ -31,7 +31,7 @@ class WireWriter(initial: Int = 64) {
 
     /** `u32` length-prefixed bytes. */
     fun blob(b: ByteArray, max: Int) = apply {
-        if (b.size > max) throw ProtocolException("bytes too long")
+        if (b.size > max) throw PayloadTooLargeException()
         u32(b.size.toLong())
         out.write(b)
     }
@@ -68,12 +68,15 @@ class WireReader(body: ByteArray) {
     /** `u32` length-prefixed bytes as a read-only view (no copy). */
     fun blob(max: Int): ByteBuffer {
         val len = u32()
-        if (len > max) throw ProtocolException("bytes too long")
+        if (len > max) throw PayloadTooLargeException()
         need(len.toInt())
         val slice = (buf.slice().limit(len.toInt()) as ByteBuffer).asReadOnlyBuffer()
         buf.position(buf.position() + len.toInt())
         return slice
     }
+
+    /** Everything not read yet (an RPC body after its method name). */
+    fun rest(): ByteArray = ByteArray(buf.remaining()).also { buf.get(it) }
 
     fun finish() {
         if (buf.hasRemaining()) throw ProtocolException("trailing bytes")

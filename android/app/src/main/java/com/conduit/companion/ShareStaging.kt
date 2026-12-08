@@ -15,10 +15,14 @@ class StagedFile(val meta: SharedFileMeta, val file: File)
  */
 class ShareStaging(
     private val root: File,
-    private val clock: () -> Long = System::currentTimeMillis,
+    /** R-64: monotonic (production passes `SystemClock::elapsedRealtime`); share expiry only. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Wall clock, compared only with `File.lastModified()` for orphaned directories. */
+    private val wallClock: () -> Long = System::currentTimeMillis,
     private val random: SecureRandom = SecureRandom(),
 ) {
-    private class Entry(val files: List<StagedFile>, val createdMs: Long)
+    /** R-64: expires [TTL_MS] after its last use, so a long multi-file download is never cut off. */
+    private class Entry(val files: List<StagedFile>, @Volatile var lastUsedMs: Long)
 
     private val entries = HashMap<Long, Entry>()
 
@@ -51,22 +55,25 @@ class ShareStaging(
         return File(dir, index.toString())
     }
 
-    @Synchronized
     fun register(shareId: Long, files: List<StagedFile>) {
-        sweepLocked()
-        inProgress.remove(shareId)
-        entries[shareId] = Entry(files, clock())
+        val expired = synchronized(this) {
+            inProgress.remove(shareId)
+            entries[shareId] = Entry(files, clock())
+            takeExpiredLocked()
+        }
+        expired.forEach(::deleteDir)
     }
-
-    @Synchronized
-    fun metas(shareId: Long): List<SharedFileMeta>? = entries[shareId]?.files?.map { it.meta }
 
     /** Returns up to [length] bytes at [offset]; empty at end of file. */
     fun read(shareId: Long, index: Int, offset: Long, length: Int): ByteArray {
-        val staged = synchronized(this) {
-            sweepLocked()
-            entries[shareId]?.files?.getOrNull(index)
-        } ?: throw VfsException(Rpc.STATUS_NOT_FOUND, "unknown share")
+        val (staged, expired) = synchronized(this) {
+            val expired = takeExpiredLocked()
+            // A share still registered is touched, so it never expires while it is being read.
+            val file = entries[shareId]?.also { it.lastUsedMs = clock() }?.files?.getOrNull(index)
+            file to expired
+        }
+        expired.forEach(::deleteDir)
+        staged ?: throw VfsException(Rpc.STATUS_NOT_FOUND, "unknown share")
         val size = staged.file.length()
         if (offset < 0 || offset > size) throw VfsException(Rpc.STATUS_RANGE_NOT_SATISFIABLE, "offset past end")
         val n = minOf(length.toLong(), size - offset).toInt()
@@ -102,13 +109,14 @@ class ShareStaging(
      * remains of a copy whose process died).
      */
     fun sweep() {
+        val expired = synchronized(this) { takeExpiredLocked() }
+        expired.forEach(::deleteDir)
+        val wallNow = wallClock()
         val orphans = synchronized(this) {
-            sweepLocked()
-            val now = clock()
             root.listFiles().orEmpty().filter { dir ->
                 val id = dir.name.toLongOrNull()
                 val known = id != null && (id in entries || id in inProgress)
-                !known && now - newestWrite(dir) > TTL_MS
+                !known && wallNow - newestWrite(dir) > TTL_MS
             }
         }
         orphans.forEach { it.deleteRecursively() }
@@ -117,13 +125,12 @@ class ShareStaging(
     private fun newestWrite(f: File): Long =
         maxOf(f.lastModified(), f.listFiles().orEmpty().maxOfOrNull { it.lastModified() } ?: 0L)
 
-    private fun sweepLocked() {
+    /** Unregisters expired shares; the caller deletes their directories outside the monitor. */
+    private fun takeExpiredLocked(): List<Long> {
         val now = clock()
-        val expired = entries.filter { now - it.value.createdMs > TTL_MS }.keys.toList()
-        for (id in expired) {
-            entries.remove(id)
-            deleteDir(id)
-        }
+        val expired = entries.filter { now - it.value.lastUsedMs > TTL_MS }.keys.toList()
+        expired.forEach { entries.remove(it) }
+        return expired
     }
 
     private fun deleteDir(shareId: Long) {

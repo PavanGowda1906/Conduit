@@ -114,34 +114,43 @@ class CallAwarenessPrefs(context: Context) {
     }
 }
 
-/** Phase bookkeeping for [CallStateMonitor]; remembers direction without ever seeing a number. */
+/**
+ * Phase bookkeeping for [CallStateMonitor]; remembers direction without ever seeing a number.
+ * R-66: written on the main thread, read on the RPC and push threads, so the three facts are one
+ * immutable [Call] published through a volatile field: a reader never sees a mixed triple.
+ */
 class CallTracker {
-    var phase = CallPhase.Idle
+    data class Call(val phase: CallPhase, val isIncoming: Boolean, val sinceMs: Long)
+
+    @Volatile
+    var current = IDLE
         private set
-    var isIncoming = false
-        private set
-    var sinceMs = 0L
-        private set
+
+    val phase: CallPhase get() = current.phase
+    val isIncoming: Boolean get() = current.isIncoming
+    val sinceMs: Long get() = current.sinceMs
 
     /** Returns true when the observable state changed. */
     @Synchronized
     fun update(next: CallPhase, nowMs: Long): Boolean {
-        if (next == phase) return false
-        when (next) {
-            CallPhase.Ringing -> isIncoming = true
-            CallPhase.OffHook -> if (phase != CallPhase.Ringing) isIncoming = false
-            CallPhase.Idle -> isIncoming = false
+        val prev = current
+        if (next == prev.phase) return false
+        val incoming = when (next) {
+            CallPhase.Ringing -> true
+            CallPhase.OffHook -> prev.phase == CallPhase.Ringing // answered keeps "incoming"
+            CallPhase.Idle -> false
         }
-        phase = next
-        sinceMs = if (next == CallPhase.Idle) 0 else nowMs
+        current = Call(next, incoming, if (next == CallPhase.Idle) 0 else nowMs)
         return true
     }
 
     @Synchronized
     fun reset() {
-        phase = CallPhase.Idle
-        isIncoming = false
-        sinceMs = 0
+        current = IDLE
+    }
+
+    private companion object {
+        val IDLE = Call(CallPhase.Idle, false, 0)
     }
 }
 
@@ -168,15 +177,16 @@ class CallStateMonitor(
         val enabled = prefs.enabled
         val perm = has(Manifest.permission.READ_PHONE_STATE)
         val active = enabled && perm && supported
-        val phase = if (active) tracker.phase else CallPhase.Idle
+        val call = tracker.current // one snapshot (R-66)
+        val phase = if (active) call.phase else CallPhase.Idle
         return CallState(
             supported = supported,
             permissionGranted = perm,
             enabled = enabled,
             canControl = active && has(Manifest.permission.ANSWER_PHONE_CALLS) && phase != CallPhase.Idle,
             phase = phase,
-            isIncoming = active && tracker.isIncoming,
-            sinceMs = if (active) tracker.sinceMs else 0,
+            isIncoming = active && call.isIncoming,
+            sinceMs = if (active) call.sinceMs else 0,
         )
     }
 
@@ -624,7 +634,8 @@ class TelemetryBridge(
     }
 
     private fun emit(p: TelemetryPush) {
-        executor.execute { runCatching { push(p) } }
+        // F-51: a push racing stop()'s shutdown is dropped, not thrown.
+        BackgroundWork.tryExecute(executor) { runCatching { push(p) } }
     }
 
     private fun offerBattery() {
