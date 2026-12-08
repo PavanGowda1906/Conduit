@@ -32,9 +32,19 @@ The full feature inventory, protocol reference and known issues are in [`docs/HA
 
 Prebuilt builds are on the [Releases](../../releases) page:
 
-- **`Conduit-macOS-<version>.dmg`**: open it and drag Conduit to Applications. The app isn't notarized, so the
-  first time, right-click it and choose **Open**. It runs on Apple silicon and Intel Macs with macOS 13 or later.
-  Install `adb` (`brew install android-platform-tools`) and, for mirroring, `scrcpy` (`brew install scrcpy`).
+- **`Conduit-macOS-<version>.dmg`**: open it and drag Conduit to Applications. It runs on Apple silicon and Intel
+  Macs with macOS 13 or later. Install `adb` (`brew install android-platform-tools`) and, for mirroring, `scrcpy`
+  (`brew install scrcpy`).
+
+  The app is signed ad hoc and isn't notarized, so Gatekeeper blocks the first launch:
+  - **macOS 15 or later:** open Conduit once and dismiss the warning, then go to **System Settings > Privacy &
+    Security**, scroll to Security, click **Open Anyway** next to the Conduit message and confirm with your
+    password. Control-click > Open no longer bypasses Gatekeeper on these versions.
+  - **macOS 13 and 14:** Control-click (or right-click) Conduit in Applications, choose **Open**, then **Open**
+    again in the dialog.
+
+  Check the DMG against `SHA256SUMS.txt` first (`shasum -a 256 Conduit-macOS-<version>.dmg`). Because the
+  signature is ad hoc, macOS may ask again for Local Network and Keychain access after you install a new version.
 - **`Conduit-Companion-<version>.apk`**: the Android companion (Android 10 or later). Install it with
   `adb -s <serial> install -r Conduit-Companion-<version>.apk`, or open it on the phone.
 - **`SHA256SUMS.txt`**: checksums for both files.
@@ -50,7 +60,7 @@ crates/                    Rust workspace (edition 2021)
   conduit-ffi              UniFFI bindings used by the macOS app
 macos/                     Swift 6 / SwiftUI + AppKit menu-bar app (macOS 13+); XcodeGen project.yml, SwiftPM tests
 android/                   Kotlin + Jetpack Compose companion, package com.conduit.companion (Android 10+)
-scripts/                   build, run and test scripts; scripts/probes for read-only device probes
+scripts/                   build, run and test scripts; scripts/probes for device probes (mostly passive; see each header)
 docs/                      handoff reference, performance baselines, design mock-ups
 .github/workflows/         CI and release pipelines
 ```
@@ -104,8 +114,9 @@ device when more than one is attached.
 `run-macos.sh` signs the bundle with Info.plist bound (a "Conduit Local Dev" or Apple Development identity if you
 have one, otherwise ad hoc). An app built with `CODE_SIGNING_ALLOWED=NO` and not re-signed is silently blocked by
 macOS Local Network privacy, so Wi-Fi connections fail. `scripts/build-scrcpy.sh` (called by `run-macos.sh`)
-builds a patched scrcpy for runtime camera rotation and falls back to Homebrew scrcpy if the build tools are
-missing.
+builds a patched scrcpy for runtime camera rotation from a pinned upstream commit and bundles the
+`scrcpy-server` only if its SHA-256 matches the pinned release asset; it falls back to Homebrew scrcpy if the
+build tools are missing, and stops with an error on a commit or checksum mismatch.
 
 ### First connection
 
@@ -122,9 +133,14 @@ Both pipelines live in `.github/workflows/` and never talk to a phone.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | **CI** (`ci.yml`) | push to `main`, every pull request, manual | **macOS job:** Rust workspace tests, `rtt_probe` example tests, FFI build, `swift test`, unsigned `xcodebuild`. **Android job:** Gradle unit tests and the debug APK |
-| **Release** (`release.yml`) | tag `v*` (for example `v0.2.0`), manual | Builds the `optimized` APK and a universal Release `Conduit.app` (ad hoc, Info.plist bound), packs it into a DMG, and publishes both with `SHA256SUMS.txt` as a GitHub Release. Tags with a hyphen (`v0.2.0-beta.1`) become pre-releases. A manual run builds and uploads the artifacts without publishing a release |
+| **Release** (`release.yml`) | version tag `vX.Y.Z[-suffix]` (for example `v0.2.0`) whose commit is on `main`, manual | Builds the `optimized` APK and a universal Release `Conduit.app` (ad hoc, Info.plist bound), packs it into a DMG, and publishes both with `SHA256SUMS.txt` as a GitHub Release. Tags with a hyphen (`v0.2.0-beta.1`) become pre-releases. A manual run builds and uploads the artifacts without publishing a release |
 
-To cut a release:
+Every action is pinned to a full commit SHA (the tag is in a trailing comment), release jobs restore no Rust or
+Gradle cache, and the Gradle wrapper checks the distribution's SHA-256. To bump an action, resolve the new tag
+with `git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>*'` and use the peeled `^{}` commit when
+there is one.
+
+To cut a release (tag a commit that is already on `main`; the workflow refuses other tags):
 
 ```sh
 git tag -a v0.2.0 -m "Conduit v0.2.0"
@@ -134,8 +150,8 @@ git push origin v0.2.0
 Limits of the CI-built artifacts:
 - The APK is signed with the CI runner's throwaway debug key. It won't install over a locally built companion;
   uninstall that first, which drops pairing.
-- The macOS app is not notarized. Right-click > Open on first launch. Because it is signed ad hoc, macOS may ask
-  again for Local Network and Keychain access. The patched scrcpy helper isn't bundled, so mirroring uses
+- The macOS app is not notarized. First launch: see [Download](#download) (Privacy & Security > Open Anyway on
+  macOS 15 and later). Because it is signed ad hoc, macOS may ask again for Local Network and Keychain access. The patched scrcpy helper isn't bundled, so mirroring uses
   Homebrew `scrcpy`.
 
 ## Security model

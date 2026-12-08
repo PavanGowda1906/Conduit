@@ -1,0 +1,141 @@
+"""Supply-chain and script hygiene checks (audit F-30, F-31, F-35, F-61, F-62).
+
+Static checks on the workflows, the Gradle wrapper, the scrcpy build script and patch, plus two
+behavioural runs that need no network, no device and no build tools:
+  - build-scrcpy.sh without meson removes a stale staged helper and exits 0;
+  - perf-baseline.sh sizes survives a tree with no build products (it used to die under errexit).
+
+Run: python3 -m unittest discover -s scripts/tests
+"""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(HERE)
+ROOT = os.path.dirname(SCRIPTS)
+WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
+
+
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+def uses_lines(text):
+    return [m.group(1) for m in re.finditer(r"^\s*(?:-\s+)?uses:\s*(.+?)\s*$", text, re.M)]
+
+
+class WorkflowPinning(unittest.TestCase):
+    def workflow_files(self):
+        names = sorted(n for n in os.listdir(WORKFLOWS) if n.endswith((".yml", ".yaml")))
+        self.assertTrue(names)
+        return names
+
+    def test_every_action_is_pinned_to_a_full_commit(self):
+        pinned = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # \S+$")
+        for name in self.workflow_files():
+            refs = uses_lines(read(".github", "workflows", name))
+            self.assertTrue(refs, name)
+            for ref in refs:
+                self.assertRegex(ref, pinned, f"{name}: {ref}")
+
+    def test_release_restores_no_build_cache(self):
+        release = read(".github", "workflows", "release.yml")
+        self.assertNotIn("rust-cache", release)
+        self.assertIn("cache-disabled: true", release)
+
+    def test_release_tags_are_gated_on_main(self):
+        release = read(".github", "workflows", "release.yml")
+        self.assertNotRegex(release, r'tags:\s*\[\s*"v\*"\s*\]')
+        self.assertIn("git merge-base --is-ancestor HEAD origin/main", release)
+        for job in ("android", "macos"):
+            block = re.search(rf"^  {job}:\n(.*?)(?=^  \S|\Z)", release, re.M | re.S)
+            self.assertIsNotNone(block, job)
+            self.assertIn("needs: [gate]", block.group(1), job)
+
+    def test_rust_toolchain_is_explicit(self):
+        for name in self.workflow_files():
+            text = read(".github", "workflows", name)
+            if "dtolnay/rust-toolchain@" in text:
+                self.assertIn("toolchain: stable", text, name)
+
+
+class GradleWrapper(unittest.TestCase):
+    def test_distribution_checksum_is_pinned(self):
+        props = read("android", "gradle", "wrapper", "gradle-wrapper.properties")
+        self.assertRegex(props, r"(?m)^distributionSha256Sum=[0-9a-f]{64}$")
+        self.assertRegex(props, r"(?m)^distributionUrl=https\\://services\.gradle\.org/")
+
+
+class ScrcpyBuild(unittest.TestCase):
+    def test_source_and_server_are_pinned(self):
+        script = read("scripts", "build-scrcpy.sh")
+        self.assertRegex(script, r'(?m)^COMMIT="[0-9a-f]{40}"$')
+        self.assertRegex(script, r'(?m)^SERVER_SHA256="[0-9a-f]{64}"$')
+        self.assertNotIn("describe --tags", script)
+        self.assertIn('rev-parse HEAD', script)
+
+    def test_rotation_patch_is_event_driven(self):
+        patch = read("scripts", "scrcpy-runtime-rotation.patch")
+        added = "\n".join(l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
+        removed = [l for l in patch.splitlines() if l.startswith("-") and not l.startswith("---")]
+        self.assertNotIn("SDL_WaitEventTimeout", added)
+        self.assertEqual(removed, [], "upstream SDL_WaitEvent loop must stay untouched")
+        self.assertIn("FD_CLOEXEC", added)
+        self.assertIn("__attribute__((constructor))", added)
+        self.assertIn("SC_EVENT_ROTATE", added)
+
+    def test_missing_build_tools_remove_a_stale_helper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "scripts"))
+            shutil.copy(os.path.join(SCRIPTS, "build-scrcpy.sh"), os.path.join(tmp, "scripts"))
+            stale = os.path.join(tmp, "macos", ".build", "scrcpy")
+            os.makedirs(stale)
+            with open(os.path.join(stale, "scrcpy-conduit"), "w") as f:
+                f.write("stale")
+            env = {"PATH": "/usr/bin:/bin", "HOME": tmp}
+            if shutil.which("meson", path=env["PATH"]):
+                self.skipTest("meson is on the minimal PATH")
+            r = subprocess.run(["/bin/bash", os.path.join(tmp, "scripts", "build-scrcpy.sh")],
+                               env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(stale))
+            self.assertIn("using Homebrew scrcpy", r.stderr)
+
+
+class Scripts(unittest.TestCase):
+    def test_run_macos_kills_only_this_checkout(self):
+        code = [l for l in read("scripts", "run-macos.sh").splitlines() if not l.lstrip().startswith("#")]
+        self.assertFalse([l for l in code if "pkill -f" in l or "pgrep -f" in l])
+
+    def test_perf_baseline_header_is_honest(self):
+        header = read("scripts", "probes", "perf-baseline.sh")[:1200]
+        self.assertNotIn("Read-only probes", header)
+        self.assertIn("NOT read-only", header)
+
+    def test_perf_baseline_never_writes_raw_dumpsys(self):
+        script = read("scripts", "probes", "perf-baseline.sh")
+        self.assertNotIn("-raw.txt", script)
+
+    def test_perf_baseline_sizes_survives_an_empty_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            probes = os.path.join(tmp, "scripts", "probes")
+            os.makedirs(probes)
+            shutil.copy(os.path.join(SCRIPTS, "probes", "perf-baseline.sh"), probes)
+            with open(os.path.join(tmp, "Cargo.toml"), "w") as f:
+                f.write("[workspace]\n")
+            out = os.path.join(tmp, "out")
+            env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": tmp, "OUT": out,
+                   "CONDUIT_ADB": os.path.join(tmp, "no-adb")}
+            r = subprocess.run(["/bin/bash", os.path.join(probes, "perf-baseline.sh"), "sizes"],
+                               env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(os.path.isfile(os.path.join(out, "sizes.txt")))
+
+
+if __name__ == "__main__":
+    unittest.main()

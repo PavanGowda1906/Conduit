@@ -73,11 +73,9 @@ if [ -x "$ROOT/macos/.build/scrcpy/scrcpy-conduit" ] \
   mkdir -p "$APP/Contents/Resources"
   cp "$ROOT/macos/.build/scrcpy/scrcpy-conduit" "$HELPER"
   cp "$ROOT/macos/.build/scrcpy/scrcpy-server" "$APP/Contents/Resources/scrcpy-server"
-  rm -rf "$APP/Contents/Resources/scrcpy-icons"
   if [ -d "$ROOT/macos/.build/scrcpy/scrcpy-icons" ]; then
     cp -R "$ROOT/macos/.build/scrcpy/scrcpy-icons" "$APP/Contents/Resources/scrcpy-icons"
   fi
-  chmod +x "$HELPER"
   echo "== bundled scrcpy-conduit (runtime camera rotation)"
 else
   rm -rf "$HELPER" "$APP/Contents/Resources/scrcpy-server" "$APP/Contents/Resources/scrcpy-icons"
@@ -86,7 +84,6 @@ fi
 
 echo "== code signing"
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
-[ -n "$BUNDLE_ID" ] || fail "no CFBundleIdentifier in $APP/Contents/Info.plist"
 
 # Sign by certificate hash, so two certificates with the same name can never be ambiguous.
 IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
@@ -125,11 +122,17 @@ grep -E "^(Identifier|Authority|Signature|Info.plist entries|TeamIdentifier)=" <
 # A running LSUIElement app keeps its old binary; quit it before opening the new one.
 osascript -e "if application id \"$BUNDLE_ID\" is running then tell application id \"$BUNDLE_ID\" to quit" \
   >/dev/null 2>&1 || true
+# Only this checkout's staged app, matched on the exact executable path: `pkill -f` on a
+# substring also killed Conduit builds running from other checkouts.
+staged_pids() {
+  ps -axo pid=,comm= 2>/dev/null | awk -v exe="$APP/Contents/MacOS/Conduit" '
+    { pid = $1; sub(/^ *[0-9]+ +/, ""); if ($0 == exe) print pid }' || true
+}
 for _ in $(seq 1 30); do
-  pgrep -f "Conduit.app/Contents/MacOS/Conduit" >/dev/null 2>&1 || break
+  [ -n "$(staged_pids)" ] || break
   sleep 0.1
 done
-pgrep -f "Conduit.app/Contents/MacOS/Conduit" >/dev/null 2>&1 && pkill -f "Conduit.app/Contents/MacOS/Conduit" || true
+for pid in $(staged_pids); do kill "$pid" 2>/dev/null || true; done
 
 # Forget stale build products with this bundle id (old DerivedData and /tmp build folders,
 # and the unstaged copy above) so LaunchServices only knows the staged app. Removes index

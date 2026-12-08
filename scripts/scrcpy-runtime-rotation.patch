@@ -1,12 +1,25 @@
+diff --git a/app/src/events.h b/app/src/events.h
+index 9f42e29..ccce719 100644
+--- a/app/src/events.h
++++ b/app/src/events.h
+@@ -22,6 +22,7 @@ enum {
+     SC_EVENT_AOA_OPEN_ERROR,
+     SC_EVENT_DISCONNECTED_ICON_LOADED,
+     SC_EVENT_DISCONNECTED_TIMEOUT,
++    SC_EVENT_ROTATE, // Conduit: user.code 1 = clockwise, -1 = counterclockwise
+ };
+ 
+ bool
 diff --git a/app/src/scrcpy.c b/app/src/scrcpy.c
-index 0967e5d..3ff924c 100644
+index 0967e5d..87a71d8 100644
 --- a/app/src/scrcpy.c
 +++ b/app/src/scrcpy.c
-@@ -8,6 +8,12 @@
+@@ -8,6 +8,13 @@
  #include <string.h>
  #include <SDL3/SDL.h>
  
 +#ifndef _WIN32
++# include <errno.h>
 +# include <fcntl.h>
 +# include <signal.h>
 +# include <unistd.h>
@@ -15,36 +28,60 @@ index 0967e5d..3ff924c 100644
  #ifdef _WIN32
  // not needed here, but winsock2.h must never be included AFTER windows.h
  # include <winsock2.h>
-@@ -117,10 +123,76 @@ sdl_configure_ctrl_c_windows(void) {
+@@ -117,6 +124,130 @@ sdl_configure_ctrl_c_windows(void) {
  }
  #endif // _WIN32
  
 +#ifndef _WIN32
-+// Runtime display rotation for camera mirroring: SIGUSR1 rotates the preview
-+// clockwise, SIGUSR2 counterclockwise. The handler only writes a byte to a
-+// non-blocking pipe; the event loop applies the rotation on the main thread.
++// Conduit: runtime display rotation. SIGUSR1 rotates the window content
++// clockwise, SIGUSR2 counterclockwise.
++//
++// - The handlers are installed by a constructor, before main(), so a signal
++//   that arrives early is buffered instead of killing the process.
++// - Each delivered signal writes one byte to a pipe; a reader thread turns each
++//   byte into one SC_EVENT_ROTATE, so the main loop keeps blocking in
++//   SDL_WaitEvent() (no polling) and no delivered step is merged or dropped.
++//   (The kernel still merges two signals of one kind that are pending at the
++//   same time, so the sender must space multi-step requests.)
++// - Both pipe ends are FD_CLOEXEC, so they never leak into adb children.
 +static int sc_rotation_pipe[2] = {-1, -1};
++static sc_thread sc_rotation_thread;
++
++#define SC_ROTATION_STOP 'Q'
 +
 +static void
 +sc_rotation_signal_handler(int sig) {
++    int saved_errno = errno;
 +    char c = sig == SIGUSR1 ? 'R' : 'L';
-+    if (sc_rotation_pipe[1] >= 0) {
-+        // write() is async-signal-safe. Rotations are debounced, so the pipe
-+        // cannot realistically fill; a dropped byte would just skip one step.
-+        (void) write(sc_rotation_pipe[1], &c, 1);
-+    }
++    // write() is async-signal-safe; the write end is non-blocking. The reader
++    // drains continuously, so the 64 KiB pipe cannot fill in practice.
++    (void) write(sc_rotation_pipe[1], &c, 1);
++    errno = saved_errno;
 +}
 +
++static bool
++sc_rotation_set_cloexec(int fd) {
++    int flags = fcntl(fd, F_GETFD);
++    return flags != -1 && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != -1;
++}
++
++__attribute__((constructor))
 +static void
-+sc_rotation_pipe_init(void) {
-+    if (pipe(sc_rotation_pipe)) {
-+        sc_rotation_pipe[0] = -1;
-+        sc_rotation_pipe[1] = -1;
++sc_rotation_install(void) {
++    int fds[2];
++    if (pipe(fds)) {
 +        return;
 +    }
-+
-+    fcntl(sc_rotation_pipe[0], F_SETFL, O_NONBLOCK);
-+    fcntl(sc_rotation_pipe[1], F_SETFL, O_NONBLOCK);
++    int wflags = fcntl(fds[1], F_GETFL);
++    if (!sc_rotation_set_cloexec(fds[0]) || !sc_rotation_set_cloexec(fds[1])
++            || wflags == -1
++            || fcntl(fds[1], F_SETFL, wflags | O_NONBLOCK) == -1) {
++        close(fds[0]);
++        close(fds[1]);
++        return;
++    }
++    sc_rotation_pipe[0] = fds[0];
++    sc_rotation_pipe[1] = fds[1];
 +
 +    struct sigaction sa;
 +    memset(&sa, 0, sizeof(sa));
@@ -55,52 +92,103 @@ index 0967e5d..3ff924c 100644
 +    sigaction(SIGUSR2, &sa, NULL);
 +}
 +
-+static void
-+sc_rotation_drain(struct sc_screen *screen) {
-+    if (sc_rotation_pipe[0] < 0) {
-+        return;
-+    }
-+
++static int
++sc_rotation_run(void *userdata) {
++    (void) userdata;
 +    char buf[64];
-+    ssize_t r;
-+    while ((r = read(sc_rotation_pipe[0], buf, sizeof(buf))) > 0) {
++    for (;;) {
++        ssize_t r = read(sc_rotation_pipe[0], buf, sizeof(buf));
++        if (r < 0 && errno == EINTR) {
++            continue;
++        }
++        if (r <= 0) {
++            return 0;
++        }
 +        for (ssize_t i = 0; i < r; ++i) {
-+            enum sc_orientation transform = buf[i] == 'L'
-+                                          ? SC_ORIENTATION_270
-+                                          : SC_ORIENTATION_90;
-+            enum sc_orientation orientation =
-+                sc_orientation_apply(screen->orientation, transform);
-+            sc_screen_set_orientation(screen, orientation);
++            if (buf[i] == SC_ROTATION_STOP) {
++                return 0;
++            }
++            SDL_Event event = {
++                .user = {
++                    .type = SC_EVENT_ROTATE,
++                    .code = buf[i] == 'L' ? -1 : 1,
++                }
++            };
++            if (!SDL_PushEvent(&event)) {
++                LOGW("Could not post rotation event: %s", SDL_GetError());
++            }
 +        }
 +    }
++}
++
++// Starts the reader once the event loop is about to run; bytes written before
++// then wait in the pipe.
++static bool
++sc_rotation_start(void) {
++    if (sc_rotation_pipe[0] < 0) {
++        return false;
++    }
++    return sc_thread_create(&sc_rotation_thread, sc_rotation_run,
++                            "scrcpy-rotation", NULL);
++}
++
++static void
++sc_rotation_stop(void) {
++    char c = SC_ROTATION_STOP;
++    ssize_t w;
++    do {
++        w = write(sc_rotation_pipe[1], &c, 1);
++    } while (w < 0 && errno == EINTR);
++    if (w == 1) {
++        sc_thread_join(&sc_rotation_thread, NULL);
++    }
++    // Otherwise the reader stays blocked and ends with the process.
++}
++
++static void
++sc_rotation_apply(struct sc_screen *screen, const SDL_Event *event) {
++    enum sc_orientation transform = event->user.code < 0
++                                  ? SC_ORIENTATION_270
++                                  : SC_ORIENTATION_90;
++    enum sc_orientation orientation =
++        sc_orientation_apply(screen->orientation, transform);
++    sc_screen_set_orientation(screen, orientation);
 +}
 +#endif
 +
  static enum scrcpy_exit_code
  event_loop(struct scrcpy *s, bool has_screen) {
      SDL_Event event;
--    while (SDL_WaitEvent(&event)) {
-+    while (true) {
-+        bool got_event = SDL_WaitEventTimeout(&event, 100);
+@@ -149,6 +280,13 @@ event_loop(struct scrcpy *s, bool has_screen) {
+             case SDL_EVENT_QUIT:
+                 LOGD("User requested to quit");
+                 return SCRCPY_EXIT_SUCCESS;
 +#ifndef _WIN32
-+        if (has_screen) {
-+            sc_rotation_drain(&s->screen);
-+        }
++            case SC_EVENT_ROTATE:
++                if (has_screen) {
++                    sc_rotation_apply(&s->screen, &event);
++                }
++                break;
 +#endif
-+        if (!got_event) {
-+            continue;
-+        }
-         switch (event.type) {
-             case SC_EVENT_DEVICE_DISCONNECTED:
-                 LOGW("Device disconnected");
-@@ -390,6 +462,10 @@ scrcpy(struct scrcpy_options *options) {
- 
-     atexit(SDL_Quit);
+             default:
+                 if (has_screen) {
+                     sc_screen_handle_event(&s->screen, &event);
+@@ -1036,8 +1174,18 @@ aoa_complete:
+         }
+     }
  
 +#ifndef _WIN32
-+    sc_rotation_pipe_init();
++    bool rotation_started = options->window && sc_rotation_start();
 +#endif
 +
-     enum scrcpy_exit_code ret = SCRCPY_EXIT_FAILURE;
+     ret = event_loop(s, options->window);
  
-     bool server_started = false;
++#ifndef _WIN32
++    if (rotation_started) {
++        sc_rotation_stop();
++    }
++#endif
++
+     // Reject all new runnables, and execute the pending ones now
+     // (they could access memory that will be cleaned up below)
+     sc_main_thread_stop();

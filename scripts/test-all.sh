@@ -9,6 +9,9 @@ cd "$ROOT"
 echo "== cargo test --workspace"
 cargo test --workspace
 
+echo "== script tests (scripts/tests)"
+python3 -m unittest discover -s scripts/tests
+
 if [ -z "${SKIP_ANDROID:-}" ]; then
   echo "== android unit tests + assembleDebug"
   # shellcheck source=scripts/android-env.sh

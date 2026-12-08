@@ -7,15 +7,22 @@
 #     debug key. It will not install over a build signed with your own debug key (uninstall first,
 #     which drops pairing), and two releases may not install over each other.
 #   - macOS: universal Release build, signed ad hoc with Info.plist bound (as scripts/run-macos.sh
-#     does without a certificate). Not notarized: Gatekeeper blocks the first open (right-click >
-#     Open, or `xattr -dr com.apple.quarantine Conduit.app`), and an ad-hoc identity may make macOS
-#     ask for Local Network and Keychain access again. The patched scrcpy helper is not bundled;
-#     mirroring falls back to Homebrew scrcpy.
+#     does without a certificate). Not notarized: Gatekeeper blocks the first open (macOS 13-14:
+#     Control-click > Open; macOS 15 and later: try to open it once, then System Settings >
+#     Privacy & Security > Open Anyway), and an ad-hoc identity may make macOS ask for Local
+#     Network and Keychain access again. The patched scrcpy helper is not bundled; mirroring falls
+#     back to Homebrew scrcpy.
+#
+# Supply chain: every action is pinned to a full commit SHA (tag in the trailing comment), no
+# build cache is restored into a release job, and a release tag must point at a commit on main.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # Version tags only (v1.2.3, v1.2.3-rc.1); the gate job also requires the commit on main.
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
   workflow_dispatch:
 
 concurrency:
@@ -29,19 +36,42 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A tag can be pushed from any branch; only build and publish tags whose commit is on main.
+  gate:
+    name: Release tag is on main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tagged commit must be on main
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_REF_NAME points at $(git rev-parse HEAD), which is not on main"
+            exit 1
+          fi
+
   android:
     name: Android APK
+    needs: [gate]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          # Release artifacts are built from a clean Gradle home, never a restored cache.
+          cache-disabled: true
 
       - name: Tests + optimized APK
         working-directory: android
@@ -52,7 +82,7 @@ jobs:
           mkdir -p dist
           cp android/app/build/outputs/apk/optimized/app-optimized.apk "dist/Conduit-Companion-${GITHUB_REF_NAME//\//-}.apk"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-apk
           path: dist/*.apk
@@ -60,22 +90,22 @@ jobs:
 
   macos:
     name: macOS app
+    needs: [gate]
     runs-on: macos-26
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Select Xcode
-        uses: maxim-lobanov/setup-xcode@v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: latest-stable
 
       - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
 
       - name: Tools
         run: brew install xcodegen
@@ -117,7 +147,7 @@ jobs:
           hdiutil create -volname "Conduit" -srcfolder dmg-root -fs HFS+ -format UDZO -ov "$DMG"
           hdiutil verify "$DMG"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-app
           path: dist/*.dmg
@@ -131,7 +161,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
@@ -151,7 +181,9 @@ jobs:
             runner's throwaway debug key, so it won't install over a locally built Conduit; uninstall the
             old one first (this drops pairing). Install with `adb -s <serial> install -r <apk>`.
           - **Conduit-macOS-*.dmg**: universal macOS 13+ menu-bar app; drag Conduit to Applications. Signed ad hoc, not notarized.
-            Right-click > Open on first launch. macOS may ask again for Local Network and Keychain access.
+            First launch: on macOS 13-14 Control-click Conduit and choose Open; on macOS 15 and later open it once,
+            then go to System Settings > Privacy & Security and click Open Anyway. macOS may ask again for
+            Local Network and Keychain access.
             Phone mirroring uses Homebrew `scrcpy` (the patched helper isn't bundled).
           - **SHA256SUMS.txt**: checksums.
           EOF

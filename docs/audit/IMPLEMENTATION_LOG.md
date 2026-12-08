@@ -351,3 +351,22 @@ Diff: 18 files, +625 / -319.
 
 Not verified on the phone: TalkBack announcements. No Robolectric/Compose UI test deps, so semantics are checked
 through extracted logic only.
+
+### Batch 11: scripts, scrcpy patch and CI hygiene
+
+Gate attempts: 1 (the Gradle gate ran through the newly checksummed wrapper). Diff: 10 files, +466 / -144.
+Every hash below was fetched, not written from memory.
+
+| Item | Change | Verification |
+|---|---|---|
+| F-30 | `build-scrcpy.sh` pins scrcpy to commit `a60891aea193d92e7e5c3942700eca63f9d19a5f` (peeled `v5.0.1` from `git ls-remote`), checked after clone and on reuse; `scrcpy-server` SHA-256 `764eb6f7...c536` (downloaded asset, GitHub's asset digest and the Homebrew jar agree). A Homebrew jar is used only if its hash matches, else the pinned asset is downloaded and verified; mismatch exits 1 and stages nothing | `test_supply_chain.py`; both bad cases run in a temp tree |
+| F-31 | Every action in `ci.yml` and `release.yml` pinned to a full commit SHA (tag in a comment); Rust and Gradle caches off in release builds; `rust-toolchain` given `toolchain: stable` | `test_supply_chain.py` (4) |
+| F-35 | Rotation patch: upstream `SDL_WaitEvent` loop (no 10 Hz poll); a reader thread turns each signal-pipe byte into one event; both pipe ends `FD_CLOEXEC`; handlers installed before `main()`. All three patches applied in script order at the pinned commit and built with meson/ninja (no warnings in the patched file). Not launched. Two identical signals pending at once still coalesce in the kernel; the Mac sender spaces its steps (Batch 8) | build + static test |
+| F-61 | `sizes` no longer aborts with no build products; `run-macos.sh` quits only this checkout's app (no `pkill -f`); a failed or skipped scrcpy build deletes the stale staged helper; `perf-baseline.sh` header no longer claims read-only and filters dumpsys before writing | `test_supply_chain.py` |
+| F-62 (scoped) | `distributionSha256Sum` from `services.gradle.org/.../gradle-8.9-bin.zip.sha256` (matches a local hash; the wrapper rejected a wrong sum); release triggers only on `vX.Y.Z[-*]` tags and a gate job refuses a tag not on `origin/main`; README and release notes give macOS 13-14 and 15+ first-launch steps for the unsigned build | `test_supply_chain.py` (2) |
+| 4.4 cuts | Never-effective serial cache, redundant `rm`/`chmod`/bundle-id guard, always-true test removed; the two unreachable `die` lines made reachable (missing companion now errors instead of exiting silently) | `bash -n` (bash 3.2 and 5.3) |
+
+| Measure | Value |
+|---|---|
+| Python script tests (`scripts/tests`) | 18 (+12; now also run by `test-all.sh` and macOS CI) |
+| Other gates | Rust 404, Swift 294 + 84, Android 431, APK 4,324,935 B, `ShellContext` 0 |

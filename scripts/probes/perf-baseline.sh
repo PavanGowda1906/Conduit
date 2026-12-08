@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Phase 0 performance baseline for Conduit (Mac app + Android companion + transport).
 #
-# Read-only probes: it samples processes, sizes and phone dumpsys output, and never changes app
-# settings. Every command uses argument arrays, nothing leaves this Mac (adb is USB/loopback),
-# and no notification, clipboard or key material is captured: dumpsys output is filtered to
-# memory/CPU/wakelock/frame lines before it is stored.
+# Mostly passive: it samples processes, sizes and phone dumpsys output, and never changes app
+# settings. It is NOT read-only, though: `android` sends HOME key events, launches the companion
+# UI (monkey) and resets its `gfxinfo` counters; `android-service` launches it and sends BACK;
+# `transport` (and so `guided` and `mini`) quits and relaunches Conduit.app. Every command uses
+# argument arrays, nothing leaves this Mac (adb is USB/loopback), and no notification, clipboard
+# or key material is captured: dumpsys output is filtered to memory/CPU/wakelock/frame lines
+# before it is stored.
 #
 # Usage:
 #   scripts/probes/perf-baseline.sh route            # which pid/route the probes see (diagnostics)
@@ -18,7 +21,7 @@
 # a terminal), waits SETTLE_SECS, then samples. At the end it quits Conduit.app, runs the
 # transport probe (crates/conduit-ffi/examples/rtt_probe.rs) and relaunches the app.
 #
-# Results: scripts/probes/results/perf-<timestamp>/ (raw files + summary.tsv).
+# Results: scripts/probes/results/perf-<timestamp>/ (filtered files + summary.tsv).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -68,8 +71,6 @@ ask() {
 
 # ------------------------------------------------------------------ helpers
 
-PHONE_SERIAL=""
-
 # The one phone the probes may touch. CONDUIT_PHONE_SERIAL / ANDROID_SERIAL when set (must be an
 # attached USB Android device with the companion installed); otherwise the single USB Android
 # device (has `model:`; ADB gadgets such as an Arduino have none and are never queried) whose
@@ -77,7 +78,6 @@ PHONE_SERIAL=""
 # `adb devices -l` is a host query and touches no device.
 serial() {
   [ -n "$ADB" ] || return 1
-  if [ -n "$PHONE_SERIAL" ]; then echo "$PHONE_SERIAL"; return 0; fi
   local listed pinned="${CONDUIT_PHONE_SERIAL:-${ANDROID_SERIAL:-}}" s found=()
   listed="$("$ADB" devices -l | awk '$2 == "device" && / usb:/ && / model:/ && $1 !~ /:/ && $1 !~ /\._/ && $1 ~ /^[A-Za-z0-9._-]+$/ { print $1 }')"
   if [ -n "$pinned" ]; then
@@ -89,7 +89,7 @@ serial() {
     if "$ADB" -s "$s" shell pm path "$PKG" 2>/dev/null | grep -q '^package:'; then found+=("$s"); fi
   done <<<"$listed"
   case "${#found[@]}" in
-    1) PHONE_SERIAL="${found[0]}"; echo "$PHONE_SERIAL" ;;
+    1) echo "${found[0]}" ;;
     0) echo "error: no USB Android device has $PKG installed (set CONDUIT_PHONE_SERIAL)" >&2; return 1 ;;
     *) echo "error: several USB phones have $PKG (${found[*]}); set CONDUIT_PHONE_SERIAL" >&2; return 1 ;;
   esac
@@ -136,13 +136,13 @@ cmd_sizes() {
   log "sizes"
   local f="$OUT/sizes.txt"
   {
-    echo "# git"; git -C "$ROOT" rev-parse HEAD; git -C "$ROOT" status --short | head -20
+    echo "# git"; git -C "$ROOT" rev-parse HEAD || true; git -C "$ROOT" status --short | head -20 || true
     echo "# app bundle"; du -sk "$APP" 2>/dev/null || true
     ls -l "$APP/Contents/MacOS/" 2>/dev/null || true
     ls -l "$APP/Contents/Resources/" 2>/dev/null || true
     lipo -info "$APP/Contents/MacOS/Conduit" 2>/dev/null || true
     size "$APP/Contents/MacOS/Conduit" 2>/dev/null || true
-    echo "# ffi"; ls -l "$ROOT/macos/Libs/libconduit_ffi.a"; lipo -info "$ROOT/macos/Libs/libconduit_ffi.a" || true
+    echo "# ffi"; ls -l "$ROOT/macos/Libs/libconduit_ffi.a" || true; lipo -info "$ROOT/macos/Libs/libconduit_ffi.a" || true
     ls -l "$ROOT"/target/*-apple-darwin/release/libconduit_ffi.{a,dylib} 2>/dev/null || true
     echo "# cargo release profile"; awk '/^\[profile/{p=1} p' "$ROOT/Cargo.toml"
     echo "# apks"; ls -l "$ROOT"/android/app/build/outputs/apk/*/*.apk 2>/dev/null || true
@@ -152,8 +152,8 @@ cmd_sizes() {
   } >"$f" 2>&1
 
   local kb
-  kb="$(du -sk "$APP" 2>/dev/null | awk '{print $1}')"
-  [ -n "$kb" ] && row "Conduit.app bundle" "Release" "$(awk -v k="$kb" 'BEGIN{printf "%.1f MiB", k/1024}')" "du -sk"
+  kb="$(du -sk "$APP" 2>/dev/null | awk '{print $1}' || true)"
+  [ -z "$kb" ] || row "Conduit.app bundle" "Release" "$(awk -v k="$kb" 'BEGIN{printf "%.1f MiB", k/1024}')" "du -sk"
   local b
   for name in Conduit Conduit.debug.dylib __preview.dylib; do
     if [ -f "$APP/Contents/MacOS/$name" ]; then
@@ -161,16 +161,18 @@ cmd_sizes() {
       row "Contents/MacOS/$name" "Release" "$(bytes_h "$b")" "stat"
     fi
   done
-  b="$(stat -f %z "$ROOT/macos/Libs/libconduit_ffi.a")"
-  row "macos/Libs/libconduit_ffi.a" "linked" "$(bytes_h "$b") ($(lipo -archs "$ROOT/macos/Libs/libconduit_ffi.a" 2>/dev/null))" "stat + lipo"
+  if [ -f "$ROOT/macos/Libs/libconduit_ffi.a" ]; then
+    b="$(stat -f %z "$ROOT/macos/Libs/libconduit_ffi.a")"
+    row "macos/Libs/libconduit_ffi.a" "linked" "$(bytes_h "$b") ($(lipo -archs "$ROOT/macos/Libs/libconduit_ffi.a" 2>/dev/null || true))" "stat + lipo"
+  fi
   for t in aarch64 x86_64; do
     for ext in a dylib; do
       local p="$ROOT/target/$t-apple-darwin/release/libconduit_ffi.$ext"
-      [ -f "$p" ] && row "libconduit_ffi.$ext ($t release)" "-" "$(bytes_h "$(stat -f %z "$p")")" "stat"
+      [ ! -f "$p" ] || row "libconduit_ffi.$ext ($t release)" "-" "$(bytes_h "$(stat -f %z "$p")")" "stat"
     done
   done
   for apk in "$ROOT"/android/app/build/outputs/apk/*/*.apk; do
-    [ -f "$apk" ] && row "APK $(basename "$apk")" "-" "$(bytes_h "$(stat -f %z "$apk")")" "stat"
+    [ ! -f "$apk" ] || row "APK $(basename "$apk")" "-" "$(bytes_h "$(stat -f %z "$apk")")" "stat"
   done
 }
 
@@ -219,7 +221,7 @@ cmd_android() {
   [ -n "${s:-}" ] || die "no USB phone in adb devices -l"
   local d="$OUT/android"; mkdir -p "$d"
   local a=("$ADB" -s "$s")
-  local pid; pid="$("${a[@]}" shell pidof "$PKG" | tr -d '\r')"
+  local pid; pid="$("${a[@]}" shell pidof "$PKG" | tr -d '\r' || true)"
   [ -n "$pid" ] || die "$PKG is not running on the phone"
   log "android $s pid $pid"
   "${a[@]}" shell getprop ro.build.version.release >"$d/device.txt"
@@ -241,18 +243,20 @@ cmd_android() {
   local cpu; cpu="$(awk -v a="$t1" -v b="$t2" -v s="$ANDROID_CPU_SECS" 'BEGIN { printf "%.3f", (b - a) / s }')"
   local ticks=$((t2 - t1))
 
-  "${a[@]}" shell dumpsys meminfo "$PKG" >"$d/meminfo-raw.txt"
-  # Keep only the App Summary (no object/database names).
-  awk '/App Summary/{p=1} p{print} /TOTAL PSS:/{exit}' "$d/meminfo-raw.txt" >"$d/meminfo.txt"
-  grep -E "^ +(Native Heap|Dalvik Heap|TOTAL) " "$d/meminfo-raw.txt" >>"$d/meminfo.txt" || true
-  rm -f "$d/meminfo-raw.txt"
+  # Raw dumpsys output stays in memory and is filtered before anything is written: keep only the
+  # App Summary (no object/database names). printf, not <<<, which bash 3.2 backs with a temp file;
+  # awk reads to the end so the writer never takes SIGPIPE under pipefail.
+  local raw
+  raw="$("${a[@]}" shell dumpsys meminfo "$PKG")"
+  printf '%s\n' "$raw" | awk '!done && /App Summary/{p=1} !done && p{print} /TOTAL PSS:/{done=1}' >"$d/meminfo.txt"
+  printf '%s\n' "$raw" | grep -E "^ +(Native Heap|Dalvik Heap|TOTAL) " >>"$d/meminfo.txt" || true
   "${a[@]}" shell cat "/proc/$pid/status" | grep -E "^(Threads|VmRSS|VmHWM):" >"$d/status.txt" || true
   "${a[@]}" shell top -H -b -n 1 -p "$pid" >"$d/top-threads.txt" 2>&1 || true
   # Held wake locks (the "Wake Locks: size=N" section) vs. the system's acquisition history.
-  "${a[@]}" shell dumpsys power >"$d/power-raw.txt" 2>&1 || true
-  awk '/^Wake Locks: size=/{p=1; print; next} p && /^ *$/{p=0} p' "$d/power-raw.txt" >"$d/wakelocks-held.txt" || true
-  grep -i -E "com\.conduit" "$d/power-raw.txt" | grep -E " ACQ | REL " >"$d/wakelock-history.txt" || true
-  rm -f "$d/power-raw.txt"
+  raw="$("${a[@]}" shell dumpsys power 2>&1 || true)"
+  printf '%s\n' "$raw" | awk '/^Wake Locks: size=/{p=1; print; next} p && /^ *$/{p=0} p' >"$d/wakelocks-held.txt" || true
+  printf '%s\n' "$raw" | grep -i -E "com\.conduit" | grep -E " ACQ | REL " >"$d/wakelock-history.txt" || true
+  raw=""
   "${a[@]}" shell dumpsys alarm | grep -i -E "conduit" >"$d/alarms.txt" || true
   "${a[@]}" shell dumpsys jobscheduler | grep -i -E "com\.conduit" >"$d/jobs.txt" || true
   "${a[@]}" shell dumpsys activity services "$PKG" | grep -E "ServiceRecord|isForeground=" >"$d/services.txt" || true
@@ -284,9 +288,9 @@ cmd_android() {
   sleep 4
   "${a[@]}" shell dumpsys gfxinfo "$PKG" reset >/dev/null 2>&1 || true
   sleep 10
-  "${a[@]}" shell dumpsys gfxinfo "$PKG" >"$d/gfxinfo-raw.txt" 2>&1 || true
-  grep -E "Total frames rendered|Janky frames|percentile|Number (Missed|High|Slow|Frame)|Refresh rate" "$d/gfxinfo-raw.txt" | head -20 >"$d/gfxinfo.txt" || true
-  rm -f "$d/gfxinfo-raw.txt"
+  { "${a[@]}" shell dumpsys gfxinfo "$PKG" 2>&1 || true; } \
+    | grep -E "Total frames rendered|Janky frames|percentile|Number (Missed|High|Slow|Frame)|Refresh rate" \
+    | head -20 >"$d/gfxinfo.txt" || true
   "${a[@]}" shell dumpsys SurfaceFlinger --display-id 2>/dev/null | head -3 >"$d/display.txt" || true
   "${a[@]}" shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   local frames janky p50 p90
@@ -308,7 +312,7 @@ cmd_android_service() {
   [ -n "${s:-}" ] || die "no USB phone in adb devices -l"
   local d="$OUT/android-service"; mkdir -p "$d"
   local a=("$ADB" -s "$s")
-  local pid; pid="$("${a[@]}" shell pidof "$PKG" | tr -d '\r')"
+  local pid; pid="$("${a[@]}" shell pidof "$PKG" | tr -d '\r' || true)"
   [ -n "$pid" ] || die "$PKG is not running on the phone"
   local mp mac_route="none"; mp="$(app_pid)"; [ -n "$mp" ] && mac_route="$(app_route "$mp")"
   log "android service-only (pid $pid, Mac $mac_route)"
@@ -337,9 +341,7 @@ cmd_android_service() {
   sleep "$ANDROID_CPU_SECS"
   t2="$("${a[@]}" shell cat "/proc/$pid/stat" | awk '{print $14 + $15}')"
   local cpu; cpu="$(awk -v a="$t1" -v b="$t2" -v s="$ANDROID_CPU_SECS" 'BEGIN { printf "%.3f", (b - a) / s }')"
-  "${a[@]}" shell dumpsys meminfo "$PKG" >"$d/meminfo-raw.txt"
-  awk '/App Summary/{p=1} p{print} /TOTAL PSS:/{exit}' "$d/meminfo-raw.txt" >"$d/meminfo.txt"
-  rm -f "$d/meminfo-raw.txt"
+  "${a[@]}" shell dumpsys meminfo "$PKG" | awk '!done && /App Summary/{p=1} !done && p{print} /TOTAL PSS:/{done=1}' >"$d/meminfo.txt"
   "${a[@]}" shell cat "/proc/$pid/status" | grep -E "^(Threads|VmRSS|VmHWM):" >"$d/status.txt" || true
   "${a[@]}" shell top -H -b -n 1 -p "$pid" >"$d/top-threads.txt" 2>&1 || true
   local now_pid; now_pid="$("${a[@]}" shell pidof "$PKG" | tr -d '\r')"
