@@ -19,9 +19,13 @@ final class ScreenshotHandoffController {
     private var client: ConduitClient?
     private var subscription: FfiSubscription?
     private var connected = false
-    private var panel: ScreenshotPreviewPanel?
+    private var panel: ScreenshotPreviewPanel? {
+        didSet { if panel !== oldValue { onPreviewChange?(panel) } }
+    }
 
     var onChange: (() -> Void)?
+    /// The preview on screen (or `nil`), so the transfer pill can step out of its way.
+    var onPreviewChange: ((NSWindow?) -> Void)?
 
     private(set) var enabled: Bool
     var autoCopyEnabled: Bool {

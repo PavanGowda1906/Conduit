@@ -43,6 +43,22 @@ public enum FloatingPanelPlacement {
         return f
     }
 
+    /// Moves `frame` clear of `obstacle` (another floating panel) when they overlap or come within
+    /// `gap`: above it when `preferAbove` (a bottom-anchored panel), else below; the other side if
+    /// the preferred one does not fit in `bounds`.
+    public static func avoiding(
+        _ frame: CGRect, obstacle: CGRect?, gap: CGFloat, preferAbove: Bool, in bounds: CGRect
+    ) -> CGRect {
+        guard let o = obstacle, frame.intersects(o.insetBy(dx: -gap, dy: -gap)) else { return frame }
+        var f = frame
+        let above = o.maxY + gap
+        let below = o.minY - gap - f.height
+        let fitsAbove = above + f.height <= bounds.maxY
+        let fitsBelow = below >= bounds.minY
+        f.origin.y = preferAbove ? (fitsAbove || !fitsBelow ? above : below) : (fitsBelow || !fitsAbove ? below : above)
+        return clamp(f, to: bounds)
+    }
+
     /// Whether a saved anchor is still usable: it must lie on one of the current screens.
     public static func isOnScreen(_ anchor: PanelAnchor, screens: [CGRect]) -> Bool {
         screens.contains { $0.insetBy(dx: -1, dy: -1).contains(anchor.point) }

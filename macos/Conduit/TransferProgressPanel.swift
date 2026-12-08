@@ -579,6 +579,9 @@ final class TransferProgressPanel: NSPanel {
     private var dragStart: (mouse: NSPoint, origin: NSPoint)?
     private var hovering = false
     private var collapseTask: Task<Void, Never>?
+    /// Another floating panel to keep clear of (the screenshot preview), and its move/resize watch.
+    private weak var obstacle: NSWindow?
+    private var obstacleObservers: [NSObjectProtocol] = []
 
     private static let margin: CGFloat = 14
     private static let radius: CGFloat = 24
@@ -723,11 +726,39 @@ final class TransferProgressPanel: NSPanel {
         if let next = placed(size: size), next != frame { setFrame(next, display: true) }
     }
 
-    /// Where a panel of `size` belongs; `nil` mid-drag.
+    /// Where a panel of `size` belongs, stepping clear of the obstacle; `nil` mid-drag.
     private func placed(size: NSSize) -> NSRect? {
         guard dragStart == nil else { return nil }
-        guard let target = anchor else { return Self.defaultFrame(size: size) }
-        return FloatingPanelPlacement.frame(size: size, anchor: target, in: Self.usableArea(containing: target.point))
+        let base: NSRect
+        let bounds: NSRect
+        if let target = anchor {
+            bounds = Self.usableArea(containing: target.point)
+            base = FloatingPanelPlacement.frame(size: size, anchor: target, in: bounds)
+        } else {
+            base = Self.defaultFrame(size: size)
+            bounds = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? base
+        }
+        let blocker = obstacle.flatMap { $0.isVisible ? $0.frame : nil }
+        return FloatingPanelPlacement.avoiding(base, obstacle: blocker, gap: 10,
+                                               preferAbove: !(anchor?.fromTop ?? false), in: bounds)
+    }
+
+    /// Keeps the pill clear of `window` (the screenshot preview) while it is on screen; `nil` when
+    /// it goes away, and the pill drops back to its own spot.
+    func avoid(_ window: NSWindow?) {
+        obstacleObservers.forEach(NotificationCenter.default.removeObserver)
+        obstacleObservers = []
+        obstacle = window
+        if let window {
+            obstacleObservers = [NSWindow.didMoveNotification, NSWindow.didResizeNotification].map { name in
+                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.reanchor() }
+                }
+            }
+        }
+        // The preview orders itself in after this call; place again once it is up.
+        reanchor()
+        DispatchQueue.main.async { [weak self] in self?.reanchor() }
     }
 
     private func reanchor() {

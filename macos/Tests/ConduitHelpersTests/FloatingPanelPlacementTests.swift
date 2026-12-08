@@ -41,4 +41,24 @@ struct FloatingPanelPlacementTests {
         #expect(FloatingPanelPlacement.isOnScreen(PanelAnchor(x: 500, y: 0, fromTop: false), screens: [screen]))
         #expect(!FloatingPanelPlacement.isOnScreen(PanelAnchor(x: 1500, y: 10, fromTop: false), screens: [screen]))
     }
+
+    @Test func panelsStepAroundAnotherPanel() {
+        let preview = CGRect(x: 630, y: 14, width: 356, height: 392)
+        let pill = CGRect(x: 666, y: 14, width: 320, height: 60)
+        let moved = FloatingPanelPlacement.avoiding(pill, obstacle: preview, gap: 10, preferAbove: true, in: screen)
+        #expect(moved == CGRect(x: 666, y: 416, width: 320, height: 60))
+        // Fits on neither side: the preferred side, pulled back on screen (least overlap).
+        let tall = CGRect(x: 666, y: 14, width: 320, height: 500)
+        let pushed = FloatingPanelPlacement.avoiding(tall, obstacle: preview, gap: 10, preferAbove: true, in: screen)
+        #expect(pushed == CGRect(x: 666, y: 300, width: 320, height: 500))
+        // A top-anchored panel steps below when there is room.
+        let topPill = CGRect(x: 666, y: 380, width: 320, height: 60)
+        let under = FloatingPanelPlacement.avoiding(topPill, obstacle: CGRect(x: 630, y: 420, width: 356, height: 300),
+                                                    gap: 10, preferAbove: false, in: screen)
+        #expect(under.maxY == 410)
+        // No overlap, or no obstacle: unchanged.
+        let far = CGRect(x: 0, y: 14, width: 320, height: 60)
+        #expect(FloatingPanelPlacement.avoiding(far, obstacle: preview, gap: 10, preferAbove: true, in: screen) == far)
+        #expect(FloatingPanelPlacement.avoiding(pill, obstacle: nil, gap: 10, preferAbove: true, in: screen) == pill)
+    }
 }
