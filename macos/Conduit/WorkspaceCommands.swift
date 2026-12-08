@@ -57,13 +57,14 @@ final class WorkspaceCommands: ObservableObject {
 }
 
 extension WorkspaceView.Section {
-    /// The App Navigation shortcut that opens this section (⌘1–⌘6 by default).
+    /// The App Navigation shortcut that opens this section (⌘1–⌘7 by default).
     var shortcutAction: ShortcutAction {
         switch self {
         case .home: return .showHome
         case .files: return .showFiles
         case .apps: return .showApps
         case .alerts: return .showAlerts
+        case .activity: return .showActivity
         case .mirror: return .showMirror
         case .settings: return .showSettings
         }

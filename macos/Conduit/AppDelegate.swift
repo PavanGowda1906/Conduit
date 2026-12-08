@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private let fileBrowser = FileBrowserStore()
     /// Live file-transfer progress and speed graph (uploads, downloads and phone shares).
     private let transferMonitor = TransferMonitor()
+    private let activity = ActivityStore()
     private lazy var transferPanel = TransferProgressPanel(monitor: transferMonitor)
     private var transferBlurCancellable: AnyCancellable?
     private let flashlight = PhoneFlashlightController()
@@ -56,7 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         appCatalog: appCatalog,
         fileBrowser: fileBrowser,
         flashlight: flashlight,
-        theme: PixelThemeStore.shared
+        theme: PixelThemeStore.shared,
+        activity: activity
     )
     private lazy var workspaceController = WorkspaceWindowController(environment: environment)
     private lazy var pcModeTiling = PcModeTilingController(pcMode: pcMode)
@@ -227,6 +229,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 SessionSecretStore.updateLastLanHost(host, expectedPeerId: peerId)
             }
         }
+        transferMonitor.activity = activity
+        handoff.activity = activity
+        screenshotHandoff.activity = activity
         screenshotHandoff.onPreviewChange = { [weak self] preview in self?.transferPanel.avoid(preview) }
         handoff.onFilesReceived = { [weak self] receipt in self?.transferMonitor.showReceipt(receipt) }
         transferMonitor.onVisibleChange = { [weak self] visible in
@@ -441,7 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // Every App Navigation and Actions & Toggles shortcut is a menu item, so its key
         // equivalent follows ShortcutStore live (ShortcutCoordinator.bind).
         mainMenu.addItem(shortcutMenu("Go", [
-            [.showHome, .showFiles, .showApps, .showAlerts, .showMirror, .showSettings],
+            [.showHome, .showFiles, .showApps, .showAlerts, .showActivity, .showMirror, .showSettings],
             [.focusSearch, .refreshView],
             [.toggleWorkspace],
         ]))

@@ -25,6 +25,12 @@ struct TransferReceipt: Equatable {
 
     /// The detail line is a file name (blurred under Privacy Blur).
     var detailIsName: Bool { files.count == 1 && failure == nil }
+
+    /// Two shares that landed in the same batch: one result covering both.
+    func merged(with next: TransferReceipt) -> TransferReceipt {
+        TransferReceipt(files: files + next.files, total: total + next.total,
+                        failure: next.failure ?? failure, canOpen: canOpen && next.canOpen)
+    }
 }
 
 /// Polls the Rust core's transfer registry (running transfers plus ones that ended in the last
@@ -53,6 +59,15 @@ final class TransferMonitor: ObservableObject {
 
     /// Fires when the panel should appear (`true`) or go away (`false`).
     var onVisibleChange: ((Bool) -> Void)?
+    /// The Activity tab's feed: each batch (rows up until they all end) is one entry there.
+    weak var activity: ActivityStore?
+    private var batch: TransferActivity?
+    private var batchId: UInt64?
+    /// A share's result that arrived before its rows were polled (small files finish between
+    /// idle polls): the batch that opens next adopts it, so the share stays one entry.
+    private var pendingReceipt: TransferReceipt?
+    private var pendingReceiptTimeout: Task<Void, Never>?
+    private static let pendingReceiptWait: UInt64 = 2_000_000_000
 
     private var client: ConduitClient?
     private var connected = false
@@ -68,6 +83,8 @@ final class TransferMonitor: ObservableObject {
 
     func attach(_ client: ConduitClient) {
         self.client = client
+        // A new client numbers its transfers from 1 again: never merge them into an old batch.
+        endBatch()
         restart()
     }
 
@@ -83,8 +100,10 @@ final class TransferMonitor: ObservableObject {
 
     /// Shows how a phone share ended. Shown even if the user hid the progress: it is the result.
     func showReceipt(_ r: TransferReceipt) {
+        attachToBatch(r)
         receiptExpiry?.cancel()
-        receipt = r
+        // A second share finishing while the first result is still up: show both.
+        receipt = receipt.map { $0.merged(with: r) } ?? r
         if dismissed { dismissed = false }
         publishVisibility()
         receiptExpiry = Task { [weak self] in
@@ -154,6 +173,77 @@ final class TransferMonitor: ObservableObject {
         if ordered != rows { rows = ordered }
         if rows.isEmpty && receipt == nil && dismissed { dismissed = false }
         publishVisibility()
+        trackBatch(ordered)
+    }
+
+    // MARK: Activity feed
+
+    private func trackBatch(_ current: [Row]) {
+        guard let activity else { return }
+        guard !current.isEmpty else { return endBatch() }
+        var b = batch ?? TransferActivity(files: [], series: [], peak: 0, startedAt: Date())
+        if batch == nil, let parked = pendingReceipt {
+            b.receipt = parked
+            pendingReceipt = nil
+            pendingReceiptTimeout?.cancel()
+        }
+        for row in current {
+            let s = row.snapshot
+            let file = TransferActivity.File(id: s.id, name: s.name, toMac: s.toMac, totalBytes: s.totalBytes,
+                                             doneBytes: s.doneBytes, state: row.state)
+            if let i = b.files.firstIndex(where: { $0.id == s.id }) { b.files[i] = file } else { b.files.append(file) }
+        }
+        let smooth = TransferSpeedGraph.smoothed(meter.series)
+        b.series = Array(smooth.suffix(60))
+        b.peak = max(b.peak, smooth.max() ?? 0)
+        guard b != batch else { return }
+        batch = b
+        if let batchId {
+            activity.update(batchId) { $0 = .transfer(b) }
+        } else {
+            batchId = activity.record(.transfer(b))
+        }
+    }
+
+    private func endBatch() {
+        defer { batch = nil; batchId = nil }
+        guard var b = batch, let batchId else { return }
+        b.endedAt = Date()
+        // Rows that vanished mid-way (the client went away) did not make it.
+        for i in b.files.indices where b.files[i].state == .running { b.files[i].state = .failed }
+        activity?.update(batchId) { $0 = .transfer(b) }
+    }
+
+    /// A phone share's result belongs to the batch that carried its files; one entry, not two.
+    private func attachToBatch(_ r: TransferReceipt) {
+        guard let activity else { return }
+        if var b = batch, let batchId {
+            b.receipt = b.receipt.map { $0.merged(with: r) } ?? r
+            batch = b
+            activity.update(batchId) { $0 = .transfer(b) }
+            return
+        }
+        // Its rows are still to be polled (they linger 4 s, the idle poll is 1 s): poll now, and
+        // let the batch that opens adopt the result. Only if none does is it recorded alone.
+        pendingReceipt = pendingReceipt.map { $0.merged(with: r) } ?? r
+        pendingReceiptTimeout?.cancel()
+        pendingReceiptTimeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.pendingReceiptWait)
+            guard !Task.isCancelled, let self, let parked = self.pendingReceipt else { return }
+            self.pendingReceipt = nil
+            self.recordAlone(parked)
+        }
+        if client != nil { restart() }
+    }
+
+    private func recordAlone(_ r: TransferReceipt) {
+        guard let activity else { return }
+        let files = r.files.enumerated().map { i, url in
+            TransferActivity.File(id: UInt64(i), name: url.lastPathComponent, toMac: true, totalBytes: 0,
+                                  doneBytes: 0, state: .done)
+        }
+        activity.record(.transfer(TransferActivity(files: files, series: [], peak: 0, startedAt: Date(),
+                                                   endedAt: Date(), receipt: r)))
     }
 
     private static func state(_ s: TransferState) -> Row.State {
@@ -211,8 +301,10 @@ struct TransferActivityView: View {
                 .help("Hide until these transfers finish")
             }
 
-            TransferSpeedGraph(series: monitor.meter.series, capacity: monitor.meter.capacity, palette: palette)
-                .frame(height: 64)
+            if !running.isEmpty || (monitor.meter.series.max() ?? 0) > 1 {
+                TransferSpeedGraph(series: monitor.meter.series, capacity: monitor.meter.capacity, palette: palette)
+                    .frame(height: 64)
+            }
 
             VStack(spacing: 10) {
                 ForEach(monitor.rows.prefix(Self.maxRows)) { row in
@@ -226,7 +318,7 @@ struct TransferActivityView: View {
                 }
             }
             if let receipt, !receipt.files.isEmpty {
-                TransferReceiptActions(receipt: receipt, monitor: monitor, palette: palette)
+                TransferReceiptActions(receipt: receipt, palette: palette) { monitor.close() }
             }
         }
         .padding(16)
@@ -244,7 +336,11 @@ struct TransferActivityView: View {
 
     private func subtitle(_ running: [TransferSnapshot]) -> String {
         if running.isEmpty, let receipt = monitor.receipt, !receipt.detailIsName { return receipt.detail }
-        guard !running.isEmpty else { return "Peak \(TransferRateMeter.formatRate(TransferSpeedGraph.smoothed(monitor.meter.series).max() ?? 0))" }
+        guard !running.isEmpty else {
+            let peak = TransferSpeedGraph.smoothed(monitor.meter.series).max() ?? 0
+            let n = monitor.rows.count
+            return peak > 1 ? "Peak \(TransferRateMeter.formatRate(peak))" : (n == 1 ? "1 file" : "\(n) files")
+        }
         let done = running.reduce(UInt64(0)) { $0 + $1.doneBytes }
         let total = running.reduce(UInt64(0)) { $0 + $1.totalBytes }
         return "\(TransferRateMeter.formatRate(monitor.meter.currentSpeed)) · "
@@ -462,7 +558,7 @@ struct TransferPillView: View {
             }
             if let receipt {
                 if !receipt.files.isEmpty {
-                    TransferReceiptActions(receipt: receipt, monitor: monitor, palette: palette)
+                    TransferReceiptActions(receipt: receipt, palette: palette) { monitor.close() }
                 }
             } else {
                 GeometryReader { geo in
@@ -517,32 +613,51 @@ struct TransferPillView: View {
     }
 }
 
-/// Open / Show in Finder / Copy for files the phone just sent.
+/// Open / Show in Finder / Copy for files the phone sent (the pill and the Activity tab).
 struct TransferReceiptActions: View {
     let receipt: TransferReceipt
-    @ObservedObject var monitor: TransferMonitor
     let palette: PixelPalette
-    @State private var copied = false
+    /// After Open (the pill hides itself then).
+    var onOpened: () -> Void = {}
+    @State private var note: String?
 
     var body: some View {
         HStack(spacing: 6) {
             if receipt.canOpen {
                 action("Open", primary: true) {
-                    receipt.files.forEach { NSWorkspace.shared.open($0) }
-                    monitor.close()
+                    guard let files = present() else { return }
+                    files.forEach { NSWorkspace.shared.open($0) }
+                    onOpened()
                 }
             }
             action("Show in Finder", primary: !receipt.canOpen) {
-                NSWorkspace.shared.activateFileViewerSelecting(receipt.files)
+                guard let files = present() else { return }
+                NSWorkspace.shared.activateFileViewerSelecting(files)
             }
-            action(copied ? "Copied" : "Copy", primary: false) {
+            action(note == "Copied" ? "Copied" : "Copy", primary: false) {
+                guard let files = present() else { return }
                 let pb = NSPasteboard.general
                 pb.clearContents()
-                pb.writeObjects(receipt.files.map { $0 as NSURL })
-                copied = true
+                pb.writeObjects(files.map { $0 as NSURL })
+                note = "Copied"
+            }
+            if let note, note != "Copied" {
+                Text(note)
+                    .font(PixelTypography.labelSmall)
+                    .foregroundStyle(palette.onSurfaceVariant)
             }
             Spacer(minLength: 0)
         }
+    }
+
+    /// The received files still where they were saved; `nil` (with a note) once all are gone.
+    private func present() -> [URL]? {
+        let files = receipt.files.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !files.isEmpty else {
+            note = "Moved or deleted"
+            return nil
+        }
+        return files
     }
 
     private func action(_ title: String, primary: Bool, run: @escaping () -> Void) -> some View {

@@ -30,6 +30,8 @@ final class AppEnvironment: ObservableObject {
     /// The phone's flashlight while no camera preview holds the lens (Mirror tab Torch tile).
     let flashlight: PhoneFlashlightController
     let theme: PixelThemeStore
+    /// The Activity tab's feed. Not forwarded into `objectWillChange`: only that tab observes it.
+    let activity: ActivityStore
     /// Menu bar shortcuts to the Workspace (section, Focus Search, shortcut recording).
     let commands = WorkspaceCommands()
 
@@ -61,7 +63,8 @@ final class AppEnvironment: ObservableObject {
          appCatalog: AppCatalogStore,
          fileBrowser: FileBrowserStore,
          flashlight: PhoneFlashlightController,
-         theme: PixelThemeStore) {
+         theme: PixelThemeStore,
+         activity: ActivityStore) {
         self.tunnel = tunnel
         self.pairing = pairing
         self.lanDiscovery = lanDiscovery
@@ -82,6 +85,7 @@ final class AppEnvironment: ObservableObject {
         self.fileBrowser = fileBrowser
         self.flashlight = flashlight
         self.theme = theme
+        self.activity = activity
 
         fileBrowserCancellable = fileBrowser.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()

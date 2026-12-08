@@ -238,6 +238,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     case showFiles = "nav.files"
     case showApps = "nav.apps"
     case showAlerts = "nav.alerts"
+    case showActivity = "nav.activity"
     case showMirror = "nav.mirror"
     case showSettings = "nav.settings"
     case openSettings = "nav.preferences"
@@ -297,7 +298,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
 
     public var scope: ShortcutScope {
         switch self {
-        case .showHome, .showFiles, .showApps, .showAlerts, .showMirror, .showSettings, .openSettings,
+        case .showHome, .showFiles, .showApps, .showAlerts, .showActivity, .showMirror, .showSettings, .openSettings,
              .focusSearch, .toggleWorkspace, .refreshView:
             return .appNavigation
         case .toggleMirror, .toggleCamera, .toggleCameraRecording, .togglePcMode, .toggleClipboardSync, .toggleMount,
@@ -320,6 +321,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showFiles: return "Go to Files"
         case .showApps: return "Go to Apps"
         case .showAlerts: return "Go to Alerts"
+        case .showActivity: return "Go to Activity"
         case .showMirror: return "Go to Mirror & Camera"
         case .showSettings: return "Go to Settings"
         case .openSettings: return "Open Settings"
@@ -377,6 +379,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showFiles: return "folder"
         case .showApps: return "apps"
         case .showAlerts: return "notifications"
+        case .showActivity: return "history"
         case .showMirror: return "photo_camera"
         case .showSettings: return "settings"
         case .openSettings: return "tune"
@@ -424,6 +427,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         switch self {
         case .showFiles: return ["storage", "tab"]
         case .showAlerts: return ["notifications", "tab"]
+        case .showActivity: return ["history", "transfers", "handoff", "screenshots", "tab"]
         case .showHome, .showApps, .showMirror, .showSettings: return ["tab"]
         case .openSettings: return ["preferences"]
         case .toggleWorkspace: return ["window", "open"]
@@ -491,13 +495,14 @@ public enum ShortcutDefaults {
 
     /// Shipped bindings. Actions missing here start unassigned.
     public static let combos: [ShortcutAction: KeyCombo] = [
-        // ⌘1–⌘6 follow the navigation pill's order.
+        // ⌘1–⌘6 follow the original navigation pill order; Activity came later (⌘7).
         .showHome: KeyCombo(KeyCode.digits[0], cmd),
         .showFiles: KeyCombo(KeyCode.digits[1], cmd),
         .showApps: KeyCombo(KeyCode.digits[2], cmd),
         .showAlerts: KeyCombo(KeyCode.digits[3], cmd),
         .showMirror: KeyCombo(KeyCode.digits[4], cmd),
         .showSettings: KeyCombo(KeyCode.digits[5], cmd),
+        .showActivity: KeyCombo(KeyCode.digits[6], cmd),
         .openSettings: KeyCombo(KeyCode.comma, cmd),
         .focusSearch: KeyCombo(KeyCode.f, cmd),
         .refreshView: KeyCombo(KeyCode.r, cmd),

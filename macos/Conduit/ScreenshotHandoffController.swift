@@ -24,6 +24,8 @@ final class ScreenshotHandoffController {
     }
 
     var onChange: (() -> Void)?
+    /// The Activity tab's feed (memory only; the preview JPEG is the row's thumbnail).
+    weak var activity: ActivityStore?
     /// The preview on screen (or `nil`), so the transfer pill can step out of its way.
     var onPreviewChange: ((NSWindow?) -> Void)?
 
@@ -119,6 +121,7 @@ final class ScreenshotHandoffController {
         case .screenshot(let screenshot):
             // An in-flight push can arrive after the toggle turns off; never show it then.
             guard enabled else { return }
+            activity?.record(.screenshot(screenshot, status: nil))
             closePanel()
             guard let image = NSImage(data: screenshot.previewJpeg) else { return }
             let preview = ScreenshotPreviewPanel(screenshot: screenshot, image: image)
@@ -218,6 +221,40 @@ final class ScreenshotHandoffController {
                 preview.showStatus("Could not save image")
                 preview.setBusy(false)
             }
+        }
+    }
+
+    // MARK: From the Activity tab
+
+    /// Copies a screenshot that may no longer be previewed. Returns a short status line.
+    func copyFromHistory(_ screenshot: ScreenshotInfo) async -> String {
+        guard let client else { return "Phone not connected" }
+        guard screenshot.sizeBytes <= UInt64(Self.maxImageBytes) else { return "Image is too large to copy" }
+        let limit = Self.maxImageBytes
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try await client.vfsReadFile(remotePath: screenshot.vfsPath, maxBytes: limit)
+            }.value
+            return clipboard.copyImageToPasteboard(mime: screenshot.mime, bytes: data) ? "Copied" : "Could not copy image"
+        } catch {
+            return "Could not copy image"
+        }
+    }
+
+    /// Saves a screenshot to the Desktop and reveals it. Returns a short status line.
+    func saveFromHistory(_ screenshot: ScreenshotInfo) async -> String {
+        guard let client else { return "Phone not connected" }
+        guard let destination = Self.desktopDestination(for: screenshot.name, mime: screenshot.mime) else {
+            return "Desktop folder unavailable"
+        }
+        do {
+            _ = try await Task.detached(priority: .userInitiated) {
+                try await client.vfsDownloadFile(remotePath: screenshot.vfsPath, localPath: destination.path)
+            }.value
+            NSWorkspace.shared.activateFileViewerSelecting([destination])
+            return "Saved to Desktop"
+        } catch {
+            return "Could not save image"
         }
     }
 

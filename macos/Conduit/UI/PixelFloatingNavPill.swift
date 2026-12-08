@@ -1,7 +1,7 @@
 import ConduitHelpers
 import SwiftUI
 
-/// Layout constants shared by the six Workspace screens so content clears the floating pill.
+/// Layout constants shared by the Workspace screens so content clears the floating pill.
 enum PixelLayout {
     /// Bottom inset that keeps cards, lists and FABs clear of the floating navigation pill
     /// (18pt margin + 56pt capsule + breathing room).

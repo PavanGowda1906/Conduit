@@ -15,6 +15,8 @@ final class HandoffController: ObservableObject {
     /// Received files are shown by the transfer pill (which already tracks their progress)
     /// instead of a second toast; set by the app delegate.
     var onFilesReceived: ((TransferReceipt) -> Void)?
+    /// The Activity tab's feed (memory only). File shares reach it through the transfer pill.
+    weak var activity: ActivityStore?
 
     private let clipboard: ClipboardController
     private var client: ConduitClient?
@@ -69,14 +71,17 @@ final class HandoffController: ObservableObject {
         switch update {
         case .url(_, let url):
             guard let p = HandoffPlanner.present(.url(url)), let link = p.url else { return }
+            activity?.record(.link(link, incoming: true))
             showLink(p, url: link)
         case .text(_, let text):
             guard let p = HandoffPlanner.present(.text(text)) else { return }
+            activity?.record(.text(text, incoming: true))
             showText(p, text: text)
         case .clipboard(_, let text):
             guard let p = HandoffPlanner.present(.clipboard(text)) else { return }
             // The user tapped "Send clipboard" on the phone, so apply it immediately.
             let copied = clipboard.writeHandoffText(text, status: "Copied from phone")
+            activity?.record(.clipboard(characters: text.count, copied: copied))
             let toast = makeToast(icon: "content_paste", title: copied ? p.title : "Clipboard not copied", detail: p.detail)
             toast.setButtons([])
             toast.show(autoDismiss: 4)
@@ -181,6 +186,7 @@ final class HandoffController: ObservableObject {
                 try await client.handoffOpenUrl(url: url.absoluteString)
             }.value
             setStatus("Link sent. Tap the notification on your phone to open it")
+            activity?.record(.link(url, incoming: false))
             return true
         } catch {
             setStatus(Self.message(for: error))

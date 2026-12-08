@@ -12,6 +12,7 @@ struct WorkspaceView: View {
         case files = "Files"
         case apps = "Apps"
         case alerts = "Alerts"
+        case activity = "Activity"
         case mirror = "Mirror & Camera"
         case settings = "Settings"
 
@@ -23,6 +24,7 @@ struct WorkspaceView: View {
             case .files: return "folder"
             case .apps: return "apps"
             case .alerts: return "notifications"
+            case .activity: return "history"
             case .mirror: return "photo_camera"
             case .settings: return "settings"
             }
@@ -106,6 +108,8 @@ struct WorkspaceView: View {
             AppsView()
         case .alerts:
             AlertsView()
+        case .activity:
+            ActivityView(store: env.activity)
         case .mirror:
             MirrorCameraView()
         case .settings:

@@ -74,7 +74,7 @@ import Testing
     @Test func appDefaultsFollowTheSpec() {
         let expected: [(ShortcutAction, String)] = [
             (.showHome, "⌘1"), (.showFiles, "⌘2"), (.showApps, "⌘3"), (.showAlerts, "⌘4"),
-            (.showMirror, "⌘5"), (.showSettings, "⌘6"), (.openSettings, "⌘,"), (.focusSearch, "⌘F"),
+            (.showMirror, "⌘5"), (.showSettings, "⌘6"), (.showActivity, "⌘7"), (.openSettings, "⌘,"), (.focusSearch, "⌘F"),
             (.refreshView, "⌘R"), (.toggleMirror, "⌘M"),
         ]
         for (action, display) in expected {
