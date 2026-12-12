@@ -25,6 +25,7 @@
 		143209052DF969BDF1B8385E /* WorkspaceCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 463E84115AB4841BBF25512D /* WorkspaceCommands.swift */; };
 		19FAD577D84C73A5CD890FC1 /* LifecycleGates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40274B510180F375187437FF /* LifecycleGates.swift */; };
 		1B2968063B8203F22BA6822B /* PhoneAppActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5404CAB9E2ADBCE4434352CA /* PhoneAppActions.swift */; };
+		1B41189464EF60038432164E /* LanEndpointHelpers+Upstream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88325E9D58698B436EDD0DF8 /* LanEndpointHelpers+Upstream.swift */; };
 		1D87F00E35ED9C08C29895C5 /* TransferRateMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B840B2494B5E5F06E5D5A23F /* TransferRateMeter.swift */; };
 		1DB1404B4C185F937884FAD3 /* PhoneAppCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1376F45863056ACAE8E54DC6 /* PhoneAppCommands.swift */; };
 		271E144FD6BFB3B9A3ADD147 /* NetFS.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7D959FFEE708902EF842A03 /* NetFS.framework */; };
@@ -241,6 +242,7 @@
 		839D89C75A612B17E0B1DF38 /* WirelessScrcpyHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WirelessScrcpyHelpers.swift; sourceTree = "<group>"; };
 		85E6058DD91F4D8E4A74A2B0 /* WorkspaceWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWindowController.swift; sourceTree = "<group>"; };
 		881C0C9F92A08F67194D3355 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		88325E9D58698B436EDD0DF8 /* LanEndpointHelpers+Upstream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LanEndpointHelpers+Upstream.swift"; sourceTree = "<group>"; };
 		885C6D6609867185A917BCF4 /* PixelTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelTypography.swift; sourceTree = "<group>"; };
 		887497CE0EC3EBD3C19CA21A /* HandoffController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffController.swift; sourceTree = "<group>"; };
 		8A54776F5A41E505503BB6E9 /* PixelThemeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelThemeStore.swift; sourceTree = "<group>"; };
@@ -394,6 +396,7 @@
 				4154C3FF2898534D2C761D13 /* HotkeyBindings.swift */,
 				CD7980C2E7CF1A1C2CAEF148 /* KeyboardShortcuts.swift */,
 				B8DD4A4FCA6D63DCA2021425 /* LanEndpointHelpers.swift */,
+				88325E9D58698B436EDD0DF8 /* LanEndpointHelpers+Upstream.swift */,
 				40274B510180F375187437FF /* LifecycleGates.swift */,
 				51C892D7052F1EB53E6EA0A5 /* MotionMath.swift */,
 				67F0858D90B6D731BD3697AF /* MountFailure.swift */,
@@ -825,6 +828,7 @@
 				8BBAD31E566A01B599DD5F5E /* HandoffHelpers.swift in Sources */,
 				DBFC69F17BB69302CEBC21AB /* HotkeyBindings.swift in Sources */,
 				11947B512B65C69437BCA8AE /* KeyboardShortcuts.swift in Sources */,
+				1B41189464EF60038432164E /* LanEndpointHelpers+Upstream.swift in Sources */,
 				4BC4F2FAD4568334D2F87B8B /* LanEndpointHelpers.swift in Sources */,
 				19FAD577D84C73A5CD890FC1 /* LifecycleGates.swift in Sources */,
 				63952632181BAC87A721993A /* MotionMath.swift in Sources */,

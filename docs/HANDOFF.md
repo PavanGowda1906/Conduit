@@ -1019,6 +1019,27 @@ launch (`backgroundtaskmanagementd` `registerLaunchItem`; `sfltool dumpbtm`: typ
 `-PconduitVersionCode=<yyyymmddNN>` to install over a release build (versionCode 1 is refused as a downgrade). Still manual and unavoidable: the one-time "Allow USB debugging" prompt on
 the phone, Notification access / All Files Access (Android Restricted Settings), and macOS Local Network approval.
 
+### 10.7c Phone behind a router (2026-12-12)
+
+Layout: the phone Ethernet-tethers a home router (USB-C gigabit adapter with PD pass-through) and the Mac sits
+on that router's LAN. The phone is then hop 2 from the Mac, its tether address changes every tethering session
+(seen `10.19.52.32`, then `10.95.222.90` after a reboot), Bonjour cannot cross the router's NAT and the Mac's
+gateway is the router, so no existing candidate reaches it.
+
+| Piece | Where | What it does |
+|---|---|---|
+| Setting | Settings › Find Phone Behind a Router, `DefaultsKey.findPhoneBehindRouter` (default **off**) | Opt-in: on other networks hop 2 is somebody else's router |
+| Probe | `LanHostInspector.upstreamHopIPv4` | One unprivileged ICMP datagram echo, TTL 2, toward TEST-NET-1 `192.0.2.1` (never routed, so nothing leaves the local path); the matching Time Exceeded's source, if RFC 1918 and not the Mac's own gateway (`LanEndpointHelpers+Upstream.swift`) |
+| When | `LanDiscoveryController.probeUpstreamHop` | On pairing load, tunnel drop, USB detach, 2 s after a path change, and every 15 s while disconnected; never on the phone's own hotspot (`macIsOnPhoneHotspot`) |
+| F-19 | `appendingUpstreamHop` after `dialableCandidates` | The hop is appended after the on-subnet candidates only while the Mac's default gateway is the one it was found behind; a gateway change drops it |
+
+Not done: a Tailscale fallback. The phone's F-08 guard closes peers that arrive on `tun*` before the handshake, and
+Tailscale Mac to phone only goes via DERP here (the router's WAN is private, so UPnP maps nothing).
+
+Live (2026-12-12, Release in `/Applications`): Mac on the router's Wi-Fi `192.168.0.81`, phone tether
+`10.95.222.90`; the app connected `192.168.0.81 -> 10.95.222.90:27777` on its own and held past the 3 s pre-auth
+timeout; Encrypted Wi-Fi mirror with Conduit Input taps. Tests: Swift `LanUpstreamHelpersTests` (6).
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

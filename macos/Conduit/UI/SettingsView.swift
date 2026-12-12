@@ -286,6 +286,17 @@ struct SettingsView: View {
         }
     }
 
+    private var behindRouterSubtitle: String {
+        let lan = env.lanDiscovery
+        guard lan.findPhoneBehindRouter else {
+            return "For a phone that tethers your router (Ethernet or USB). Leave off on networks you don't own"
+        }
+        if let hop = lan.upstreamHopHost {
+            return "Phone found one hop past the router at \(hop)"
+        }
+        return "Looking one hop past this Mac's router…"
+    }
+
     private var connectionModeSubtitle: String {
         switch env.tunnel.transportMode {
         case .auto: return "USB when plugged in, otherwise encrypted Wi-Fi"
@@ -512,6 +523,16 @@ struct SettingsView: View {
                     isOn: Binding(
                         get: { env.autoConnect.autoPairOverUsb },
                         set: { env.autoConnect.setAutoPairOverUsb($0) }
+                    )
+                )
+                preferenceRow(
+                    "Find Phone Behind a Router",
+                    subtitle: behindRouterSubtitle,
+                    icon: "router",
+                    position: .middle,
+                    isOn: Binding(
+                        get: { env.lanDiscovery.findPhoneBehindRouter },
+                        set: { env.lanDiscovery.setFindPhoneBehindRouter($0) }
                     )
                 )
                 preferenceRow(

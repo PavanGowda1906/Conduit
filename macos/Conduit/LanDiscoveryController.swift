@@ -163,6 +163,81 @@ enum LanHostInspector {
 
         return nil
     }
+
+    /// This Mac's IPv4 default router, whatever interface carries it.
+    static func defaultGatewayIPv4() -> String? {
+        guard let store = SCDynamicStoreCreate(nil, "com.conduit.mac.gateway" as CFString, nil, nil),
+              let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
+        else {
+            return nil
+        }
+        return global["Router"] as? String
+    }
+
+    /// The device one hop past this Mac's router: the phone, when it tethers that router.
+    ///
+    /// Sends one ICMP echo with TTL 2 toward TEST-NET-1 (never routed on the internet) from an
+    /// unprivileged ICMP datagram socket and returns the source of the matching Time Exceeded,
+    /// when it is usable (RFC 1918 and not this Mac's own gateway). Blocks up to `timeout`;
+    /// never call it on the main actor.
+    static func upstreamHopIPv4(timeout: TimeInterval = 1.0) -> String? {
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var ttl = LanEndpointHelpers.upstreamProbeTTL
+        guard setsockopt(fd, IPPROTO_IP, IP_TTL, &ttl, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            return nil
+        }
+        var slice = timeval(tv_sec: 0, tv_usec: 200_000)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &slice, socklen_t(MemoryLayout<timeval>.size))
+
+        let identifier = UInt16.random(in: 1...UInt16.max)
+        let sequence: UInt16 = 1
+        let packet = LanEndpointHelpers.icmpEchoRequest(identifier: identifier, sequence: sequence)
+
+        var dst = sockaddr_in()
+        dst.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        dst.sin_family = sa_family_t(AF_INET)
+        guard inet_pton(AF_INET, LanEndpointHelpers.upstreamProbeTarget, &dst.sin_addr) == 1 else { return nil }
+        let sent = packet.withUnsafeBytes { bytes in
+            withUnsafePointer(to: &dst) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    sendto(fd, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+        guard sent == packet.count else { return nil }
+
+        let deadline = Date().addingTimeInterval(timeout)
+        var buffer = [UInt8](repeating: 0, count: 1500)
+        while Date() < deadline {
+            var from = sockaddr_in()
+            var fromLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let received = buffer.withUnsafeMutableBytes { bytes in
+                withUnsafeMutablePointer(to: &from) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        recvfrom(fd, bytes.baseAddress, bytes.count, 0, $0, &fromLen)
+                    }
+                }
+            }
+            if received < 0 {
+                if errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR { continue }
+                return nil
+            }
+            guard LanEndpointHelpers.isTimeExceededReply(
+                Array(buffer[0..<received]), identifier: identifier, sequence: sequence
+            ) else {
+                continue
+            }
+            var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &from.sin_addr, &text, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+            let len = text.firstIndex(of: 0) ?? text.count
+            let hop = String(decoding: text[..<len].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            return LanEndpointHelpers.usableUpstreamHop(hop, defaultGateway: defaultGatewayIPv4())
+        }
+        return nil
+    }
 }
 
 /// Resolves a single `_conduit._tcp` service using Darwin `dnssd` (`DNSServiceResolve` +
@@ -435,6 +510,9 @@ private final class DnssdServiceResolver: @unchecked Sendable {
 ///    over USB), kept after the cable is pulled so failover has somewhere to go without mDNS
 /// 3. Persisted last-known private IPv4 (learned during pairing or previous LAN session)
 /// 4. Current macOS Wi-Fi default gateway IPv4 (Android Mobile Hotspot), only when paired.
+/// 5. Opt-in: the phone one hop past this Mac's router (the phone tethers that router), found by a
+///    TTL-2 ICMP probe toward TEST-NET-1 and probed again while disconnected, since its tether
+///    address changes every tethering session. Used only behind the router it was found through.
 /// Every candidate still has to pass the paired handshake before it carries anything.
 @MainActor
 final class LanDiscoveryController: ObservableObject {
@@ -443,6 +521,19 @@ final class LanDiscoveryController: ObservableObject {
     @Published private(set) var lastDiscoveryError: String?
     /// The phone's last `sys.lan` answer; nil until asked, or for a phone that predates it.
     @Published private(set) var phoneLan: PhoneLanStatus?
+    /// Opt-in: look for the phone one hop past this Mac's router. Off by default: on other
+    /// networks the second hop is somebody else's router.
+    @Published private(set) var findPhoneBehindRouter: Bool
+    /// The phone's address one hop past the router, once found; dropped when the Mac's default
+    /// gateway changes (a different network), kept when a probe simply gets no answer.
+    @Published private(set) var upstreamHopHost: String?
+    /// The Mac's default gateway when `upstreamHopHost` was found.
+    private var upstreamHopGateway: String?
+    /// How often the second hop is probed again while the tunnel is down.
+    private static let upstreamProbeInterval: Duration = .seconds(15)
+    private var upstreamProbeTask: Task<Void, Never>?
+    private var upstreamProbeInFlight = false
+    private var tunnelActive = false
 
     var onChange: (() -> Void)?
 
@@ -479,17 +570,84 @@ final class LanDiscoveryController: ObservableObject {
 
     init(tunnel: TunnelModel) {
         self.tunnel = tunnel
+        self.findPhoneBehindRouter = UserDefaults.standard.bool(forKey: DefaultsKey.findPhoneBehindRouter.rawValue)
     }
 
     func start() {
         startPathMonitorIfNeeded()
         refreshMetadataAndPush()
+        startUpstreamProbeLoopIfNeeded()
     }
 
     func stop() {
         stopBrowser()
         pathMonitor?.cancel()
         pathMonitor = nil
+        upstreamProbeTask?.cancel()
+        upstreamProbeTask = nil
+    }
+
+    // MARK: Phone behind this Mac's router
+
+    func setFindPhoneBehindRouter(_ enabled: Bool) {
+        guard enabled != findPhoneBehindRouter else { return }
+        findPhoneBehindRouter = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.findPhoneBehindRouter.rawValue)
+        if enabled {
+            startUpstreamProbeLoopIfNeeded()
+            probeUpstreamHop()
+        } else {
+            upstreamProbeTask?.cancel()
+            upstreamProbeTask = nil
+            upstreamHopHost = nil
+            upstreamHopGateway = nil
+            pushCurrentCandidates()
+        }
+    }
+
+    /// Probes again every `upstreamProbeInterval` while enabled and disconnected: the phone's
+    /// tether address changes whenever it tethers again, while this Mac's own network does not.
+    private func startUpstreamProbeLoopIfNeeded() {
+        guard findPhoneBehindRouter, upstreamProbeTask == nil else { return }
+        upstreamProbeTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if !self.tunnelActive {
+                    self.probeUpstreamHop()
+                }
+                try? await Task.sleep(for: Self.upstreamProbeInterval)
+            }
+        }
+    }
+
+    /// One TTL-2 probe off the main actor. Never on the phone's own hotspot: there hop 1 is the
+    /// phone and hop 2 is the carrier's network.
+    private func probeUpstreamHop() {
+        guard findPhoneBehindRouter, pairedPeerId != nil, !upstreamProbeInFlight, !macIsOnPhoneHotspot else {
+            return
+        }
+        upstreamProbeInFlight = true
+        Task.detached(priority: .utility) { [weak self] in
+            let gateway = LanHostInspector.defaultGatewayIPv4()
+            let hop = LanHostInspector.upstreamHopIPv4()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.upstreamProbeInFlight = false
+                // No answer (phone rebooting, cable out) keeps the last address on this network.
+                guard self.findPhoneBehindRouter, let hop else { return }
+                guard hop != self.upstreamHopHost || gateway != self.upstreamHopGateway else { return }
+                self.upstreamHopHost = hop
+                self.upstreamHopGateway = gateway
+                self.pushCurrentCandidates()
+            }
+        }
+    }
+
+    /// The Mac's default gateway changed: a hop found behind another router is not dialed.
+    private func dropUpstreamHopIfGatewayChanged(_ gateway: String?) {
+        guard upstreamHopHost != nil, gateway != upstreamHopGateway else { return }
+        upstreamHopHost = nil
+        upstreamHopGateway = nil
     }
 
     func updatePairing(peerId: String?, lastKnownHost: String?) {
@@ -509,6 +667,7 @@ final class LanDiscoveryController: ObservableObject {
             restartBrowser()
         }
         refreshGatewayAndPush()
+        probeUpstreamHop()
     }
 
     /// Called the instant QR / code pairing succeeds: seeds `remoteHost` as the last-known peer,
@@ -543,9 +702,12 @@ final class LanDiscoveryController: ObservableObject {
     /// Asks `sys.lan` as soon as the tunnel is up (normally over USB), then every 30 s while it
     /// stays up. The last answer is kept when the tunnel drops: that is when failover needs it.
     func connectionChanged(active: Bool) {
+        tunnelActive = active
         guard active else {
             lanStatusTask?.cancel()
             lanStatusTask = nil
+            // The phone may have tethered again with a new address: look right away.
+            probeUpstreamHop()
             return
         }
         guard lanStatusTask == nil, client != nil else { return }
@@ -609,6 +771,7 @@ final class LanDiscoveryController: ObservableObject {
         guard pairedPeerId != nil else { return }
         LanHostInspector.invalidateWifiInterfaceNames()
         refreshGatewayAndPush()
+        probeUpstreamHop()
     }
 
     private func refreshGatewayAndPush() {
@@ -627,9 +790,11 @@ final class LanDiscoveryController: ObservableObject {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] _ in
             let gateway = LanHostInspector.wifiDefaultGatewayIPv4()
+            let defaultGateway = LanHostInspector.defaultGatewayIPv4()
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.wifiGatewayHost = gateway
+                self.dropUpstreamHopIfGatewayChanged(defaultGateway)
                 self.tunnel.networkPathChanged()
                 if self.pairedPeerId != nil {
                     self.pushCurrentCandidates()
@@ -640,6 +805,7 @@ final class LanDiscoveryController: ObservableObject {
                         try? await Task.sleep(for: .seconds(2))
                         guard !Task.isCancelled else { return }
                         self?.refreshGatewayAndPush()
+                        self?.probeUpstreamHop()
                     }
                 }
             }
@@ -773,7 +939,11 @@ final class LanDiscoveryController: ObservableObject {
         // old hotspot, an unplugged USB tether) now belongs to some other device. The gateway
         // (kept by `buildCandidates`) is always on one.
         let routable = LanEndpointHelpers.dialableCandidates(candidates, subnets: LanHostInspector.localSubnets())
-        let ffiEndpoints = routable.map { LanEndpoint(host: $0.host, port: $0.port) }
+        // The phone one hop past this Mac's router (opt-in): found on this network now, behind
+        // the router the Mac still uses, so it is not a remembered off-subnet address (F-19).
+        let hop = (pairedPeerId != nil && findPhoneBehindRouter) ? upstreamHopHost : nil
+        let dialList = LanEndpointHelpers.appendingUpstreamHop(routable, hop: hop)
+        let ffiEndpoints = dialList.map { LanEndpoint(host: $0.host, port: $0.port) }
         tunnel.setLanEndpoints(ffiEndpoints)
         onChange?()
     }

@@ -13,6 +13,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case autoPairOverUsb = "conduit.pairing.autoPairOverUsb"
     /// Set once the first launch made its Open at Login decision (`LoginItemPolicy`).
     case loginItemDecided = "conduit.loginItem.decided"
+    /// Look for the phone one hop past this Mac's router, when the phone tethers it (default off).
+    case findPhoneBehindRouter = "conduit.lan.findPhoneBehindRouter"
     // Wireless scrcpy
     case wirelessArmedSerialNo = "conduit.wirelessScrcpy.armedSerialNo"
     case wirelessArmedPort = "conduit.wirelessScrcpy.armedPort"
