@@ -1014,8 +1014,8 @@ service after `adb install -r`; a phone reboot with Conduit quit on the Mac brou
 hotspot took 27 s (empty endpoint list); `LanDiscoveryController` now re-reads the gateway and subnets on USB
 detach and 2 s after every path change, and the repro (Wi-Fi rejoin, USB dropped 41 ms after DHCP) then failed
 over in 0.98 s. BadProof self-heal: phone re-keyed by a throwaway pairing -> Mac re-paired 1.3 s after
-`authRejected`, phone setup 3/3 verified, back on USB 3.4 s later. Not yet verified: the login item from an
-`/Applications` install. Local APKs need
+`authRejected`, phone setup 3/3 verified, back on USB 3.4 s later. Login item: a Release build installed to `/Applications` registered itself on first
+launch (`backgroundtaskmanagementd` `registerLaunchItem`; `sfltool dumpbtm`: type app, enabled, allowed). Local APKs need
 `-PconduitVersionCode=<yyyymmddNN>` to install over a release build (versionCode 1 is refused as a downgrade). Still manual and unavoidable: the one-time "Allow USB debugging" prompt on
 the phone, Notification access / All Files Access (Android Restricted Settings), and macOS Local Network approval.
 
@@ -1080,8 +1080,8 @@ phone keeps one control session).
 
 ## 12. Exact next steps, in order
 
-0a. **Zero-touch connection (10.7b):** still to check live: the login item from an `/Applications` install (ship a
-   build first). Record OEM findings in `V2437-OriginOS6.md`.
+0a. **Zero-touch connection (10.7b):** verified live (commit `5745afe`). What stays manual is OS consent only:
+   "Allow USB debugging" on the phone and macOS Local Network approval (once per signing identity).
 
 0. **After the audit sweep (10.7a):** install the new optimized APK on the V2437, run the Release probes
    (`perf-baseline.sh mini`, `rtt_probe` replug/failover) and the on-device checks listed in
