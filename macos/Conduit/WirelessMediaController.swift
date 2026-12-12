@@ -432,15 +432,19 @@ final class WirelessMediaController: ObservableObject {
 
     func send(_ event: WirelessInputEvent) {
         guard kind == .mirror, phase == .streaming, let client else { return }
-        guard inputAvailable else {
-            return setStatus("View-only: enable Conduit Input in Accessibility settings on the phone to control it")
-        }
+        // Sent even while the stream is view-only: the phone reports Conduit Input only when the
+        // stream starts, and it may have been turned on since. The phone answers 503 while it is
+        // still off, so the gesture itself tells which it is (the view-only pill already says so).
         Task { [weak self] in
             do {
                 try await client.sendWirelessInput(event: event)
+                guard let self, !self.inputAvailable else { return }
+                self.inputAvailable = true
+                self.window?.refresh()
             } catch ConduitError.Remote(let status) where status == 503 {
-                self?.inputAvailable = false
-                self?.window?.refresh()
+                guard let self, self.inputAvailable else { return }
+                self.inputAvailable = false
+                self.window?.refresh()
             } catch {
                 // A dropped gesture is not worth an error banner.
             }

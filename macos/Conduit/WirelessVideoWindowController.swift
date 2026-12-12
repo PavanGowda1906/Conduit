@@ -385,13 +385,20 @@ private struct WirelessStatusPill: View {
                     pill(icon: controller.phase == .awaitingConsent ? "smartphone" : "hourglass_empty",
                          text: controller.statusLine ?? "Connecting…", error: false)
                 case .streaming:
-                    pill(icon: "lock", text: streamingLine, error: false)
-                    if model.kind == .mirror && !controller.inputAvailable {
-                        pill(icon: "visibility",
-                             text: "View-Only — enable Conduit Input Accessibility on phone to control",
-                             error: false)
+                    // Fades with the toolbar when the pointer rests, so it never sits on the phone's
+                    // screen; hovering brings both back. Errors above stay put.
+                    VStack(spacing: 8) {
+                        pill(icon: "lock", text: streamingLine, error: false)
+                        if model.kind == .mirror && !controller.inputAvailable {
+                            pill(icon: "visibility",
+                                 text: "View-only: turn on Conduit Input on the phone, then tap",
+                                 error: false)
+                        }
+                        if let s = controller.statusLine { pill(icon: "info", text: s, error: false) }
                     }
-                    if let s = controller.statusLine { pill(icon: "info", text: s, error: false) }
+                    .opacity(model.controlsVisible ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .animation(PixelMotion.defaultSpatial, value: model.controlsVisible)
                 case .idle:
                     EmptyView()
                 }
@@ -497,6 +504,7 @@ private struct WirelessToolbar: View {
         }
         .buttonStyle(PixelTactileButtonStyle())
         .help(help)
-        .disabled(model.kind == .mirror && !controller.inputAvailable)
+        // Never disabled for a view-only mirror: a press is how the Mac learns that Conduit Input
+        // was turned on after the stream started (`WirelessMediaController.send`).
     }
 }
