@@ -40,7 +40,7 @@ Android compile/target SDK 35, min SDK 29, real device Android 16 (SDK 36) / Ori
   notification text, OTPs, clipboard data, file contents, session keys or Keychain payloads. Wipe secret buffers.
 - **Network binding:** Mac listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1`. The phone binds
   `127.0.0.1:27777`, or `*:27777` only with Wireless Mode on and a pairing present, behind `LanAccessGuard` and
-  v3 mutual auth. The Mac's QR pairing listener binds one chosen LAN interface for at most 120 s. LAN peers must be
+  v3 mutual auth. QR and code pairing turn Wireless Mode on; zero-click USB pairing only if the user never turned it off. The Mac's QR pairing listener binds one chosen LAN interface for at most 120 s. LAN peers must be
   RFC 1918 / link-local / ULA.
 - **ADB isolation:** every device-level adb command uses `-s <serial>` for the paired phone only (USB, `model:`
   present, `pm path com.conduit.companion` succeeds, or `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`). Never plain

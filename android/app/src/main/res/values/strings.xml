@@ -31,6 +31,9 @@
     <string name="desktop_status_pill">Conduit · %1$s</string>
 
 
+    <string name="usb_pair_notice_title">Paired over USB</string>
+    <string name="usb_pair_notice_text">%1$s is now trusted and connects by itself over USB or Wi-Fi.</string>
+    <string name="usb_pair_notice_replaced">%1$s replaced the previous Mac. You can unpair it in Conduit.</string>
     <string name="qr_pair_title">Scan Mac QR to pair</string>
     <string name="qr_pair_scanning">Point camera at Mac QR code…</string>
     <string name="qr_pair_camera_denied">Camera permission is needed to scan QR codes. You can still paste the pairing code below.</string>

@@ -127,6 +127,9 @@ class SecureKeyStore(
     private val encFile = File(dir, ENCRYPTED_FILE_NAME)
     private val legacyFile = File(dir, LEGACY_FILE_NAME)
 
+    /** A pairing is on disk (no Keystore decrypt; safe for boot-time checks). */
+    fun hasStoredCredentials(): Boolean = synchronized(lock) { encFile.isFile || legacyFile.isFile }
+
     fun load(): StoredCredentials? = synchronized(lock) {
         if (encFile.isFile) {
             val creds = try {

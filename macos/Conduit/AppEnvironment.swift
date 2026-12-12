@@ -32,6 +32,8 @@ final class AppEnvironment: ObservableObject {
     let theme: PixelThemeStore
     /// The Activity tab's feed. Not forwarded into `objectWillChange`: only that tab observes it.
     let activity: ActivityStore
+    /// Open at Login and zero-click USB pairing (Settings rows).
+    let autoConnect: AutoConnectController
     /// Menu bar shortcuts to the Workspace (section, Focus Search, shortcut recording).
     let commands = WorkspaceCommands()
 
@@ -43,6 +45,7 @@ final class AppEnvironment: ObservableObject {
     private var handoffCancellable: AnyCancellable?
     private var wirelessCancellable: AnyCancellable?
     private var wirelessScrcpyCancellable: AnyCancellable?
+    private var autoConnectCancellable: AnyCancellable?
 
     init(tunnel: TunnelModel,
          pairing: PairingController,
@@ -64,7 +67,8 @@ final class AppEnvironment: ObservableObject {
          fileBrowser: FileBrowserStore,
          flashlight: PhoneFlashlightController,
          theme: PixelThemeStore,
-         activity: ActivityStore) {
+         activity: ActivityStore,
+         autoConnect: AutoConnectController) {
         self.tunnel = tunnel
         self.pairing = pairing
         self.lanDiscovery = lanDiscovery
@@ -86,6 +90,7 @@ final class AppEnvironment: ObservableObject {
         self.flashlight = flashlight
         self.theme = theme
         self.activity = activity
+        self.autoConnect = autoConnect
 
         fileBrowserCancellable = fileBrowser.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -109,6 +114,9 @@ final class AppEnvironment: ObservableObject {
             self?.objectWillChange.send()
         }
         wirelessScrcpyCancellable = wirelessScrcpy.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        autoConnectCancellable = autoConnect.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         cameraRecording.canRecord = { [weak self] in self?.canRecordCamera ?? false }

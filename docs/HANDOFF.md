@@ -981,6 +981,44 @@ wildcard listener (F-08), per-source pre-auth slots (F-09), latched Wireless scr
 chain pins (scrcpy commit + server SHA-256, action SHAs, Gradle wrapper checksum; F-30, F-31, F-62). Still not
 exercised on the V2437 or in a running Mac app; see the log's Wave 2 summary for the owed checks.
 
+### 10.7b Zero-touch connection (2026-12-12, uncommitted on `opt/audit-sweep`)
+
+Goal from the user: the Mac and phone should connect like Apple devices: no clicks for the handshake, silent in the
+background, nothing to set up. Ground truth before the change (Mac `tunnel` log, 4 days): the problems were
+`connectionRefused` (phone listener loopback-only), `phoneUnreachable`, `localNetworkBlocked` and `usbUnavailable`;
+no `authRejected`. The phone was paired, Wireless Mode on, service foreground at the time of the check.
+
+| Piece | Where | What it does |
+|---|---|---|
+| Zero-click USB pairing ("trust this computer") | `conduit-transport/src/usb_pair.rs`, FFI `pair_over_usb`, `UsbPairing.kt`, `CompanionStateProvider` path `usb_pair`, `PairingSessionManager.startUsbPairing` | The adb-authorized cable is the trust step. Mac: `adb -s <serial> shell content query --uri content://com.conduit.companion.state/usb_pair` -> phone opens a one-shot 30 s loopback `PairingServer` (1 attempt) and answers `uri=conduit://pair?...` (or `error=off|paused|denied|busy`); Mac `adb -s <serial> forward tcp:0 tcp:<port>`, runs the normal pinned P-256 pairing through it (`pairing::pair_at`, the port is not in the transcript), removes the forward. Phone: caller must be UID 0/2000 (checked in code, plus the manifest's DUMP read permission); "turned off" and "paused" refuse; Wireless Mode on; revoke + rebind as F-10; "Paired over USB" notice. Token stays in `Zeroizing` buffers, never logged |
+| When it runs | `ConduitHelpers/AutoConnect.swift` `UsbAutoPairPolicy`, `AutoConnectController.swift` | Unpaired Mac + verified USB phone -> pair. An explicit Unpair is "Forget This Device": the phone on the cable is left alone until it is unplugged and plugged in again. Paired Mac whose key the phone rejects over USB (`AuthFailed` is a refusal in Auto, so it is never masked by the Wi-Fi fallback) -> re-pair. One success per plug, failures back off 5/20/60 s then stop until replug, phone refusals retry after 60 s, an old phone app (no `usb_pair` row) is not asked again that plug, a phone paired < 10 min ago is never re-paired (watcher hand-over). Off: Settings › Pair Automatically over USB |
+| USB watch before pairing | FFI `UsbPhoneWatcher` | Same `track-devices` + `pm path` resolution as the client's watcher, used only while no client exists; also sets `AdbTarget.shared.serial` so code pairing's `adb forward` has `-s`. `PairingController.runAdb` no longer runs plain `adb` when no serial is known (rule 2 gap closed for pairing; `PhoneAppLauncher` still open) |
+| Open at Login | `AutoConnectController` (`SMAppService.mainApp`), `LoginItemPolicy` | First launch of an installed copy (`/Applications`, `~/Applications`) registers once; afterwards only the user's choice counts (Settings › Open at Login, or System Settings). Builds staged by `run-macos.sh` never register |
+| Fresh Wi-Fi on unplug | `LanDiscoveryController.usbDetached`, `TunnelModel.onUsbDetached` | Re-reads the Wi-Fi gateway and local subnets when the cable is pulled and 2 s after every network path change, so a Mac that just joined the phone's hotspot does not fail over with a stale, empty endpoint list |
+| One-time phone setup | `ConduitHelpers/PhoneSetup.swift`, `AutoConnectController.setUpPhone` | After a zero-click USB pairing only: for each of Notification access (`cmd notification allow_listener`), All Files Access (`appops set --uid ... MANAGE_EXTERNAL_STORAGE allow`) and POST_NOTIFICATIONS (`pm grant`), check, grant if missing, read back; Settings shows what still needs the phone. Fixed argv, `-s <serial>` only. A later user revoke stays revoked (not re-run until the next zero-click pairing) |
+| Phone comes back by itself | `BootReceiver.kt` (`BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`) | Starts `CompanionService` (connectedDevice type) for a paired phone not turned off, so Wi-Fi reconnects after a reboot or an app update without opening the app |
+| Wi-Fi without a toggle | `UsbPairing.persist`, `PairingSessionManager.startPairing` | Code pairing turns Wireless Mode on, as QR pairing already did. Zero-click USB pairing turns it on only when nothing was ever stored (`UsbPairing.wirelessAfterPairing`): an explicit Off on the phone sticks |
+| Phone-side Unpair | (no change) | A phone with no key closes the socket before `AUTH_CHALLENGE` (`CompanionService` `secretCache.copyFor` null), so the Mac sees a closed connection, not `authRejected`, and never re-pairs it by itself |
+
+Tests: Rust `usb_pair` (7), `pairing::pair_at_works_through_a_forward_on_another_port`, FFI `usb_pair` (3);
+Swift `UsbAutoPairPolicyTests` (13), `PhoneSetupTests` (5); Android `UsbPairingTest` (6), `SecureKeyStoreTest.hasStoredCredentialsFollowsSaveAndWipe`.
+Gates on 2026-12-12: `cargo test --workspace` 434 passed; `swift test` 337 Swift Testing + XCTest, 0 failures;
+unsigned Debug `xcodebuild` succeeded; Gradle 437 unit tests + `assembleOptimized` (4.3 MB), `ShellContext` count 0.
+
+Live on the V2437 (2026-12-12, details in `V2437-OriginOS6.md`): Unpair, then replug -> paired with no click in
+3.5 s after the cable came back and `active` over USB 3.2 s later; Unpair holds while the phone stays plugged in
+("Forget This Device", added after the first live run re-paired at once); `MY_PACKAGE_REPLACED` restarted the
+service after `adb install -r`; a phone reboot with Conduit quit on the Mac brought `CompanionService` back via
+`BOOT_COMPLETED` ~20 s after boot with no app opened; on the phone's hotspot an unplug reached Wi-Fi `active` in
+1.3 s and a replug moved back to USB 2.4 s after enumeration. The first unplug right after the Mac joined the
+hotspot took 27 s (empty endpoint list); `LanDiscoveryController` now re-reads the gateway and subnets on USB
+detach and 2 s after every path change, and the repro (Wi-Fi rejoin, USB dropped 41 ms after DHCP) then failed
+over in 0.98 s. BadProof self-heal: phone re-keyed by a throwaway pairing -> Mac re-paired 1.3 s after
+`authRejected`, phone setup 3/3 verified, back on USB 3.4 s later. Not yet verified: the login item from an
+`/Applications` install. Local APKs need
+`-PconduitVersionCode=<yyyymmddNN>` to install over a release build (versionCode 1 is refused as a downgrade). Still manual and unavoidable: the one-time "Allow USB debugging" prompt on
+the phone, Notification access / All Files Access (Android Restricted Settings), and macOS Local Network approval.
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).
@@ -1041,6 +1079,9 @@ phone keeps one control session).
 ---
 
 ## 12. Exact next steps, in order
+
+0a. **Zero-touch connection (10.7b):** still to check live: the login item from an `/Applications` install (ship a
+   build first). Record OEM findings in `V2437-OriginOS6.md`.
 
 0. **After the audit sweep (10.7a):** install the new optimized APK on the V2437, run the Release probes
    (`perf-baseline.sh mini`, `rtt_probe` replug/failover) and the on-device checks listed in

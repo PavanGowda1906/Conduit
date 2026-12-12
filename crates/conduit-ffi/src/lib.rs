@@ -25,12 +25,14 @@ mod handoff;
 mod media;
 mod pairing;
 mod share;
+mod usb_pair;
 pub use adb_bridge::*;
 pub use apps_camera::*;
 pub use device::*;
 pub use files::*;
 pub use handoff::*;
 pub use pairing::*;
+pub use usb_pair::*;
 // Rust consumers (the Windows app bridge) name these types directly; UniFFI exports are unchanged.
 pub use media::*;
 pub use share::*;
@@ -768,6 +770,10 @@ impl ConduitClient {
 pub(crate) struct FeedTask(Option<tokio::task::AbortHandle>);
 
 impl FeedTask {
+    pub(crate) fn new(handle: Option<tokio::task::AbortHandle>) -> Self {
+        Self(handle)
+    }
+
     pub(crate) fn abort(&self) {
         if let Some(h) = &self.0 {
             h.abort();

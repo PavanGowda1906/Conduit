@@ -16,6 +16,8 @@
     <!-- Prerequisite permission Android requires for the connectedDevice foreground service type. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- A paired phone brings the companion back after a reboot or an app update (BootReceiver). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Optional on-demand QR scanner camera for pairing; manual code paste works without it. -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -215,6 +217,17 @@
             android:exported="true"
             android:foregroundServiceType="connectedDevice|camera|mediaProjection"
             android:permission="android.permission.DUMP" />
+
+        <!-- Restarts the companion for a paired phone after a reboot or an app update; never
+             for an unpaired phone or one whose user turned Conduit off. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Per-session screen-capture consent for wireless mirroring. -->
         <activity

@@ -9,6 +9,10 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case transportMode = "conduit.transportMode"
     case lastLanHost = "conduit.pairing.lastLanHost"
     case lastLanHostPeer = "conduit.pairing.lastLanHostPeer"
+    /// Zero-click pairing when an adb-authorized phone is plugged in (default on).
+    case autoPairOverUsb = "conduit.pairing.autoPairOverUsb"
+    /// Set once the first launch made its Open at Login decision (`LoginItemPolicy`).
+    case loginItemDecided = "conduit.loginItem.decided"
     // Wireless scrcpy
     case wirelessArmedSerialNo = "conduit.wirelessScrcpy.armedSerialNo"
     case wirelessArmedPort = "conduit.wirelessScrcpy.armedPort"

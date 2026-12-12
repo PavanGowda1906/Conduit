@@ -40,14 +40,24 @@ pub async fn pair_with_uri(uri: &str, host_name: &str) -> Result<PairedCredentia
             "host IP must be loopback, private, or link-local",
         )));
     }
-    let addr = SocketAddr::new(parsed.host, parsed.port);
+    pair_at(&parsed, SocketAddr::new(parsed.host, parsed.port), host_name).await
+}
+
+/// Runs the pairing exchange of `parsed` against `addr`. The responder's host and port are not
+/// part of the transcript (the fingerprint pins the responder), so USB pairing can dial the
+/// Mac-side end of an `adb forward` whose local port differs from the phone's (`usb_pair`).
+pub(crate) async fn pair_at(
+    parsed: &PairingUri,
+    addr: SocketAddr,
+    host_name: &str,
+) -> Result<PairedCredentials, TransportError> {
     let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| TransportError::Timeout)??;
     stream.set_nodelay(true)?;
 
     let io_timeout = Duration::from_secs(PAIRING_READ_TIMEOUT_SECS);
-    let (mut init, hello) = PairingInitiator::start(&parsed, host_name, new_nonce()?)?;
+    let (mut init, hello) = PairingInitiator::start(parsed, host_name, new_nonce()?)?;
 
     tokio::time::timeout(io_timeout, write_frame(&mut stream, &hello))
         .await
@@ -317,5 +327,32 @@ mod tests {
         assert!(!window_closed(end, start));
         assert!(window_closed(end, start + Duration::from_secs(120)));
         assert!(window_closed(end, start + Duration::from_secs(3600)));
+    }
+
+    /// USB pairing dials the Mac-side end of an `adb forward` whose port differs from the one in
+    /// the URI: the exchange must not depend on it.
+    #[tokio::test]
+    async fn pair_at_works_through_a_forward_on_another_port() {
+        let listener = PairingListener::bind_loopback("V2437").await.expect("bind");
+        let parsed = PairingUri::parse(&listener.uri_string()).expect("parse");
+        let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), listener.port());
+        let server = tokio::spawn(async move { listener.serve_until_paired(|_| Ok(())).await });
+
+        // A one-connection TCP relay standing in for `adb forward tcp:0 tcp:<port>`.
+        let relay = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("relay");
+        let relay_addr = relay.local_addr().expect("addr");
+        assert_ne!(relay_addr.port(), parsed.port);
+        tokio::spawn(async move {
+            if let Ok((mut inbound, _)) = relay.accept().await {
+                if let Ok(mut outbound) = TcpStream::connect(target).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                }
+            }
+        });
+
+        let client = pair_at(&parsed, relay_addr, "MacBook Air").await.expect("pair");
+        let phone = server.await.expect("join").expect("server");
+        assert_eq!(client.session_key, phone.session_key);
+        assert_eq!(client.peer_id, phone.peer_id);
     }
 }

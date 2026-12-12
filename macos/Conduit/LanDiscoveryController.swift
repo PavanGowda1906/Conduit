@@ -451,6 +451,7 @@ final class LanDiscoveryController: ObservableObject {
 
     private var browser: NWBrowser?
     private var pathMonitor: NWPathMonitor?
+    private var gatewayRecheck: Task<Void, Never>?
     private var pairedPeerId: String?
     private var lastKnownHost: String?
     /// This Mac's Wi-Fi default gateway: the phone itself when the Mac is on its Mobile Hotspot.
@@ -601,6 +602,15 @@ final class LanDiscoveryController: ObservableObject {
         }
     }
 
+    /// The cable was pulled: dial Wi-Fi with the addresses of right now. The Mac may have joined
+    /// the phone's hotspot (or a new Wi-Fi) since the last path update or `sys.lan` answer, and
+    /// a stale, empty list would leave Auto waiting instead of failing over.
+    func usbDetached() {
+        guard pairedPeerId != nil else { return }
+        LanHostInspector.invalidateWifiInterfaceNames()
+        refreshGatewayAndPush()
+    }
+
     private func refreshGatewayAndPush() {
         dnssdQueue.async { [weak self] in
             let gateway = LanHostInspector.wifiDefaultGatewayIPv4()
@@ -623,6 +633,14 @@ final class LanDiscoveryController: ObservableObject {
                 self.tunnel.networkPathChanged()
                 if self.pairedPeerId != nil {
                     self.pushCurrentCandidates()
+                    // The path often changes before DHCP has set the address and router: read
+                    // them once more when they have settled.
+                    self.gatewayRecheck?.cancel()
+                    self.gatewayRecheck = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled else { return }
+                        self?.refreshGatewayAndPush()
+                    }
                 }
             }
         }

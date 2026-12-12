@@ -76,6 +76,9 @@ object PairingSessionManager {
                                     peerId = creds.peerId,
                                     deviceName = creds.deviceName,
                                 )
+                                // As after QR and USB pairing: the new Mac reaches this phone over
+                                // Wi-Fi too, with no toggle to find (it can be turned off later).
+                                CompanionPrefs.persistWirelessEnabled(appCtx, enabled = true, commitNow = true)
                             },
                             revoke = { CompanionService.onCredentialsSaved(appCtx) },
                             reload = {
@@ -100,6 +103,45 @@ object PairingSessionManager {
                 synchronized(lock) { activeServer = null }
                 publish { it.copy(serverState = null, lastError = e.message ?: "Unable to start pairing listener") }
             }
+        }
+    }
+
+    /**
+     * Opens the one-shot USB pairing window ([UsbPairing]) synchronously, on the caller's (binder)
+     * thread, and returns its URI, or null when it could not bind. Replaces any open code window.
+     * The Listening state is not published: the app never shows this window's code.
+     */
+    fun startUsbPairing(context: Context): String? {
+        val appCtx = context.applicationContext
+        val myGeneration = synchronized(lock) { ++generation }
+        val old = synchronized(lock) { activeServer.also { activeServer = null } }
+        old?.close()
+        val modelName = Build.MODEL.orEmpty().ifBlank { "Android" }.take(64)
+        return try {
+            val server = PairingServer(
+                deviceName = modelName,
+                ttlMs = UsbPairing.TTL_MS,
+                maxFailedAttempts = 1,
+                onPersist = { creds ->
+                    UsbPairing.persist(appCtx, creds)
+                    publish {
+                        it.copy(isPaired = true, peerId = creds.peerId, deviceName = creds.deviceName, lastError = null)
+                    }
+                },
+                onStateChanged = { next -> if (next !is PairingServerState.Listening) onServerState(next) },
+            )
+            val current = synchronized(lock) {
+                (myGeneration == generation).also { if (it) activeServer = server }
+            }
+            if (!current) {
+                server.close()
+                return null
+            }
+            server.start()
+            server.uriString
+        } catch (_: Exception) {
+            synchronized(lock) { activeServer = null }
+            null
         }
     }
 

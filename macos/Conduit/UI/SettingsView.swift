@@ -98,7 +98,7 @@ struct SettingsView: View {
                                     detailLabel("Last LAN", pairing.lastLanHost ?? "None yet")
                                 }
                             } else {
-                                Text("Pair via QR to connect over encrypted Wi-Fi or USB")
+                                Text("Plug in your phone with USB to pair automatically, or pair via QR over Wi-Fi")
                                     .font(PixelTypography.bodyMedium)
                                     .foregroundStyle(palette.onSurfaceVariant)
                             }
@@ -492,10 +492,33 @@ struct SettingsView: View {
 
             PixelSegmentedGroup {
                 preferenceRow(
+                    "Open at Login",
+                    subtitle: env.autoConnect.launchAtLoginNeedsApproval
+                        ? "Allow Conduit in System Settings › General › Login Items"
+                        : "Start quietly in the menu bar and reconnect to your phone by itself",
+                    icon: "power_settings_new",
+                    position: .first,
+                    isOn: Binding(
+                        get: { env.autoConnect.launchAtLogin },
+                        set: { env.autoConnect.setLaunchAtLogin($0) }
+                    )
+                )
+                preferenceRow(
+                    "Pair Automatically over USB",
+                    subtitle: env.autoConnect.lastAutoPairSummary
+                        ?? "Plugging in your phone pairs it with no QR code (USB debugging must allow this Mac)",
+                    icon: "usb",
+                    position: .middle,
+                    isOn: Binding(
+                        get: { env.autoConnect.autoPairOverUsb },
+                        set: { env.autoConnect.setAutoPairOverUsb($0) }
+                    )
+                )
+                preferenceRow(
                     "Auto-Sync Clipboard",
                     subtitle: "Duplex sync between Mac and phone while connected",
                     icon: "content_paste",
-                    position: .first,
+                    position: .middle,
                     isOn: Binding(
                         get: { env.clipboard.autoSyncEnabled },
                         set: { env.clipboard.autoSyncEnabled = $0 }

@@ -70,6 +70,16 @@ class SecureKeyStoreTest {
         dir.deleteRecursively()
     }
 
+    /** BootReceiver: "is paired" is a file check, with no Keystore decrypt. */
+    @Test
+    fun hasStoredCredentialsFollowsSaveAndWipe() {
+        assertFalse(store.hasStoredCredentials())
+        store.save(ByteArray(32) { 7 }, "0123456789abcdef0123456789abcdef", "MacBook Pro")
+        assertTrue(store.hasStoredCredentials())
+        store.wipe()
+        assertFalse(store.hasStoredCredentials())
+    }
+
     @Test
     fun saveAndLoadRoundTrip() {
         assertNull(store.load())

@@ -23,8 +23,8 @@ other agents. `.kiro/steering/*.md` is legacy and partly stale; where it disagre
 | Android companion | `android/` | Kotlin + Jetpack Compose, package `com.conduit.companion`, compileSdk/targetSdk 35, minSdk 29. Real device: vivo V2437, **Android 16 (SDK 36) / OriginOS 6**, which runs above targetSdk; test OEM behaviour on the device, not by assumption. |
 
 Ports: control tunnel `27777` (phone). Phone listener is `127.0.0.1:27777` by default and the wildcard
-`*:27777` only when the user enabled Wireless Mode **and** the phone is paired (behind `LanAccessGuard` + v3
-auth). Mac-side listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1` only. Bonjour service `_conduit._tcp`.
+`*:27777` only when Wireless Mode is on **and** the phone is paired (behind `LanAccessGuard` + v3 auth). QR and
+code pairing turn Wireless Mode on; zero-click USB pairing turns it on only if the user never turned it off. Mac-side listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1` only. Bonjour service `_conduit._tcp`.
 
 ## Hard rules (non-negotiable)
 

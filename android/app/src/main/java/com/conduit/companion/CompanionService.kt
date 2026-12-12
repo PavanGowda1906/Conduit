@@ -969,6 +969,22 @@ class CompanionService : Service() {
             ContextCompat.startForegroundService(appCtx, intent)
         }
 
+        /**
+         * Like [start] for a pairing the Mac made over USB: never clears "turned off by you"
+         * (F-50), and a start the system refuses from the background is not an error (the Mac's
+         * adb hook starts the service next).
+         */
+        fun startFromMac(context: Context, reloadWireless: Boolean, credentialsChanged: Boolean) {
+            val appCtx = context.applicationContext
+            if (CompanionPrefs.isUserDisabled(appCtx)) return
+            val intent = Intent(appCtx, CompanionService::class.java)
+            if (reloadWireless) {
+                intent.action = ACTION_RELOAD_WIRELESS
+                intent.putExtra(EXTRA_CREDENTIALS_CHANGED, credentialsChanged)
+            }
+            runCatching { ContextCompat.startForegroundService(appCtx, intent) }
+        }
+
         fun onWirelessSettingsChanged(context: Context) {
             val enabled = CompanionPrefs.isWirelessEnabled(context)
             activeInstance?.let { instance ->

@@ -27,7 +27,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var transferPanel = TransferProgressPanel(monitor: transferMonitor)
     private var transferBlurCancellable: AnyCancellable?
     private let flashlight = PhoneFlashlightController()
-    private lazy var pairing = PairingController(tunnel: model) { [weak self] in
+    private lazy var pairing: PairingController = PairingController(tunnel: model) { [weak self] in
+        // Before the client goes: the phone on the cable is not auto-paired again until replugged.
+        self?.autoConnect.userWillUnpair()
         // Async eject (off the main actor); unmountAll() is for app termination only (F-23).
         await self?.mounts.unmountForUnpair()
         self?.scrcpy.terminateAllNow()
@@ -36,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         self?.lanDiscovery.updatePairing(peerId: nil, lastKnownHost: nil)
     }
     private lazy var lanDiscovery = LanDiscoveryController(tunnel: model)
+    /// Open at Login and zero-click USB pairing: the "no setup" layer.
+    private lazy var autoConnect: AutoConnectController = AutoConnectController(tunnel: model, pairing: pairing)
 
     private lazy var environment = AppEnvironment(
         tunnel: model,
@@ -58,7 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         fileBrowser: fileBrowser,
         flashlight: flashlight,
         theme: PixelThemeStore.shared,
-        activity: activity
+        activity: activity,
+        autoConnect: autoConnect
     )
     private lazy var workspaceController = WorkspaceWindowController(environment: environment)
     private lazy var pcModeTiling = PcModeTilingController(pcMode: pcMode)
@@ -219,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.flashlight.connectionChanged(active: active)
             self.lanDiscovery.connectionChanged(active: active)
             self.pairing.tunnelDidChange()
+            self.autoConnect.evaluate()
             self.storeDidChange()
         }
         // Typed session edges from the snapshot (R-02 / R-04), after `onChange` for the same
@@ -301,7 +307,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.telemetry.syncMacTheme(PixelThemeStore.shared.companionThemeInfo)
             self.storeDidChange()
         }
-        pairing.onChange = { [weak self] in self?.storeDidChange() }
+        model.onUsbDetached = { [weak self] in self?.lanDiscovery.usbDetached() }
+        pairing.onChange = { [weak self] in
+            self?.autoConnect.evaluate()
+            self?.storeDidChange()
+        }
         pairing.onPairingCompleted = { [weak self] peerId, remoteHost in
             self?.lanDiscovery.restartAfterPairing(peerId: peerId, remoteHost: remoteHost)
         }
@@ -365,6 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         pcModeTaskbar.onOpenSettings = { [weak self] in self?.workspaceController.show() }
         updateStatusTitle()
         connectIfPaired()
+        autoConnect.start()
         pcMode.recoverIfNeeded()
     }
 
@@ -417,8 +428,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // The `adb track-devices` child would otherwise outlive the app.
+        // The `adb track-devices` children would otherwise outlive the app.
         model.stopUsbWatch()
+        autoConnect.stop()
         lanDiscovery.stop()
         mounts.unmountAll()
         shortcuts.tearDown()

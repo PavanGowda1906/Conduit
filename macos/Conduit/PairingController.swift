@@ -12,6 +12,8 @@ final class PairingController: ObservableObject {
     @Published private(set) var pairedDeviceName: String?
     @Published private(set) var lastError: String?
     @Published private(set) var lastLanHost: String?
+    /// The stored pairing has been read once; until then `isPaired` means nothing.
+    @Published private(set) var isMetadataLoaded = false
 
     var isPaired: Bool { pairedPeerId != nil }
     var onChange: (() -> Void)?
@@ -53,6 +55,7 @@ final class PairingController: ObservableObject {
             self.pairedPeerId = creds?.peerId
             self.pairedDeviceName = creds?.deviceName
             self.lastLanHost = creds?.lastLanHost
+            self.isMetadataLoaded = true
             self.onChange?()
         }
     }
@@ -117,6 +120,48 @@ final class PairingController: ObservableObject {
             return .success(outcome.creds)
         case .failure(let error):
             lastError = error.localizedDescription
+            onChange?()
+            return .failure(error)
+        }
+    }
+
+    /// True while QR or code pairing is open or running: USB auto-pairing waits.
+    var isBusy: Bool { isPairing || isUnpairing || qrPanel.isVisible }
+
+    /// Zero-click pairing with the Conduit phone on USB `serial` (`UsbAutoPairPolicy`): no panel
+    /// and no confirm, because the adb-authorized cable is the user's consent and the phone shows
+    /// a notice. Keychain and adb work run off the main actor; on success the tunnel reconnects
+    /// exactly as after any pairing. Failures are returned, not shown: the caller retries quietly.
+    func autoPairOverUsb(serial: String) async -> Result<String, Error> {
+        guard !isBusy else { return .failure(PairingControllerError.alreadyInProgress) }
+        guard let adbPath = TunnelModel.locateADB() else { return .failure(PairingControllerError.noAdb) }
+        isPairing = true
+        onChange?()
+        let result: Result<PairedCredentials, Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                let creds = try await pairOverUsb(adbPath: adbPath, serial: serial, hostName: Self.pairingDeviceName())
+                try SessionSecretStore.save(
+                    sessionKey: creds.sessionKey,
+                    peerId: creds.peerId,
+                    deviceName: creds.deviceName,
+                    lastLanHost: nil
+                )
+                return .success(creds)
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        isPairing = false
+        switch result {
+        case .success(let creds):
+            pairedPeerId = creds.peerId
+            pairedDeviceName = creds.deviceName
+            lastLanHost = nil
+            lastError = nil
+            finishPairing(peerId: creds.peerId, remoteHost: nil)
+            onChange?()
+            return .success(creds.deviceName)
+        case .failure(let error):
             onChange?()
             return .failure(error)
         }
@@ -375,8 +420,12 @@ final class PairingController: ObservableObject {
         return name.isEmpty ? "Mac" : name
     }
 
+    /// Only ever runs against the resolved USB phone (`-s <serial>`): with no phone known it does
+    /// nothing, so another adb device on the bus is never addressed (rule 2).
     nonisolated private static func runAdb(adbPath: String, args: [String]) async -> Bool {
-        let out = await ProcessRunner.run(adbPath, AdbTarget.shared.selector + args, options: .init(timeout: 3))
+        let selector = AdbTarget.shared.selector
+        guard !selector.isEmpty else { return false }
+        let out = await ProcessRunner.run(adbPath, selector + args, options: .init(timeout: 3))
         return out?.succeeded ?? false
     }
 }
@@ -384,6 +433,7 @@ final class PairingController: ObservableObject {
 enum PairingControllerError: Error, LocalizedError {
     case emptyUri
     case alreadyInProgress
+    case noAdb
 
     var errorDescription: String? {
         switch self {
@@ -391,6 +441,8 @@ enum PairingControllerError: Error, LocalizedError {
             return "Enter a conduit://pair code."
         case .alreadyInProgress:
             return "A pairing attempt is already in progress."
+        case .noAdb:
+            return "adb was not found, so the phone on USB cannot be paired automatically."
         }
     }
 }

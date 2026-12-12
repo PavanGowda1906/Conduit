@@ -42,6 +42,8 @@ final class TunnelModel {
     /// LAN addresses the tunnel will dial, in order.
     var lanEndpointHosts: [String] { pendingEndpoints.map(\.host) }
     var onChange: (() -> Void)?
+    /// The paired phone left USB (cable pulled, or adb lost it).
+    var onUsbDetached: (() -> Void)?
     /// Typed session transitions (R-02 / R-04), delivered after `onChange` for the same
     /// snapshot: started, replaced (new epoch without leaving Active), ended, and the phone's
     /// `sys.hello` arriving. Stores act on these instead of guessing edges from `onChange`.
@@ -55,6 +57,8 @@ final class TunnelModel {
     var onLanRouteConnected: ((String) -> Void)?
 
     private var client: ConduitClient?
+    /// A tunnel client exists (it needs a stored key; it owns the paired phone's USB watcher).
+    var hasClient: Bool { client != nil }
     /// The one session subscription (R-02): state, route, epoch, peer and problem together.
     private var sessionSubscription: FfiSubscription?
     private var pendingEndpoints: [LanEndpoint] = []
@@ -407,7 +411,7 @@ final class TunnelModel {
         case .connectionRefused:
             return "Your phone refused the connection. Open Conduit on the phone and turn on Encrypted Wi-Fi."
         case .authRejected:
-            return "Your phone rejected this Mac's key. Pair again via QR."
+            return "Your phone rejected this Mac's key. Plug it in with USB to pair again automatically, or pair via QR."
         case .pausedOnPhone:
             return "You disconnected this Mac on the phone. Tap Reconnect in Conduit on the phone and it reconnects by itself."
         case .turnedOffOnPhone:
@@ -466,6 +470,7 @@ final class TunnelModel {
         if attached, state == .disconnected, client != nil {
             client?.connect()
         }
+        if !attached { onUsbDetached?() }
         onChange?()
     }
 
