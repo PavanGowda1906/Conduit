@@ -27,6 +27,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_conduit._tcp</string>
+		<string>_adb-tls-connect._tcp</string>
 	</array>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>

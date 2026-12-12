@@ -1061,6 +1061,30 @@ router `active`, bridge connected and verified 0.16 s later; through the bridge 
 tap on the phone. Rejected: Wireless debugging (needs the phone on Wi-Fi as a client of its own downstream router,
 a routing-loop risk for the whole house).
 
+### 10.7e No cable after a reboot: the phone as a local-only Wi-Fi client + Wireless debugging (2026-12-12)
+
+Network side (user's router and phone, not code): the phone also joins the router's Wi-Fi with a static address
+outside the router's DHCP pool and a **gateway address nobody owns** (also outside the pool), DNS the router, router
+IPv6 off. Its Wi-Fi then never validates, so cellular stays the default network and tethering's upstream (with the
+router as gateway the house internet looped: down 10-20 s every 30-40 s). Exact addresses: the V2437 notes. Connecting to that network by hand makes Android try it as
+default for ~15 s (an outage); auto-joins do not (measured: 100% / p95 81 ms over 3 min). Details in the V2437 notes.
+
+| Piece | Where | What |
+|---|---|---|
+| Keep Wireless debugging on | `AdbWifiKeeper.kt` (pure `shouldEnable`, `heldAfterWrite`), called when the paired Mac's control session is installed over the LAN | Sets `adb_wifi_enabled=1` (Android clears it at boot) only with `WRITE_SECURE_SETTINGS` granted by `pm grant` over adb, Wireless scrcpy on in the phone app (F-18 not latched), paired, and on Wi-Fi; so only on a network where the Mac is. Reads it back after 3 s: if Android cleared it (a network not marked "Always allow", where Android asks instead) it stops until the next boot |
+| Find it | `AdbTlsLocator.swift` | `/usr/bin/dns-sd -B _adb-tls-connect._tcp` then `-L <instance>` (4 s each, `parseTlsBrowse` / `parseTlsLookupPort`), only the instance `adb-<armed serial>-…` (`serialFromTlsInstance`); the host is the tunnel's verified LAN address. **Not `NWBrowser`**: mDNSResponder answered the app's browse with NoAuth ("Info.plist(NSBonjourServices) does not allow '_adb-tls-connect._tcp.'") even with the type declared in `Info.plist`, a new CFBundleVersion and mDNSResponder restarted; the type stays declared |
+| Re-arm | `WirelessScrcpyController.rearmViaWirelessDebugging` | The phone lost its port (restart) while this Mac still holds it, or the armed bridge failed 2 connects in a row (adbd moved: `adb usb`, another tool). Not after the user's own Disarm (`macArmed`). A search that finds nothing backs off 30 s, 2, 5, 10 min (`wirelessDebuggingBackoff`); 10 min after a failed re-arm; a new connection resets it: `adb connect` the paired TLS port, verify `ro.serialno`, `adb tcpip 5555` only if adbd is elsewhere, `adb.bridge.arm 5555`, `adb disconnect`; the bridge connect that follows verifies it |
+
+One-time setup: Wireless debugging paired with this Mac (pairing code), "Always allow on this network",
+`pm grant com.conduit.companion android.permission.WRITE_SECURE_SETTINGS`.
+
+Live (2026-12-12): keeper (then triggered on service start; now on a LAN session): `adb_wifi_enabled` set to 0,
+then the trigger -> back to 1 after 1 s, advertised, no prompt. Repair: `adb usb` closed 5555 at 19:51:28 -> 2 failed bridge connects -> lookup 19:53:11 -> re-armed
+("moved") 19:53:23 -> bridge verified 19:53:23.9 (117 s, almost all of it detecting the loss; after a reboot the
+phone reports "not armed" at once). Not yet seen: a real phone reboot end to end (it cuts the house internet).
+Tests: Swift `WirelessScrcpyHelpersTests` (serial/instance parsing, dns-sd parsing, re-arm policy), Android
+`AdbWifiKeeperTest` (5).
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

@@ -764,6 +764,15 @@ class CompanionService : Service() {
         }
     }
 
+    /** [AdbWifiKeeper] off the main thread; a no-op without the adb-granted permission. */
+    private fun keepAdbWifi() {
+        val appCtx = applicationContext
+        Thread({ runCatching { AdbWifiKeeper.ensure(appCtx) } }, "conduit-adb-wifi").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     private fun unregisterNetworkWatchers() {
         mainHandler.removeCallbacks(networkRebind)
         networkCallback?.let { cb ->
@@ -799,6 +808,9 @@ class CompanionService : Service() {
             is SessionRegistry.Install.Installed -> {
                 // On the new session's own thread, never the main thread.
                 result.replaced?.close()
+                // The paired Mac reached this phone over the LAN: Wireless debugging (10.7e) only
+                // on a network where that Mac is, never on any Wi-Fi the phone joins.
+                if (isLan) keepAdbWifi()
                 true
             }
         }

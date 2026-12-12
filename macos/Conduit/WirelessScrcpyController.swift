@@ -85,6 +85,15 @@ final class WirelessScrcpyController: ObservableObject {
     /// persisted port really holds.
     private var cableFreeRearmTried = false
     private var cableFreeRearmPending = false
+    /// Re-arm over Wireless debugging (10.7e): the running Bonjour search and the last attempt.
+    private var wirelessDebuggingSearch: Task<Void, Never>?
+    private var wirelessDebuggingNextTry = Date.distantPast
+    /// Searches in a row that found no Wireless debugging service (drives the backoff).
+    private var wirelessDebuggingMisses = 0
+    /// A Wireless debugging re-arm told the phone 5555; the next bridge connect confirms it.
+    private var wirelessRearmPending = false
+    /// Bridge connects that failed in a row while armed (adbd may have moved off the port).
+    private var bridgeConnectFailures = 0
 
     init() {
         startIdleTimer()
@@ -149,7 +158,7 @@ final class WirelessScrcpyController: ObservableObject {
         if needsRearm {
             return usbSerial != nil
                 ? "The phone restarted, so its adb port closed. Re-arming over USB…"
-                : "The phone restarted, so its adb port closed. Plug the phone in for a few seconds and it re-arms by itself. Until then Mirror and Camera use the encrypted Wi-Fi stream."
+                : "The phone restarted, so its adb port closed. Conduit re-arms it over Wireless debugging once the phone is on Wi-Fi, or plug it in for a few seconds. Until then Mirror and Camera use the encrypted Wi-Fi stream."
         }
         if isArmed {
             return usbSerial != nil
@@ -197,7 +206,12 @@ final class WirelessScrcpyController: ObservableObject {
         self.wifiHost = wifiHost
         self.usbSerial = usbSerial
         autoArmTriedSerial = WirelessScrcpy.autoArmGuard(tried: autoArmTriedSerial, usbSerial: usbSerial, busy: busy != nil)
-        if !tunnelActive { cableFreeRearmTried = false }
+        if !tunnelActive {
+            cableFreeRearmTried = false
+            // A new connection (e.g. after a phone restart) searches again right away.
+            wirelessDebuggingMisses = 0
+            wirelessDebuggingNextTry = .distantPast
+        }
         if changed {
             if let client { info = client.adbBridgeInfo() }
             onChange?()
@@ -229,7 +243,78 @@ final class WirelessScrcpyController: ObservableObject {
                 cableFreeRearmPending = true
                 armedPort = WirelessScrcpy.sharedPort
             }
+            return
         }
+        if WirelessScrcpy.shouldRearmViaWirelessDebugging(
+            autoArm: autoArm, tunnelActive: tunnelActive, onWifi: wifiHost != nil, supported: info.supported,
+            enabled: info.enabled, armedPort: info.armedPort,
+            bridgeBroken: bridgeSerial == nil && bridgeConnectFailures >= WirelessScrcpy.bridgeBrokenAfterFailures,
+            knownPhone: armedSerialNo != nil,
+            macArmed: armedPort != nil, usbPresent: usbSerial != nil, searching: wirelessDebuggingSearch != nil,
+            nextTryAt: wirelessDebuggingNextTry, now: Date()), let serial = armedSerialNo, let host = wifiHost {
+            wirelessDebuggingNextTry = Date().addingTimeInterval(60)
+            Self.log.info("re-arm over Wireless debugging: searching")
+            wirelessDebuggingSearch = Task { [weak self] in
+                let found = await AdbTlsLocator.find(serial: serial, host: host)
+                guard let self else { return }
+                self.wirelessDebuggingSearch = nil
+                guard let found else {
+                    self.wirelessDebuggingMisses += 1
+                    self.wirelessDebuggingNextTry = Date().addingTimeInterval(
+                        WirelessScrcpy.wirelessDebuggingBackoff(misses: self.wirelessDebuggingMisses))
+                    Self.log.info("re-arm over Wireless debugging: phone not advertising yet")
+                    return
+                }
+                self.wirelessDebuggingMisses = 0
+                self.perform(.arming, quiet: true) { [self] client in
+                    try await rearmViaWirelessDebugging(client, host: found.host, port: found.port, serial: serial)
+                }
+            }
+        }
+    }
+
+    /// After a phone restart: connect to the phone's Wireless debugging (paired once, TLS), check it
+    /// is the phone this Mac armed, move adbd to the shared port if needed, tell the phone, and
+    /// disconnect again. The bridge connect that follows verifies the result.
+    private func rearmViaWirelessDebugging(_ client: ConduitClient, host: String, port: UInt16, serial expected: String) async throws {
+        let target = "\(host):\(port)"
+        do {
+            let r = await AdbRunner.run(["connect", target], timeout: 10)
+            if case .failed(let why) = WirelessScrcpy.parseConnect(r?.output ?? "") {
+                throw Failure("Couldn't reach the phone's Wireless debugging: \(why)")
+            }
+            var state: String?
+            for _ in 0..<15 {
+                state = WirelessScrcpy.parseState(await adbOutput(["-s", target, "get-state"], timeout: 3))
+                if state == "device" || state == "unauthorized" { break }
+                try await Task.sleep(for: .milliseconds(400))
+            }
+            guard state == "device" else {
+                throw Failure("The phone hasn't paired this Mac for Wireless debugging. Pair it once in Developer options › Wireless debugging.")
+            }
+            guard WirelessScrcpy.parseSerialNo(await adbOutput(["-s", target, "shell", "getprop", "ro.serialno"])) == expected else {
+                throw Failure("A different device answered on Wireless debugging, so Conduit left it alone.")
+            }
+            let current = WirelessScrcpy.parseTcpPort(await adbOutput(["-s", target, "shell", "getprop", "service.adb.tcp.port"]))
+            if current != WirelessScrcpy.sharedPort {
+                // Restarts adbd: this Wireless debugging connection ends here, 5555 opens.
+                _ = await AdbRunner.run(["-s", target, "tcpip", String(WirelessScrcpy.sharedPort)], timeout: 15)
+                try await Task.sleep(for: .seconds(2))
+            }
+            info = try await retrying { try await client.adbBridgeArm(port: WirelessScrcpy.sharedPort) }
+            armedPort = WirelessScrcpy.sharedPort
+            wirelessRearmPending = true
+            retryAfter = .distantPast
+            lastActivity = Date()
+            Self.log.info("re-arm over Wireless debugging: done (\(current == WirelessScrcpy.sharedPort ? "reused" : "moved", privacy: .public))")
+            notice = "The phone restarted; Conduit re-armed it over Wireless debugging, no cable needed."
+        } catch {
+            _ = await AdbRunner.run(["disconnect", target], timeout: 5)
+            // Something is wrong on the phone (not paired, not trusted): wait 10 min, not 1.
+            wirelessDebuggingNextTry = Date().addingTimeInterval(600)
+            throw error
+        }
+        _ = await AdbRunner.run(["disconnect", target], timeout: 5)
     }
 
     /// From scrcpy's change hook: any open window counts as activity for idle auto-disarm.
@@ -434,13 +519,24 @@ final class WirelessScrcpyController: ObservableObject {
                 // adbd did not come back on the persisted port: stop trying until the next plug-in.
                 cableFreeRearmPending = false
                 portPersistent = false
+                wirelessDebuggingNextTry = Date().addingTimeInterval(600)
                 info = (try? await client.adbBridgeDisarm()) ?? info
                 armedPort = nil
-                throw Failure("The phone's adb port didn't come back after its restart. Plug the phone in once to re-arm.")
+                throw Failure("Re-arming after the phone restarted didn't work. Plug the phone in for a few seconds to re-arm.")
+            }
+            bridgeConnectFailures += 1
+            if wirelessRearmPending {
+                // Keep this Mac's intent (armedPort): it tries again over Wireless debugging in 10 min.
+                wirelessRearmPending = false
+                wirelessDebuggingNextTry = Date().addingTimeInterval(600)
+                info = (try? await client.adbBridgeDisarm()) ?? info
+                throw Failure("Re-arming over Wireless debugging didn't connect. Conduit tries again in 10 minutes, or plug the phone in.")
             }
             throw error
         }
         cableFreeRearmPending = false
+        wirelessRearmPending = false
+        bridgeConnectFailures = 0
         Self.log.info("bridge: connected and verified")
         bridgeSerial = serial
         connectedHost = host
@@ -531,6 +627,7 @@ final class WirelessScrcpyController: ObservableObject {
         idleTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
+                self?.autoArmIfNeeded()
                 self?.reconcile()
                 self?.checkIdle()
                 self?.checkBridgeHealth()

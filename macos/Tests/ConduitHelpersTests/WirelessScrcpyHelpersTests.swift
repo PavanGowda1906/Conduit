@@ -101,6 +101,66 @@ import Testing
         #expect(WirelessScrcpy.autoArmGuard(tried: "S1", usbSerial: nil, busy: false) == nil)
     }
 
+    @Test func readsTheSerialFromTheWirelessDebuggingInstance() {
+        #expect(WirelessScrcpy.serialFromTlsInstance("adb-TESTSERIAL01-ABC123") == "TESTSERIAL01")
+        #expect(WirelessScrcpy.serialFromTlsInstance("adb-R5CT-12AB-a1b2c3") == "R5CT-12AB")
+        for bad in ["", "adb-", "adb--x", "adb-NODASH", "foo-SERIAL-x", "adb-bad serial-x", "adb-a;b-x"] {
+            #expect(WirelessScrcpy.serialFromTlsInstance(bad) == nil, "\(bad)")
+        }
+    }
+
+    @Test func parsesDnsSdBrowseAndLookup() {
+        let browse = """
+        Browsing for _adb-tls-connect._tcp.local.
+        DATE: ---Sat 12 Dec 2026---
+        18:42:01.975  ...STARTING...
+        Timestamp     A/R    Flags  if Domain               Service Type         Instance Name
+        18:42:01.975  Add        2  11 local.               _adb-tls-connect._tcp. adb-TESTSERIAL01-ABC123
+        18:42:09.001  Rmv        0  11 local.               _adb-tls-connect._tcp. adb-OLD-AAAAAA
+        18:42:10.001  Add        2  11 local.               _adb-tls-connect._tcp. bad;name
+        """
+        #expect(WirelessScrcpy.parseTlsBrowse(browse) == ["adb-TESTSERIAL01-ABC123"])
+        #expect(WirelessScrcpy.serialFromTlsInstance(WirelessScrcpy.parseTlsBrowse(browse)[0]) == "TESTSERIAL01")
+        let lookup = """
+        Lookup adb-TESTSERIAL01-ABC123._adb-tls-connect._tcp.local.
+        18:49:06.123  adb-TESTSERIAL01-ABC123._adb-tls-connect._tcp.local. can be reached at Android.local.:39509 (interface 11)
+        """
+        #expect(WirelessScrcpy.parseTlsLookupPort(lookup) == 39509)
+        #expect(WirelessScrcpy.parseTlsLookupPort("Lookup x\n") == nil)
+        #expect(WirelessScrcpy.parseTlsLookupPort("x can be reached at host.local.:0 (interface 11)") == nil)
+    }
+
+    @Test func rearmsOverWirelessDebuggingWithBackoff() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func go(usb: Bool = false, port: UInt16? = nil, known: Bool = true, wifi: Bool = true, searching: Bool = false,
+                next: Date = .distantPast, now: Date = Date(timeIntervalSince1970: 1_000_000), enabled: Bool = true,
+                macArmed: Bool = true) -> Bool {
+            WirelessScrcpy.shouldRearmViaWirelessDebugging(autoArm: true, tunnelActive: true, onWifi: wifi, supported: true,
+                                                           enabled: enabled, armedPort: port, knownPhone: known,
+                                                           macArmed: macArmed, usbPresent: usb, searching: searching,
+                                                           nextTryAt: next, now: now)
+        }
+        #expect(go())
+        #expect(!go(macArmed: false))    // the user disarmed: never re-armed behind their back
+        // Armed, but adbd no longer serves the port (someone ran `adb usb`): repaired too.
+        #expect(WirelessScrcpy.shouldRearmViaWirelessDebugging(
+            autoArm: true, tunnelActive: true, onWifi: true, supported: true, enabled: true, armedPort: 5555,
+            bridgeBroken: true, knownPhone: true, macArmed: true, usbPresent: false, searching: false,
+            nextTryAt: .distantPast, now: Date()))
+        #expect(!go(usb: true))          // on the cable: the USB auto-arm does it
+        #expect(!go(port: 5555))         // still armed
+        #expect(!go(known: false))       // never armed from this Mac: no serial to match
+        #expect(!go(wifi: false))
+        #expect(!go(searching: true))
+        #expect(!go(enabled: false))     // the phone's switch is off
+        #expect(!go(next: t0.addingTimeInterval(30), now: t0))
+        #expect(go(next: t0, now: t0))
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 1) == 30)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 2) == 120)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 3) == 300)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 9) == 600)
+    }
+
     @Test func rearmsWithoutTheCableOnlyWhenThePortPersists() {
         func go(persistent: Bool = true, wifi: Bool = true, port: UInt16? = nil, known: Bool = true,
                 tried: Bool = false, enabled: Bool = true, autoArm: Bool = true) -> Bool {

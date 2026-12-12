@@ -118,6 +118,66 @@ public enum WirelessScrcpy {
         (usbSerial == nil && !busy) ? nil : tried
     }
 
+    /// adbd names its Wireless debugging service `adb-<serial>-<suffix>`: the serial, validated,
+    /// or nil. The Mac only ever connects to the instance carrying the phone it armed before.
+    public static func serialFromTlsInstance(_ name: String) -> String? {
+        guard name.hasPrefix("adb-") else { return nil }
+        let body = name.dropFirst(4)
+        guard let dash = body.lastIndex(of: "-"), dash > body.startIndex else { return nil }
+        return parseSerialNo(String(body[..<dash]))
+    }
+
+    /// Instance names from `dns-sd -B _adb-tls-connect._tcp` output ("Add" rows only), each
+    /// limited to the characters adbd uses, so it is safe to pass back to `dns-sd -L` as an argument.
+    public static func parseTlsBrowse(_ output: String) -> [String] {
+        output.split(whereSeparator: \.isNewline).compactMap { line in
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.contains("Add"), fields.contains(where: { $0.hasPrefix("_adb-tls-connect._tcp") }),
+                  let name = fields.last.map(String.init),
+                  !name.isEmpty, name.count <= 63,
+                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") })
+            else { return nil }
+            return name
+        }
+    }
+
+    /// The port in `dns-sd -L` output (`… can be reached at <host>:<port> (interface …)`).
+    public static func parseTlsLookupPort(_ output: String) -> UInt16? {
+        for line in output.split(whereSeparator: \.isNewline) {
+            guard let range = line.range(of: "can be reached at ") else { continue }
+            let target = line[range.upperBound...].split(separator: " ").first.map(String.init) ?? ""
+            guard let colon = target.lastIndex(of: ":"), let port = UInt16(target[target.index(after: colon)...]),
+                  port != 0 else { continue }
+            return port
+        }
+        return nil
+    }
+
+    /// Re-arm the shared port over Wireless debugging after a phone restart (10.7e): no cable, the
+    /// phone on Wi-Fi, this Mac armed it before, and not before `nextTryAt`.
+    ///
+    /// Wait after the n-th search in a row that found nothing: 30 s, 2 min, 5 min, then 10 min, so a
+    /// phone without Wireless debugging costs one `dns-sd` run every 10 minutes, not every minute.
+    public static func wirelessDebuggingBackoff(misses: Int) -> TimeInterval {
+        let steps: [TimeInterval] = [30, 120, 300, 600]
+        return steps[min(max(misses, 1), steps.count) - 1]
+    }
+
+    /// `macArmed`: this Mac still holds its armed port, so the phone lost it by restarting. After
+    /// the user's own Disarm the Mac forgot it too, and nothing re-arms behind their back.
+    public static func shouldRearmViaWirelessDebugging(autoArm: Bool, tunnelActive: Bool, onWifi: Bool, supported: Bool,
+                                                       enabled: Bool, armedPort: UInt16?, bridgeBroken: Bool = false,
+                                                       knownPhone: Bool, macArmed: Bool, usbPresent: Bool,
+                                                       searching: Bool, nextTryAt: Date, now: Date) -> Bool {
+        // The phone lost its port (restart), or still names one adbd no longer serves (`adb usb`,
+        // another tool moved adbd): both are repaired the same way.
+        autoArm && tunnelActive && onWifi && supported && enabled && (armedPort == nil || bridgeBroken)
+            && knownPhone && macArmed && !usbPresent && !searching && now >= nextTryAt
+    }
+
+    /// The bridge is armed but failed this many connects in a row: adbd moved off the port.
+    public static let bridgeBrokenAfterFailures = 2
+
     /// Re-arm with no cable after a phone restart, when this Mac saw the shared port made
     /// persistent (adbd listens on it again after boot). One try per connection; a failed bridge
     /// connect then clears `persistent`.

@@ -126,6 +126,7 @@
 		CDC3E374636EBFD7C4951F65 /* PairingQRPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36508A9C75B00FED62672C5C /* PairingQRPanel.swift */; };
 		CE546329FE2F0099C8B3FD26 /* TelemetryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF3208CEF517CE44FC080023 /* TelemetryStore.swift */; };
 		CF6080273936F90E1BE6DC6F /* DefaultsKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47884140DABCBBDC68446458 /* DefaultsKeys.swift */; };
+		CFD308ADC52191C59BA5C458 /* AdbTlsLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F68448F9D98DC8C5931304F /* AdbTlsLocator.swift */; };
 		D3B7F4AC333759B1E6A5308E /* CameraRecordingPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 261524EC9D23D1C033B9C419 /* CameraRecordingPanel.swift */; };
 		D3CED0DDAEF285D3C993C962 /* LanDiscoveryController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F27382FE8464A3AFBE3D057 /* LanDiscoveryController.swift */; };
 		D561F7592F32C89051461F33 /* ConduitToastPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3332E4F3319A96BCF11AC4C3 /* ConduitToastPanel.swift */; };
@@ -249,6 +250,7 @@
 		8A77B1A9B9A151A8EE5BBA74 /* TransferProgressPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferProgressPanel.swift; sourceTree = "<group>"; };
 		8AEBFC08E9128A4A2B47C593 /* NotificationFeedHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationFeedHealth.swift; sourceTree = "<group>"; };
 		8D07DC5DDF469D88CDAD628C /* TerminalTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalTheme.swift; sourceTree = "<group>"; };
+		8F68448F9D98DC8C5931304F /* AdbTlsLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdbTlsLocator.swift; sourceTree = "<group>"; };
 		8F724B9C67FFF6C07FB4EA84 /* FfiStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FfiStream.swift; sourceTree = "<group>"; };
 		8FEE4F825DF219778D3A488D /* ThemeLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeLibrary.swift; sourceTree = "<group>"; };
 		94389A15AB8915F2C017672C /* PixelFloatingNavPill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelFloatingNavPill.swift; sourceTree = "<group>"; };
@@ -516,6 +518,7 @@
 				B5636944CB68E8608DF3C52B /* ActivityStore.swift */,
 				EE81DBC230CD5FA495ADB987 /* AdbRunner.swift */,
 				E3888CAB00964D9CABDF7539 /* AdbTarget.swift */,
+				8F68448F9D98DC8C5931304F /* AdbTlsLocator.swift */,
 				9D2A60F99DE6FBF863B9CCF5 /* AppCatalogStore.swift */,
 				75696C90C2A1788B4C03609B /* AppDelegate.swift */,
 				B7F9449F7C2354D7D7BC252E /* AppEnvironment.swift */,
@@ -724,6 +727,7 @@
 				7E398968C813E204183CA1A1 /* ActivityView.swift in Sources */,
 				F8E9B08C68A6CE71C956A4EE /* AdbRunner.swift in Sources */,
 				727C2C44F58C91C96320BF74 /* AdbTarget.swift in Sources */,
+				CFD308ADC52191C59BA5C458 /* AdbTlsLocator.swift in Sources */,
 				F04E65DA87A2928D229FB980 /* AlertsView.swift in Sources */,
 				52CF08F1D80929A6B6A967DB /* AppCatalogStore.swift in Sources */,
 				A7D2CE3CE3AF492C542415DA /* AppDelegate.swift in Sources */,

@@ -18,6 +18,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- A paired phone brings the companion back after a reboot or an app update (BootReceiver). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Never granted by Android to this app: only a deliberate `pm grant` over adb. It lets
+         AdbWifiKeeper turn Wireless debugging back on after a reboot (Wireless scrcpy on, paired,
+         on Wi-Fi), so the Mac can re-arm adb with no cable. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Optional on-demand QR scanner camera for pairing; manual code paste works without it. -->
     <uses-permission android:name="android.permission.CAMERA" />
