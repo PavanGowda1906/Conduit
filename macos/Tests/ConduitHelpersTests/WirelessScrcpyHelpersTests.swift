@@ -3,15 +3,15 @@ import Foundation
 import Testing
 
 @Suite struct WirelessScrcpyHelpersTests {
-    @Test func armedPortsStayInTheDynamicRange() {
-        #expect(!WirelessScrcpy.isValidArmedPort(5555))
-        #expect(!WirelessScrcpy.isValidArmedPort(27777))
-        #expect(!WirelessScrcpy.isValidArmedPort(49151))
+    /// 5555 is shared with Shizuku (approved 2026-12-12); the dynamic range stays valid for older arms.
+    @Test func armedPortsAreTheSharedPortOrTheDynamicRange() {
+        #expect(WirelessScrcpy.isValidArmedPort(WirelessScrcpy.sharedPort))
+        #expect(WirelessScrcpy.sharedPort == 5555)
+        for bad: UInt16 in [0, 5037, 5554, 5556, 27777, 49151] {
+            #expect(!WirelessScrcpy.isValidArmedPort(bad), "\(bad)")
+        }
         #expect(WirelessScrcpy.isValidArmedPort(49152))
         #expect(WirelessScrcpy.isValidArmedPort(65535))
-        for _ in 0..<500 {
-            #expect(WirelessScrcpy.isValidArmedPort(WirelessScrcpy.randomArmedPort()))
-        }
     }
 
     @Test func bridgeSerialsAreLoopbackOnly() {
@@ -49,12 +49,73 @@ import Testing
         #expect(!WirelessScrcpy.didRestartInUsbMode("error: no devices/emulators found"))
     }
 
-    /// Re-arm 5555 (or nothing) onto a fresh random port; reuse an existing dynamic-range port so
-    /// arming twice never restarts adbd (which blinks USB tethering).
-    @Test func armPlanReusesHighPortsAndReplaces5555() {
-        #expect(WirelessScrcpy.armPlan(currentTcpPort: nil, freshPort: 50001) == .rearm(50001))
-        #expect(WirelessScrcpy.armPlan(currentTcpPort: 5555, freshPort: 50001) == .rearm(50001))
-        #expect(WirelessScrcpy.armPlan(currentTcpPort: 64946, freshPort: 50001) == .reuse(64946))
+    /// Arm the shared port; reuse it when adbd already listens there (no adbd restart). An older
+    /// Conduit's random port moves to the shared one so Shizuku can start too.
+    @Test func armPlanTargetsTheSharedPort() {
+        #expect(WirelessScrcpy.armPlan(currentTcpPort: nil) == .rearm(5555))
+        #expect(WirelessScrcpy.armPlan(currentTcpPort: 5555) == .reuse(5555))
+        #expect(WirelessScrcpy.armPlan(currentTcpPort: 64946) == .rearm(5555))
+    }
+
+    /// Disarm never closes the shared port (Shizuku needs it); a port Conduit owned alone closes.
+    @Test func disarmLeavesTheSharedPortOpen() {
+        #expect(!WirelessScrcpy.disarmClosesPort(5555))
+        #expect(WirelessScrcpy.disarmClosesPort(64946))
+        #expect(WirelessScrcpy.disarmClosesPort(nil))
+    }
+
+    @Test func readsThePersistedPort() {
+        #expect(WirelessScrcpy.persistedPortHolds("5555\n"))
+        #expect(!WirelessScrcpy.persistedPortHolds("\n"))
+        #expect(!WirelessScrcpy.persistedPortHolds("0"))
+        #expect(!WirelessScrcpy.persistedPortHolds("64946"))
+    }
+
+    @Test func autoArmsOncePerPlugInUnlessAlreadyArmed() {
+        func arm(_ autoArm: Bool = true, tunnel: Bool = true, supported: Bool = true, usb: String? = "S1",
+                 tried: Bool = false, enabled: Bool = false, port: UInt16? = nil) -> Bool {
+            WirelessScrcpy.shouldAutoArm(autoArm: autoArm, tunnelActive: tunnel, supported: supported, usbSerial: usb,
+                                         alreadyTriedThisPlug: tried, enabled: enabled, armedPort: port)
+        }
+        #expect(arm())                                   // switched off by a re-pairing: arm
+        #expect(arm(enabled: true))                      // on, but the phone restarted (no port)
+        #expect(arm(enabled: true, port: 64946))         // an older random port: move to 5555
+        #expect(!arm(enabled: true, port: 5555))         // already armed on the shared port
+        #expect(!arm(false))                             // the user turned Wireless scrcpy off
+        #expect(!arm(tried: true))                       // once per plug-in
+        #expect(!arm(usb: nil))
+        #expect(!arm(tunnel: false))
+        #expect(!arm(supported: false))
+    }
+
+    /// `adb tcpip` restarts adbd mid-arm and the phone reads as unplugged: the guard must survive
+    /// that, or a failure after the restart would re-arm (and restart adbd) in a loop.
+    @Test func theArmsOwnAdbdRestartKeepsTheOncePerPlugGuard() {
+        // Mid-arm: the watcher briefly reports no USB phone.
+        #expect(WirelessScrcpy.autoArmGuard(tried: "S1", usbSerial: nil, busy: true) == "S1")
+        // The arm failed after the restart; the phone is back: still tried, so no second arm.
+        let afterFailure = WirelessScrcpy.autoArmGuard(tried: "S1", usbSerial: "S1", busy: false)
+        #expect(!WirelessScrcpy.shouldAutoArm(autoArm: true, tunnelActive: true, supported: true, usbSerial: "S1",
+                                              alreadyTriedThisPlug: afterFailure == "S1", enabled: true, armedPort: nil))
+        // A real unplug (nothing running) clears it; the next plug-in arms again.
+        #expect(WirelessScrcpy.autoArmGuard(tried: "S1", usbSerial: nil, busy: false) == nil)
+    }
+
+    @Test func rearmsWithoutTheCableOnlyWhenThePortPersists() {
+        func go(persistent: Bool = true, wifi: Bool = true, port: UInt16? = nil, known: Bool = true,
+                tried: Bool = false, enabled: Bool = true, autoArm: Bool = true) -> Bool {
+            WirelessScrcpy.shouldRearmWithoutCable(autoArm: autoArm, tunnelActive: true, onWifi: wifi, supported: true,
+                                                   enabled: enabled, armedPort: port, knownPhone: known,
+                                                   persistent: persistent, alreadyTriedThisConnection: tried)
+        }
+        #expect(go())
+        #expect(!go(persistent: false))   // adbd won't be listening after the reboot
+        #expect(!go(wifi: false))          // on the cable: auto-arm handles it
+        #expect(!go(port: 5555))           // still armed
+        #expect(!go(known: false))         // never armed from this Mac
+        #expect(!go(tried: true))
+        #expect(!go(enabled: false))       // the phone's switch is off
+        #expect(!go(autoArm: false))
     }
 
     @Test func idleAutoDisarmIsOffByDefaultAndTimed() {

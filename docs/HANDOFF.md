@@ -1040,6 +1040,27 @@ Live (2026-12-12, Release in `/Applications`): Mac on the router's Wi-Fi `192.16
 `10.95.222.90`; the app connected `192.168.0.81 -> 10.95.222.90:27777` on its own and held past the 3 s pre-auth
 timeout; Encrypted Wi-Fi mirror with Conduit Input taps. Tests: Swift `LanUpstreamHelpersTests` (6).
 
+### 10.7d Full features behind the router: shared 5555 and auto-arm (2026-12-12)
+
+Layout as in 10.7c: the phone's only USB-C port feeds the Ethernet adapter, so it is a USB host and the Mac has no
+USB adb. Mirror, PC Mode, App Windows and Camera need scrcpy, so adb shell; off the cable that means the encrypted
+ADB bridge, which forwards to adbd's TCP port on the phone. Only a USB adb session can open that port (`adb tcpip`),
+and it closes at every reboot. Without it the Mac falls back to the app-only stream: Mirror and Camera need a tap on
+the phone each time, PC Mode and App Windows do not exist.
+
+| Decision / piece | Where | What |
+|---|---|---|
+| Shared port (user decision) | `conduit-protocol::adb_bridge::SHARED_ADB_PORT`, `AdbBridgeWire.SHARED_ADB_PORT`, `WirelessScrcpy.sharedPort` | adbd listens on one TCP port; Shizuku's start script needs 5555. Conduit arms 5555 (reuses it when already listening), never moves adbd elsewhere, and its disarm leaves it open (`disarmClosesPort`). The dynamic range stays valid for older arms. Only ever reached through the bridge (`127.0.0.1:5555` on the phone) |
+| Auto-arm on plug-in | `WirelessScrcpyController.autoArmIfNeeded`, `WirelessScrcpy.shouldAutoArm` | Phone on USB + tunnel up + not already armed on 5555 -> arm, once per plug-in. The guard survives the arm's own adbd restart (`autoArmGuard`). `DefaultsKey.wirelessAutoArm` (default on) goes off when the user turns Wireless scrcpy off. The phone's F-18 latch still refuses (409) |
+| Persistence attempt | `arm()` | Tries `setprop persist.adb.tcp.port 5555` and reads it back. **Refused on the V2437** ("Failed to set property", SELinux), so after a reboot the phone needs a few seconds on the cable. Cable-free re-arm (`shouldRearmWithoutCable`) runs only if the read-back held; Unpair and switching off reset it to 0 |
+| Logging | `com.conduit.mac:wirelessScrcpy` | auto-arm start, arm result (port, reused/moved, persisted), failures, bridge connected. No serials |
+
+Live (2026-12-12, one cable visit): plug-in -> auto-arm done on 5555 in 2.4 s; adapter back -> tunnel through the
+router `active`, bridge connected and verified 0.16 s later; through the bridge adb shell round trip 45-49 ms, bulk
+137 Mbit/s (64 MiB). The user confirmed Mirror (touch and keys), PC Mode, an App Window and Camera all work with no
+tap on the phone. Rejected: Wireless debugging (needs the phone on Wi-Fi as a client of its own downstream router,
+a routing-loop risk for the whole house).
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

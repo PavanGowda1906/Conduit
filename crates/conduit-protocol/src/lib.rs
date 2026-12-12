@@ -64,7 +64,7 @@ pub use rpc::{
     METHOD_SYS_HELLO,
 };
 pub use lan::{LanStatus, MAX_LAN_HOSTS, METHOD_SYS_LAN};
-pub use adb_bridge::{is_valid_armed_port, AdbBridgeStatus, ARMED_PORT_MAX, ARMED_PORT_MIN};
+pub use adb_bridge::{is_valid_armed_port, AdbBridgeStatus, ARMED_PORT_MAX, ARMED_PORT_MIN, SHARED_ADB_PORT};
 pub use share::{
     decode_open_file, decode_open_url, decode_release_shared, encode_open_file, encode_open_url,
     encode_release_shared, is_allowed_share_url, is_open_file_path, is_safe_share_name, ReadSharedRequest,

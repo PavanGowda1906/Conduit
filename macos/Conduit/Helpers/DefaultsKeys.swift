@@ -20,6 +20,10 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case wirelessArmedPort = "conduit.wirelessScrcpy.armedPort"
     case wirelessLastBridgeSerial = "conduit.wirelessScrcpy.lastBridgeSerial"
     case wirelessIdleAutoDisarm = "conduit.wirelessScrcpy.idleAutoDisarm"
+    /// Arm by itself whenever the phone is plugged in (default on; off once the user turns Wireless scrcpy off).
+    case wirelessAutoArm = "conduit.wirelessScrcpy.autoArm"
+    /// The phone accepted `persist.adb.tcp.port`, so adbd listens on the shared port after a reboot.
+    case wirelessPortPersistent = "conduit.wirelessScrcpy.portPersistent"
     // PC Mode
     case pcModeOptions = "conduit.pcMode.options"
     case pcModeAutoTile = "conduit.pcMode.autoTile"

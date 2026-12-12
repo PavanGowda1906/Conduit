@@ -45,8 +45,10 @@ Android compile/target SDK 35, min SDK 29, real device Android 16 (SDK 36) / Ori
 - **ADB isolation:** every device-level adb command uses `-s <serial>` for the paired phone only (USB, `model:`
   present, `pm path com.conduit.companion` succeeds, or `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`). Never plain
   `adb`, never "first device". Other ADB devices (Arduino, SBCs, other phones) are never addressed.
-- **Shizuku:** never use TCP 5555. Wireless scrcpy uses random ports 49152-65535. USB filters exclude `host:port`
-  serials (including `:5555`), `127.0.0.1:` bridge serials and `._adb-tls-connect._tcp`.
+- **Shizuku:** adbd's TCP 5555 is shared with Shizuku (user decision 2026-12-12). Wireless scrcpy arms 5555, never
+  moves adbd to another port, never closes it on disarm, and reaches it only through the encrypted bridge (never
+  `adb connect <phone-ip>:5555`). USB filters exclude `host:port` serials (including `:5555`), `127.0.0.1:` bridge
+  serials and `._adb-tls-connect._tcp`.
 - **scrcpy:** keep `SDL_MAC_BACKGROUND_APP` removed from scrcpy's environment (never `=1`).
 - **Rust:** never `panic = "abort"`; no `unwrap`/`expect` in library code; tokio + thiserror; FFI types flat and
   `Send + Sync`.
@@ -57,7 +59,8 @@ Android compile/target SDK 35, min SDK 29, real device Android 16 (SDK 36) / Ori
   window-level `NSVisualEffectView` at most.
 - **Android:** honest permission reporting (Notification access, All Files Access, Restricted Settings on
   Android 15/16); `CompanionService` stays a `connectedDevice` foreground service.
-- **Live tests:** never toggle phone Wi-Fi/Airplane Mode while the Mac uses the phone's hotspot.
+- **Live tests:** never toggle phone Wi-Fi/data/tethering/Airplane Mode or reboot it while the Mac's internet runs
+  through the phone (its hotspot, or a router the phone Ethernet-tethers).
 - **Git:** no commit/push/branch operations without explicit user approval; this is a worktree of
   `~/Developer/conduit-v2` on branch `ui/pixelos-expressive`.
 

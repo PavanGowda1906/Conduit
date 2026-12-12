@@ -230,7 +230,7 @@ struct SettingsView: View {
                         }
                         .disabled(!w.canArm)
                         .help("Moves adb to a random port in 49152–65535 and tells the phone to forward only to it. Needs the cable plugged in.")
-                        PixelPillButton("Disarm (adb usb)", icon: "link_off", role: .tonal, height: 38) {
+                        PixelPillButton("Disarm", icon: "link_off", role: .tonal, height: 38) {
                             w.disarm()
                         }
                         .disabled(!w.canDisarm)
@@ -249,7 +249,7 @@ struct SettingsView: View {
                             Text("Idle Auto-Disarm")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
-                            Text("Close the adb port after no scrcpy use. Re-arming needs the cable.")
+                            Text("Stop the encrypted bridge after no scrcpy use. adb stays on port 5555 for Shizuku; plugging the phone in re-arms.")
                                 .font(PixelTypography.bodyMedium)
                                 .foregroundStyle(palette.onSurfaceVariant)
                         }
@@ -279,7 +279,7 @@ struct SettingsView: View {
                     .foregroundStyle(palette.onSurfaceVariant)
                     .padding(.horizontal, 4)
             }
-            Text("All scrcpy traffic stays inside the encrypted Conduit tunnel. While armed, the phone's adb port is open on every network it joins until you disarm or it restarts; other devices can only ask the phone to approve them for USB debugging.")
+            Text("All scrcpy traffic stays inside the encrypted Conduit tunnel. Once armed, the phone's adb port 5555 (shared with Shizuku) stays open on every network it joins until it restarts; other devices can only ask the phone to approve them for USB debugging. After a phone restart, plug it into this Mac for a few seconds and it re-arms by itself.")
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.onSurfaceVariant)
                 .padding(.horizontal, 4)

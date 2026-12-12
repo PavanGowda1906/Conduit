@@ -3,20 +3,17 @@ import Foundation
 /// Pure helpers for Wireless scrcpy over the encrypted ADB bridge (Slice 8.3). No I/O: the app
 /// target runs adb and feeds its output here, so every parsing and policy rule is unit-tested.
 public enum WirelessScrcpy {
-    /// `adb tcpip` is armed only in the IANA dynamic range, never on 5555.
+    /// adbd's conventional TCP port, shared with Shizuku (approved 2026-12-12). adbd listens on
+    /// one TCP port only, so arming this one lets a single cable plug-in after a phone reboot
+    /// serve both. Conduit never moves adbd off it, and its disarm leaves it open.
+    public static let sharedPort: UInt16 = 5555
+
+    /// The dynamic range older builds armed in; still accepted so an existing arm keeps working.
     public static let armedPortRange: ClosedRange<UInt16> = 49152...65535
 
+    /// `sharedPort` or the dynamic range: never adb's server port or the emulator ports.
     public static func isValidArmedPort(_ port: UInt16) -> Bool {
-        armedPortRange.contains(port)
-    }
-
-    public static func randomArmedPort<G: RandomNumberGenerator>(using rng: inout G) -> UInt16 {
-        UInt16.random(in: armedPortRange, using: &rng)
-    }
-
-    public static func randomArmedPort() -> UInt16 {
-        var rng = SystemRandomNumberGenerator()
-        return randomArmedPort(using: &rng)
+        port == sharedPort || armedPortRange.contains(port)
     }
 
     /// The adb serial of the bridge proxy: always loopback, never the phone's LAN address.
@@ -80,16 +77,55 @@ public enum WirelessScrcpy {
 
     /// What to do about the adbd TCP port when arming.
     public enum ArmPlan: Equatable, Sendable {
-        /// adbd already listens on a dynamic-range port: reuse it and skip the adbd restart
-        /// (which would blink USB tethering and drop USB adb sessions).
+        /// adbd already listens on the shared port: reuse it and skip the adbd restart (which
+        /// would drop USB adb sessions and any Shizuku start in progress).
         case reuse(UInt16)
-        /// Nothing armed, or a well-known port such as 5555: re-arm on a fresh random port.
+        /// Nothing armed, or another port (an older Conduit's random one): move adbd to the
+        /// shared port.
         case rearm(UInt16)
     }
 
-    public static func armPlan(currentTcpPort: UInt16?, freshPort: UInt16) -> ArmPlan {
-        if let current = currentTcpPort, isValidArmedPort(current) { return .reuse(current) }
-        return .rearm(freshPort)
+    public static func armPlan(currentTcpPort: UInt16?) -> ArmPlan {
+        currentTcpPort == sharedPort ? .reuse(sharedPort) : .rearm(sharedPort)
+    }
+
+    /// Disarming runs `adb usb` (closing adbd's TCP port) only for a port Conduit owns alone.
+    /// The shared port stays open for Shizuku; the phone just stops forwarding to it.
+    public static func disarmClosesPort(_ armed: UInt16?) -> Bool {
+        guard let armed else { return true }
+        return armed != sharedPort
+    }
+
+    /// `getprop persist.adb.tcp.port` after setting it: adbd then listens on the shared port again
+    /// after a reboot, and the Mac can re-arm without the cable.
+    public static func persistedPortHolds(_ output: String) -> Bool {
+        parseTcpPort(output) == sharedPort
+    }
+
+    /// Arm by itself when the phone is plugged in (one try per plug-in): the user wants Wireless
+    /// scrcpy (`autoArm`), the phone supports it, and it is not already armed on the shared port.
+    /// The phone's own kill switch still refuses (409), and that is reported, not retried.
+    public static func shouldAutoArm(autoArm: Bool, tunnelActive: Bool, supported: Bool, usbSerial: String?,
+                                     alreadyTriedThisPlug: Bool, enabled: Bool, armedPort: UInt16?) -> Bool {
+        guard autoArm, tunnelActive, supported, usbSerial != nil, !alreadyTriedThisPlug else { return false }
+        return !(enabled && armedPort == sharedPort)
+    }
+
+    /// The once-per-plug guard after a USB change. Arming restarts adbd, which reads as an unplug
+    /// for a moment: while an operation runs the guard is kept, so a failure after the restart can
+    /// never start a re-arm loop. A real unplug (nothing running) clears it.
+    public static func autoArmGuard(tried: String?, usbSerial: String?, busy: Bool) -> String? {
+        (usbSerial == nil && !busy) ? nil : tried
+    }
+
+    /// Re-arm with no cable after a phone restart, when this Mac saw the shared port made
+    /// persistent (adbd listens on it again after boot). One try per connection; a failed bridge
+    /// connect then clears `persistent`.
+    public static func shouldRearmWithoutCable(autoArm: Bool, tunnelActive: Bool, onWifi: Bool, supported: Bool,
+                                               enabled: Bool, armedPort: UInt16?, knownPhone: Bool,
+                                               persistent: Bool, alreadyTriedThisConnection: Bool) -> Bool {
+        autoArm && tunnelActive && onWifi && supported && enabled && armedPort == nil && knownPhone
+            && persistent && !alreadyTriedThisConnection
     }
 }
 
