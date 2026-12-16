@@ -86,6 +86,10 @@ class QrPairViewModel(app: Application) : AndroidViewModel(app) {
         Thread(r, "conduit-qr-pair").apply { isDaemon = true }
     }
 
+    /** The reverse-dial listener while one waits for the Mac (closed on cancel). */
+    @Volatile
+    private var reverse: ReversePairingListener? = null
+
     fun update(change: (QrPairState) -> QrPairState) {
         state = change(state)
     }
@@ -104,7 +108,16 @@ class QrPairViewModel(app: Application) : AndroidViewModel(app) {
                 // F-01: an existing pairing is replaced only after the user confirms, and before
                 // the Mac is contacted, so "Keep current" leaves both sides exactly as they were.
                 val paired = PairingReplacePolicy.pairIfAllowed({ QrPairActivity.hasStoredPairing(appCtx) }, replaceConfirmed) {
-                    val creds = PairingClient.pair(rawUri, deviceName, routeBinder = QrPairActivity.lanRouteBinder(appCtx))
+                    val creds = try {
+                        if (ReversePairing.forced(appCtx)) throw java.net.ConnectException("forced reverse dial")
+                        PairingClient.pair(rawUri, deviceName, routeBinder = QrPairActivity.lanRouteBinder(appCtx))
+                    } catch (e: Exception) {
+                        // The Mac is behind a router this phone cannot see past (plan 1.3): let the
+                        // Mac dial in instead, finding this phone over Bluetooth.
+                        if (!ReversePairing.unreachable(e)) throw e
+                        main.post { if (!state.pairedDone) state = state.submitting(text(R.string.qr_pair_reverse)) }
+                        ReversePairing.pair(appCtx, rawUri, deviceName) { reverse = it }
+                    }
                     try {
                         SecureKeyStore(appCtx.filesDir).save(
                             sessionKey = creds.sessionKey,
@@ -161,6 +174,7 @@ class QrPairViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        reverse?.close()
         executor.shutdownNow()
         main.removeCallbacksAndMessages(null)
     }

@@ -82,14 +82,23 @@ class BleKeys private constructor(private val advert: ByteArray, private val sea
 
     companion object {
         private val SALT = "conduit-ble-v1".toByteArray()
+        private val PAIR_SALT = "conduit-ble-pair-v1".toByteArray()
         private val TOKEN_LABEL = "conduit-ble-token".toByteArray()
         private val MDNS_LABEL = "conduit-mdns-tag".toByteArray()
         private val AAD_LABEL = "conduit-ble-v1/candidates".toByteArray()
 
         /** From the paired 32-byte session secret (HKDF-SHA256, salt "conduit-ble-v1"). */
-        fun derive(sessionSecret: ByteArray): BleKeys {
+        fun derive(sessionSecret: ByteArray): BleKeys = deriveSalted(sessionSecret, SALT)
+
+        /**
+         * For a QR pairing in progress (plan 1.3, reverse dial): from the QR's one-time 32-byte
+         * token under its own salt, so these never coincide with a pairing's keys.
+         */
+        fun deriveForPairing(qrToken: ByteArray): BleKeys = deriveSalted(qrToken, PAIR_SALT)
+
+        private fun deriveSalted(sessionSecret: ByteArray, salt: ByteArray): BleKeys {
             require(sessionSecret.size == 32) { "session secret must be 32 bytes" }
-            val prk = hmac(SALT, sessionSecret)
+            val prk = hmac(salt, sessionSecret)
             return try {
                 BleKeys(expand(prk, "advert".toByteArray()), expand(prk, "seal".toByteArray()))
             } finally {
@@ -144,5 +153,49 @@ object BleWire {
     fun decodeChallenge(buf: ByteArray): ByteArray {
         if (buf.size != 1 + MAC_NONCE_LEN || buf[0].toInt() != VERSION) throw ProtocolException("ble: challenge")
         return buf.copyOfRange(1, buf.size)
+    }
+}
+
+/**
+ * Reverse-dial QR pairing knock (plan 1.3): the phone sends `CPK1 || nonce[16]` first on a
+ * connection the Mac dialed, and says nothing else until the Mac answers
+ * HMAC-SHA256(key, "conduit-pair-knock" || nonce), key = HKDF(QR token, salt
+ * "conduit-pair-knock-v1", info "knock"). Same bytes as Rust `PairKnockKey`. Wiped by [close].
+ */
+class PairKnock private constructor(private val key: ByteArray) : AutoCloseable {
+    fun answer(nonce: ByteArray): ByteArray {
+        require(nonce.size == NONCE_LEN)
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        mac.update(LABEL)
+        return mac.doFinal(nonce)
+    }
+
+    /** Constant time. */
+    fun verify(nonce: ByteArray, answer: ByteArray): Boolean =
+        answer.size == MAC_LEN && MessageDigest.isEqual(answer(nonce), answer)
+
+    override fun close() = Arrays.fill(key, 0)
+
+    companion object {
+        const val NONCE_LEN = 16
+        const val MAC_LEN = 32
+        val MAGIC = "CPK1".toByteArray()
+        private val SALT = "conduit-pair-knock-v1".toByteArray()
+        private val LABEL = "conduit-pair-knock".toByteArray()
+
+        fun derive(qrToken: ByteArray): PairKnock {
+            require(qrToken.size == 32) { "token must be 32 bytes" }
+            val m = Mac.getInstance("HmacSHA256")
+            m.init(SecretKeySpec(SALT, "HmacSHA256"))
+            val prk = m.doFinal(qrToken)
+            return try {
+                val e = Mac.getInstance("HmacSHA256")
+                e.init(SecretKeySpec(prk, "HmacSHA256"))
+                PairKnock(e.doFinal("knock".toByteArray() + byteArrayOf(1)))
+            } finally {
+                Arrays.fill(prk, 0)
+            }
+        }
     }
 }

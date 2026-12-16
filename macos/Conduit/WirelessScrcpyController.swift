@@ -313,7 +313,20 @@ final class WirelessScrcpyController: ObservableObject {
                     WirelessScrcpy.wirelessDebuggingBackoff(misses: self.wirelessDebuggingMisses))
                 Self.log.info("re-arm over Wireless debugging: phone not advertising yet")
                 if explicit {
-                    self.lastError = "Couldn't find the phone's Wireless debugging on this network. On the phone, turn on Developer options › Wireless debugging (\"Always allow on this network\"), or plug the phone in once."
+                    // adbd usually still listens on the shared 5555 (only a reboot or `adb usb` closes
+                    // it): ask the phone to forward there and let the bridge connect verify it
+                    // (`ro.serialno`). A failed connect disarms again and says so.
+                    Self.log.info("arm: Wireless debugging not found, trying the open port")
+                    self.perform(.arming) { [self] client in
+                        if !info.enabled { info = try await client.adbBridgeSetEnabled(enabled: true) }
+                        info = try await client.adbBridgeArm(port: WirelessScrcpy.sharedPort)
+                        armedPort = WirelessScrcpy.sharedPort
+                        userDisarmed = false
+                        autoArm = true
+                        wirelessRearmPending = true
+                        retryAfter = .distantPast
+                    }
+                    return
                 }
                 self.onChange?()
                 return
@@ -599,7 +612,7 @@ final class WirelessScrcpyController: ObservableObject {
                 wirelessRearmPending = false
                 wirelessDebuggingNextTry = Date().addingTimeInterval(600)
                 info = (try? await client.adbBridgeDisarm()) ?? info
-                throw Failure("Re-arming over Wireless debugging didn't connect. Conduit tries again in 10 minutes, or plug the phone in.")
+                throw Failure("Arming over Wi-Fi didn't connect: the phone's adb port is closed (it closes at every phone restart). Plug the phone in for a few seconds to arm it.")
             }
             throw error
         }

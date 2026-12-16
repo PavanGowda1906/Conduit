@@ -1130,6 +1130,15 @@ class CompanionService : Service() {
             runCatching { ContextCompat.startForegroundService(appCtx, intent) }
         }
 
+        /**
+         * A reverse-dial QR pairing is waiting (plan 1.3): the paired beacon steps aside so the
+         * Mac reads the pairing beacon's GATT answer, not this pairing's (same service UUID).
+         */
+        fun suspendPairedBeacon(suspend: Boolean) {
+            val beacon = activeInstance?.bleBeacon ?: return
+            if (suspend) beacon.stop() else beacon.sync(enabled = isLanListening)
+        }
+
         /** "Nearby devices" was granted or revoked: the beacon follows the listener again. */
         fun onNearbyPermissionChanged() {
             activeInstance?.bleBeacon?.sync(enabled = isLanListening)

@@ -41,27 +41,32 @@ object PairingClient {
         return try {
             pinToLocalNetwork(socket, parsed.host, routeBinder, localMatcher)
             socket.connect(InetSocketAddress(parsed.host, parsed.port), PairingProtocol.READ_TIMEOUT_MS)
-            socket.tcpNoDelay = true
-            socket.soTimeout = PairingProtocol.READ_TIMEOUT_MS
-            val input = socket.getInputStream()
-            val output = socket.getOutputStream()
-
-            val (initiator, helloFrame) = PairingInitiator.start(parsed, deviceName)
-            initiator.use {
-                output.write(ProtocolCodec.encode(helloFrame))
-                output.flush()
-
-                val challenge = ProtocolCodec.readFrame(input, PairingProtocol.MAX_PAYLOAD)
-                val confirm = initiator.onChallenge(challenge)
-                output.write(ProtocolCodec.encode(confirm))
-                output.flush()
-
-                val ok = ProtocolCodec.readFrame(input, PairingProtocol.MAX_PAYLOAD)
-                initiator.onOk(ok)
-            }
+            runInitiator(socket, parsed, deviceName)
         } finally {
             parsed.wipe()
             runCatching { socket.close() }
+        }
+    }
+
+    /** The initiator's exchange over an open socket (forward dial, or one the Mac dialed in). */
+    internal fun runInitiator(socket: Socket, parsed: PairingUri, deviceName: String): PairedCredentials {
+        socket.tcpNoDelay = true
+        socket.soTimeout = PairingProtocol.READ_TIMEOUT_MS
+        val input = socket.getInputStream()
+        val output = socket.getOutputStream()
+
+        val (initiator, helloFrame) = PairingInitiator.start(parsed, deviceName)
+        return initiator.use {
+            output.write(ProtocolCodec.encode(helloFrame))
+            output.flush()
+
+            val challenge = ProtocolCodec.readFrame(input, PairingProtocol.MAX_PAYLOAD)
+            val confirm = initiator.onChallenge(challenge)
+            output.write(ProtocolCodec.encode(confirm))
+            output.flush()
+
+            val ok = ProtocolCodec.readFrame(input, PairingProtocol.MAX_PAYLOAD)
+            initiator.onOk(ok)
         }
     }
 

@@ -39,6 +39,17 @@ impl BleLink {
 
     /// True when an advert's service data (`version | token`) is this pairing's phone, in the
     /// current 15-minute slot or a neighbour.
+    /// For a QR pairing in progress: keys from the QR URI's one-time token (its own salt), to
+    /// find the phone's pairing advert when the phone could not reach this Mac.
+    #[uniffi::constructor]
+    pub fn for_pairing_uri(uri: String) -> Result<Arc<Self>, ConduitError> {
+        let parsed = conduit_protocol::PairingUri::parse(&uri)
+            .map_err(|e| ConduitError::InvalidArgument { reason: e.to_string() })?;
+        let keys = BleKeys::derive_for_pairing(&parsed.token)
+            .map_err(|e| ConduitError::InvalidArgument { reason: e.to_string() })?;
+        Ok(Arc::new(Self { keys }))
+    }
+
     pub fn matches_advert(&self, service_data: Vec<u8>) -> bool {
         match service_data.split_first() {
             Some((&v, token)) if v == conduit_protocol::ble::BLE_VERSION => self.keys.matches(token, unix_now()),

@@ -7,6 +7,7 @@ struct SettingsView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
     @State private var confirmingUnpair = false
+    @StateObject private var phoneSetup = PhoneSetupController()
 
     private static let localNetworkSettingsURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
@@ -22,6 +23,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     headerBar
                     pairingSection
+                    phoneSetupSection
                     wirelessScrcpySection
                     ThemeStudioCard()
                     permissionsSection
@@ -189,6 +191,89 @@ struct SettingsView: View {
         } message: {
             Text("Removes the stored session key from Keychain and disconnects the tunnel.")
         }
+    }
+
+    // MARK: - Phone setup
+
+    /// Everything Android would otherwise send the user into Developer options or Special app
+    /// access for, granted over adb with one click and read back.
+    @ViewBuilder
+    private var phoneSetupSection: some View {
+        let s = phoneSetup
+        VStack(alignment: .leading, spacing: 10) {
+            Text("SET UP YOUR PHONE")
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
+
+            PixelSegmentedGroup {
+                PixelGroupRow(position: .first) {
+                    HStack(spacing: 14) {
+                        circularBadge("smartphone", highlighted: s.reachable && s.missing.isEmpty)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Phone permissions")
+                                .font(PixelTypography.titleMedium)
+                                .foregroundStyle(palette.onSurface)
+                            Text(phoneSetupDetail(s))
+                                .font(PixelTypography.bodyMedium)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
+                        Spacer()
+                        statusChip(s.busy ? "Checking…" : (!s.reachable ? "Phone offline"
+                                   : (s.missing.isEmpty ? "All set" : "\(s.missing.count) to do")),
+                                   positive: s.reachable && s.missing.isEmpty, isError: false)
+                    }
+                }
+                ForEach(PhoneSetup.Grant.allCases) { grant in
+                    if let ok = s.granted[grant] {
+                        PixelGroupRow(position: .middle) {
+                            HStack(spacing: 10) {
+                                Text(ok ? "✓" : "•")
+                                    .font(PixelTypography.titleMedium)
+                                    .foregroundStyle(ok ? palette.primary : palette.onSurfaceVariant)
+                                Text(grant.rawValue)
+                                    .font(PixelTypography.bodyMedium)
+                                    .foregroundStyle(palette.onSurface)
+                                Spacer()
+                                if grant.needsExplicitConsent && !ok {
+                                    Text("Remote control")
+                                        .font(PixelTypography.labelSmall)
+                                        .foregroundStyle(palette.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                PixelGroupRow(position: .last) {
+                    HStack(spacing: 10) {
+                        PixelPillButton("Set up everything", icon: "auto_awesome", role: .primary, height: 38) {
+                            s.setUpEverything()
+                        }
+                        .disabled(s.busy || !s.reachable || s.missing.isEmpty)
+                        .help("Grants what is missing over the encrypted link and checks each one: notifications, files, background, Bluetooth finder, screen wake, Wireless debugging keeper, and remote control (mirror without a tap, control and typing from the Mac).")
+                        PixelPillButton("Check again", icon: "refresh", role: .tonal, height: 38) {
+                            s.refresh()
+                        }
+                        .disabled(s.busy)
+                        Spacer()
+                    }
+                }
+            }
+            if let m = s.message {
+                Text(m)
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .onAppear { phoneSetup.refresh() }
+    }
+
+    private func phoneSetupDetail(_ s: PhoneSetupController) -> String {
+        if !s.reachable {
+            return "Connect the phone (USB, or Wi-Fi with Wireless scrcpy on) to check what it still needs."
+        }
+        if s.missing.isEmpty { return "Everything Conduit needs is allowed. Nothing to do in the phone's settings." }
+        return "No digging through the phone's settings: Conduit can allow these for you, then checks each one."
     }
 
     // MARK: - Wireless scrcpy

@@ -122,7 +122,7 @@ final class AutoConnectController: ObservableObject {
         Task { [weak self] in
             let missing: [PhoneSetup.Grant] = await Task.detached(priority: .utility) {
                 var stillMissing: [PhoneSetup.Grant] = []
-                for grant in PhoneSetup.Grant.allCases {
+                for grant in PhoneSetup.Grant.automatic {
                     if Self.check(grant, adb: adb, serial: serial) { continue }
                     if let args = PhoneSetup.grantArguments(grant, serial: serial) {
                         _ = await ProcessRunner.run(adb, args, options: .init(timeout: 10))
@@ -132,7 +132,7 @@ final class AutoConnectController: ObservableObject {
                 return stillMissing
             }.value
             guard let self else { return }
-            Self.log.info("phone setup: \(PhoneSetup.Grant.allCases.count - missing.count, privacy: .public) of \(PhoneSetup.Grant.allCases.count, privacy: .public) granted")
+            Self.log.info("phone setup: \(PhoneSetup.Grant.automatic.count - missing.count, privacy: .public) of \(PhoneSetup.Grant.automatic.count, privacy: .public) granted")
             let phone = name.isEmpty ? "your phone" : name
             self.lastAutoPairSummary = missing.isEmpty
                 ? "Paired with \(phone) over USB and set it up"

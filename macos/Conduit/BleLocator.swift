@@ -23,6 +23,19 @@ final class BleLocator: NSObject {
     private static let minInterval: TimeInterval = 60
     private static let maxInterval: TimeInterval = 600
     private var interval: TimeInterval = BleLocator.minInterval
+    /// QR pairing (plan 1.3): keys from the QR's token, no Keychain, a short retry interval.
+    private let fixedLink: BleLink?
+    private let baseInterval: TimeInterval
+
+    /// The paired finder (keys from the Keychain pairing), or, with `pairingLink`, the finder for
+    /// a QR pairing in progress (keys from the QR token; retries every `retry` seconds).
+    init(pairingLink: BleLink? = nil, retry: TimeInterval = BleLocator.minInterval) {
+        fixedLink = pairingLink
+        baseInterval = retry
+        interval = retry
+        link = pairingLink
+        super.init()
+    }
     private var lastAnswer: [LanEndpoint] = []
 
     /// Called on the main actor with the phone's addresses from one successful exchange.
@@ -34,6 +47,9 @@ final class BleLocator: NSObject {
     private var lastExchange = Date.distantPast
     private var peripheral: CBPeripheral?
     private var challenge: BleChallenge?
+    /// Further Conduit services on the same phone (an older phone app can run its paired beacon
+    /// beside a pairing one): tried in turn when an answer does not open.
+    private var moreServices: [CBService] = []
     private var timeout: Task<Void, Never>?
     /// A `String` (Sendable), so the nonisolated discovery callback can filter before the hop.
     nonisolated private static let serviceUUIDString = bleServiceUuid()
@@ -46,7 +62,7 @@ final class BleLocator: NSObject {
         self.wanted = wanted
         if !wanted {
             // Connected (or not wanted): the next outage starts fresh.
-            interval = Self.minInterval
+            interval = baseInterval
             lastAnswer = []
         }
         if wanted {
@@ -58,6 +74,7 @@ final class BleLocator: NSObject {
 
     /// The pairing changed or was removed: drop the keys (re-derived on the next scan).
     func pairingChanged() {
+        guard fixedLink == nil else { return }
         link = nil
         stop()
         if wanted { startIfPossible() }
@@ -114,8 +131,9 @@ final class BleLocator: NSObject {
         if let peripheral, let central { central.cancelPeripheralConnection(peripheral) }
         peripheral = nil
         challenge = nil
+        moreServices = []
         if !endpoints.isEmpty {
-            interval = endpoints == lastAnswer ? min(interval * 2, Self.maxInterval) : Self.minInterval
+            interval = endpoints == lastAnswer ? min(interval * 2, Self.maxInterval) : baseInterval
             lastAnswer = endpoints
             onEndpoints?(endpoints.map { .init(host: $0.host, port: $0.port) })
         }
@@ -161,10 +179,11 @@ final class BleLocator: NSObject {
     }
 
     fileprivate func servicesFound(_ p: CBPeripheral) {
-        guard p === peripheral, let service = p.services?.first(where: { $0.uuid == serviceUUID }) else {
-            return finish("no Conduit service")
-        }
-        p.discoverCharacteristics([charUUID], for: service)
+        var services = (p.services ?? []).filter { $0.uuid == serviceUUID }
+        guard p === peripheral, !services.isEmpty else { return finish("no Conduit service") }
+        let first = services.removeFirst()
+        moreServices = services
+        p.discoverCharacteristics([charUUID], for: first)
     }
 
     fileprivate func characteristicsFound(_ p: CBPeripheral, _ service: CBService) {
@@ -184,6 +203,10 @@ final class BleLocator: NSObject {
     fileprivate func read(_ p: CBPeripheral, value: Data?) {
         guard p === peripheral, let challenge, let link else { return }
         guard let value, let endpoints = try? link.openAnswer(challenge: challenge, answer: value) else {
+            if !moreServices.isEmpty {
+                p.discoverCharacteristics([charUUID], for: moreServices.removeFirst())
+                return
+            }
             return finish("answer did not open")
         }
         finish("ok", endpoints: endpoints)

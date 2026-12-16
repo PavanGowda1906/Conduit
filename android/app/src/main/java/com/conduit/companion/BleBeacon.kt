@@ -53,6 +53,8 @@ class BleBeacon(
     private val loadSecret: () -> ByteArray?,
     /** The addresses the LAN listener answers on right now. */
     private val candidates: () -> List<BleCandidate>,
+    /** [BleKeys.derive] for the paired beacon; [BleKeys.deriveForPairing] during a QR pairing. */
+    private val deriveKeys: (ByteArray) -> BleKeys = BleKeys::derive,
 ) {
     private val ctx = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
@@ -118,7 +120,7 @@ class BleBeacon(
         if (keys == null) {
             val secret = loadSecret() ?: return
             keys = try {
-                BleKeys.derive(secret)
+                deriveKeys(secret)
             } catch (_: IllegalArgumentException) {
                 null
             } finally {
@@ -319,4 +321,57 @@ object BleBeaconTiming {
     /** The bytes a GATT read at [offset] returns, or null past the end (an invalid offset). */
     fun readSlice(answer: ByteArray, offset: Int): ByteArray? =
         if (offset < 0 || offset > answer.size) null else answer.copyOfRange(offset, answer.size)
+}
+
+/**
+ * Reverse-dial QR pairing (plan 1.3): listen for the Mac and advertise this listener over
+ * Bluetooth, sealed with keys from the scanned QR's one-time token, until the Mac dials in or the
+ * window ends. Blocks; call off the main thread. [onListener] gets the listener so a cancel can
+ * close it.
+ */
+object ReversePairing {
+    /** Developer switch for live tests: `settings put global conduit_pair_force_reverse 1`. */
+    fun forced(context: Context): Boolean =
+        android.provider.Settings.Global.getInt(context.contentResolver, "conduit_pair_force_reverse", 0) == 1
+
+    /** The forward dial failed because the Mac was not reachable, not because of a wrong QR. */
+    fun unreachable(e: Throwable): Boolean =
+        e is java.net.SocketTimeoutException || e is java.net.ConnectException ||
+            e is java.net.NoRouteToHostException ||
+            (e is ProtocolException && e.message?.contains("not on the same") == true)
+
+    fun pair(
+        context: Context,
+        rawUri: String,
+        deviceName: String,
+        onListener: (ReversePairingListener?) -> Unit,
+    ): PairedCredentials {
+        val ctx = context.applicationContext
+        val bluetoothOn = ctx.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
+        if (!BleBeacon.nearbyGranted(ctx) || !bluetoothOn) {
+            throw ProtocolException(
+                "your Mac is on another network. Turn on Bluetooth and allow Nearby devices for Conduit, then scan again",
+            )
+        }
+        val token = PairingUri.parse(rawUri).let { p -> p.token.copyOf().also { p.wipe() } }
+        val listener = ReversePairingListener(rawUri, deviceName)
+        onListener(listener)
+        val beacon = BleBeacon(
+            ctx,
+            loadSecret = { token.copyOf() },
+            candidates = { NetworkAddressHelper.lanReportIps().map { BleCandidate(it, listener.port) } },
+            deriveKeys = BleKeys::deriveForPairing,
+        )
+        CompanionService.suspendPairedBeacon(true)
+        beacon.sync(enabled = true)
+        return try {
+            listener.awaitPairing()
+        } finally {
+            beacon.stop()
+            CompanionService.suspendPairedBeacon(false)
+            listener.close()
+            onListener(null)
+            Arrays.fill(token, 0)
+        }
+    }
 }

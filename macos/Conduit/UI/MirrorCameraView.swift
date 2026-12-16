@@ -277,7 +277,7 @@ struct MirrorCameraView: View {
                 PixelSegmentedGroup {
                     switchRow("Audio Passthrough", subtitle: "Stream phone audio to Mac", position: .first, isOn: screenToggle(\.audioEnabled))
                     switchRow("Stay Awake", subtitle: "Keep device awake while plugged in", position: .middle, isOn: screenToggle(\.stayAwake))
-                    switchRow("Turn Screen Off", subtitle: "Conserve battery on phone display", position: .middle, isOn: screenToggle(\.screenOff))
+                    switchRow("Turn Screen Off", subtitle: "Phone screen dark while mirroring; it stays unlocked. Applies now if a mirror runs", position: .middle, isOn: screenOffBinding)
                     switchRow("Always on Top", subtitle: "Float mirror window above other apps", position: .middle, isOn: screenToggle(\.alwaysOnTop))
                     switchRow("Borderless Window", subtitle: "Hide window title bar chrome", position: .middle, isOn: screenToggle(\.borderless))
                     switchRow("Flex Display", subtitle: "Resizable virtual display mirror", position: .last, isOn: screenToggle(\.flexDisplay))
@@ -788,6 +788,18 @@ struct MirrorCameraView: View {
             get: { Double(env.scrcpy.screenOptions.bitRate ?? 8_000_000) / 1_000_000.0 },
             set: { mbps in
                 env.scrcpy.screenOptions.bitRate = Int(round(mbps)) * 1_000_000
+            }
+        )
+    }
+
+    /// The launch option, and live on a running mirror (scrcpy's own display power, so the
+    /// mirror keeps streaming and the phone stays unlocked).
+    private var screenOffBinding: Binding<Bool> {
+        Binding(
+            get: { env.scrcpy.screenOptions.screenOff },
+            set: { off in
+                env.scrcpy.screenOptions.screenOff = off
+                _ = env.setMirrorPanel?(off)
             }
         )
     }

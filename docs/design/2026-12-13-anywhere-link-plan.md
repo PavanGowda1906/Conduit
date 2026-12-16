@@ -1,6 +1,6 @@
 # Anywhere Link and a scrcpy-grade wireless mirror: research and plan (2026-12-13)
 
-Status (2026-12-16): Phase 2 spike passed on the V2437 (tap-free capture, background start, live drag; screen
+Status (2026-12-16, evening): plan 1.3 reverse-dial QR pairing built and verified live (HANDOFF 10.7h). Earlier status (2026-12-16): Phase 2 spike passed on the V2437 (tap-free capture, background start, live drag; screen
 wake added) and Phase 1 BLE finder built and working live (phone found in under a second, addresses in about 3 s).
 Same-Wi-Fi bridge scrcpy now arms with no cable (HANDOFF 10.7e), which makes the no-adb mirror an after-reboot
 fallback only. Details: HANDOFF 10.7g. Earlier status (2026-12-13, night): Phase 0 built and live on the Mac. Phase 2 spike prep built and unit-tested (live
@@ -165,6 +165,27 @@ only, and it is gated by an on-phone spike. The far case is opt-in and honest ab
      not, and refuses everything else.
    - Outside that window the normal rule holds: the wildcard listener only when Wireless Mode is on and the
      phone is paired.
+   **Design as built (2026-12-16):**
+   - Roles unchanged (Mac = responder with the QR key, phone = initiator, fingerprint check as
+     today); only the TCP direction reverses. The Mac's one serve loop takes accepted *and* dialed
+     streams, so one responder, one success and one wrong-proof counter cover both.
+   - Trigger: the phone's forward dial fails (connect error, 3 s timeout, or no matching Wi-Fi).
+     A developer switch (`settings put global conduit_pair_force_reverse 1`) skips the forward
+     dial for live tests.
+   - Phone: a pairing listener on the wildcard address, port 0, at most 90 s, LAN peers only
+     (`isLanPeer`, F-08). On accept it sends a 16-byte random knock nonce; the dialer must answer
+     HMAC-SHA256(knock key, "conduit-pair-knock" || nonce) within 3 s, else the socket closes. A
+     wrong answer counts as a guess (3 guesses close the listener); a silent probe does not
+     (F-44). After a valid knock the phone sends `PAIR_HELLO` as today. Closed after success.
+   - Phone BLE pairing advert (only during that window, only with Nearby devices granted and
+     Bluetooth on): same wire format as the paired beacon, keys from the QR token under the salt
+     `conduit-ble-pair-v1` (never `BleKeys::derive`, whose salt belongs to paired keys); the sealed
+     answer lists the phone's LAN addresses with the pairing listener's port.
+   - Mac: while the QR is shown it scans at once for the pairing advert (keys from the same
+     token), opens the answer, dials only private IPv4, and answers the knock (key: HKDF of the
+     token, salt `conduit-pair-knock-v1`). The QR and `PairingUri` are unchanged, so old phones and
+     old Macs simply never take the reverse path.
+
 4. **Less tracking on the LAN.** Replace the stable Bonjour instance name with a rotating one derived from
    the pairing key (unpaired devices see noise).
 

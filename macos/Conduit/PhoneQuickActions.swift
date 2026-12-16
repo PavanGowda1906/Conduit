@@ -24,6 +24,8 @@ final class PhoneQuickActions {
     }
     /// Turned off while mirroring: it comes back on when the mirror stops.
     private var screenOffWithMirror = false
+    /// Turned off through scrcpy itself, which puts the panel back on when it exits.
+    private var screenOffViaScrcpy = false
 
     /// Largest screenshot taken (the clipboard's own cap).
     private static let maxScreenshotBytes = 16 * 1024 * 1024
@@ -81,13 +83,43 @@ final class PhoneQuickActions {
     func toggleScreenOff(mirroring: Bool) {
         guard serial != nil else { return showUnreachable() }
         let on = !isScreenOff
+        // While mirroring, scrcpy's own display-power message: the panel goes dark, the phone stays
+        // unlocked and the mirror keeps streaming. `cmd display power-off` would freeze the mirror.
+        if mirroring, environment.scrcpy.setPhonePanel(on: !on) {
+            isScreenOff = on
+            screenOffViaScrcpy = on
+            screenOffWithMirror = false
+            if on {
+                toast.show(icon: "mobile_off", title: "Phone screen off",
+                           detail: "Mirroring keeps streaming and the phone stays unlocked. Press again to turn it back on.")
+            } else {
+                toast.show(icon: "smartphone", title: "Phone screen on")
+            }
+            return
+        }
         isScreenOff = on
+        screenOffViaScrcpy = false
         screenOffWithMirror = on && mirroring
         applyScreenPower(screenOn: !on, announce: true)
     }
 
+    /// The Mirror tab's live switch: the same scrcpy path as the shortcut. False when no mirror runs.
+    @discardableResult
+    func setMirrorPanel(off: Bool) -> Bool {
+        guard environment.scrcpy.setPhonePanel(on: !off) else { return false }
+        isScreenOff = off
+        screenOffViaScrcpy = off
+        return true
+    }
+
     /// The Mirror session ended: a screen turned off during it comes back on.
     func mirrorSessionChanged(running: Bool) {
+        if !running, screenOffViaScrcpy {
+            // scrcpy restored the panel as it exited.
+            screenOffViaScrcpy = false
+            isScreenOff = false
+            return
+        }
         guard !running, isScreenOff, screenOffWithMirror else { return }
         isScreenOff = false
         screenOffWithMirror = false

@@ -73,4 +73,27 @@ class BleWireTest {
             assertNotEquals(keys.mdnsTag(1), keys.mdnsTag(2))
         }
     }
+
+    @Test
+    fun pairingKeysAndKnockMatchRust() {
+        val token = ByteArray(32) { 7 }
+        BleKeys.deriveForPairing(token).use { pairing ->
+            BleKeys.derive(token).use { paired ->
+                assertFalse(pairing.token(1).contentEquals(paired.token(1)))
+            }
+            // Same golden values as Rust `ble::tests` (and an independent HKDF/HMAC).
+            assertEquals("61ad728145a300ff", pairing.token(1).joinToString("") { "%02x".format(it.toInt() and 0xFF) })
+        }
+        PairKnock.derive(token).use { knock ->
+            val nonce = ByteArray(16) { 3 }
+            val ans = knock.answer(nonce)
+            assertEquals(
+                "e0a93a1e99c3073616585dff38dafe8a6d602bd910ed5572fbf2acbc3e7c935a",
+                ans.joinToString("") { "%02x".format(it.toInt() and 0xFF) },
+            )
+            assertTrue(knock.verify(nonce, ans))
+            assertFalse(knock.verify(ByteArray(16) { 4 }, ans))
+            assertFalse(knock.verify(nonce, ans.copyOf(31)))
+        }
+    }
 }

@@ -197,6 +197,9 @@ final class ScrcpySessionManager {
         let path: String
         /// True for the bundled client built with runtime display-rotation signals.
         let supportsRuntimeRotation: Bool
+        /// True when the bundled client also has `scrcpy-screen-power.patch` (SIGTTIN / SIGTTOU).
+        /// Checked in the binary itself: an older client would be *stopped* by SIGTTIN.
+        var supportsScreenPower: Bool = false
     }
 
     private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
@@ -212,7 +215,9 @@ final class ScrcpySessionManager {
     static func locateScrcpy() -> ScrcpyExecutable? {
         if let bundled = Bundle.main.url(forResource: "scrcpy-conduit", withExtension: nil),
            FileManager.default.isExecutableFile(atPath: bundled.path) {
-            return ScrcpyExecutable(path: bundled.path, supportsRuntimeRotation: true)
+            let marker = Data("Screen power request ignored".utf8)
+            let screenPower = (try? Data(contentsOf: bundled, options: .mappedIfSafe))?.range(of: marker) != nil
+            return ScrcpyExecutable(path: bundled.path, supportsRuntimeRotation: true, supportsScreenPower: screenPower)
         }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
@@ -280,6 +285,19 @@ final class ScrcpySessionManager {
     @discardableResult
     func rotateCameraDisplay(clockwise steps: Int) -> Bool {
         rotateDisplay(.camera, clockwise: steps)
+    }
+
+    /// Turns the phone's own panel off or on while `key` runs, through scrcpy's own display-power
+    /// control message (the patched client's SIGTTIN / SIGTTOU): only the panel goes dark and the
+    /// phone stays unlocked; the display keeps composing, so the mirror keeps streaming (`cmd
+    /// display power-off` stops composition on Android 16: measured 1.9 MB -> 2.4 KB per two
+    /// swipes). scrcpy puts the panel back on when it exits. False when not possible.
+    @discardableResult
+    func setPhonePanel(on: Bool, for key: ScrcpySessionKey = .screen) -> Bool {
+        guard scrcpyExecutable?.supportsScreenPower == true,
+              let session = sessions[key], session.process.process.isRunning
+        else { return false }
+        return kill(session.process.pid, on ? SIGTTOU : SIGTTIN) == 0
     }
 
     /// Rotates a running session's window content in place (the patched client's SIGUSR1 /

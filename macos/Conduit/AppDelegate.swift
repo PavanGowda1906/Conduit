@@ -318,6 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         pairing.onRequestPairViaCode = { [weak self] in
             self?.pairViaCode()
         }
+        environment.setMirrorPanel = { [weak self] off in self?.phoneActions.setMirrorPanel(off: off) ?? false }
         lanDiscovery.onChange = { [weak self] in self?.storeDidChange() }
         model.localNetworkDenied = { [weak self] in self?.lanDiscovery.localNetworkDenied ?? false }
         lanDiscovery.start()

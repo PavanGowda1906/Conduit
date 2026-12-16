@@ -45,6 +45,52 @@ pub const MAX_BLE_ANSWER_LEN: usize = 1 + BLE_PHONE_NONCE_LEN + 1 + MAX_BLE_CAND
 const SALT: &[u8] = b"conduit-ble-v1";
 const TOKEN_LABEL: &[u8] = b"conduit-ble-token";
 const MDNS_LABEL: &[u8] = b"conduit-mdns-tag";
+const PAIR_SALT: &[u8] = b"conduit-ble-pair-v1";
+const KNOCK_SALT: &[u8] = b"conduit-pair-knock-v1";
+const KNOCK_LABEL: &[u8] = b"conduit-pair-knock";
+/// The phone's knock nonce on a reverse-dial pairing connection.
+pub const PAIR_KNOCK_NONCE_LEN: usize = 16;
+pub const PAIR_KNOCK_MAC_LEN: usize = 32;
+
+/// Reverse-dial QR pairing (plan 1.3): the key that proves "I saw this QR" before the phone says
+/// anything on a connection the Mac dialed. HKDF-SHA256(ikm = QR token, salt "conduit-pair-knock-v1",
+/// info "knock"). Zeroized on drop.
+pub struct PairKnockKey([u8; 32]);
+
+impl Drop for PairKnockKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl PairKnockKey {
+    pub fn derive(qr_token: &[u8]) -> Result<Self, ProtocolError> {
+        if qr_token.len() != 32 {
+            return Err(ProtocolError::Malformed("pair knock: token must be 32 bytes"));
+        }
+        let mut k = [0u8; 32];
+        Hkdf::<Sha256>::new(Some(KNOCK_SALT), qr_token)
+            .expand(b"knock", &mut k)
+            .map_err(|_| ProtocolError::Malformed("pair knock: hkdf"))?;
+        Ok(Self(k))
+    }
+
+    /// The dialer's answer to the phone's `nonce`.
+    pub fn answer(&self, nonce: &[u8; PAIR_KNOCK_NONCE_LEN]) -> [u8; PAIR_KNOCK_MAC_LEN] {
+        let mut out = [0u8; PAIR_KNOCK_MAC_LEN];
+        if let Ok(mut mac) = <HmacSha256 as Mac>::new_from_slice(&self.0) {
+            mac.update(KNOCK_LABEL);
+            mac.update(nonce);
+            out.copy_from_slice(&mac.finalize().into_bytes());
+        }
+        out
+    }
+
+    /// Constant-time check of a dialer's answer.
+    pub fn verify(&self, nonce: &[u8; PAIR_KNOCK_NONCE_LEN], answer: &[u8]) -> bool {
+        answer.len() == PAIR_KNOCK_MAC_LEN && bool::from(self.answer(nonce).ct_eq(answer))
+    }
+}
 /// Slots back the Mac still accepts (24 h). The phone rotates on a timer that stops while its CPU
 /// sleeps, so after a long idle it can advertise an old slot until it wakes; unlinkability comes
 /// from the phone rotating, not from the Mac refusing old values.
@@ -106,10 +152,20 @@ impl Drop for BleKeys {
 impl BleKeys {
     /// From the paired session secret (32 bytes).
     pub fn derive(session_secret: &[u8]) -> Result<Self, ProtocolError> {
+        Self::derive_salted(session_secret, SALT)
+    }
+
+    /// For a QR pairing in progress (plan 1.3, reverse dial): from the QR's one-time 32-byte
+    /// token, under its own salt, so these keys never coincide with a pairing's own.
+    pub fn derive_for_pairing(qr_token: &[u8]) -> Result<Self, ProtocolError> {
+        Self::derive_salted(qr_token, PAIR_SALT)
+    }
+
+    fn derive_salted(session_secret: &[u8], salt: &[u8]) -> Result<Self, ProtocolError> {
         if session_secret.len() != 32 {
             return Err(ProtocolError::Malformed("ble: session secret must be 32 bytes"));
         }
-        let hk = Hkdf::<Sha256>::new(Some(SALT), session_secret);
+        let hk = Hkdf::<Sha256>::new(Some(salt), session_secret);
         let mut keys = Self { advert: [0; 32], seal: [0; 32] };
         hk.expand(b"advert", &mut keys.advert).map_err(|_| ProtocolError::Malformed("ble: hkdf"))?;
         hk.expand(b"seal", &mut keys.seal).map_err(|_| ProtocolError::Malformed("ble: hkdf"))?;
@@ -436,4 +492,30 @@ mod tests {
     }
 
     const MDNS_GOLDEN_SLOT1: &str = "d0ea422825bae7f7";
+
+    #[test]
+    fn pairing_keys_are_separate_from_paired_keys_and_knock_verifies() {
+        let token = [7u8; 32];
+        let paired = BleKeys::derive(&token).expect("paired");
+        let pairing = BleKeys::derive_for_pairing(&token).expect("pairing");
+        assert_ne!(paired.token(1), pairing.token(1), "salts keep them apart");
+        // Golden values shared with Kotlin `BleWireTest` (and an independent HKDF/HMAC).
+        assert_eq!(hexs(&pairing.token(1)), PAIR_TOKEN_GOLDEN_SLOT1);
+        let knock = PairKnockKey::derive(&token).expect("knock");
+        let nonce = [3u8; PAIR_KNOCK_NONCE_LEN];
+        let ans = knock.answer(&nonce);
+        assert_eq!(hexs(&ans), KNOCK_GOLDEN);
+        assert!(knock.verify(&nonce, &ans));
+        assert!(!knock.verify(&[4u8; PAIR_KNOCK_NONCE_LEN], &ans));
+        assert!(!knock.verify(&nonce, &ans[..31]));
+        assert!(!PairKnockKey::derive(&[8u8; 32]).expect("other").verify(&nonce, &ans));
+        assert!(PairKnockKey::derive(&[1u8; 16]).is_err());
+    }
+
+    fn hexs(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    const PAIR_TOKEN_GOLDEN_SLOT1: &str = "61ad728145a300ff";
+    const KNOCK_GOLDEN: &str = "e0a93a1e99c3073616585dff38dafe8a6d602bd910ed5572fbf2acbc3e7c935a";
 }

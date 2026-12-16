@@ -263,6 +263,16 @@ final class PairingController: ObservableObject {
             let uri = session.uri()
             let parsed = try? parsePairingUri(uri: uri)
             qrPanel.showListening(uri: uri, interface: iface, port: parsed?.port ?? 0, ttlSeconds: 120)
+            // Plan 1.3: a phone that cannot reach this Mac (behind a router) listens instead and
+            // says where over Bluetooth; dial it into this same session. Ends with the QR.
+            let finder = (try? BleLink.forPairingUri(uri: uri)).map { BleLocator(pairingLink: $0, retry: 5) }
+            finder?.onEndpoints = { (endpoints: [LanEndpointHelpers.EndpointCandidate]) in
+                for ep in endpoints {
+                    Task.detached(priority: .userInitiated) { try? await session.dialPhone(host: ep.host, port: ep.port) }
+                }
+            }
+            finder?.setWanted(true)
+            defer { finder?.setWanted(false) }
 
             let res = try await Task.detached(priority: .userInitiated) { () -> LanPairingResult in
                 try await session.awaitResult()

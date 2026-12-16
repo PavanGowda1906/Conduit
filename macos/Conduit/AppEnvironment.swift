@@ -19,6 +19,9 @@ final class AppEnvironment: ObservableObject {
     let wirelessScrcpy: WirelessScrcpyController
     let telemetry: TelemetryStore
     let scrcpy: ScrcpySessionManager
+    /// Turns the phone's panel off / on during a running Mirror (scrcpy's own display power).
+    /// Set by AppDelegate; false when no patched mirror runs.
+    var setMirrorPanel: ((_ off: Bool) -> Bool)?
     let pcMode: PcModeController
     let appWindows: AppWindowController
     let camera: CameraController

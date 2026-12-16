@@ -40,7 +40,7 @@ pub use bridge::{is_bridge_serial, is_reserved_local_port, BridgeConfig, BridgeE
 pub use error::TransportError;
 pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
 pub use manager::{BusyGuard, TransportHandle, PROBE_TIMEOUT};
-pub use pairing::{pair_with_uri, PairingListener, PairingOutcome};
+pub use pairing::{pair_with_uri, PairingListener, PairingOutcome, ReverseDialer, PAIR_KNOCK_MAGIC};
 pub use session_feed::{run_session_feed, SessionDown, SessionFeed};
 pub use state::{ConnectionState, SessionSnapshot};
 pub use usb_pair::{pair_over_usb, parse_usb_pair_output, UsbPairOffer};

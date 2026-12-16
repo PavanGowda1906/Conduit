@@ -1355,13 +1355,8 @@ fn pairing_check() -> i32 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let tags: Vec<String> = match conduit_protocol::ble::BleKeys::derive(&stored.key) {
-        Ok(keys) => {
-            let slot = conduit_protocol::ble::ble_slot(now);
-            [slot.saturating_sub(1), slot, slot + 1].iter().map(|s| keys.mdns_tag(*s)).collect()
-        }
-        Err(_) => Vec::new(),
-    };
+    // Same acceptance as the Mac app (`matches_mdns_tag`: next slot back to 24 h).
+    let keys = conduit_protocol::ble::BleKeys::derive(&stored.key).ok();
     let mut key = stored.key;
     wipe(&mut key);
     // Local mDNS browse only (dns-sd -B).
@@ -1393,7 +1388,7 @@ fn pairing_check() -> i32 {
         "unknown (no Bonjour advert: phone Wireless off, or not on this network)"
     } else if advertised
         .iter()
-        .any(|a| a.eq_ignore_ascii_case(&prefix) || tags.iter().any(|t| t.eq_ignore_ascii_case(a)))
+        .any(|a| a.eq_ignore_ascii_case(&prefix) || keys.as_ref().is_some_and(|k| k.matches_mdns_tag(a, now)))
     {
         "match"
     } else {

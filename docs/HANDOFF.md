@@ -1246,6 +1246,20 @@ Follow-ups the same day:
 - Every redeploy of the self-signed Mac build asks for Keychain access again (login-keychain partition list,
   no Team ID; plan Task 13). An unanswered prompt made the app come up as "not paired" (nothing deleted).
 
+### 10.7h Screen off while mirroring, one-click phone setup, reverse-dial QR pairing (2026-12-16 evening, uncommitted)
+
+| Piece | Where | Live result |
+|---|---|---|
+| Mirror screen-off | `scripts/scrcpy-screen-power.patch` (SIGTTIN off / SIGTTOU on -> scrcpy `SET_DISPLAY_POWER`, SurfaceControl power mode); `ScrcpySessionManager.setPhonePanel` (only when the bundled binary contains the patch's marker string: an unpatched client would be *stopped* by SIGTTIN); `PhoneQuickActions` shortcut and the Mirror tab's switch apply live | Root cause measured: `cmd display power-off 0` stops display 0's composition on Android 16 (two swipes streamed 1.9 MB with the panel on, 2.4 KB off), so the old toggle froze the mirror. With the patch: panel dark (user confirmed), phone awake and unlocked, two swipes 1.7 MB. scrcpy restores the panel when it exits. PC Mode keeps `cmd display power-off` (its own virtual display keeps composing) |
+| One-click phone setup | `PhoneSetup` (Helpers, now 9 grants: + battery exemption, `TURN_SCREEN_ON`, Nearby devices, `WRITE_SECURE_SETTINGS`, and, consent-only, `PROJECT_MEDIA` + Conduit Input); `PhoneSetupController` + Settings "Set up your phone" card (checks over USB or the verified bridge, "Set up everything" grants and reads each back). The automatic post-USB-pairing run grants the non-sensitive six only | Card read 9/9 over the bridge; a reset `TURN_SCREEN_ON` was detected and re-granted (`9 of 9 in place`). Conduit Input was later found switched off on the phone (not by an app update: reinstall kept it; cause open) and the card restored it |
+| Reverse-dial QR pairing (plan 1.3) | Rust `PairKnockKey`, `BleKeys::derive_for_pairing`, transport `ReverseDialer` (dialed streams join the listener's one serve loop), FFI `PairingSessionHandle.dial_phone`, `BleLink.for_pairing_uri`; Kotlin `ReversePairingListener` (knock first, guesses vs probes, LAN peers only), `ReversePairing` (pairing beacon, pauses the paired beacon), QR fallback on an unreachable Mac; Mac `BleLocator(pairingLink:)` during the QR, tries every Conduit GATT service | First live run: the Mac matched the pairing advert but read the *paired* beacon's GATT service (same UUID) -> fixed by pausing the paired beacon. Second run (forced with `settings put global conduit_pair_force_reverse 1`, cleared after): BLE find 21:58:47, sealed answer + dial + pairing 21:58:49, tunnel on the new key 21:58:50 |
+| Arm over Wi-Fi, open-port fallback | `WirelessScrcpyController.armOverWirelessDebugging`: when Wireless debugging is not found and the user pressed Arm, arm 5555 anyway and let the bridge connect verify `ro.serialno` (a failure disarms and says so) | After the re-pair (phone switch revoked) with the Mac behind the router (Bonjour cannot see the phone's Wireless debugging): bridge verified 0.3 s after the click |
+
+Golden values (Rust = Kotlin = independent Python HMAC): pairing advert token slot 1 `61ad728145a300ff`, knock
+`e0a93a1e…c935a`. Still open: the QR panel shows "Conduit.ConduitError.Timeout" on expiry (wording), and
+`CLAUDE.md`'s Ports line does not yet mention the phone's 90 s reverse pairing listener (wildcard, LAN peers,
+knock first): wording proposed to the user, not edited.
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

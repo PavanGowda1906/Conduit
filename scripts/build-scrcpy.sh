@@ -11,6 +11,12 @@
 # sockets) failed with "Server connection failed" whenever adb connected them faster than
 # scrcpy accepted them.
 #
+# A fourth patch (scrcpy-screen-power.patch, applied after rotation) turns the phone's panel
+# off / on during a running mirror by signal (SIGTTIN / SIGTTOU), sent as scrcpy's own
+# SET_DISPLAY_POWER message: the phone stays unlocked and the mirror keeps streaming, where
+# `cmd display power-off 0` stops display 0's composition on Android 16. The app checks the
+# client binary for the patch's log string before sending either signal.
+#
 # Supply chain (F-30): the source is pinned to a commit, checked after every clone and on
 # reuse, and the scrcpy-server jar must match a pinned SHA-256 (the upstream release asset for
 # the same version). A Homebrew jar is used only when its hash matches; otherwise the release
@@ -27,6 +33,7 @@ OUT="$ROOT/macos/.build/scrcpy"
 SRC="$ROOT/macos/.build/scrcpy-src"
 PATCHES=(
   "$ROOT/scripts/scrcpy-runtime-rotation.patch"
+  "$ROOT/scripts/scrcpy-screen-power.patch"
   "$ROOT/scripts/scrcpy-camera-record-clock.patch"
   "$ROOT/scripts/scrcpy-tunnel-backlog.patch"
 )

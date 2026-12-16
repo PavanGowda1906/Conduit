@@ -37,4 +37,39 @@ import Testing
         #expect(PhoneSetup.isGranted(.postNotifications, checkOutput: "  android.permission.POST_NOTIFICATIONS: granted=true, flags=[ USER_SET ]"))
         #expect(!PhoneSetup.isGranted(.postNotifications, checkOutput: "  android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SET ]"))
     }
+
+    @Test func readsTheNewGrants() {
+        #expect(PhoneSetup.isGranted(.batteryUnrestricted, checkOutput: "system,com.android.x,1000\nuser,com.conduit.companion,10259\n"))
+        #expect(!PhoneSetup.isGranted(.batteryUnrestricted, checkOutput: "user,com.conduit.companion.other,10259\n"))
+        #expect(PhoneSetup.isGranted(.screenWake, checkOutput: "TURN_SCREEN_ON: allow; time=+1s ago"))
+        #expect(PhoneSetup.isGranted(.screenWake, checkOutput: "Error: Unknown operation string: TURN_SCREEN_ON"))
+        #expect(!PhoneSetup.isGranted(.screenWake, checkOutput: "TURN_SCREEN_ON: default; rejectTime=+1m ago"))
+        #expect(PhoneSetup.isGranted(.screenCaptureNoPrompt, checkOutput: "PROJECT_MEDIA: allow"))
+        #expect(!PhoneSetup.isGranted(.screenCaptureNoPrompt, checkOutput: "PROJECT_MEDIA: ignore; rejectTime=+35m ago"))
+        let granted = "android.permission.BLUETOOTH_ADVERTISE: granted=true\nandroid.permission.BLUETOOTH_CONNECT: granted=true"
+        #expect(PhoneSetup.isGranted(.nearbyDevices, checkOutput: granted))
+        #expect(!PhoneSetup.isGranted(.nearbyDevices, checkOutput: "android.permission.BLUETOOTH_ADVERTISE: granted=false"))
+        #expect(PhoneSetup.isGranted(.nearbyDevices, checkOutput: "no bluetooth permissions on this API level"))
+        #expect(PhoneSetup.isGranted(.wirelessDebuggingKeeper, checkOutput: "android.permission.WRITE_SECURE_SETTINGS: granted=true"))
+        #expect(PhoneSetup.isGranted(.conduitInput, checkOutput: "com.x/.A:\(PhoneSetup.inputService)\n"))
+        #expect(!PhoneSetup.isGranted(.conduitInput, checkOutput: "null\n"))
+    }
+
+    @Test func conduitInputKeepsOtherServicesAndRefusesOddLists() {
+        let args = PhoneSetup.grantArguments(.conduitInput, serial: "S1", current: "com.x/com.x.Svc\n")
+        #expect(args?.last?.contains("'com.x/com.x.Svc:\(PhoneSetup.inputService)'") == true)
+        #expect(PhoneSetup.grantArguments(.conduitInput, serial: "S1", current: "null")?.last?.contains("'\(PhoneSetup.inputService)'") == true)
+        for bad in ["com.x/.A'; reboot", "a b", "$(id)", "x`y`"] {
+            #expect(PhoneSetup.grantArguments(.conduitInput, serial: "S1", current: bad) == nil, "\(bad)")
+        }
+    }
+
+    /// Automatic setup never grants silent capture or remote input; the bridge only on request.
+    @Test func consentAndBridgeRules() {
+        #expect(!PhoneSetup.Grant.automatic.contains(.screenCaptureNoPrompt))
+        #expect(!PhoneSetup.Grant.automatic.contains(.conduitInput))
+        #expect(PhoneSetup.checkArguments(.screenWake, serial: "127.0.0.1:40000") == nil)
+        #expect(PhoneSetup.checkArguments(.screenWake, serial: "127.0.0.1:40000", allowBridge: true)?.prefix(2) == ["-s", "127.0.0.1:40000"])
+        #expect(PhoneSetup.grantArguments(.screenWake, serial: "192.168.1.5:5555", allowBridge: true) == nil)
+    }
 }

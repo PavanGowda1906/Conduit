@@ -7,12 +7,18 @@ use conduit_protocol::{
     PairedCredentials, PairingInitiator, PairingResponder, PairingUri, ProtocolError,
     PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_MAX_PAYLOAD, PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
 };
+use conduit_protocol::ble::{PairKnockKey, PAIR_KNOCK_NONCE_LEN};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
+
+/// What the phone sends first on a reverse-dial pairing connection (plan 1.3): `CPK1 || nonce[16]`.
+/// The dialer answers HMAC(knock key, nonce) before the phone says anything else.
+pub const PAIR_KNOCK_MAGIC: &[u8; 4] = b"CPK1";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -51,11 +57,20 @@ pub(crate) async fn pair_at(
     addr: SocketAddr,
     host_name: &str,
 ) -> Result<PairedCredentials, TransportError> {
-    let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| TransportError::Timeout)??;
     stream.set_nodelay(true)?;
+    run_initiator(stream, parsed, host_name).await
+}
 
+/// The initiator's side of the exchange over an open stream (the phone's role; the reverse-dial
+/// tests run it over a socket the Mac dialed).
+pub(crate) async fn run_initiator(
+    mut stream: TcpStream,
+    parsed: &PairingUri,
+    host_name: &str,
+) -> Result<PairedCredentials, TransportError> {
     let io_timeout = Duration::from_secs(PAIRING_READ_TIMEOUT_SECS);
     let (mut init, hello) = PairingInitiator::start(parsed, host_name, new_nonce()?)?;
 
@@ -80,11 +95,73 @@ pub(crate) async fn pair_at(
     Ok(creds)
 }
 
+/// The next pairing connection: one the phone opened to this Mac, or one this Mac dialed to the
+/// phone's reverse listener (already past the knock).
+async fn next_stream(
+    listener: &TcpListener,
+    dialed: &mut Option<mpsc::Receiver<(TcpStream, IpAddr)>>,
+) -> Result<(TcpStream, IpAddr), TransportError> {
+    let accepted = async {
+        let (s, a) = listener.accept().await?;
+        Ok::<_, TransportError>((s, canonical_ip(a.ip())))
+    };
+    match dialed {
+        Some(rx) => tokio::select! {
+            res = accepted => res,
+            Some(d) = rx.recv() => Ok(d),
+        },
+        None => accepted.await,
+    }
+}
+
 /// Ephemeral LAN/loopback pairing listener enforcing strict TTL, max 1 success, max 3 failures,
 /// private/link-local source IP allowlist, and a per-read timeout.
 pub struct PairingListener {
     listener: TcpListener,
     responder: PairingResponder,
+    /// Streams this Mac dialed to the phone (reverse dial), served by the same loop as accepted
+    /// ones: one responder, one success, one wrong-proof counter.
+    dialed: Option<mpsc::Receiver<(TcpStream, IpAddr)>>,
+}
+
+/// Dials the phone's reverse pairing listener (its address from the BLE pairing advert),
+/// answers its knock, and hands the stream to the [`PairingListener`] that made it.
+#[derive(Clone)]
+pub struct ReverseDialer {
+    tx: mpsc::Sender<(TcpStream, IpAddr)>,
+    knock: Arc<PairKnockKey>,
+}
+
+impl ReverseDialer {
+    /// Private, non-loopback addresses only; 3 s to connect and 3 s for the knock.
+    pub async fn dial(&self, addr: SocketAddr) -> Result<(), TransportError> {
+        let ip = canonical_ip(addr.ip());
+        if !is_allowed_lan_ip(ip) || ip.is_loopback() {
+            return Err(TransportError::Protocol(ProtocolError::InvalidPairingUri(
+                "reverse dial: address must be private or link-local",
+            )));
+        }
+        self.dial_unchecked(SocketAddr::new(ip, addr.port())).await
+    }
+
+    pub(crate) async fn dial_unchecked(&self, addr: SocketAddr) -> Result<(), TransportError> {
+        let ip = canonical_ip(addr.ip());
+        let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(SocketAddr::new(ip, addr.port())))
+            .await
+            .map_err(|_| TransportError::Timeout)??;
+        let _ = stream.set_nodelay(true);
+        let mut hello = [0u8; 4 + PAIR_KNOCK_NONCE_LEN];
+        tokio::time::timeout(CONNECT_TIMEOUT, stream.read_exact(&mut hello))
+            .await
+            .map_err(|_| TransportError::Timeout)??;
+        if &hello[..4] != PAIR_KNOCK_MAGIC {
+            return Err(TransportError::Protocol(ProtocolError::Malformed("reverse dial: no knock")));
+        }
+        let mut nonce = [0u8; PAIR_KNOCK_NONCE_LEN];
+        nonce.copy_from_slice(&hello[4..]);
+        stream.write_all(&self.knock.answer(&nonce)).await?;
+        self.tx.send((stream, ip)).await.map_err(|_| TransportError::Aborted)
+    }
 }
 
 impl PairingListener {
@@ -106,7 +183,16 @@ impl PairingListener {
         let port = listener.local_addr()?.port();
         let token = new_pairing_token()?;
         let responder = PairingResponder::new(bind_ip, port, device_name, token)?;
-        Ok(Self { listener, responder })
+        Ok(Self { listener, responder, dialed: None })
+    }
+
+    /// A dialer for the reverse path; its streams join this listener's serve loop. One per
+    /// listener (a second call replaces the first channel).
+    pub fn reverse_dialer(&mut self) -> Result<ReverseDialer, TransportError> {
+        let knock = PairKnockKey::derive(&self.responder.uri().token)?;
+        let (tx, rx) = mpsc::channel(4);
+        self.dialed = Some(rx);
+        Ok(ReverseDialer { tx, knock: Arc::new(knock) })
     }
 
     pub fn port(&self) -> u16 {
@@ -175,7 +261,7 @@ impl PairingListener {
 
     /// Runs the listener enforcing private/link-local source IP filtering, TTL, failure lockout, and cancellation.
     pub async fn serve_with_limits_cancellable<F>(
-        self,
+        mut self,
         ttl: Duration,
         read_timeout: Duration,
         max_failed: usize,
@@ -197,21 +283,21 @@ impl PairingListener {
                 return Err(TransportError::Timeout);
             }
             let remaining = deadline - now;
-            let (mut stream, peer_addr) = match &mut cancel_rx {
+            let next = next_stream(&self.listener, &mut self.dialed);
+            let (mut stream, remote_host) = match &mut cancel_rx {
                 Some(rx) => tokio::select! {
                     _ = &mut *rx => return Err(TransportError::Aborted),
-                    res = tokio::time::timeout(remaining, self.listener.accept()) => match res {
+                    res = tokio::time::timeout(remaining, next) => match res {
                         Err(_) => return Err(TransportError::Timeout),
                         Ok(inner) => inner?,
                     }
                 },
-                None => match tokio::time::timeout(remaining, self.listener.accept()).await {
+                None => match tokio::time::timeout(remaining, next).await {
                     Err(_) => return Err(TransportError::Timeout),
                     Ok(inner) => inner?,
                 },
             };
 
-            let remote_host = canonical_ip(peer_addr.ip());
             if !is_allowed_lan_ip(remote_host) {
                 drop(stream);
                 continue;
@@ -327,6 +413,68 @@ mod tests {
         assert!(!window_closed(end, start));
         assert!(window_closed(end, start + Duration::from_secs(120)));
         assert!(window_closed(end, start + Duration::from_secs(3600)));
+    }
+
+    /// A stand-in for the phone's reverse pairing listener: knock first, then the initiator.
+    /// Returns the knock check's verdict and, if it passed, the phone-side credentials.
+    async fn phone_reverse_listener(
+        uri: String,
+    ) -> (SocketAddr, tokio::task::JoinHandle<(bool, Option<PairedCredentials>)>) {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+        let addr = l.local_addr().expect("addr");
+        let task = tokio::spawn(async move {
+            let parsed = PairingUri::parse(&uri).expect("parse");
+            let knock = PairKnockKey::derive(&parsed.token).expect("knock");
+            let (mut s, _) = l.accept().await.expect("accept");
+            let nonce = [9u8; PAIR_KNOCK_NONCE_LEN];
+            let mut hello = PAIR_KNOCK_MAGIC.to_vec();
+            hello.extend_from_slice(&nonce);
+            s.write_all(&hello).await.expect("knock");
+            let mut ans = [0u8; 32];
+            if s.read_exact(&mut ans).await.is_err() || !knock.verify(&nonce, &ans) {
+                return (false, None);
+            }
+            (true, run_initiator(s, &parsed, "V2437").await.ok())
+        });
+        (addr, task)
+    }
+
+    #[tokio::test]
+    async fn reverse_dial_pairs_through_the_same_serve_loop() {
+        let mut listener = PairingListener::bind_loopback("MacBook Air").await.expect("bind");
+        let dialer = listener.reverse_dialer().expect("dialer");
+        let (phone_addr, phone) = phone_reverse_listener(listener.uri_string()).await;
+        let server = tokio::spawn(async move { listener.serve_until_paired(|_| Ok(())).await });
+        dialer.dial_unchecked(phone_addr).await.expect("dial");
+        let (knocked, phone_creds) = phone.await.expect("join");
+        assert!(knocked);
+        let phone_creds = phone_creds.expect("phone paired");
+        let mac = server.await.expect("join").expect("mac paired");
+        assert_eq!(mac.session_key, phone_creds.session_key);
+        assert_eq!(mac.peer_id, phone_creds.peer_id);
+    }
+
+    #[tokio::test]
+    async fn a_dialer_without_the_qr_token_fails_the_knock() {
+        let listener = PairingListener::bind_loopback("MacBook Air").await.expect("bind");
+        let mut stranger = PairingListener::bind_loopback("Stranger").await.expect("bind");
+        let wrong = stranger.reverse_dialer().expect("dialer");
+        let (phone_addr, phone) = phone_reverse_listener(listener.uri_string()).await;
+        // The stranger's dialer answers with its own QR's key: the phone refuses before saying
+        // anything that identifies it.
+        let _ = wrong.dial_unchecked(phone_addr).await;
+        let (knocked, creds) = phone.await.expect("join");
+        assert!(!knocked);
+        assert!(creds.is_none());
+    }
+
+    #[tokio::test]
+    async fn reverse_dial_refuses_loopback_and_public_addresses() {
+        let mut listener = PairingListener::bind_loopback("MacBook Air").await.expect("bind");
+        let dialer = listener.reverse_dialer().expect("dialer");
+        for a in ["127.0.0.1:9", "8.8.8.8:27777", "100.64.0.1:1"] {
+            assert!(dialer.dial(a.parse().expect("addr")).await.is_err(), "{a}");
+        }
     }
 
     /// USB pairing dials the Mac-side end of an `adb forward` whose port differs from the one in
