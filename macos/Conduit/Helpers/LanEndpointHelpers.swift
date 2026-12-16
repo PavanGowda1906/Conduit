@@ -77,9 +77,18 @@ public enum LanEndpointHelpers {
     }
 
     /// Matches `_conduit._tcp` TXT records strictly to `v == "3"` and `id == pairedPeerId`.
-    public static func matchesPairedTxtRecord(_ txt: [String: String], pairedPeerId: String) -> Bool {
-        guard !pairedPeerId.isEmpty else { return false }
-        return txt["v"] == "3" && txt["id"] == pairedPeerId
+    /// The paired phone's `_conduit._tcp` record: `v=3` and either the rotating tag `t=` that only
+    /// this pairing recognises (`tagMatches`, anywhere-link plan 1.4) or, from an older phone, the
+    /// stable `id=<peer id>`.
+    public static func matchesPairedTxtRecord(
+        _ txt: [String: String],
+        pairedPeerId: String,
+        tagMatches: (String) -> Bool = { _ in false }
+    ) -> Bool {
+        guard !pairedPeerId.isEmpty, txt["v"] == "3" else { return false }
+        if txt["id"] == pairedPeerId { return true }
+        if let tag = txt["t"], tag.count == 16 { return tagMatches(tag) }
+        return false
     }
 
     /// Builds prioritized, deduplicated, allowlist-validated candidate LAN endpoints:

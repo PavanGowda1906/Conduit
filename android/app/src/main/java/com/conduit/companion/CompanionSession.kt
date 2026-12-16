@@ -304,6 +304,26 @@ class CompanionSession(
                 media.input(this, MediaWire.decodeInput(b))
                 Reply(Rpc.STATUS_OK)
             }
+            MediaWire.METHOD_TOUCH -> {
+                media.touch(this, MediaWire.decodeTouch(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_SCROLL -> {
+                media.scroll(this, MediaWire.decodeScroll(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_KEY -> {
+                media.key(this, MediaWire.decodeKey(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_TEXT -> {
+                media.text(this, MediaWire.decodeText(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_EDIT -> {
+                media.edit(this, MediaWire.decodeEdit(b))
+                Reply(Rpc.STATUS_OK)
+            }
             MediaWire.METHOD_REQUEST_KEYFRAME -> {
                 media.requestKeyframe(this, MediaWire.decodeStreamId(b))
                 Reply(Rpc.STATUS_OK)

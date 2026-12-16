@@ -144,6 +144,10 @@ class SecureKeyStore(
                 null
             } catch (_: IOException) {
                 null
+            } catch (_: RuntimeException) {
+                // Keystore failures can also surface unchecked (ProviderException, a busy
+                // keystore2): report "unreadable" so the listener retries instead of dying.
+                null
             }
             if (creds != null) {
                 if (legacyFile.exists()) scrubAndDelete(legacyFile)

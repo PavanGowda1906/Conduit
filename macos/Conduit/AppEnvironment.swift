@@ -130,7 +130,8 @@ final class AppEnvironment: ObservableObject {
             wifiRoute: tunnel.isWifiRoute,
             usbAdbAttached: tunnel.usbAdbAttached,
             scrcpyAvailable: scrcpy.isAvailable,
-            bridgeReady: wirelessScrcpy.isReady
+            bridgeReady: wirelessScrcpy.isReady,
+            bridgeHint: wirelessScrcpy.routeHint
         )
     }
 

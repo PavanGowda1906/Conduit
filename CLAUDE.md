@@ -37,14 +37,14 @@ code pairing turn Wireless Mode on; zero-click USB pairing turns it on only if t
    `model:` fields, are not TCP/mDNS/bridge serials, and where `adb -s <s> shell pm path com.conduit.companion`
    succeeds; or use `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`. Zero or several matches means "no phone".
    Never fall back to plain `adb` or the first listed device. (One exception, rule 3: the paired Wireless debugging
-   TLS port, only to re-arm 5555.) Other ADB devices (an Arduino is attached here; see
+   TLS port, only to arm or re-arm 5555 with no cable.) Other ADB devices (an Arduino is attached here; see
    `CLAUDE.local.md`) must never be addressed. Known gap: `AdbTarget.selector` returns `[]` when no serial is
    known, so `PairingController.runAdb` and `PhoneAppLauncher` can still run plain `adb` (plan Task 6 fixes it).
 3. **Shizuku coexistence.** adbd's TCP port `5555` is **shared** with Shizuku (user decision, 2026-12-12): Wireless
    scrcpy arms adbd on `5555` (reusing it when it already listens there), never moves it to another port, and its
    disarm leaves it open. Never `adb connect <phone-ip>:5555` directly; Conduit reaches it only through the encrypted
    bridge (`127.0.0.1:<proxy>` on the Mac, `127.0.0.1:5555` on the phone). The one direct network adb connection allowed
-   is the phone's paired, TLS Wireless debugging port, only to re-arm 5555 after a reboot: found by the serial in its
+   is the phone's paired, TLS Wireless debugging port, only to arm or re-arm 5555 with no cable (after a reboot, or with the switch on and no user Disarm): found by the serial in its
    `adb-<serial>-…` Bonjour name, checked against `ro.serialno`, disconnected right after (HANDOFF 10.7e). USB serial
    filters must exclude `:5555`
    and every `host:port` serial, `127.0.0.1:` bridge serials and `._adb-tls-connect._tcp` mDNS serials

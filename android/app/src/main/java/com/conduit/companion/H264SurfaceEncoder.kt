@@ -12,10 +12,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Shared hardware H.264 encoder fed by a `Surface` (Camera2 or a MediaProjection
- * `VirtualDisplay`). Low-latency settings: Baseline profile where offered, no B-frames, one IDR
- * per second, SPS/PPS prepended to every IDR, `KEY_LATENCY = 1` and realtime priority where the
- * platform supports them. Output is copied once out of the codec buffer and handed to [sink] on
- * the encoder's own thread; the sink must not block (it feeds a drop-oldest queue).
+ * `VirtualDisplay`). Settings follow scrcpy's `SurfaceEncoder`: the encoder's own profile, VBR,
+ * no B-frames, an IDR every [I_FRAME_INTERVAL_S] seconds (plus one on demand whenever a frame
+ * was lost: [requestKeyframe]), SPS/PPS prepended to every IDR, a still screen repeated every
+ * 100 ms, `KEY_LATENCY = 1` and realtime priority. A forced Baseline profile, CBR and an IDR
+ * every second made the picture pulse once a second and spiked the bitrate on Wi-Fi. Output is
+ * copied once out of the codec buffer and handed to [sink] on the encoder's own thread; the
+ * sink must not block (it feeds a drop-oldest queue).
  */
 class H264SurfaceEncoder private constructor(
     private val codec: MediaCodec,
@@ -62,11 +65,16 @@ class H264SurfaceEncoder private constructor(
 
     companion object {
         private const val MIME = MediaFormat.MIMETYPE_VIDEO_AVC
+        /** `MediaFormat` key (API 29+, hidden constant) scrcpy uses for `--max-fps`. */
+        private const val KEY_MAX_FPS_TO_ENCODER = "max-fps-to-encoder"
         private const val REPEAT_FRAME_US = 100_000L
+        /** scrcpy's default; losses are repaired by an IDR on request, not by waiting for one. */
+        private const val I_FRAME_INTERVAL_S = 10
 
         /**
          * Configures and starts an encoder for [requested] (16-aligned). If the codec refuses the
-         * size it retries smaller, and if it refuses the low-latency keys it retries without them.
+         * size it retries smaller, and if it refuses the low-latency keys it retries without them
+         * (and then with Baseline, the most widely accepted profile).
          */
         fun create(
             requested: EncoderSettings.Size,
@@ -120,31 +128,32 @@ class H264SurfaceEncoder private constructor(
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_S)
             // A still screen produces no new frames; repeating keeps the Mac decoder fed.
             format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_US)
             format.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             val caps = runCatching { codec.codecInfo.getCapabilitiesForType(MIME) }.getOrNull()
             val encoderCaps = caps?.encoderCapabilities
-            val mode = when {
-                encoderCaps?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true ->
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-                else -> MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+            if (encoderCaps?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) == true) {
+                format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             }
-            format.setInteger(MediaFormat.KEY_BITRATE_MODE, mode)
             if (lowLatency) {
+                // Encoder's own profile (usually High with no B-frames): sharper than Baseline at
+                // the same bitrate.
+                format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                // Never more frames than asked for, even when the screen redraws faster.
+                format.setFloat(KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    format.setInteger(MediaFormat.KEY_LATENCY, 1)
+                }
+            } else {
                 val baseline = caps?.profileLevels?.firstOrNull {
                     it.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
                 }
                 if (baseline != null) {
                     format.setInteger(MediaFormat.KEY_PROFILE, baseline.profile)
                     format.setInteger(MediaFormat.KEY_LEVEL, baseline.level)
-                }
-                format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-                format.setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    format.setInteger(MediaFormat.KEY_LATENCY, 1)
                 }
             }
             return format

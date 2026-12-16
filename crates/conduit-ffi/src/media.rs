@@ -9,7 +9,8 @@
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::{
     CameraConfig, CameraLens, CameraUpdate, InputEvent, InputKind, MediaChunk, MediaKind, MediaPhase,
-    MediaStopReason, MirrorConfig, StreamState, ROTATION_FOLLOW_GRAVITY,
+    EditAction, KeyPress, MediaStopReason, MirrorConfig, ScrollEvent, StreamState, TouchAction, TouchEvent,
+    TouchPoint, ROTATION_FOLLOW_GRAVITY,
 };
 use conduit_transport::{run_session_feed, MediaQueue, MediaWake, SessionDown, SessionFeed, TransportHandle};
 use std::fmt;
@@ -115,6 +116,8 @@ pub struct WirelessStreamState {
     pub torch_available: bool,
     pub max_zoom: f32,
     pub lens: WirelessLens,
+    /// Mirror only: the phone shows its lock screen (captured as black): ask the user to unlock.
+    pub phone_locked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -136,6 +139,48 @@ pub struct WirelessInputEvent {
     pub x1: f32,
     pub y1: f32,
     pub duration_ms: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WirelessTouchAction {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+/// One live pointer point, normalized to 0.0...1.0 (top-left origin); `dt_ms` is the time since
+/// the previous point.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct WirelessTouchPoint {
+    pub x: f32,
+    pub y: f32,
+    pub dt_ms: u16,
+}
+
+/// A live pointer step: Down and Up carry one point, Move 1...32, Cancel none.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WirelessTouchEvent {
+    pub action: WirelessTouchAction,
+    pub points: Vec<WirelessTouchPoint>,
+}
+
+/// A mouse-wheel step at a normalized point; `dx`/`dy` move the content by that fraction of the
+/// screen (-1.0...1.0).
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct WirelessScrollEvent {
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WirelessEditAction {
+    SelectAll,
+    Cut,
+    Copy,
+    Paste,
 }
 
 /// One H.264 access unit in Annex-B byte stream format.
@@ -221,6 +266,7 @@ impl From<StreamState> for WirelessStreamState {
             torch_available: s.torch_available,
             max_zoom: f32::from(s.max_zoom_x100) / 100.0,
             lens: s.lens.into(),
+            phone_locked: s.phone_locked,
         }
     }
 }
@@ -266,6 +312,42 @@ impl TryFrom<WirelessInputEvent> for InputEvent {
             y1: norm(e.y1)?,
             duration_ms: e.duration_ms,
         })
+    }
+}
+
+impl TryFrom<WirelessTouchEvent> for TouchEvent {
+    type Error = ConduitError;
+    fn try_from(e: WirelessTouchEvent) -> Result<Self, ConduitError> {
+        let points = e
+            .points
+            .iter()
+            .map(|p| Ok(TouchPoint { x: norm(p.x)?, y: norm(p.y)?, dt_ms: p.dt_ms }))
+            .collect::<Result<Vec<_>, ConduitError>>()?;
+        Ok(Self {
+            action: match e.action {
+                WirelessTouchAction::Down => TouchAction::Down,
+                WirelessTouchAction::Move => TouchAction::Move,
+                WirelessTouchAction::Up => TouchAction::Up,
+                WirelessTouchAction::Cancel => TouchAction::Cancel,
+            },
+            pointer_id: 0,
+            points,
+        })
+    }
+}
+
+/// -1.0...1.0 of the screen to the wire's signed fraction (32767 = one screen).
+fn signed_fraction(v: f32) -> Result<i16, ConduitError> {
+    if !v.is_finite() || !(-1.0..=1.0).contains(&v) {
+        return Err(ConduitError::InvalidArgument { reason: "scroll delta outside -1...1".into() });
+    }
+    Ok((v * 32_767.0).round() as i16)
+}
+
+impl TryFrom<WirelessScrollEvent> for ScrollEvent {
+    type Error = ConduitError;
+    fn try_from(e: WirelessScrollEvent) -> Result<Self, ConduitError> {
+        Ok(Self { x: norm(e.x)?, y: norm(e.y)?, dx: signed_fraction(e.dx)?, dy: signed_fraction(e.dy)? })
     }
 }
 
@@ -430,6 +512,61 @@ impl ConduitClient {
         Ok(self.handle().wireless_input(&e).await?)
     }
 
+    /// One live pointer step. Await each call before the next so the phone sees them in order.
+    /// `Remote { status: 503 }`: input is off on the phone; `404`: the phone predates live input
+    /// (`peer_supports_live_input` is false).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn send_wireless_touch(&self, event: WirelessTouchEvent) -> Result<(), ConduitError> {
+        let e = TouchEvent::try_from(event)?;
+        e.encode().map_err(invalid)?;
+        Ok(self.handle().wireless_touch(&e).await?)
+    }
+
+    /// One mouse-wheel step (same replies as `send_wireless_touch`).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn send_wireless_scroll(&self, event: WirelessScrollEvent) -> Result<(), ConduitError> {
+        let e = ScrollEvent::try_from(event)?;
+        Ok(self.handle().wireless_scroll(&e).await?)
+    }
+
+    /// One key press (Android `KEYCODE_*` and `META_*_ON` bits) into the phone's focused text
+    /// field. `Remote { status: 503 }`: input is off; `404`: the phone predates typing.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn send_wireless_key(&self, keycode: u16, meta: u32) -> Result<(), ConduitError> {
+        let k = KeyPress { keycode, meta };
+        k.encode().map_err(invalid)?;
+        Ok(self.handle().wireless_key(&k).await?)
+    }
+
+    /// Typed text for the phone's focused text field (1...1024 bytes of UTF-8). Never logged.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn send_wireless_text(&self, text: String) -> Result<(), ConduitError> {
+        conduit_protocol::encode_text_input(&text).map_err(invalid)?;
+        Ok(self.handle().wireless_text(&text).await?)
+    }
+
+    /// Select all / cut / copy / paste in the phone's focused text field.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn send_wireless_edit(&self, action: WirelessEditAction) -> Result<(), ConduitError> {
+        let a = match action {
+            WirelessEditAction::SelectAll => EditAction::SelectAll,
+            WirelessEditAction::Cut => EditAction::Cut,
+            WirelessEditAction::Copy => EditAction::Copy,
+            WirelessEditAction::Paste => EditAction::Paste,
+        };
+        Ok(self.handle().wireless_edit(a).await?)
+    }
+
+    /// The connected phone accepts typing (`send_wireless_key` / `_text` / `_edit`).
+    pub fn peer_supports_keyboard(&self) -> bool {
+        self.handle().peer_supports_keyboard()
+    }
+
+    /// The connected phone replays live pointer input (`send_wireless_touch` / `_scroll`).
+    pub fn peer_supports_live_input(&self) -> bool {
+        self.handle().peer_supports_live_input()
+    }
+
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn stop_wireless_mirror(&self) -> Result<(), ConduitError> {
         Ok(self.handle().wireless_mirror_stop().await?)
@@ -500,6 +637,26 @@ mod tests {
         assert_eq!((e.x0, e.y0), (32_768, 65_535));
         assert!(InputEvent::try_from(WirelessInputEvent { x0: 1.5, ..tap }).is_err());
         assert!(InputEvent::try_from(WirelessInputEvent { y0: f32::INFINITY, ..tap }).is_err());
+    }
+
+    #[test]
+    fn converts_touch_and_scroll_and_rejects_bad_input() {
+        let pt = |x: f32, y: f32| WirelessTouchPoint { x, y, dt_ms: 8 };
+        let down = WirelessTouchEvent { action: WirelessTouchAction::Down, points: vec![pt(0.0, 1.0)] };
+        let e = TouchEvent::try_from(down.clone()).expect("down");
+        assert_eq!(e.action, TouchAction::Down);
+        assert_eq!((e.points[0].x, e.points[0].y, e.points[0].dt_ms), (0, 65_535, 8));
+        assert!(TouchEvent::try_from(WirelessTouchEvent { points: vec![pt(1.2, 0.5)], ..down.clone() }).is_err());
+        assert!(TouchEvent::try_from(WirelessTouchEvent { points: vec![pt(f32::NAN, 0.5)], ..down.clone() }).is_err());
+        // Counts are checked when encoding, before anything is sent.
+        let up_empty = TouchEvent::try_from(WirelessTouchEvent { action: WirelessTouchAction::Up, points: vec![] });
+        assert!(up_empty.expect("converts").encode().is_err());
+
+        let wheel = WirelessScrollEvent { x: 0.5, y: 0.5, dx: -1.0, dy: 0.25 };
+        let s = ScrollEvent::try_from(wheel).expect("scroll");
+        assert_eq!((s.x, s.dx, s.dy), (32_768, -32_767, 8_192));
+        assert!(ScrollEvent::try_from(WirelessScrollEvent { dy: 1.5, ..wheel }).is_err());
+        assert!(ScrollEvent::try_from(WirelessScrollEvent { dx: f32::INFINITY, ..wheel }).is_err());
     }
 
     #[test]

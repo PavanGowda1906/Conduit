@@ -48,7 +48,7 @@ Android compile/target SDK 35, min SDK 29, real device Android 16 (SDK 36) / Ori
 - **Shizuku:** adbd's TCP 5555 is shared with Shizuku (user decision 2026-12-12). Wireless scrcpy arms 5555, never
   moves adbd to another port, never closes it on disarm, and reaches it only through the encrypted bridge (never
   `adb connect <phone-ip>:5555`). The only direct network adb connection is the paired TLS Wireless debugging port,
-  to re-arm 5555 after a reboot (serial-matched, verified, disconnected after). USB filters exclude `host:port`
+  to arm or re-arm 5555 with no cable (serial-matched, verified, disconnected after). USB filters exclude `host:port`
   serials (including `:5555`), `127.0.0.1:` bridge serials and `._adb-tls-connect._tcp`.
 - **scrcpy:** keep `SDL_MAC_BACKGROUND_APP` removed from scrcpy's environment (never `=1`).
 - **Rust:** never `panic = "abort"`; no `unwrap`/`expect` in library code; tokio + thiserror; FFI types flat and

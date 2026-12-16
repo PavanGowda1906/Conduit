@@ -15,6 +15,11 @@
 //! media.mirror_start      MirrorConfig  -> StartReply
 //! media.mirror_stop       (empty)       -> (empty)
 //! media.input             InputEvent    -> (empty)   503 when phone accessibility input is off
+//! media.touch             TouchEvent    -> (empty)   live pointer; phones with CAP_LIVE_INPUT
+//! media.scroll            ScrollEvent   -> (empty)   mouse wheel; phones with CAP_LIVE_INPUT
+//! media.key               KeyPress      -> (empty)   one key press; phones with CAP_KEYBOARD
+//! media.text              UTF-8 text    -> (empty)   typed text; phones with CAP_KEYBOARD
+//! media.edit              EditAction u8 -> (empty)   select all / cut / copy / paste
 //! media.request_keyframe  stream_id u32 -> (empty)
 //! PUSH media.state        StreamState
 //!
@@ -25,6 +30,14 @@
 //! StartReply    stream_id u32 | phase u8
 //! InputEvent    kind u8 | x0 u16 | y0 u16 | x1 u16 | y1 u16 | duration_ms u16
 //!               (coordinates normalized to 0..=65535 across the phone screen)
+//! TouchEvent    action u8 | pointer_id u8 | count u8 | count x (x u16 | y u16 | dt_ms u16)
+//!               Down and Up carry exactly 1 point, Move 1..=32 in order (dt_ms = time since the
+//!               previous point, for pacing), Cancel 0. pointer_id is 0 (reserved for pinch).
+//! ScrollEvent   x u16 | y u16 | dx i16 | dy i16
+//!               (dx/dy: content movement as a fraction of the screen, 32767 = one full screen)
+//! KeyPress      keycode u16 (Android KEYCODE_*) | meta u32 (META_SHIFT_ON / ALT_ON / CTRL_ON / META_ON)
+//!               The phone sends key down then up. Typed text never goes through here.
+//! Text          1..=1024 bytes of UTF-8, committed into the focused text field. Never logged.
 //! StreamState   stream_id u32 | kind u8 | phase u8 | reason u8 | input_available bool |
 //!               torch_available bool | max_zoom_x100 u16 | lens u8
 //! ```
@@ -42,6 +55,11 @@ pub const METHOD_MEDIA_CAMERA_STOP: &str = "media.camera_stop";
 pub const METHOD_MEDIA_MIRROR_START: &str = "media.mirror_start";
 pub const METHOD_MEDIA_MIRROR_STOP: &str = "media.mirror_stop";
 pub const METHOD_MEDIA_INPUT: &str = "media.input";
+pub const METHOD_MEDIA_TOUCH: &str = "media.touch";
+pub const METHOD_MEDIA_SCROLL: &str = "media.scroll";
+pub const METHOD_MEDIA_KEY: &str = "media.key";
+pub const METHOD_MEDIA_TEXT: &str = "media.text";
+pub const METHOD_MEDIA_EDIT: &str = "media.edit";
 pub const METHOD_MEDIA_REQUEST_KEYFRAME: &str = "media.request_keyframe";
 pub const TOPIC_MEDIA_STATE: &str = "media.state";
 
@@ -63,6 +81,14 @@ pub const MAX_BITRATE_BPS: u32 = 20_000_000;
 pub const MIN_ZOOM_X100: u16 = 100;
 pub const MAX_ZOOM_X100: u16 = 10_000;
 pub const MAX_GESTURE_MS: u16 = 10_000;
+/// Most points one `TouchEvent` Move carries (the Mac batches moves while one call is in flight).
+pub const MAX_TOUCH_POINTS: usize = 32;
+/// Longest `media.text` body (a paste goes through the clipboard, not here).
+pub const MAX_TEXT_INPUT_BYTES: usize = 1024;
+/// Highest Android keycode accepted (`KEYCODE_*` values stay well below this).
+pub const MAX_KEYCODE: u16 = 400;
+/// `KeyEvent.META_SHIFT_ON | META_ALT_ON | META_CTRL_ON | META_META_ON`.
+pub const KEY_META_ALLOWED: u32 = 0x1 | 0x2 | 0x1000 | 0x10000;
 
 fn valid_rotation(r: u16) -> bool {
     matches!(r, 0 | 90 | 180 | 270)
@@ -465,6 +491,188 @@ impl InputEvent {
     }
 }
 
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TouchAction {
+    Down = 1,
+    Move = 2,
+    Up = 3,
+    Cancel = 4,
+}
+
+u8_enum!(TouchAction, "invalid touch action", Down = 1, Move = 2, Up = 3, Cancel = 4);
+
+/// One point of a live pointer, normalized like [`InputEvent`]; `dt_ms` paces replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TouchPoint {
+    pub x: u16,
+    pub y: u16,
+    pub dt_ms: u16,
+}
+
+/// A live pointer step (`media.touch`): the phone replays it as one continued accessibility
+/// stroke, so a drag follows the Mac pointer instead of arriving as one swipe on release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TouchEvent {
+    pub action: TouchAction,
+    pub pointer_id: u8,
+    pub points: Vec<TouchPoint>,
+}
+
+impl TouchEvent {
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        self.validate()?;
+        let mut out = Vec::with_capacity(3 + self.points.len() * 6);
+        out.push(self.action as u8);
+        out.push(self.pointer_id);
+        out.push(u8::try_from(self.points.len()).map_err(|_| ProtocolError::Malformed("too many touch points"))?);
+        for p in &self.points {
+            for v in [p.x, p.y, p.dt_ms] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = Reader::new(buf);
+        let action = TouchAction::try_from(r.u8()?)?;
+        let pointer_id = r.u8()?;
+        let count = usize::from(r.u8()?);
+        if count > MAX_TOUCH_POINTS {
+            return Err(ProtocolError::Malformed("too many touch points"));
+        }
+        let mut points = Vec::with_capacity(count);
+        for _ in 0..count {
+            points.push(TouchPoint { x: r.u16()?, y: r.u16()?, dt_ms: r.u16()? });
+        }
+        r.finish_lenient();
+        let e = Self { action, pointer_id, points };
+        e.validate()?;
+        Ok(e)
+    }
+
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.pointer_id != 0 {
+            return Err(ProtocolError::Malformed("unsupported pointer id"));
+        }
+        let n = self.points.len();
+        let ok = match self.action {
+            TouchAction::Down | TouchAction::Up => n == 1,
+            TouchAction::Move => (1..=MAX_TOUCH_POINTS).contains(&n),
+            TouchAction::Cancel => n == 0,
+        };
+        if !ok {
+            return Err(ProtocolError::Malformed("wrong touch point count"));
+        }
+        if self.points.iter().any(|p| p.dt_ms > MAX_GESTURE_MS) {
+            return Err(ProtocolError::Malformed("touch step too long"));
+        }
+        Ok(())
+    }
+}
+
+/// A mouse-wheel step (`media.scroll`) at a normalized point. `dx`/`dy` move the content, as a
+/// fraction of the screen (32767 = one screen); the phone paces them as short swipes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollEvent {
+    pub x: u16,
+    pub y: u16,
+    pub dx: i16,
+    pub dy: i16,
+}
+
+impl ScrollEvent {
+    pub const WIRE_LEN: usize = 8;
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(Self::WIRE_LEN);
+        out.extend_from_slice(&self.x.to_le_bytes());
+        out.extend_from_slice(&self.y.to_le_bytes());
+        out.extend_from_slice(&self.dx.to_le_bytes());
+        out.extend_from_slice(&self.dy.to_le_bytes());
+        out
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = Reader::new(buf);
+        let e = Self { x: r.u16()?, y: r.u16()?, dx: r.i16()?, dy: r.i16()? };
+        r.finish_lenient();
+        Ok(e)
+    }
+}
+
+/// One key press (`media.key`): Android keycode plus meta state; the phone sends down then up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyPress {
+    pub keycode: u16,
+    pub meta: u32,
+}
+
+impl KeyPress {
+    pub const WIRE_LEN: usize = 6;
+
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        self.validate()?;
+        let mut out = Vec::with_capacity(Self::WIRE_LEN);
+        out.extend_from_slice(&self.keycode.to_le_bytes());
+        out.extend_from_slice(&self.meta.to_le_bytes());
+        Ok(out)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = Reader::new(buf);
+        let k = Self { keycode: r.u16()?, meta: r.u32()? };
+        r.finish_lenient();
+        k.validate()?;
+        Ok(k)
+    }
+
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.keycode == 0 || self.keycode > MAX_KEYCODE {
+            return Err(ProtocolError::Malformed("invalid keycode"));
+        }
+        if self.meta & !KEY_META_ALLOWED != 0 {
+            return Err(ProtocolError::Malformed("invalid key meta state"));
+        }
+        Ok(())
+    }
+}
+
+/// `media.text` body: checked UTF-8, 1..=[`MAX_TEXT_INPUT_BYTES`] bytes. Typed text is private:
+/// callers never log it.
+pub fn encode_text_input(text: &str) -> Result<Vec<u8>, ProtocolError> {
+    validate_text_input(text.as_bytes())?;
+    Ok(text.as_bytes().to_vec())
+}
+
+pub fn decode_text_input(buf: &[u8]) -> Result<String, ProtocolError> {
+    validate_text_input(buf)?;
+    String::from_utf8(buf.to_vec()).map_err(|_| ProtocolError::Malformed("text is not UTF-8"))
+}
+
+fn validate_text_input(buf: &[u8]) -> Result<(), ProtocolError> {
+    if buf.is_empty() || buf.len() > MAX_TEXT_INPUT_BYTES {
+        return Err(ProtocolError::Malformed("text length out of range"));
+    }
+    if std::str::from_utf8(buf).is_err() {
+        return Err(ProtocolError::Malformed("text is not UTF-8"));
+    }
+    Ok(())
+}
+
+/// `media.edit`: the focused text field's own select all / cut / copy / paste.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditAction {
+    SelectAll = 1,
+    Cut = 2,
+    Copy = 3,
+    Paste = 4,
+}
+
+u8_enum!(EditAction, "invalid edit action", SelectAll = 1, Cut = 2, Copy = 3, Paste = 4);
+
 pub fn encode_stream_id(stream_id: u32) -> Vec<u8> {
     stream_id.to_le_bytes().to_vec()
 }
@@ -489,6 +697,9 @@ pub struct StreamState {
     pub torch_available: bool,
     pub max_zoom_x100: u16,
     pub lens: CameraLens,
+    /// Mirror only: the phone shows its lock screen, which Android hides from capture. Optional
+    /// trailing byte: an older phone omits it (read as false), an older Mac ignores it.
+    pub phone_locked: bool,
 }
 
 impl StreamState {
@@ -496,7 +707,7 @@ impl StreamState {
         if self.stream_id == 0 {
             return Err(ProtocolError::Malformed("empty media stream id"));
         }
-        let mut out = Vec::with_capacity(14);
+        let mut out = Vec::with_capacity(15);
         out.extend_from_slice(&self.stream_id.to_le_bytes());
         out.push(self.kind as u8);
         out.push(self.phase as u8);
@@ -505,6 +716,7 @@ impl StreamState {
         out.push(u8::from(self.torch_available));
         out.extend_from_slice(&self.max_zoom_x100.to_le_bytes());
         out.push(self.lens as u8);
+        out.push(u8::from(self.phone_locked));
         Ok(out)
     }
 
@@ -519,6 +731,7 @@ impl StreamState {
             torch_available: r.bool()?,
             max_zoom_x100: r.u16()?,
             lens: CameraLens::try_from(r.u8()?)?,
+            phone_locked: if r.rest_len() > 0 { r.bool()? } else { false },
         };
         r.finish_lenient();
         if s.stream_id == 0 {
@@ -641,6 +854,48 @@ mod tests {
         assert!(InputEvent { duration_ms: MAX_GESTURE_MS + 1, ..tap }.encode().is_err());
         assert!(InputEvent::decode(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
 
+        let down = TouchEvent { action: TouchAction::Down, pointer_id: 0, points: vec![TouchPoint { x: 9, y: 65_535, dt_ms: 0 }] };
+        assert_eq!(TouchEvent::decode(&down.encode().expect("enc")).expect("dec"), down);
+        let pts: Vec<TouchPoint> = (0..32u16).map(|i| TouchPoint { x: i, y: i * 2, dt_ms: 8 }).collect();
+        let mv = TouchEvent { action: TouchAction::Move, pointer_id: 0, points: pts.clone() };
+        let enc = mv.encode().expect("enc");
+        assert_eq!(enc.len(), 3 + 32 * 6);
+        assert_eq!(TouchEvent::decode(&enc).expect("dec"), mv);
+        let cancel = TouchEvent { action: TouchAction::Cancel, pointer_id: 0, points: vec![] };
+        assert_eq!(TouchEvent::decode(&cancel.encode().expect("enc")).expect("dec"), cancel);
+        // Wrong counts, a second pointer, too many points, a step past the gesture limit.
+        assert!(TouchEvent { action: TouchAction::Up, points: vec![], ..down.clone() }.encode().is_err());
+        assert!(TouchEvent { action: TouchAction::Move, points: vec![], ..down.clone() }.encode().is_err());
+        assert!(TouchEvent { pointer_id: 1, ..down.clone() }.encode().is_err());
+        let mut too_many = pts;
+        too_many.push(TouchPoint { x: 0, y: 0, dt_ms: 0 });
+        assert!(TouchEvent { action: TouchAction::Move, pointer_id: 0, points: too_many }.encode().is_err());
+        assert!(TouchEvent::decode(&[2, 0, 33]).is_err());
+        assert!(TouchEvent::decode(&[2, 0, 2, 1, 0, 1, 0, 1, 0]).is_err(), "truncated second point");
+        assert!(TouchEvent::decode(&[9, 0, 0]).is_err());
+        let slow = TouchEvent { points: vec![TouchPoint { x: 0, y: 0, dt_ms: MAX_GESTURE_MS + 1 }], ..down };
+        assert!(slow.encode().is_err());
+
+        let enter = KeyPress { keycode: 66, meta: 0x1 };
+        assert_eq!(enter.encode().expect("enc"), vec![66, 0, 1, 0, 0, 0]);
+        assert_eq!(KeyPress::decode(&enter.encode().expect("enc")).expect("dec"), enter);
+        assert!(KeyPress { keycode: 0, meta: 0 }.encode().is_err());
+        assert!(KeyPress { keycode: MAX_KEYCODE + 1, meta: 0 }.encode().is_err());
+        assert!(KeyPress { keycode: 66, meta: 0x4 }.encode().is_err(), "sym/function meta bits are not sent");
+        assert!(KeyPress::decode(&[66, 0, 0]).is_err());
+
+        assert_eq!(decode_text_input(&encode_text_input("héllo ✓").expect("enc")).expect("dec"), "héllo ✓");
+        assert!(encode_text_input("").is_err());
+        assert!(encode_text_input(&"x".repeat(MAX_TEXT_INPUT_BYTES + 1)).is_err());
+        assert!(decode_text_input(&[0xff, 0xfe]).is_err());
+
+        assert_eq!(EditAction::try_from(4).expect("paste"), EditAction::Paste);
+        assert!(EditAction::try_from(0).is_err());
+
+        let wheel = ScrollEvent { x: 32_768, y: 100, dx: -5, dy: i16::MAX };
+        assert_eq!(ScrollEvent::decode(&wheel.encode()).expect("dec"), wheel);
+        assert!(ScrollEvent::decode(&[0; 7]).is_err());
+
         assert_eq!(decode_stream_id(&encode_stream_id(5)).expect("id"), 5);
         assert!(decode_stream_id(&[0; 4]).is_err());
     }
@@ -656,6 +911,7 @@ mod tests {
             torch_available: false,
             max_zoom_x100: 100,
             lens: CameraLens::Back,
+            phone_locked: true,
         };
         let push = s.to_push().expect("push");
         assert_eq!(StreamState::from_push(&push).expect("decode"), Some(s));
@@ -663,6 +919,11 @@ mod tests {
         let mut bad = s.encode().expect("enc");
         bad[6] = 77;
         assert!(StreamState::decode(&bad).is_err());
+        // Same bytes as Kotlin `MediaWire.encodeState` (phone_locked last).
+        assert_eq!(hex(&s.encode().expect("enc")), "030000000204020100640000".to_owned() + "01");
+        // An older phone sends 12 bytes: not locked.
+        let old = &s.encode().expect("enc")[..12];
+        assert!(!StreamState::decode(old).expect("old phone").phone_locked);
     }
 
     #[test]

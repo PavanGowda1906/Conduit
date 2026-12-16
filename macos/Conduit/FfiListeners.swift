@@ -1,4 +1,5 @@
 import ConduitHelpers
+import Foundation
 
 // R-03: every FFI listener is an `FfiStream` of its event type. The Rust callback thread only
 // yields; one main-actor task per subscription (`FfiSubscription`) handles events in order.
@@ -46,12 +47,46 @@ extension FfiStream: AdbBridgeListener where Event == AdbBridgeInfo {
 final class VideoFrameSink: VideoFrameListener {
     private let decoder: VideoToolboxDecoder
     private let states: FfiStream<WirelessStreamState>
+    private let stats: StreamStatsRecorder?
 
-    init(decoder: VideoToolboxDecoder, states: FfiStream<WirelessStreamState>) {
+    init(decoder: VideoToolboxDecoder, states: FfiStream<WirelessStreamState>, stats: StreamStatsRecorder? = nil) {
         self.decoder = decoder
         self.states = states
+        self.stats = stats
     }
 
-    func onVideoFrame(frame: VideoFrame) { decoder.enqueue(frame) }
+    func onVideoFrame(frame: VideoFrame) {
+        if !frame.isEndOfStream, !(frame.isConfig && !frame.isKeyframe) {
+            stats?.record(ptsUs: frame.ptsUs, bytes: frame.data.count)
+        }
+        decoder.enqueue(frame)
+    }
     func onStreamState(state: WirelessStreamState) { states.yield(state) }
+}
+
+/// Thread-safe `StreamStats` for the Rust video callback thread (arrival = when the frame
+/// leaves the Rust queue) and the main actor (summaries). Numbers only.
+final class StreamStatsRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stats = StreamStats()
+
+    func record(ptsUs: UInt64, bytes: Int) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        stats.record(arrival: now, ptsUs: ptsUs, bytes: bytes)
+        lock.unlock()
+    }
+
+    func takeSummary() -> StreamStats.Summary? {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        defer { lock.unlock() }
+        return stats.takeSummary(now: now)
+    }
+
+    func reset() {
+        lock.lock()
+        stats.reset()
+        lock.unlock()
+    }
 }

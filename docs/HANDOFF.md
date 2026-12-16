@@ -322,7 +322,7 @@ files). Largest: `CompanionService.kt` 1007, `PairingProtocol.kt` 742, `Telemetr
 | Unified shortcuts | `Helpers/KeyboardShortcuts.swift`, `Helpers/ShortcutStore.swift` (`conduit.shortcuts.v1`, overrides only), `ShortcutCoordinator.swift`, `HotkeyCenter.swift` (Carbon, active scope only), `UI/KeyboardShortcutsSection.swift`, `WorkspaceCommands.swift` | Defaults: ⌘1 Home, ⌘2 Files, ⌘3 Apps, ⌘4 Alerts, ⌘5 Mirror & Camera, ⌘6 Settings, ⌘, Open Settings, ⌘F Focus Search, ⌘R Refresh, ⌘M Toggle Mirror (Window > Minimize gives up ⌘M). Mirror Mode: ⌃⌥B Back, ⌃⌥H Home, ⌃⌥R Recents, ⌃⌥Q Stop. PC Mode: ⌃⌥←/→ snap, ⌃⌥↑ Monocle, ⌃⌥1-5 layouts, ⌃⌥J/K focus next/previous, ⌃⌥W close, ⌃⌥Space App Drawer. Everything else is an unassigned slot. Conflict checker, in-place recorder in Settings, reserved macOS combos. Keyboard-focusable Pixel controls. |
 | Camera + Camera Recording | `CameraController.swift`, `CameraRecordingController.swift`, `Helpers/CameraRecording.swift`, `UI/CameraRecordingPanel.swift`, `Scrcpy/CameraDisplayRotation.swift` | scrcpy `--video-source=camera`; Auto orientation rotates in place (SIGUSR1/2). Recording `--record` MP4 (AAC) or MKV (Opus), Phone Mic or muted, default `~/Movies/Conduit/Conduit-Camera-YYYY-MM-DD-HHmmss.<ext>`. Stop = SIGINT, wait up to 3 s, then SIGTERM, SIGKILL; file verified; quit waits (`.terminateLater`). Status menu shows "● Stop Camera Recording · MM:SS · MB". |
 | Wireless scrcpy (encrypted ADB bridge) | `WirelessScrcpyController.swift`, `Helpers/WirelessScrcpyHelpers.swift`, `PhoneStreamRoute` in `Helpers/AnnexB.swift`; Rust `bridge.rs`; Android `AdbBridge*.kt` | Arm (cable): phone switch on, `adb tcpip` to a random 49152-65535 port (reuses one already listening; replaces 5555). Off the cable: loopback proxy, `adb connect 127.0.0.1:<port>`, used only after `ro.serialno` matches. Disarm `adb usb` (USB or through the bridge). Idle Auto-Disarm off/30 min/2 h. Route priority usbScrcpy > bridgeScrcpy > wirelessH264 > unavailable. Bridge tuning `--keyboard=uhid --video-buffer=50 --audio-buffer=80`. |
-| Wireless H.264 fallback | `WirelessMediaController.swift`, `VideoToolboxDecoder.swift`, `WirelessVideoWindowController.swift`; Android `WirelessCameraStreamer.kt`, `WirelessMirrorStreamer.kt`, `WirelessMediaCoordinator.kt`, `H264SurfaceEncoder.kt` | Camera / MediaProjection -> Baseline H.264 -> `FrameKind::Media` on the control session -> `MediaQueue` (12 frames / 12 MiB, drop-oldest P-frames, IDR request every ≤500 ms) -> VideoToolbox. Used when the bridge is not armed (e.g. after a phone reboot). |
+| No-adb mirror (was "Wireless H.264 fallback") | `WirelessMediaController.swift`, `VideoToolboxDecoder.swift`, `WirelessVideoWindowController.swift`, `Helpers/LiveTouch.swift`, `Helpers/StreamStats.swift`; Android `WirelessCameraStreamer.kt`, `WirelessMirrorStreamer.kt`, `WirelessMediaCoordinator.kt`, `H264SurfaceEncoder.kt`, `LiveInput.kt`, `StrokePlanner.kt` | Camera / MediaProjection -> H.264 (encoder profile, VBR, 10 s IDR + IDR on loss) -> `FrameKind::Media` on the control session -> `MediaQueue` (12 frames / 12 MiB, drop-oldest P-frames, IDR request every ≤500 ms) -> VideoToolbox (no low-power flag). Live touch / trackpad / wheel input over `media.touch` / `media.scroll` (`CAP_LIVE_INPUT`). Never chosen automatically (2026-12-13); started by hand from the Mirror tab ("Try the no-adb mirror (beta)") until it meets the plan's targets (10.7f). |
 | Live notifications | `NotificationStore.swift`, `FloatingToastController.swift`, `UI/AlertsView.swift`, Home "recent alerts", `UI/PcMode/NotificationsPopoverView.swift` | See 7.1 for the full pipeline. Non-activating top-right NSPanel toasts (max 4) with Copy code, Reply, actions, Open on Phone, Dismiss. "Floating Alerts" and "Hide Sensitive Apps" toggles. |
 | Clipboard sync | `ClipboardController.swift` (`clipboardAutoSync`); Rust `clipboard.rs`; Android `ShellClipboardAgent.kt`, `ShellContext.java`, `ClipboardBridge.kt` | Mac -> phone: 0.75 s pasteboard poll, `clip.set_text/image`. Phone -> Mac: `adb -s <serial> exec-out app_process ... ShellClipboardAgent` as UID 2000 streams `0x434C` frames; works over the bridge serial too; echo guard (5 s TTL). Concealed/transient pasteboard items are skipped. |
 | Screenshot / photo handoff | `ScreenshotHandoffController.swift`, `ScreenshotPreviewPanel.swift`; Android `ScreenshotObserverBridge.kt` | Phone MediaStore observer -> `handoff.screenshot` push with a ≤64 KiB preview; bottom-right panel; optional auto-copy (16 MiB cap). |
@@ -1028,10 +1028,10 @@ gateway is the router, so no existing candidate reaches it.
 
 | Piece | Where | What it does |
 |---|---|---|
-| Setting | Settings › Find Phone Behind a Router, `DefaultsKey.findPhoneBehindRouter` (default **off**) | Opt-in: on other networks hop 2 is somebody else's router |
-| Probe | `LanHostInspector.upstreamHopIPv4` | One unprivileged ICMP datagram echo, TTL 2, toward TEST-NET-1 `192.0.2.1` (never routed, so nothing leaves the local path); the matching Time Exceeded's source, if RFC 1918 and not the Mac's own gateway (`LanEndpointHelpers+Upstream.swift`) |
+| Setting | Settings › Find Phone Behind a Router, `DefaultsKey.findPhoneBehindRouter` (default **off**) | Opt-in: on other networks the hops behind the router are somebody else's routers |
+| Probe | `LanHostInspector.upstreamHopsIPv4` | One unprivileged ICMP datagram echo each with TTL 2, 3 and 4 (sequence = TTL) toward TEST-NET-1 `192.0.2.1` (never routed, so nothing leaves the local path). The answering hops, nearest first, stopping at the first one that is not RFC 1918 (the carrier side), without the Mac's own gateway (`usableUpstreamHops` in `LanEndpointHelpers+Upstream.swift`). `UpstreamHopTracker` keeps answers per TTL behind one gateway (a lost Time Exceeded never drops the phone) and, once a session connects to a hop, caps later sweeps and dials at that hop's TTL so the carrier's equipment past the phone is never probed or dialed again; the cap lifts after 8 sweeps (about 2 min) without a connection. `race_lan` keeps the first hop that accepts TCP 27777 (routers in front refuse); v3 then proves it is the paired phone |
 | When | `LanDiscoveryController.probeUpstreamHop` | On pairing load, tunnel drop, USB detach, 2 s after a path change, and every 15 s while disconnected; never on the phone's own hotspot (`macIsOnPhoneHotspot`) |
-| F-19 | `appendingUpstreamHop` after `dialableCandidates` | The hop is appended after the on-subnet candidates only while the Mac's default gateway is the one it was found behind; a gateway change drops it |
+| F-19 | `appendingUpstreamHops` after `dialableCandidates` | The hops are appended, nearest first, after the on-subnet candidates only while the Mac's default gateway is the one they were found behind; a gateway change drops them. The 250 ms dial stagger lets a router in front of the phone refuse before the phone is dialed |
 
 Not done: a Tailscale fallback. The phone's F-08 guard closes peers that arrive on `tun*` before the handshake, and
 Tailscale Mac to phone only goes via DERP here (the router's WAN is private, so UPnP maps nothing).
@@ -1039,6 +1039,11 @@ Tailscale Mac to phone only goes via DERP here (the router's WAN is private, so 
 Live (2026-12-12, Release in `/Applications`): Mac on the router's Wi-Fi `192.168.0.81`, phone tether
 `10.95.222.90`; the app connected `192.168.0.81 -> 10.95.222.90:27777` on its own and held past the 3 s pre-auth
 timeout; Encrypted Wi-Fi mirror with Conduit Input taps. Tests: Swift `LanUpstreamHelpersTests` (6).
+
+2026-12-13, two routers: the Mac sat behind an extender in front of the router, so TTL 1 and 2 answered with
+routers and the phone was hop 3 (vivo Office Kit used that same address; Conduit's 27777 accepted a TCP
+connection there). The TTL-2-only probe could never offer it. Now TTL 2-4 (anywhere-link plan, Phase 0,
+`docs/design/2026-12-13-anywhere-link-plan.md`). Tests: `LanUpstreamHelpersTests` (15).
 
 ### 10.7d Full features behind the router: shared 5555 and auto-arm (2026-12-12)
 
@@ -1084,6 +1089,162 @@ then the trigger -> back to 1 after 1 s, advertised, no prompt. Repair: `adb usb
 phone reports "not armed" at once). Not yet seen: a real phone reboot end to end (it cuts the house internet).
 Tests: Swift `WirelessScrcpyHelpersTests` (serial/instance parsing, dns-sd parsing, re-arm policy), Android
 `AdbWifiKeeperTest` (5).
+
+Fix (2026-12-16): arm with no cable on the same network. Live failure: the switch on, Wireless debugging
+advertising the V2437, but the Mac had forgotten its armed port (switch off/on away from the cable), and the
+policy only repaired a port this Mac still held (`macArmed`), so the UI said "Needs cable once" and Mirror fell
+back to the app's H.264 screen capture (PC Mode off). Now `shouldRearmViaWirelessDebugging` also arms when the
+switch is on and the user has not pressed Disarm (`userDisarmed`, `DefaultsKey.wirelessUserDisarmed`, set by
+Disarm and idle auto-disarm, cleared by Arm, the switch, a plug-in arm, a successful re-arm and Unpair). Arm in
+Settings (and the shortcut) arms over Wireless debugging when unplugged ("Arm over Wi-Fi", reports a miss);
+turning the switch on unplugged does the same. The first miss retries after 10 s, not 30 s (the phone enables
+Wireless debugging only once the LAN session is up, so the search at session start often misses). Still needs
+the phone's serial from one earlier USB arm (identity check). Live before the change: restoring the port default
+let the old build re-arm in 12 s (searching 10:24:08, moved to 5555, bridge verified 10:24:20). Live after it
+(Debug build of this tree, no cable, same Wi-Fi): switch off -> on: searching (user) -> reused 5555 -> bridge
+verified in 9.3 s; Disarm held for 50 s with no search; Arm over Wi-Fi -> bridge verified in 9.0 s; relaunch ->
+bridge verified with no search; Mirror started stock scrcpy on the bridge serial.
+
+### 10.7f Anywhere link + no-adb mirror, overnight build (2026-12-13, uncommitted)
+
+Plan: `docs/design/2026-12-13-anywhere-link-plan.md` (research, Office Kit findings summary, phases, security
+model). Office Kit details are in the git-ignored probe notes. None of the phone-side work below has run on the
+V2437 yet: the phone had no adb tonight (5555 closed since its last restart), so every Android result is
+unit-tested only.
+
+| Piece | Where | State |
+|---|---|---|
+| Phase 0: phone at any router depth | `UpstreamHopTracker`, `upstreamHopsIPv4` (10.7c) | Live on the Mac: connected to the phone over the router by itself (one-router layout; the two-router case is unit-tested and the phone's 27777 answered at hop 3 the same day) |
+| Live pointer input | Rust `TouchEvent` / `ScrollEvent` (`media.touch` / `media.scroll`, `CAP_LIVE_INPUT = 1 << 2`), FFI `send_wireless_touch` / `send_wireless_scroll` / `peer_supports_live_input`; Mac `TouchBatcher` (one call in flight, moves merged, Down/Up never merged), `ScrollDragMapper` (trackpad scroll = touch drag, starts inset 12% from the edges, nothing sent under 1.5% movement); phone `LiveInput` (own thread, answers at once) + pure `StrokePlanner` / `WheelPlanner` (continued strokes, each segment starts at the last end, segment = real time since the last, wheel finger rests 120 ms before lifting so nothing flings) | Unit-tested both ends. Old phones: the Mac falls back to taps/swipes (`peer_supports_live_input` false, or a 404). Old Macs never call the new methods |
+| Tap-free start | `CompanionService.launchMirrorConsent` starts the consent activity from the accessibility service's context (BAL-exempt bind); notification only after 2.5 s without an answer. `MirrorConsentActivity` asks for the whole screen (`createConfigForDefaultDisplay`, API 34+) | Needs `PROJECT_MEDIA` granted once (`scripts/probes/anywhere-spike.sh grant`) and Conduit Input on; unverified on OriginOS |
+| Encoder | `H264SurfaceEncoder`: encoder-default profile, VBR, IDR every 10 s (+ on loss/request), `max-fps-to-encoder`, `KEY_PRIORITY 0`, `KEY_LATENCY 1`; Baseline only in the fallback configuration | Unmeasured |
+| Mac decode | `VideoToolboxDecoder.submit`: no `._1xRealTimePlayback` | Unmeasured |
+| Stats | `StreamStats` + `StreamStatsRecorder`: every 10 s `com.conduit.mac` / `mirror-stats` logs fps, kbps, lateness p50/p95 against the stream's best delay, max gap, stalls over 200 ms, pictures shown/s | `log show --info --predicate 'category == "mirror-stats"'` |
+| Cable visit | `scripts/probes/anywhere-spike.sh check / install / grant / enable-input / revoke / all` | Serial rules as `perf-baseline.sh`; results in `scripts/probes/results/` (yes/no only) |
+
+| Typing (separate slice) | Rust `KeyPress`, `encode_text_input` / `decode_text_input`, `EditAction` (`media.key` / `.text` / `.edit`, `CAP_KEYBOARD = 1 << 3`, Android 13+); Mac `PhoneKeys` (Cmd+A/C/X = the field's own menu, Cmd+V = Mac clipboard text in 1 KiB pieces up to 16k characters, Cmd+Z = Ctrl+Z, Option = word moves, Esc = Back; Cmd+W/Q stay the Mac's) and `PhoneInputQueue` (one ordered queue for touches, wheel, keys, text, edits); phone `LiveInput.key/text/edit` via the accessibility `InputMethod` (`flagInputMethodEditor` added to `conduit_input_accessibility.xml`: posture change, the service can now type into the focused field; still no window content; text never logged) | Unit-tested; the service may need turning off and on once on the phone for the new flag to apply (unverified) |
+
+| Phase 1 groundwork: BLE wire | Rust `conduit_protocol::ble` (`BleKeys`: HKDF from the session secret, rotating 8-byte advert token per 15-minute slot, candidate list sealed with ChaCha20-Poly1305 and bound to the Mac's 16-byte challenge, dialable addresses only, at most 6); Kotlin `BleWire.kt` (same bytes) | Golden vector pinned in both (`ble::tests::golden_vector`, `BleWireTest`); token cross-checked with an independent HKDF/HMAC. No radio code yet: the advertiser / GATT server (phone) and CoreBluetooth central (Mac) need the "Nearby devices" and Bluetooth permission prompts, so they wait for a session with the user |
+
+Independent review (same night) found five issues, all fixed and tested: the pointer lift was as long as the
+time since the last move, which kills flings once the RTT passes 40 ms (Android drops the velocity), so the lift
+is now 1 ms and the wheel holds 60 ms explicitly instead; the delayed consent notification could stack on a
+visible dialog and a blocked start waited the full consent timeout, so `MirrorConsentActivity` now reports it
+opened, check-and-post runs under `consentLock`, and "nothing could be shown" ends the stream as
+`PermissionMissing` (R-53); a lost Up left the phone long-pressing, so `LiveInput` lifts a pointer idle for
+10 s and the Mac retries a failed Up/Cancel once; fractional points could fail AOSP's exact-start check for
+continued strokes, so points are whole pixels; Escape (Back) bypassed the ordered queue, so it is now a queue item.
+
+Not done tonight: dedicated media connection and `TCP_NOTSENT_LOWAT` (measure first), audio, BLE radio (Phase 1),
+far mode, IME composition (dead keys / CJK from the Mac's input methods: only what `NSEvent.characters` yields).
+Security notes: the v3 `AUTH_HELLO` a stranger could see carries only version, a random nonce, an ephemeral
+public key and the role byte; nothing identifies the user or the Mac.
+
+Overnight soak (cause open): the link held from 22:40 until 23:33, when the phone reset it. About 77 s of
+"phone unreachable" followed, then TCP 27777 was refused while the phone still answered ping at the same
+address, and it had not recovered by midnight. The Mac sent the phone nothing. A plain process kill would give
+"refused" at once, so the gap hints at a network event on the phone first; Office Kit's log cannot tell (it was
+not connected then). Candidates: the companion process stopped (vivo background management), or a rebind that
+fell back to loopback. Hardening added for the second: `SecureKeyStore.load` now also catches unchecked keystore
+errors (which would have killed the accept thread), and the accept loop retries every 5 s when Wireless Mode is
+on and paired credentials exist but did not load (before, it stayed loopback-only until the next network event).
+`anywhere-spike.sh check` records the service state, pid, battery-optimization exemption, standby bucket and
+the last exit reasons, to settle it. Update after midnight: the link came back by itself at 23:47:37 and dropped
+26 s later in the same pattern (reset, about 77 s silent, refused). A repeating "silent, then refused" with ping
+still answering fits Android or vivo restricting the app's network while the screen is off (Doze / app standby
+firewall: incoming SYNs dropped), followed by the process being stopped. If `check` shows
+`battery_optimization_exempt no`, `anywhere-spike.sh exempt-battery` adds the exemption (opt-in), and vivo's own
+Settings > Battery > Background power consumption management may need "Allow" for Conduit too.
+Update at 05:13 (2026-12-14): the user found the phone had run out of battery and dropped into Ultra power saving.
+The log fits a frozen app, not a lost network: from 23:33 the phone kept accepting TCP but never finished the
+handshake (141 handshakes timed out after 5 s), and 13 short reconnects each died after exactly 15, 20, 25 or 60 s
+(the Mac's liveness timeout), i.e. brief power-saving thaw windows. Once the charger went in, the link came back by
+itself at 04:55:08 and held with no drop for the 18 min watched. The Mac retried about every 7 s all night (2,627
+connects); a capped backoff would cost the phone less while it sleeps (not done, not requested). The phone most
+likely restarted too: the Mac kept trying to re-arm 5555 over Wireless debugging and could not, because that lookup
+needs the Mac's own network and the phone sits behind the router, so 5555 (and Shizuku) need a USB plug-in.
+
+Morning order (the running Mac app is still the 22:40 build: no beta button, no live input):
+1. Quit Conduit on the Mac (otherwise the plug-in starts the companion and re-arms adb mid-script).
+2. Unplug the Ethernet adapter (the Mac is offline meanwhile), plug the phone into the Mac.
+3. `scripts/probes/anywhere-spike.sh all`: records the state first, then installs (and restarts the companion),
+   grants `PROJECT_MEDIA`, enables Conduit Input, records again.
+4. `bash scripts/run-macos.sh --release` (Release FFI: the `--dev` one has slow crypto, so its numbers are not
+   valid), click "Always Allow" on the Keychain prompt, wait for the USB route, unplug, reconnect Ethernet.
+5. Mirror tab: "Try the no-adb mirror (beta)" (shown on any Wi-Fi route): drag, trackpad scroll, wheel, type,
+   lock the phone. Then Phone Camera too: it shares the retuned encoder.
+6. `log show --info --last 10m --predicate 'category == "mirror-stats"'`, then the same with bridge scrcpy.
+
+Limits of the numbers: `mirror-stats` is lateness against the stream's own best delay (jitter and stalls), not
+glass-to-glass latency, and scrcpy logs nothing comparable; the acceptance targets still need a glass-to-glass
+measurement (camera on the Mac pointed at both screens, or a frame-counter overlay). If every live gesture fails on
+the phone, look first at gesture dispatch: it now runs on the main thread like the old tap code, planning on its
+own thread. The 22:40 build still running overnight retries about every 7 s and has the older cap-lift rule
+(TTL 3 and 4 were silent, so nothing past the phone was dialed).
+
+### 10.7g Phase 2 spike on the V2437 + Phase 1 BLE finder (2026-12-16, uncommitted)
+
+No cable visit: with Wi-Fi arming fixed (10.7e), every phone step ran over the encrypted bridge (`adb -s
+127.0.0.1:<port>`, `ro.serialno` checked first). Install = push, hash check, then `pm install -r` detached on the
+phone (`nohup`), since the install restarts the companion that carries the bridge; `MY_PACKAGE_REPLACED` restarts
+the service and the bridge was back in under 2 s each time. Rollback copy of the 12 Dec APK kept outside the repo.
+Version codes from `-PconduitVersionCode` (the default 1 would be a refused downgrade).
+
+| Spike question (plan 4, Phase 2) | Result on OriginOS 6 |
+|---|---|
+| `appops set ... PROJECT_MEDIA allow` gives capture with no dialog | Yes: consent activity flashed and closed, encoder started, no tap |
+| Start from the accessibility service in the background | Yes (Conduit Input appended to `enabled_accessibility_services`, bound) |
+| Grants survive an APK update | Yes (both read back after each install) |
+| Continued-stroke drag | Works (home pages followed a Mac trackpad drag) |
+| Survive a reboot | Not tested (rule 11) |
+
+Found: a sleeping phone mirrors black. `CompanionService.wakeScreenForMirror` (1 s
+`SCREEN_BRIGHT_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP`, `WAKE_LOCK` permission) now turns the display on when the paired
+Mac starts a mirror (verified: Asleep -> Awake). The mirror from sleep was still black, with the keyguard showing
+and no `mirror-stats` lines, so the cause is open (keyguard hidden from capture is a guess from one sample; the
+earlier awake-and-unlocked run showed frames). No Mac-side "unlock your phone" hint yet. The `mirror-stats` seen
+(Debug build, not valid perf numbers) had 1.6-2 s gaps.
+
+**Phase 1 BLE finder** (Office Kit's "BLE hands the Mac the phone's IP", privately):
+- Phone `BleBeacon.kt`: while the LAN listener is up (Wireless Mode + paired) and "Nearby devices" is granted and
+  Bluetooth is on. Advert = service data `version | token` under `BLE_SERVICE_UUID` (30 of 31 bytes); scan
+  response = the UUID; `ADVERTISE_MODE_BALANCED`; restarts at each 15-minute slot. GATT: one characteristic, write
+  challenge, long-read the sealed answer (`NetworkAddressHelper.lanReportIps()` + 27777). Answers per device,
+  wiped on disconnect, at most 4. Keys from `SecureKeyStore`, wiped on stop/unpair/new pairing.
+  "Nearby devices" row in the phone's access list (`AccessId.Nearby`, Android 12+).
+- Mac `BleLocator.swift` (CoreBluetooth, main queue, `NSBluetoothAlwaysUsageDescription`): scans (no UUID filter,
+  matches service data) only while paired, not USB Only, and the tunnel is trying to reconnect for 6 s (not after
+  the user's Disconnect). Crypto in Rust FFI `BleLink` (`matches_advert`, `new_challenge`, `open_answer`). At most
+  one exchange per 60 s. Addresses go to `LanDiscoveryController` (`appendingBleEndpoints`: private IPv4 only,
+  off-subnet allowed, 10 min TTL). Logs outcomes and counts only (`category == "ble"`).
+- Live: token in the scan response took 36-56 s to be seen by macOS; in the advert, found 0.9 s after the scan
+  started, addresses 3.2 s after (connect + challenge + read 2.3 s).
+- Unproven: a BLE-supplied address has not yet produced a connection by itself (both tests were on one subnet,
+  triggered by the user's Disconnect, reconnected by hand). BLE answers are dropped when the Mac's default
+  gateway changes (F-19).
+- Not done: QR pairing behind a router (reverse dial, plan Phase 1.3), rotating Bonjour name (1.4), candidate
+  racing beyond the existing dial list.
+
+Follow-ups the same day:
+- **Mirror from sleep, root cause:** Android 14+ refuses `ACQUIRE_CAUSES_WAKEUP` without the `TURN_SCREEN_ON`
+  app-op (`appops get` showed `rejectTime` at each attempt). The permission is `signature|privileged|appop` on the
+  V2437, so declaring it only lists Conduit under Settings › Apps › Special app access › Turn screen on; the user
+  approved `appops set com.conduit.companion TURN_SCREEN_ON allow` (read back; survives updates). Live: Asleep ->
+  Awake on mirror start, frames flowing. A first lock-state build crashed the companion
+  (`NetworkOnMainThreadException`: the SCREEN_ON receiver sent on the socket); fixed by sending from a thread.
+- **Locked-phone hint:** `StreamState.phone_locked` (optional trailing byte; an old phone's 12-byte state reads as
+  false, an old Mac ignores it), set from `KeyguardManager.isKeyguardLocked` and re-sent on SCREEN_ON/OFF and
+  USER_PRESENT; the Mac shows "Your phone is locked. Unlock it on the phone…" over the (black) picture. A retried
+  stream now clears the old "ended" text at once. Unit-tested on all three layers; not seen live (the V2437
+  unlocked itself on wake in the retest).
+- **Rotating Bonjour name (plan 1.4):** instance `Conduit-<tag>`, TXT `v=3, t=<tag>` (no `id=`), tag =
+  HMAC(advert key, "conduit-mdns-tag" || slot)[..8] hex, re-registered at each 15-minute slot
+  (`NsdAdvertiser`). Mac: `BleLink.matches_mdns_tag` (slot ±1), still accepts `id=` from older phones; golden
+  value pinned in Rust and Kotlin and checked with an independent HMAC. Live: `dns-sd -L` shows only `t` and `v`;
+  the Mac logged `bonjour: 1 paired record(s) of 1` and connected 0.5 s later. Still visible: the phone's own
+  mDNS host name (`Android_….local`), which Android sets.
+- Every redeploy of the self-signed Mac build asks for Keychain access again (login-keychain partition list,
+  no Team ID; plan Task 13). An unanswered prompt made the app come up as "not paired" (nothing deleted).
 
 ### 10.8 Considered and rejected (do not re-propose)
 

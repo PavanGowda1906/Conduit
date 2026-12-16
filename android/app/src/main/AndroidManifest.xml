@@ -6,6 +6,16 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android 14+: without it ACQUIRE_CAUSES_WAKEUP is refused (app-op TURN_SCREEN_ON) and a
+         mirror started on a sleeping phone stays black. -->
+    <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
+    <!-- Anywhere-link Phase 1: a BLE beacon tells the paired Mac this phone's LAN addresses.
+         Advertising and serving GATT only; no scanning, so no location access. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Wireless Phone Camera / Screen Mirroring: these types are added to the running service

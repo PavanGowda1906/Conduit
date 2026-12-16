@@ -333,7 +333,9 @@ public final class PixelThemeStore: ObservableObject {
     public func applyWindowAppearances() {
         let target = nsAppearance
         let surface = currentAppKitPalette.nsSurface
-        for window in NSApp?.windows ?? [] where !(window is NSPanel) {
+        // Our own windows only: not panels, and never the system's status-bar window behind the
+        // menu-bar item, which would otherwise be painted as an opaque box around the icon.
+        for window in NSApp?.windows ?? [] where !(window is NSPanel) && window.level < .statusBar {
             window.appearance = target
             window.backgroundColor = surface
         }

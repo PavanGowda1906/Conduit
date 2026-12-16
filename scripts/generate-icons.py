@@ -134,17 +134,12 @@ def main() -> int:
     write(sq_off, svg(E, f'  <rect width="1024" height="1024" rx="{E * CORNER:g}" fill="{PLATE}"/>\n'
                          f'  <path fill="{MARK}" d="{path_d(outline, ob, upm, E, 512, 512, E * GLYPH_SCALE)}"/>\n',
                       "Outlined variant: the desktop tray icon while disconnected."))
-    # macOS: Apple's grid, an 824 px plate centred on 1024 with room for the system shadow.
+    # macOS: a full-bleed opaque square. macOS 26 and later mask it to the system's icon shape and
+    # size; art with its own transparent margin and shadow gets boxed inside a grey plate instead.
     mac = BRAND / "conduit-icon-macos.svg"
-    plate = 824.0
-    write(mac, svg(E,
-        '  <defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" '
-        'stdDeviation="12" flood-color="#000" flood-opacity="0.28"/></filter></defs>\n'
-        f'  <rect x="100" y="100" width="824" height="824" rx="185" fill="{PLATE}" filter="url(#s)"/>\n'
-        '  <rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#FFFFFF" '
-        'stroke-opacity="0.14" stroke-width="2"/>\n'
-        f'  <path fill="{MARK}" d="{path_d(filled, fb, upm, E, 512, 512, plate * GLYPH_SCALE)}"/>\n',
-        "macOS app icon on Apple's 1024 grid."))
+    write(mac, svg(E, f'  <rect width="1024" height="1024" fill="{PLATE}"/>\n'
+                      f'  <path fill="{MARK}" d="{path_d(filled, fb, upm, E, 512, 512, E * 0.68)}"/>\n',
+                   "macOS app icon: full-bleed square, masked by the system."))
     # Android adaptive layers: 108 dp canvas; the mark (about 56 dp wide) stays in the 66 dp safe zone.
     A, a_em = 108.0, 56 * upm / (fb[2] - fb[0])
     fg_d = path_d(filled, fb, upm, A, 54, 54, a_em)

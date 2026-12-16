@@ -370,6 +370,12 @@ object Rpc {
     /** `sys.hello` capability bit: AdbBridge sessions and the `adb.bridge.*` calls are served. */
     const val CAP_ADB_BRIDGE = 1 shl 1
 
+    /** Serves `media.touch` and `media.scroll`: live pointer input for the wireless mirror. */
+    const val CAP_LIVE_INPUT = 1 shl 2
+
+    /** Types into the focused text field: `media.key`, `media.text`, `media.edit` (Android 13+). */
+    const val CAP_KEYBOARD = 1 shl 3
+
     /**
      * Hello with the explicit capability tail (`capabilities u32 | AdbBridgeStatus`), so the Mac
      * never infers support from the version string. Matches Rust `HelloInfo` with `features`.

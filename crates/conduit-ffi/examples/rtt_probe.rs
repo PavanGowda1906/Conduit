@@ -1334,8 +1334,10 @@ fn selftest() -> i32 {
 }
 
 /// `--pairing-check`: compares the Mac's paired identity with what the phone advertises, without
-/// connecting (so it cannot trip LanAccessGuard). Prints only the 8-hex peer-id prefix (the
-/// phone already publishes it as its Bonjour name) and the key length, never key bytes.
+/// connecting (so it cannot trip LanAccessGuard). The phone advertises `Conduit-<tag>`, a tag
+/// that rotates every 15 minutes from the pairing key (older phones: `Conduit-<peer id prefix>`);
+/// this derives the expected tags for the current slot and its neighbours and accepts either.
+/// Prints the 8-hex peer-id prefix, the key length and counts, never key bytes or tags.
 fn pairing_check() -> i32 {
     let stored = match read_stored_credentials() {
         Ok(s) => s,
@@ -1349,9 +1351,20 @@ fn pairing_check() -> i32 {
     // Degeneracy check only (a zeroed or constant key means a broken save); never the bytes.
     let distinct = stored.key.iter().collect::<HashSet<_>>().len();
     let all_zero = stored.key.iter().all(|b| *b == 0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let tags: Vec<String> = match conduit_protocol::ble::BleKeys::derive(&stored.key) {
+        Ok(keys) => {
+            let slot = conduit_protocol::ble::ble_slot(now);
+            [slot.saturating_sub(1), slot, slot + 1].iter().map(|s| keys.mdns_tag(*s)).collect()
+        }
+        Err(_) => Vec::new(),
+    };
     let mut key = stored.key;
     wipe(&mut key);
-    // Local mDNS browse only (dns-sd -B); the phone advertises `Conduit-<peer id prefix>`.
+    // Local mDNS browse only (dns-sd -B).
     let advertised = (|| {
         let mut child = StdCommand::new("/usr/bin/dns-sd")
             .args(["-B", "_conduit._tcp", "local."])
@@ -1378,15 +1391,18 @@ fn pairing_check() -> i32 {
     .unwrap_or_default();
     let verdict = if advertised.is_empty() {
         "unknown (no Bonjour advert: phone Wireless off, or not on this network)"
-    } else if advertised.iter().any(|a| a.eq_ignore_ascii_case(&prefix)) {
+    } else if advertised
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(&prefix) || tags.iter().any(|t| t.eq_ignore_ascii_case(a)))
+    {
         "match"
     } else {
         "MISMATCH (the phone is paired with a different key: re-pair)"
     };
     println!(
-        "PAIRING mac_peer_id_prefix={prefix} key_len={key_len} key_all_zero={all_zero} key_distinct_bytes={distinct} last_lan_host={} phone_advertised=[{}] verdict={verdict}",
+        "PAIRING mac_peer_id_prefix={prefix} key_len={key_len} key_all_zero={all_zero} key_distinct_bytes={distinct} last_lan_host={} phone_adverts={} verdict={verdict}",
         stored.last_lan_host.as_deref().unwrap_or("none"),
-        advertised.join(",")
+        advertised.len()
     );
     i32::from(verdict.starts_with("MISMATCH"))
 }

@@ -19,6 +19,7 @@ uniffi::setup_scaffolding!();
 
 mod adb_bridge;
 mod apps_camera;
+mod ble;
 mod device;
 mod files;
 mod handoff;

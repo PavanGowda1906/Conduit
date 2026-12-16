@@ -134,14 +134,18 @@ import Testing
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         func go(usb: Bool = false, port: UInt16? = nil, known: Bool = true, wifi: Bool = true, searching: Bool = false,
                 next: Date = .distantPast, now: Date = Date(timeIntervalSince1970: 1_000_000), enabled: Bool = true,
-                macArmed: Bool = true) -> Bool {
+                macArmed: Bool = true, userDisarmed: Bool = false) -> Bool {
             WirelessScrcpy.shouldRearmViaWirelessDebugging(autoArm: true, tunnelActive: true, onWifi: wifi, supported: true,
                                                            enabled: enabled, armedPort: port, knownPhone: known,
-                                                           macArmed: macArmed, usbPresent: usb, searching: searching,
+                                                           macArmed: macArmed, userDisarmed: userDisarmed,
+                                                           usbPresent: usb, searching: searching,
                                                            nextTryAt: next, now: now)
         }
         #expect(go())
-        #expect(!go(macArmed: false))    // the user disarmed: never re-armed behind their back
+        // Switch on, no port held (turned off and on away from the cable): armed over Wi-Fi too.
+        #expect(go(macArmed: false))
+        // The user pressed Disarm: never re-armed behind their back.
+        #expect(!go(macArmed: false, userDisarmed: true))
         // Armed, but adbd no longer serves the port (someone ran `adb usb`): repaired too.
         #expect(WirelessScrcpy.shouldRearmViaWirelessDebugging(
             autoArm: true, tunnelActive: true, onWifi: true, supported: true, enabled: true, armedPort: 5555,
@@ -155,9 +159,11 @@ import Testing
         #expect(!go(enabled: false))     // the phone's switch is off
         #expect(!go(next: t0.addingTimeInterval(30), now: t0))
         #expect(go(next: t0, now: t0))
-        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 1) == 30)
-        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 2) == 120)
-        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 3) == 300)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 0) == 10)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 1) == 10)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 2) == 30)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 3) == 120)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 4) == 300)
         #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 9) == 600)
     }
 
@@ -198,9 +204,9 @@ import Testing
         #expect(route(usb: true, wifi: true, bridge: true) == .usbScrcpy)
         #expect(route(usb: false, wifi: false, bridge: true) == .usbScrcpy)
         #expect(route(usb: false, wifi: true, bridge: true) == .bridgeScrcpy)
-        #expect(route(usb: false, wifi: true, bridge: false) == .wirelessH264)
+        #expect(route(usb: false, wifi: true, bridge: false) == .unavailable(PhoneStreamRoute.bridgeNeededHint))
         // Without scrcpy installed, Wi-Fi falls back to the native stream rather than failing.
-        #expect(route(usb: false, wifi: true, bridge: true, scrcpy: false) == .wirelessH264)
+        #expect(route(usb: false, wifi: true, bridge: true, scrcpy: false) == .unavailable("scrcpy missing"))
         #expect(PhoneStreamRoute.choose(tunnelActive: false, wifiRoute: false, usbAdbAttached: false,
                                         scrcpyAvailable: true, bridgeReady: true) == .unavailable("Connect your phone"))
         #expect(PhoneStreamRoute.bridgeScrcpy.isScrcpy)

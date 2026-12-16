@@ -511,10 +511,16 @@ struct HomeView: View {
             palette.surfaceContainerHigh
 
             if let artworkImage, hasActiveMedia {
-                Image(nsImage: artworkImage)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .blur(radius: 34)
+                // The fill image must never size the card: Color.clear takes the proposed size and
+                // the artwork only paints inside it (a bare .fill image inflated the whole column).
+                Color.clear
+                    .overlay {
+                        Image(nsImage: artworkImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .blur(radius: 34)
+                    }
+                    .clipped()
                     .id(artworkKey)
                     .transition(.opacity)
                     .opacity(palette.isDark ? 0.26 : 0.20)

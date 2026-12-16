@@ -225,11 +225,14 @@ struct SettingsView: View {
 
                 PixelGroupRow(position: .middle) {
                     HStack(spacing: 10) {
-                        PixelPillButton(w.needsRearm ? "Re-arm via USB" : "Arm via USB", icon: "usb", role: .primary, height: 38) {
+                        PixelPillButton(w.canArmOverWifi
+                                            ? (w.needsRearm ? "Re-arm over Wi-Fi" : "Arm over Wi-Fi")
+                                            : (w.needsRearm ? "Re-arm via USB" : "Arm via USB"),
+                                        icon: w.canArmOverWifi ? "wifi" : "usb", role: .primary, height: 38) {
                             w.arm()
                         }
                         .disabled(!w.canArm)
-                        .help("Moves adb to a random port in 49152–65535 and tells the phone to forward only to it. Needs the cable plugged in.")
+                        .help("Turns on adb on port 5555 (shared with Shizuku) and tells the phone to forward only to it. Over USB when plugged in, otherwise through the phone's Wireless debugging on this network.")
                         PixelPillButton("Disarm", icon: "link_off", role: .tonal, height: 38) {
                             w.disarm()
                         }
@@ -291,10 +294,14 @@ struct SettingsView: View {
         guard lan.findPhoneBehindRouter else {
             return "For a phone that tethers your router (Ethernet or USB). Leave off on networks you don't own"
         }
-        if let hop = lan.upstreamHopHost {
-            return "Phone found one hop past the router at \(hop)"
+        if case .wifi(let host, _) = env.tunnel.activeRoute, lan.upstreamHopHosts.contains(host) {
+            return "Phone found behind the router at \(host)"
         }
-        return "Looking one hop past this Mac's router…"
+        switch lan.upstreamHopHosts.count {
+        case 0: return "Looking behind this Mac's router…"
+        case 1: return "Trying 1 address behind this Mac's router…"
+        case let n: return "Trying \(n) addresses behind this Mac's router…"
+        }
     }
 
     private var connectionModeSubtitle: String {

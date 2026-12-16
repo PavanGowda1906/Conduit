@@ -70,6 +70,22 @@ class SecureKeyStoreTest {
         dir.deleteRecursively()
     }
 
+    /** A keystore failure thrown unchecked reads as "unreadable", never as a crash. */
+    @Test
+    fun uncheckedKeystoreFailureLoadsAsNullButStaysPaired() {
+        store.save(ByteArray(32) { 7 }, "0123456789abcdef0123456789abcdef", "MacBook Pro")
+        val failing = object : KeystoreAead {
+            override fun encrypt(plaintext: ByteArray): ByteArray = aead.encrypt(plaintext)
+            override fun decrypt(blob: ByteArray): ByteArray = throw java.security.ProviderException("keystore busy")
+            override fun deleteKey() = Unit
+        }
+        val flaky = SecureKeyStore(dir, failing)
+        assertNull(flaky.load())
+        assertTrue(flaky.hasStoredCredentials())
+        // Once the keystore answers again, the same files load.
+        assertNotNull(store.load())
+    }
+
     /** BootReceiver: "is paired" is a file check, with no Keystore decrypt. */
     @Test
     fun hasStoredCredentialsFollowsSaveAndWipe() {

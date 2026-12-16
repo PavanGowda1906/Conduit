@@ -27,6 +27,14 @@ struct LanEndpointHelpersTests {
         #expect(LanEndpointHelpers.matchesPairedTxtRecord(txt, pairedPeerId: "deadbeefcafebabe0123456789abcdef"))
         #expect(!LanEndpointHelpers.matchesPairedTxtRecord(txt, pairedPeerId: "wrong-peer"))
         #expect(!LanEndpointHelpers.matchesPairedTxtRecord(["v": "2", "id": "deadbeefcafebabe0123456789abcdef"], pairedPeerId: "deadbeefcafebabe0123456789abcdef"))
+        // The rotating tag (plan 1.4): only `tagMatches` decides; wrong length or version never matches.
+        let peer = "deadbeefcafebabe0123456789abcdef"
+        let ok: (String) -> Bool = { $0 == "d0ea422825bae7f7" }
+        #expect(LanEndpointHelpers.matchesPairedTxtRecord(["v": "3", "t": "d0ea422825bae7f7"], pairedPeerId: peer, tagMatches: ok))
+        #expect(!LanEndpointHelpers.matchesPairedTxtRecord(["v": "3", "t": "0000000000000000"], pairedPeerId: peer, tagMatches: ok))
+        #expect(!LanEndpointHelpers.matchesPairedTxtRecord(["v": "3", "t": "d0ea42"], pairedPeerId: peer, tagMatches: { _ in true }))
+        #expect(!LanEndpointHelpers.matchesPairedTxtRecord(["v": "2", "t": "d0ea422825bae7f7"], pairedPeerId: peer, tagMatches: ok))
+        #expect(!LanEndpointHelpers.matchesPairedTxtRecord(["v": "3", "t": "d0ea422825bae7f7"], pairedPeerId: peer))
     }
 
     @Test func hotspotGatewayIsAlwaysACandidateWhenPaired() {

@@ -38,10 +38,11 @@ struct MirrorCameraView: View {
                 if env.streamRoute == .bridgeScrcpy {
                     routeBanner("Connected over Wi-Fi: scrcpy runs through the encrypted bridge, with Mirror, PC Mode, App Windows, Camera, audio and a full keyboard.")
                 }
-                if env.streamRoute == .wirelessH264 {
-                    routeBanner(env.wirelessScrcpy.needsRearm
-                        ? "Your phone restarted, so Wireless scrcpy needs the cable once to re-arm (Settings → Wireless scrcpy). Until then Screen Mirror and Phone Camera stream as encrypted H.264 through the paired tunnel."
-                        : "Connected over Wi-Fi: Screen Mirror and Phone Camera stream as encrypted H.264 through the paired tunnel. Arm Wireless scrcpy in Settings (cable once) for full scrcpy over Wi-Fi.")
+                if env.tunnel.state == .active, env.tunnel.isWifiRoute, case .unavailable(let why) = env.streamRoute {
+                    routeBanner(why)
+                }
+                if env.tunnel.state == .active, env.tunnel.isWifiRoute {
+                    noAdbMirrorRow
                 }
                 if let error = scrcpyError ?? env.scrcpy.lastError {
                     warningBanner(error)
@@ -846,6 +847,19 @@ struct MirrorCameraView: View {
         }
         .font(PixelTypography.bodyMedium)
         .foregroundStyle(palette.onSurfaceVariant)
+    }
+
+    /// The no-adb mirror, offered by hand on any Wi-Fi route until it measures up to scrcpy:
+    /// after a phone restart it is the only mirror, and with scrcpy armed it is the comparison.
+    private var noAdbMirrorRow: some View {
+        HStack(spacing: 10) {
+            PixelPillButton("Try the no-adb mirror (beta)", icon: "screen_share", role: .tonal, height: 36) {
+                env.wireless.startMirror()
+            }
+            Text("Live touch, scrolling and typing from this Mac's keyboard. Needs Conduit Input on the phone for control.")
+                .font(PixelTypography.labelMedium)
+                .foregroundStyle(palette.onSurfaceVariant)
+        }
     }
 
     private func routeBanner(_ text: String) -> some View {

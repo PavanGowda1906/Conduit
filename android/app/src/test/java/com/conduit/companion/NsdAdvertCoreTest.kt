@@ -12,7 +12,7 @@ class NsdAdvertCoreTest {
 
         override fun register(advert: NsdAdvert, events: NsdPort.Events): Any {
             val h = "h${next++}"
-            log += "register:${advert.peerId}:$h"
+            log += "register:${advert.tag}:$h"
             live += h
             return h
         }

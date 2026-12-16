@@ -156,23 +156,29 @@ public enum WirelessScrcpy {
     /// Re-arm the shared port over Wireless debugging after a phone restart (10.7e): no cable, the
     /// phone on Wi-Fi, this Mac armed it before, and not before `nextTryAt`.
     ///
-    /// Wait after the n-th search in a row that found nothing: 30 s, 2 min, 5 min, then 10 min, so a
-    /// phone without Wireless debugging costs one `dns-sd` run every 10 minutes, not every minute.
+    /// Wait after the n-th search in a row that found nothing: 10 s, 30 s, 2 min, 5 min, then 10 min,
+    /// so a phone without Wireless debugging costs one `dns-sd` run every 10 minutes, not every
+    /// minute. The first wait is short: the phone turns Wireless debugging on only once the LAN
+    /// session is up (`AdbWifiKeeper`), so the search that starts with the session often misses.
     public static func wirelessDebuggingBackoff(misses: Int) -> TimeInterval {
-        let steps: [TimeInterval] = [30, 120, 300, 600]
+        let steps: [TimeInterval] = [10, 30, 120, 300, 600]
         return steps[min(max(misses, 1), steps.count) - 1]
     }
 
-    /// `macArmed`: this Mac still holds its armed port, so the phone lost it by restarting. After
-    /// the user's own Disarm the Mac forgot it too, and nothing re-arms behind their back.
+    /// `macArmed`: this Mac still holds its armed port, so the phone lost it by restarting.
+    /// `userDisarmed`: the user pressed Disarm (or idle auto-disarm ran) and has not armed or turned
+    /// the switch on since; nothing re-arms behind their back then. With the switch on and no such
+    /// Disarm, the phone is armed over Wireless debugging even if this Mac never held a port (the
+    /// switch was turned off and on away from the cable): the same network is enough, no cable.
     public static func shouldRearmViaWirelessDebugging(autoArm: Bool, tunnelActive: Bool, onWifi: Bool, supported: Bool,
                                                        enabled: Bool, armedPort: UInt16?, bridgeBroken: Bool = false,
-                                                       knownPhone: Bool, macArmed: Bool, usbPresent: Bool,
-                                                       searching: Bool, nextTryAt: Date, now: Date) -> Bool {
+                                                       knownPhone: Bool, macArmed: Bool, userDisarmed: Bool = false,
+                                                       usbPresent: Bool, searching: Bool, nextTryAt: Date,
+                                                       now: Date) -> Bool {
         // The phone lost its port (restart), or still names one adbd no longer serves (`adb usb`,
         // another tool moved adbd): both are repaired the same way.
         autoArm && tunnelActive && onWifi && supported && enabled && (armedPort == nil || bridgeBroken)
-            && knownPhone && macArmed && !usbPresent && !searching && now >= nextTryAt
+            && knownPhone && (macArmed || !userDisarmed) && !usbPresent && !searching && now >= nextTryAt
     }
 
     /// The bridge is armed but failed this many connects in a row: adbd moved off the port.

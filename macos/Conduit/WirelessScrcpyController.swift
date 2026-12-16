@@ -77,6 +77,7 @@ final class WirelessScrcpyController: ObservableObject {
         static let idleAutoDisarm = DefaultsKey.wirelessIdleAutoDisarm.rawValue
         static let autoArm = DefaultsKey.wirelessAutoArm.rawValue
         static let portPersistent = DefaultsKey.wirelessPortPersistent.rawValue
+        static let userDisarmed = DefaultsKey.wirelessUserDisarmed.rawValue
     }
 
     /// The USB serial auto-arm last tried (once per plug-in); cleared on unplug.
@@ -118,7 +119,12 @@ final class WirelessScrcpyController: ObservableObject {
     var portMayBeOpen: Bool { !isArmed && !info.enabled && armedPort != nil }
 
     var canToggle: Bool { tunnelActive && info.supported && busy == nil }
-    var canArm: Bool { tunnelActive && info.supported && usbSerial != nil && busy == nil }
+    var canArm: Bool {
+        tunnelActive && info.supported && busy == nil && (usbSerial != nil || (canArmOverWifi && bridgeSerial == nil))
+    }
+    /// No cable, but the phone is on this Mac's network and was armed from this Mac once (its serial
+    /// is known, so the Wireless debugging device can be checked): arm through Wireless debugging.
+    var canArmOverWifi: Bool { usbSerial == nil && wifiHost != nil && armedSerialNo != nil }
     /// Disarm through the phone's armed port, or with the cable when a port may be left open.
     var canDisarm: Bool {
         tunnelActive && info.supported && busy == nil && (isArmed || (portMayBeOpen && usbSerial != nil))
@@ -132,11 +138,32 @@ final class WirelessScrcpyController: ObservableObject {
         if bridgeSerial != nil { return "Connected · encrypted" }
         if !info.enabled { return portMayBeOpen ? "Off on phone" : "Off" }
         if let port = info.armedPort { return "Armed · port \(port)" }
-        if needsRearm { return usbSerial != nil ? "Ready to re-arm" : "Re-arm needed" }
-        return usbSerial != nil ? "Ready to arm" : "Needs cable once"
+        if needsRearm { return usbSerial != nil || canArmOverWifi ? "Ready to re-arm" : "Re-arm needed" }
+        return usbSerial != nil || canArmOverWifi ? "Ready to arm" : "Needs cable once"
     }
 
     var statusIsPositive: Bool { bridgeSerial != nil || isArmed }
+
+    /// Why Mirror, Camera, PC Mode and App Windows are off on Wi-Fi right now, and what brings
+    /// them back: shown instead of the old encrypted H.264 fallback.
+    var routeHint: String {
+        if busy == .arming || busy == .connecting || busy == .enabling { return "Turning on scrcpy over Wi-Fi…" }
+        if !info.supported { return peerKnown ? "Update Conduit on the phone to use scrcpy over Wi-Fi" : "Waiting for the phone…" }
+        if !info.enabled {
+            if !autoArm { return "Turn on Wireless scrcpy in Settings" }
+            return canArmOverWifi
+                ? "Turn on Wireless scrcpy in Settings"
+                : "Plug the phone in once to turn on scrcpy over Wi-Fi"
+        }
+        if isArmed { return "Connecting scrcpy over the encrypted link…" }
+        if canArmOverWifi {
+            return userDisarmed && !needsRearm
+                ? "Disarmed: press Arm in Settings to turn scrcpy on over Wi-Fi"
+                : "Arming over Wireless debugging: keep it on in the phone's Developer options"
+        }
+        if needsRearm { return "Your phone restarted: plug it in for a few seconds to turn scrcpy back on" }
+        return "Plug the phone in once to turn on scrcpy over Wi-Fi"
+    }
 
     /// One sentence on what happens next.
     var statusDetail: String {
@@ -153,7 +180,9 @@ final class WirelessScrcpyController: ObservableObject {
                     ? "Turned off on the phone. Tap Disarm to close the phone's adb port now."
                     : "Turned off on the phone. Its adb port stays open until you plug in and disarm, or the phone restarts."
             }
-            return "Stock scrcpy over Wi-Fi, end-to-end encrypted. Plug the phone in once and it arms by itself."
+            return armedSerialNo != nil
+                ? "Stock scrcpy over Wi-Fi, end-to-end encrypted. Turn it on and it arms over Wireless debugging, or with the cable."
+                : "Stock scrcpy over Wi-Fi, end-to-end encrypted. Plug the phone in once and it arms by itself."
         }
         if needsRearm {
             return usbSerial != nil
@@ -165,9 +194,13 @@ final class WirelessScrcpyController: ObservableObject {
                 ? "Armed. Unplug the cable and scrcpy continues over encrypted Wi-Fi."
                 : "Armed. Waiting for the phone on Wi-Fi…"
         }
-        return usbSerial != nil
-            ? "Plugged in: arming by itself…"
-            : "Plug the phone in once and it arms by itself, on port \(WirelessScrcpy.sharedPort) shared with Shizuku."
+        if usbSerial != nil { return "Plugged in: arming by itself…" }
+        if canArmOverWifi {
+            return userDisarmed
+                ? "Disarmed. Press Arm to turn it on again over Wireless debugging, no cable needed."
+                : "Arms over Wireless debugging on this network, no cable needed. Keep Wireless debugging on (with \"Always allow on this network\") in the phone's Developer options."
+        }
+        return "Plug the phone in once and it arms by itself, on port \(WirelessScrcpy.sharedPort) shared with Shizuku."
     }
 
     // MARK: Inputs
@@ -250,25 +283,44 @@ final class WirelessScrcpyController: ObservableObject {
             enabled: info.enabled, armedPort: info.armedPort,
             bridgeBroken: bridgeSerial == nil && bridgeConnectFailures >= WirelessScrcpy.bridgeBrokenAfterFailures,
             knownPhone: armedSerialNo != nil,
-            macArmed: armedPort != nil, usbPresent: usbSerial != nil, searching: wirelessDebuggingSearch != nil,
-            nextTryAt: wirelessDebuggingNextTry, now: Date()), let serial = armedSerialNo, let host = wifiHost {
-            wirelessDebuggingNextTry = Date().addingTimeInterval(60)
-            Self.log.info("re-arm over Wireless debugging: searching")
-            wirelessDebuggingSearch = Task { [weak self] in
-                let found = await AdbTlsLocator.find(serial: serial, host: host)
-                guard let self else { return }
-                self.wirelessDebuggingSearch = nil
-                guard let found else {
-                    self.wirelessDebuggingMisses += 1
-                    self.wirelessDebuggingNextTry = Date().addingTimeInterval(
-                        WirelessScrcpy.wirelessDebuggingBackoff(misses: self.wirelessDebuggingMisses))
-                    Self.log.info("re-arm over Wireless debugging: phone not advertising yet")
-                    return
+            macArmed: armedPort != nil, userDisarmed: userDisarmed, usbPresent: usbSerial != nil,
+            searching: wirelessDebuggingSearch != nil, nextTryAt: wirelessDebuggingNextTry, now: Date()) {
+            armOverWirelessDebugging(explicit: false)
+        }
+    }
+
+    /// Finds the phone's Wireless debugging service, then arms through it. `explicit`: the user
+    /// asked (Arm, or the switch turned on with no cable), so a miss is reported instead of
+    /// waiting quietly for the next try.
+    private func armOverWirelessDebugging(explicit: Bool) {
+        guard wirelessDebuggingSearch == nil, busy == nil, let serial = armedSerialNo, let host = wifiHost else { return }
+        wirelessDebuggingNextTry = Date().addingTimeInterval(60)
+        Self.log.info("re-arm over Wireless debugging: searching (\(explicit ? "user" : "auto", privacy: .public))")
+        if explicit {
+            busy = .arming
+            lastError = nil
+            notice = nil
+            onChange?()
+        }
+        wirelessDebuggingSearch = Task { [weak self] in
+            let found = await AdbTlsLocator.find(serial: serial, host: host)
+            guard let self else { return }
+            self.wirelessDebuggingSearch = nil
+            if explicit { self.busy = nil }
+            guard let found else {
+                self.wirelessDebuggingMisses += 1
+                self.wirelessDebuggingNextTry = Date().addingTimeInterval(
+                    WirelessScrcpy.wirelessDebuggingBackoff(misses: self.wirelessDebuggingMisses))
+                Self.log.info("re-arm over Wireless debugging: phone not advertising yet")
+                if explicit {
+                    self.lastError = "Couldn't find the phone's Wireless debugging on this network. On the phone, turn on Developer options › Wireless debugging (\"Always allow on this network\"), or plug the phone in once."
                 }
-                self.wirelessDebuggingMisses = 0
-                self.perform(.arming, quiet: true) { [self] client in
-                    try await rearmViaWirelessDebugging(client, host: found.host, port: found.port, serial: serial)
-                }
+                self.onChange?()
+                return
+            }
+            self.wirelessDebuggingMisses = 0
+            self.perform(.arming, quiet: !explicit) { [self] client in
+                try await rearmViaWirelessDebugging(client, host: found.host, port: found.port, serial: serial)
             }
         }
     }
@@ -279,6 +331,9 @@ final class WirelessScrcpyController: ObservableObject {
     private func rearmViaWirelessDebugging(_ client: ConduitClient, host: String, port: UInt16, serial expected: String) async throws {
         let target = "\(host):\(port)"
         do {
+            if !info.enabled {
+                info = try await client.adbBridgeSetEnabled(enabled: true)
+            }
             let r = await AdbRunner.run(["connect", target], timeout: 10)
             if case .failed(let why) = WirelessScrcpy.parseConnect(r?.output ?? "") {
                 throw Failure("Couldn't reach the phone's Wireless debugging: \(why)")
@@ -303,6 +358,8 @@ final class WirelessScrcpyController: ObservableObject {
             }
             info = try await retrying { try await client.adbBridgeArm(port: WirelessScrcpy.sharedPort) }
             armedPort = WirelessScrcpy.sharedPort
+            userDisarmed = false
+            autoArm = true
             wirelessRearmPending = true
             retryAfter = .distantPast
             lastActivity = Date()
@@ -337,20 +394,28 @@ final class WirelessScrcpyController: ObservableObject {
     func setEnabled(_ on: Bool) {
         autoArm = on
         if on {
+            userDisarmed = false
             perform(.enabling) { [self] client in
                 info = try await client.adbBridgeSetEnabled(enabled: true)
                 lastActivity = Date()
             } then: { [self] in
-                if usbSerial != nil { arm() }
+                // With the cable: over USB. Without: over Wireless debugging on this network.
+                if usbSerial != nil || canArmOverWifi { arm() }
             }
         } else {
             disarm(turnOff: true)
         }
     }
 
-    /// Arm Wireless scrcpy via USB.
+    /// Arm Wireless scrcpy: via USB when plugged in, otherwise over Wireless debugging.
     func arm() {
-        guard canArm, let usb = usbSerial else { return }
+        guard canArm else { return }
+        userDisarmed = false
+        guard let usb = usbSerial else {
+            wirelessDebuggingMisses = 0
+            armOverWirelessDebugging(explicit: true)
+            return
+        }
         perform(.arming) { [self] client in
             info = try await client.adbBridgeSetEnabled(enabled: true)
             guard let serialNo = WirelessScrcpy.parseSerialNo(await adbOutput(["-s", usb, "shell", "getprop", "ro.serialno"])) else {
@@ -398,6 +463,9 @@ final class WirelessScrcpyController: ObservableObject {
     /// Disarm: `adb usb` over USB, or cable-free through the bridge, then the phone forgets the
     /// port. With `turnOff` the phone switch goes off too.
     func disarm(turnOff: Bool = false) {
+        guard busy == nil, client != nil else { return }
+        // Pressed Disarm: stays disarmed until Arm or the switch. Turned off: the switch says so.
+        userDisarmed = !turnOff
         perform(.disarming) { [self] client in
             var closed = false
             let shared = !WirelessScrcpy.disarmClosesPort(info.armedPort ?? armedPort)
@@ -443,6 +511,7 @@ final class WirelessScrcpyController: ObservableObject {
         }
         armedSerialNo = nil
         armedPort = nil
+        userDisarmed = false
         info = AdbBridgeInfo(supported: false, enabled: false, armedPort: nil)
         onChange?()
     }
@@ -756,6 +825,13 @@ final class WirelessScrcpyController: ObservableObject {
     private var autoArm: Bool {
         get { UserDefaults.standard.object(forKey: Keys.autoArm) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: Keys.autoArm) }
+    }
+
+    /// The user's own Disarm (or idle auto-disarm): no automatic arming over Wi-Fi until Arm or
+    /// the switch says otherwise. A plug-in still arms (the cable is the user's gesture).
+    private var userDisarmed: Bool {
+        get { UserDefaults.standard.bool(forKey: Keys.userDisarmed) }
+        set { UserDefaults.standard.set(newValue, forKey: Keys.userDisarmed) }
     }
 
     private var portPersistent: Bool {
