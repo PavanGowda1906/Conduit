@@ -1,6 +1,6 @@
 # Screen power, reliability and UX polish: phased plan (2026-12-23)
 
-Status: **approved 2026-12-23. Phase 0 done (1a). Phase 1 done and verified live (1b, 1c). Phase 2 next.**
+Status: **approved 2026-12-23. Phase 0 done (1a). Phase 1 done and verified live (1b, 1c). Phase 2 started: tests only (1d).**
 
 Goal: while mirroring, a double-tap (on the phone) or double-click (on the mirror) on the home screen turns off
 only the phone's panel. The phone stays unlocked and the mirror stays live. The screen toggle works in both
@@ -82,6 +82,28 @@ New rules for Phase 1:
 
 Not checked live: the link dropping while the panel is dark (it relights on reconnect), and the counts are fewer than
 the 20 of 20 and 10 of 10 this plan asks for.
+
+## 1d. Phase 2, where it stopped (2026-12-23)
+
+**Decided with the user:** like vivo Office Kit, the mirror takes the double-tap setting over by itself. Mirror starts:
+`vivo_dblclick_to_off_screen` goes to 0, only if it was 1. While mirroring, a double-tap on the home screen switches only
+the panel. Mirror ends, Conduit quits, or the phone reconnects after a crash: it goes back to 1. Not mirroring: unchanged.
+
+**Measured:**
+- The launcher logs nothing about double-taps, so its logs cannot tell us about one.
+- With the setting at 0 and the panel lit, `getevent -lt` on the touch screen (`vivo_ts`) shows each contact. Recorded
+  taps lasted 42-116 ms, and the two taps of a pair started 0.17-0.23 s apart. An axis is sent only when it changes.
+  `awk` exists on the phone. Lines arrived over the bridge up to 0.46 s late, so time them by the phone's own stamps.
+- **Not recorded:** the page swipes. Only taps were captured, so the swipe case in the tests is an assumption.
+
+**Design in the tests** (`DoubleTapTests.swift`, behind `#if CONDUIT_PHASE2` because the code does not exist yet):
+- `PhoneShellCommand.watchGlass`: the phone filters its own touches and sends only `TAP2` or `WAKE`, never positions or keys.
+- `homeInFront`: a double-tap counts only if the launcher is still in front afterwards, so one in an app does nothing.
+- `setDoubleTapLock(on:serialNo:)`: writes only to the phone whose setting was read.
+- `GlassEvent`, `DoubleTapLock`, `ScrcpyNotice`: what each gesture does. The scrcpy patch must log `Conduit: double click`.
+
+**Next:** review this approach, remove the `#if`, make the tests pass, wire it into `MirrorPanelController`, run the gates,
+then test live. Open: an icon or folder double-tapped on the home screen, and stopping the phone's `getevent` with the mirror.
 
 ## 2. Rules for every phase
 
