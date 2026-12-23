@@ -1,6 +1,6 @@
 # Screen power, reliability and UX polish: phased plan (2026-12-23)
 
-Status: **draft, waiting for the user's approval. No code changed yet.**
+Status: **approved 2026-12-23. Phase 0 done (section 1a); Phase 1 next.**
 
 Goal: while mirroring, a double-tap (on the phone) or double-click (on the mirror) on the home screen turns off
 only the phone's panel. The phone stays unlocked and the mirror stays live. The screen toggle works in both
@@ -26,6 +26,25 @@ always leaves the phone's screen on. Then harden the connection and polish the U
 
 C rules out the obvious fix for the double-tap, "notice the sleep, wake the phone, turn the panel off": by then
 the lock screen is up. The sleep has to be **prevented**.
+
+## 1a. Phase 0 results (2026-12-23, V2437, bundled scrcpy, user watching the glass)
+
+| Test | Result |
+|---|---|
+| Panel off / on by signal, twice, watched | Server logs "turned on", SurfaceFlinger says `powerMode=On`, **the glass stays black** (G, J proven) |
+| `power-reset 0`, then a wake key | Still black |
+| `cmd display power-off 0; cmd display power-reset 0` in one call | **Lit**, unlocked, mirror live, 648 ms over the bridge |
+| Mirror quit with the panel dark | "Restoring display power" logged, still black. The same off + reset pair then lit it |
+| Phone asleep, wake key | Lit, on the lock screen |
+| Double-click on the mirror's home screen | Sleep, reason application (B confirmed) |
+| The launcher's switch | `settings system vivo_dblclick_to_off_screen` (1 = on). The launcher obeys a shell write at once: 1 locks, 0 does nothing |
+| Panel dark, double-tap on the glass | No touch events, but the touch driver sends `KEY_WAKEUP` (readable with `getevent` as shell). Android ignores it because it is awake |
+
+Consequences:
+- `powerMode` cannot tell a lit panel from a black one, so Conduit must remember that the panel was turned off
+  (scrcpy's own output is the source) and always follow scrcpy's "on" with the off + reset pair.
+- Double-tap: set the launcher switch to 0 while mirroring (journaled, restored) and do our own detection. On the
+  glass, `KEY_WAKEUP` while dark means "turn the panel back on".
 
 ## 2. Rules for every phase
 
