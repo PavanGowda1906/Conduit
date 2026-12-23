@@ -153,6 +153,36 @@ public enum WirelessScrcpy {
         return nil
     }
 
+    /// The target host of a `dns-sd -L` answer (`Android.local.`), for resolving the phone's own
+    /// Wireless debugging address when the tunnel runs over another subnet. Hostname characters only.
+    public static func parseTlsLookupHost(_ output: String) -> String? {
+        for line in output.split(whereSeparator: \.isNewline) {
+            guard let range = line.range(of: "can be reached at ") else { continue }
+            let target = line[range.upperBound...].split(separator: " ").first.map(String.init) ?? ""
+            guard let colon = target.lastIndex(of: ":") else { continue }
+            let host = String(target[..<colon])
+            guard !host.isEmpty, host.count <= 255,
+                  host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "." || $0 == "_") })
+            else { continue }
+            return host
+        }
+        return nil
+    }
+
+    /// The IPv4 addresses in a `dns-sd -G v4 <host>` answer, in order.
+    public static func parseAddrInfoIPv4(_ output: String) -> [String] {
+        var out: [String] = []
+        for line in output.split(whereSeparator: \.isNewline) where line.contains(" Add ") {
+            for field in line.split(separator: " ") {
+                let parts = field.split(separator: ".")
+                guard parts.count == 4, parts.allSatisfy({ UInt8($0) != nil }) else { continue }
+                let ip = String(field)
+                if !out.contains(ip) { out.append(ip) }
+            }
+        }
+        return out
+    }
+
     /// Re-arm the shared port over Wireless debugging after a phone restart (10.7e): no cable, the
     /// phone on Wi-Fi, this Mac armed it before, and not before `nextTryAt`.
     ///

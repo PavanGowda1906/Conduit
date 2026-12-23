@@ -90,7 +90,7 @@ final class WirelessMediaController: ObservableObject {
     private let stats = StreamStatsRecorder()
     private var statsTicks = 0
     private static let statsEverySeconds = 10
-    private static let statsLog = Logger(subsystem: "com.conduit.mac", category: "mirror-stats")
+    nonisolated private static let statsLog = Logger(subsystem: "com.conduit.mac", category: "mirror-stats")
     private var fpsTimer: Timer?
 
     /// Camera stream defaults: 1280 long edge, 30 fps, 6 Mbit/s. Mirror: 1600, 60 fps, 8 Mbit/s.
@@ -377,6 +377,7 @@ final class WirelessMediaController: ObservableObject {
         framesThisSecond = 0
         statsTicks = 0
         stats.reset()
+        measureClockOffset()
         fpsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -388,15 +389,40 @@ final class WirelessMediaController: ObservableObject {
         }
     }
 
+    /// Clock offset for absolute latency (plan Phase 2.1): seven `media.clock` round trips, the
+    /// lowest-RTT one wins. An older phone answers 404 and the stats keep only relative lateness.
+    private func measureClockOffset() {
+        // Mirror only: camera frames may be stamped on another clock (BOOTTIME on some phones).
+        guard kind == .mirror, let client else { return }
+        let stats = self.stats
+        Task.detached(priority: .utility) {
+            var samples: [ClockOffset.Sample] = []
+            for _ in 0..<7 {
+                let send = ProcessInfo.processInfo.systemUptime * 1_000_000
+                guard let phone = try? await client.phoneMediaClockUs() else { return }
+                let recv = ProcessInfo.processInfo.systemUptime * 1_000_000
+                samples.append(.init(macSendUs: send, phoneUs: Double(phone), macRecvUs: recv))
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let best = ClockOffset.best(samples) else { return }
+            stats.setPhoneClockOffset(us: best.offsetUs)
+            Self.statsLog.info("clock offset measured (error ±\(Int(best.errorUs / 1000), privacy: .public) ms)")
+        }
+    }
+
     /// One line per window: received fps and bitrate, lateness against the stream's best delay
-    /// (p50/p95), the longest gap and stalls over 200 ms, and pictures shown per second.
+    /// (p50/p95), capture-to-arrival latency once the clock offset is known, the longest gap and
+    /// stalls over 200 ms, and pictures shown per second.
     private func logStats() {
         guard let s = stats.takeSummary() else { return }
         let kind = self.kind == .camera ? "camera" : "mirror"
-        let line = String(
+        var line = String(
             format: "%@ fps %.1f kbps %.0f late p50 %.1f ms p95 %.1f ms max gap %.0f ms stalls %d shown %d/s",
             kind, s.fps, s.kbps, s.lateP50Ms, s.lateP95Ms, s.maxGapMs, s.stalls, framesPerSecond
         )
+        if let p50 = s.latencyP50Ms, let p95 = s.latencyP95Ms {
+            line += String(format: " latency p50 %.1f ms p95 %.1f ms", p50, p95)
+        }
         Self.statsLog.info("\(line, privacy: .public)")
     }
 

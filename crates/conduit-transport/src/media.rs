@@ -13,7 +13,7 @@ use conduit_protocol::media::{
     encode_stream_id, METHOD_MEDIA_CAMERA_START, METHOD_MEDIA_CAMERA_STOP,
     METHOD_MEDIA_CAMERA_UPDATE, METHOD_MEDIA_INPUT, METHOD_MEDIA_MIRROR_START, METHOD_MEDIA_MIRROR_STOP,
     METHOD_MEDIA_EDIT, METHOD_MEDIA_KEY, METHOD_MEDIA_SCROLL, METHOD_MEDIA_TEXT, METHOD_MEDIA_TOUCH,
-    METHOD_MEDIA_REQUEST_KEYFRAME,
+    METHOD_MEDIA_REQUEST_KEYFRAME, METHOD_MEDIA_CLOCK, decode_media_clock,
 };
 use conduit_protocol::{
     encode_text_input, CameraConfig, CameraUpdate, EditAction, InputEvent, KeyPress, MediaChunk, MirrorConfig,
@@ -365,6 +365,12 @@ impl TransportHandle {
     /// True when the connected phone advertised live pointer input in its `sys.hello`.
     pub fn peer_supports_live_input(&self) -> bool {
         self.peer_info().and_then(|i| i.features).is_some_and(|f| f.supports_live_input())
+    }
+
+    /// The phone's monotonic clock in µs (the video timestamps' time base).
+    pub async fn wireless_media_clock(&self) -> Result<u64, TransportError> {
+        let body = self.media_call(METHOD_MEDIA_CLOCK, Vec::new()).await?;
+        Ok(decode_media_clock(&body)?)
     }
 
     pub async fn wireless_request_keyframe(&self, stream_id: u32) -> Result<(), TransportError> {

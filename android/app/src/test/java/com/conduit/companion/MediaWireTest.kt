@@ -130,6 +130,12 @@ class MediaWireTest {
     }
 
     @Test
+    fun clockLayoutMatchesRust() {
+        // Rust `encode_media_clock(0x0102030405060708)`.
+        assertEquals("0807060504030201", hex(MediaWire.encodeClock(0x0102030405060708L)))
+    }
+
+    @Test
     fun replyAndStateLayoutsMatchRust() {
         assertEquals("0900000002", hex(MediaWire.encodeStartReply(9, MediaPhase.AwaitingConsent)))
         val state = StreamState(3, MediaKind.Mirror, MediaPhase.Stopped, StopReason.StoppedOnPhone, inputAvailable = true)

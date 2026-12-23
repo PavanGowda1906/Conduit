@@ -324,6 +324,8 @@ class CompanionSession(
                 media.edit(this, MediaWire.decodeEdit(b))
                 Reply(Rpc.STATUS_OK)
             }
+            // Surface-encoder timestamps are CLOCK_MONOTONIC: the same clock, in µs.
+            MediaWire.METHOD_CLOCK -> Reply(Rpc.STATUS_OK, MediaWire.encodeClock(System.nanoTime() / 1000))
             MediaWire.METHOD_REQUEST_KEYFRAME -> {
                 media.requestKeyframe(this, MediaWire.decodeStreamId(b))
                 Reply(Rpc.STATUS_OK)

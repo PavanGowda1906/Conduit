@@ -20,6 +20,10 @@ public struct StreamStats: Sendable {
         public var maxGapMs: Double
         /// Arrival gaps over `stallMs`.
         public var stalls: Int
+        /// Capture (phone timestamp) to arrival on this Mac, with the clock offset measured over
+        /// the control channel (`ClockOffset`); nil until an offset is known (older phones).
+        public var latencyP50Ms: Double? = nil
+        public var latencyP95Ms: Double? = nil
     }
 
     public static let stallMs = 200.0
@@ -31,8 +35,17 @@ public struct StreamStats: Sendable {
     private var bytes = 0
     private var maxGap = 0.0
     private var stalls = 0
+    /// phone_us = mac_us + offset, from `ClockOffset.best`.
+    private var phoneClockOffsetUs: Double?
+    private var latenciesUs: [Double] = []
 
     public init() {}
+
+    /// The phone-minus-Mac clock offset (µs) from `ClockOffset`; frames after it get an absolute
+    /// capture-to-arrival latency.
+    public mutating func setPhoneClockOffset(us: Double) {
+        phoneClockOffsetUs = us
+    }
 
     /// One picture frame (not a parameter-set-only one): Mac monotonic `arrival` seconds, the
     /// phone's `ptsUs`, and its encoded size.
@@ -47,6 +60,10 @@ public struct StreamStats: Sendable {
         let delay = arrival * 1_000_000 - Double(ptsUs)
         bestDelayUs = min(bestDelayUs ?? delay, delay)
         delaysUs.append(delay)
+        if let offset = phoneClockOffsetUs {
+            // pts on the Mac clock = pts - offset.
+            latenciesUs.append(arrival * 1_000_000 - (Double(ptsUs) - offset))
+        }
         bytes += max(size, 0)
     }
 
@@ -64,10 +81,13 @@ public struct StreamStats: Sendable {
             lateP50Ms: Self.percentile(late, 0.50),
             lateP95Ms: Self.percentile(late, 0.95),
             maxGapMs: maxGap,
-            stalls: stalls
+            stalls: stalls,
+            latencyP50Ms: latenciesUs.isEmpty ? nil : Self.percentile(latenciesUs.sorted(), 0.50) / 1000,
+            latencyP95Ms: latenciesUs.isEmpty ? nil : Self.percentile(latenciesUs.sorted(), 0.95) / 1000
         )
         windowStart = now
         delaysUs.removeAll(keepingCapacity: true)
+        latenciesUs.removeAll(keepingCapacity: true)
         bytes = 0
         maxGap = 0
         stalls = 0
@@ -83,5 +103,30 @@ public struct StreamStats: Sendable {
         guard !sorted.isEmpty else { return 0 }
         let i = Int((Double(sorted.count - 1) * q).rounded())
         return sorted[min(max(i, 0), sorted.count - 1)]
+    }
+}
+
+/// Phone-to-Mac clock offset for the latency harness (plan Phase 2.1), NTP style: the Mac sends
+/// at `macSendUs`, the phone answers its monotonic clock, the answer arrives at `macRecvUs`. The
+/// sample with the smallest round trip bounds the error best (at most half its RTT).
+public enum ClockOffset {
+    public struct Sample: Equatable, Sendable {
+        public var macSendUs: Double
+        public var phoneUs: Double
+        public var macRecvUs: Double
+        public init(macSendUs: Double, phoneUs: Double, macRecvUs: Double) {
+            self.macSendUs = macSendUs
+            self.phoneUs = phoneUs
+            self.macRecvUs = macRecvUs
+        }
+        public var rttUs: Double { macRecvUs - macSendUs }
+        /// phone - Mac, assuming the phone read its clock halfway.
+        public var offsetUs: Double { phoneUs - (macSendUs + macRecvUs) / 2 }
+    }
+
+    /// The lowest-RTT sample's offset and its error bound (RTT / 2); nil without a usable sample.
+    public static func best(_ samples: [Sample]) -> (offsetUs: Double, errorUs: Double)? {
+        guard let s = samples.filter({ $0.rttUs >= 0 }).min(by: { $0.rttUs < $1.rttUs }) else { return nil }
+        return (s.offsetUs, s.rttUs / 2)
     }
 }

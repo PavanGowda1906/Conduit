@@ -214,4 +214,21 @@ import Testing
         #expect(!PhoneStreamRoute.wirelessH264.isScrcpy)
         #expect(PhoneStreamRoute.bridgeScrcpy.subtitle == "Encrypted Wi-Fi scrcpy")
     }
+
+    @Test func parsesTheWirelessDebuggingHostAndItsIPv4() {
+        let lookup = """
+        Lookup adb-TESTSERIAL01-ABC123._adb-tls-connect._tcp.local.
+        18:49:06.123  adb-TESTSERIAL01-ABC123._adb-tls-connect._tcp.local. can be reached at Android.local.:39509 (interface 11)
+        """
+        #expect(WirelessScrcpy.parseTlsLookupHost(lookup) == "Android.local.")
+        #expect(WirelessScrcpy.parseTlsLookupHost("x can be reached at a;b.local.:1 (interface 1)") == nil)
+        let addr = """
+        Timestamp     A/R  Flags         IF  Hostname                               Address                                      TTL
+        10:23:14.896  Add  40000002      11  Android.local.                         192.168.0.20                                 120
+        10:23:14.897  Add  40000002      11  Android.local.                         192.168.0.20                                 120
+        10:23:14.898  Rmv  40000002      11  Android.local.                         192.168.0.9                                  120
+        """
+        #expect(WirelessScrcpy.parseAddrInfoIPv4(addr) == ["192.168.0.20"])
+        #expect(WirelessScrcpy.parseAddrInfoIPv4("nothing") == [])
+    }
 }

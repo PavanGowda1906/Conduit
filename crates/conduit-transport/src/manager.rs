@@ -728,6 +728,48 @@ impl Shared {
         }
     }
 
+    /// Races the LAN candidates and authenticates the first that connects. A winner that fails
+    /// the handshake (another Conduit phone, a reused address, anything else listening on the
+    /// port) is dropped and the rest race again, up to `LAN_HANDSHAKE_TRIES`, so the fastest
+    /// impostor cannot hide the real phone cycle after cycle. An explicit "paused" / "off" is the
+    /// paired phone itself speaking: it ends the cycle at once.
+    async fn lan_session(
+        &self,
+        cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
+        endpoints: &[LanEndpoint],
+    ) -> Result<(TcpStream, SessionCipher, TransportRoute), CycleEnd> {
+        let mut remaining: Vec<LanEndpoint> = endpoints.to_vec();
+        let mut handshake_err: Option<TransportError> = None;
+        for _ in 0..LAN_HANDSHAKE_TRIES {
+            let (mut stream, route) = match self.try_lan(cmd_rx, &remaining).await {
+                Ok(won) => won,
+                // Nothing else connects: the handshake failure explains more than a timeout.
+                Err(CycleEnd::Failed(e)) => return Err(CycleEnd::Failed(handshake_err.unwrap_or(e))),
+                Err(other) => return Err(other),
+            };
+            match self.handshake(cmd_rx, &mut stream).await {
+                Ok(cipher) => return Ok((stream, cipher, route)),
+                Err(CycleEnd::Failed(e)) => {
+                    if matches!(e, TransportError::PhonePaused | TransportError::PhoneOff) {
+                        return Err(CycleEnd::Failed(e));
+                    }
+                    if let TransportRoute::LanTcp { host, port } = route {
+                        remaining.retain(|ep| !(ep.host == host && ep.port == port));
+                    }
+                    // Keep the first refusal (it names the cause), else the first error.
+                    if handshake_err.as_ref().is_none_or(|h| !is_refusal(h) && is_refusal(&e)) {
+                        handshake_err = Some(e);
+                    }
+                    if remaining.is_empty() {
+                        break;
+                    }
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        Err(CycleEnd::Failed(handshake_err.unwrap_or(TransportError::Io(std::io::ErrorKind::AddrNotAvailable))))
+    }
+
     /// Resolves when the USB presence changes (only meaningful in modes that use USB).
     fn presence_change(&self) -> impl Future<Output = ()> + Send + 'static {
         let mut rx = self.presence.clone();
@@ -791,7 +833,8 @@ impl Shared {
                 if latest_eps.is_empty() || is_refusal(&usb_err) {
                     return Err(CycleEnd::Failed(usb_err));
                 }
-                self.try_lan(cmd_rx, &latest_eps).await?
+                let (s, c, r) = self.lan_session(cmd_rx, &latest_eps).await?;
+                return self.sessions(cmd_rx, s, c, r, backoff).await;
             }
             TransportMode::WifiOnly => {
                 if initial_eps.is_empty() {
@@ -799,7 +842,8 @@ impl Shared {
                         std::io::ErrorKind::AddrNotAvailable,
                     )));
                 }
-                self.try_lan(cmd_rx, &initial_eps).await?
+                let (s, c, r) = self.lan_session(cmd_rx, &initial_eps).await?;
+                return self.sessions(cmd_rx, s, c, r, backoff).await;
             }
         };
 
@@ -1370,6 +1414,9 @@ const LAN_DIAL_STAGGER: Duration = Duration::from_millis(250);
 
 /// Dials every endpoint, starting one every [`LAN_DIAL_STAGGER`] in preference order, and returns
 /// the first that connects. The others are dropped (closing their sockets).
+/// Handshake attempts per cycle across LAN candidates (`lan_session`).
+const LAN_HANDSHAKE_TRIES: usize = 3;
+
 async fn race_lan(
     endpoints: Vec<LanEndpoint>,
     timeout: Duration,

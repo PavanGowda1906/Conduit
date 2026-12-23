@@ -61,6 +61,19 @@ pub const METHOD_MEDIA_KEY: &str = "media.key";
 pub const METHOD_MEDIA_TEXT: &str = "media.text";
 pub const METHOD_MEDIA_EDIT: &str = "media.edit";
 pub const METHOD_MEDIA_REQUEST_KEYFRAME: &str = "media.request_keyframe";
+/// The phone's monotonic clock in µs, the time base of `MediaChunk::pts_us` (measurement
+/// harness, plan Phase 2.1): empty request, 8-byte little-endian answer. An older phone answers
+/// 404, and the Mac then logs no absolute latency.
+pub const METHOD_MEDIA_CLOCK: &str = "media.clock";
+
+pub fn encode_media_clock(us: u64) -> Vec<u8> {
+    us.to_le_bytes().to_vec()
+}
+
+pub fn decode_media_clock(body: &[u8]) -> Result<u64, ProtocolError> {
+    let bytes: [u8; 8] = body.get(..8).and_then(|b| b.try_into().ok()).ok_or(ProtocolError::Truncated)?;
+    Ok(u64::from_le_bytes(bytes))
+}
 pub const TOPIC_MEDIA_STATE: &str = "media.state";
 
 pub const MEDIA_HEADER_LEN: usize = 19;
@@ -930,5 +943,12 @@ mod tests {
     fn debug_never_contains_video_bytes() {
         let dbg = format!("{:?}", MediaChunk { data: vec![0, 0, 1, 0xAB, 0xCD, 0xEF], ..idr() });
         assert!(dbg.contains("len: 6") && !dbg.contains("171"), "{dbg}");
+    }
+
+    #[test]
+    fn media_clock_roundtrip() {
+        assert_eq!(encode_media_clock(0x0102_0304_0506_0708), vec![8, 7, 6, 5, 4, 3, 2, 1]);
+        assert_eq!(decode_media_clock(&encode_media_clock(123_456_789)).expect("dec"), 123_456_789);
+        assert!(decode_media_clock(&[1, 2, 3]).is_err());
     }
 }

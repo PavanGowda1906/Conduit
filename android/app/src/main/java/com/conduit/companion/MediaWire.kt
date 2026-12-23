@@ -116,6 +116,8 @@ object MediaWire {
     const val METHOD_TEXT = "media.text"
     const val METHOD_EDIT = "media.edit"
     const val METHOD_REQUEST_KEYFRAME = "media.request_keyframe"
+    /** The phone's monotonic clock in µs, the video timestamps' time base (Rust `METHOD_MEDIA_CLOCK`). */
+    const val METHOD_CLOCK = "media.clock"
     const val TOPIC_STATE = "media.state"
 
     const val HEADER_LEN = 19
@@ -306,6 +308,10 @@ object MediaWire {
             .bool(s.phoneLocked)
             .bytes()
     }
+
+    /** 8-byte little-endian µs (Rust `encode_media_clock`). */
+    fun encodeClock(us: Long): ByteArray =
+        java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(us).array()
 
     /** True if [data] (Annex-B) contains a NAL unit of [type] (7 = SPS, 8 = PPS, 5 = IDR). */
     fun containsNal(data: ByteArray, type: Int): Boolean {

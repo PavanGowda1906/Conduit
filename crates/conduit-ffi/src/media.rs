@@ -491,6 +491,13 @@ impl ConduitClient {
         Ok(self.handle().wireless_camera_update(&u).await?)
     }
 
+    /// The phone's monotonic clock in µs, the time base of video timestamps (latency harness).
+    /// `Remote { status: 404 }` from an older phone.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn phone_media_clock_us(&self) -> Result<u64, ConduitError> {
+        Ok(self.handle().wireless_media_clock().await?)
+    }
+
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn stop_wireless_camera(&self) -> Result<(), ConduitError> {
         Ok(self.handle().wireless_camera_stop().await?)

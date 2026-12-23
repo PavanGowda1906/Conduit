@@ -50,4 +50,26 @@ struct StreamStatsTests {
         s.record(arrival: 5.05, ptsUs: 5_000_000, bytes: 1)
         #expect(s.takeSummary(now: 6.0)!.lateP50Ms < 0.01)
     }
+
+    @Test func clockOffsetPicksTheTightestRoundTrip() {
+        // Phone clock = Mac + 5_000_000 µs. A slow sample (RTT 40 ms, read late) and a fast one.
+        let slow = ClockOffset.Sample(macSendUs: 1_000, phoneUs: 5_001_000 + 35_000, macRecvUs: 41_000)
+        let fast = ClockOffset.Sample(macSendUs: 100_000, phoneUs: 5_100_000 + 1_000, macRecvUs: 102_000)
+        let best = ClockOffset.best([slow, fast])
+        #expect(best?.offsetUs == 5_000_000)
+        #expect(best?.errorUs == 1_000)
+        #expect(ClockOffset.best([]) == nil)
+    }
+
+    @Test func latencyNeedsTheOffsetAndUsesThePhoneClock() {
+        var s = StreamStats()
+        // Before an offset: relative lateness only.
+        s.record(arrival: 10.0, ptsUs: 15_000_000, bytes: 100)
+        #expect(s.takeSummary(now: 11.0)?.latencyP50Ms == nil)
+        // Phone clock = Mac + 5 s; a frame captured at Mac 20.000 s arrives at 20.040 s.
+        s.setPhoneClockOffset(us: 5_000_000)
+        s.record(arrival: 20.040, ptsUs: 25_000_000, bytes: 100)
+        let p50 = s.takeSummary(now: 21.0)?.latencyP50Ms ?? -1
+        #expect(abs(p50 - 40) < 0.01)
+    }
 }

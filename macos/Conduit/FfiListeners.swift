@@ -89,4 +89,10 @@ final class StreamStatsRecorder: @unchecked Sendable {
         stats.reset()
         lock.unlock()
     }
+
+    func setPhoneClockOffset(us: Double) {
+        lock.lock()
+        stats.setPhoneClockOffset(us: us)
+        lock.unlock()
+    }
 }

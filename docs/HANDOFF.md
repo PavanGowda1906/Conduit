@@ -1260,6 +1260,45 @@ Golden values (Rust = Kotlin = independent Python HMAC): pairing advert token sl
 `CLAUDE.md`'s Ports line does not yet mention the phone's 90 s reverse pairing listener (wildcard, LAN peers,
 knock first): wording proposed to the user, not edited.
 
+### 10.7i Overnight 2026-12-16 -> 17 (built and unit-tested; nothing deployed, nothing committed)
+
+The user was asleep: no Mac redeploy (each new signature asks for Keychain access, and an unanswered
+prompt leaves the app "not paired"), no phone installs, grants, settings or commits.
+
+| Piece | Where | Proof |
+|---|---|---|
+| Candidate racing that survives an impostor (plan 1.2) | `manager.rs` `lan_session`: a LAN winner that fails the handshake is dropped and the rest race again (3 tries per cycle); "paused"/"off" still end the cycle | `lan_failover::an_impostor_that_wins_the_race_does_not_hide_the_phone` (fails on the old code: the impostor won every cycle) |
+| Latency harness (plan 2.1) | `media.clock` (Rust codec + transport + FFI `phone_media_clock_us`, Kotlin `MediaWire.METHOD_CLOCK` = `System.nanoTime()/1000`, the surface encoder's time base); Mac `ClockOffset` (7 samples, lowest RTT) + `StreamStats.latencyP50/P95`; mirror only (camera may stamp BOOTTIME) | Swift `clockOffsetPicksTheTightestRoundTrip`, `latencyNeedsTheOffsetAndUsesThePhoneClock`; Rust/Kotlin layout `0807060504030201`. Older phones answer 404: no latency figure, nothing else changes |
+| Wireless debugging behind the router | `AdbTlsLocator`: when the tunnel host is on another subnet, resolve the advertised host (`dns-sd -G v4`) and use a private IPv4 on a connected subnet; `ro.serialno` is still checked after connecting | `parsesTheWirelessDebuggingHostAndItsIPv4` |
+| Soak (deployed builds) | 22:20-22:50: no tunnel drop, no BLE scan, no re-arm, bridge up, Mac awake | `log show` (read again in the morning) |
+| QR expiry wording | `PairingController.qrMessage` ("The QR code expired before the phone paired. Press Retry…") | build only |
+| Mac display path (plan 2.7) | already done: decode off the main actor, newest-two picture stream, `DisplayImmediately` | code read |
+
+Open lead (not a finding): Conduit Input was switched off once on 2026-12-16 between 20:55 and 22:07, not by
+an app update (a reinstall kept it). `dumpsys settings` keeps no history for the key; its stored default names
+the user's developer-options toggler accessibility app, which may rewrite the list.
+
+**Morning checklist (in this order)**
+1. Read the overnight soak of the deployed builds (start 22:23 IST: LAN route, bridge up, grants 9/9, Input on):
+   `log show --info --start "2026-12-16 22:20" --predicate 'subsystem == "com.conduit.mac" AND (category == "tunnel" OR category == "ble" OR category == "discovery" OR category == "wirelessScrcpy")'`
+   and `pmset -g log | grep -E "Sleep|Wake"` (a Mac sleep is not a link drop). Look for: reconnect times, `ble`
+   scans only while reconnecting and backing off, `discovery` matches after long idle (stale rotating tag).
+   Then `settings get secure enabled_accessibility_services` for Conduit Input.
+2. One Release deploy, phone first: `assembleOptimized` with a new `-PconduitVersionCode`, install over the bridge
+   (push, hash check, detached `pm install -r`), then `bash scripts/run-macos.sh --release`, copy to
+   `/Applications`, open, click **Always Allow** at once.
+3. Live checks: a no-adb mirror logs `clock offset measured (error ±N ms)` then `latency p50 … p95 …` in
+   `mirror-stats`; the Mac reaches the phone even when a stale address answers first (only visible as no long
+   reconnects); after a phone restart behind the router, the Wi-Fi re-arm logs "using the phone's Wi-Fi address
+   on this network" (needs the phone on the router's Wi-Fi with Wireless debugging allowed there).
+   Locked-phone hint (not seen live yet; the Mac screen was locked overnight, which blocks UI automation): with
+   the phone asleep and locked, start the no-adb mirror; at 3 s and 15 s the window should show "Your phone is
+   locked…"; read `dumpsys window | grep isKeyguardShowing` meanwhile, then stop the stream.
+4. Decisions waiting for the user: commit tonight's work; the `CLAUDE.md` Ports wording for the 90 s reverse
+   pairing listener; `CLAUDE.local.md` still describes `Conduit-<peer id>` Bonjour names; the rustino CI fix
+   (uncommitted on its `main`); the stray session transcript in the repo root; audio for the no-adb mirror
+   (needs the microphone permission); measure-then-tune for plan 2.5 / 2.6 with the new harness.
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

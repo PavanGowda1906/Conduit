@@ -312,10 +312,26 @@ final class PairingController: ObservableObject {
             activeQrSession = nil
             isPairing = false
             if !qrCancelledByUser {
-                lastError = error.localizedDescription
-                qrPanel.showError(error.localizedDescription)
+                let message = Self.qrMessage(for: error)
+                lastError = message
+                qrPanel.showError(message)
             }
             onChange?()
+        }
+    }
+
+    /// Plain words for a QR session that ended without pairing (the raw error read
+    /// "Conduit.ConduitError.Timeout").
+    private static func qrMessage(for error: Error) -> String {
+        switch error as? ConduitError {
+        case .Timeout?:
+            return "The QR code expired before the phone paired. Press Retry for a new one."
+        case .PermissionDenied?, .Remote?:
+            return "The phone refused the pairing. Scan the new code again with Conduit on the phone."
+        case .Transport(let message)?:
+            return "Pairing stopped: \(message)"
+        default:
+            return error.localizedDescription
         }
     }
 
