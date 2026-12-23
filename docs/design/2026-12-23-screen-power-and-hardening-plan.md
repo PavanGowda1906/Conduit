@@ -1,6 +1,6 @@
 # Screen power, reliability and UX polish: phased plan (2026-12-23)
 
-Status: **approved 2026-12-23. Phase 0 done (section 1a); Phase 1 next.**
+Status: **approved 2026-12-23. Phase 0 done (1a). Phase 1 done and verified live (1b, 1c). Phase 2 next.**
 
 Goal: while mirroring, a double-tap (on the phone) or double-click (on the mirror) on the home screen turns off
 only the phone's panel. The phone stays unlocked and the mirror stays live. The screen toggle works in both
@@ -45,6 +45,43 @@ Consequences:
   (scrcpy's own output is the source) and always follow scrcpy's "on" with the off + reset pair.
 - Double-tap: set the launcher switch to 0 while mirroring (journaled, restored) and do our own detection. On the
   glass, `KEY_WAKEUP` while dark means "turn the panel back on".
+
+## 1b. Phase 1, first build: withdrawn (2026-12-23)
+
+Live: 10 of 10 shortcut presses, relight on quit and the first press after a dark start all worked. Then quitting the
+mirror on a *sleeping* phone hung it, and Android's watchdog restarted its system process. Cause, from the watchdog
+dump: `cmd display power-off/power-reset` ran 187 ms after the wake key and deadlocked with vivo's own screen-on step.
+Any `cmd display power-*` that overlaps a display state change can do this, PC Mode's Screen Off included.
+
+New rules for Phase 1:
+- Never send a display power command within a sleep / wake transition. A sleeping phone gets the wake key and nothing else.
+- First look for a relight that does not use that command at all (candidate: a brightness nudge after scrcpy's "on").
+  Only if none works, keep the pair, and only on a phone that has been awake and settled.
+- The state logic, confirmation and tests stay; only the relight step changes.
+
+## 1c. Phase 1 as shipped (2026-12-23)
+
+- **Relight = a held brightness step.** After scrcpy's "on", `screen_brightness` moves by 1 for 0.4 s and back. Measured:
+  no step, black; an instant step, black; a held step of 1 or 16, lit; also with automatic brightness. About 0.8 s in
+  all, and the user's level is put back. This writes the phone's brightness setting for a moment on every relight.
+- **The phone decides** (`PhoneShellCommand.lightScreen`, one shell call): asleep, only the wake key; awake, wait for the
+  panel to have power, then the step. The mirror sends no `cmd display power-*` at all.
+- **PC Mode and the shortcut without a mirror** still use `cmd display power-*`. Each command now waits on the phone until
+  the last sleep and wake are 5 s old, and every wake, relight and power command shares one lane
+  (`PhoneScreenPower`). This narrows the deadlock window; it cannot rule out a power key pressed in the same instant.
+- `PanelPower` (pure) holds the state; `MirrorPanelController` carries it out; scrcpy's own log lines confirm "off".
+
+| Live check, through the app | Result |
+|---|---|
+| Shortcut, about 10 presses, slow and fast | pass |
+| Quit the mirror with the panel dark | lit |
+| Quit the mirror with the panel dark and the phone asleep (the freeze) | lock screen, responsive |
+| PC Mode: off, on, off, quit | pass |
+| Quit Conduit with the panel dark | lit |
+| New watchdog records / display power commands from the mirror | 0 / 0 |
+
+Not checked live: the link dropping while the panel is dark (it relights on reconnect), and the counts are fewer than
+the 20 of 20 and 10 of 10 this plan asks for.
 
 ## 2. Rules for every phase
 

@@ -24,14 +24,16 @@ final class PhoneQuickActions {
     }
     /// Turned off while mirroring: it comes back on when the mirror stops.
     private var screenOffWithMirror = false
-    /// Turned off through scrcpy itself, which puts the panel back on when it exits.
-    private var screenOffViaScrcpy = false
+    /// The panel while the Mirror runs, switched through scrcpy itself.
+    let mirrorPanel: MirrorPanelController
 
     /// Largest screenshot taken (the clipboard's own cap).
     private static let maxScreenshotBytes = 16 * 1024 * 1024
 
     init(environment: AppEnvironment) {
         self.environment = environment
+        mirrorPanel = MirrorPanelController(scrcpy: environment.scrcpy)
+        mirrorPanel.announce = { [weak self] in self?.announce($0) }
     }
 
     private var serial: String? { AdbTarget.shared.streamingSerial }
@@ -82,44 +84,38 @@ final class PhoneQuickActions {
     /// the screen comes back on when it closes.
     func toggleScreenOff(mirroring: Bool) {
         guard serial != nil else { return showUnreachable() }
-        let on = !isScreenOff
         // While mirroring, scrcpy's own display-power message: the panel goes dark, the phone stays
-        // unlocked and the mirror keeps streaming. `cmd display power-off` would freeze the mirror.
-        if mirroring, environment.scrcpy.setPhonePanel(on: !on) {
-            isScreenOff = on
-            screenOffViaScrcpy = on
-            screenOffWithMirror = false
-            if on {
-                toast.show(icon: "mobile_off", title: "Phone screen off",
-                           detail: "Mirroring keeps streaming and the phone stays unlocked. Press again to turn it back on.")
-            } else {
-                toast.show(icon: "smartphone", title: "Phone screen on")
-            }
-            return
-        }
+        // unlocked and the mirror keeps streaming. `cmd display power-off` would freeze the mirror;
+        // a screen already off that way (before the mirror started) comes back on the same way.
+        let offByShell = isScreenOff && !mirrorPanel.isOff
+        if mirroring, !offByShell, mirrorPanel.request(off: !mirrorPanel.isOff) { return }
+        let on = !isScreenOff
         isScreenOff = on
-        screenOffViaScrcpy = false
         screenOffWithMirror = on && mirroring
         applyScreenPower(screenOn: !on, announce: true)
     }
 
-    /// The Mirror tab's live switch: the same scrcpy path as the shortcut. False when no mirror runs.
+    /// The Mirror tab's live switch: the same path as the shortcut. False when no mirror runs.
     @discardableResult
-    func setMirrorPanel(off: Bool) -> Bool {
-        guard environment.scrcpy.setPhonePanel(on: !off) else { return false }
-        isScreenOff = off
-        screenOffViaScrcpy = off
-        return true
+    func setMirrorPanel(off: Bool) -> Bool { mirrorPanel.request(off: off) }
+
+    private func announce(_ outcome: PanelPower.Outcome) {
+        switch outcome {
+        case .turnedOff:
+            toast.show(icon: "mobile_off", title: "Phone screen off",
+                       detail: "Mirroring keeps streaming and the phone stays unlocked. Press again to turn it back on.")
+        case .turnedOn:
+            toast.show(icon: "smartphone", title: "Phone screen on")
+        case .offFailed:
+            toast.show(icon: "error", title: "Could not turn the phone screen off", detail: "The phone did not confirm it. Try again.")
+        case .onFailed:
+            toast.show(icon: "error", title: "Could not turn the phone screen on", detail: "The phone did not answer. Press again to retry.")
+        }
     }
 
-    /// The Mirror session ended: a screen turned off during it comes back on.
+    /// The Mirror session started or ended: a screen that is dark or asleep when it ends comes back on.
     func mirrorSessionChanged(running: Bool) {
-        if !running, screenOffViaScrcpy {
-            // scrcpy restored the panel as it exited.
-            screenOffViaScrcpy = false
-            isScreenOff = false
-            return
-        }
+        mirrorPanel.sessionChanged(running: running)
         guard !running, isScreenOff, screenOffWithMirror else { return }
         isScreenOff = false
         screenOffWithMirror = false
@@ -140,11 +136,14 @@ final class PhoneQuickActions {
         }
     }
 
-    /// App termination: turns a screen this class switched off back on, best effort within about
-    /// two seconds, blocking the calling thread (as PC Mode's restore does).
+    /// App termination: turns a screen this class switched off back on, best effort within a few
+    /// seconds, blocking the calling thread (as PC Mode's restore does). A mirror that closes with the
+    /// app leaves the phone lit; one that is only asleep is woken.
     /// The journal replay powers it on with the same fallback PC Mode uses (audit 4.2 collapse).
     func restoreScreenBlocking() {
-        guard isScreenOff, let serial else { return }
+        let offByShell = isScreenOff && !mirrorPanel.isOff
+        guard offByShell else { return mirrorPanel.lightBlocking() }
+        guard let serial else { return }
         isScreenOff = false
         FreeformSettingsGuard.restoreBlocking(serial: serial)
     }

@@ -279,3 +279,24 @@ public struct OrderedReads: Sendable {
         return true
     }
 }
+
+/// Runs async operations strictly one after another, in the order they were submitted, whoever
+/// submits them; a failed one does not stop the next. Do not submit from inside an operation.
+public final class SerialLane: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: Task<Void, Never>?
+
+    public init() {}
+
+    public func submit<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) -> Task<T, Error> {
+        lock.lock()
+        defer { lock.unlock() }
+        let previous = last
+        let task = Task<T, Error> {
+            await previous?.value
+            return try await operation()
+        }
+        last = Task { _ = await task.result }
+        return task
+    }
+}

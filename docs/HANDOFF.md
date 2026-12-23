@@ -1299,6 +1299,14 @@ the user's developer-options toggler accessibility app, which may rewrite the li
    (uncommitted on its `main`); the stray session transcript in the repo root; audio for the no-adb mirror
    (needs the microphone permission); measure-then-tune for plan 2.5 / 2.6 with the new harness.
 
+### 10.7j Phone screen on / off while mirroring (2026-12-23)
+
+Plan, evidence and live results: `docs/design/2026-12-23-screen-power-and-hardening-plan.md`. In short: after scrcpy
+darkens the V2437's panel, its "on" leaves the glass black although every readable state says on. A brightness step
+held for 0.4 s lights it (`PhoneShellCommand.lightScreen`). **Never send `cmd display power-*` near a sleep or wake:** it
+deadlocks in vivo's display code and the watchdog restarts Android's system process. Send every wake, relight and
+display power command through `PhoneScreenPower`. This supersedes 10.7h's "scrcpy restores the panel when it exits".
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

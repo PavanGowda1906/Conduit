@@ -114,9 +114,11 @@ actor FreeformSettingsGuard {
     /// `cmd display power-reset 0`; phones before Android 16 only know `power-on 0` (G9).
     func powerOnDisplay(serial: String) async throws {
         do {
-            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerReset)
-        } catch PhoneShellError.failed {
-            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerOnLegacy)
+            try await PhoneScreenPower.run(serial: serial, PhoneShellCommand.displayPowerReset,
+                                           timeout: PhoneShellCommand.displayPowerTimeout)
+        } catch let error as PhoneShellError where error.isUnknownCommand {
+            try await PhoneScreenPower.run(serial: serial, PhoneShellCommand.displayPowerOnLegacy,
+                                           timeout: PhoneShellCommand.displayPowerTimeout)
         }
     }
 
@@ -130,11 +132,13 @@ actor FreeformSettingsGuard {
         let serialNo = id.output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let journal = loadJournals().first(where: { $0.phoneSerialNo == serialNo }) else { return }
         if journal.displayPoweredOff {
-            let accepted = { (command: [String]) -> Bool in
-                guard let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 1) else { return false }
-                return r.succeeded && !isRefusal(r.output)
+            let send = { (command: [String]) -> (ok: Bool, unknown: Bool) in
+                guard let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 8) else { return (false, false) }
+                let refusal = PhoneShellOutput.refusal(in: r.output)
+                return (r.succeeded && refusal == nil, refusal?.hasPrefix("Unknown command") == true)
             }
-            if accepted(PhoneShellCommand.displayPowerReset) || accepted(PhoneShellCommand.displayPowerOnLegacy) {
+            let reset = send(PhoneShellCommand.displayPowerReset)
+            if reset.ok || (reset.unknown && send(PhoneShellCommand.displayPowerOnLegacy).ok) {
                 updateJournals { FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
             }
         }
@@ -157,11 +161,6 @@ actor FreeformSettingsGuard {
     }
 
     // MARK: Helpers
-
-    /// The same refusal lines `PhoneShell.exec` rejects (`PhoneShellOutput`).
-    nonisolated private static func isRefusal(_ output: String) -> Bool {
-        PhoneShellOutput.refusal(in: output) != nil
-    }
 
     /// The ways to store `value`, tried in order until a read-back matches: `settings put`, then the
     /// settings content provider for phones that ignore shell `put` (OriginOS 7).

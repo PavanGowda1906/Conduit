@@ -66,7 +66,7 @@ import Testing
         #expect(PhoneShellCommand.screencapExecOut(surfaceFlingerId: 11_529_215_047_526_643_762)
             == ["exec-out", "screencap", "-d", "11529215047526643762", "-p"])
         #expect(PhoneShellCommand.volumeKey(up: false) == ["input", "keyevent", "25"])
-        #expect(PhoneShellCommand.displayPowerReset == ["cmd", "display", "power-reset", "0"])
+        #expect(PhoneShellCommand.displayPowerReset.last?.hasSuffix("done; cmd display power-reset 0") == true)
         #expect(try PhoneShellCommand.startDesktop(display: 137) == [
             "cmd", "activity", "start-activity", "--display", "137", "--activityType", "2", "-n", "com.conduit.companion/.DesktopActivity",
         ])

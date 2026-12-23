@@ -117,12 +117,25 @@ final class DisplayLineWatcher: @unchecked Sendable {
     }
 }
 
+/// Finds the server's panel on / off lines for as long as scrcpy runs; every other line is dropped.
+final class PanelLineWatcher: @unchecked Sendable {
+    private let lock = NSLock()
+    private var scanners: [Int: ScrcpyLineScanner] = [:]
+
+    func feed(_ chunk: Data, stream: Int) -> [Bool] {
+        lock.lock()
+        defer { lock.unlock() }
+        return scanners[stream, default: ScrcpyLineScanner()].feed(chunk).compactMap(PanelPowerLog.parse(line:))
+    }
+}
+
 /// A launched scrcpy process. `Process` is only touched for `terminate()` / `isRunning`.
 final class ScrcpyProcess: @unchecked Sendable {
     let process: Process
     let exit = ProcessExitSignal()
     let stderrTail = OutputTail()
     let displayWatcher = DisplayLineWatcher()
+    let panelWatcher = PanelLineWatcher()
 
     init(process: Process) { self.process = process }
 
@@ -152,6 +165,8 @@ final class ScrcpySessionManager {
     /// device unplugged, launch error), with scrcpy's exit status and last error line.
     var onUnexpectedExit: ((ScrcpySessionKey, Int32, String?) -> Void)?
     var onChange: (() -> Void)?
+    /// scrcpy's server switched the phone's panel (`true`: on), in the order it logged it.
+    var onPanelReport: ((ScrcpySessionKey, Bool) -> Void)?
     /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
     /// report their own failures in the Apps tab (`AppWindowController`).
     private(set) var lastError: String?
@@ -292,13 +307,21 @@ final class ScrcpySessionManager {
     /// phone stays unlocked; the display keeps composing, so the mirror keeps streaming (`cmd
     /// display power-off` stops composition on Android 16: measured 1.9 MB -> 2.4 KB per two
     /// swipes). scrcpy puts the panel back on when it exits. False when not possible.
+    /// `true` only means the request was sent; the server's answer arrives in `onPanelReport`.
     @discardableResult
     func setPhonePanel(on: Bool, for key: ScrcpySessionKey = .screen) -> Bool {
-        guard scrcpyExecutable?.supportsScreenPower == true,
-              let session = sessions[key], session.process.process.isRunning
-        else { return false }
+        guard canSetPhonePanel(for: key), let session = sessions[key] else { return false }
         return kill(session.process.pid, on ? SIGTTOU : SIGTTIN) == 0
     }
+
+    /// The patched client runs under `key`, so its panel can be switched.
+    func canSetPhonePanel(for key: ScrcpySessionKey = .screen) -> Bool {
+        guard scrcpyExecutable?.supportsScreenPower == true, let s = sessions[key], !s.stopping else { return false }
+        return s.process.process.isRunning
+    }
+
+    /// The exit of the process still held under `key`; nil once it is gone.
+    func exitSignal(for key: ScrcpySessionKey) -> ProcessExitSignal? { sessions[key]?.process.exit }
 
     /// Rotates a running session's window content in place (the patched client's SIGUSR1 /
     /// SIGUSR2). Returns false when the running scrcpy is not the patched bundled client.
@@ -355,6 +378,14 @@ final class ScrcpySessionManager {
         do {
             proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, onDisplay: { [weak self] p, info in
                 Task { @MainActor in self?.displayReported(key, p, info) }
+            }, onPanel: { [weak self] p, on in
+                // The main queue keeps the server's order; separate tasks would not promise it.
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let s = self.sessions[key], s.process === p, !s.stopping else { return }
+                        self.onPanelReport?(key, on)
+                    }
+                }
             }, onExit: { [weak self] p in
                 Task { @MainActor in self?.exited(key, p) }
             })
@@ -534,6 +565,7 @@ final class ScrcpySessionManager {
         arguments: [String],
         environment: [String: String],
         onDisplay: @escaping @Sendable (ScrcpyProcess, VirtualDisplayInfo) -> Void,
+        onPanel: @escaping @Sendable (ScrcpyProcess, Bool) -> Void,
         onExit: @escaping @Sendable (ScrcpyProcess) -> Void
     ) async throws -> ScrcpyProcess {
         try await Task.detached(priority: .userInitiated) {
@@ -552,8 +584,9 @@ final class ScrcpySessionManager {
                 let chunk = fh.availableData
                 if chunk.isEmpty {
                     fh.readabilityHandler = nil
-                } else if let info = watcher.feed(chunk, stream: 1) {
-                    onDisplay(handle, info)
+                } else {
+                    handle.panelWatcher.feed(chunk, stream: 1).forEach { onPanel(handle, $0) }
+                    if let info = watcher.feed(chunk, stream: 1) { onDisplay(handle, info) }
                 }
             }
             errPipe.fileHandleForReading.readabilityHandler = { [tail = handle.stderrTail, watcher = handle.displayWatcher] fh in
@@ -562,6 +595,7 @@ final class ScrcpySessionManager {
                     fh.readabilityHandler = nil
                 } else {
                     tail.append(chunk)
+                    handle.panelWatcher.feed(chunk, stream: 2).forEach { onPanel(handle, $0) }
                     if let info = watcher.feed(chunk, stream: 2) { onDisplay(handle, info) }
                 }
             }

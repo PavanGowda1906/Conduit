@@ -618,6 +618,9 @@ final class PcModeController {
         await screenOffQueue.waitUntilIdle()
         var outcome = SettingsRestoreOutcome.clean
         if let serial {
+            // Leaving PC Mode never leaves the phone asleep (a double-tap or the power button). The
+            // restore's display power command then waits until that wake has settled.
+            await PhoneScreenPower.wake(serial: serial)
             outcome = await freeform.restore(serial: serial)
             try? await tasks.removeDesktops(serial: serial, display: 0)
         }

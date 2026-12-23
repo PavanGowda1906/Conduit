@@ -796,7 +796,8 @@ struct MirrorCameraView: View {
     /// mirror keeps streaming and the phone stays unlocked).
     private var screenOffBinding: Binding<Bool> {
         Binding(
-            get: { env.scrcpy.screenOptions.screenOff },
+            // The real state while a mirror runs, whatever switched it.
+            get: { env.scrcpy.isRunning(.screen) ? PhoneScreenPower.shared.isOff : env.scrcpy.screenOptions.screenOff },
             set: { off in
                 env.scrcpy.screenOptions.screenOff = off
                 _ = env.setMirrorPanel?(off)

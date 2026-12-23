@@ -218,6 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.wireless.connectionChanged(active: active)
             self.updateWirelessScrcpy()
             self.pcMode.recoverIfNeeded()
+            self.phoneActions.mirrorPanel.recoverIfNeeded()
             self.camera.connectionChanged(active: active)
             self.fileBrowser.connectionChanged(active: active)
             self.transferMonitor.connectionChanged(active: active)
@@ -328,6 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         wireless.onChange = { [weak self] in self?.storeDidChange() }
         wirelessScrcpy.onChange = { [weak self] in
             self?.pcMode.recoverIfNeeded()
+            self?.phoneActions.mirrorPanel.recoverIfNeeded()
             self?.storeDidChange()
         }
         wirelessScrcpy.activityProbe = { [weak self] in self?.scrcpy.hasActiveSessions ?? false }
@@ -351,6 +353,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.phoneActions.mirrorSessionChanged(running: self.scrcpy.isRunning(.screen))
             self.storeDidChange()
         }
+        scrcpy.onPanelReport = { [weak self] key, on in
+            if key == .screen { self?.phoneActions.mirrorPanel.reported(on: on) }
+        }
+        phoneActions.mirrorPanel.onChange = { [weak self] in self?.storeDidChange() }
         appCatalog.onChange = { [weak self] in self?.storeDidChange() }
         scrcpy.onUnexpectedExit = { [weak self] key, status, message in
             if key == .camera {
@@ -378,6 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         connectIfPaired()
         autoConnect.start()
         pcMode.recoverIfNeeded()
+        phoneActions.mirrorPanel.recoverIfNeeded()
     }
 
     /// One attach/detach pair per store, so none can keep the client after it is shut down.

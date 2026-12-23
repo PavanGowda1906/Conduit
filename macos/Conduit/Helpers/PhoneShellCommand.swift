@@ -200,10 +200,45 @@ public enum PhoneShellCommand {
     /// Full `adb` arguments for the phone's own screen (display 0) as a PNG on stdout.
     public static let screencapMainDisplayExecOut: [String] = ["exec-out", "screencap", "-p"]
 
-    public static let displayPowerOff: [String] = ["cmd", "display", "power-off", "0"]
+    // Display power commands: a running sleep or wake deadlocks with them inside vivo's display code
+    // and the watchdog restarts Android's system process (V2437, 2026-12-23). Each one waits until
+    // the last sleep and wake are 5 s old (one took 1.9 s to finish), and refuses if that never
+    // happens. Only PC Mode and the shortcut without a mirror use them; a mirror's panel is lit by
+    // `lightScreen`. The app sends them, and every wake, through one lane (`PhoneScreenPower`).
+    public static let displayPowerOff = settledDisplayCommand("power-off")
     /// Android 16 replaced `power-on` with `power-reset`.
-    public static let displayPowerReset: [String] = ["cmd", "display", "power-reset", "0"]
-    public static let displayPowerOnLegacy: [String] = ["cmd", "display", "power-on", "0"]
+    public static let displayPowerReset = settledDisplayCommand("power-reset")
+    public static let displayPowerOnLegacy = settledDisplayCommand("power-on")
+    /// Longest a display power command may take, its wait included.
+    public static let displayPowerTimeout: TimeInterval = 12
+
+    private static func settledDisplayCommand(_ verb: StaticString) -> [String] {
+        ["n=0; while dumpsys power | grep -E 'mLast(Wake|Sleep)Time=[0-9]+ [(][1-4]?[0-9]{1,3} ms ago' >/dev/null; do "
+            + "n=$((n+1)); [ $n -ge 25 ] && { echo 'Error: the phone screen is still changing'; exit 0; }; "
+            + "sleep 0.2; done; cmd display \(verb) 0"]
+    }
+
+    /// Makes sure the phone's glass is lit after a mirror, without any display power command.
+    ///
+    /// Asleep: the wake key and nothing else (or nothing at all). Awake: once the panel has power,
+    /// a brightness step of 1, held for 0.4 s, then the user's level again. scrcpy's "on" leaves the
+    /// V2437 powered but black, and only a held change lights it (manual and automatic brightness).
+    /// The level is put back only if nobody changed it meanwhile.
+    public static func lightScreen(wakeIfAsleep: Bool) -> [String] {
+        ["if ! dumpsys power | grep 'mWakefulness=Awake' >/dev/null; then \(wakeIfAsleep ? "input keyevent 224" : ":"); exit 0; fi; "
+            + "n=0; while dumpsys SurfaceFlinger | grep 'powerMode=Off' >/dev/null; do "
+            + "n=$((n+1)); [ $n -ge 10 ] && { echo 'Error: the phone panel is still off'; exit 0; }; sleep 0.2; done; "
+            + "L=$(settings get system screen_brightness); "
+            + "case $L in ''|*[!0-9]*) echo 'Error: unknown brightness'; exit 0;; esac; "
+            + "if [ $L -ge 128 ]; then N=$((L-1)); else N=$((L+1)); fi; "
+            + "settings put system screen_brightness $N; sleep 0.4; "
+            + "[ \"$(settings get system screen_brightness)\" = $N ] && settings put system screen_brightness $L; exit 0"]
+    }
+    /// Longest `lightScreen` may take, its wait for the panel included.
+    public static let lightScreenTimeout: TimeInterval = 8
+
+    /// KEYCODE_WAKEUP: wakes a sleeping phone (to its lock screen); nothing happens on one that is awake.
+    public static let wakeUp: [String] = ["input", "keyevent", "224"]
 
     // MARK: Settings, volume, identity
 
