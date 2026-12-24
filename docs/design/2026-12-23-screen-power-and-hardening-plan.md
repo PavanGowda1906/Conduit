@@ -1,6 +1,6 @@
 # Screen power, reliability and UX polish: phased plan (2026-12-23)
 
-Status: **approved 2026-12-23. Phase 0 done (1a). Phase 1 done and verified live (1b, 1c). Phase 2 done and verified live (1d). Next: Phase 3.**
+Status: **approved 2026-12-23. Phase 0 done (1a). Phase 1 done and verified live (1b, 1c). Phase 2 done and verified live (1d). Phase 3a and the Mac part of 3a-2 built, reviewed twice, all gates green; not yet tried live by the user. Phase 3b planned, waiting for the user.**
 
 Goal: while mirroring, a double-tap (on the phone) or double-click (on the mirror) on the home screen turns off
 only the phone's panel. The phone stays unlocked and the mirror stays live. The screen toggle works in both
@@ -199,12 +199,143 @@ click and done nothing for the glass.
 **Exit:** 20 of 20 double-clicks on the mirror, and 20 of 20 double-taps on the phone if 0.3 allows it, with no
 lock and the video still moving.
 
-### Phase 3: connection reliability
+### Phase 3: connection reliability, and Settings in its own window
 
-- Classify five days of tunnel drops (Mac sleep, Local Network blocked, phone unreachable, refused) before fixing any.
-- Mirror survives a drop: keep the window, show "Reconnecting", relaunch when the bridge returns.
-- Find what switches Conduit Input off, and offer a one-click restore.
-- Then the open items in HANDOFF 7.1 (notifications), 7.3 and 7.4, by user impact.
+**3a. Settings window** (asked for by the user on 2026-12-24; independent of the connection work, so it goes first)
+
+- Settings leaves the bottom pill. ⌘, opens it in its own window, as in other Mac apps, with exactly the content it has today.
+  Today ⌘, already exists but only switches the main window to the Settings page.
+- A gear button at the top right of Home opens the same window, for anyone who does not use the shortcut. Its tooltip shows ⌘,.
+- One window: a second ⌘, brings it to the front. It remembers its size and place, closes with ⌘W, and leaves the main window alone.
+- Activity moves from ⌘7 to ⌘6 and to the end of the pill (the user's choice), so ⌘1-⌘6 run left to right: Home, Files, Apps,
+  Alerts, Mirror & Camera, Activity. The Go menu uses the same order. "Go to Settings" goes away, because
+  ⌘, does the same; ⌘7 is free. Shortcuts a user has changed keep their keys, also when one of them is on ⌘6;
+  Activity then has no key, and Settings says who holds it. One exception: a saved list that is exactly the old pill order (Activity ⌘5,
+  Mirror ⌘6, Settings ⌘7) follows the new order.
+- What assumes a single window today and must change with it:
+  - `WorkspaceWindowController.windowWillClose` makes Conduit a menu-bar-only app again. With two windows, only closing the last one
+    may do that, or the Dock icon and menus vanish under an open Settings window. The decision goes into a pure type in Helpers.
+  - `DisplayRefreshObserver` watches one window only, so the Settings window needs its own visibility for its animations.
+  - ⌘F and ⌘R act on `currentSection`; with Settings in front they must act on Settings (shortcut search, permission refresh).
+  - Recording a shortcut must stop when the *Settings* window closes, or the global hot keys stay paused.
+  - A closed Settings window releases its views, as the main one does: HANDOFF measured Settings as the most expensive screen.
+  - The page's bottom space for the floating pill goes away.
+- First failing tests: closing either of two windows keeps the Dock icon and closing the last one drops it; ⌘F and ⌘R follow the
+  front window; the pill has six sections without Settings, and their default keys are ⌘1-⌘6 in order; a saved list that still names
+  "Go to Settings", or has something else on ⌘6, loads without losing the rest.
+
+**Exit:** tests above, and live: ⌘, and the gear open the one window, ⌘6 shows Activity; closing it in either order leaves Conduit as before.
+
+**3a-2. Home, Now Playing and the ambient background** (asked for by the user on 2026-12-24; built after the Settings window)
+
+Two clickable layouts were drawn: horizontal (the player across the top) and vertical (a tall player at the side). The user wants
+both, chosen in Settings. Horizontal is the default; the choice is remembered and changes Home at once.
+
+Two slices. **Mac only:** both layouts, the filled card, the ambient background, with today's picture and controls. **Phone and Mac:**
+the sharper picture, position and the new controls; it needs a new phone app, so the user is asked before it is installed.
+
+- **Home layout.** The Auto-Sync Clipboard switch leaves Home; it stays in Settings, the status menu and its shortcut. Screenshot
+  Handoff stays. The six quick controls form an even grid; Screenshot Handoff, Clipboard (send / get once) and Storage become three
+  equal cards; the gear sits at the top right. Nothing else goes missing: the phone's name, route and latency, battery with charger and
+  temperature, Pair via QR, the error banner, the call card and Push / Pull all stay.
+- **Nothing playing** is the usual state here, so it must look right: the card shrinks to a slim row and the quick controls move up.
+  Notification access off says so in the same row. Both layouts are checked at 960 x 640 (the smallest window), 1120 x 740 (the
+  default) and larger; the quick controls must be visible without scrolling at the default size.
+- **Now Playing card.** The picture fills the whole card: the sharp picture, a soft enlarged copy of it wherever its shape does not
+  reach, and a dark fade under the text. A new track cross-fades. Without a picture the card uses the theme colours, never a blank box.
+- **Sharper pictures.** The phone sends at most 256 px and 96 KiB today, too little for a card about 1060 pt wide. First measure
+  what the apps hand over, then choose the new cap from that. The larger picture is fetched once per track, never pushed.
+- **More controls**: seek bar with times, back / forward 10 s, like, speed, the app's own extra buttons, and phone volume. Extras show
+  only when the playing app offers them; Previous / Next dim in place, so the play button never jumps. Seen on the V2437 (2026-12-24):
+  the YouTube app offers play, pause, next, seek and a thumbs rating (`getRatingType()` 2), and no previous or speed. Android's own
+  `TransportControls` has no shuffle or repeat, so those appear only as an app's own extra button. Volume goes through
+  `MediaController.setVolumeTo` over the tunnel, not adb. Other apps are not checked yet.
+- **New `media.control` codes** (seek with a position, rating, speed, extra button, volume) are sent only to a phone that has sent the
+  new fields; an older phone app would refuse them. PC Mode's Quick Settings keeps its controls for now and gains the sharper picture.
+- **Wire format.** `telemetry.media` pushes may grow at the end (`MediaState::decode` is lenient there). The `Telemetry` snapshot may
+  not: `CallState` follows the media state in it. So position, duration, speed, offered actions, rating and extra buttons go at the
+  end of the push and into a new method for the full state and the larger picture. An old phone app answers 404 and the Mac
+  shows today's controls. Needs the new phone app installed over the old one (pairing is kept).
+- **Position without traffic.** The phone sends position, speed and its age on a change only; the Mac counts on from there itself.
+- **Ambient background.** Only while the theme follows Now Playing. The picture is shrunk and blurred once per track, then drawn behind
+  every section and the Settings window, with a slow cross-fade between tracks. Cards become slightly see-through tints, not glass; this
+  amends principles 2 and 3 of `macos/DESIGN.md` for this one theme setting. The light theme gets a light version. It
+  changes per song or video, not with every video frame as on YouTube: the phone hands over a still picture only.
+  With Reduce Motion there is no drift; a hidden window draws nothing; paused or stopped fades back to the chosen theme.
+- **Privacy.** Titles and pictures stay in memory, as today: never logged, never written to disk.
+- First failing tests: which controls show for which offered actions; position counting through play, pause, seek and speed; old phone
+  app with new Mac, and new phone app with old Mac; picture placement for square and wide pictures in both card shapes; text contrast of
+  at least 4.5:1 over white, black and busy pictures in light and dark; ambient off when the theme does not follow Now Playing.
+
+**Exit:** tests above; live with YouTube and one music app; Release-build CPU and memory with Home open while playing and while paused,
+compared with today's build.
+
+**3a-2, second slice: the player's own controls** (asked for again by the user on 2026-12-24, with the phone's media card as the example)
+
+Read from the V2437 while a song played (SimpMusic, a Media3 app): seeking, speed and four *extra buttons* of the app's own (Like, Shuffle,
+Repeat, Radio), each with a name and an icon; `getRatingType()` 0, so Like is an extra button there and a rating on YouTube.
+
+- **A record of its own instead of a longer `telemetry.media`.** `PlayerState` travels as a new push `telemetry.player`, sent right after
+  `telemetry.media`, and as the answer to `player.get` after a connect. Older Macs skip an unknown topic; an older phone app answers
+  `player.get` with 404 and the Mac shows today's card. `telemetry.get`, `telemetry.media` and `media.control` stay byte for byte.
+- **`PlayerState`**: available | package | playing | position ms | duration ms (-1 unknown) | speed (thousandths) | flags (seek, rewind,
+  fast-forward, speed, rating) | rating kind (none, heart, thumbs) | rating (none, up, down) | volume, volume max (0: cannot be set) |
+  artwork id u32 (0: none) | up to 6 extra buttons {id, label, icon id}. Position is worked out at the moment of sending.
+- **`player.command`** {package, code, argument}: seek to ms, extra button by id, rating, speed, volume, rewind, fast-forward. The phone
+  refuses it (409) when another app plays by now, so a late click never lands in the wrong app, and refuses an id the app does not offer.
+- **`player.icon`** {package, icon id} -> a small one-colour PNG (alpha only, 72 px, at most 8 KiB), only for buttons the playing app shows
+  right now. The Mac tints it like its own icons and keeps it in memory by (package, id). So a liked song shows the app's own filled heart.
+- **`player.artwork`** {longest side} -> artwork id | JPEG (at most 1024 px and 512 KiB). The Rust feed fetches it when the artwork id changes
+  and puts it where the 256 px picture goes today. This also covers a picture that arrives after its title. No file, URL or network access:
+  only the bitmap the app itself handed to Android.
+- **Traffic.** A push goes out on a change only: another state, or a position more than 1.5 s away from where it should be by now. No ticking.
+- **Mac.** The bar shows the played part as the wave and the rest as a line, with both times; drag or click to seek, arrow keys +/-10 s for VoiceOver
+  users. Beside previous / play / next: back 10 s, forward 10 s; then the app's own buttons (or heart / thumbs); volume at the far end; speed as a
+  small menu beside the app's name. Whatever the app does not offer is not shown. A click shows at once and is corrected by the next push.
+- **Privacy.** Labels, titles and pictures stay in memory; `Debug` / `toString` stay redacted; nothing is logged.
+- First failing tests: golden bytes shared by Rust and Kotlin; truncated and oversized records; the push gate (no push while only time
+  passes, one after a seek); a command for another app is refused; the feed fetches the big picture once per id and falls back to today's
+  behaviour on 404; the Mac's clock (position while playing, paused, at double speed, never past the end), and time labels.
+
+**3b. Connection** (diagnosed read-only on 2026-12-24, each finding re-checked by a second reviewer; nothing built)
+
+What is known, and how sure:
+
+| Topic | Finding | Status |
+|---|---|---|
+| Drops | For hours at night the phone's companion was not listening. Android normally restarts it; nothing in Conduit does when Android does not. | Gap proven in the code; why it stopped is not known |
+| Drops | "Connection refused" can be the router answering while the phone is silent. "Local Network blocked" also appears when the Mac simply left Wi-Fi. | Proven |
+| Drops | Three times the Mac's own radio changed mode, which took it off Wi-Fi. A few evening lines follow our own withdrawn Phase 1 build. | Timing matches |
+| Drops | The log keeps neither when the link was up nor who refused, so drops per day cannot be counted today. | Proven |
+| Mirror | A drop freezes the picture for 11-14 s, then the window closes for good. | Proven |
+| Mirror | Plugging the phone into the Mac ends a Mirror that runs over Wi-Fi. | Proven in the code |
+| Conduit Input | Android removes the service when the app is force-stopped, hidden or disabled, even briefly. Conduit never notices. | Mechanism proven; which one happened needs one phone reading |
+| Alerts | A message that arrives while the link is down never alerts. Alerts also expire on a locked or dark Mac, and nothing marks them unread. | Proven |
+
+Order. Each step is test-first and ships on its own:
+
+1. **Know what happens.** One default-level log line when the link becomes active or stops (route, how long it was up),
+   one per notification re-sync (seconds away, counts only), and one that says who refused. No addresses, names or content.
+   On the phone, keep the listener's start / stop times on disk and read Android's exit reasons at the next start.
+2. **Say the right thing.** A refusal from a router does not hide a silent phone, unless that gateway is known to be the
+   phone. An offline Mac is never "Local Network blocked" and never "pair again".
+3. **The companion comes back.** Restart from the notification listener and when the app opens: at most once per process
+   start and once in 15 minutes, never after the user stopped it.
+4. **The Mirror survives.** A "Reconnecting" card in the window's place, with Stop, then Reconnect. Opening again by itself
+   only if the user has said yes to that, at most 3 times in 10 minutes, never after Stop, Disconnect, sleep, a locked
+   Mac or a refusal. The dark-panel wish is held with its own time limit and always released. A running Wi-Fi Mirror is
+   kept when the cable goes in.
+5. **Conduit Input.** Show the real state (on, off, listed but not running), and offer one click to restore it. Never
+   automatic, and not again after the user dismisses the offer.
+6. **Alerts.** Unread marks driven by the tracker's own alert decisions; then messages missed during a gap, as one summary
+   when there are many; a toast with an open reply is never closed; an older update never replaces a newer one.
+
+Rejected, because the second review showed harm: probing the link on every network change (it can close a healthy Mirror),
+raising every state line to the kept log (thousands of lines a night), answering "listener not connected" when Android
+returns no list (it would silence the whole session), and replacing a message's post time with the app's own time.
+
+Needs the user: whether a Mirror may open again by itself, one read-only reading of the phone, and a new phone app for
+steps 1, 3 and parts of 5.
 
 **Exit:** drops per day, reconnect time and mirror recovery measured before and after.
 

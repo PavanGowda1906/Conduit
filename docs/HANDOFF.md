@@ -207,7 +207,11 @@ Shell and state:
   `adbReachable`, `canRecordCamera`.
 - `WorkspaceWindowController.swift`: 1120x740 window (min 960x640), `NSHostingController(WorkspaceView)`,
   `isReleasedWhenClosed = false`. `UI/WorkspaceView.swift` + `UI/PixelFloatingNavPill.swift`: sections Home,
-  Files, Apps, Alerts, Mirror & Camera, Settings (⌘1-⌘6; mapping in `WorkspaceCommands.swift:44-58`).
+  Files, Apps, Alerts, Mirror & Camera, Activity (⌘1-⌘6; `Helpers/AppWindows.swift`). Settings is its own window
+  (`SettingsWindowController.swift`, ⌘, or the gear on Home). Both share `ConduitWindowController` and
+  `UI/PixelWindowRoot.swift` (palette, ambient background, motion).
+- Home and Now Playing: `UI/HomeView.swift`, `UI/Home/`, `NowPlayingArtStore.swift` (pictures in memory only),
+  rules in `Helpers/HomeLayout.swift` and `Helpers/NowPlayingArt.swift`.
 - Connection: `TunnelModel.swift`, `SessionSecretStore.swift`, `PairingController.swift`, `PairingQRPanel.swift`,
   `LanDiscoveryController.swift`, `AdbTarget.swift`, `AdbRunner.swift`, `Helpers/AdbDeviceList.swift`,
   `Helpers/LanEndpointHelpers.swift`.
