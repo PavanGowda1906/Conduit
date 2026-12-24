@@ -52,6 +52,10 @@ BuildRequires:  pkgconfig(pangoft2)
 BuildRequires:  pkgconfig(gstreamer-1.0) >= 1.20
 BuildRequires:  pkgconfig(gstreamer-app-1.0) >= 1.20
 BuildRequires:  pkgconfig(gstreamer-video-1.0) >= 1.20
+# The recording and decoder tests in %%check.
+BuildRequires:  gstreamer1-plugins-good
+BuildRequires:  gstreamer1-plugins-bad-free
+BuildRequires:  gstreamer1-plugin-libav
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 

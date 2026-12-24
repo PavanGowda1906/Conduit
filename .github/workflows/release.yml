@@ -280,6 +280,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential debhelper devscripts pkgconf libgtk-4-dev libadwaita-1-dev libfontconfig-dev \
             libpango1.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
             desktop-file-utils appstream fuse3
 
       - name: Rust toolchain
@@ -322,6 +323,7 @@ jobs:
         run: |
           dnf install -y git rpm-build cargo rust cargo-rpm-macros gcc python3 tar xz gtk4-devel libadwaita-devel \
             fontconfig-devel pango-devel gstreamer1-devel gstreamer1-plugins-base-devel \
+            gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav \
             desktop-file-utils libappstream-glib
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

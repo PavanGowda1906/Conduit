@@ -46,6 +46,10 @@ class AdbBridgeSessionTest {
     @Volatile
     private var dialGate: CountDownLatch? = null
 
+    /** When set, the dial to adbd is refused. */
+    @Volatile
+    private var refuseDial = false
+
     @Volatile
     private var adbdBehaviour: ((Socket) -> Unit)? = null
 
@@ -81,6 +85,7 @@ class AdbBridgeSessionTest {
             connect = { port ->
                 requestedPorts += port
                 dialGate?.await(5, TimeUnit.SECONDS)
+                if (refuseDial) throw java.net.ConnectException("refused")
                 Socket(lo, adbd.localPort)
             },
             maxStreams = 2,
@@ -208,8 +213,8 @@ class AdbBridgeSessionTest {
 
     @Test
     fun `an unreachable adbd closes the stream with ConnectFailed`() {
-        // Nothing listens any more, so the loopback connect is refused.
-        adbd.close()
+        // Closing the fake adbd is not enough: a connect can still land in its queue while it closes.
+        refuseDial = true
         send(1, StreamMessage.Open)
         assertEquals(StreamCloseReason.ConnectFailed, expectClose(1))
     }
