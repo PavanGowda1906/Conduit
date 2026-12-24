@@ -17,6 +17,18 @@ final class PhoneMediaModel: ObservableObject {
     var isPlaying: Bool { media?.isPlaying == true }
 }
 
+extension MediaInfo {
+    /// There is something to show: a stopped session arrives as an empty record, not as nothing.
+    var isPresent: Bool { available && !title.isEmpty }
+}
+
+/// Whether there is something to show in Now Playing. Home's layout depends only on this, so a new
+/// track never re-renders the dashboard.
+@MainActor
+final class PhoneMediaPresence: ObservableObject {
+    @Published fileprivate(set) var hasMedia = false
+}
+
 /// Main-actor view of live phone telemetry (battery, Now Playing, calls, ring), fed by the Rust
 /// telemetry stream. Media metadata is held in memory only: never logged, never persisted.
 @MainActor
@@ -26,6 +38,7 @@ final class TelemetryStore {
     /// appearing or going away do.
     let batteryModel = PhoneBatteryModel()
     let mediaModel = PhoneMediaModel()
+    let mediaPresence = PhoneMediaPresence()
     var battery: BatteryInfo? { batteryModel.battery }
     var media: MediaInfo? { mediaModel.media }
     private(set) var call: CallInfo?
@@ -144,6 +157,8 @@ final class TelemetryStore {
     private func publishMedia(_ m: MediaInfo?) {
         guard mediaModel.media != m else { return }
         mediaModel.media = m
+        let present = m?.isPresent == true
+        if mediaPresence.hasMedia != present { mediaPresence.hasMedia = present }
         onMediaChange?()
     }
 

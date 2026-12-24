@@ -541,6 +541,8 @@ public struct PixelSquigglyProgress: View {
     @Environment(\.pixelMotion) private var motion
     public let isPlaying: Bool
     public var progress: Double? = nil
+    /// The unplayed part; the palette's own colour when nil.
+    public var trackColor: Color? = nil
 
     @State private var amplitudeFrom: Double = 0
     @State private var amplitudeTarget: Double = 0
@@ -553,9 +555,10 @@ public struct PixelSquigglyProgress: View {
     private static let phaseSpeed: Double = 3.4
     private static let amplitudeToken = MotionTokens.slowEffects
 
-    public init(isPlaying: Bool, progress: Double? = nil) {
+    public init(isPlaying: Bool, progress: Double? = nil, trackColor: Color? = nil) {
         self.isPlaying = isPlaying
         self.progress = progress
+        self.trackColor = trackColor
     }
 
     public var body: some View {
@@ -564,8 +567,8 @@ public struct PixelSquigglyProgress: View {
             let now = timeline.date
             let amplitude = CGFloat(currentAmplitude(at: now))
             let phase = motion.allowsContinuousAnimation ? now.timeIntervalSinceReferenceDate * Self.phaseSpeed : 0
-            let strokeColor = isPlaying ? palette.primaryContainer : palette.outline
-            let trackColor = palette.outlineVariant.opacity(0.6)
+            let strokeColor = isPlaying ? palette.primaryContainer : (self.trackColor ?? palette.outline)
+            let trackColor = self.trackColor ?? palette.outlineVariant.opacity(0.6)
             let thumbColor = palette.primaryContainer
             let progress = self.progress
 

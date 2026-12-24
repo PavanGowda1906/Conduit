@@ -121,7 +121,6 @@ public final class PixelThemeStore: ObservableObject {
     let library = UserThemeLibrary()
     let wallpaper = WallpaperThemeSource()
 
-    private var lastArtworkDigest: Int?
     private var cancellables: Set<AnyCancellable> = []
     private var appearanceApplyScheduled = false
     private var paletteCache: [ResolutionKey: PixelPalette] = [:]
@@ -360,7 +359,6 @@ public final class PixelThemeStore: ObservableObject {
         if dynamicSource == .wallpaper { wallpaper.start() } else if wallpaper.isRunning { wallpaper.stop() }
         if dynamicSource != .nowPlaying, artworkSeed != nil {
             artworkSeed = nil
-            lastArtworkDigest = nil
         }
     }
 
@@ -398,26 +396,10 @@ public final class PixelThemeStore: ObservableObject {
         )
     }
 
-    /// Updates the album-art seed purely in memory from `MediaInfo`. Never logs or writes to disk.
-    public func updateFromMedia(isPlaying: Bool, artworkJpeg: Data?) {
-        guard dynamicSource == .nowPlaying, isPlaying, let data = artworkJpeg, !data.isEmpty else {
-            if artworkSeed != nil {
-                artworkSeed = nil
-                lastArtworkDigest = nil
-            }
-            return
-        }
-        let digest = data.hashValue
-        guard digest != lastArtworkDigest else { return }
-        lastArtworkDigest = digest
-        Task.detached(priority: .utility) { [weak self] in
-            let seed = NSImage(data: data)
-                .flatMap { $0.cgImage(forProposedRect: nil, context: nil, hints: nil) }
-                .flatMap(MonetSeedExtractor.seed(from:))
-            await MainActor.run {
-                guard let self, self.dynamicSource == .nowPlaying, self.lastArtworkDigest == digest else { return }
-                self.artworkSeed = seed
-            }
-        }
+    /// The colour of the picture that plays now, from `NowPlayingArtStore`, so the palette and the
+    /// ambient background always change together. In memory only.
+    func setArtworkSeed(_ seed: MonetSeedExtractor.Seed?) {
+        let next = dynamicSource == .nowPlaying ? seed : nil
+        if artworkSeed != next { artworkSeed = next }
     }
 }

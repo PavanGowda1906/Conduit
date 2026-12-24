@@ -5,6 +5,7 @@ import SwiftUI
 struct AlertsView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelSolidPalette) private var solidPalette
 
     @State private var statusBanner: String?
     /// The "Ongoing & silent" section starts collapsed.
@@ -48,7 +49,7 @@ struct AlertsView: View {
                 }
                 .padding(.horizontal, 16)
                 .frame(height: 40)
-                .background(palette.surfaceContainerHigh, in: Capsule())
+                .background((solidPalette ?? palette).surfaceContainerHigh, in: Capsule())
 
                 Spacer()
 
@@ -64,6 +65,7 @@ struct AlertsView: View {
                 }
                 .disabled(!hasAnyNotification)
             }
+            .modifier(SolidSurfaces())
             .padding(.horizontal, 28)
             .padding(.bottom, PixelLayout.floatingNavClearance + 4)
         }

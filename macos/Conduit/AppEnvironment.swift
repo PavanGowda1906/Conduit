@@ -33,6 +33,9 @@ final class AppEnvironment: ObservableObject {
     /// The phone's flashlight while no camera preview holds the lens (Mirror tab Torch tile).
     let flashlight: PhoneFlashlightController
     let theme: PixelThemeStore
+    /// Now Playing's pictures. Not forwarded into `objectWillChange`: the card and the windows'
+    /// ambient background observe it.
+    let nowPlayingArt = NowPlayingArtStore()
     /// The Activity tab's feed. Not forwarded into `objectWillChange`: only that tab observes it.
     let activity: ActivityStore
     /// Open at Login and zero-click USB pairing (Settings rows).
@@ -43,6 +46,8 @@ final class AppEnvironment: ObservableObject {
     private var fileBrowserCancellable: AnyCancellable?
     private var flashlightCancellable: AnyCancellable?
     private var themeCancellable: AnyCancellable?
+    private var themeSourceCancellable: AnyCancellable?
+    private var themeSeedCancellable: AnyCancellable?
     private var pairingCancellable: AnyCancellable?
     private var lanCancellable: AnyCancellable?
     private var handoffCancellable: AnyCancellable?
@@ -104,6 +109,13 @@ final class AppEnvironment: ObservableObject {
         themeCancellable = theme.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        // Following Now Playing was switched on or off: `$` fires before the value lands.
+        themeSourceCancellable = theme.$dynamicSource.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.nowPlayingChanged()
+        }
+        themeSeedCancellable = nowPlayingArt.$ambient.dropFirst().sink { [weak self] art in
+            self?.theme.setArtworkSeed(art?.seed)
+        }
         pairingCancellable = pairing.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -123,6 +135,11 @@ final class AppEnvironment: ObservableObject {
             self?.objectWillChange.send()
         }
         cameraRecording.canRecord = { [weak self] in self?.canRecordCamera ?? false }
+    }
+
+    /// A new track, play state, artwork or theme source.
+    func nowPlayingChanged() {
+        nowPlayingArt.update(media: telemetry.media, followsNowPlaying: theme.dynamicSource == .nowPlaying)
     }
 
     /// USB scrcpy, then stock scrcpy through the encrypted Wi-Fi bridge, then the encrypted

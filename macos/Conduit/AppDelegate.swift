@@ -292,18 +292,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         // Now Playing feeds the theme only; the media card observes its own model (Task 11).
         telemetry.onMediaChange = { [weak self] in
-            guard let self else { return }
-            PixelThemeStore.shared.updateFromMedia(
-                isPlaying: self.telemetry.isPlaying,
-                artworkJpeg: self.telemetry.media?.artworkJpeg
-            )
+            self?.environment.nowPlayingChanged()
         }
         telemetry.onChange = { [weak self] in
             guard let self else { return }
-            PixelThemeStore.shared.updateFromMedia(
-                isPlaying: self.telemetry.isPlaying,
-                artworkJpeg: self.telemetry.media?.artworkJpeg
-            )
+            self.environment.nowPlayingChanged()
             PixelThemeStore.shared.updateFromPhone(
                 self.telemetry.phoneTheme,
                 telemetrySynced: self.telemetry.battery != nil
@@ -386,7 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.pcModeTiling.windowsChanged(windows, pollStartedAt: startedAt)
             self.pcModeTaskbar.windowsPolled()
         }
-        // Quick Settings' Settings button opens the Settings window.
+        // Quick Settings' Settings button and the gear on Home open the Settings window.
         pcModeTaskbar.onOpenSettings = { [weak self] in self?.settingsController.show() }
         environment.commands.openSettings = { [weak self] in self?.settingsController.show() }
         updateStatusTitle()

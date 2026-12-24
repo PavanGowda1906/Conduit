@@ -126,6 +126,15 @@ final class NotificationStore {
         }
     }
 
+    /// The user has not allowed notification access. A listener that is bound proves they have, even
+    /// if the last permissions answer is older.
+    var accessIsOff: Bool { listenerBound != true && permissions?.notificationListenerGranted == false }
+
+    /// The listener is bound, so an answer that says otherwise is out of date.
+    private func correctPermissionsIfOutdated() {
+        if permissions?.notificationListenerGranted == false { refreshPermissions() }
+    }
+
     private func handle(_ event: NotificationEvent) {
         switch event {
         case .toast(let item):
@@ -143,13 +152,16 @@ final class NotificationStore {
                 health.didSync(listenerBound: true, at: Date())
                 graceTimer?.cancel()
                 graceTimer = nil
+                correctPermissionsIfOutdated()
             } else {
                 markStale(.listenerOff)
                 refreshPermissions()
             }
         case .listenerChanged(let bound):
             listenerBound = bound
-            if !bound {
+            if bound {
+                correctPermissionsIfOutdated()
+            } else {
                 markStale(.listenerOff)
                 refreshPermissions()
             }

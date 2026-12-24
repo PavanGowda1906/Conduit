@@ -340,7 +340,7 @@ final class ClipboardController {
         switch e {
         case .NotConnected: return "Phone not connected"
         case .Timeout: return "Phone did not answer"
-        case .FocusRequired: return "Open Conduit on the phone, then Pull again"
+        case .FocusRequired: return "Open Conduit on the phone, then Pull"
         case .InvalidArgument(let reason): return "Not sent: \(reason)"
         case .Remote(let status):
             switch status {

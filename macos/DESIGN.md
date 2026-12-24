@@ -7,8 +7,8 @@ Extracted from Stitch project **PixelOS Desktop Companion Conduit** (`projects/1
 ## 1. Core Principles
 
 1. **100% Native SwiftUI + AppKit:** Zero HTML/CSS, zero `WKWebView`.
-2. **Single-Seed Monet Discipline:** All surfaces, navigation pills, active Quick Controls tiles, switches, progress indicators, and primary pill buttons derive mathematically from a single Monet seed hue (default: **Pixel Blue** `#A8C7FA`). Never mix competing accent hues (no teal/coral splits).
-3. **Tonal Stratification (Zero Card Drop Shadows & Zero Strokes):** Depth comes purely from calibrated surface luminosity steps (`surface` -> `surfaceContainerLow` -> `surfaceContainer` -> `surfaceContainerHigh` -> `surfaceContainerHighest`). Max 2 levels of card nesting.
+2. **Single-Seed Monet Discipline:** All surfaces, navigation pills, active Quick Controls tiles, switches, progress indicators, and primary pill buttons derive mathematically from a single Monet seed hue (default: **Pixel Blue** `#A8C7FA`). Never mix competing accent hues (no teal/coral splits). The Now Playing picture and the ambient background made from it are content, not accents.
+3. **Tonal Stratification (Zero Card Drop Shadows & Zero Strokes):** Depth comes purely from calibrated surface luminosity steps (`surface` -> `surfaceContainerLow` -> `surfaceContainer` -> `surfaceContainerHigh` -> `surfaceContainerHighest`). Max 2 levels of card nesting. One exception: while the theme follows Now Playing, the window canvas is the ambient picture and the containers are see-through tints of the same steps.
 4. **Honest Live Data Only:** Title is `"Conduit"`. Every metric, state badge, notification, file listing, storage summary, media artwork, and permission indicator binds strictly to live Slice 1–7.3 Rust FFI / Swift stores. No fabricated timestamps, storage splits, output routes, or mock alerts.
 5. **Motion Accessibility:** Spring physics obey `NSWorkspace.shared.accessibilityDisplayShouldReduceMotion` and pause frame loops completely when media is paused or idle.
 
@@ -100,9 +100,19 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
 - **Window:** Min `960 × 640`, default `1120 × 740`, `titlebarAppearsTransparent = true`, `fullSizeContentView`, autosave `"ConduitWorkspaceFrame"`.
 - **Floating Navigation Pill (`PixelFloatingNavPill`):**
   - Centered `surfaceContainerHigh` capsule `18pt` above the bottom edge, 1px `outlineVariant @ 0.28` stroke, soft tonal shadow; content scrolls underneath it.
-  - 6 destinations (`⌘1`–`⌘6`): the active one is a gliding `primaryContainer` capsule (`matchedGeometryEffect`, `defaultSpatial`) with filled icon + label; inactive ones are `44pt` icon targets with hover circles and tooltips. Alerts shows a live unread badge (`fastSpatial`).
+  - 6 destinations (`⌘1`–`⌘6`): Home, Files, Apps, Alerts, Mirror & Camera, Activity. Settings is its own window (`⌘,` or the gear on Home), not a destination. The active one is a gliding `primaryContainer` capsule (`matchedGeometryEffect`, `defaultSpatial`) with filled icon + label; inactive ones are `44pt` icon targets with hover circles and tooltips. Alerts shows a live unread badge (`fastSpatial`).
   - Detached companion status pill (`10pt` gap): connection dot + `USB · 88%` / `Wi-Fi · 88%` / `Offline`; click toggles Connect / Disconnect or opens QR pairing.
   - Screens keep `PixelLayout.floatingNavClearance` (`88pt`) of bottom inset; FABs and the Alerts bottom bar sit above it.
+- **Home (`HomeArrangement`, `PlayerStyle`):**
+  - One header row (phone, state, battery, Connect / Disconnect, gear), then two layouts the user picks in Settings: **Horizontal** (default; player `238`–`252pt` tall across the top, by window height, six tiles in 3 × 2) or **Vertical** (tall player at the side, `350`–`430pt` wide). With nothing playing the player is one `64pt` row. Below `820pt` of content width both stack the same way (only a fallback: the window cannot get that narrow).
+  - The quick controls and the player's buttons are above the nav pill without scrolling, down to the minimum window.
+- **Now Playing (`NowPlayingCard`):**
+  - The picture fills the card: sharp at the right (or top), easing into its own soft copy. Text is white over a black fade that lies behind the text block itself, at full strength from the title's first line. Its strength follows the brightest place text may cross (`textLuminance`, `TextScrim`: at least 4.5:1).
+  - Controls the playing app does not offer are dimmed in place, never hidden, so nothing jumps.
+- **Ambient background (`AmbientBackground`):**
+  - Only while the theme follows Now Playing and something plays. One prepared soft picture per track, cross-faded (`1.2s`) and drifting slowly in Core Animation (8–20 fps). It fades back to the theme when playback pauses or stops, and does not drift while hidden or under Reduce Motion. The theme colour comes from the same picture (`NowPlayingArtStore`), so both change together. When the player appears or goes, the colours wait `0.4s` for the layout to settle. Nothing is blurred live and it adds no `NSVisualEffectView`.
+  - Held to a luminance ceiling (dark `0.045`) or floor (light `0.72`) so theme text stays readable, with a fine static grain against banding.
+  - Cards use `PixelPalette.overAmbient` (see-through tints). Anything floating over scrolling content uses `SolidSurfaces`.
 - **Quick Controls Tile (`PixelQuickTile`):**
   - Height `68pt` (comfortable click target), horizontal icon circle (`40pt`) + title + live subtitle.
   - Inactive: `surfaceContainerHigh`, `28pt` stadium radius, outlined icon.

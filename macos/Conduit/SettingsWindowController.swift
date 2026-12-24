@@ -13,7 +13,7 @@ final class SettingsWindowController: ConduitWindowController {
     override func makeContent(minimum: NSSize) -> NSViewController {
         NSHostingController(rootView: SettingsView()
             .frame(minWidth: minimum.width, maxWidth: .infinity, minHeight: minimum.height, maxHeight: .infinity)
-            .modifier(PixelWindowRoot(display: display))
+            .modifier(PixelWindowRoot(display: display, art: environment.nowPlayingArt))
             .environmentObject(environment))
     }
 

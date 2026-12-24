@@ -31,6 +31,7 @@ struct WorkspaceView: View {
                 alertCount: env.notifications.alerting.count,
                 onSelect: select
             )
+            .modifier(SolidSurfaces())
             .padding(.bottom, 18)
         }
         .onAppear {
@@ -48,7 +49,8 @@ struct WorkspaceView: View {
     private func sectionContent(_ section: Section) -> some View {
         switch section {
         case .home:
-            HomeView(onOpenFiles: { select(.files) }, onOpenAlerts: { select(.alerts) })
+            HomeView(onOpenFiles: { select(.files) }, onOpenAlerts: { select(.alerts) },
+                     onOpenSettings: { env.commands.openSettings() })
         case .files:
             FilesView()
         case .apps:

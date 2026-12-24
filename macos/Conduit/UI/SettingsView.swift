@@ -6,6 +6,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
+    @AppStorage(DefaultsKey.homePlayerStyle.rawValue) private var savedPlayerStyle: String?
     @State private var confirmingUnpair = false
     @StateObject private var phoneSetup = PhoneSetupController()
 
@@ -594,13 +595,14 @@ struct SettingsView: View {
                 .foregroundStyle(palette.onSurfaceVariant)
 
             PixelSegmentedGroup {
+                playerStyleRow
                 preferenceRow(
                     "Open at Login",
                     subtitle: env.autoConnect.launchAtLoginNeedsApproval
                         ? "Allow Conduit in System Settings › General › Login Items"
                         : "Start quietly in the menu bar and reconnect to your phone by itself",
                     icon: "power_settings_new",
-                    position: .first,
+                    position: .middle,
                     isOn: Binding(
                         get: { env.autoConnect.launchAtLogin },
                         set: { env.autoConnect.setLaunchAtLogin($0) }
@@ -676,6 +678,33 @@ struct SettingsView: View {
                         get: { env.screenshotHandoff.autoCopyEnabled },
                         set: { env.screenshotHandoff.autoCopyEnabled = $0 }
                     )
+                )
+            }
+        }
+    }
+
+    private var playerStyleRow: some View {
+        PixelGroupRow(position: .first) {
+            HStack(spacing: 14) {
+                circularBadge("music_note", highlighted: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Now Playing on Home")
+                        .font(PixelTypography.titleMedium)
+                        .foregroundStyle(palette.onSurface)
+                    Text("Horizontal: across the top. Vertical: a tall card at the side.")
+                        .font(PixelTypography.bodyMedium)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
+                Spacer()
+                PixelSegmentedButtons(
+                    [PixelSegment(PlayerStyle.horizontal, "Horizontal"), PixelSegment(PlayerStyle.vertical, "Vertical")],
+                    selection: Binding(
+                        get: { PlayerStyle(saved: savedPlayerStyle) },
+                        set: { savedPlayerStyle = $0.rawValue }
+                    ),
+                    fillWidth: false,
+                    height: 34,
+                    trackColor: palette.surfaceContainerLow
                 )
             }
         }

@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct FilesView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelSolidPalette) private var solidPalette
 
     enum FilterTab: Equatable, Hashable {
         case browse
@@ -65,6 +66,7 @@ struct FilesView: View {
                         env.fileBrowser.upload(to: env.fileBrowser.currentPath)
                     }
                 }
+                .modifier(SolidSurfaces())
                 .padding(.trailing, 28)
                 .padding(.bottom, PixelLayout.floatingNavClearance + 4)
                 .transition(PixelMotion.reduceMotion
@@ -92,7 +94,7 @@ struct FilesView: View {
                                 .foregroundStyle(palette.onSurface)
                         }
                         .padding(24)
-                        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .background((solidPalette ?? palette).surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     }
                     .padding(20)
                     .allowsHitTesting(false)

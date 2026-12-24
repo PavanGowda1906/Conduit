@@ -54,6 +54,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case themeDynamicSource = "pixelThemeDynamicSource"
     case themeAccent = "pixelThemeAccent"
     case themePhoneTones = "pixelThemeLastPhoneTones"
+    /// Home's player: `PlayerStyle`.
+    case homePlayerStyle = "conduit.home.playerStyle"
 }
 
 /// Recovery state written atomically to its own file (R-46): `Application Support/Conduit/<name>`,
