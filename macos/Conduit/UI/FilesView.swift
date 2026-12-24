@@ -53,7 +53,7 @@ struct FilesView: View {
             .padding(.top, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .onReceive(env.commands.requests) { request in
-                if request == .focusSearch, env.commands.takePendingFocusSearch() { searchFocused = true }
+                if request == .focusSearch(.workspace), env.commands.takePendingFocusSearch(in: .workspace) { searchFocused = true }
             }
 
             if isBrowse && env.tunnel.state == .active {
@@ -104,7 +104,7 @@ struct FilesView: View {
                 env.fileBrowser.loadIfStale()
                 env.fileBrowser.loadStorageSummaryIfStale()
             }
-            if env.commands.takePendingFocusSearch() { focusSearchSoon() }
+            if env.commands.takePendingFocusSearch(in: .workspace) { focusSearchSoon() }
         }
         .onChange(of: env.fileBrowser.searchFilter) { _ in
             env.fileBrowser.searchQueryChanged(inMedia: !isBrowse)
@@ -315,7 +315,8 @@ struct FilesView: View {
             .frame(height: 36)
             .background(palette.surfaceContainer, in: Capsule())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .fixedSize()
         .help("Where to search")
     }
@@ -457,7 +458,8 @@ struct FilesView: View {
             .frame(height: 36)
             .background(palette.surfaceContainer, in: Capsule())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .fixedSize()
     }
 
@@ -619,7 +621,8 @@ struct FilesView: View {
                                 .foregroundStyle(palette.onSurfaceVariant)
                         }
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .fixedSize()
             }
         }

@@ -221,7 +221,8 @@ public struct ToastLifetime: Sendable, Equatable {
 public struct WorkspaceNavigation<Section: Equatable & Sendable>: Sendable {
     public private(set) var currentSection: Section
     private var pendingSection: Section?
-    public private(set) var pendingFocusSearch = false
+    /// The window whose search field ⌘F asked for.
+    public private(set) var pendingFocusSearch: OpenWindows.Window?
 
     public init(initial: Section) {
         currentSection = initial
@@ -236,12 +237,13 @@ public struct WorkspaceNavigation<Section: Equatable & Sendable>: Sendable {
 
     public mutating func didShow(_ section: Section) { currentSection = section }
 
-    public mutating func requestFocusSearch() { pendingFocusSearch = true }
+    public mutating func requestFocusSearch(in window: OpenWindows.Window) { pendingFocusSearch = window }
 
-    /// True once per request.
-    public mutating func takeFocusSearch() -> Bool {
-        defer { pendingFocusSearch = false }
-        return pendingFocusSearch
+    /// True once per request, and only for the window it was meant for.
+    public mutating func takeFocusSearch(in window: OpenWindows.Window) -> Bool {
+        guard pendingFocusSearch == window else { return false }
+        pendingFocusSearch = nil
+        return true
     }
 }
 

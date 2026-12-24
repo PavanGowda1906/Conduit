@@ -2,8 +2,8 @@ import Combine
 import ConduitHelpers
 import SwiftUI
 
-/// Lets menu bar shortcuts drive the Workspace: which section is showing, Focus Search, and the
-/// Settings shortcut editor's recording state (Carbon hot keys pause while it records).
+/// Lets menu bar shortcuts drive Conduit's windows: which are open, which section is showing, Focus
+/// Search, and the Settings shortcut editor's recording state (Carbon hot keys pause while it records).
 ///
 /// Long-lived (owned by `AppEnvironment`): the Workspace's view tree is released when its window
 /// closes (Task 12, amendment A2), so the last section, the Apps search and a Focus Search asked
@@ -11,9 +11,21 @@ import SwiftUI
 @MainActor
 final class WorkspaceCommands: ObservableObject {
     enum Request: Equatable {
-        case focusSearch
+        case focusSearch(OpenWindows.Window)
     }
 
+    /// The Workspace and Settings windows: open ones and the front one.
+    var windows = OpenWindows()
+    /// Opens the Settings window (set by the app delegate, which owns it).
+    var openSettings: () -> Void = {}
+    /// What Focus Search and Refresh act on now.
+    var target: ViewTarget { ViewTarget(front: keyWindow ?? windows.front, section: currentSection) }
+    /// While a sheet is open the sheet is the key window, and its parent is never reported as key.
+    private var keyWindow: OpenWindows.Window? {
+        var window = NSApp.keyWindow
+        while let parent = window?.sheetParent { window = parent }
+        return (window?.windowController as? ConduitWindowController)?.kind
+    }
     /// Fires when a shortcut asks for a section; `WorkspaceView` then takes `pendingSection`.
     let sectionRequests = PassthroughSubject<Void, Never>()
     /// The section on screen (Refresh and Focus Search act there; a reopened Workspace starts on
@@ -43,36 +55,17 @@ final class WorkspaceCommands: ObservableObject {
     }
 
     /// ⌘F: kept until a search field takes it, then announced to the views already on screen.
-    func requestFocusSearch() {
-        navigation.requestFocusSearch()
-        requests.send(.focusSearch)
+    func requestFocusSearch(in window: OpenWindows.Window) {
+        navigation.requestFocusSearch(in: window)
+        requests.send(.focusSearch(window))
     }
 
-    var hasPendingFocusSearch: Bool { navigation.pendingFocusSearch }
+    func hasPendingFocusSearch(in window: OpenWindows.Window) -> Bool { navigation.pendingFocusSearch == window }
 
-    /// A search field (or Settings' shortcut search) takes a pending ⌘F. True once per request.
-    func takePendingFocusSearch() -> Bool {
-        navigation.takeFocusSearch()
-    }
-}
-
-extension WorkspaceView.Section {
-    /// The App Navigation shortcut that opens this section (⌘1–⌘7 by default).
-    var shortcutAction: ShortcutAction {
-        switch self {
-        case .home: return .showHome
-        case .files: return .showFiles
-        case .apps: return .showApps
-        case .alerts: return .showAlerts
-        case .activity: return .showActivity
-        case .mirror: return .showMirror
-        case .settings: return .showSettings
-        }
-    }
-
-    init?(shortcut action: ShortcutAction) {
-        guard let section = Self.allCases.first(where: { $0.shortcutAction == action }) else { return nil }
-        self = section
+    /// A search field (or Settings' shortcut search) takes a pending ⌘F meant for its window.
+    /// True once per request.
+    func takePendingFocusSearch(in window: OpenWindows.Window) -> Bool {
+        navigation.takeFocusSearch(in: window)
     }
 }
 

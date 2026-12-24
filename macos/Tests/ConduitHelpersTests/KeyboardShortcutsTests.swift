@@ -74,7 +74,7 @@ import Testing
     @Test func appDefaultsFollowTheSpec() {
         let expected: [(ShortcutAction, String)] = [
             (.showHome, "⌘1"), (.showFiles, "⌘2"), (.showApps, "⌘3"), (.showAlerts, "⌘4"),
-            (.showMirror, "⌘5"), (.showSettings, "⌘6"), (.showActivity, "⌘7"), (.openSettings, "⌘,"), (.focusSearch, "⌘F"),
+            (.showMirror, "⌘5"), (.showActivity, "⌘6"), (.openSettings, "⌘,"), (.focusSearch, "⌘F"),
             (.refreshView, "⌘R"), (.toggleMirror, "⌘M"),
         ]
         for (action, display) in expected {
@@ -397,6 +397,114 @@ import Testing
         #expect(bindings["future.action"]?["keyCode"] as? Int == 3)
         #expect(bindings["future.action"]?["modifiers"] as? Int == 4352)
         #expect(bindings["action.screenshot"] != nil)
+    }
+
+    /// "Go to Settings" is gone and Activity moved to ⌘6; a list saved by an older build may hold both.
+    @Test func anOlderListKeepsItsKeysWhenADefaultMovesOntoOne() throws {
+        let (defaults, name) = makeDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        let cmd6 = KeyCombo(KeyCode.digits[5], .command)
+        let raw = """
+        {"version":1,"bindings":{
+          "nav.settings":{"unassigned":true},
+          "action.mount":{"keyCode":\(cmd6.keyCode),"modifiers":\(cmd6.modifiers.rawValue)},
+          "action.camera":{"keyCode":40,"modifiers":768}
+        }}
+        """
+        defaults.set(Data(raw.utf8), forKey: ShortcutStore.defaultsKey)
+        let store = ShortcutStore(defaults: defaults)
+        #expect(store.combo(for: .toggleMount) == cmd6)
+        #expect(store.combo(for: .toggleCamera) == KeyCombo(KeyCode.k, [.command, .shift]))
+        // The user's own choice wins: Activity waits for a key instead of sharing ⌘6.
+        #expect(store.combo(for: .showActivity) == nil)
+        #expect(ShortcutConflictChecker.allConflicts(in: store.bindings).isEmpty)
+        // Everything else keeps its default.
+        #expect(store.combo(for: .showMirror) == KeyCombo(KeyCode.digits[4], .command))
+        // Loading alone writes nothing.
+        let bindings = try #require(try storedJSON(defaults)?["bindings"] as? [String: Any])
+        #expect(bindings.count == 3)
+    }
+
+    /// Activity only waits for ⌘6: it takes the key as soon as it is free, and nothing about the wait is saved.
+    @Test func aDefaultThatYieldedComesBackWhenItsKeyIsFree() throws {
+        let (defaults, name) = makeDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        let cmd6 = KeyCombo(KeyCode.digits[5], .command)
+        defaults.set(Data(#"{"version":1,"bindings":{"action.mount":{"keyCode":\#(cmd6.keyCode),"modifiers":\#(cmd6.modifiers.rawValue)}}}"#.utf8),
+                     forKey: ShortcutStore.defaultsKey)
+        let store = ShortcutStore(defaults: defaults)
+        #expect(store.combo(for: .showActivity) == nil)
+        #expect(!store.isCustomized(.showActivity), "the user never touched it")
+
+        // An unrelated change must not save the wait as the user's choice.
+        store.unassign(.toggleCamera)
+        let saved = try #require(try storedJSON(defaults)?["bindings"] as? [String: Any])
+        #expect(saved["nav.activity"] == nil)
+
+        store.reset(action: .toggleMount)
+        #expect(store.combo(for: .showActivity) == cmd6)
+        #expect(ShortcutStore(defaults: defaults).combo(for: .showActivity) == cmd6)
+    }
+
+    /// "Restore default" on a key someone else holds: the row can say who, and take the key back.
+    @Test func aWaitingDefaultSaysWhoHoldsItsKey() throws {
+        let (defaults, name) = makeDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        let cmd1 = KeyCombo(KeyCode.digits[0], .command)
+        let store = ShortcutStore(defaults: defaults)
+        #expect(store.waitingDefault(for: .showHome) == nil, "it has its key")
+        #expect(store.reassign(cmd1, to: .toggleMount) == .saved)
+        #expect(store.waitingDefault(for: .showHome) == nil, "cleared on purpose, so it is not waiting")
+
+        store.reset(action: .showHome)
+        #expect(store.combo(for: .showHome) == nil)
+        #expect(store.waitingDefault(for: .showHome) == ShortcutStore.WaitingDefault(combo: cmd1, holders: [.toggleMount]))
+
+        // Clearing a waiting shortcut is a choice: it stays clear when the key is free again.
+        store.unassign(.showHome)
+        store.reset(action: .toggleMount)
+        #expect(store.combo(for: .showHome) == nil)
+        #expect(store.waitingDefault(for: .showHome) == nil)
+
+        // Taking the key back restores the plain default.
+        #expect(store.assign(cmd1, to: .toggleMount) == .saved)
+        store.reset(action: .showHome)
+        #expect(store.reassign(cmd1, to: .showHome) == .saved)
+        #expect(store.combo(for: .showHome) == cmd1)
+        #expect(!store.isCustomized(.showHome))
+        #expect(store.combo(for: .toggleMount) == nil)
+    }
+
+    /// Keys that followed the old pill (Activity, Mirror, Settings on ⌘5 to ⌘7) follow the new one.
+    @Test func keysInTheOldPillOrderMoveToTheNewOrder() {
+        func load(_ mirror: UInt32) -> ShortcutStore {
+            let (defaults, name) = makeDefaults()
+            defer { UserDefaults().removePersistentDomain(forName: name) }
+            let cmd = ShortcutModifiers.command.rawValue
+            defaults.set(Data("""
+            {"version":1,"bindings":{
+              "nav.activity":{"keyCode":\(KeyCode.digits[4]),"modifiers":\(cmd)},
+              "nav.mirror":{"keyCode":\(mirror),"modifiers":\(cmd)},
+              "nav.settings":{"keyCode":\(KeyCode.digits[6]),"modifiers":\(cmd)}
+            }}
+            """.utf8), forKey: ShortcutStore.defaultsKey)
+            return ShortcutStore(defaults: defaults)
+        }
+        let old = load(KeyCode.digits[5])
+        #expect(old.combo(for: .showMirror) == KeyCombo(KeyCode.digits[4], .command))
+        #expect(old.combo(for: .showActivity) == KeyCombo(KeyCode.digits[5], .command))
+        // Any other list is the user's own and stays.
+        let own = load(KeyCode.digits[8])
+        #expect(own.combo(for: .showMirror) == KeyCombo(KeyCode.digits[8], .command))
+        #expect(own.combo(for: .showActivity) == KeyCombo(KeyCode.digits[4], .command))
+    }
+
+    @Test func aCustomActivityKeyIsKept() {
+        let (defaults, name) = makeDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        let raw = #"{"version":1,"bindings":{"nav.activity":{"keyCode":40,"modifiers":768}}}"#
+        defaults.set(Data(raw.utf8), forKey: ShortcutStore.defaultsKey)
+        #expect(ShortcutStore(defaults: defaults).combo(for: .showActivity) == KeyCombo(KeyCode.k, [.command, .shift]))
     }
 
     @Test func corruptDataFallsBackToDefaults() {

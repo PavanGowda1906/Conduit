@@ -35,18 +35,18 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, 28)
                 .padding(.top, 20)
-                .padding(.bottom, PixelLayout.floatingNavClearance)
+                .padding(.bottom, 28)
             }
             // Focus Search (⌘F) jumps to the shortcut editor's search field.
             .onReceive(env.commands.requests) { request in
-                guard request == .focusSearch else { return }
+                guard request == .focusSearch(.settings) else { return }
                 withAnimation(PixelMotion.defaultSpatial) {
                     proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
                 }
             }
             .onAppear {
-                // A ⌘F that opened the Workspace (A2); the shortcut search takes the focus itself.
-                guard env.commands.hasPendingFocusSearch else { return }
+                // A ⌘F asked for before this view existed (A2); the shortcut search takes the focus itself.
+                guard env.commands.hasPendingFocusSearch(in: .settings) else { return }
                 DispatchQueue.main.async {
                     proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
                 }

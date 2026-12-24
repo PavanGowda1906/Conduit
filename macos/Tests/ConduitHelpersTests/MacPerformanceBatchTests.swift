@@ -444,14 +444,16 @@ import Testing
         #expect(nav.currentSection == .files)
     }
 
-    @Test func focusSearchIsKeptUntilAFieldTakesIt() {
+    @Test func focusSearchIsKeptUntilTheRightFieldTakesIt() {
         var nav = WorkspaceNavigation<Section>(initial: .apps)
-        let none = nav.takeFocusSearch()
-        #expect(!none)
-        nav.requestFocusSearch()
-        #expect(nav.pendingFocusSearch)
-        let taken = nav.takeFocusSearch()
-        let twice = nav.takeFocusSearch()
+        #expect(nav.pendingFocusSearch == nil)
+        nav.requestFocusSearch(in: .settings)
+        #expect(nav.pendingFocusSearch == .settings)
+        // Both windows may be open: the Workspace's field must not take Settings' request.
+        let wrong = nav.takeFocusSearch(in: .workspace)
+        let taken = nav.takeFocusSearch(in: .settings)
+        let twice = nav.takeFocusSearch(in: .settings)
+        #expect(!wrong)
         #expect(taken)
         #expect(!twice)
     }

@@ -66,12 +66,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         autoConnect: autoConnect
     )
     private lazy var workspaceController = WorkspaceWindowController(environment: environment)
+    private lazy var settingsController = SettingsWindowController(environment: environment)
     private lazy var pcModeTiling = PcModeTilingController(pcMode: pcMode)
     private lazy var pcModeTaskbar = PcModeTaskbarController(environment: environment, tiling: pcModeTiling)
     private lazy var phoneActions = PhoneQuickActions(environment: environment)
     private lazy var shortcuts = ShortcutCoordinator(
         environment: environment,
         workspace: { [unowned self] in self.workspaceController },
+        settings: { [unowned self] in self.settingsController },
         taskbar: pcModeTaskbar,
         phone: phoneActions
     )
@@ -384,8 +386,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.pcModeTiling.windowsChanged(windows, pollStartedAt: startedAt)
             self.pcModeTaskbar.windowsPolled()
         }
-        // Quick Settings' Settings button opens the Conduit Workspace.
-        pcModeTaskbar.onOpenSettings = { [weak self] in self?.workspaceController.show() }
+        // Quick Settings' Settings button opens the Settings window.
+        pcModeTaskbar.onOpenSettings = { [weak self] in self?.settingsController.show() }
+        environment.commands.openSettings = { [weak self] in self?.settingsController.show() }
         updateStatusTitle()
         connectIfPaired()
         autoConnect.start()
@@ -497,7 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // Every App Navigation and Actions & Toggles shortcut is a menu item, so its key
         // equivalent follows ShortcutStore live (ShortcutCoordinator.bind).
         mainMenu.addItem(shortcutMenu("Go", [
-            [.showHome, .showFiles, .showApps, .showAlerts, .showActivity, .showMirror, .showSettings],
+            WorkspaceSection.allCases.map(\.shortcutAction),
             [.focusSearch, .refreshView],
             [.toggleWorkspace],
         ]))

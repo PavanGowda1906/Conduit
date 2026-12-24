@@ -112,7 +112,7 @@ struct AppsView: View {
                 .frame(width: 0, height: 0)
         }
         .onReceive(env.commands.requests) { request in
-            if request == .focusSearch, env.commands.takePendingFocusSearch() { searchFocused = true }
+            if request == .focusSearch(.workspace), env.commands.takePendingFocusSearch(in: .workspace) { searchFocused = true }
         }
         .onChange(of: searchText) { searchTextChanged($0) }
         .confirmationDialog(
@@ -132,7 +132,7 @@ struct AppsView: View {
                 searchText = env.commands.appSearchText
                 appliedQuery = searchText
             }
-            if env.commands.takePendingFocusSearch() { focusSearchSoon() }
+            if env.commands.takePendingFocusSearch(in: .workspace) { focusSearchSoon() }
             if (env.appCatalog.apps.isEmpty || !env.appCatalog.includesSystemApps), env.tunnel.state == .active,
                !env.appCatalog.isLoading {
                 env.appCatalog.refresh(device: env.tunnel.deviceModel)
@@ -440,19 +440,21 @@ struct AppsView: View {
 
     @ViewBuilder
     private func moreMenu(_ app: AppInfo) -> some View {
-        // The bridged AppKit menu button drops styling on its label, so the circle sits outside it.
         Menu {
             appActions(app)
         } label: {
+            // The circle belongs to the label: only the label takes clicks.
             PixelIcon("more_vert", size: 18)
                 .foregroundStyle(palette.onSurface)
+                .frame(width: 30, height: 30)
+                .background(palette.surfaceContainerHigh, in: Circle())
+                .contentShape(Circle())
         }
-        .menuStyle(.borderlessButton)
+        // Not `.borderlessButton`: that one flattens the label and cuts off the icon font.
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .frame(width: 30, height: 30)
-        .background(palette.surfaceContainerHigh, in: Circle())
-        .contentShape(Circle())
         .help("App Info, Uninstall")
         .accessibilityLabel("More actions for \(app.label)")
     }

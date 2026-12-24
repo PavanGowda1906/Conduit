@@ -61,23 +61,24 @@ public enum PixelHaptics {
 
 // MARK: - Display refresh, Reduce Motion & window visibility
 
-/// Tracks the Workspace window's live screen refresh rate, the system Reduce Motion setting,
+/// Tracks one window's live screen refresh rate, the system Reduce Motion setting,
 /// and whether the window is actually on screen. Continuous animations pause when it is not.
 @MainActor
 public final class DisplayRefreshObserver: ObservableObject {
     public static let shared = DisplayRefreshObserver()
 
-    /// `NSScreen.maximumFramesPerSecond` of the screen hosting the Workspace window.
+    /// `NSScreen.maximumFramesPerSecond` of the screen hosting the window.
     @Published public private(set) var maximumFramesPerSecond: Int
     @Published public private(set) var reduceMotion: Bool
-    /// False when the Workspace is closed to menu-bar mode, miniaturized, or fully occluded.
+    /// False when the window is closed, miniaturized, or fully occluded.
     @Published public private(set) var isWindowVisible: Bool = false
 
     private weak var window: NSWindow?
     private var windowObservers: [NSObjectProtocol] = []
     private var globalObservers: [NSObjectProtocol] = []
 
-    private init() {
+    /// `shared` follows the Workspace window; any other window makes its own.
+    init() {
         maximumFramesPerSecond = MotionMath.sanitizedFramesPerSecond(NSScreen.main?.maximumFramesPerSecond ?? 0)
         reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
