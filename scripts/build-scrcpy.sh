@@ -17,6 +17,9 @@
 # `cmd display power-off 0` stops display 0's composition on Android 16. The app checks the
 # client binary for the patch's log string before sending either signal.
 #
+# A fifth patch (scrcpy-double-click.patch) logs one line for a double click on the picture, so
+# the app can switch the phone's panel where vivo's launcher would lock the phone.
+#
 # Supply chain (F-30): the source is pinned to a commit, checked after every clone and on
 # reuse, and the scrcpy-server jar must match a pinned SHA-256 (the upstream release asset for
 # the same version). A Homebrew jar is used only when its hash matches; otherwise the release
@@ -36,6 +39,7 @@ PATCHES=(
   "$ROOT/scripts/scrcpy-screen-power.patch"
   "$ROOT/scripts/scrcpy-camera-record-clock.patch"
   "$ROOT/scripts/scrcpy-tunnel-backlog.patch"
+  "$ROOT/scripts/scrcpy-double-click.patch"
 )
 # Label only; the commit below is what is built. Peeled commit of the annotated tag, from
 # `git ls-remote https://github.com/Genymobile/scrcpy 'refs/tags/v5.0.1^{}'`.

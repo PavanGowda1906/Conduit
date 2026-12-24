@@ -101,6 +101,25 @@ class ScrcpyBuild(unittest.TestCase):
         self.assertIn("__attribute__((constructor))", added)
         self.assertIn("SC_EVENT_ROTATE", added)
 
+    def test_double_click_patch_only_reports(self):
+        patch = read("scripts", "scrcpy-double-click.patch")
+        added = [l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++")]
+        removed = [l for l in patch.splitlines() if l.startswith("-") and not l.startswith("---")]
+        self.assertEqual(removed, [], "the click itself must still reach the phone")
+        code = " ".join(" ".join(l.split("//")[0] for l in added).split())
+        # A pipe is fully buffered: without the flush the app hears of it when scrcpy ends.
+        self.assertIn('LOGI("Conduit: double click"); fflush(stdout);', code)
+        # Not a drag, a long press, a simulated finger or a captured mouse.
+        for condition in ("event->button == SDL_BUTTON_LEFT && event->clicks == 2",
+                          "event->timestamp - press.timestamp < SDL_MS_TO_NS(300)",
+                          "SDL_fabsf(event->x - press.x) < 8 && SDL_fabsf(event->y - press.y) < 8",
+                          "!use_finger && !im->mp->relative_mode"):
+            self.assertIn(condition, code)
+        self.assertFalse([l for l in added if "return" in l and not l.lstrip().startswith("//")])
+        self.assertIn('"$ROOT/scripts/scrcpy-double-click.patch"', read("scripts", "build-scrcpy.sh"))
+        self.assertIn('doubleClickMarker = "Conduit: double click"',
+                      read("macos", "Conduit", "Helpers", "DoubleTap.swift"))
+
     def test_missing_build_tools_remove_a_stale_helper(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "scripts"))

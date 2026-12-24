@@ -240,6 +240,85 @@ public enum PhoneShellCommand {
     /// KEYCODE_WAKEUP: wakes a sleeping phone (to its lock screen); nothing happens on one that is awake.
     public static let wakeUp: [String] = ["input", "keyevent", "224"]
 
+    // MARK: Double-tap (vivo)
+
+    /// 1: a double-tap on the home screen puts the phone to sleep. The launcher obeys a shell write
+    /// at once. Other brands do not have it (`null`).
+    private static let doubleTapSetting = "vivo_dblclick_to_off_screen"
+    /// Holds the process id of the watcher that owns the setting; gone after a restart.
+    public static let doubleTapOwnerProperty = "debug.conduit.tap"
+
+    /// The phone's serial number, then the setting.
+    public static let readDoubleTap: [String] = ["getprop ro.serialno; settings get system \(doubleTapSetting)"]
+
+    /// Switches the setting off, prints `HELD`, then prints `TAP2` for a double-tap on the home
+    /// screen and `WAKE` for one on the dark glass, until its input closes. Then it switches the
+    /// setting back on, unless a newer watcher owns it. That also happens when the link or the Mac
+    /// is gone: adbd closes the input and sends SIGHUP, which is ignored so the last step still
+    /// runs. `HELD` is written by a child, because writing to a lost link kills the writer; and only
+    /// SIGKILL ends a `getevent` that is still being started (mksh loses a SIGTERM then).
+    ///
+    /// The touches never leave the phone: `getevent` is read there and only those two words are sent.
+    /// Whether home is in front is asked there too, when the first tap lands and again after the
+    /// second: two quick taps can close an app or open one. The Mac would ask too late to tell.
+    public static func holdDoubleTap(serialNo: String) throws -> [String] {
+        let reader = "{ getevent -lt $D & G=$!; (read x <&3; kill -9 $G) >/dev/null 2>&1 & R=$!; wait $G; kill -9 $R; } 2>/dev/null"
+        let judge = "while read w; do case $w in DOWN) H=; at_home </dev/null && H=1;; "
+            + "TAP2) [ \"$H\" ] && still_home </dev/null && echo TAP2; H=;; WAKE) echo WAKE;; esac; done"
+        return [try onlyOn(serialNo) + homeChecks + "trap '' HUP; exec 3<&0; K=\(doubleTapSetting); O=\(doubleTapOwnerProperty); "
+            + "setprop $O $$; settings put system $K 0; "
+            + "[ \"$(settings get system $K)\" = 0 ] || { echo 'Error: the setting did not change'; exit 0; }; (echo HELD); "
+            + "D=$(getevent -pl 2>/dev/null | awk '/^add device/{d=$4} /name:/&&/\"vivo_ts\"/{print d}'); "
+            + "if [ -n \"$D\" ]; then \(reader) | awk '\(tapFilter)' | \(judge); else read x <&3; fi; "
+            + "if [ \"$(getprop $O)\" = $$ ]; then settings put system $K 1; setprop $O ''; fi; exit 0"]
+    }
+
+    /// `getevent -lt` lines in; out: `DOWN` when a finger lands that may begin a double-tap, `TAP2`
+    /// when its second tap lifts, `WAKE`. Timed by the kernel's stamps, because lines can arrive
+    /// late. An axis is only sent when it changed. x0, y0: where the finger came down; px, py: the
+    /// same for the first tap. A contact that moves, lasts, or reports beside another finger is not a
+    /// tap. Limits: 0.3 s per tap, 0.35 s between two, positions at a tenth of a pixel. Only a touch
+    /// after a 0.35 s rest can be the first: `DOWN` costs a `dumpsys`, too much for every key typed.
+    private static let tapFilter = #"""
+    function h(s,i,v){v=0;for(i=1;i<=length(s);i++)v=v*16+index("0123456789abcdef",substr(s,i,1))-1;return v}
+    function far(a,b,m){return a-b>m||b-a>m}
+    function say(w){print w;fflush()}
+    {gsub(/[\[\]]/,"")}
+    $3=="KEY_WAKEUP"&&$4=="DOWN"{say("WAKE");next}
+    $3=="ABS_MT_SLOT"{slot=h($4);if(slot){ok=0;last=0};next}
+    slot{next}
+    $3=="ABS_MT_TRACKING_ID"&&$4!="ffffffff"{t=$1;ok=1;fresh=1;first=0;second=0;next}
+    $3=="ABS_MT_TRACKING_ID"{tap=ok&&$1-t<=0.3;last=0;if(tap&&second)say("TAP2");if(tap&&first){last=$1;px=x0;py=y0};ok=0;end=$1;next}
+    $3=="ABS_MT_POSITION_X"{x=h($4)}
+    $3=="ABS_MT_POSITION_Y"{y=h($4)}
+    $3=="SYN_REPORT"&&ok{if(!fresh){if(far(x,x0,400)||far(y,y0,400))ok=0;next}
+    x0=x;y0=y;fresh=0;if(last&&t-last<=0.35&&!far(x0,px,1500)&&!far(y0,py,1500))second=1;else if(t-end>0.35){first=1;say("DOWN")}}
+    """#
+
+    /// Switches the setting back on; for a watcher that could not do it itself.
+    public static func giveBackDoubleTap(serialNo: String) throws -> [String] {
+        [try onlyOn(serialNo) + "settings put system \(doubleTapSetting) 1; "
+            + "[ \"$(settings get system \(doubleTapSetting))\" = 1 ] || echo 'Error: the setting did not change'; exit 0"]
+    }
+
+    /// Prints `HOME` if a double-click in the mirror just now was one on the home screen.
+    public static let homeInFront: [String] = [homeChecks + "at_home && still_home && echo HOME; exit 0"]
+
+    /// `at_home`: the launcher is in front, with nothing over it (the shade takes the focus).
+    /// `still_home`: also a moment later, so the tap opened nothing; the phone is awake, and the
+    /// setting is really off. With the setting on the launcher is putting the phone to sleep: leave
+    /// the panel be. vivo prints `Window{... com.bbk.launcher2.Launcher type=1 }`.
+    private static let homeChecks =
+        "at_home() { [ \"$(dumpsys window displays | grep -cE '(mCurrentFocus=Window|mFocusedApp=ActivityRecord)[{][^}]* "
+            + "com[.]android[.]launcher3/com[.]bbk[.]launcher2[.]Launcher[ }]')\" -ge 2 ]; }; "
+            + "still_home() { sleep 0.3 & W=$!; [ \"$(settings get system \(doubleTapSetting))\" = 0 ] && "
+            + "dumpsys power | grep 'mWakefulness=Awake' >/dev/null && wait $W && at_home; }; "
+
+    private static func onlyOn(_ serialNo: String) throws -> String {
+        guard FreeformSettingsPlan.isValidSerialNo(serialNo) else { throw Failure.invalidArgument("serial number") }
+        return "[ \"$(getprop ro.serialno)\" = '\(serialNo)' ] || { echo 'Error: another phone'; exit 0; }; "
+    }
+
     // MARK: Settings, volume, identity
 
     public static func getGlobal(_ setting: GlobalSetting) -> [String] {

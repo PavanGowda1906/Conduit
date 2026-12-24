@@ -65,6 +65,8 @@ final class PcModeController {
     /// restore waits for it, so it sees the journal flag a request in flight sets.
     private let screenOffQueue = SerialTaskQueue()
     private var screenOffRequest = 0
+    /// Screen Off powered the display down; only a display power command undoes that.
+    private var displayPoweredOff = false
     /// Window actions (focus, minimize, resize, launch, ...) reach the phone in click order. A new
     /// queue per session: stopping cancels the old one, so queued actions never reach a destroyed
     /// display or the next session (R-32).
@@ -83,6 +85,8 @@ final class PcModeController {
     /// as soon as it is asked for; a failed request puts it back.
     /// Shared with the Mirror shortcut (R-33): one flag, one journal.
     var isScreenOff: Bool { PhoneScreenPower.shared.isOff }
+    /// Lights the panel if the Mirror darkened it. Set by AppDelegate.
+    var lightMirrorPanel: (() -> Bool)?
     /// Largest screenshot Conduit takes from the phone (the clipboard's own cap).
     nonisolated static let maxScreenshotBytes = 16 * 1024 * 1024
 
@@ -371,6 +375,11 @@ final class PcModeController {
             completion?(nil)
             return
         }
+        // A Mirror that runs too may have darkened the panel; no display power command lights that.
+        if !on, !displayPoweredOff, lightMirrorPanel?() == true {
+            completion?(nil)
+            return
+        }
         PhoneScreenPower.shared.isOff = on
         screenOffRequest += 1
         let request = screenOffRequest
@@ -383,7 +392,13 @@ final class PcModeController {
             }
             var failure: String?
             do {
+                if on { self?.displayPoweredOff = true }
                 try await PhoneScreenPower.apply(off: on, serial: serial)
+                if !on {
+                    self?.displayPoweredOff = false
+                    // Both may have been dark: the panel can only be lit once it has power.
+                    _ = self?.lightMirrorPanel?()
+                }
             } catch {
                 failure = "\(on ? "Could not turn the phone screen off" : "Could not turn the phone screen on"): \(error.localizedDescription)"
             }
@@ -643,6 +658,7 @@ final class PcModeController {
             actionErrorShown = false
             // The session's restore turned the display back on (journal), whoever turned it off.
             PhoneScreenPower.shared.isOff = false
+            displayPoweredOff = false
             desktopReady = false
             desktopUnhealthyPolls = 0
             lastDesktopRepair = nil

@@ -219,6 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.updateWirelessScrcpy()
             self.pcMode.recoverIfNeeded()
             self.phoneActions.mirrorPanel.recoverIfNeeded()
+            self.phoneActions.doubleTap.recoverIfNeeded()
             self.camera.connectionChanged(active: active)
             self.fileBrowser.connectionChanged(active: active)
             self.transferMonitor.connectionChanged(active: active)
@@ -320,6 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self?.pairViaCode()
         }
         environment.setMirrorPanel = { [weak self] off in self?.phoneActions.setMirrorPanel(off: off) ?? false }
+        environment.pcMode.lightMirrorPanel = { [weak self] in self?.phoneActions.mirrorPanel.lightIfDark() ?? false }
         lanDiscovery.onChange = { [weak self] in self?.storeDidChange() }
         model.localNetworkDenied = { [weak self] in self?.lanDiscovery.localNetworkDenied ?? false }
         lanDiscovery.start()
@@ -330,6 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         wirelessScrcpy.onChange = { [weak self] in
             self?.pcMode.recoverIfNeeded()
             self?.phoneActions.mirrorPanel.recoverIfNeeded()
+            self?.phoneActions.doubleTap.recoverIfNeeded()
             self?.storeDidChange()
         }
         wirelessScrcpy.activityProbe = { [weak self] in self?.scrcpy.hasActiveSessions ?? false }
@@ -355,6 +358,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         scrcpy.onPanelReport = { [weak self] key, on in
             if key == .screen { self?.phoneActions.mirrorPanel.reported(on: on) }
+        }
+        scrcpy.onDoubleClick = { [weak self] key in
+            if key == .screen { self?.phoneActions.doubleTap.doubleClicked() }
         }
         phoneActions.mirrorPanel.onChange = { [weak self] in self?.storeDidChange() }
         appCatalog.onChange = { [weak self] in self?.storeDidChange() }
@@ -385,6 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         autoConnect.start()
         pcMode.recoverIfNeeded()
         phoneActions.mirrorPanel.recoverIfNeeded()
+        phoneActions.doubleTap.recoverIfNeeded()
     }
 
     /// One attach/detach pair per store, so none can keep the client after it is shut down.
@@ -445,6 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         pcModeTaskbar.tearDown()
         // Needs adb, so before scrcpy and Wireless scrcpy shut down.
         phoneActions.restoreScreenBlocking()
+        phoneActions.doubleTap.restoreBlocking()
         scrcpy.terminateAllNow()
         // Needs adb (and the bridge), so before Wireless scrcpy shuts down.
         pcMode.terminateNow()

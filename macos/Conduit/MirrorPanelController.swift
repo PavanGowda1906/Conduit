@@ -36,6 +36,15 @@ final class MirrorPanelController {
         return true
     }
 
+    /// The phone's own glass was double-tapped, so it is lit now, and is to go dark.
+    func doubleTapped() {
+        guard scrcpy.canSetPhonePanel() else { return }
+        handle(.doubleTapped)
+    }
+
+    /// Lights a panel the Mirror darkened; false when it did not.
+    func lightIfDark() -> Bool { isOff && request(off: false) }
+
     func reported(on: Bool) { handle(.reported(on: on)) }
 
     /// Called on every scrcpy change; only a real start or end does anything.

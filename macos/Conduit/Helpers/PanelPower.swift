@@ -16,6 +16,9 @@ public struct PanelPower: Equatable, Sendable {
         /// scrcpy's server said it switched the panel, whoever asked: Conduit, the launch option or
         /// scrcpy's own keys.
         case reported(on: Bool)
+        /// The phone's glass was double-tapped, which only lit glass reports. The phone may have lit
+        /// it by itself (its power button), which scrcpy does not say.
+        case doubleTapped
         case confirmationTimedOut(token: Int)
         case relit(Bool)
         case sessionStarted
@@ -51,6 +54,9 @@ public struct PanelPower: Equatable, Sendable {
     public mutating func handle(_ event: Event) -> [Effect] {
         switch event {
         case .request(let off): return request(off: off)
+        case .doubleTapped:
+            if phase == .off { phase = .on }
+            return request(off: true)
         case .reported(let on): return reported(on: on)
         case .confirmationTimedOut(let expired): return timedOut(expired)
         case .relit(let ok): return relit(ok)

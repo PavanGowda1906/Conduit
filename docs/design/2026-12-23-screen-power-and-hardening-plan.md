@@ -1,6 +1,6 @@
 # Screen power, reliability and UX polish: phased plan (2026-12-23)
 
-Status: **approved 2026-12-23. Phase 0 done (1a). Phase 1 done and verified live (1b, 1c). Phase 2 started: tests only (1d).**
+Status: **approved 2026-12-23. Phase 0 done (1a). Phase 1 done and verified live (1b, 1c). Phase 2 done and verified live (1d). Next: Phase 3.**
 
 Goal: while mirroring, a double-tap (on the phone) or double-click (on the mirror) on the home screen turns off
 only the phone's panel. The phone stays unlocked and the mirror stays live. The screen toggle works in both
@@ -83,27 +83,56 @@ New rules for Phase 1:
 Not checked live: the link dropping while the panel is dark (it relights on reconnect), and the counts are fewer than
 the 20 of 20 and 10 of 10 this plan asks for.
 
-## 1d. Phase 2, where it stopped (2026-12-23)
+## 1d. Phase 2 as built (2026-12-24)
 
-**Decided with the user:** like vivo Office Kit, the mirror takes the double-tap setting over by itself. Mirror starts:
-`vivo_dblclick_to_off_screen` goes to 0, only if it was 1. While mirroring, a double-tap on the home screen switches only
-the panel. Mirror ends, Conduit quits, or the phone reconnects after a crash: it goes back to 1. Not mirroring: unchanged.
+**Decided with the user:** like vivo Office Kit, the mirror takes the double-tap setting over by itself. While mirroring, a
+double-tap on the home screen (on the glass or in the mirror) switches only the panel. Not mirroring: unchanged.
 
-**Measured:**
-- The launcher logs nothing about double-taps, so its logs cannot tell us about one.
-- With the setting at 0 and the panel lit, `getevent -lt` on the touch screen (`vivo_ts`) shows each contact. Recorded
-  taps lasted 42-116 ms, and the two taps of a pair started 0.17-0.23 s apart. An axis is sent only when it changes.
-  `awk` exists on the phone. Lines arrived over the bridge up to 0.46 s late, so time them by the phone's own stamps.
-- **Not recorded:** the page swipes. Only taps were captured, so the swipe case in the tests is an assumption.
+**The phone holds the setting, not the Mac.** `PhoneShellCommand.holdDoubleTap` runs on the phone for as long as the mirror
+does. It writes `vivo_dblclick_to_off_screen` = 0, prints `HELD`, reports gestures, and writes 1 when its connection ends for
+any reason: mirror closed, Conduit quit or crashed, link lost. (The first design had the Mac write 1. On this phone the link
+is refused for hours at times, and the user's own setting would have stayed off that long.) The Mac keeps a record of the
+phone's serial number only for what the phone cannot repair: a killed watcher or a restart. It is written before the phone is
+touched and cleared only after the setting reads 1, so a leftover 0 is never taken for the user's choice. A setting the user
+keeps off is never touched, and other brands (`null`) are left alone.
 
-**Design in the tests** (`DoubleTapTests.swift`, behind `#if CONDUIT_PHASE2` because the code does not exist yet):
-- `PhoneShellCommand.watchGlass`: the phone filters its own touches and sends only `TAP2` or `WAKE`, never positions or keys.
-- `homeInFront`: a double-tap counts only if the launcher is still in front afterwards, so one in an app does nothing.
-- `setDoubleTapLock(on:serialNo:)`: writes only to the phone whose setting was read.
-- `GlassEvent`, `DoubleTapLock`, `ScrcpyNotice`: what each gesture does. The scrcpy patch must log `Conduit: double click`.
+**The phone also decides what counts.** Its touches never leave it; only `TAP2` and `WAKE` do.
+- Two short, still taps in one place, timed by the kernel's stamps (lines arrive up to 0.46 s late over the bridge).
+- The home screen must be in front when the first tap lands **and** 0.3 s after the second lifts. One check is not enough: two
+  quick taps on a back arrow leave an app, and two on an icon open one. The Mac would ask too late to tell. The first check
+  costs about 40 ms on the phone, so only a touch after a 0.35 s rest gets one; typing and playing do not.
+- Home in front means `mCurrentFocus` and `mFocusedApp` both name `com.bbk.launcher2.Launcher`. vivo prints
+  `Window{... Launcher type=1 }`. An open shade takes the focus, so a tap there does nothing.
+- Dark glass sends `KEY_WAKEUP` and no touches. So `WAKE` lights the panel, and `TAP2` proves the glass is lit even when
+  Conduit believes it is dark (the power button lights it and scrcpy says nothing).
 
-**Next:** review this approach, remove the `#if`, make the tests pass, wire it into `MirrorPanelController`, run the gates,
-then test live. Open: an icon or folder double-tapped on the home screen, and stopping the phone's `getevent` with the mirror.
+**In the mirror** the scrcpy patch only logs `Conduit: double click`, when the second click is released, if it was short and
+stayed put. The clicks themselves are never held back. It must flush: a pipe is fully buffered, and without that the line only
+arrived when scrcpy ended. Clicks in a Flex Display mirror are ignored; that is a screen of its own.
+
+**Found by review and fixed (a failing test first, except the PC Mode button, which has only the live check below):** the missing
+flush; `echo HELD` into a lost link killed the script before its last step (now a child writes it); mksh loses a SIGTERM sent to a child that is still starting (now SIGKILL);
+adb children of the Rust core inherited the watcher's input and kept it open (now close-on-exec); PC Mode's screen button
+did not light a panel the Mirror had darkened.
+
+**Measured on the V2437, scripts only:** 3 of 3 real double-taps reported, none from page swipes; synthetic taps through the
+real script: reported at home, nothing in an app. The setting was back in under 0.3 s after closing, and in 20 of 20 runs with
+the link cut 60 to 700 ms after the start. The checks take about 0.39 s, most of it the deliberate wait.
+
+**Live through the app (2026-12-24, Release build over the bridge, user at the phone, a recorder counting):**
+- Double-tap on the glass, repeated: 14 of 14, 7 times dark and 7 times lit, strictly alternating. Mirror live, never locked.
+- Once each, all as wanted. Double-click in the mirror: dark, then lit. Double-tap in an app, and on a back arrow that closes the
+  app: nothing. Dark, then the power button, then a double-tap: dark again. Mirror closed while dark: lit, setting back at 1, and
+  vivo's own double-tap locks the phone again. Conduit quit while dark: lit, setting back at 1.
+- PC Mode's Screen Off: off and on alone, and it lights a panel that a double-tap darkened in a Mirror running beside it.
+- No new watchdog record.
+- Not tested: the full 20 of 20, folders and widgets, Flex Display, and a force-quit of Conduit (only its phone side, by
+  killing adb).
+
+**Known limits:** a double-click in the mirror that closes an app may switch the panel, because the Mac asks only after the
+click. With three-button navigation, two quick taps on Home while at home count as a double-tap. A double-tap in a home-screen folder or on a widget may darken the panel too, because the launcher is still in
+front. If the link drops and the user then turns vivo's gesture off before the phone reconnects, Conduit turns it on again.
+After the power button lit the phone, the first press of the *shortcut* is spent on "on".
 
 ## 2. Rules for every phase
 
@@ -161,12 +190,9 @@ for the mirror and PC Mode leave the screen on, from both panel-off and asleep.
 
 ### Phase 2: double-tap turns off only the panel
 
-- **On the mirror:** the scrcpy client holds back the second click when the launcher is in front and toggles the
-  panel instead, so the launcher never sees a double-tap. No phone setting needed. Single taps, drags and
-  double-taps inside apps must be unaffected.
-- **On the phone (depends on 0.3):** if the launcher's switch can be changed from the shell, turn it off only while
-  mirroring (journaled, restored on exit, quit and crash) and detect the double-tap ourselves. If it cannot, the
-  user turns it off once in the phone's settings.
+Built as described in 1d. The first idea, holding back the second click in scrcpy, was dropped: it would have delayed every
+click and done nothing for the glass.
+
 - **Fallback:** when the phone does get locked (power button, or neither route works), replace the frozen frame with
   "Phone is locked" and a Wake button.
 

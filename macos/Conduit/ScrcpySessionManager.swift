@@ -117,15 +117,16 @@ final class DisplayLineWatcher: @unchecked Sendable {
     }
 }
 
-/// Finds the server's panel on / off lines for as long as scrcpy runs; every other line is dropped.
-final class PanelLineWatcher: @unchecked Sendable {
+/// Finds the lines Conduit acts on (`ScrcpyNotice`) for as long as scrcpy runs; every other line is
+/// dropped.
+final class NoticeLineWatcher: @unchecked Sendable {
     private let lock = NSLock()
     private var scanners: [Int: ScrcpyLineScanner] = [:]
 
-    func feed(_ chunk: Data, stream: Int) -> [Bool] {
+    func feed(_ chunk: Data, stream: Int) -> [ScrcpyNotice] {
         lock.lock()
         defer { lock.unlock() }
-        return scanners[stream, default: ScrcpyLineScanner()].feed(chunk).compactMap(PanelPowerLog.parse(line:))
+        return scanners[stream, default: ScrcpyLineScanner()].feed(chunk).compactMap(ScrcpyNotice.parse(line:))
     }
 }
 
@@ -135,7 +136,7 @@ final class ScrcpyProcess: @unchecked Sendable {
     let exit = ProcessExitSignal()
     let stderrTail = OutputTail()
     let displayWatcher = DisplayLineWatcher()
-    let panelWatcher = PanelLineWatcher()
+    let noticeWatcher = NoticeLineWatcher()
 
     init(process: Process) { self.process = process }
 
@@ -167,6 +168,8 @@ final class ScrcpySessionManager {
     var onChange: (() -> Void)?
     /// scrcpy's server switched the phone's panel (`true`: on), in the order it logged it.
     var onPanelReport: ((ScrcpySessionKey, Bool) -> Void)?
+    /// The mirrored picture was double-clicked. The click itself has already gone to the phone.
+    var onDoubleClick: ((ScrcpySessionKey) -> Void)?
     /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
     /// report their own failures in the Apps tab (`AppWindowController`).
     private(set) var lastError: String?
@@ -215,6 +218,8 @@ final class ScrcpySessionManager {
         /// True when the bundled client also has `scrcpy-screen-power.patch` (SIGTTIN / SIGTTOU).
         /// Checked in the binary itself: an older client would be *stopped* by SIGTTIN.
         var supportsScreenPower: Bool = false
+        /// True when it also has `scrcpy-double-click.patch`, checked the same way.
+        var reportsDoubleClick: Bool = false
     }
 
     private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
@@ -230,9 +235,10 @@ final class ScrcpySessionManager {
     static func locateScrcpy() -> ScrcpyExecutable? {
         if let bundled = Bundle.main.url(forResource: "scrcpy-conduit", withExtension: nil),
            FileManager.default.isExecutableFile(atPath: bundled.path) {
-            let marker = Data("Screen power request ignored".utf8)
-            let screenPower = (try? Data(contentsOf: bundled, options: .mappedIfSafe))?.range(of: marker) != nil
-            return ScrcpyExecutable(path: bundled.path, supportsRuntimeRotation: true, supportsScreenPower: screenPower)
+            let binary = try? Data(contentsOf: bundled, options: .mappedIfSafe)
+            return ScrcpyExecutable(path: bundled.path, supportsRuntimeRotation: true,
+                                    supportsScreenPower: binary?.range(of: Data("Screen power request ignored".utf8)) != nil,
+                                    reportsDoubleClick: binary?.range(of: Data(ScrcpyNotice.doubleClickMarker.utf8)) != nil)
         }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
@@ -320,6 +326,9 @@ final class ScrcpySessionManager {
         return s.process.process.isRunning
     }
 
+    /// A Mirror runs whose client can switch the panel and reports double-clicks.
+    var canReplaceDoubleTap: Bool { scrcpyExecutable?.reportsDoubleClick == true && canSetPhonePanel(for: .screen) }
+
     /// The exit of the process still held under `key`; nil once it is gone.
     func exitSignal(for key: ScrcpySessionKey) -> ProcessExitSignal? { sessions[key]?.process.exit }
 
@@ -378,12 +387,15 @@ final class ScrcpySessionManager {
         do {
             proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, onDisplay: { [weak self] p, info in
                 Task { @MainActor in self?.displayReported(key, p, info) }
-            }, onPanel: { [weak self] p, on in
+            }, onNotice: { [weak self] p, notice in
                 // The main queue keeps the server's order; separate tasks would not promise it.
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let self, let s = self.sessions[key], s.process === p, !s.stopping else { return }
-                        self.onPanelReport?(key, on)
+                        switch notice {
+                        case .panel(let on): self.onPanelReport?(key, on)
+                        case .doubleClick: self.onDoubleClick?(key)
+                        }
                     }
                 }
             }, onExit: { [weak self] p in
@@ -565,7 +577,7 @@ final class ScrcpySessionManager {
         arguments: [String],
         environment: [String: String],
         onDisplay: @escaping @Sendable (ScrcpyProcess, VirtualDisplayInfo) -> Void,
-        onPanel: @escaping @Sendable (ScrcpyProcess, Bool) -> Void,
+        onNotice: @escaping @Sendable (ScrcpyProcess, ScrcpyNotice) -> Void,
         onExit: @escaping @Sendable (ScrcpyProcess) -> Void
     ) async throws -> ScrcpyProcess {
         try await Task.detached(priority: .userInitiated) {
@@ -585,7 +597,7 @@ final class ScrcpySessionManager {
                 if chunk.isEmpty {
                     fh.readabilityHandler = nil
                 } else {
-                    handle.panelWatcher.feed(chunk, stream: 1).forEach { onPanel(handle, $0) }
+                    handle.noticeWatcher.feed(chunk, stream: 1).forEach { onNotice(handle, $0) }
                     if let info = watcher.feed(chunk, stream: 1) { onDisplay(handle, info) }
                 }
             }
@@ -595,7 +607,7 @@ final class ScrcpySessionManager {
                     fh.readabilityHandler = nil
                 } else {
                     tail.append(chunk)
-                    handle.panelWatcher.feed(chunk, stream: 2).forEach { onPanel(handle, $0) }
+                    handle.noticeWatcher.feed(chunk, stream: 2).forEach { onNotice(handle, $0) }
                     if let info = watcher.feed(chunk, stream: 2) { onDisplay(handle, info) }
                 }
             }

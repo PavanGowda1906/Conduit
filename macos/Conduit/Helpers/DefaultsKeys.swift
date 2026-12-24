@@ -28,6 +28,9 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     // Mirror
     /// A mirror left the phone's panel dark and it has not been lit again yet (crash, lost link).
     case mirrorPanelDark = "conduit.mirror.panelDark"
+    /// Serial numbers of phones whose double-tap setting the Mirror switched off and has not yet
+    /// confirmed back on (`DoubleTapTakeover`).
+    case mirrorDoubleTapHeld = "conduit.mirror.doubleTapHeld"
     // PC Mode
     case pcModeOptions = "conduit.pcMode.options"
     case pcModeAutoTile = "conduit.pcMode.autoTile"

@@ -130,6 +130,19 @@ import Testing
         #expect(run(&p, .relit(true)) == [.rememberDark, .signal(on: false), .awaitConfirmation(token: 1)])
     }
 
+    // The user woke the phone with its power button, which scrcpy does not report. A double-tap then
+    // proves the glass is lit: it goes dark again instead of being taken for "already off".
+    @Test func aDoubleTapOnLitGlassDarkensItWhateverWasBelieved() {
+        var p = darkPanel()
+        #expect(run(&p, .doubleTapped) == [.rememberDark, .signal(on: false), .awaitConfirmation(token: 1)])
+        #expect(run(&p, .reported(on: false)) == [.announce(.turnedOff)])
+        var lit = PanelPower()
+        #expect(run(&lit, .doubleTapped) == [.rememberDark, .signal(on: false), .awaitConfirmation(token: 1)])
+        // Already on its way: nothing more to do.
+        #expect(run(&lit, .doubleTapped).isEmpty)
+        #expect(lit.phase == .turningOff && lit.isOff)
+    }
+
     @Test func parsesOnlyTheServersPanelLines() {
         #expect(PanelPowerLog.parse(line: "[server] INFO: Device display turned off") == false)
         #expect(PanelPowerLog.parse(line: "[server] INFO: Device display turned on") == true)

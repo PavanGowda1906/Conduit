@@ -26,6 +26,8 @@ final class PhoneQuickActions {
     private var screenOffWithMirror = false
     /// The panel while the Mirror runs, switched through scrcpy itself.
     let mirrorPanel: MirrorPanelController
+    /// A double-tap on the home screen while the Mirror runs switches that panel.
+    let doubleTap: MirrorDoubleTap
 
     /// Largest screenshot taken (the clipboard's own cap).
     private static let maxScreenshotBytes = 16 * 1024 * 1024
@@ -33,6 +35,7 @@ final class PhoneQuickActions {
     init(environment: AppEnvironment) {
         self.environment = environment
         mirrorPanel = MirrorPanelController(scrcpy: environment.scrcpy)
+        doubleTap = MirrorDoubleTap(scrcpy: environment.scrcpy, panel: mirrorPanel)
         mirrorPanel.announce = { [weak self] in self?.announce($0) }
     }
 
@@ -116,6 +119,7 @@ final class PhoneQuickActions {
     /// The Mirror session started or ended: a screen that is dark or asleep when it ends comes back on.
     func mirrorSessionChanged(running: Bool) {
         mirrorPanel.sessionChanged(running: running)
+        doubleTap.sessionChanged()
         guard !running, isScreenOff, screenOffWithMirror else { return }
         isScreenOff = false
         screenOffWithMirror = false
