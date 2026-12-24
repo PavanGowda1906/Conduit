@@ -23,3 +23,11 @@ scripts/probes/results/
 # Python bytecode from scripts/tests
 __pycache__/
 *.pyc
+
+# Linux workspace build output
+/linux/target/
+/linux/target-perf/
+# cargo vendor output (linux/scripts/vendor-crates.sh --extract)
+/vendor/
+/LICENSE.dependencies
+/cargo-vendor.txt

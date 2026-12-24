@@ -2,7 +2,8 @@
 
 Conduit is a local-first continuity suite for a Mac and an Android phone: a macOS menu-bar app plus an Android
 companion. It brings the phone's notifications, clipboard, files, screen, apps and camera to the Mac, and adds
-developer-grade ADB utilities underneath.
+developer-grade ADB utilities underneath. A Linux desktop app (GTK4 + libadwaita, preview) uses the same companion
+and Rust core; see [Linux](#linux).
 
 - **No accounts, no telemetry, no servers.** Everything runs between your own Mac and phone, over USB
   (`adb forward`) or an encrypted, paired Wi-Fi link.
@@ -47,7 +48,10 @@ Prebuilt builds are on the [Releases](../../releases) page:
   signature is ad hoc, macOS may ask again for Local Network and Keychain access after you install a new version.
 - **`Conduit-Companion-<version>.apk`**: the Android companion (Android 10 or later). Install it with
   `adb -s <serial> install -r Conduit-Companion-<version>.apk`, or open it on the phone.
-- **`SHA256SUMS.txt`**: checksums for both files.
+- **`Conduit-Linux-…`** (preview, x86_64, from the first release that includes the Linux port): `.pkg.tar.zst` for
+  Arch (`sudo pacman -U <file>`), `.deb` for Ubuntu 24.04+ and Debian 13+ (`sudo apt install ./<file>`), `.rpm` for
+  the current Fedora (`sudo dnf install ./<file>`). See [Linux](#linux).
+- **`SHA256SUMS.txt`**: checksums for all files.
 
 ## Repository layout
 
@@ -60,6 +64,8 @@ crates/                    Rust workspace (edition 2021)
   conduit-ffi              UniFFI bindings used by the macOS app
 macos/                     Swift 6 / SwiftUI + AppKit menu-bar app (macOS 13+); XcodeGen project.yml, SwiftPM tests
 android/                   Kotlin + Jetpack Compose companion, package com.conduit.companion (Android 10+)
+linux/                     Linux app: a separate Cargo workspace (GTK4 + libadwaita app `conduit`, adb/scrcpy/FUSE crates,
+                           packaging for Arch, Fedora, Debian); path-depends on crates/
 scripts/                   build, run and test scripts; scripts/probes for device probes (mostly passive; see each header)
 docs/                      handoff reference, performance baselines, design mock-ups
 .github/workflows/         CI and release pipelines
@@ -71,6 +77,7 @@ docs/                      handoff reference, performance baselines, design mock
 |---|---|
 | Rust | stable toolchain via [rustup](https://rustup.rs); targets `aarch64-apple-darwin` and `x86_64-apple-darwin` for the universal FFI library |
 | macOS app | Xcode with the macOS SDK, [`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), `adb` and optionally `scrcpy` on the PATH or in Homebrew |
+| Linux app | Rust stable, `pkg-config`, GTK 4 and libadwaita (1.5 or newer) development files; at run time `adb`, `scrcpy`, `wl-clipboard` (or `xclip` on X11) and `fuse3`. Per-distro packages: [`linux/README.md`](linux/README.md) |
 | Android | JDK 17 and an Android SDK with `platforms;android-35` and `build-tools;35.0.0` (`android/local.properties` holds `sdk.dir`, git-ignored). `scripts/android-env.sh` finds both on macOS |
 
 ## Build and test
@@ -133,7 +140,8 @@ Both pipelines live in `.github/workflows/` and never talk to a phone.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | **CI** (`ci.yml`) | push to `main`, every pull request, manual | **macOS job:** Rust workspace tests, `rtt_probe` example tests, FFI build, `swift test`, unsigned `xcodebuild`. **Android job:** Gradle unit tests and the debug APK |
-| **Release** (`release.yml`) | version tag `vX.Y.Z[-suffix]` (for example `v0.2.0`) whose commit is on `main`, manual | Builds the `optimized` APK and a universal Release `Conduit.app` (ad hoc, Info.plist bound), packs it into a DMG, and publishes both with `SHA256SUMS.txt` as a GitHub Release. Tags with a hyphen (`v0.2.0-beta.1`) become pre-releases. A manual run builds and uploads the artifacts without publishing a release |
+| **Linux** (`linux.yml`) | push to `main` and pull requests that touch `crates/`, the root Cargo files, `linux/` or the workflow; manual | Ubuntu 24.04 and an Arch Linux container: `bash linux/scripts/test-linux.sh --locked` (core tests, Linux workspace tests, packaging lint). The Arch job also checks the `PKGBUILD` metadata. Tests only, nothing is published |
+| **Release** (`release.yml`) | push to `main` (not for docs-only pushes or a subject with `[skip release]`), manual | Builds the `optimized` APK, a universal Release `Conduit.app` (ad hoc, Info.plist bound) in a DMG, and the Linux packages (Arch, Ubuntu/Debian, Fedora), and publishes them with `SHA256SUMS.txt` as a GitHub Release tagged with the date. A manual run on another branch builds and uploads the artifacts without publishing a release |
 
 Every action is pinned to a full commit SHA (the tag is in a trailing comment), release jobs restore no Rust or
 Gradle cache, and the Gradle wrapper checks the distribution's SHA-256. To bump an action, resolve the new tag
@@ -154,12 +162,39 @@ Limits of the CI-built artifacts:
   macOS 15 and later). Because it is signed ad hoc, macOS may ask again for Local Network and Keychain access. The patched scrcpy helper isn't bundled, so mirroring uses
   Homebrew `scrcpy`.
 
+## Linux
+
+Conduit for Linux (`linux/`, preview) is a GTK4 + libadwaita app with the same companion, protocol and privacy
+rules as the Mac app. Arch Linux (Hyprland on Wayland) is the reference system; Fedora and Debian/Ubuntu packaging
+are drafts. On Linux, alerts go to your notification server (`org.freedesktop.Notifications`, with actions and
+inline reply) or appear in the window, phone files mount through FUSE at `$XDG_RUNTIME_DIR/conduit/<device>`,
+the pairing secret lives in the Secret Service (or a `0600` file, with a warning), the tray icon appears only when a
+StatusNotifierItem host is running, and the phone camera can also be a webcam through v4l2loopback.
+
+```sh
+bash linux/scripts/test-linux.sh                 # core tests + Linux workspace tests + packaging lint
+bash linux/scripts/test-linux.sh --clippy        # also clippy -D warnings on linux/
+bash linux/scripts/run-linux.sh                  # debug build, then run `conduit`
+bash linux/scripts/run-linux.sh --release        # optimized build (use for performance numbers)
+(cd linux/packaging/arch && makepkg -si)         # Arch package conduit-git (builds the main branch)
+bash linux/scripts/probes/phone-serial.sh        # prints the one safe phone serial, or fails (exit 1 none, 2 several)
+```
+
+| Document | Contents |
+|---|---|
+| [`linux/README.md`](linux/README.md) | install per distro, phone setup, udev, FUSE, v4l2loopback, desktop integration |
+| [`docs/linux/PLAN.md`](docs/linux/PLAN.md) | architecture, crates, phases L0-L5, dependencies per distro |
+| [`docs/linux/DESIGN.md`](docs/linux/DESIGN.md) | the Linux design system (glass modes, tokens, components) |
+| [`docs/linux/TESTING.md`](docs/linux/TESTING.md) | automated gates, live checks on the phone, Fedora/Ubuntu VM steps, perf probe |
+| [`docs/linux/STATUS.md`](docs/linux/STATUS.md) | feature parity with macOS: implemented, live-verified, gaps |
+
 ## Security model
 
 - **Phone listener:** `127.0.0.1:27777` by default. It listens on all interfaces only when the user turns on
   Wireless Mode **and** the phone is paired, behind a LAN access guard and the v3 handshake.
-- **Mac listeners** (WebDAV, ADB bridge proxy) bind `127.0.0.1` only. Bonjour service: `_conduit._tcp`.
-- **Keys:** the pairing key is stored in the macOS Keychain and in the Android Keystore (AES-GCM). Unpairing wipes
+- **Mac listeners** (WebDAV, ADB bridge proxy) and the Linux ADB bridge proxy bind `127.0.0.1` only. Bonjour service: `_conduit._tcp`.
+- **Keys:** the pairing key is stored in the macOS Keychain (on Linux: the Secret Service, or a `0600` file with a
+  warning when none is running) and in the Android Keystore (AES-GCM). Unpairing wipes
   both sides and revokes the ADB bridge.
 - **Paths:** every remote path is canonicalized and jailed under `/sdcard`; deleting or renaming `/`, `/sdcard`,
   `/storage` or `/storage/emulated/0` is refused.

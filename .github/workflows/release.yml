@@ -1,5 +1,5 @@
-# Continuous delivery: every push to main builds the Android companion and the macOS app and
-# publishes both on a new GitHub Release, tagged with the date: v2026.12.08 for the first release
+# Continuous delivery: every push to main builds the Android companion, the macOS app and the Linux
+# packages (Arch, Ubuntu/Debian, Fedora) and publishes them on a new GitHub Release, tagged with the date: v2026.12.08 for the first release
 # of a day (UTC), then v2026.12.08.2, v2026.12.08.3, ... The workflow creates the tag itself.
 #
 #   - Pushes that only touch docs or Markdown don't release. Neither does a head commit whose
@@ -18,6 +18,9 @@
 #     Privacy & Security > Open Anyway), and an ad-hoc identity may make macOS ask for Local
 #     Network and Keychain access again. The patched scrcpy helper is not bundled; mirroring falls
 #     back to Homebrew scrcpy.
+#   - Linux: x86_64 packages, not signed. The .deb is built on Ubuntu 24.04, the .rpm on the current
+#     Fedora and the Arch package on the day's Arch; an older system than that may refuse them. The
+#     package version comes from linux/Cargo.toml, the release tag only names the file.
 #
 # Supply chain: every action is pinned to a full commit SHA (tag in the trailing comment), no
 # build cache is restored into a release job, only the publish job can write to the repository,
@@ -219,10 +222,139 @@ jobs:
           path: dist/*.dmg
           retention-days: 14
 
+  linux-arch:
+    name: Arch Linux package
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Build tools
+        run: pacman -Syu --noconfirm --needed git sudo
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: makepkg (this commit, with its tests)
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # makepkg refuses to run as root; the builder may only call pacman (for --syncdeps).
+          useradd --create-home builder
+          echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
+          git clone --quiet --bare "$GITHUB_WORKSPACE" /home/builder/conduit.git
+          install -Dm644 linux/packaging/arch/PKGBUILD /home/builder/pkg/PKGBUILD
+          chown -R builder: /home/builder
+          sudo -u builder --set-home env \
+            CONDUIT_GIT_URL=file:///home/builder/conduit.git CONDUIT_GIT_REF="commit=$GITHUB_SHA" \
+            bash -c 'cd ~/pkg && makepkg --syncdeps --noconfirm'
+          mkdir -p dist
+          pkg="$(find /home/builder/pkg -maxdepth 1 -name 'conduit-git-*.pkg.tar.zst' ! -name '*-debug-*')"
+          test -f "$pkg"
+          pacman -Qlp "$pkg" | grep -q ' /usr/bin/conduit$'
+          cp "$pkg" "dist/Conduit-Linux-Arch-$TAG-x86_64.pkg.tar.zst"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-arch
+          path: dist/*
+          retention-days: 14
+
+  linux-deb:
+    name: Ubuntu and Debian package
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential debhelper devscripts pkgconf libgtk-4-dev libadwaita-1-dev libfontconfig-dev \
+            libpango1.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            desktop-file-utils appstream fuse3
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - name: dpkg-buildpackage (offline from vendored crates, with its tests)
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash linux/scripts/vendor-crates.sh --extract
+          cp -r linux/packaging/debian debian
+          # -d: cargo and rustc come from rustup; Ubuntu 24.04's own are too old.
+          CARGO="$(rustup which cargo)" RUSTC="$(rustup which rustc)" dpkg-buildpackage -us -uc -b -d
+          mkdir -p dist
+          cp ../conduit_*_amd64.deb "dist/Conduit-Linux-Ubuntu-Debian-$TAG-amd64.deb"
+
+      - name: It installs and its libraries resolve
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          ! ldd /usr/bin/conduit | grep "not found"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-deb
+          path: dist/*
+          retention-days: 14
+
+  linux-rpm:
+    name: Fedora package
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: fedora:latest
+    steps:
+      - name: Build dependencies
+        run: |
+          dnf install -y git rpm-build cargo rust cargo-rpm-macros gcc python3 tar xz gtk4-devel libadwaita-devel \
+            fontconfig-devel pango-devel gstreamer1-devel gstreamer1-plugins-base-devel \
+            desktop-file-utils libappstream-glib
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: rpmbuild (offline from vendored crates, with its tests)
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          top="$RUNNER_TEMP/rpmbuild"
+          mkdir -p "$top/SOURCES" dist
+          git archive --prefix="Conduit-$GITHUB_SHA/" -o "$top/SOURCES/Conduit-$GITHUB_SHA.tar.gz" HEAD
+          bash linux/scripts/vendor-crates.sh --out "$top/SOURCES"
+          rpmbuild -bb --define "_topdir $top" --define "commit $GITHUB_SHA" linux/packaging/fedora/conduit.spec
+          rpm="$(find "$top/RPMS" -name 'conduit-0*.rpm' ! -name '*debug*')"
+          test -f "$rpm"
+          dnf install -y "$rpm"
+          ! ldd /usr/bin/conduit | grep "not found"
+          cp "$rpm" "dist/Conduit-Linux-Fedora-$TAG-x86_64.rpm"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-rpm
+          path: dist/*
+          retention-days: 14
+
   publish:
     name: GitHub Release
     if: needs.version.outputs.publish == 'true'
-    needs: [version, android, macos]
+    needs: [version, android, macos, linux-arch, linux-deb, linux-rpm]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -253,6 +385,12 @@ jobs:
             then go to System Settings > Privacy & Security and click Open Anyway. macOS may ask again for
             Local Network and Keychain access.
             Phone mirroring uses Homebrew `scrcpy` (the patched helper isn't bundled).
+          - **Conduit-Linux-Arch-*.pkg.tar.zst**: Arch, CachyOS and other Arch-based systems (preview, x86_64).
+            Install with `sudo pacman -U <file>`.
+          - **Conduit-Linux-Ubuntu-Debian-*.deb**: Ubuntu 24.04+ and Debian 13+ (preview, x86_64). Install with
+            `sudo apt install ./<file>`. PC Mode and App Windows need scrcpy 3.0 or newer.
+          - **Conduit-Linux-Fedora-*.rpm**: the current Fedora (preview, x86_64). Install with
+            `sudo dnf install ./<file>`. scrcpy comes from the COPR `zeno/scrcpy`, H.264 decoding from RPM Fusion.
           - **SHA256SUMS.txt**: checksums.
           EOF
           # Creates the tag on this exact commit. A tag made with GITHUB_TOKEN starts no other workflow.
