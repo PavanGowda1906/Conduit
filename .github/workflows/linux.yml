@@ -96,4 +96,6 @@ jobs:
       - name: PKGBUILD metadata
         run: |
           useradd --create-home builder
-          su builder -c 'cd linux/packaging/arch && makepkg --printsrcinfo' > /dev/null
+          install -Dm644 -o builder linux/packaging/arch/PKGBUILD /home/builder/pkg/PKGBUILD
+          chown builder: /home/builder/pkg
+          su builder -c 'cd ~/pkg && makepkg --printsrcinfo' > /dev/null

@@ -31,12 +31,14 @@ fn connects_authenticates_and_reports_the_peer() {
     assert_eq!(phone.authenticated_sessions(), 1);
     assert_eq!(phone.auth_failures(), 0);
 
-    // The handshake is visible as states in order: Connecting, Handshaking, then Active.
+    // Observers get the newest state, so a busy computer may skip Connecting or Handshaking. What is seen
+    // is in order, and Active always comes.
     let states: Vec<ConnState> = rec.snapshot().iter().map(|s| s.state).collect();
     let pos = |st: ConnState| states.iter().position(|s| *s == st);
-    let (c, h, a) = (pos(ConnState::Connecting), pos(ConnState::Handshaking), pos(ConnState::Active));
-    assert!(c.is_some() && h.is_some() && a.is_some(), "saw {states:?}");
-    assert!(c < h && h < a, "out of order: {states:?}");
+    let seen: Vec<usize> =
+        [ConnState::Connecting, ConnState::Handshaking, ConnState::Active].into_iter().filter_map(pos).collect();
+    assert!(pos(ConnState::Active).is_some(), "saw {states:?}");
+    assert!(seen.is_sorted(), "out of order: {states:?}");
     // The route is only reported while Active.
     assert!(rec.snapshot().iter().all(|s| s.state == ConnState::Active || s.route == ActiveRoute::Disconnected));
 

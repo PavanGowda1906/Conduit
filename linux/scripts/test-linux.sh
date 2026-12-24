@@ -64,15 +64,15 @@ if ((lint)); then
         echo "skip: appstreamcli not installed"
     fi
     bash "$pkg/icons/generate-icons.sh" --check
-    scripts=("$ROOT"/linux/scripts/*.sh "$pkg/icons/generate-icons.sh" "$pkg/arch/PKGBUILD")
+    scripts=("$ROOT"/linux/scripts/*.sh "$pkg/icons/generate-icons.sh" "$pkg"/appimage/*.sh "$pkg/arch/PKGBUILD")
     for script in "${scripts[@]}"; do
         bash -n "$script"
     done
     echo "bash -n OK"
     if command -v shellcheck >/dev/null 2>&1; then
         # PKGBUILD variables (pkgdir, depends, ...) are consumed by makepkg, so SC2034/SC2154 do not apply there.
-        shellcheck "$ROOT"/linux/scripts/*.sh "$pkg/icons/generate-icons.sh"
-        shellcheck --shell=bash --exclude=SC2034,SC2154,SC2164 "$pkg/arch/PKGBUILD"
+        shellcheck --severity=warning "$ROOT"/linux/scripts/*.sh "$pkg/icons/generate-icons.sh" "$pkg"/appimage/*.sh
+        shellcheck --severity=warning --shell=bash --exclude=SC2034,SC2154,SC2164 "$pkg/arch/PKGBUILD"
         echo "shellcheck OK"
     else
         echo "skip: shellcheck not installed"

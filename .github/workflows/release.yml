@@ -395,7 +395,7 @@ jobs:
           - { image: "ubuntu:22.04", setup: "apt-get update -q && apt-get install -yq xvfb dbus" }
           - { image: "ubuntu:24.04", setup: "apt-get update -q && apt-get install -yq xvfb dbus" }
           - { image: "ubuntu:latest", setup: "apt-get update -q && apt-get install -yq xvfb dbus" }
-          - { image: "debian:11", setup: "apt-get update -q && apt-get install -yq xvfb dbus" }
+          - { image: "debian:12", setup: "apt-get update -q && apt-get install -yq xvfb dbus" }
           - { image: "debian:stable", setup: "apt-get update -q && apt-get install -yq xvfb dbus" }
           - { image: "fedora:39", setup: "dnf install -yq xorg-x11-server-Xvfb dbus-daemon" }
           - { image: "fedora:latest", setup: "dnf install -yq xorg-x11-server-Xvfb dbus-daemon" }

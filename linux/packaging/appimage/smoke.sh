@@ -30,8 +30,9 @@ env -u WAYLAND_DISPLAY DISPLAY=:87 HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" A
     timeout 25 dbus-run-session -- "$app" >log 2>&1 || code=$?
 kill "$xvfb" 2>/dev/null || true
 cat log
-# 124: it was still running when the time was up.
-[ "$code" = 124 ] || { echo "Conduit ended by itself with $code" >&2; exit 1; }
-grep -q "client created" log || { echo "Conduit did not get as far as its connection code" >&2; exit 1; }
+# Still running when the time was up: 124, or 143 with BusyBox.
+[ "$code" = 124 ] || [ "$code" = 143 ] || { echo "Conduit ended by itself with $code" >&2; exit 1; }
+# Logged while the window is made. Nothing is paired here, so there is no connection to wait for.
+grep -q "design fonts: 5 bundled" log || { echo "Conduit did not get as far as its window" >&2; exit 1; }
 if grep -qi "panicked" log; then exit 1; fi
 echo "OK"
