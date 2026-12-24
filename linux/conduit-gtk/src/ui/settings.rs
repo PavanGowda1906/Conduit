@@ -2498,6 +2498,25 @@ fn set_autostart(on: bool) -> std::io::Result<()> {
     std::fs::write(&path, autostart_entry(exe))
 }
 
+/// Every release of the AppImage has another file name. Started from a newer one, "Start at login" follows it.
+/// An entry of an installed Conduit stays as it is.
+pub fn refresh_autostart() {
+    let Some(file) = appimage_file(std::env::var_os("APPIMAGE")) else { return };
+    let Some(path) = autostart_path(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME")) else { return };
+    let Ok(old) = std::fs::read_to_string(&path) else { return };
+    if !file.to_str().is_some_and(|f| follows_appimage(&old, f)) {
+        return;
+    }
+    if let Err(e) = set_autostart(true) {
+        log::warn!("autostart not updated: {:?}", e.kind());
+    }
+}
+
+/// Whether this autostart entry starts another AppImage than `file`.
+fn follows_appimage(entry: &str, file: &str) -> bool {
+    entry != autostart_entry(file) && entry.lines().any(|l| l.starts_with("Exec=") && l.contains(".AppImage"))
+}
+
 // ---- Local tools ------------------------------------------------------------------------------------
 
 fn tools_panel(ctx: &Ctx) -> gtk::Widget {
@@ -3199,6 +3218,10 @@ mod tests {
         assert_eq!(desktop_exec_quote("/opt/my apps/conduit"), "\"/opt/my apps/conduit\"");
         assert_eq!(desktop_exec_quote("/a$b"), "\"/a\\$b\"");
         assert!(autostart_entry("/usr/bin/conduit").contains("Exec=/usr/bin/conduit --hidden\n"));
+        let (old, new) = ("/home/a/Conduit-1.AppImage", "/home/a/Conduit-2.AppImage");
+        assert!(follows_appimage(&autostart_entry(old), new));
+        assert!(!follows_appimage(&autostart_entry(new), new), "already right");
+        assert!(!follows_appimage(&autostart_entry("/usr/bin/conduit"), new), "the installed one stays");
     }
 
     #[test]

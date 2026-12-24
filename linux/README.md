@@ -117,8 +117,8 @@ Ubuntu 24.04's `rustc` (1.75) and Debian 13's (1.85) are older than 1.89. Use on
 non-archive build you can set `CONDUIT_ALLOW_NETWORK=1` to let cargo download crates. `debian/copyright` has one
 stanza per vendored crate.
 
-Ubuntu 24.04 ships scrcpy 1.25. Mirroring works with it, but App Windows and PC Mode need scrcpy 3.0 or newer, so
-install a newer scrcpy from upstream. libadwaita 1.5 (Ubuntu 24.04) is the oldest supported version.
+Ubuntu 24.04 ships scrcpy 1.25, which is too old for Mirror, Camera, App Windows and PC Mode: use the AppImage, or
+install a newer scrcpy from upstream and set its path in Settings. libadwaita 1.5 (Ubuntu 24.04) is the oldest supported version.
 
 ### Flatpak (experimental, not supported)
 
@@ -222,7 +222,9 @@ Conduit says so. The tray icon uses StatusNotifierItem and appears only when a t
 The Hyprland and Sway entries are the only setup these desktops need. Without them, Conduit still runs as a
 window, and alerts appear inside it.
 
-Clipboard sync uses `wl-clipboard` (`wl-paste --watch`, `wl-copy`) on Wayland and `xclip` on X11.
+Clipboard sync uses `wl-clipboard` (`wl-paste --watch`, `wl-copy`) on Wayland and `xclip` on X11. GNOME on Wayland
+doesn't let apps watch the clipboard, so there text copied on the computer isn't sent to the phone by itself; text
+from the phone still arrives.
 
 ## Mouse, games and controllers
 

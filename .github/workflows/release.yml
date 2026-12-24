@@ -291,10 +291,14 @@ jobs:
       - name: dpkg-buildpackage (offline from vendored crates, with its tests)
         env:
           TAG: ${{ needs.version.outputs.tag }}
+          CODE: ${{ needs.version.outputs.code }}
         run: |
           set -euo pipefail
           bash linux/scripts/vendor-crates.sh --extract
           cp -r linux/packaging/debian debian
+          # A newer release has to be a newer version for apt.
+          sed -i "1s/(\([^)]*\))/(\1+r$CODE)/" debian/changelog
+          head -n 1 debian/changelog
           # -d: cargo and rustc come from rustup; Ubuntu 24.04's own are too old.
           CARGO="$(rustup which cargo)" RUSTC="$(rustup which rustc)" dpkg-buildpackage -us -uc -b -d
           mkdir -p dist
@@ -333,6 +337,7 @@ jobs:
       - name: rpmbuild (offline from vendored crates, with its tests)
         env:
           TAG: ${{ needs.version.outputs.tag }}
+          CODE: ${{ needs.version.outputs.code }}
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -340,7 +345,8 @@ jobs:
           mkdir -p "$top/SOURCES" dist
           git archive --prefix="Conduit-$GITHUB_SHA/" -o "$top/SOURCES/Conduit-$GITHUB_SHA.tar.gz" HEAD
           bash linux/scripts/vendor-crates.sh --out "$top/SOURCES"
-          rpmbuild -bb --define "_topdir $top" --define "commit $GITHUB_SHA" linux/packaging/fedora/conduit.spec
+          rpmbuild -bb --define "_topdir $top" --define "commit $GITHUB_SHA" \
+            --define "release_code $CODE" linux/packaging/fedora/conduit.spec
           rpm="$(find "$top/RPMS" -name 'conduit-0*.rpm' ! -name '*debug*')"
           test -f "$rpm"
           dnf install -y "$rpm"
@@ -455,14 +461,19 @@ jobs:
             Local Network and Keychain access.
             Phone mirroring uses Homebrew `scrcpy` (the patched helper isn't bundled).
           - **Conduit-Linux-*-x86_64.AppImage**: any 64-bit (x86_64) Linux, old or new (preview). Nothing to install:
-            `chmod +x <file>`, then start it. adb and scrcpy are inside.
+            `chmod +x <file>`, then start it. adb and scrcpy are inside. If the phone doesn't appear over USB, install
+            your system's adb USB rules (Ubuntu, Debian: `android-sdk-platform-tools-common`; Fedora: `android-tools`).
           - **Conduit-Linux-Arch-*.pkg.tar.zst**: Arch, CachyOS and other Arch-based systems (preview, x86_64).
             Install with `sudo pacman -U <file>`.
           - **Conduit-Linux-Ubuntu-Debian-*.deb**: Ubuntu 24.04+ and Debian 13+ (preview, x86_64). Install with
-            `sudo apt install ./<file>`. PC Mode and App Windows need scrcpy 3.0 or newer.
+            `sudo apt install ./<file>`. Ubuntu 24.04's scrcpy (1.25) is too old for Mirror, Camera, App Windows and
+            PC Mode: use the AppImage there.
           - **Conduit-Linux-Fedora-*.rpm**: the current Fedora (preview, x86_64). Install with
             `sudo dnf install ./<file>`. scrcpy comes from the COPR `zeno/scrcpy`, H.264 decoding from RPM Fusion.
           - **SHA256SUMS.txt**: checksums.
+
+          Known limit on Linux: on GNOME with Wayland, text copied on the computer isn't sent to the phone by itself
+          (GNOME doesn't let apps watch the clipboard).
           EOF
           # Creates the tag on this exact commit. A tag made with GITHUB_TOKEN starts no other workflow.
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \

@@ -165,6 +165,7 @@ fn startup(app: &adw::Application) {
     // A small JSON file read once, before any window exists.
     let settings = Rc::new(RefCell::new(Settings::load()));
     let state = AppState::new();
+    hub.spawn_blocking(ui::settings::refresh_autostart, |()| {});
     let toasts = Toasts::new(app, Rc::clone(&hub), Rc::clone(&settings));
     let ctx = Ctx::new(app, hub, state, settings, toasts);
 

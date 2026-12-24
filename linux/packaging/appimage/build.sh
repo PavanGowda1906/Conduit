@@ -37,11 +37,15 @@ export DESKTOP=/usr/share/applications/io.conduit.Conduit.desktop
 export ICON=/usr/share/icons/hicolor/256x256/apps/io.conduit.Conduit.png
 export MAIN_BIN=conduit
 export USE_HOST_DRIVERS=1 DEPLOY_GSTREAMER=1 DEPLOY_PULSE=1
-export OUTPATH="$work/out" OUTNAME="$(basename "$out")"
-export VERSION="$(pacman -Q conduit-git | cut -d' ' -f2)"
+OUTNAME="$(basename "$out")"
+VERSION="$(pacman -Q conduit-git | cut -d' ' -f2)"
+export OUTPATH="$work/out" OUTNAME VERSION
 
 ./quick-sharun /usr/bin/conduit /usr/bin/adb /usr/bin/scrcpy /usr/bin/wl-copy /usr/bin/wl-paste /usr/bin/xclip \
     /usr/share/conduit /usr/share/scrcpy
+# quick-sharun points /usr/share at a link in /tmp, which on a shared computer may belong to someone else.
+# shellcheck disable=SC2016  # sharun expands it at start
+echo 'CONDUIT_FONT_DIR=${SHARUN_DIR}/share/conduit/fonts' >>AppDir/.env
 ./quick-sharun --make-appimage
 install -Dm755 "$OUTPATH/$OUTNAME" "$out"
 ls -lh "$out"

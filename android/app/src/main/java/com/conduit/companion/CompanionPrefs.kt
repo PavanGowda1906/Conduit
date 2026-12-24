@@ -61,13 +61,17 @@ object CompanionPrefs {
 }
 
 /**
- * The pause in `conduit_prefs`. Versions before 2026-12-22 paused for good (`connections_paused`),
- * which users took for a lost pairing: such a pause ends at the first read, once, and is never
- * written again. Anything unreadable is no pause.
+ * The pause in `conduit_prefs`. Versions before 2026-12-22 paused for good (`connections_paused`): an
+ * update never lifts such a pause by itself, it becomes [PauseState.UntilResumed] at the first read.
+ * Anything unreadable is no pause.
  */
 internal class PrefsPauseStore(private val prefs: SharedPreferences) : PauseStore {
     override fun load(): PauseState {
-        if (prefs.contains(KEY_OLD_PAUSED)) prefs.edit().remove(KEY_OLD_PAUSED).apply()
+        if (prefs.contains(KEY_OLD_PAUSED)) {
+            val paused = prefs.getBoolean(KEY_OLD_PAUSED, false)
+            prefs.edit().remove(KEY_OLD_PAUSED).apply()
+            if (paused && !prefs.contains(KEY_KIND)) save(PauseState.UntilResumed)
+        }
         return when (prefs.getInt(KEY_KIND, KIND_NONE)) {
             KIND_TIMED -> PauseState.Timed(
                 PauseAnchor(

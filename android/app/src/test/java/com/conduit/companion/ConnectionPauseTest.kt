@@ -156,15 +156,19 @@ class ConnectionPauseTest {
     }
 
     @Test
-    fun aPauseOfAnOlderVersionEndsOnceWithTheUpdate() {
+    fun aPauseOfAnOlderVersionStaysUntilResumed() {
         val phone = Phone()
         phone.values["connections_paused"] = true
         phone.values["wireless_enabled"] = true
-        assertFalse(phone.process().isPaused)
-        assertEquals("only the old pause is removed", mapOf<String, Any?>("wireless_enabled" to true), phone.values)
-        // Chosen with the new version: it stays.
-        phone.process().pauseUntilResumed()
-        assertTrue(phone.process().isPaused)
+        assertEquals(PauseState.UntilResumed, phone.process().current())
+        assertFalse("the old key is gone", "connections_paused" in phone.values)
+        assertEquals("nothing else is touched", true, phone.values["wireless_enabled"])
+        phone.process().resume()
+        assertFalse("and does not come back", phone.process().isPaused)
+
+        val running = Phone()
+        running.values["connections_paused"] = false
+        assertFalse(running.process().isPaused)
     }
 
     @Test

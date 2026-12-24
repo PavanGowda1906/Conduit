@@ -271,7 +271,9 @@ impl Scrcpy {
                 return Some(m.clone());
             }
         }
-        let m = SessionManager::with_paths(scrcpy.clone(), adb.clone(), None);
+        // The server that came with this scrcpy: in an AppImage its built-in path is not reliable.
+        let server = scrcpy.parent().and_then(|bin| bin.parent()).map(|d| d.join("share/scrcpy/scrcpy-server"));
+        let m = SessionManager::with_paths(scrcpy.clone(), adb.clone(), server.filter(|p| p.is_file()));
         self.pump(&m);
         *slot = Some((scrcpy, adb, m.clone()));
         Some(m)

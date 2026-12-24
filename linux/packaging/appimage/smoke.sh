@@ -8,6 +8,7 @@ set -eu
 app="$(readlink -f "$1")"
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
+here="$(cd "$(dirname "$0")" && pwd)"
 cd "$dir"
 
 echo "== $(. /etc/os-release && echo "$PRETTY_NAME")"
@@ -18,7 +19,11 @@ for d in squashfs-root AppDir; do
 done
 [ -n "$root" ] || { echo "nothing was extracted" >&2; exit 1; }
 "$root/bin/adb" --version | head -n 1
-"$root/bin/scrcpy" --version | head -n 1
+scrcpy="$("$root/bin/scrcpy" --version | head -n 1 | cut -d' ' -f2)"
+echo "scrcpy $scrcpy"
+# Mirror inside the app works with checked releases only; Arch may ship a newer one any day.
+grep '^const SUPPORTED' "$here/../../crates/conduit-mirror/src/install.rs" | grep -qF "\"$scrcpy\"" ||
+    { echo "scrcpy $scrcpy is not in SUPPORTED (conduit-mirror/src/install.rs): check it and add it" >&2; exit 1; }
 [ -f "$root/share/scrcpy/scrcpy-server" ] || { echo "scrcpy-server is missing" >&2; exit 1; }
 
 mkdir -m 700 run home
