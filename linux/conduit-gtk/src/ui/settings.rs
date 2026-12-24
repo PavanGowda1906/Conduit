@@ -2472,6 +2472,12 @@ pub fn autostart_entry(exe: &str) -> String {
     )
 }
 
+/// The AppImage this runs from. What it holds is mounted at another place every time, so only the file
+/// itself can be started at login.
+fn appimage_file(var: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    var.map(std::path::PathBuf::from).filter(|p| p.is_absolute() && p.is_file())
+}
+
 fn set_autostart(on: bool) -> std::io::Result<()> {
     let path = autostart_path(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no config dir"))?;
@@ -2481,7 +2487,10 @@ fn set_autostart(on: bool) -> std::io::Result<()> {
             _ => Ok(()),
         };
     }
-    let exe = std::env::current_exe()?;
+    let exe = match appimage_file(std::env::var_os("APPIMAGE")) {
+        Some(file) => file,
+        None => std::env::current_exe()?,
+    };
     let exe = exe.to_str().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "non-UTF-8 path"))?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

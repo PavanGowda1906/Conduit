@@ -48,9 +48,11 @@ Prebuilt builds are on the [Releases](../../releases) page:
   signature is ad hoc, macOS may ask again for Local Network and Keychain access after you install a new version.
 - **`Conduit-Companion-<version>.apk`**: the Android companion (Android 10 or later). Install it with
   `adb -s <serial> install -r Conduit-Companion-<version>.apk`, or open it on the phone.
-- **`Conduit-Linux-…`** (preview, x86_64, from the first release that includes the Linux port): `.pkg.tar.zst` for
-  Arch (`sudo pacman -U <file>`), `.deb` for Ubuntu 24.04+ and Debian 13+ (`sudo apt install ./<file>`), `.rpm` for
-  the current Fedora (`sudo dnf install ./<file>`). See [Linux](#linux).
+- **`Conduit-Linux-…`** (preview, x86_64, from the first release that includes the Linux port): see [Linux](#linux).
+  - `.AppImage`: any distribution, nothing to install (`chmod +x <file>`, then start it)
+  - `.pkg.tar.zst`: Arch (`sudo pacman -U <file>`)
+  - `.deb`: Ubuntu 24.04+ and Debian 13+ (`sudo apt install ./<file>`)
+  - `.rpm`: the current Fedora (`sudo dnf install ./<file>`)
 - **`SHA256SUMS.txt`**: checksums for all files.
 
 ## Repository layout

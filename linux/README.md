@@ -25,6 +25,21 @@ Ready-made x86_64 packages for Arch, Ubuntu 24.04+/Debian 13+ and the current Fe
 [Releases](https://github.com/PavanGowda1906/Conduit/releases) page, from the first release that includes the Linux
 port. The sections below build them yourself.
 
+### AppImage (any distribution)
+
+`Conduit-Linux-<version>-x86_64.AppImage` runs on any x86_64 Linux, old or new, without installing. It brings its own
+libraries, adb and scrcpy:
+
+```sh
+chmod +x Conduit-Linux-*.AppImage
+./Conduit-Linux-*.AppImage
+```
+
+Three things still come from your system: the graphics driver, the udev rules for USB (see
+[USB access for adb](#usb-access-for-adb)) and `fusermount3` for the phone files folder. The release workflow starts
+it on Ubuntu, Debian, Fedora, Arch and Alpine before publishing. `linux/packaging/appimage/build.sh` builds it, in an
+Arch Linux container.
+
 ### Arch Linux (and CachyOS, EndeavourOS, Manjaro)
 
 ```sh
@@ -238,7 +253,7 @@ Clipboard sync uses `wl-clipboard` (`wl-paste --watch`, `wl-copy`) on Wayland an
 | `linux/crates/conduit-platform` | XDG paths, settings, secrets, notifications, clipboard, LAN discovery |
 | `linux/crates/conduit-fuse` | phone files as a FUSE mount |
 | `linux/conduit-gtk` | the `conduit` GTK4 + libadwaita app |
-| `linux/packaging` | desktop entry, AppStream metadata, icons, Arch / Fedora / Debian packaging |
+| `linux/packaging` | desktop entry, AppStream metadata, icons, Arch / Fedora / Debian / AppImage packaging |
 | `linux/scripts` | `run-linux.sh`, `test-linux.sh` |
 
 ```sh
