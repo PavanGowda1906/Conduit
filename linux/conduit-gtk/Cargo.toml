@@ -1,0 +1,68 @@
+[package]
+name = "conduit-gtk"
+description = "Conduit for Linux: GTK4 + libadwaita continuity app for your own Android phone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "conduit"
+path = "src/main.rs"
+
+[dependencies]
+conduit-ffi.workspace = true
+conduit-protocol.workspace = true
+conduit-adb.workspace = true
+conduit-scrcpy.workspace = true
+conduit-mirror.workspace = true
+conduit-platform.workspace = true
+conduit-fuse.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+log.workspace = true
+# GTK 4.14 (vector icons) + libadwaita. Feature level v1_5 at most so Ubuntu 24.04 (GTK 4.14, libadwaita 1.5) builds it.
+gtk = { package = "gtk4", version = "0.10", features = ["v4_14"] }
+# Game mode: pointer lock and relative motion on GTK's own Wayland connection (src/embed/pointer_lock.rs).
+gdk-wayland = { package = "gdk4-wayland", version = "0.10", features = ["v4_12", "wayland_crate"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+rustix = { version = "1", features = ["event"] }
+# Controllers, read from the devices the desktop hands to its user (src/embed/gamepad.rs).
+evdev = { version = "0.13", features = ["tokio"] }
+adw = { package = "libadwaita", version = "0.8", features = ["v1_5"] }
+# Bridges listener callbacks (tokio threads) into the GLib main loop.
+async-channel = "2"
+# StatusNotifierItem tray, pure Rust D-Bus.
+ksni = "0.3"
+# QR rendering for pairing; no image or svg backends needed.
+qrcode = { version = "0.14", default-features = false }
+env_logger = { version = "0.11", default-features = false }
+gstreamer = { version = "0.24", optional = true }
+gstreamer-app = { version = "0.24", optional = true }
+gstreamer-video = { version = "0.24", optional = true }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[features]
+# Phone video inside the app (src/video, src/wireless_video), decoded by GStreamer on the GPU when it can.
+# On by default: without it Mirror and Camera have no route off the cable unless Wireless scrcpy is
+# armed. Needs GStreamer and its plugins (list: packaging/arch/PKGBUILD). `--no-default-features` drops it.
+default = ["wireless-video"]
+wireless-video = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video"]
+# `embed::Session::demo`: a fake phone that plays a clip, for screenshots. Never in a release.
+demo = ["conduit-mirror/testing"]
+
+[dev-dependencies]
+# Loopback mock phones for the phone switching tests.
+conduit-e2e = { path = "../crates/conduit-e2e" }
+# The fake phone of the embed tests.
+conduit-mirror = { workspace = true, features = ["testing"] }
+# A small compositor of our own for the game mode tests: no window reaches the user's desktop.
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server", "unstable"] }
+
+[lints.clippy]
+# Callback slots of widgets (Rc<RefCell<Option<Box<dyn Fn(..)>>>>) read better in place than behind aliases.
+type_complexity = "allow"

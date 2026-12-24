@@ -1,0 +1,75 @@
+#!/usr/bin/make -f
+# Conduit for Linux, Debian 13+ / Ubuntu 24.04+ (phase L5 of docs/linux/PLAN.md). Builds the Linux Cargo workspace
+# offline from the vendored crates. From a checkout:
+#
+#   bash linux/scripts/vendor-crates.sh --extract      # vendor/, LICENSE.dependencies, cargo-vendor.txt at the root
+#   cp -r linux/packaging/debian debian
+#   dpkg-buildpackage -us -uc -b                        # add -d when cargo/rustc come from rustup (see control)
+#
+# Without vendor/ the build stops, because Debian builds must not use the network. CONDUIT_ALLOW_NETWORK=1 lets
+# a local, non-archive build fetch crates instead.
+
+export DH_VERBOSE = 1
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+# Toolchain: $CARGO when set (rustup), else the newest versioned Debian/Ubuntu toolchain (/usr/lib/rust-1.NN/bin,
+# from the rustc-1.NN/cargo-1.NN packages) when one is installed, else the default cargo on PATH.
+RUST_VERSIONED_BIN := $(shell ls -d /usr/lib/rust-1.*/bin 2>/dev/null | sort -V | tail -n 1)
+ifneq (,$(RUST_VERSIONED_BIN))
+export PATH := $(RUST_VERSIONED_BIN):$(PATH)
+endif
+CARGO ?= cargo
+
+# A private CARGO_HOME holds the vendored-source config, so nothing from ~/.cargo leaks into the build.
+export CARGO_HOME = $(CURDIR)/debian/cargo-home
+# dh_strip produces the -dbgsym package, so keep debug info in the release build.
+export CARGO_PROFILE_RELEASE_DEBUG = 1
+export CARGO_PROFILE_RELEASE_STRIP = none
+# Hardening: pass dpkg's linker flags (relro, now, ...) to rustc's link step.
+export RUSTFLAGS += $(foreach flag,$(shell dpkg-buildflags --get LDFLAGS),-Clink-arg=$(flag))
+
+CARGO_FLAGS = --release --locked --manifest-path linux/Cargo.toml
+ifneq (,$(wildcard vendor))
+CARGO_FLAGS += --offline
+endif
+# Linux workspace packages tested in dh_auto_test. conduit-e2e is phone-free (a loopback mock companion); its
+# FUSE test skips itself when /dev/fuse is unusable, as in a chroot. Nothing talks to a phone, the Secret Service,
+# a display or the clipboard (loopback sockets only).
+TEST_PKGS = -p conduit-adb -p conduit-scrcpy -p conduit-platform -p conduit-fuse -p conduit-gtk -p conduit-e2e
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+ifneq (,$(wildcard vendor))
+	mkdir -p $(CARGO_HOME)
+	printf '%s\n' \
+	  '[source.crates-io]' 'replace-with = "vendored-sources"' '' \
+	  '[source.vendored-sources]' 'directory = "$(CURDIR)/vendor"' '' \
+	  '[net]' 'offline = true' >$(CARGO_HOME)/config.toml
+else ifneq (1,$(CONDUIT_ALLOW_NETWORK))
+	@echo "vendor/ is missing: run 'bash linux/scripts/vendor-crates.sh --extract' first" >&2
+	@echo "(or set CONDUIT_ALLOW_NETWORK=1 for a local build that may download crates)" >&2
+	@exit 1
+endif
+	$(CARGO) --version
+	rustc --version
+
+override_dh_auto_build:
+	$(CARGO) build $(CARGO_FLAGS) -p conduit-gtk
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	desktop-file-validate linux/packaging/io.conduit.Conduit.desktop
+	desktop-file-validate linux/packaging/io.conduit.Conduit-autostart.desktop
+	appstreamcli validate --no-net --explain linux/packaging/io.conduit.Conduit.metainfo.xml
+	$(CARGO) test $(CARGO_FLAGS) $(TEST_PKGS)
+endif
+
+override_dh_auto_install:
+
+# dwz does not reliably understand rustc's DWARF; the -dbgsym package works without it.
+override_dh_dwz:
+
+override_dh_auto_clean:
+	rm -rf linux/target debian/cargo-home

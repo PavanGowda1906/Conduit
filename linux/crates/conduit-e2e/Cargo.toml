@@ -1,0 +1,18 @@
+[package]
+name = "conduit-e2e"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Phone-free end-to-end tests: a loopback mock companion speaking the real v3 protocol, driven through conduit_ffi::ConduitClient"
+publish = false
+
+[dependencies]
+conduit-ffi.workspace = true
+conduit-protocol.workspace = true
+# `test-util` exposes the in-memory phone (`memory::MemoryVfs`) the mock serves files from.
+conduit-vfs = { workspace = true, features = ["test-util"] }
+tokio.workspace = true
+
+[dev-dependencies]
+# The FUSE test mounts the client's VFS (skipped honestly when /dev/fuse or fusermount3 is unusable).
+conduit-fuse.workspace = true

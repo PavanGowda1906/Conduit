@@ -1,0 +1,357 @@
+//! The freeform settings guard (port of FreeformSettingsGuard.swift).
+//!
+//! Applies the global settings a PC Mode session needs ([`plan::TARGETS`]: freeform windows on,
+//! forced desktop decorations off) and puts the phone's own values back afterwards. Before the
+//! first write the original values are journaled per phone (`ro.serialno`) in a JSON file at a
+//! path the caller passes (normally `$XDG_STATE_HOME/conduit/pc-mode-journal.json`). The journal
+//! is replayed when PC Mode stops, after an unexpected exit, at quit, and on the next launch after
+//! a crash. Settings that already have the needed value are never written and never journaled.
+//! Quick Settings' Screen Off is journaled the same way, so the phone's display always comes back.
+//!
+//! The journal holds a hardware serial and two integers; it is written atomically with mode 0600.
+//! Never assume a `settings put` worked: every write is read back.
+
+use std::collections::{BTreeMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex as StdMutex, MutexGuard};
+
+use conduit_adb::{Adb, Serial};
+use tokio::sync::Mutex;
+
+use crate::error::PhoneError;
+use crate::pcmode::{plan, FreeformSettingsJournal, SettingValue, SettingsRestoreOutcome};
+use crate::phone;
+use crate::shell::{self, GlobalSetting, ShellCommand};
+
+/// One guard per app, shared by PC Mode and the Screen Off quick action, so every journal update
+/// is serialized through the same lock.
+pub struct FreeformSettingsGuard {
+    adb: Adb,
+    journal_path: PathBuf,
+    lock: Mutex<()>,
+    /// Phones a session prepared (or is preparing) and has not put back.
+    in_session: StdMutex<HashSet<Serial>>,
+}
+
+impl FreeformSettingsGuard {
+    pub fn new(adb: Adb, journal_path: impl Into<PathBuf>) -> FreeformSettingsGuard {
+        FreeformSettingsGuard {
+            adb,
+            journal_path: journal_path.into(),
+            lock: Mutex::new(()),
+            in_session: StdMutex::default(),
+        }
+    }
+
+    pub fn journal_path(&self) -> &Path {
+        &self.journal_path
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, HashSet<Serial>> {
+        self.in_session.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Something is or may soon be journaled: an earlier session's journal, or a session whose
+    /// first journal write is still on its way (so quitting right then waits for it).
+    pub fn has_pending_restore(&self) -> bool {
+        !self.sessions().is_empty() || !load_journals(&self.journal_path).is_empty()
+    }
+
+    /// Journals the originals, then writes the PC Mode values, confirming each by reading it back.
+    /// Waits for a restore in progress. Every `prepare`, also a failed one, needs a [`restore`]
+    /// when the session ends; until then [`recover`] leaves that phone alone.
+    ///
+    /// [`restore`]: Self::restore
+    /// [`recover`]: Self::recover
+    pub async fn prepare(&self, serial: &Serial) -> Result<(), PhoneError> {
+        self.sessions().insert(serial.clone());
+        let _held = self.lock.lock().await;
+        let serial_no = phone::serial_no(&self.adb, serial).await?;
+        let mut changes = Vec::new();
+        let mut originals = BTreeMap::new();
+        for (setting, target) in plan::TARGETS {
+            let current = self.read(setting, serial).await?;
+            if !plan::needs_change(current, target) {
+                continue;
+            }
+            changes.push((setting, target));
+            originals.insert(setting, current);
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        // Written before the first change, so a crash right after a write can still be undone.
+        let list = plan::adding(
+            FreeformSettingsJournal::new(serial_no, originals),
+            &load_journals(&self.journal_path),
+        );
+        save_journals(&self.journal_path, &list)?;
+        for (setting, target) in changes {
+            if !self
+                .write(setting, SettingValue::Int(target), serial)
+                .await?
+            {
+                return Err(PhoneError::NotApplied);
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts back the journaled values for the phone on `serial`, powering its display back on
+    /// first when Screen Off left it off. The outcome is for the UI to show.
+    pub async fn restore(&self, serial: &Serial) -> SettingsRestoreOutcome {
+        let _held = self.lock.lock().await;
+        self.sessions().remove(serial);
+        self.restore_held(serial).await
+    }
+
+    /// [`restore`](Self::restore) for a journal an earlier session left. `None` when a session
+    /// runs on that phone by now: putting the settings back would break it, and its own end
+    /// restores them.
+    pub async fn recover(&self, serial: &Serial) -> Option<SettingsRestoreOutcome> {
+        let _held = self.lock.lock().await;
+        if self.sessions().contains(serial) {
+            return None;
+        }
+        Some(self.restore_held(serial).await)
+    }
+
+    async fn restore_held(&self, serial: &Serial) -> SettingsRestoreOutcome {
+        // Nothing was ever changed: there is nothing to say about a phone that does not answer.
+        if load_journals(&self.journal_path).is_empty() {
+            return SettingsRestoreOutcome::Clean;
+        }
+        let Ok(serial_no) = phone::serial_no(&self.adb, serial).await else {
+            return SettingsRestoreOutcome::Unreachable;
+        };
+        let Some(journal) = load_journals(&self.journal_path)
+            .into_iter()
+            .find(|j| j.phone_serial_no == serial_no)
+        else {
+            return SettingsRestoreOutcome::Clean;
+        };
+        let mut display_off = false;
+        if journal.display_powered_off {
+            match self.power_on_display_inner(serial).await {
+                Ok(()) => {
+                    let list = plan::clearing_display_powered_off(
+                        &serial_no,
+                        &load_journals(&self.journal_path),
+                    );
+                    if save_journals(&self.journal_path, &list).is_err() {
+                        log::warn!(
+                            "PC Mode journal could not be updated after the display came back on"
+                        );
+                    }
+                }
+                // The flag stays, so the next restore tries again; the settings are still put back.
+                Err(_) => display_off = true,
+            }
+        }
+        if journal.originals.is_empty() {
+            return SettingsRestoreOutcome::make(true, display_off, 0);
+        }
+        let mut left = journal.originals.len();
+        for (setting, original) in &journal.originals {
+            match self.write(*setting, *original, serial).await {
+                Ok(true) => left -= 1,
+                Ok(false) | Err(_) => return SettingsRestoreOutcome::make(true, display_off, left),
+            }
+        }
+        let list = plan::removing_originals(&serial_no, &load_journals(&self.journal_path));
+        if save_journals(&self.journal_path, &list).is_err() {
+            // The phone is restored; a stale journal only causes a harmless second restore.
+            log::warn!("PC Mode journal could not be cleared");
+        }
+        SettingsRestoreOutcome::make(true, display_off, 0)
+    }
+
+    /// Journals that the display is about to be powered off. Call before `cmd display power-off 0`.
+    pub async fn mark_display_powered_off(&self, serial: &Serial) -> Result<(), PhoneError> {
+        let _held = self.lock.lock().await;
+        let serial_no = phone::serial_no(&self.adb, serial).await?;
+        let list =
+            plan::marking_display_powered_off(&serial_no, &load_journals(&self.journal_path));
+        save_journals(&self.journal_path, &list)
+    }
+
+    /// The display is on again; forgets the flag (and the journal when nothing else is pending).
+    pub async fn clear_display_powered_off(&self, serial: &Serial) -> Result<(), PhoneError> {
+        let _held = self.lock.lock().await;
+        let serial_no = phone::serial_no(&self.adb, serial).await?;
+        let list =
+            plan::clearing_display_powered_off(&serial_no, &load_journals(&self.journal_path));
+        save_journals(&self.journal_path, &list)
+    }
+
+    /// `cmd display power-reset 0`; phones before Android 16 only know `power-on 0`.
+    pub async fn power_on_display(&self, serial: &Serial) -> Result<(), PhoneError> {
+        self.power_on_display_inner(serial).await
+    }
+
+    async fn power_on_display_inner(&self, serial: &Serial) -> Result<(), PhoneError> {
+        match phone::exec(&self.adb, serial, &shell::display_power_reset()).await {
+            Ok(_) => Ok(()),
+            Err(PhoneError::Refused(_)) | Err(PhoneError::Status(_)) => {
+                phone::exec(&self.adb, serial, &shell::display_power_on_legacy())
+                    .await
+                    .map(|_| ())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Writes `value` and confirms it by reading it back; `false` when no write path stuck.
+    async fn write(
+        &self,
+        setting: GlobalSetting,
+        value: SettingValue,
+        serial: &Serial,
+    ) -> Result<bool, PhoneError> {
+        for cmd in write_commands(setting, value)? {
+            // A refused write path is not fatal: the next one may work (OriginOS 7).
+            let _ = phone::exec(&self.adb, serial, &cmd).await;
+            if self.read(setting, serial).await? == value {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn read(
+        &self,
+        setting: GlobalSetting,
+        serial: &Serial,
+    ) -> Result<SettingValue, PhoneError> {
+        let out = phone::exec(&self.adb, serial, &shell::get_global(setting)).await?;
+        SettingValue::parse(&out).ok_or(PhoneError::UnexpectedValue)
+    }
+}
+
+/// The ways to store `value`, tried in order until a read-back matches: `settings put`, then the
+/// settings content provider for phones that ignore shell `put`.
+pub fn write_commands(
+    setting: GlobalSetting,
+    value: SettingValue,
+) -> Result<Vec<ShellCommand>, PhoneError> {
+    Ok(match value {
+        SettingValue::Unset => vec![shell::delete_global(setting)],
+        SettingValue::Int(v) => vec![
+            shell::put_global(setting, v)?,
+            shell::insert_global(setting, v)?,
+        ],
+    })
+}
+
+/// The journals in `path`; a missing or unreadable file is an empty list.
+pub fn load_journals(path: &Path) -> Vec<FreeformSettingsJournal> {
+    match std::fs::read(path) {
+        Ok(bytes) => plan::decode_journals(&bytes),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Writes the list atomically (temporary file, fsync, rename) with mode 0600; an empty list
+/// removes the file. A failed write keeps the previous file, so recovery never loses what it knew.
+pub fn save_journals(path: &Path, list: &[FreeformSettingsJournal]) -> Result<(), PhoneError> {
+    if list.is_empty() {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        };
+    }
+    let data = plan::encode_journals(list)
+        .map_err(|e| PhoneError::Failed(format!("journal encoding: {e}")))?;
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    create_private_dir(dir)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("journal");
+    let tmp = dir.join(format!(".{file_name}.tmp-{}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut f = open_private(&tmp)?;
+        f.write_all(&data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(PhoneError::from)
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("conduit-scrcpy-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn journal_file_round_trip() {
+        let dir = temp_dir("journal");
+        let path = dir.join("state").join("pc-mode-journal.json");
+        assert!(load_journals(&path).is_empty());
+        let mut originals = BTreeMap::new();
+        originals.insert(GlobalSetting::EnableFreeformSupport, SettingValue::Int(0));
+        let list = plan::adding(FreeformSettingsJournal::new("V2437X", originals), &[]);
+        let list = plan::marking_display_powered_off("V2437X", &list);
+        assert!(save_journals(&path, &list).is_ok());
+        assert_eq!(load_journals(&path), list);
+        let mode = std::fs::metadata(&path)
+            .map(|m| m.permissions().mode() & 0o777)
+            .unwrap_or(0);
+        assert_eq!(mode, 0o600);
+        let list = plan::removing_originals("V2437X", &list);
+        let list = plan::clearing_display_powered_off("V2437X", &list);
+        assert!(save_journals(&path, &list).is_ok());
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_paths() {
+        let cmds = write_commands(GlobalSetting::EnableFreeformSupport, SettingValue::Int(1))
+            .unwrap_or_default();
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(
+            cmds[0].render(),
+            "settings put global enable_freeform_support 1"
+        );
+        let cmds = write_commands(GlobalSetting::EnableFreeformSupport, SettingValue::Unset)
+            .unwrap_or_default();
+        assert_eq!(
+            cmds[0].render(),
+            "settings delete global enable_freeform_support"
+        );
+    }
+}

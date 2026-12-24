@@ -1,0 +1,44 @@
+# Conduit for Linux. A separate workspace so GTK never enters the macOS `cargo test --workspace`.
+# Plan: docs/linux/PLAN.md
+[workspace]
+resolver = "2"
+members = [
+    "crates/conduit-adb",
+    "crates/conduit-scrcpy",
+    "crates/conduit-mirror",
+    "crates/conduit-platform",
+    "crates/conduit-fuse",
+    "crates/conduit-e2e",
+    "conduit-gtk",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "process", "fs", "signal"] }
+zeroize = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+conduit-ffi = { path = "../crates/conduit-ffi" }
+conduit-protocol = { path = "../crates/conduit-protocol" }
+conduit-vfs = { path = "../crates/conduit-vfs" }
+conduit-adb = { path = "crates/conduit-adb" }
+conduit-scrcpy = { path = "crates/conduit-scrcpy" }
+conduit-mirror = { path = "crates/conduit-mirror" }
+conduit-platform = { path = "crates/conduit-platform" }
+conduit-fuse = { path = "crates/conduit-fuse" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+debug = 0
+strip = "debuginfo"
+# Never panic = "abort": UniFFI and the tokio JoinError handling in the core rely on unwinding.
+
+[profile.dev.package."*"]
+opt-level = 2

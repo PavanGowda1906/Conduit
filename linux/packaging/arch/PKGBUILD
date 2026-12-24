@@ -1,0 +1,114 @@
+# Maintainer: Conduit contributors <https://github.com/PavanGowda1906/Conduit>
+#
+# Conduit for Linux (GTK4 + libadwaita), built from the git tree. The Linux app lives in a separate Cargo
+# workspace (linux/Cargo.toml) that path-depends on the shared Rust core in crates/.
+# Build: cd linux/packaging/arch && makepkg -si      Lint: namcap PKGBUILD && namcap conduit-git-*.pkg.tar.zst
+
+pkgname=conduit-git
+_pkgname=conduit
+_appid=io.conduit.Conduit
+_branch=main
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Local-first Android phone companion: notifications, clipboard, files, mirroring and PC Mode'
+arch=('x86_64' 'aarch64')
+url='https://github.com/PavanGowda1906/Conduit'
+# The app is GPL; the bundled fonts keep their own licences (Material Symbols: Apache-2.0;
+# Inter, Plus Jakarta Sans, Google Sans Flex, Google Sans Code: OFL-1.1).
+license=('GPL-3.0-or-later' 'Apache-2.0' 'OFL-1.1')
+depends=(
+  'gcc-libs'
+  'glib2'
+  'glibc'
+  'gtk4'
+  'libadwaita'
+  # Video inside the app (Mirror, Camera):
+  'gstreamer'
+  'gst-plugins-base'
+  'gst-plugins-good'  # recording (mp4mux, matroskamux), pulsesink
+  'gst-plugins-bad-libs'  # h264parse, h265parse, NVIDIA decoders
+  'gst-libav'         # software decoding when the GPU cannot
+  'gst-plugin-gtk4'   # draws GPU pictures without copying them
+  'gst-plugin-va'     # Intel and AMD GPU decoding
+  # Runtime tools, always run with argument vectors (never a shell):
+  'android-tools'   # adb
+  'scrcpy'          # mirroring, App Windows, PC Mode, camera
+  'wl-clipboard'    # clipboard sync on Wayland
+  'fuse3'           # fusermount3 for the phone files mount
+)
+makedepends=('cargo' 'git' 'pkgconf')
+optdepends=(
+  'xclip: clipboard sync on X11 sessions'
+  'v4l2loopback-dkms: use the phone camera as a webcam'
+  'gnome-keyring: Secret Service store for the pairing secret'
+  'kwallet: Secret Service store for the pairing secret on KDE'
+  'swaync: notification daemon for live phone alerts on Hyprland and Sway'
+  'mako: lightweight notification daemon for live phone alerts on Hyprland and Sway'
+)
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+# The cargo release profile already enables LTO; makepkg's -flto for C objects built by build scripts is not
+# needed and can break the final link.
+options=('!lto')
+# The release workflow builds the exact commit of its checkout: CONDUIT_GIT_URL=file:///... CONDUIT_GIT_REF=commit=<sha>.
+source=("$_pkgname::git+${CONDUIT_GIT_URL:-$url.git}#${CONDUIT_GIT_REF:-branch=$_branch}")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  local version
+  version="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' linux/Cargo.toml)"
+  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --manifest-path linux/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo build --release --frozen --manifest-path linux/Cargo.toml
+}
+
+check() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  # Unit tests only: nothing here talks to a phone, D-Bus secrets or the clipboard.
+  cargo test --release --frozen --manifest-path linux/Cargo.toml
+}
+
+package() {
+  cd "$_pkgname"
+  install -Dm755 linux/target/release/conduit "$pkgdir/usr/bin/conduit"
+
+  install -Dm644 "linux/packaging/$_appid.desktop" "$pkgdir/usr/share/applications/$_appid.desktop"
+  install -Dm644 "linux/packaging/$_appid.metainfo.xml" "$pkgdir/usr/share/metainfo/$_appid.metainfo.xml"
+  # Template the app copies to ~/.config/autostart when the user enables "Start at login".
+  install -Dm644 "linux/packaging/$_appid-autostart.desktop" "$pkgdir/usr/share/conduit/$_appid-autostart.desktop"
+
+  local icon
+  while IFS= read -r -d '' icon; do
+    install -Dm644 "$icon" "$pkgdir/usr/share/icons/${icon#linux/packaging/icons/}"
+  done < <(find linux/packaging/icons/hicolor -type f -print0)
+
+  # Fonts the app loads for its own process (design/fonts.rs looks in /usr/share/conduit/fonts).
+  install -Dm644 -t "$pkgdir/usr/share/conduit/fonts" \
+    macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf \
+    macos/Conduit/Resources/Fonts/PlusJakartaSans.ttf \
+    linux/conduit-gtk/data/fonts/GoogleSansFlex.ttf \
+    linux/conduit-gtk/data/fonts/GoogleSansCode.ttf \
+    linux/conduit-gtk/data/fonts/InterVariable.ttf
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" \
+    linux/conduit-gtk/data/fonts/LICENSE-MaterialSymbols-Apache-2.0.txt \
+    linux/conduit-gtk/data/fonts/OFL-PlusJakartaSans.txt \
+    linux/conduit-gtk/data/fonts/OFL-GoogleSansFlex.txt \
+    linux/conduit-gtk/data/fonts/OFL-GoogleSansCode.txt \
+    linux/conduit-gtk/data/fonts/OFL-Inter.txt \
+    linux/conduit-gtk/data/fonts/TRADEMARKS-GoogleSans.md
+  install -Dm644 linux/README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
