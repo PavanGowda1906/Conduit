@@ -9,7 +9,7 @@ package com.conduit.companion
  * the admission decision); reads are lock-free. Every change of the live session or its route
  * announces itself through [CompanionLiveState] (R-75).
  */
-class SessionRegistry {
+class SessionRegistry(private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
     class Active(val session: CompanionSession, val isLan: Boolean)
 
     private val lock = Any()
@@ -17,6 +17,12 @@ class SessionRegistry {
 
     @Volatile
     private var active: Active? = null
+
+    /** A session that ended without anyone ending it, and when. */
+    private class Dropped(val isLan: Boolean, val atMs: Long)
+
+    @Volatile
+    private var dropped: Dropped? = null
 
     /** Taken by a connection before it reads the key (R-50). */
     fun token(): Int = admission.token()
@@ -44,7 +50,12 @@ class SessionRegistry {
 
     /** Forgets [s] if it is still the live session. */
     fun clear(s: CompanionSession) {
-        synchronized(lock) { if (active?.session === s) set(null) }
+        synchronized(lock) {
+            val a = active?.takeIf { it.session === s } ?: return
+            // Before the change is announced, so no reader sees a gap.
+            dropped = Dropped(a.isLan, clockMs())
+            set(null)
+        }
     }
 
     /**
@@ -53,11 +64,13 @@ class SessionRegistry {
      */
     fun revokeAndDetach(): CompanionSession? = synchronized(lock) {
         admission.revoke()
+        dropped = null
         active?.session.also { set(null) }
     }
 
     /** Detaches the live session only when it came over the LAN. */
     fun detachLan(): CompanionSession? = synchronized(lock) {
+        if (dropped?.isLan == true) dropped = null
         val a = active?.takeIf { it.isLan } ?: return null
         set(null)
         a.session
@@ -71,13 +84,29 @@ class SessionRegistry {
     /** The live session came over the LAN listener. */
     val currentRouteIsLan: Boolean get() = active?.isLan == true
 
+    /**
+     * The route to show the user (true: Wi-Fi), or null when no computer is connected. A session
+     * that dropped on its own keeps its place for [RECONNECT_GRACE_MS]: moving between the cable
+     * and Wi-Fi, or a short Wi-Fi gap, ends one connection a moment before the next one starts.
+     * Only for display; [isClientConnected] stays exact.
+     */
+    fun shownRouteIsLan(): Boolean? {
+        // Installed only once authenticated; one that is being torn down still holds its place.
+        active?.let { return it.isLan }
+        return dropped?.takeIf { clockMs() - it.atMs < RECONNECT_GRACE_MS }?.isLan
+    }
+
     private fun set(next: Active?) {
+        if (next != null) dropped = null
         val prev = active
         active = next
         if (prev?.session !== next?.session || prev?.isLan != next?.isLan) CompanionLiveState.changed()
     }
 
     companion object {
+        /** Covers the computer's own retry (250 ms) and its first dials on the other route. */
+        const val RECONNECT_GRACE_MS = 3_500L
+
         /** The process-wide registry the service and the share / clipboard entry points use. */
         val shared = SessionRegistry()
     }

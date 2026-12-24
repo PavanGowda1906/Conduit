@@ -23,6 +23,9 @@ pub struct AppInfo {
     pub version_name: String,
     pub is_system: bool,
     pub last_update_ms: i64,
+    /// Android lists it as a game. False from companions that don't tell.
+    #[uniffi(default = false)]
+    pub is_game: bool,
 }
 
 impl From<AppEntry> for AppInfo {
@@ -33,6 +36,7 @@ impl From<AppEntry> for AppInfo {
             version_name: a.version_name,
             is_system: a.is_system,
             last_update_ms: a.last_update_ms,
+            is_game: a.category == Some(0),
         }
     }
 }

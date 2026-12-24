@@ -1,6 +1,7 @@
 use conduit_protocol::is_allowed_lan_ip;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use crate::usb_gate::UsbPolicy;
 use crate::usb_watch::UsbPresence;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -68,11 +69,20 @@ pub struct TransportConfig {
     pub hook_timeout: Duration,
     pub backoff_min: Duration,
     pub backoff_max: Duration,
+    /// Wait between tries while the phone's user paused connections. The phone ends such a pause
+    /// by itself, so this keeps asking, but gently.
+    pub paused_retry: Duration,
     pub mode: TransportMode,
     pub lan_endpoints: Vec<LanEndpoint>,
     /// Debounced USB presence of the paired phone (see `usb_watch`). `None`: presence is
     /// unknown and the manager simply tries USB first in Auto, as without a watcher.
     pub usb_presence: Option<watch::Receiver<UsbPresence>>,
+    /// Which USB serials belong to this phone and which to others (hosts with several phones).
+    pub usb_policy: UsbPolicy,
+    /// The adb hooks address one known serial (never a lookup).
+    pub usb_pinned: bool,
+    /// Receives the presence adb features outside the tunnel may use: never another phone.
+    pub usb_feature_presence: Option<watch::Sender<UsbPresence>>,
     /// Auto mode on Wi-Fi: wait between failed or deferred USB upgrade attempts (doubles to max).
     pub upgrade_retry_min: Duration,
     pub upgrade_retry_max: Duration,
@@ -88,6 +98,10 @@ pub struct TransportConfig {
     /// behind bulk frames as well as the phone's work, so it is generous; a single phone RPC
     /// worker stuck on one request can no longer hang callers (and the feeds) forever.
     pub rpc_timeout: Duration,
+    /// How long a LAN address that rejected this key is left alone, doubling with every further
+    /// refusal up to `refused_lan_wait_max`.
+    pub refused_lan_wait_min: Duration,
+    pub refused_lan_wait_max: Duration,
 }
 
 /// Default [`TransportConfig::rpc_timeout`].
@@ -107,15 +121,21 @@ impl TransportConfig {
             hook_timeout: Duration::from_secs(15),
             backoff_min: Duration::from_millis(250),
             backoff_max: Duration::from_secs(5),
+            paused_retry: Duration::from_secs(15),
             mode: TransportMode::Auto,
             lan_endpoints: Vec::new(),
             usb_presence: None,
+            usb_policy: UsbPolicy::default(),
+            usb_pinned: false,
+            usb_feature_presence: None,
             upgrade_retry_min: Duration::from_secs(5),
             upgrade_retry_max: Duration::from_secs(60),
             quiesce_timeout: Duration::from_secs(2),
             drain_timeout: Duration::from_secs(1),
             media_busy_window: Duration::from_secs(2),
             rpc_timeout: DEFAULT_RPC_TIMEOUT,
+            refused_lan_wait_min: Duration::from_secs(30),
+            refused_lan_wait_max: Duration::from_secs(15 * 60),
         }
     }
 

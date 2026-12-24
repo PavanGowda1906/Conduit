@@ -1,0 +1,315 @@
+//! What a [`Session`](super::Session) needs from the app: routes to the phone, a decoder, a speaker and
+//! the clipboard rules. Tests and the demo put other hosts in its place.
+
+use crate::ui::Ctx;
+use crate::video;
+use conduit_adb::{Adb, Serial};
+use conduit_mirror::SessionOptions;
+use gtk::gdk;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+/// One way to the active phone.
+#[derive(Clone)]
+pub struct Route {
+    pub adb: Adb,
+    pub serial: Serial,
+}
+
+pub type OnVideo = Rc<dyn Fn(video::Event)>;
+pub type PushVideo = Box<dyn Fn(video::AccessUnit) + Send + Sync>;
+pub type SpeakerFactory = Arc<dyn Fn(video::audio::Format) -> Result<Box<dyn Speaker>, String> + Send + Sync>;
+
+/// The decoder and its picture.
+pub trait View {
+    /// A new stream; `keep` leaves the last picture up until its first one.
+    fn begin(&self, codec: video::Codec, keep: bool);
+    fn input(&self) -> PushVideo;
+    fn paintable(&self) -> Option<gdk::Paintable>;
+    fn format(&self) -> Option<video::VideoFormat>;
+    fn snapshot(&self) -> Option<gdk::Texture>;
+    fn stats(&self) -> video::Stats;
+}
+
+impl View for video::Pipeline {
+    fn begin(&self, codec: video::Codec, keep: bool) {
+        self.reset(codec, keep);
+    }
+
+    fn input(&self) -> PushVideo {
+        let input = video::Pipeline::input(self);
+        Box::new(move |u| input.push(u))
+    }
+
+    fn paintable(&self) -> Option<gdk::Paintable> {
+        Some(video::Pipeline::paintable(self))
+    }
+
+    fn format(&self) -> Option<video::VideoFormat> {
+        video::Pipeline::format(self)
+    }
+
+    fn snapshot(&self) -> Option<gdk::Texture> {
+        video::Pipeline::snapshot(self)
+    }
+
+    fn stats(&self) -> video::Stats {
+        video::Pipeline::stats(self)
+    }
+}
+
+/// A running sound output. Used from the engine's audio thread and the main thread.
+pub trait Speaker: Send {
+    fn push(&self, data: Vec<u8>);
+    fn set_muted(&self, muted: bool);
+    fn set_volume(&self, volume: f64);
+    fn failed(&self) -> bool;
+}
+
+struct PlayerSpeaker(video::audio::Player, video::audio::Input);
+
+impl Speaker for PlayerSpeaker {
+    fn push(&self, data: Vec<u8>) {
+        self.1.push(data);
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.0.set_muted(muted);
+    }
+
+    fn set_volume(&self, volume: f64) {
+        self.0.set_volume(volume);
+    }
+
+    fn failed(&self) -> bool {
+        self.0.failed()
+    }
+}
+
+/// How the clipboard is shared right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClipboardRules {
+    /// The user's Auto-Sync setting.
+    pub autosync: bool,
+    /// Conduit's own encrypted link is up and carries clipboard changes both ways.
+    pub linked: bool,
+}
+
+impl ClipboardRules {
+    /// The engine reports the phone's clipboard only when nobody else does and the user wants it.
+    pub fn engine_sync(self) -> bool {
+        self.autosync && !self.linked
+    }
+}
+
+pub trait Host {
+    fn runtime(&self) -> tokio::runtime::Handle;
+    /// The installed scrcpy program.
+    fn scrcpy(&self) -> Option<PathBuf>;
+    /// Ways to the active phone, best first. Empty: no phone.
+    fn routes(&self) -> Vec<Route>;
+    /// Why nothing can start, ready to show.
+    fn blocker(&self) -> Option<String>;
+
+    fn view(&self, codec: video::Codec, on_event: OnVideo) -> Rc<dyn View> {
+        Rc::new(video::Pipeline::new(codec, video::Options::from_env(), move |e| on_event(e)))
+    }
+
+    fn speaker(&self) -> SpeakerFactory {
+        Arc::new(|format| {
+            let player = video::audio::Player::new(format)?;
+            let input = player.input();
+            Ok(Box::new(PlayerSpeaker(player, input)) as Box<dyn Speaker>)
+        })
+    }
+
+    fn clipboard(&self) -> ClipboardRules {
+        ClipboardRules::default()
+    }
+
+    /// Last changes to the options before a start.
+    fn prepare(&self, mut o: SessionOptions) -> SessionOptions {
+        o.clipboard_sync = self.clipboard().engine_sync();
+        o.true_mouse = self.true_mouse(matches!(o.source, conduit_mirror::VideoSource::NewDisplay(_)));
+        o
+    }
+
+    /// The phone's clipboard changed (only while [`ClipboardRules::engine_sync`] held at the start).
+    fn phone_clipboard(&self, _text: Zeroizing<String>) {}
+    /// `text` goes to the phone's clipboard through the engine: its echo must not come back.
+    fn sent_to_phone(&self, _text: &str) {}
+    /// A short message for the user, without phone content.
+    fn notice(&self, _text: &str) {}
+    /// A session started, ended or changed its route.
+    fn activity_changed(&self) {}
+
+    /// The phone's Android API level, when it is known.
+    fn phone_sdk(&self) -> Option<u32> {
+        None
+    }
+    /// Whether an app starts game mode by itself: the user's answer, `None` before there is one.
+    fn game_choice(&self, _package: &str) -> Option<bool> {
+        None
+    }
+    fn set_game_choice(&self, _package: &str, _choice: Option<bool>) {}
+    /// Game mode uses the mouse's own movement, without the desktop's acceleration.
+    fn game_raw(&self) -> bool {
+        true
+    }
+    /// The next session runs Conduit's mouse helper on the phone, for PC Mode's desktop or for the phone's
+    /// own screen.
+    fn true_mouse(&self, _desktop: bool) -> bool {
+        false
+    }
+}
+
+/// `Settings.extra` key of game mode: `{"apps": {"<package>": bool}, "raw": bool}`.
+const GAME_KEY: &str = "gameMode";
+
+/// Whether PC Mode uses the mouse helper before the user said anything. The phone's own screen never does.
+const TRUE_MOUSE_IN_PC_MODE: bool = false;
+
+fn true_mouse_key(desktop: bool) -> &'static str {
+    if desktop {
+        "trueMouseDesktop"
+    } else {
+        "trueMousePhone"
+    }
+}
+
+/// The setting "True mouse". It holds from the next start of a picture on.
+pub(crate) fn true_mouse(settings: &Json, desktop: bool) -> bool {
+    let set = settings.get(true_mouse_key(desktop)).and_then(|v| v.as_bool());
+    conduit_mirror::true_mouse::is_built_in() && set.unwrap_or(desktop && TRUE_MOUSE_IN_PC_MODE)
+}
+
+pub(crate) fn set_true_mouse(ctx: &Ctx, desktop: bool, on: bool) {
+    ctx.update_settings(|s| {
+        s.extra.insert(true_mouse_key(desktop).into(), on.into());
+    });
+}
+
+/// The running app.
+pub(super) struct AppHost(pub Ctx);
+
+impl AppHost {
+    fn scrcpy_ui(&self) -> Rc<crate::scrcpy_ui::Scrcpy> {
+        crate::scrcpy_ui::get(&self.0)
+    }
+}
+
+impl Host for AppHost {
+    fn runtime(&self) -> tokio::runtime::Handle {
+        self.0.hub.runtime()
+    }
+
+    fn scrcpy(&self) -> Option<PathBuf> {
+        self.0.scrcpy_program()
+    }
+
+    fn routes(&self) -> Vec<Route> {
+        let Some(adb) = self.0.adb() else { return Vec::new() };
+        let ui = self.scrcpy_ui();
+        let best = ui.stream_target();
+        // The bridge a second time only when the cable came first.
+        let second = ui.wireless.bridge_serial().filter(|b| b.is_bridge() && Some(b) != best.as_ref());
+        best.into_iter().chain(second).map(|serial| Route { adb: adb.clone(), serial }).collect()
+    }
+
+    fn blocker(&self) -> Option<String> {
+        self.scrcpy_ui().blocker()
+    }
+
+    fn clipboard(&self) -> ClipboardRules {
+        ClipboardRules {
+            autosync: self.0.settings.borrow().clipboard_autosync,
+            linked: self.0.state.with(|d| d.is_active()),
+        }
+    }
+
+    fn phone_clipboard(&self, text: Zeroizing<String>) {
+        // The link may have come up since the session started.
+        if self.clipboard().engine_sync() && !text.is_empty() {
+            crate::features::start(&self.0).clipboard.copy_text(&text);
+        }
+    }
+
+    fn sent_to_phone(&self, text: &str) {
+        crate::features::start(&self.0).clipboard.expect_from_phone(text);
+    }
+
+    fn notice(&self, text: &str) {
+        self.0.toast(text);
+    }
+
+    fn activity_changed(&self) {
+        // Deferred: the session may be in the middle of something, and listeners read it again.
+        let weak = Rc::downgrade(&self.scrcpy_ui());
+        gtk::glib::idle_add_local_once(move || {
+            if let Some(s) = weak.upgrade() {
+                s.sessions_changed();
+            }
+        });
+    }
+
+    fn true_mouse(&self, desktop: bool) -> bool {
+        true_mouse(&self.0.settings.borrow().extra, desktop)
+    }
+
+    fn phone_sdk(&self) -> Option<u32> {
+        self.0.state.with(|d| d.session.peer.as_ref().map(|p| p.sdk_int))
+    }
+
+    fn game_choice(&self, package: &str) -> Option<bool> {
+        self.0.settings.borrow().extra.get(GAME_KEY)?.get("apps")?.get(package)?.as_bool()
+    }
+
+    fn set_game_choice(&self, package: &str, choice: Option<bool>) {
+        self.0.update_settings(|s| set_game_choice(&mut s.extra, package, choice));
+    }
+
+    fn game_raw(&self) -> bool {
+        let s = self.0.settings.borrow();
+        s.extra.get(GAME_KEY).and_then(|g| g.get("raw")).and_then(|v| v.as_bool()).unwrap_or(true)
+    }
+}
+
+type Json = serde_json::Map<String, serde_json::Value>;
+
+/// The object under `key`, made when missing or something else.
+fn object<'a>(at: &'a mut Json, key: &str) -> Option<&'a mut Json> {
+    let v = at.entry(key).or_insert(serde_json::Value::Null);
+    if !v.is_object() {
+        *v = Json::new().into();
+    }
+    v.as_object_mut()
+}
+
+fn game_settings(extra: &mut Json) -> Option<&mut Json> {
+    object(extra, GAME_KEY)
+}
+
+fn set_game_choice(extra: &mut Json, package: &str, choice: Option<bool>) {
+    let Some(apps) = game_settings(extra).and_then(|g| object(g, "apps")) else { return };
+    match choice {
+        Some(c) => apps.insert(package.to_owned(), c.into()),
+        None => apps.remove(package),
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_choices_are_kept_beside_other_settings() {
+        let mut extra = serde_json::Map::new();
+        extra.insert(GAME_KEY.into(), serde_json::json!({"raw": false, "apps": 3}));
+        set_game_choice(&mut extra, "a.b", Some(true));
+        set_game_choice(&mut extra, "c.d", Some(false));
+        set_game_choice(&mut extra, "a.b", None);
+        assert_eq!(serde_json::Value::from(extra), serde_json::json!({"gameMode": {"raw": false, "apps": {"c.d": false}}}));
+    }
+}

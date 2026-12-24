@@ -75,6 +75,21 @@ object NetworkAddressHelper {
         return false
     }
 
+    /**
+     * `interface|IPv4 address` for each Wi-Fi, hotspot and Ethernet interface that is up (see
+     * [LanChangeTracker]). IPv6 addresses come seconds after the IPv4 one and rotate, so an
+     * interface that has only those counts once.
+     */
+    fun lanAddressKeys(): Set<String> = lanAddressKeys(snapshotInterfaces())
+
+    internal fun lanAddressKeys(interfaces: List<InterfaceSnapshot>): Set<String> = interfaces
+        .filter { it.isUp && !it.isLoopback && isLanInterfaceName(it.name) }
+        .flatMap { iface ->
+            val v4 = iface.addresses.filterIsInstance<Inet4Address>()
+            if (v4.isEmpty() && iface.addresses.isNotEmpty()) listOf("${iface.name}|v6") else v4.map { "${iface.name}|${it.hostAddress}" }
+        }
+        .toSet()
+
     /** Wi-Fi, hotspot and Ethernet; not cellular, CLAT, tunnels or USB tethering. */
     internal fun isLanInterfaceName(name: String): Boolean {
         val lower = name.lowercase(Locale.US)

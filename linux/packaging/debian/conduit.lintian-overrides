@@ -1,0 +1,4 @@
+# The app loads these fonts for its own process only (FcConfigAppFontAddFile); they are never registered
+# system-wide, and Google Sans Flex/Code, Material Symbols Rounded (variable) are not packaged in Debian.
+conduit: font-in-non-font-package [usr/share/conduit/fonts/*]
+conduit: font-outside-font-dir [usr/share/conduit/fonts/*]
