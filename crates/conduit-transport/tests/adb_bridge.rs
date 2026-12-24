@@ -31,9 +31,12 @@ async fn mock_phone(
     upstream: std::net::SocketAddr,
     seen: mpsc::UnboundedSender<Observed>,
     bridge_sessions: Arc<AtomicUsize>,
+    chunk: usize,
 ) {
     loop {
         let Ok((socket, _)) = listener.accept().await else { return };
+        // As the phone app does.
+        let _ = socket.set_nodelay(true);
         let seen = seen.clone();
         let sessions = bridge_sessions.clone();
         tokio::spawn(async move {
@@ -73,6 +76,7 @@ async fn mock_phone(
 
             // One task per stream pumping to the fake adbd, plus its inbound queue.
             let mut inbound: HashMap<u32, mpsc::Sender<Vec<u8>>> = HashMap::new();
+            let mut credits: HashMap<u32, mpsc::UnboundedSender<u32>> = HashMap::new();
             loop {
                 let Some(frame) = read_sealed(&mut rd, &mut recv).await else { break };
                 match frame.kind {
@@ -92,6 +96,7 @@ async fn mock_phone(
                                     let _ = out_tx.send(f).await;
                                     continue;
                                 };
+                                let _ = sock.set_nodelay(true);
                                 let (mut srd, mut swr) = sock.into_split();
                                 let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
                                 inbound.insert(id, tx);
@@ -104,13 +109,19 @@ async fn mock_phone(
                                     let _ = swr.shutdown().await;
                                 });
                                 let back = out_tx.clone();
+                                let (credit, mut granted) = mpsc::unbounded_channel();
+                                credits.insert(id, credit);
                                 tokio::spawn(async move {
                                     let mut window = conduit_transport::SendWindow::new();
                                     loop {
-                                        let allow = window.allowance();
+                                        while let Ok(n) = granted.try_recv() {
+                                            assert!(window.grant(n), "more credit than was used");
+                                        }
+                                        let allow = window.allowance().min(chunk);
                                         if allow == 0 {
-                                            // The test never starves the phone; stop if it does.
-                                            return;
+                                            let Some(n) = granted.recv().await else { return };
+                                            assert!(window.grant(n), "more credit than was used");
+                                            continue;
                                         }
                                         let mut buf = vec![0u8; allow];
                                         let n = match srd.read(&mut buf).await {
@@ -123,8 +134,6 @@ async fn mock_phone(
                                         if back.send(f).await.is_err() {
                                             return;
                                         }
-                                        // Keep the phone's own window topped up.
-                                        window.grant(n as u32);
                                     }
                                     if let Ok(f) =
                                         StreamMessage::Close(StreamCloseReason::Normal).to_frame(id)
@@ -151,7 +160,11 @@ async fn mock_phone(
                             StreamMessage::Close(_) => {
                                 inbound.remove(&id);
                             }
-                            StreamMessage::Credit(_) => {}
+                            StreamMessage::Credit(n) => {
+                                if let Some(c) = credits.get(&id) {
+                                    let _ = c.send(n);
+                                }
+                            }
                         }
                     }
                     _ => {}
@@ -220,6 +233,11 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
+    harness_with(MAX_STREAM_CHUNK).await
+}
+
+/// A phone that sends at most `chunk` bytes per frame.
+async fn harness_with(chunk: usize) -> Harness {
     let adbd = TcpListener::bind("127.0.0.1:0").await.expect("adbd");
     let adbd_addr = adbd.local_addr().expect("adbd addr");
     tokio::spawn(fake_adbd(adbd));
@@ -228,7 +246,7 @@ async fn harness() -> Harness {
     let phone_addr = phone.local_addr().expect("phone addr");
     let (tx, roles) = mpsc::unbounded_channel();
     let sessions = Arc::new(AtomicUsize::new(0));
-    tokio::spawn(mock_phone(phone, adbd_addr, tx, sessions.clone()));
+    tokio::spawn(mock_phone(phone, adbd_addr, tx, sessions.clone(), chunk));
 
     let mut config = BridgeConfig::new(SECRET.to_vec(), phone_addr);
     config.ping_interval = Duration::from_millis(200);
@@ -407,4 +425,71 @@ async fn stopping_the_bridge_closes_live_connections() {
         .await
         .expect("a live connection must end when the bridge stops");
     assert!(matches!(read, Ok(0) | Err(_)), "expected EOF, read {read:?}");
+}
+
+/// adb's packets are often tiny, and after a stall of the link many arrive at once.
+#[tokio::test]
+async fn a_burst_of_small_frames_is_not_an_overrun() {
+    let h = harness_with(20).await;
+    let mut adb = TcpStream::connect(("127.0.0.1", h.bridge.local_port())).await.expect("connect");
+    adb.write_all(&[b'a'; 60_000]).await.expect("write");
+    let mut back = vec![0u8; 60_000];
+    tokio::time::timeout(Duration::from_secs(10), adb.read_exact(&mut back)).await.expect("in time").expect("whole");
+    assert!(back.iter().all(|b| *b == b'A'));
+}
+
+/// A phone that wants TLS keeps what adb offered it in the clear, so that connection ends and the next
+/// one passes adb's bytes unchanged.
+#[tokio::test]
+async fn pacing_backs_out_when_the_phone_wants_tls() {
+    fn packet(command: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let c = u32::from_le_bytes(*command);
+        let sum = payload.iter().map(|b| u32::from(*b)).sum::<u32>();
+        let head = [c, 0x0100_0001, 1 << 20, payload.len() as u32, sum, !c];
+        head.iter().flat_map(|w| w.to_le_bytes()).chain(payload.iter().copied()).collect()
+    }
+    let adbd = TcpListener::bind("127.0.0.1:0").await.expect("adbd");
+    let adbd_addr = adbd.local_addr().expect("addr");
+    let phone = TcpListener::bind("127.0.0.1:0").await.expect("phone");
+    let phone_addr = phone.local_addr().expect("addr");
+    let (tx, _roles) = mpsc::unbounded_channel();
+    tokio::spawn(mock_phone(phone, adbd_addr, tx, Arc::new(AtomicUsize::new(0)), MAX_STREAM_CHUNK));
+    let mut config = BridgeConfig::new(SECRET.to_vec(), phone_addr);
+    config.pace = true;
+    let bridge = conduit_transport::bridge::start(config).await.expect("bridge");
+    let hello = packet(b"CNXN", b"host::features=cmd");
+    let tls = packet(b"STLS", b"");
+    for first in [true, false] {
+        let mut adb = TcpStream::connect(("127.0.0.1", bridge.local_port())).await.expect("connect");
+        adb.write_all(&hello).await.expect("hello");
+        let (mut at_phone, _) = adbd.accept().await.expect("accept");
+        let mut got = vec![0u8; hello.len() + if first { ",delayed_ack".len() } else { 0 }];
+        at_phone.read_exact(&mut got).await.expect("banner");
+        assert_eq!(got.ends_with(b",delayed_ack"), first);
+        at_phone.write_all(&tls).await.expect("stls");
+        let mut back = Vec::new();
+        if first {
+            let n = tokio::time::timeout(Duration::from_secs(5), adb.read_to_end(&mut back)).await.expect("ends");
+            assert_eq!(n.expect("read"), 0);
+        } else {
+            back.resize(tls.len(), 0);
+            tokio::time::timeout(Duration::from_secs(5), adb.read_exact(&mut back)).await.expect("in time").expect("read");
+            assert_eq!(back, tls);
+        }
+    }
+}
+
+/// Not a test: a bridge to a stand-in phone for the real adb program, so `linux/scripts/bridge-bench.sh`
+/// can measure both. `CONDUIT_BENCH_ADBD` is the loopback port of the stand-in adbd.
+#[tokio::test]
+#[ignore = "run by linux/scripts/bridge-bench.sh"]
+async fn serve_for_the_bench() {
+    let Some(adbd) = std::env::var("CONDUIT_BENCH_ADBD").ok().and_then(|p| p.parse::<u16>().ok()) else { return };
+    let phone = TcpListener::bind("127.0.0.1:0").await.expect("phone");
+    let phone_addr = phone.local_addr().expect("phone addr");
+    let (tx, _roles) = mpsc::unbounded_channel();
+    tokio::spawn(mock_phone(phone, ([127, 0, 0, 1], adbd).into(), tx, Arc::new(AtomicUsize::new(0)), MAX_STREAM_CHUNK));
+    let bridge = conduit_transport::bridge::start(BridgeConfig::new(SECRET.to_vec(), phone_addr)).await.expect("bridge");
+    println!("bridge on {}", bridge.local_port());
+    tokio::time::sleep(Duration::from_secs(60)).await;
 }

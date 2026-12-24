@@ -23,8 +23,26 @@ class AppsCameraCodecTest {
     fun appCatalogMatchesRustGoldenBytes() {
         val golden = File("../../crates/conduit-protocol/testdata/app_catalog.hex").readText().trim()
         val bytes = AppsCameraCodec.encodeAppList(sample())
-        assertEquals(golden, hex(bytes))
+        // The legacy entries are byte-for-byte the Rust vector; the category extension follows.
+        assertEquals(golden + "010200" + "0000", hex(bytes))
         assertEquals(sample(), AppsCameraCodec.decodeAppList(bytes))
+        // A phone without the extension (the golden bytes alone) still decodes.
+        val legacy = golden.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        assertEquals(sample(), AppsCameraCodec.decodeAppList(legacy))
+    }
+
+    @Test
+    fun appCategoriesRideInTheTrailingExtension() {
+        val apps = listOf(
+            AppEntry("com.game.x", "Game", "1", false, 0, category = 0),
+            AppEntry("com.maps.x", "Maps", "1", false, 0, category = 6),
+            AppEntry("com.none.x", "None", "1", false, 0),
+        )
+        val bytes = AppsCameraCodec.encodeAppList(apps)
+        assertEquals("0103000107" + "00", hex(bytes.copyOfRange(bytes.size - 6, bytes.size)))
+        assertEquals(apps, AppsCameraCodec.decodeAppList(bytes))
+        // A truncated extension is malformed; an unknown extension tag is ignored.
+        assertThrows(ProtocolException::class.java) { AppsCameraCodec.decodeAppList(bytes.copyOf(bytes.size - 1)) }
     }
 
     /** Same bytes the Rust `apps_camera` tests check. */
@@ -44,7 +62,8 @@ class AppsCameraCodecTest {
     fun appListStrictness() {
         val bytes = AppsCameraCodec.encodeAppList(sample())
         assertThrows(ProtocolException::class.java) { AppsCameraCodec.decodeAppList(bytes.copyOf(bytes.size - 1)) }
-        assertThrows(ProtocolException::class.java) { AppsCameraCodec.decodeAppList(bytes + 0) }
+        // Bytes after the known extensions are a newer phone's additions and are ignored (like Rust).
+        assertEquals(sample(), AppsCameraCodec.decodeAppList(bytes + 0))
         val tooMany = WireWriter().u16(AppsCameraCodec.MAX_APPS + 1).bytes()
         assertThrows(ProtocolException::class.java) { AppsCameraCodec.decodeAppList(tooMany) }
         // Invalid package names never reach the wire; long labels are clamped.

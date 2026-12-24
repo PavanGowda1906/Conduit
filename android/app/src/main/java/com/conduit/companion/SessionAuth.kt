@@ -27,9 +27,12 @@ object SessionAuth {
         allowed: Set<SessionRole> = SessionRole.entries.toSet(),
         writePlain: (Frame) -> Unit = { ProtocolCodec.writeFrame(output, it) },
     ): Result {
-        val hs = ServerHandshake(secret, serverNonce)
+        var hs: ServerHandshake? = null
         try {
-            val challenge = hs.onHello(ProtocolCodec.readFrame(input, HANDSHAKE_MAX_PAYLOAD))
+            // Read first: a peer that says nothing costs no key pair.
+            val hello = ProtocolCodec.readFrame(input, HANDSHAKE_MAX_PAYLOAD)
+            hs = ServerHandshake(secret, serverNonce)
+            val challenge = hs.onHello(hello)
             if (hs.role !in allowed) throw AuthException(Auth.ERR_MALFORMED, "role ${hs.role} not served here")
             writePlain(challenge)
             val result = hs.onProof(ProtocolCodec.readFrame(input, HANDSHAKE_MAX_PAYLOAD))
@@ -42,7 +45,7 @@ object SessionAuth {
             runCatching { writePlain(Auth.errFrame(Auth.ERR_MALFORMED)) }
             throw e
         } finally {
-            hs.destroy()
+            hs?.destroy()
             Arrays.fill(secret, 0)
         }
     }

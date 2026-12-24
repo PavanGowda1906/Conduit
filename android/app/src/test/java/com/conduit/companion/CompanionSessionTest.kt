@@ -48,6 +48,10 @@ class CompanionSessionTest {
             calls += "dismiss:$key"
             return Rpc.STATUS_CONFLICT
         }
+        override fun open(key: String): Int {
+            calls += "open:$key"
+            return Rpc.STATUS_OK
+        }
         override fun clearAll(): Int {
             calls += "clear"
             return Rpc.STATUS_OK
@@ -213,7 +217,8 @@ class CompanionSessionTest {
         assertEquals(200, call(3, "notif.action", str("k1") + byteArrayOf(2)).first)
         assertEquals(409, call(4, "notif.dismiss", str("k1")).first)
         assertEquals(200, call(5, "notif.clear").first)
-        assertEquals(listOf("reply:k1:hello", "reply:gone:hi", "action:k1:2", "dismiss:k1", "clear"), backend.calls)
+        assertEquals(200, call(7, "notif.open", str("k1")).first)
+        assertEquals(listOf("reply:k1:hello", "reply:gone:hi", "action:k1:2", "dismiss:k1", "clear", "open:k1"), backend.calls)
         val (s, perms) = call(6, "sys.permissions")
         assertEquals(200, s)
         assertArrayEquals(byteArrayOf(1, 1, 0, 0), perms)
@@ -239,6 +244,7 @@ class CompanionSessionTest {
         assertEquals(400, call(2, "notif.action", str("k1")).first)
         assertEquals(400, call(3, "notif.dismiss", str("")).first)
         assertEquals(400, call(4, "notif.clear", byteArrayOf(1)).first)
+        assertEquals(400, call(5, "notif.open", str("")).first)
         assertTrue(backend.calls.isEmpty())
     }
 

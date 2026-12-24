@@ -1,7 +1,9 @@
 package com.conduit.companion
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.provider.Settings
 
 /**
@@ -13,7 +15,6 @@ object CompanionPrefs {
     private const val PREFS_NAME = "conduit_prefs"
     private const val KEY_WIRELESS_ENABLED = "wireless_enabled"
     private const val KEY_USER_DISABLED = "user_disabled"
-    private const val KEY_PAUSED = "connections_paused"
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -37,26 +38,81 @@ object CompanionPrefs {
         prefs(context).edit().putBoolean(KEY_USER_DISABLED, value).apply()
     }
 
-    /** Connections refused until the user taps Resume (survives restarts). */
     @Volatile
-    var paused: Boolean = false
-        private set
+    private var pause: ConnectionPause? = null
 
-    @Volatile
-    private var pausedLoaded = false
-
-    fun loadPaused(context: Context): Boolean {
-        if (!pausedLoaded) {
-            paused = prefs(context).getBoolean(KEY_PAUSED, false)
-            pausedLoaded = true
+    /** "Disconnect" on this phone: survives the process, a restart and a change of the clock. */
+    fun pause(context: Context): ConnectionPause = pause ?: synchronized(this) {
+        pause ?: run {
+            val resolver = context.applicationContext.contentResolver
+            // Constant for as long as this process lives.
+            val boot = bootCount(resolver)
+            ConnectionPause(PrefsPauseStore(prefs(context))) {
+                PauseNow(SystemClock.elapsedRealtime(), System.currentTimeMillis(), boot)
+            }.also { pause = it }
         }
-        return paused
     }
 
-    fun storePaused(context: Context, value: Boolean) {
-        paused = value
-        pausedLoaded = true
-        prefs(context).edit().putBoolean(KEY_PAUSED, value).apply()
+    fun isPaused(context: Context): Boolean = pause(context).isPaused
+
+    internal fun bootCount(resolver: ContentResolver): Int? =
+        runCatching { Settings.Global.getInt(resolver, Settings.Global.BOOT_COUNT, -1) }
+            .getOrNull()?.takeIf { it >= 0 }
+}
+
+/**
+ * The pause in `conduit_prefs`. Versions before 2026-12-22 paused for good (`connections_paused`),
+ * which users took for a lost pairing: such a pause ends at the first read, once, and is never
+ * written again. Anything unreadable is no pause.
+ */
+internal class PrefsPauseStore(private val prefs: SharedPreferences) : PauseStore {
+    override fun load(): PauseState {
+        if (prefs.contains(KEY_OLD_PAUSED)) prefs.edit().remove(KEY_OLD_PAUSED).apply()
+        return when (prefs.getInt(KEY_KIND, KIND_NONE)) {
+            KIND_TIMED -> PauseState.Timed(
+                PauseAnchor(
+                    prefs.getLong(KEY_LEFT, 0),
+                    PauseNow(
+                        prefs.getLong(KEY_ELAPSED, 0),
+                        prefs.getLong(KEY_WALL, 0),
+                        prefs.getInt(KEY_BOOT, -1).takeIf { it >= 0 },
+                    ),
+                ),
+            )
+            KIND_UNTIL_RESUMED -> PauseState.UntilResumed
+            else -> PauseState.None
+        }
+    }
+
+    override fun save(state: PauseState) {
+        val editor = prefs.edit()
+        when (state) {
+            PauseState.None -> KEYS.forEach(editor::remove)
+            PauseState.UntilResumed -> {
+                KEYS.forEach(editor::remove)
+                editor.putInt(KEY_KIND, KIND_UNTIL_RESUMED)
+            }
+            is PauseState.Timed -> editor
+                .putInt(KEY_KIND, KIND_TIMED)
+                .putLong(KEY_LEFT, state.anchor.leftMs)
+                .putLong(KEY_ELAPSED, state.anchor.at.elapsedMs)
+                .putLong(KEY_WALL, state.anchor.at.wallMs)
+                .putInt(KEY_BOOT, state.anchor.at.boot ?: -1)
+        }
+        editor.apply()
+    }
+
+    internal companion object {
+        const val KEY_OLD_PAUSED = "connections_paused"
+        const val KEY_KIND = "pause_kind"
+        const val KEY_LEFT = "pause_left_ms"
+        const val KEY_ELAPSED = "pause_at_elapsed_ms"
+        const val KEY_WALL = "pause_at_wall_ms"
+        const val KEY_BOOT = "pause_at_boot"
+        const val KIND_NONE = 0
+        const val KIND_TIMED = 1
+        const val KIND_UNTIL_RESUMED = 2
+        val KEYS = listOf(KEY_KIND, KEY_LEFT, KEY_ELAPSED, KEY_WALL, KEY_BOOT)
     }
 }
 
@@ -69,9 +125,7 @@ internal class PrefsAdbBridgeStore(context: Context) : AdbBridgeStore {
     private val prefs = CompanionPrefs.prefs(context)
     private val resolver = context.applicationContext.contentResolver
 
-    private fun currentBoot(): Int? =
-        runCatching { Settings.Global.getInt(resolver, Settings.Global.BOOT_COUNT, -1) }
-            .getOrNull()?.takeIf { it >= 0 }
+    private fun currentBoot(): Int? = CompanionPrefs.bootCount(resolver)
 
     override fun load(): AdbBridgeStatus {
         val enabled = prefs.getBoolean(KEY_ENABLED, false)

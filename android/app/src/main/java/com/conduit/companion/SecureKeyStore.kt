@@ -127,6 +127,9 @@ class SecureKeyStore(
     private val encFile = File(dir, ENCRYPTED_FILE_NAME)
     private val legacyFile = File(dir, LEGACY_FILE_NAME)
 
+    /** A pairing is stored. Looks at the file only: no Keystore work, and no proof it still decrypts. */
+    fun exists(): Boolean = encFile.isFile || legacyFile.isFile
+
     fun load(): StoredCredentials? = synchronized(lock) {
         if (encFile.isFile) {
             val creds = try {

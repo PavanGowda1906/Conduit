@@ -133,6 +133,7 @@ class WirelessCameraStreamer(
         handler.post {
             if (callbacks == null) return@post
             val lensChanged = update.lens != lens
+            val pictureChanged = update.zoomX100 != zoomX100 || update.torch != torch
             zoomX100 = update.zoomX100
             torch = update.torch
             rotationLock = update.rotationLock
@@ -147,7 +148,8 @@ class WirelessCameraStreamer(
                     closeCamera()
                     open()
                 }
-            } else {
+            } else if (pictureChanged) {
+                // A bit-rate or rotation change alone never touches the capture session.
                 applyRepeating()
             }
         }
@@ -155,6 +157,14 @@ class WirelessCameraStreamer(
 
     override fun requestKeyframe() {
         handler.post { encoder?.requestKeyframe() }
+    }
+
+    override fun setBitrate(bps: Int) {
+        handler.post {
+            if (callbacks == null || bps == bitrate) return@post
+            bitrate = bps
+            encoder?.setBitrate(bps)
+        }
     }
 
     override fun stop(streamId: Int) {
@@ -209,7 +219,7 @@ class WirelessCameraStreamer(
         val enc = try {
             H264SurfaceEncoder.create(
                 size, cfg.fps, bitrate,
-                sink = { flags, pts, data -> emit(gen, flags, pts, data) },
+                sink = { flags, pts, encoded, data -> emit(gen, flags, pts, encoded, data) },
                 onError = { handler.post { if (gen == generation) finish(StopReason.EncoderFailed) } },
             )
         } catch (_: IllegalStateException) {
@@ -350,11 +360,10 @@ class WirelessCameraStreamer(
     private fun cameraInfo() = CameraInfo(lens, torchAvailable(), maxZoomX100())
 
     /** Encoder thread: tags each access unit with the upright rotation and forwards it. */
-    private fun emit(gen: Int, flags: Int, ptsUs: Long, data: ByteArray) {
+    private fun emit(gen: Int, flags: Int, ptsUs: Long, size: EncoderSettings.Size, data: ByteArray) {
         if (gen != generation) return
-        val enc = encoder ?: return
         val rotation = EncoderSettings.cameraRotation(sensorOrientation, deviceDeg, frontFacing, lockedRotation)
-        callbacks?.frame(flags, ptsUs, enc.size.width, enc.size.height, rotation, data)
+        callbacks?.frame(flags, ptsUs, size.width, size.height, rotation, data)
     }
 
     private fun finish(reason: StopReason) {

@@ -133,6 +133,106 @@ class LanAccessGuardTest {
         assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(attacker))
     }
 
+    private fun ip(s: String) = InetAddress.getByName(s)
+
+    /** A handshake that ends without a proof. */
+    private fun LanAccessGuard.silent(a: InetAddress) = once(a).also { recordIncomplete(a) }
+
+    @Test
+    fun silentPeersCannotTakeTheSlotsOfTheComputerThatWasHereLast() {
+        val guard = LanAccessGuard(clockMs = { 0L })
+        val computer = ip("192.168.1.20")
+        guard.recordSuccess(computer)
+        // One machine with many link-local addresses opens as many silent connections as it can.
+        val held = (1..8).flatMap { n -> List(2) { guard.admit(ip("fe80::$n")) } }.mapNotNull { it.second }
+        assertEquals(LanAccessGuard.DEFAULT_MAX_CONCURRENT_UNAUTH - 2, held.size)
+        // Control and bridge both get in, and no more than that.
+        val first = guard.admit(computer)
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, first.first)
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(computer))
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_TOO_MANY_CONCURRENT, guard.tryAdmit(computer))
+        assertEquals(LanAccessGuard.DEFAULT_MAX_CONCURRENT_UNAUTH, guard.inFlightCountForTest())
+        // The freed slot stays the computer's.
+        guard.releaseUnauthSlot(first.second)
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_TOO_MANY_CONCURRENT, guard.tryAdmit(ip("fe80::9")))
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.tryAdmit(computer))
+        // Unpairing forgets the address.
+        guard.clear()
+        assertEquals(8, (1..8).flatMap { n -> List(2) { guard.tryAdmit(ip("fe80::$n")) } }
+            .count { it == LanAccessGuard.AdmitResult.LAN_PERMIT })
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_TOO_MANY_CONCURRENT, guard.tryAdmit(computer))
+    }
+
+    @Test
+    fun theReservedSlotIsNoWayAroundTheLockout() {
+        var now = 0L
+        val guard = LanAccessGuard(maxTrackedIps = 2, clockMs = { now })
+        val computer = ip("192.168.1.20")
+        guard.recordSuccess(computer)
+        // Lockouts of other addresses fill the table; the computer still gets in.
+        for (n in 1..2) repeat(5) { guard.recordFailure(ip("10.0.0.$n")) }
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.once(ip("10.0.0.3")))
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(computer))
+        // Whoever has that address now guesses keys: locked out like anyone else, and for longer each time.
+        repeat(5) { guard.recordFailure(computer) }
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.once(computer))
+        now += 30_000L
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(computer))
+        guard.recordFailure(computer)
+        now += 59_999L
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.once(computer))
+        // The computer comes back at another address: the old one's lockout stays.
+        guard.recordSuccess(ip("192.168.1.21"))
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_LOCKED_OUT, guard.once(computer))
+        assertEquals(2, guard.trackedIpCountForTest())
+    }
+
+    @Test
+    fun unfinishedHandshakesAreRateLimitedButNeverLockedOut() {
+        var now = 1_000L
+        val guard = LanAccessGuard(clockMs = { now })
+        val peer = ip("192.168.1.10")
+        repeat(LanAccessGuard.INCOMPLETE_BURST) {
+            assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.silent(peer))
+        }
+        assertEquals(LanAccessGuard.AdmitResult.REJECT_TOO_MANY_INCOMPLETE, guard.once(peer))
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(ip("192.168.1.11")))
+        // However long it went on, the wait is seconds and does not grow.
+        repeat(50) {
+            now += LanAccessGuard.INCOMPLETE_REFILL_MS
+            assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.silent(peer))
+            assertEquals(LanAccessGuard.AdmitResult.REJECT_TOO_MANY_INCOMPLETE, guard.once(peer))
+        }
+        // The right key clears it.
+        guard.recordSuccess(peer)
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.once(peer))
+    }
+
+    @Test
+    fun aComputerThatKeepsLosingItsNetworkIsNotRefused() {
+        var now = 0L
+        val guard = LanAccessGuard(clockMs = { now })
+        val computer = ip("192.168.1.20")
+        // A dial every four seconds that always dies, for an hour.
+        repeat(900) {
+            now += 4_000L
+            assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.silent(computer))
+        }
+    }
+
+    @Test
+    fun changingAddressesDoesNotBuyMoreHandshakes() {
+        val guard = LanAccessGuard(maxTrackedIps = 16, clockMs = { 0L })
+        val computer = ip("192.168.1.20")
+        guard.recordSuccess(computer)
+        val admitted = (0 until 1_000).count {
+            guard.silent(ip("fe80::${Integer.toHexString(it + 1)}")) == LanAccessGuard.AdmitResult.LAN_PERMIT
+        }
+        assertEquals(LanAccessGuard.STRANGER_BURST, admitted)
+        assertTrue(guard.trackedIncompleteCountForTest() <= 16)
+        assertEquals(LanAccessGuard.AdmitResult.LAN_PERMIT, guard.silent(computer))
+    }
+
     @Test
     fun lockoutTableIsBoundedButNeverEvictsALiveLockout() {
         // F-09: more sources than the table holds cannot evict their own lockouts.

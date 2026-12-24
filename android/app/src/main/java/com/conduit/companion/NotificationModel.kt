@@ -64,6 +64,8 @@ interface NotificationBackend {
     fun reply(key: String, text: String): Int
     fun action(key: String, index: Int): Int
     fun dismiss(key: String): Int
+    /** Opens the notification as a tap would; NOT_FOUND / CONFLICT (no content intent) / GONE. */
+    fun open(key: String): Int = Rpc.STATUS_UNAVAILABLE
     fun clearAll(): Int
     fun permissions(): PermissionsState
 
@@ -170,6 +172,8 @@ object NotificationCodec {
     const val METHOD_REPLY = "notif.reply"
     const val METHOD_ACTION = "notif.action"
     const val METHOD_DISMISS = "notif.dismiss"
+    /** Fires the notification's content intent (a tap on it). Body: the key, as for [METHOD_DISMISS]. */
+    const val METHOD_OPEN = "notif.open"
     const val METHOD_CLEAR = "notif.clear"
     const val METHOD_PERMISSIONS = "sys.permissions"
 

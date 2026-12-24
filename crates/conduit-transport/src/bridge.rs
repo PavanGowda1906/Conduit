@@ -16,6 +16,7 @@
 //!
 //! Stream bytes are never logged: they carry ADB traffic, which includes keystrokes and files.
 
+use crate::adb_pace::{Broken, Pace};
 use crate::config::{SessionSecret, TransportRoute};
 use crate::error::TransportError;
 use crate::io::{client_handshake_finish, client_handshake_start, read_encrypted_frame, write_encrypted_frame};
@@ -54,9 +55,9 @@ const SCRCPY_TUNNEL_PORTS: std::ops::RangeInclusive<u16> = 27183..=27199;
 /// One `DATA` frame is at most an op byte plus [`MAX_STREAM_CHUNK`].
 const BRIDGE_MAX_PAYLOAD: usize = MAX_STREAM_CHUNK + 1;
 
-/// Inbound chunks buffered per stream before a slow local socket is treated as a contract
-/// violation. The credit window admits at most 8 full chunks, so this never fills in practice.
-const INBOUND_CHUNKS: usize = 16;
+/// Frames buffered per stream before a slow local socket. What counts is their bytes (a peer may have one
+/// window in the air, in frames of any size); this only bounds empty ones. The queue grows on demand.
+const INBOUND_FRAMES: usize = 1 << 16;
 
 /// Frames queued toward the phone across all streams.
 const OUTBOUND_FRAMES: usize = 32;
@@ -206,6 +207,8 @@ pub struct BridgeConfig {
     pub ping_timeout: Duration,
     /// Concurrent ADB connections carried at once. `adb` keeps one per device.
     pub max_streams: usize,
+    /// Let several writes of the phone be in the air at once, when it can (see `adb_pace`).
+    pub pace: bool,
 }
 
 impl BridgeConfig {
@@ -217,6 +220,8 @@ impl BridgeConfig {
             ping_interval: Duration::from_secs(10),
             ping_timeout: Duration::from_secs(30),
             max_streams: 4,
+            // Off until it was tried on a real phone's bridge; so far only on a modelled one.
+            pace: std::env::var_os("CONDUIT_ADB_PACE").is_some_and(|v| v == "on"),
         }
     }
 }
@@ -300,6 +305,8 @@ struct StreamCredit {
     window: Mutex<SendWindow>,
     wake: Notify,
     closed: AtomicBool,
+    /// The other direction: bytes received and not yet written to the local socket.
+    unread: AtomicU32,
 }
 
 impl StreamCredit {
@@ -308,7 +315,18 @@ impl StreamCredit {
             window: Mutex::new(SendWindow::new()),
             wake: Notify::new(),
             closed: AtomicBool::new(false),
+            unread: AtomicU32::new(0),
         }
+    }
+
+    /// `false` when the peer sent more than its window.
+    fn received(&self, n: usize) -> bool {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        self.unread.fetch_add(n, Ordering::Relaxed).checked_add(n).is_some_and(|sum| sum <= INITIAL_STREAM_WINDOW)
+    }
+
+    fn written(&self, n: usize) {
+        self.unread.fetch_sub(u32::try_from(n).unwrap_or(u32::MAX), Ordering::Relaxed);
     }
 
     fn allowance(&self) -> usize {
@@ -354,7 +372,7 @@ impl Session {
         if id < MIN_STREAM_ID {
             id = self.next_id.fetch_add(1, Ordering::SeqCst).max(MIN_STREAM_ID);
         }
-        let (tx, rx) = mpsc::channel(INBOUND_CHUNKS);
+        let (tx, rx) = mpsc::channel(INBOUND_FRAMES);
         let credit = Arc::new(StreamCredit::new());
         streams.push(StreamEntry { id, inbound: tx, send: credit.clone() });
         Some((id, rx, credit))
@@ -411,6 +429,7 @@ async fn serve(
 ) {
     let mut tasks = JoinSet::new();
     let mut session: Option<Arc<Session>> = None;
+    let no_pace = Arc::new(AtomicBool::new(false));
     while !stop.load(Ordering::SeqCst) {
         let accepted = tokio::select! {
             res = listener.accept() => res,
@@ -460,8 +479,13 @@ async fn serve(
             continue;
         }
         let (rd, wr) = local.into_split();
-        tasks.spawn(pump_local_to_phone(rd, id, active.clone(), credit));
-        tasks.spawn(pump_phone_to_local(wr, id, active, inbound));
+        let pace = Arc::new(Paced {
+            state: Mutex::new((Pace::new(config.pace && !no_pace.load(Ordering::Relaxed)), Vec::new())),
+            wake: Notify::new(),
+            refused: Arc::clone(&no_pace),
+        });
+        tasks.spawn(pump_local_to_phone(rd, id, active.clone(), Arc::clone(&credit), Arc::clone(&pace)));
+        tasks.spawn(pump_phone_to_local(wr, id, active, inbound, credit, pace));
     }
 }
 
@@ -557,10 +581,10 @@ async fn read_loop(
                             session.remove(id);
                         }
                     }
-                    StreamMessage::Data(_) => {
-                        // F-41: a full queue means the peer ignored its window. Drop that stream
-                        // only, without blocking the reader that serves every other stream.
-                        if inbound.try_send(message).is_err() {
+                    StreamMessage::Data(ref bytes) => {
+                        // F-41: the peer ignored its window. Drop that stream only, without
+                        // blocking the reader that serves every other stream.
+                        if !credit.received(bytes.len()) || inbound.try_send(message).is_err() {
                             session.reset(id, StreamCloseReason::ProtocolError);
                         }
                     }
@@ -585,41 +609,82 @@ async fn heartbeat(out: mpsc::Sender<Frame>, closed: Arc<AtomicBool>, interval: 
     }
 }
 
+/// One adb connection's [`Pace`], shared by its two pumps, and what it has for adb.
+struct Paced {
+    state: Mutex<(Pace, Vec<u8>)>,
+    wake: Notify,
+    refused: Arc<AtomicBool>,
+}
+
+impl Paced {
+    /// Bytes for the phone.
+    fn local_wrote(&self, bytes: &[u8]) -> Result<Vec<u8>, Broken> {
+        let mut phone = Vec::with_capacity(bytes.len() + 16);
+        let mut state = crate::lock(&self.state);
+        let (pace, adb) = &mut *state;
+        let done = pace.adb_wrote(bytes, &mut phone, adb);
+        if !adb.is_empty() {
+            self.wake.notify_one();
+        }
+        done.map(|()| phone).inspect_err(|_| self.refuse())
+    }
+
+    fn phone_wrote(&self, bytes: &[u8]) -> Result<(), Broken> {
+        let mut state = crate::lock(&self.state);
+        let (pace, adb) = &mut *state;
+        pace.phone_wrote(bytes, adb).inspect_err(|_| self.refuse())
+    }
+
+    fn take_for_local(&self) -> Vec<u8> {
+        std::mem::take(&mut crate::lock(&self.state).1)
+    }
+
+    /// This phone can't be paced after all: the next connection passes unchanged.
+    fn refuse(&self) {
+        self.refused.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Local ADB socket -> phone, paced by this stream's send credit.
 async fn pump_local_to_phone(
     mut rd: OwnedReadHalf,
     id: u32,
     session: Arc<Session>,
     credit: Arc<StreamCredit>,
+    pace: Arc<Paced>,
 ) {
     use tokio::io::AsyncReadExt;
     let mut reason = StreamCloseReason::Normal;
-    loop {
-        if credit.is_closed() {
-            return;
-        }
-        let allowance = credit.allowance();
-        if allowance == 0 {
-            credit.wake.notified().await;
-            continue;
-        }
-        let mut buf = vec![0u8; allowance];
+    let mut buf = vec![0u8; MAX_STREAM_CHUNK];
+    'read: while !credit.is_closed() {
         let n = match rd.read(&mut buf).await {
-            Ok(0) => break,
+            Ok(0) | Err(_) => break,
             Ok(n) => n,
-            Err(_) => break,
         };
-        if !credit.consume(n) {
-            reason = StreamCloseReason::ProtocolError;
-            break;
-        }
-        buf.truncate(n);
-        let Ok(frame) = StreamMessage::Data(buf).to_frame(id) else {
+        let Ok(bytes) = pace.local_wrote(&buf[..n]) else {
             reason = StreamCloseReason::ProtocolError;
             break;
         };
-        if session.out.send(frame).await.is_err() {
-            return;
+        let mut rest = bytes.as_slice();
+        while !rest.is_empty() {
+            if credit.is_closed() {
+                return;
+            }
+            let n = credit.allowance().min(rest.len());
+            if n == 0 {
+                credit.wake.notified().await;
+                continue;
+            }
+            let (now, later) = rest.split_at(n);
+            rest = later;
+            let frame = StreamMessage::Data(now.to_vec()).to_frame(id);
+            let (true, Ok(frame)) = (credit.consume(n), frame) else {
+                reason = StreamCloseReason::ProtocolError;
+                break 'read;
+            };
+            if session.out.send(frame).await.is_err() {
+                return;
+            }
         }
     }
     if let Ok(frame) = StreamMessage::Close(reason).to_frame(id) {
@@ -634,18 +699,35 @@ async fn pump_phone_to_local(
     id: u32,
     session: Arc<Session>,
     mut inbound: mpsc::Receiver<StreamMessage>,
+    credit: Arc<StreamCredit>,
+    pace: Arc<Paced>,
 ) {
     use tokio::io::AsyncWriteExt;
     let mut window = RecvWindow::new();
-    while let Some(message) = inbound.recv().await {
+    loop {
+        let message = tokio::select! {
+            m = inbound.recv() => m,
+            _ = pace.wake.notified() => {
+                if wr.write_all(&pace.take_for_local()).await.is_err() {
+                    session.reset(id, StreamCloseReason::Normal);
+                    break;
+                }
+                continue;
+            }
+        };
         match message {
-            StreamMessage::Data(bytes) => {
-                if wr.write_all(&bytes).await.is_err() {
+            Some(StreamMessage::Data(bytes)) => {
+                if pace.phone_wrote(&bytes).is_err() {
+                    session.reset(id, StreamCloseReason::ProtocolError);
+                    break;
+                }
+                if wr.write_all(&pace.take_for_local()).await.is_err() {
                     // F-41: the local adb socket is gone; the phone must hear about it.
                     let _ = wr.shutdown().await;
                     session.reset(id, StreamCloseReason::Normal);
                     return;
                 }
+                credit.written(bytes.len());
                 window.record_drained(bytes.len());
                 if let Some(grant) = window.take_grant() {
                     let Ok(frame) = StreamMessage::Credit(grant).to_frame(id) else { break };
@@ -654,8 +736,7 @@ async fn pump_phone_to_local(
                     }
                 }
             }
-            StreamMessage::Close(_) => break,
-            StreamMessage::Credit(_) | StreamMessage::Open => break,
+            _ => break,
         }
     }
     let _ = wr.shutdown().await;

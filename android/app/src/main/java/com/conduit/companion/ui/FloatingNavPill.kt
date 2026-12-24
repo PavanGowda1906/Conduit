@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
 enum class Destination(val label: String, val icon: String) {
     Home("Home", "home"),
     Connect("Connect", "link"),
-    Access("Access", "shield"),
+    Access("Setup", "shield"),
     Settings("Settings", "settings"),
 }
 

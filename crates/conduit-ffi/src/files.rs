@@ -218,6 +218,12 @@ pub(crate) fn local_path(p: &str) -> Result<PathBuf, ConduitError> {
 }
 
 impl ConduitClient {
+    /// The phone file system behind the shared 2 s directory cache, for Rust hosts that serve
+    /// files themselves (the Linux FUSE mount). A plain method, not part of the UniFFI surface.
+    pub fn vfs_backend(&self) -> Arc<conduit_vfs::CachingVfs> {
+        Arc::clone(&self.vfs)
+    }
+
     fn backend(&self) -> Arc<dyn VfsBackend> {
         Arc::clone(&self.vfs) as Arc<dyn VfsBackend>
     }

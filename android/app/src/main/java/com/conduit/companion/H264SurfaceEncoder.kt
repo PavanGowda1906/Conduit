@@ -7,6 +7,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
+import android.os.SystemClock
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -24,8 +26,8 @@ class H264SurfaceEncoder private constructor(
     val inputSurface: Surface,
 ) {
     fun interface Sink {
-        /** [flags] uses [MediaWire] bits. */
-        fun onEncoded(flags: Int, ptsUs: Long, data: ByteArray)
+        /** [flags] uses [MediaWire] bits; [size] is the size of the encoder that made this frame. */
+        fun onEncoded(flags: Int, ptsUs: Long, size: EncoderSettings.Size, data: ByteArray)
     }
 
     fun interface ErrorListener {
@@ -33,8 +35,23 @@ class H264SurfaceEncoder private constructor(
     }
 
     private val released = AtomicBoolean(false)
+    private val handler = Handler(thread.looper)
+    private val keyframes = KeyframeThrottle(SystemClock::elapsedRealtime)
 
+    /** Asks for an IDR frame; requests close together are merged ([KeyframeThrottle]). Any thread. */
     fun requestKeyframe() {
+        if (released.get()) return
+        when (val wait = keyframes.request()) {
+            null -> Unit
+            0L -> syncFrame()
+            else -> handler.postDelayed({
+                keyframes.served()
+                syncFrame()
+            }, wait)
+        }
+    }
+
+    private fun syncFrame() {
         if (released.get()) return
         runCatching {
             codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
@@ -57,6 +74,7 @@ class H264SurfaceEncoder private constructor(
         runCatching { codec.stop() }
         runCatching { codec.release() }
         runCatching { inputSurface.release() }
+        handler.removeCallbacksAndMessages(null)
         thread.quitSafely()
     }
 
@@ -84,7 +102,7 @@ class H264SurfaceEncoder private constructor(
                     } catch (e: Exception) {
                         throw IllegalStateException("no H.264 encoder", e)
                     }
-                    val thread = HandlerThread("conduit-h264").apply { start() }
+                    val thread = HandlerThread("conduit-h264", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
                     // F-55: a surface made before a failed start() must be released with the codec.
                     var surface: android.view.Surface? = null
                     try {
@@ -143,6 +161,9 @@ class H264SurfaceEncoder private constructor(
                 }
                 format.setInteger(MediaFormat.KEY_PRIORITY, 0)
                 format.setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+                // KEY_FRAME_RATE is only a hint: a 120 Hz screen would feed the encoder twice the
+                // frames the computer asked for, and the bit rate and the link with them.
+                format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     format.setInteger(MediaFormat.KEY_LATENCY, 1)
                 }
@@ -169,11 +190,11 @@ class H264SurfaceEncoder private constructor(
                             val data = ByteArray(info.size)
                             buf.get(data)
                             var flags = 0
-                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0 || MediaWire.containsNal(data, 7)) {
+                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0 || MediaWire.leadsWithSps(data)) {
                                 flags = flags or MediaWire.FLAG_CONFIG
                             }
                             if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) flags = flags or MediaWire.FLAG_KEY
-                            sink.onEncoded(flags, info.presentationTimeUs, data)
+                            sink.onEncoded(flags, info.presentationTimeUs, enc.size, data)
                         }
                     }
                     codec.releaseOutputBuffer(index, false)

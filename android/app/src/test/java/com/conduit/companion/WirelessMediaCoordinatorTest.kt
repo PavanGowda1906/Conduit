@@ -46,7 +46,7 @@ class WirelessMediaCoordinatorTest {
             return MediaPhase.AwaitingConsent
         }
         override fun requestKeyframe() { calls += "keyframe" }
-        override fun stop() { calls += "stop" }
+        override fun stop(streamId: Int) { calls += "stop" }
     }
 
     private class FakeInput(var on: Boolean) : InputPlatform {
@@ -152,6 +152,173 @@ class WirelessMediaCoordinatorTest {
         assertEquals(409, assertThrows(DeviceException::class.java) {
             media.cameraUpdate(owner, CameraUpdate(CameraLens.Back, 100, false, 6_000_000, 0))
         }.status)
+    }
+
+    /** A mirror that keeps its consent for a moment, as the real one does. */
+    private class ResumableMirror : MirrorStreamPlatform {
+        val calls = CopyOnWriteArrayList<String>()
+        val endedIds = CopyOnWriteArrayList<Int>()
+        var suspended = false
+        var whileSuspending: () -> Unit = {}
+        override fun start(config: MirrorConfig, callbacks: StreamCallbacks): MediaPhase {
+            calls += if (suspended) "resume" else "consent"
+            if (!suspended) return MediaPhase.AwaitingConsent
+            suspended = false
+            // The platform may be streaming again before start() returns.
+            callbacks.phase(MediaPhase.Streaming)
+            return MediaPhase.Starting
+        }
+        override fun requestKeyframe() = Unit
+        override fun setBitrate(bps: Int) { calls += "bitrate:$bps" }
+        override fun stop(streamId: Int) { calls += "stop"; endedIds += streamId; suspended = false }
+        override fun suspendForReconnect(streamId: Int) {
+            whileSuspending()
+            calls += "suspend"
+            endedIds += streamId
+            suspended = true
+        }
+        override fun forgetSuspended() { calls += "forget"; suspended = false }
+    }
+
+    @Test
+    fun aMirrorGoesOnAfterAReconnectWithoutASecondConsent() {
+        val m = ResumableMirror()
+        val media = WirelessMediaCoordinator(camera, m, input)
+        val config = MirrorConfig(1600, 60, 8_000_000)
+        media.mirrorStart(owner, config, sink)
+        media.sessionClosed(owner)
+        assertEquals("suspend", m.calls.last())
+
+        val back = Sink()
+        val reply = media.mirrorStart(Any(), config, back)
+        assertEquals("resume", m.calls.last())
+        // The late "starting" never overwrites the phase the platform already reported.
+        assertEquals(MediaPhase.Streaming.code, reply[4].toInt())
+        assertEquals(listOf(MediaPhase.Streaming), back.states.map { it.phase })
+    }
+
+    @Test
+    fun aStopAfterTheReconnectEndsTheSuspendedCapture() {
+        val m = ResumableMirror()
+        val media = WirelessMediaCoordinator(camera, m, input)
+        val config = MirrorConfig(1600, 60, 8_000_000)
+        media.mirrorStart(owner, config, sink)
+        media.sessionClosed(owner)
+        val back = Any()
+        media.mirrorStop(back)
+        assertEquals("forget", m.calls.last())
+        media.mirrorStart(back, config, sink)
+        assertEquals("consent", m.calls.last())
+        // Another connection's stop never ends a running mirror.
+        val running = m.calls.size
+        media.mirrorStop(Any())
+        assertEquals(running, m.calls.size)
+        assertEquals(MediaKind.Mirror, media.activeKind)
+    }
+
+    @Test
+    fun aStopBeforeTheOldConnectionIsClosedStillCounts() {
+        val m = ResumableMirror()
+        val media = WirelessMediaCoordinator(camera, m, input)
+        val config = MirrorConfig(1600, 60, 8_000_000)
+        media.mirrorStart(owner, config, sink)
+        // The computer is back and its user clicks Stop while the dropped connection is torn down.
+        val back = Any()
+        media.mirrorStop(back)
+        media.sessionClosed(owner)
+        assertEquals("stop", m.calls.last())
+        media.mirrorStart(back, config, sink)
+        assertEquals("consent", m.calls.last())
+    }
+
+    @Test
+    fun aLateCloseOfTheOldSessionNeverOvertakesTheNewStart() {
+        val m = ResumableMirror()
+        val media = WirelessMediaCoordinator(camera, m, input)
+        val config = MirrorConfig(1600, 60, 8_000_000)
+        val first = replyId(media.mirrorStart(owner, config, sink))
+        // The new session starts its mirror in the middle of the old one's close.
+        val back = Any()
+        val start = Thread { media.mirrorStart(back, config, Sink()) }
+        m.whileSuspending = {
+            start.start()
+            start.join(300)
+        }
+        media.sessionClosed(owner)
+        start.join()
+        assertEquals(listOf("consent", "suspend", "resume"), m.calls)
+        // The platform can tell a late call from one for the running stream.
+        assertEquals(listOf(first), m.endedIds)
+        assertEquals(MediaKind.Mirror, media.activeKind)
+    }
+
+    @Test
+    fun aSessionThatClosesDuringAStartLeavesNoPrompt() {
+        val calls = CopyOnWriteArrayList<String>()
+        lateinit var media: WirelessMediaCoordinator
+        media = WirelessMediaCoordinator(
+            camera,
+            object : MirrorStreamPlatform {
+                override fun start(config: MirrorConfig, callbacks: StreamCallbacks): MediaPhase {
+                    media.sessionClosed(owner)
+                    calls += "start:${callbacks.streamId}"
+                    return MediaPhase.AwaitingConsent
+                }
+                override fun requestKeyframe() = Unit
+                override fun stop(streamId: Int) { calls += "stop:$streamId" }
+            },
+            input,
+        )
+        val reply = media.mirrorStart(owner, MirrorConfig(1600, 60, 8_000_000), sink)
+        val id = replyId(reply)
+        assertEquals(listOf("stop:$id", "start:$id", "stop:$id"), calls)
+        assertEquals(MediaPhase.Stopped.code, reply[4].toInt())
+    }
+
+    @Test
+    fun aStoppedOrRevokedMirrorNeedsConsentAgain() {
+        val m = ResumableMirror()
+        val media = WirelessMediaCoordinator(camera, m, input)
+        val config = MirrorConfig(1600, 60, 8_000_000)
+        media.mirrorStart(owner, config, sink)
+        media.mirrorStop(owner)
+        media.mirrorStart(owner, config, sink)
+        assertEquals("consent", m.calls.last())
+        media.sessionClosed(owner)
+        media.forgetSuspendedMirror()
+        media.mirrorStart(owner, config, sink)
+        assertEquals("consent", m.calls.last())
+        // The camera taking over ends the mirror for good.
+        media.cameraStart(owner, cam, sink)
+        assertEquals("stop", m.calls.last())
+    }
+
+    @Test
+    fun aSlowLinkLowersTheBitRateAndAZoomChangeKeepsIt() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val slow = object : MediaSink {
+            override fun sendChunk(chunk: EncodedChunk): Boolean { gate.await(); return true }
+            override fun sendState(state: StreamState) = true
+        }
+        val rates = CopyOnWriteArrayList<Int>()
+        val updates = CopyOnWriteArrayList<Int>()
+        var cb: StreamCallbacks? = null
+        val camera = object : CameraStreamPlatform {
+            override fun start(config: CameraConfig, callbacks: StreamCallbacks) { cb = callbacks }
+            override fun update(update: CameraUpdate) { updates += update.bitrateBps }
+            override fun requestKeyframe() = Unit
+            override fun setBitrate(bps: Int) { rates += bps }
+            override fun stop(streamId: Int) = Unit
+        }
+        val media = WirelessMediaCoordinator(camera, mirror, input, clockMs = { 0L })
+        media.cameraStart(owner, cam, slow)
+        cb!!.frame(MediaWire.FLAG_KEY, 1, 1280, 720, 0, ByteArray(10))
+        for (i in 2..8L) cb!!.frame(0, i, 1280, 720, 0, ByteArray(10))
+        assertEquals(listOf(4_200_000), rates)
+        media.cameraUpdate(owner, CameraUpdate(CameraLens.Back, 200, false, 6_000_000, 0))
+        assertEquals(listOf(4_200_000), updates)
+        gate.countDown()
+        media.stopAll()
     }
 
     @Test

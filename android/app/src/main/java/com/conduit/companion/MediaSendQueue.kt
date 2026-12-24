@@ -160,16 +160,24 @@ class MediaSender(
     private val write: (EncodedChunk) -> Boolean,
     private val onKeyframeNeeded: () -> Unit,
     name: String = "conduit-media-tx",
+    /** After every offered frame: how many wait for the socket, and whether any was dropped. */
+    private val onQueued: (queued: Int, dropped: Boolean) -> Unit = { _, _ -> },
 ) {
     @Volatile
     private var running = true
-    private val thread = Thread({ loop() }, name).apply { isDaemon = true }
+    private val thread = Thread({ loop() }, name).apply {
+        isDaemon = true
+        // Live video: a busy phone must not leave encoded frames waiting for this thread.
+        priority = Thread.MAX_PRIORITY
+    }
 
     fun start() = thread.start()
 
     fun offer(chunk: EncodedChunk) {
-        queue.offer(chunk)
-        if (queue.keyframeWanted()) onKeyframeNeeded()
+        val accepted = queue.offer(chunk)
+        val wantsKey = queue.keyframeWanted()
+        if (wantsKey) onKeyframeNeeded()
+        if (running) onQueued(queue.size, !accepted || wantsKey)
     }
 
     /** R-65: blocks until a frame arrives or [close] / a failed write closes the queue. */

@@ -13,7 +13,7 @@ import org.junit.Test
 class Batch10UiTest {
     private fun status(pair: PairState, access: List<AccessItem> = allAccess(true)) = CompanionStatus(
         link = LinkState.Waiting, lanListening = false, wirelessEnabled = false, pairState = pair, peerId = null,
-        macName = null, pairing = null, pairingError = null, localIps = emptyList(), callAwareness = false,
+        computerName = null, pairing = null, pairingError = null, localIps = emptyList(), callAwareness = false,
         hasTelephony = true, access = access,
     )
 

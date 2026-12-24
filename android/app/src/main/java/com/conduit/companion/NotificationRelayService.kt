@@ -35,6 +35,9 @@ class NotificationRelayService : NotificationListenerService() {
         instance = this
         bound = true
         dispatch(NotificationEvent.ListenerState(true))
+        // Android binds this listener again by itself after it ended the app (swiped away, memory
+        // pressure), which makes it the one reliable moment to bring the connection back too.
+        CompanionService.revive(this)
     }
 
     override fun onListenerDisconnected() {
@@ -164,6 +167,16 @@ class NotificationRelayService : NotificationListenerService() {
         return send(action.actionIntent, null)
     }
 
+    /** A tap on the notification: fires its content intent and, like the shade, clears auto-cancel ones. */
+    internal fun open(key: String): Int {
+        val sbn = find(key) ?: return Rpc.STATUS_NOT_FOUND
+        val status = send(sbn.notification.contentIntent, null)
+        if (status == Rpc.STATUS_OK && sbn.notification.flags and Notification.FLAG_AUTO_CANCEL != 0 && sbn.isClearable) {
+            cancelNotification(key)
+        }
+        return status
+    }
+
     internal fun dismiss(key: String): Int {
         val sbn = find(key) ?: return Rpc.STATUS_NOT_FOUND
         if (!sbn.isClearable) return Rpc.STATUS_CONFLICT
@@ -244,6 +257,7 @@ class NotificationRelayService : NotificationListenerService() {
         override fun reply(key: String, text: String) = svc()?.reply(key, text) ?: Rpc.STATUS_UNAVAILABLE
         override fun action(key: String, index: Int) = svc()?.action(key, index) ?: Rpc.STATUS_UNAVAILABLE
         override fun dismiss(key: String) = svc()?.dismiss(key) ?: Rpc.STATUS_UNAVAILABLE
+        override fun open(key: String) = svc()?.open(key) ?: Rpc.STATUS_UNAVAILABLE
         override fun clearAll() = svc()?.clearAll() ?: Rpc.STATUS_UNAVAILABLE
 
         override fun permissions() = PermissionsState(

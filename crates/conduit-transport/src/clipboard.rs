@@ -113,6 +113,8 @@ pub struct AdbAgentLauncher {
     adb_path: String,
     serial: Option<String>,
     package: String,
+    /// The USB phone proven to be this client's (see `usb_gate`), when the host tracks it.
+    presence: Option<watch::Receiver<UsbPresence>>,
 }
 
 impl AdbAgentLauncher {
@@ -123,22 +125,36 @@ impl AdbAgentLauncher {
         if !valid_package(package) {
             return Err(WatcherError::InvalidArgument("package name"));
         }
-        Ok(Self { adb_path: adb_path.into(), serial, package: package.to_owned() })
+        Ok(Self { adb_path: adb_path.into(), serial, package: package.to_owned(), presence: None })
     }
 
-    /// Targets the configured serial, else the USB phone resolved from `adb devices -l`, else
-    /// the verified Wi-Fi bridge, so other adb devices on the bus (e.g. an Arduino UNO Q) are
+    /// Uses the presence of this client's own phone: another paired phone on the cable is never
+    /// asked for its clipboard.
+    pub fn with_presence(mut self, presence: watch::Receiver<UsbPresence>) -> Self {
+        self.presence = Some(presence);
+        self
+    }
+
+    /// Targets this client's phone on USB when the presence is known, else the configured
+    /// serial, else the USB phone resolved from `adb devices -l`; without a USB phone the
+    /// verified Wi-Fi bridge. Other adb devices on the bus (an Arduino UNO Q, another phone) are
     /// never used.
     async fn command(&self, args: &[String], bridge: Option<&str>) -> Result<Command, WatcherError> {
-        let serial = match &self.serial {
-            Some(s) => s.clone(),
-            None => match crate::hooks::resolve_phone_serial(&self.adb_path, &self.package).await {
-                Some(usb) => usb,
-                None => bridge
-                    .filter(|b| crate::bridge::is_bridge_serial(b))
-                    .map(str::to_owned)
-                    .ok_or(WatcherError::NoPhone)?,
-            },
+        let known = self.presence.as_ref().map(|p| p.borrow().clone()).unwrap_or(UsbPresence::Unknown);
+        let usb = match (known, &self.serial) {
+            (UsbPresence::Present(s), _) => Some(s),
+            (UsbPresence::Absent | UsbPresence::Several(_), _) => None,
+            (UsbPresence::Unknown, Some(s)) => Some(s.clone()),
+            (UsbPresence::Unknown, None) => {
+                crate::hooks::resolve_phone_serial(&self.adb_path, &self.package).await
+            }
+        };
+        let serial = match usb {
+            Some(usb) => usb,
+            None => bridge
+                .filter(|b| crate::bridge::is_bridge_serial(b))
+                .map(str::to_owned)
+                .ok_or(WatcherError::NoPhone)?,
         };
         let mut cmd = crate::hooks::adb_command(&self.adb_path);
         cmd.arg("-s").arg(serial).args(args).kill_on_drop(true);
