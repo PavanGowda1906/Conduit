@@ -710,6 +710,74 @@ async fn a_refusing_address_is_asked_once() {
     r.h.disconnect();
 }
 
+/// After a few wrong keys the other phone only hangs up (it locked this computer out). That is still its
+/// refusal: hurrying would keep the lock on, and the right key for that phone would not get in either.
+#[tokio::test]
+async fn an_address_that_refused_and_now_hangs_up_is_left_alone() {
+    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = l.local_addr().expect("addr").port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                tokio::spawn(serve(s, "Other", Arc::new(Phone::default()), Behavior::WrongKey));
+            }
+        }
+    });
+    let r = rig(UsbPresence::Absent, false, |c| {
+        c.lan_endpoints = vec![LanEndpoint::new(LOCAL, port).expect("ep")];
+        c.backoff_min = Duration::from_millis(20);
+        c.backoff_max = Duration::from_millis(40);
+        c.refused_lan_wait_min = Duration::from_millis(200);
+        c.refused_lan_wait_max = Duration::from_secs(60);
+    })
+    .await;
+    r.h.connect();
+    // Asked at 0, 200 and 600 ms; the next time would be at 1.4 s.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let n = asked.load(Ordering::SeqCst);
+    assert!((2..=3).contains(&n), "asked {n} times");
+    assert!(matches!(
+        r.h.last_error(),
+        Some(conduit_transport::TransportError::Protocol(conduit_protocol::ProtocolError::PeerRejected(2)))
+    ));
+    r.h.disconnect();
+}
+
+/// The right phone, now at an address another one refused from, is only slow to answer: that is not a
+/// refusal, so the usual quick retries go on.
+#[tokio::test]
+async fn an_address_that_refused_and_is_now_slow_is_tried_as_usual() {
+    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = l.local_addr().expect("addr").port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    tokio::spawn(async move {
+        let mut silent = Vec::new();
+        while let Ok((s, _)) = l.accept().await {
+            match count.fetch_add(1, Ordering::SeqCst) {
+                0 => drop(tokio::spawn(serve(s, "Other", Arc::new(Phone::default()), Behavior::WrongKey))),
+                1 | 2 => silent.push(s),
+                _ => drop(tokio::spawn(serve(s, "LAN-Node", Arc::new(Phone::default()), Behavior::Normal))),
+            }
+        }
+    });
+    let r = rig(UsbPresence::Absent, false, |c| {
+        c.lan_endpoints = vec![LanEndpoint::new(LOCAL, port).expect("ep")];
+        c.backoff_min = Duration::from_millis(20);
+        c.backoff_max = Duration::from_millis(40);
+        c.handshake_timeout = Duration::from_millis(100);
+        c.refused_lan_wait_min = Duration::from_millis(1000);
+        c.refused_lan_wait_max = Duration::from_secs(60);
+    })
+    .await;
+    r.h.connect();
+    // Refused, a second's wait, two silent tries of 100 ms, connected.
+    wait_route(&r.h, lan(port), Duration::from_millis(1900)).await;
+    r.h.disconnect();
+}
+
 /// Hooks of a phone whose user paused Conduit or turned it off (asked before any key is).
 struct SaysNo(conduit_transport::HookError);
 

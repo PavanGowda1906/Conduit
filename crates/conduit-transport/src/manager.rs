@@ -125,6 +125,12 @@ fn wrong_key() -> TransportError {
     TransportError::Protocol(ProtocolError::PeerRejected(BAD_PROOF))
 }
 
+/// The other side closed the connection instead of answering.
+fn hung_up(e: &TransportError) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(e, TransportError::Closed | TransportError::Io(K::ConnectionReset | K::ConnectionAborted | K::BrokenPipe))
+}
+
 fn no_phone_on_usb() -> TransportError {
     TransportError::Hook(HookError::NoPhone)
 }
@@ -956,7 +962,7 @@ impl Shared {
                 (Err(CycleEnd::Failed(_)), Some(first)) => return Err(CycleEnd::Failed(first.clone())),
                 (Err(e), _) => return Err(e),
             };
-            let e = match self.handshake(cmd_rx, &mut stream).await {
+            let mut e = match self.handshake(cmd_rx, &mut stream).await {
                 Ok(cipher) => {
                     if let TransportRoute::LanTcp { host, port } = &route {
                         crate::lock(&self.lan_refused).remove(&LanEndpoint { host: *host, port: *port });
@@ -968,6 +974,13 @@ impl Shared {
             };
             if is_paused(&e) || matches!(e, TransportError::PhoneOff) {
                 return Err(CycleEnd::Failed(e));
+            }
+            if let TransportRoute::LanTcp { host, port } = &route {
+                // Once it locked this computer out, the phone that refused only hangs up. One that
+                // is slow to answer is something else: it can be the right phone, asleep.
+                if hung_up(&e) && crate::lock(&self.lan_refused).contains_key(&LanEndpoint { host: *host, port: *port }) {
+                    e = wrong_key();
+                }
             }
             let wrong = is_wrong_key(&e);
             if let TransportRoute::LanTcp { host, port } = route {
