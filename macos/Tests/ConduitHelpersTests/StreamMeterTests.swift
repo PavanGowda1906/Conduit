@@ -76,6 +76,7 @@ import Testing
         p.standardOutput = terminal.childEnd
         let (chunks, sink) = AsyncStream.makeStream(of: Data.self)
         terminal.read({ sink.yield($0) }, atEnd: { sink.finish() })
+        let ended = Self.end(of: p)
         try p.run()
         terminal.childStarted()
         input.fileHandleForWriting.write(Data("sixty fps\n".utf8))
@@ -89,8 +90,9 @@ import Testing
         try input.fileHandleForWriting.close()
         // Its end closes the reader.
         for await _ in chunks {}
-        p.waitUntilExit()
-        #expect(p.terminationStatus == 0)
+        var status: Int32?
+        for await s in ended { status = s }
+        #expect(status == 0)
     }
 
     /// Whoever starts the child keeps nothing but its process.
@@ -109,6 +111,7 @@ import Testing
             try p.run()
             terminal.childStarted()
         }
+        defer { p.terminate() }
         #expect(gone == nil)
         // A reader that stopped would never see the end.
         let limit = Task {
@@ -124,6 +127,16 @@ import Testing
         var scanner = ScrcpyLineScanner(), lines: [String] = []
         for await chunk in chunks { lines += scanner.feed(chunk) }
         #expect(lines == ["ONE", "TWO"])
-        p.waitUntilExit()
+    }
+
+    /// Its exit status, without `waitUntilExit`: that holds a thread the other tests need, and no time limit
+    /// ends it.
+    private static func end(of p: Process) -> AsyncStream<Int32> {
+        let (status, sink) = AsyncStream.makeStream(of: Int32.self)
+        p.terminationHandler = {
+            sink.yield($0.terminationStatus)
+            sink.finish()
+        }
+        return status
     }
 }
