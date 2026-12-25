@@ -1197,13 +1197,26 @@ impl Controller {
     }
 
     fn start_take(&self) {
-        let Some((codec, sound)) = self.session.recording_format().filter(|_| self.takes_input()) else { return };
-        if self.take_busy.replace(true) {
+        if self.session.recording_format().is_none() || !self.takes_input() || self.take_busy.get() {
             return;
         }
+        if self.session.take_sound_back() {
+            // `watch_take` begins the file when the picture is back, with its sound.
+            self.record_on.set(true);
+            return;
+        }
+        self.take_busy.set(true);
         let (dir, format) = self.env.recording_place();
         let me = self.me.clone();
+        let session = Rc::clone(&self.session);
         glib::spawn_future_local(async move {
+            let Some((codec, sound)) = session.recording_format_with_sound().await else {
+                if let Some(c) = me.upgrade() {
+                    c.take_busy.set(false);
+                    c.follow();
+                }
+                return;
+            };
             let opened = gio::spawn_blocking(move || {
                 let path = pick_named(&dir, format, false)?;
                 Recorder::start(&path, Spec { format, codec, sound }).map(|r| (path, r))

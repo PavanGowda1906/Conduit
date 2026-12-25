@@ -451,6 +451,7 @@ pub struct AppWindowOptions {
     pub mouse: Option<MouseMode>,
     pub mouse_bind: Option<String>,
     pub ime_policy: Option<ImePolicy>,
+    pub audio_enabled: bool,
 }
 
 impl AppWindowOptions {
@@ -465,6 +466,7 @@ impl AppWindowOptions {
             mouse: None,
             mouse_bind: None,
             ime_policy: None,
+            audio_enabled: true,
         }
     }
 
@@ -716,6 +718,31 @@ impl ScrcpyConfig {
             ScrcpyMode::Camera(o) => o.record.as_ref().map(|r| r.path.as_path()),
             ScrcpyMode::Desktop(_) | ScrcpyMode::AppWindow(_) => None,
         }
+    }
+
+    /// Plays the phone's own sound here, which silences the phone meanwhile. The microphone of a camera
+    /// session is something else.
+    pub fn forwards_phone_sound(&self) -> bool {
+        match &self.mode {
+            ScrcpyMode::Screen(o) => o.audio_enabled,
+            ScrcpyMode::Desktop(o) => o.audio_enabled,
+            ScrcpyMode::AppWindow(o) => o.audio_enabled,
+            ScrcpyMode::Camera(_) => false,
+        }
+    }
+
+    /// For a window beside the sound's own stream: two are heard twice. A recording keeps its sound.
+    pub fn without_phone_sound(mut self) -> ScrcpyConfig {
+        if self.record_path().is_some() {
+            return self;
+        }
+        match &mut self.mode {
+            ScrcpyMode::Screen(o) => o.audio_enabled = false,
+            ScrcpyMode::Desktop(o) => o.audio_enabled = false,
+            ScrcpyMode::AppWindow(o) => o.audio_enabled = false,
+            ScrcpyMode::Camera(_) => {}
+        }
+        self
     }
 
     /// Bridge tuning, see [`route`].

@@ -4,7 +4,7 @@
 use super::super::host::ClipboardRules;
 use super::*;
 use conduit_mirror::testing::{Behaviour, Clip, FakeConfig, FakePhone};
-use conduit_mirror::{AudioChoice, ControlMessage, NewDisplay};
+use conduit_mirror::{ControlMessage, NewDisplay};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -76,6 +76,8 @@ pub(crate) struct TestHost {
     rules: Cell<ClipboardRules>,
     copied: RefCell<Vec<usize>>,
     sounds: Arc<Mutex<Vec<String>>>,
+    /// The phone's sound plays from a stream of its own.
+    sound_stream: Cell<bool>,
     pub(crate) game: GameHost,
     encoder: RefCell<Option<String>>,
 }
@@ -155,6 +157,10 @@ impl Host for TestHost {
         self.rules.get()
     }
 
+    fn sound_has_a_stream(&self) -> bool {
+        self.sound_stream.get()
+    }
+
     fn phone_clipboard(&self, text: Zeroizing<String>) {
         self.copied.borrow_mut().push(text.len());
     }
@@ -225,6 +231,7 @@ pub(crate) async fn host(runtime: &tokio::runtime::Handle, phones: Vec<FakeConfi
         rules: Cell::default(),
         copied: RefCell::default(),
         sounds: Arc::default(),
+        sound_stream: Cell::default(),
         game: GameHost::default(),
         encoder: RefCell::default(),
     })
@@ -582,6 +589,43 @@ fn a_flexible_display_takes_the_size_of_its_view() {
     });
 }
 
+// Two streams of the phone's sound are heard twice.
+#[test]
+fn beside_the_sounds_own_stream_a_picture_starts_without_it() {
+    run(|rt| async move {
+        let h = host(&rt, vec![FakeConfig::default()]).await;
+        let (s, _) = session(&h);
+        assert_eq!(s.sound_use(), SoundUse::None);
+        h.sound_stream.set(true);
+        s.start(SessionOptions::default());
+        assert_eq!(s.sound_use(), SoundUse::LeavesToStream);
+        live(&s).await;
+        assert!(lock(&h.sounds).is_empty());
+        assert_eq!(s.recording_format_with_sound().await.map(|f| f.1), Some(None));
+
+        // A recording keeps its sound.
+        assert!(s.take_sound_back() && !s.take_sound_back());
+        assert_eq!(s.sound_use(), SoundUse::Carries);
+        live(&s).await;
+        assert!(s.recording_format_with_sound().await.is_some_and(|f| f.1.is_some()));
+        until("sound", || lock(&h.sounds).iter().any(|l| l == "sound")).await;
+        s.stop().await;
+        assert_eq!(s.sound_use(), SoundUse::None);
+
+        h.sound_stream.set(false);
+        s.start(SessionOptions::default());
+        live(&s).await;
+        assert_eq!(s.sound_use(), SoundUse::Carries);
+        s.stop().await;
+        // The user wants no sound: there is nothing to leave to the stream.
+        h.sound_stream.set(true);
+        s.start(quiet());
+        live(&s).await;
+        assert_eq!(s.sound_use(), SoundUse::None);
+        s.stop().await;
+    });
+}
+
 #[test]
 fn sound_and_clipboard_follow_the_rules() {
     run(|rt| async move {
@@ -662,6 +706,7 @@ fn on_a_private_display() {
             rules: Cell::default(),
             copied: RefCell::default(),
             sounds: Arc::default(),
+        sound_stream: Cell::default(),
         game: GameHost::default(),
         encoder: RefCell::default(),
         });

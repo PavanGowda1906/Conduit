@@ -27,6 +27,7 @@ pub mod tasks;
 pub mod wireless;
 
 use crate::client::HubEvent;
+use crate::features::phone_sound::{self, SoundUse};
 use crate::state::Changes;
 use crate::ui::Ctx;
 use conduit_adb::Serial;
@@ -60,6 +61,7 @@ pub fn get(ctx: &Ctx) -> Rc<Scrcpy> {
     let s = Scrcpy::new(ctx);
     SCRCPY.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&s)));
     s.install();
+    s.changed.add(phone_sound::poke);
     s
 }
 
@@ -178,6 +180,8 @@ pub struct Scrcpy {
     quick: RefCell<Option<Arc<PhoneQuickActions>>>,
     /// Sessions this app started and that have not exited, with the serial they target.
     running: RefCell<HashMap<SessionKey, Serial>>,
+    /// What each window does with the phone's sound, from its launch until it is told to stop.
+    sounds: RefCell<HashMap<SessionKey, SoundUse>>,
     /// Why a session ended on its own (window closed, phone gone, launch failed), per kind.
     exits: RefCell<HashMap<SessionKey, String>>,
     pub changed: Listeners,
@@ -197,6 +201,7 @@ impl Scrcpy {
             guard: RefCell::new(None),
             quick: RefCell::new(None),
             running: RefCell::new(HashMap::new()),
+            sounds: RefCell::default(),
             exits: RefCell::new(HashMap::new()),
             changed: Listeners::default(),
             video_hooked: Cell::new(false),
@@ -377,6 +382,16 @@ impl Scrcpy {
         v
     }
 
+    pub fn sound_uses(&self) -> Vec<SoundUse> {
+        self.sounds.borrow().values().copied().collect()
+    }
+
+    fn sound_over(&self, key: &SessionKey) {
+        if self.sounds.borrow_mut().remove(key).is_some() {
+            phone_sound::poke();
+        }
+    }
+
     pub fn any_running(&self) -> bool {
         !self.running.borrow().is_empty()
     }
@@ -399,6 +414,15 @@ impl Scrcpy {
             return done(Err("scrcpy is not installed".into()));
         };
         let r = route::for_serial(Some(serial.as_str()), conduit_scrcpy::wireless::is_bridge_serial);
+        // Every stream plays all of the phone's sound: a second one would be heard as an echo. Over the bridge
+        // the sound always has its own: beside the picture in one connection it stutters more.
+        let asked = config.forwards_phone_sound();
+        let config = if r == route::Route::Bridge || phone_sound::has_its_own_stream() {
+            config.without_phone_sound()
+        } else {
+            config
+        };
+        let sound = SoundUse::of(asked, config.forwards_phone_sound());
         let mut config = route::apply(&config, r);
         config.serial = Some(serial.as_str().to_owned());
         let argv = match arguments(&config) {
@@ -406,6 +430,9 @@ impl Scrcpy {
             Err(e) => return done(Err(format!("Invalid scrcpy options: {e}"))),
         };
         self.exits.borrow_mut().remove(&key);
+        // One that is open already keeps what it has.
+        self.sounds.borrow_mut().entry(key.clone()).or_insert(sound);
+        phone_sound::poke();
         let weak = self.me.clone();
         let k = key.clone();
         let target = serial.clone();
@@ -432,6 +459,9 @@ impl Scrcpy {
                         done(Ok(pid));
                     }
                     Err(e) => {
+                        if !manager.is_running(&key) {
+                            s.sound_over(&key);
+                        }
                         log::warn!("scrcpy {} did not start", key.kind());
                         done(Err(e.to_string()));
                     }
@@ -445,6 +475,7 @@ impl Scrcpy {
         let Some(m) = self.manager.borrow().as_ref().map(|(_, _, m)| m.clone()) else {
             return done(conduit_scrcpy::StopOutcome::NotRunning);
         };
+        self.sound_over(&key);
         self.ctx.hub.spawn(async move { m.stop(&key).await }, done);
     }
 
@@ -469,7 +500,8 @@ impl Scrcpy {
         let pc_mode = self.pcmode.phase() != conduit_scrcpy::pcmode::PcModePhase::Idle;
         self.pcmode.stop();
         let embedded = crate::embed::leave_phone();
-        if serials.is_empty() && !pc_mode && bridge.is_none() && embedded.is_none() {
+        let sound = phone_sound::leave_phone();
+        if serials.is_empty() && !pc_mode && bridge.is_none() && embedded.is_none() && sound.is_none() {
             return None;
         }
         let s = self.me.upgrade()?;
@@ -483,6 +515,9 @@ impl Scrcpy {
             }
             if let Some(embedded) = embedded {
                 embedded.await;
+            }
+            if let Some(sound) = sound {
+                sound.await;
             }
             if let Some((serial, client)) = bridge {
                 s.wireless.close_left_bridge(serial, client).await;
@@ -506,6 +541,7 @@ impl Scrcpy {
                     return;
                 }
                 let serial = self.running.borrow_mut().remove(&key);
+                self.sound_over(&key);
                 if !requested {
                     let why = summary
                         .filter(|s| !s.trim().is_empty())
@@ -533,9 +569,10 @@ impl Scrcpy {
     /// Route hold while any session streams over the bridge; activity for idle auto-disarm.
     pub(crate) fn sessions_changed(&self) {
         let embedded = crate::embed::activity();
+        let sound = phone_sound::activity();
         let (any, bridged) = {
             let r = self.running.borrow();
-            (!r.is_empty() || embedded.0, r.values().any(Serial::is_bridge) || embedded.1)
+            (!r.is_empty() || embedded.0 || sound.0, r.values().any(Serial::is_bridge) || embedded.1 || sound.1)
         };
         self.ctx.hub.set_route_hold(bridged);
         self.wireless.scrcpy_activity(any);
@@ -657,8 +694,9 @@ impl Scrcpy {
         let bridge = quit::Bridge { adb: self.ctx.adb(), serial, client };
         let recordings = crate::mirror::finish_recordings();
         let embedded = crate::embed::stop_for_quit();
+        let sound = phone_sound::stop_for_quit();
         let stop = async move {
-            tokio::join!(recordings, embedded);
+            tokio::join!(recordings, embedded, sound);
             if let Some(m) = manager {
                 m.stop_all().await;
             }

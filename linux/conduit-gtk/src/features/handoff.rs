@@ -18,6 +18,7 @@
 use crate::client::{error_text, HubEvent, SWITCHED};
 use crate::features::clipboard::ClipboardSync;
 use crate::features::policy::{self, IncomingShare, ShareKind};
+use crate::features::transfers::{Batch, Feed, Receipt};
 use crate::features::Observers;
 use crate::state::Changes;
 use crate::ui::Ctx;
@@ -44,8 +45,8 @@ pub enum Activity {
     LinkOut(String),
     TextIn(String),
     ClipboardIn { chars: usize },
-    FilesIn { saved: Vec<PathBuf>, total: usize, failure: Option<String>, can_open: bool },
-    FileOut { name: String },
+    /// Files that moved together, either way.
+    Transfer(Box<Batch>),
 }
 
 #[derive(Clone)]
@@ -95,7 +96,25 @@ pub struct Handoff {
     status: RefCell<Option<String>>,
     status_gen: Cell<u64>,
     sending: Cell<bool>,
+    /// Received files are shown by the transfer panel, which has their progress already.
+    on_files: RefCell<Option<Rc<dyn Fn(Receipt)>>>,
+    /// A transfer in the list went on (four times a second): only Activity follows it.
+    pub progress: Observers,
     pub changed: Observers,
+}
+
+/// Transfers reach the list through the transfer panel: files that move together are one entry.
+impl Feed for Handoff {
+    fn record(&self, b: Batch) -> u64 {
+        Handoff::record(self, Activity::Transfer(Box::new(b)))
+    }
+
+    fn update(&self, id: u64, b: Batch) {
+        if let Some(e) = self.activity.borrow_mut().iter_mut().find(|e| e.id == id) {
+            e.what = Activity::Transfer(Box::new(b));
+        }
+        self.progress.notify();
+    }
 }
 
 impl Handoff {
@@ -116,6 +135,8 @@ impl Handoff {
             status: RefCell::new(None),
             status_gen: Cell::new(0),
             sending: Cell::new(false),
+            on_files: RefCell::new(None),
+            progress: Observers::default(),
             changed: Observers::default(),
         });
         let weak = Rc::downgrade(&this);
@@ -324,7 +345,7 @@ impl Handoff {
     // Activity and status
     // -----------------------------------------------------------------------------------------
 
-    fn record(&self, what: Activity) {
+    fn record(&self, what: Activity) -> u64 {
         let mut a = self.activity.borrow_mut();
         let id = self.next_activity.get();
         self.next_activity.set(id + 1);
@@ -332,6 +353,15 @@ impl Handoff {
         a.truncate(MAX_ACTIVITY);
         drop(a);
         self.changed.notify();
+        id
+    }
+
+    pub fn set_on_files(&self, f: impl Fn(Receipt) + 'static) {
+        self.on_files.replace(Some(Rc::new(f)));
+    }
+
+    pub fn notifier(&self) -> Option<Arc<Notifier>> {
+        self.notifier.borrow().clone()
     }
 
     /// Recent handoffs, newest first.
@@ -462,7 +492,7 @@ impl Handoff {
                 match r {
                     Ok(dest) => {
                         this.set_status("Screenshot saved to Downloads/Conduit");
-                        this.notice_saved(vec![dest], true);
+                        this.notice_saved(Receipt { files: vec![dest], total: 1, failure: None, can_open: true });
                     }
                     Err(e) => this.set_status(format!("Couldn't save the screenshot: {}", error_text(&e))),
                 }
@@ -571,37 +601,58 @@ impl Handoff {
                     Err(e) => (Vec::new(), Some(error_text(&e))),
                 };
                 log::info!("handoff: received {}/{} shared files", saved.len(), total);
-                this.record(Activity::FilesIn { saved: saved.clone(), total, failure: failure.clone(), can_open });
-                match failure {
+                match &failure {
                     Some(f) if saved.is_empty() => this.set_status(format!("Files not received: {f}")),
                     Some(f) => this.set_status(format!("Received {} of {total} files: {f}", saved.len())),
                     None => this.set_status(format!("Saved {} file{} to Downloads/Conduit", saved.len(), if saved.len() == 1 { "" } else { "s" })),
                 }
-                if !saved.is_empty() {
-                    this.notice_saved(saved, can_open);
+                let on_files = this.on_files.borrow().clone();
+                if let Some(f) = on_files {
+                    f(Receipt { files: saved, total, failure, can_open });
                 }
             },
         );
     }
 
-    fn notice_saved(self: &Rc<Self>, saved: Vec<PathBuf>, can_open: bool) {
-        let single = saved.len() == 1;
-        let title = if single { "Saved from phone" } else { "Files saved from phone" };
-        let body = if single {
-            saved[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-        } else {
-            format!("{} files in Downloads/Conduit", saved.len())
-        };
-        let actions = if single && can_open { vec![("open", "Open"), ("show", "Show in folder")] } else { vec![("show", "Show in folder")] };
-        let weak = Rc::downgrade(self);
-        self.notice(title, &body, None, actions, move |key| {
-            let Some(this) = weak.upgrade() else { return };
-            match (key, saved.first()) {
-                ("open", Some(p)) => this.open_local(p, false),
-                ("show", Some(p)) => this.open_local(p, true),
-                _ => {}
+    /// How a share ended, as a desktop notification with Open / Show in folder / Copy.
+    pub fn notice_saved(self: &Rc<Self>, r: Receipt) {
+        let mut actions = Vec::new();
+        if !r.failed() {
+            if r.can_open {
+                actions.push(("open", "Open"));
             }
+            actions.extend([("show", "Show in folder"), ("copy", "Copy")]);
+        }
+        let weak = Rc::downgrade(self);
+        self.notice(r.title(), &r.detail(), None, actions, move |key| {
+            let Some(this) = weak.upgrade() else { return };
+            let Some(act) = ReceiptAction::of(key) else { return };
+            let ctx = this.ctx.clone();
+            this.act_on_receipt(&r, act, move |there| {
+                if !there {
+                    ctx.toast("Moved or deleted");
+                }
+            });
         });
+    }
+
+    /// Does `act` with those received files that are still where they were saved; `done(false)` once all are gone.
+    pub fn act_on_receipt(self: &Rc<Self>, r: &Receipt, act: ReceiptAction, done: impl FnOnce(bool) + 'static) {
+        let files = r.files.clone();
+        let weak = Rc::downgrade(self);
+        self.ctx.hub.spawn_blocking(
+            move || files.into_iter().filter(|p| p.exists()).collect::<Vec<_>>(),
+            move |files: Vec<PathBuf>| {
+                let Some(this) = weak.upgrade() else { return };
+                match act {
+                    ReceiptAction::Open => files.iter().for_each(|p| this.open_local(p, false)),
+                    ReceiptAction::Show => files.iter().take(1).for_each(|p| this.open_local(p, true)),
+                    ReceiptAction::Copy if files.is_empty() => {}
+                    ReceiptAction::Copy => this.clipboard.copy_files(&files),
+                }
+                done(!files.is_empty());
+            },
+        );
     }
 
     /// Opens a downloaded file (never a risky type) or shows it in its folder.
@@ -684,13 +735,13 @@ impl Handoff {
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move {
-                let mut sent: Vec<(String, String)> = Vec::new();
+                let mut sent: Vec<String> = Vec::new();
                 let mut failure: Option<String> = None;
                 let _ = c.vfs_mkdir("/Download".into()).await;
                 let _ = c.vfs_mkdir(policy::PHONE_INBOX.into()).await;
                 for p in paths {
                     match send_one(&c, &p).await {
-                        Ok(remote) => sent.push((remote, display_name(&p))),
+                        Ok(remote) => sent.push(remote),
                         Err(e) => {
                             failure = Some(e);
                             break;
@@ -698,7 +749,7 @@ impl Handoff {
                     }
                 }
                 let mut opened = true;
-                if let [(remote, _)] = sent.as_slice() {
+                if let [remote] = sent.as_slice() {
                     opened = c.handoff_open_file(remote.clone()).await.is_ok();
                 }
                 Ok::<_, ConduitError>((sent, failure, opened))
@@ -710,9 +761,6 @@ impl Handoff {
                     Ok(v) => v,
                     Err(e) => (Vec::new(), Some(error_text(&e)), false),
                 };
-                for (_, name) in &sent {
-                    this.record(Activity::FileOut { name: name.clone() });
-                }
                 let msg = match (failure, sent.len()) {
                     (Some(f), 0) => format!("Not sent: {f}"),
                     (Some(f), k) => format!("Sent {k} of {n}: {f}"),
@@ -723,6 +771,25 @@ impl Handoff {
                 this.set_status(msg);
             },
         );
+    }
+}
+
+/// What can be done with received files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiptAction {
+    Open,
+    Show,
+    Copy,
+}
+
+impl ReceiptAction {
+    fn of(key: &str) -> Option<ReceiptAction> {
+        match key {
+            "open" => Some(ReceiptAction::Open),
+            "show" => Some(ReceiptAction::Show),
+            "copy" => Some(ReceiptAction::Copy),
+            _ => None,
+        }
     }
 }
 

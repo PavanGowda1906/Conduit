@@ -933,6 +933,7 @@ impl Home {
             &self.f.clipboard.changed,
             &self.f.handoff.changed,
             &self.f.mount.changed,
+            &self.f.phone_sound.changed,
         ] {
             let weak = Rc::downgrade(self);
             obs.add(move || {
@@ -1223,7 +1224,9 @@ impl Home {
             Vec::new()
         } else {
             // Notification access has its own line under Recent Alerts.
-            self.ctx.state.with(|d| notices(d, false))
+            let mut n = self.ctx.state.with(|d| notices(d, false));
+            n.extend(self.f.phone_sound.problem().map(|text| Notice { symbol: sym::INFO, text, action: None }));
+            n
         };
         if *self.shown_notices.borrow() == next {
             return;

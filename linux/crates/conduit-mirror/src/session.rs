@@ -274,9 +274,10 @@ impl Drop for PhoneSide {
 }
 
 struct Sockets {
-    video: TcpStream,
+    /// Both are there or, with sound alone, both are not.
+    video: Option<TcpStream>,
     audio: Option<TcpStream>,
-    control: TcpStream,
+    control: Option<TcpStream>,
     device_name: String,
 }
 
@@ -312,7 +313,7 @@ async fn supervise(
     let launched = tokio::select! {
         biased;
         () = handle_dropped(&mut stop) => Err(MirrorError::Cancelled),
-        r = tokio::time::timeout(options.connect_timeout, launch(&mut phone, &install, &params, options.has_audio(), log)) =>
+        r = tokio::time::timeout(options.connect_timeout, launch(&mut phone, &install, &params, &options, log)) =>
             r.unwrap_or(Err(MirrorError::Timeout)),
     };
     let sockets = match launched {
@@ -341,10 +342,10 @@ async fn supervise(
             shared.control.send(ControlMessage::StartApp(package.clone()));
         }
     }
-    let mouse = options.true_mouse.then(|| {
+    let mouse = (options.true_mouse && options.has_picture()).then(|| {
         let target = match options.source {
             VideoSource::NewDisplay(_) => Target::Virtual(display),
-            VideoSource::MainDisplay { .. } => Target::PhoneScreen,
+            VideoSource::MainDisplay { .. } | VideoSource::Off => Target::PhoneScreen,
         };
         let (adb, serial) = (phone.adb.clone(), phone.serial.clone());
         tokio::spawn(true_mouse::run(adb, serial, phone.scid, target, shared.control.clone()))
@@ -419,7 +420,7 @@ async fn launch(
     phone: &mut PhoneSide,
     install: &ServerInstall,
     params: &[String],
-    audio: bool,
+    options: &SessionOptions,
     log: ServerLog,
 ) -> Result<Sockets, MirrorError> {
     let log_state = log.state.clone();
@@ -439,7 +440,7 @@ async fn launch(
     let out = stdout.map(|s| tokio::spawn(log.clone().read(s, false)));
     let err = stderr.map(|s| tokio::spawn(log.read(s, true)));
 
-    let connecting = connect_sockets(port, audio);
+    let connecting = connect_sockets(port, options.has_picture(), options.has_audio());
     let result = tokio::select! {
         r = connecting => r,
         _ = phone.wait_exit(Duration::MAX) => {
@@ -455,9 +456,9 @@ async fn launch(
 
 /// The forward accepts connections before the server listens, and then closes them; only the server's dummy
 /// byte proves a real connection. The caller bounds the retries with the connect timeout.
-async fn connect_sockets(port: u16, audio: bool) -> Result<Sockets, MirrorError> {
+async fn connect_sockets(port: u16, picture: bool, audio: bool) -> Result<Sockets, MirrorError> {
     let address = (Ipv4Addr::LOCALHOST, port);
-    let mut video = loop {
+    let mut first = loop {
         if let Ok(mut s) = TcpStream::connect(address).await {
             match s.read_u8().await {
                 Ok(0) => break s,
@@ -467,13 +468,18 @@ async fn connect_sockets(port: u16, audio: bool) -> Result<Sockets, MirrorError>
         }
         tokio::time::sleep(CONNECT_RETRY).await;
     };
+    let mut name = [0u8; NAME_BYTES];
+    if !picture {
+        // The greeting and the name come on the first socket there is.
+        first.read_exact(&mut name).await?;
+        return Ok(Sockets { video: None, audio: Some(first), control: None, device_name: parse_name(&name) });
+    }
     // The server accepts in this order and sends its name only after the last one.
     let audio = if audio { Some(TcpStream::connect(address).await?) } else { None };
     let control = TcpStream::connect(address).await?;
     control.set_nodelay(true)?;
-    let mut name = [0u8; NAME_BYTES];
-    video.read_exact(&mut name).await?;
-    Ok(Sockets { video, audio, control, device_name: parse_name(&name) })
+    first.read_exact(&mut name).await?;
+    Ok(Sockets { video: Some(first), audio, control: Some(control), device_name: parse_name(&name) })
 }
 
 fn parse_name(field: &[u8]) -> String {
@@ -493,17 +499,21 @@ impl Pumps {
     fn start(sockets: Sockets, shared: &Shared) -> Pumps {
         let mut tasks = JoinSet::new();
         let mut threads = Vec::new();
-        let sink = shared.sink.clone();
-        let video = shared.video.clone();
-        spawn_consumer("conduit-video", &mut tasks, &mut threads, move || {
-            while let Some(item) = video.pop() {
-                match item {
-                    VideoItem::Codec(c) => sink.video_codec(c),
-                    VideoItem::Size(s) => sink.video_size(s),
-                    VideoItem::Packet(p) => sink.video_packet(p),
+        let alone = sockets.video.is_none();
+        if let Some(socket) = sockets.video {
+            let sink = shared.sink.clone();
+            let video = shared.video.clone();
+            spawn_consumer("conduit-video", &mut tasks, &mut threads, move || {
+                while let Some(item) = video.pop() {
+                    match item {
+                        VideoItem::Codec(c) => sink.video_codec(c),
+                        VideoItem::Size(s) => sink.video_size(s),
+                        VideoItem::Packet(p) => sink.video_packet(p),
+                    }
                 }
-            }
-        });
+            });
+            tasks.spawn(pump_video(socket, shared.video.clone(), shared.control.clone(), shared.counters.clone()));
+        }
         let audio = sockets.audio.map(|socket| {
             let queue = Arc::new(AudioQueue::new(Limits::AUDIO));
             let (sink, items) = (shared.sink.clone(), queue.clone());
@@ -516,22 +526,24 @@ impl Pumps {
                     }
                 }
             });
-            tasks.spawn(pump_audio(socket, queue.clone(), shared.counters.clone()));
+            let pump = pump_audio(socket, queue.clone(), shared.counters.clone());
+            tasks.spawn(async move {
+                let end = pump.await;
+                // Beside a picture it never ends the session: the picture goes on without sound, and if the
+                // whole server is gone the video socket says so.
+                if alone { end } else { std::future::pending().await }
+            });
             queue
         });
-        tasks.spawn(pump_video(
-            sockets.video,
-            shared.video.clone(),
-            shared.control.clone(),
-            shared.counters.clone(),
-        ));
-        let (read, write): (OwnedReadHalf, OwnedWriteHalf) = sockets.control.into_split();
-        tasks.spawn(pump_device_messages(read, shared.sink.clone()));
-        let writer = Some(tokio::spawn(write_messages(shared.control.clone(), write)));
+        let writer = sockets.control.map(|control| {
+            let (read, write): (OwnedReadHalf, OwnedWriteHalf) = control.into_split();
+            tasks.spawn(pump_device_messages(read, shared.sink.clone()));
+            tokio::spawn(write_messages(shared.control.clone(), write))
+        });
         Pumps { tasks, writer, audio, threads }
     }
 
-    /// The first task that ends decides; audio alone never does. Cancel-safe: the writer stays in `self`, the
+    /// The first task that ends decides. Cancel-safe: the writer stays in `self`, the
     /// last key releases go through it.
     async fn next_exit(&mut self) -> Exit {
         loop {
@@ -654,8 +666,6 @@ async fn pump_video(
     }
 }
 
-/// Never ends the session: without sound the picture goes on, and if the whole server is gone the video
-/// socket says so.
 async fn pump_audio(socket: TcpStream, queue: Arc<AudioQueue>, counters: Arc<Counters>) -> Exit {
     let mut socket = BufReader::with_capacity(16 * 1024, socket);
     if let Ok(id) = socket.read_u32().await {
@@ -675,10 +685,11 @@ async fn pump_audio(socket: TcpStream, queue: Arc<AudioQueue>, counters: Arc<Cou
             }
             StreamStart::Disabled | StreamStart::Failed | StreamStart::Unknown => {
                 queue.push(AudioItem::Unavailable, Instant::now());
+                return Exit::Failed;
             }
         }
     }
-    std::future::pending().await
+    Exit::Eof
 }
 
 async fn pump_device_messages(socket: OwnedReadHalf, sink: Arc<dyn MirrorSink>) -> Exit {

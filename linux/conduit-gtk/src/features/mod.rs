@@ -18,9 +18,11 @@ pub mod handoff;
 pub mod mount;
 pub mod notifications;
 pub mod open_at_login;
+pub mod phone_sound;
 pub mod player;
 pub mod policy;
 pub mod remote_pc;
+pub mod transfers;
 
 use crate::ui::now_playing::store::ArtStore;
 use crate::ui::Ctx;
@@ -41,6 +43,8 @@ pub struct Features {
     pub remote_pc: Rc<remote_pc::RemotePc>,
     pub player: Rc<player::PhonePlayer>,
     pub art: Rc<ArtStore>,
+    pub phone_sound: Rc<phone_sound::PhoneSoundService>,
+    pub transfers: Rc<transfers::Transfers>,
 }
 
 thread_local! {
@@ -61,7 +65,21 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
     let remote_pc = remote_pc::RemotePc::start(ctx);
     let player = player::PhonePlayer::start(ctx);
     let art = ArtStore::start(ctx);
-    let f = Rc::new(Features { notifications, clipboard, handoff, mount, app_windows, calls, remote_pc, player, art });
+    let phone_sound = phone_sound::PhoneSoundService::start(ctx);
+    let transfers = transfers::Transfers::start(ctx, &handoff);
+    let f = Rc::new(Features {
+        notifications,
+        clipboard,
+        handoff,
+        mount,
+        app_windows,
+        calls,
+        remote_pc,
+        player,
+        art,
+        phone_sound,
+        transfers,
+    });
     FEATURES.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&f)));
     answer_alerts(ctx, &f);
     f

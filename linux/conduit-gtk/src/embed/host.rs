@@ -68,7 +68,7 @@ pub trait Speaker: Send {
     fn failed(&self) -> bool;
 }
 
-struct PlayerSpeaker(video::audio::Player, video::audio::Input);
+pub(crate) struct PlayerSpeaker(pub video::audio::Player, pub video::audio::Input);
 
 impl Speaker for PlayerSpeaker {
     fn push(&self, data: Vec<u8>) {
@@ -127,6 +127,12 @@ pub trait Host {
 
     fn clipboard(&self) -> ClipboardRules {
         ClipboardRules::default()
+    }
+
+    /// The phone's sound has a stream of its own: a picture beside it starts without, or everything is heard
+    /// twice.
+    fn sound_has_a_stream(&self) -> bool {
+        false
     }
 
     /// Last changes to the options before a start.
@@ -268,6 +274,10 @@ impl Host for AppHost {
 
     fn sent_to_phone(&self, text: &str) {
         crate::features::start(&self.0).clipboard.expect_from_phone(text);
+    }
+
+    fn sound_has_a_stream(&self) -> bool {
+        crate::features::phone_sound::has_its_own_stream()
     }
 
     fn notice(&self, text: &str) {

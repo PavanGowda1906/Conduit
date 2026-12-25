@@ -823,6 +823,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             design::icon::set_symbol(&blur_icon, if b.is_active() { "visibility_off" } else { "visibility" });
             if let Some(p) = weak.upgrade() {
                 pixel::toggle_class(&p.root, "fl-private", b.is_active());
+                crate::features::transfers::set_private(b.is_active());
             }
         });
     }

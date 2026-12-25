@@ -653,6 +653,27 @@ impl ClipboardSync {
         self.write_local(Payload::Image { mime: mime.to_owned(), bytes });
     }
 
+    /// Copies files for a file manager to paste. Their addresses never go to the phone: some tools offer the list as
+    /// text too, and Auto-Sync would send that.
+    pub fn copy_files(&self, files: &[std::path::PathBuf]) {
+        let list = conduit_platform::clipboard::uri_list(files);
+        self.mark_private(&list);
+        let gdk = |list: &str| {
+            if let Some(d) = gdk::Display::default() {
+                let bytes = glib::Bytes::from(list.as_bytes());
+                let files = gdk::ContentProvider::for_bytes(conduit_platform::clipboard::URI_LIST, &bytes);
+                let _ = d.clipboard().set_content(Some(&files));
+            }
+        };
+        let Some(backend) = self.backend.clone() else { return gdk(&list) };
+        let fallback = list.clone();
+        self.ctx.hub.spawn(async move { backend.write_files(&list).await.is_ok() }, move |ok: bool| {
+            if !ok {
+                gdk(&fallback);
+            }
+        });
+    }
+
     /// Copies ordinary text (a link or a text share from the phone).
     pub fn copy_text(&self, text: &str) {
         self.write_local(Payload::Text(text.to_owned()));

@@ -338,6 +338,48 @@ async fn sound_is_optional() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sound_alone_needs_one_socket_and_cleans_up() {
+    for bridge in [false, true] {
+        let phone = FakePhone::start(FakeConfig { bridge, ..FakeConfig::default() }).await.unwrap();
+        let sink = Arc::new(Recorder::default());
+        let session = connect(&phone, SessionOptions::sound_alone(), &sink).await.unwrap();
+        assert_eq!(session.device_name(), "Demo Phone");
+        until("sound", || sink.all().iter().filter(|s| matches!(s, Seen::Audio(_))).count() > 5).await;
+        assert!(sink.all().iter().all(|s| matches!(s, Seen::AudioCodec(AudioCodec::RawS16Le) | Seen::Audio(4096))));
+        session.stop().await;
+        assert_eq!(sink.ended(), [EndReason::Stopped]);
+        assert_eq!(phone.leftovers(), [""; 0]);
+        assert_eq!(phone.received(), []);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sound_alone_ends_with_the_sound() {
+    // The phone can't capture sound: nothing is left to go on with.
+    let phone = FakePhone::start(FakeConfig { audio: false, ..FakeConfig::default() }).await.unwrap();
+    let sink = Arc::new(Recorder::default());
+    let _session = connect(&phone, SessionOptions::sound_alone(), &sink).await.unwrap();
+    until("the end", || !sink.ended().is_empty()).await;
+    assert_eq!(sink.all(), [Seen::NoAudio, Seen::Ended(EndReason::ServerFailed(None))]);
+    until("a clean phone", || phone.leftovers().is_empty()).await;
+
+    let phone = FakePhone::start(FakeConfig::default()).await.unwrap();
+    for (pulled, reason) in [(true, EndReason::Disconnected), (false, EndReason::ServerFailed(None))] {
+        let sink = Arc::new(Recorder::default());
+        let _session = connect(&phone, SessionOptions::sound_alone(), &sink).await.unwrap();
+        until("sound", || sink.all().iter().any(|s| matches!(s, Seen::Audio(_)))).await;
+        if pulled {
+            phone.unplug();
+        } else {
+            phone.crash(1);
+        }
+        until("the end", || !sink.ended().is_empty()).await;
+        assert_eq!(sink.ended(), [reason]);
+        until("a clean phone", || phone.leftovers().is_empty()).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waits_for_a_slow_server() {
     let delay = Duration::from_millis(600);
     let phone = FakePhone::start(FakeConfig { start_delay: delay, ..FakeConfig::default() }).await.unwrap();

@@ -275,6 +275,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     // ---- Command bar (Ctrl+K, or the search button) ----
     let bar = CommandBar::new();
     add_commands(ctx, &bar);
+    crate::ui::transfers::install(ctx, &overlay, &dock);
     bar.attach(&overlay);
     bar.install_shortcut(&win);
     {

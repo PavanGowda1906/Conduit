@@ -159,6 +159,11 @@ pub struct DemoClip {
     pub height: u32,
 }
 
+/// What the running sessions do with the phone's sound.
+pub fn sound_uses() -> Vec<crate::features::phone_sound::SoundUse> {
+    sessions().iter().map(|s| s.sound_use()).collect()
+}
+
 /// (an embedded session runs, one runs over the Wi-Fi bridge): keeps the bridge armed and its route held.
 pub fn activity() -> (bool, bool) {
     sessions().iter().map(|s| s.activity()).fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1))

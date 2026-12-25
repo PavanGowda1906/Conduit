@@ -24,6 +24,8 @@ pub enum VideoSource {
     MainDisplay { rotation: RotationLock },
     /// A new virtual display that exists as long as the session (PC Mode, app windows).
     NewDisplay(NewDisplay),
+    /// No picture and no input, only sound ([`SessionOptions::sound_alone`]). The session ends with the sound.
+    Off,
 }
 
 /// A virtual display.
@@ -173,6 +175,18 @@ impl SessionOptions {
         }
     }
 
+    /// Nothing but the phone's sound, uncompressed on every route. The phone's own speaker is silent
+    /// meanwhile and its screen stays as it is.
+    pub fn sound_alone() -> SessionOptions {
+        SessionOptions {
+            source: VideoSource::Off,
+            audio: AudioChoice::Codec(AudioCodec::RawS16Le),
+            power_on: false,
+            clipboard_sync: false,
+            ..SessionOptions::default()
+        }
+    }
+
     /// The limits Conduit puts on every stream over its Wi-Fi bridge: at most 8 Mbit/s, and at most 1600 px
     /// for the phone's screen (a virtual display keeps its size). Unchanged for a USB serial.
     pub fn tuned_for(mut self, serial: &Serial) -> SessionOptions {
@@ -205,6 +219,11 @@ impl SessionOptions {
         self.audio != AudioChoice::Off
     }
 
+    /// Without a picture there is no input either.
+    pub(crate) fn has_picture(&self) -> bool {
+        self.source != VideoSource::Off
+    }
+
     /// Parameters after the version and `scid`. Names and values are the ones `Options.java` parses; only
     /// what differs from the server's default is sent.
     pub(crate) fn server_params(&self, serial: &Serial) -> Result<Vec<String>, MirrorError> {
@@ -213,6 +232,16 @@ impl SessionOptions {
             v => Ok(v),
         };
         let mut p = vec!["tunnel_forward=true".to_owned(), "log_level=info".to_owned()];
+        if !self.has_picture() {
+            if !self.has_audio() {
+                return Err(MirrorError::InvalidOption("neither picture nor sound"));
+            }
+            p.push("video=false".into());
+            p.push("control=false".into());
+            self.push_audio(serial, &mut p);
+            p.push("power_on=false".into());
+            return Ok(p);
+        }
         let software = self.software_encoder.as_deref();
         if software.is_some_and(|n| !encoder::is_valid_encoder(n)) {
             return Err(MirrorError::InvalidOption("video encoder"));
@@ -233,18 +262,7 @@ impl SessionOptions {
         } else if self.video_codec == VideoCodec::H265 {
             p.push("video_codec=h265".into());
         }
-        match (self.audio, serial.is_bridge()) {
-            (AudioChoice::Off, _) => p.push("audio=false".into()),
-            (AudioChoice::Codec(AudioCodec::RawS16Le), _) | (AudioChoice::Auto, false) => {
-                p.push("audio_codec=raw".into());
-            }
-            // Opus is the server's default.
-            (AudioChoice::Codec(AudioCodec::Opus), _) | (AudioChoice::Auto, true) => {}
-        }
-        if self.has_audio() && self.audio_on_phone_too {
-            p.push("audio_source=playback".into());
-            p.push("audio_dup=true".into());
-        }
+        self.push_audio(serial, &mut p);
         if self.stay_awake {
             p.push("stay_awake=true".into());
         }
@@ -265,8 +283,24 @@ impl SessionOptions {
                 RotationLock::Locked(_) => return Err(MirrorError::InvalidOption("rotation")),
             },
             VideoSource::NewDisplay(d) => d.push_params(&mut p)?,
+            VideoSource::Off => {}
         }
         Ok(p)
+    }
+
+    fn push_audio(&self, serial: &Serial, p: &mut Vec<String>) {
+        match (self.audio, serial.is_bridge()) {
+            (AudioChoice::Off, _) => p.push("audio=false".into()),
+            (AudioChoice::Codec(AudioCodec::RawS16Le), _) | (AudioChoice::Auto, false) => {
+                p.push("audio_codec=raw".into());
+            }
+            // Opus is the server's default.
+            (AudioChoice::Codec(AudioCodec::Opus), _) | (AudioChoice::Auto, true) => {}
+        }
+        if self.has_audio() && self.audio_on_phone_too {
+            p.push("audio_source=playback".into());
+            p.push("audio_dup=true".into());
+        }
     }
 }
 
@@ -345,6 +379,20 @@ mod tests {
             SessionOptions::default().server_params(&usb()).unwrap(),
             ["tunnel_forward=true", "log_level=info", "max_fps=60", "video_bit_rate=8000000", "audio_codec=raw"]
         );
+    }
+
+    // What scrcpy sends for the Mac's `--no-video --no-window --no-control --audio-codec=raw`.
+    #[test]
+    fn sound_alone_is_uncompressed_on_every_route() {
+        let o = SessionOptions::sound_alone();
+        for serial in [usb(), bridge()] {
+            assert_eq!(
+                o.clone().tuned_for(&serial).server_params(&serial).unwrap(),
+                ["tunnel_forward=true", "log_level=info", "video=false", "control=false", "audio_codec=raw", "power_on=false"]
+            );
+        }
+        let nothing = SessionOptions { audio: AudioChoice::Off, ..o };
+        assert!(matches!(nothing.server_params(&usb()), Err(MirrorError::InvalidOption(_))));
     }
 
     #[test]

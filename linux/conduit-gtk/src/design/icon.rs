@@ -179,6 +179,8 @@ pub fn fallback_name(symbol: &str) -> &'static str {
         "volume_down" => "audio-volume-low-symbolic",
         "volume_up" => "audio-volume-high-symbolic",
         "volume_off" => "audio-volume-muted-symbolic",
+        "airplay" => "audio-speakers-symbolic",
+        "laptop_mac" => "computer-symbolic",
         _ => "image-missing-symbolic",
     }
 }

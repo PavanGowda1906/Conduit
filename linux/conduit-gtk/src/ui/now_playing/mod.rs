@@ -6,13 +6,16 @@ mod art;
 #[cfg(test)]
 mod click_tests;
 mod draw;
+mod output;
 pub mod store;
 
 use crate::client::error_text;
 use crate::design::icon::{self, sym};
+use crate::design::widgets::pixel::{PillButton, Role};
 use crate::design::widgets::set_accessible_label;
 use crate::features::player::icons::Icon;
 use crate::features::player::rules::{self, speed_label, time_text, Change, Item, Playing, Slots};
+use crate::features::phone_sound::{Output, View};
 use crate::features::player::{clock_ms, PhonePlayer};
 use crate::features::Features;
 use crate::state::{apply_telemetry, Changes, StateData};
@@ -25,6 +28,7 @@ use art::Art;
 use conduit_ffi::{MediaAction, MediaInfo, PlayerRating, TelemetryUpdate};
 use draw::{Mask, Sleeve};
 use gtk::{gdk, glib};
+use output::SoundOutputButton;
 use serde_json::{Map, Value};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
@@ -247,6 +251,10 @@ pub struct NowPlaying {
     pub root: gtk::Box,
     empty: gtk::Box,
     empty_text: gtk::Label,
+    /// "Open Settings", while the phone does not let Conduit see what plays.
+    empty_fix: gtk::Button,
+    /// One on the card, one in the slim line.
+    outputs: [Rc<SoundOutputButton>; 2],
     sleeve: Sleeve,
     app: gtk::Label,
     paused: gtk::Box,
@@ -311,6 +319,14 @@ impl NowPlaying {
         empty_text.set_hexpand(true);
         words.append(&empty_text);
         empty.append(&words);
+        let empty_fix = PillButton::new("", "Open Settings", Role::Surface).button;
+        {
+            let ctx = ctx.clone();
+            empty_fix.connect_clicked(move |_| crate::ui::settings::show_category(&ctx, "permissions"));
+        }
+        empty.append(&empty_fix);
+        let outputs = [(); 2].map(|()| SoundOutputButton::new(ctx, &f.phone_sound));
+        empty.append(&outputs[1].button);
 
         // ---- What it plays from, and how loud ----
         let app = line_label(&[]);
@@ -334,6 +350,7 @@ impl NowPlaying {
         for w in [&app_chip, &gap, &paused, &volume, &steps] {
             chips.append(w);
         }
+        chips.insert_child_after(&outputs[0].button, Some(&app_chip));
 
         // ---- Title, time, controls ----
         let title = line_label(&["np-title"]);
@@ -397,6 +414,8 @@ impl NowPlaying {
             root,
             empty,
             empty_text,
+            empty_fix,
+            outputs,
             sleeve,
             app,
             paused,
@@ -517,6 +536,12 @@ impl NowPlaying {
             }
         });
         let weak = Rc::downgrade(self);
+        self.f.phone_sound.changed.add(move || {
+            if let Some(c) = weak.upgrade() {
+                c.outputs.iter().for_each(|o| o.render());
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.root.connect_map(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.show_time();
@@ -607,7 +632,11 @@ impl NowPlaying {
         let Some(t) = track else {
             self.drag.replace(None);
             self.stop_clock();
-            self.empty_text.set_text(if live {
+            let blocked = live && self.access_is_off();
+            self.empty_fix.set_visible(blocked);
+            self.empty_text.set_text(if blocked {
+                "Notification access is off on the phone."
+            } else if live {
                 "Play something on your phone and it appears here."
             } else {
                 "Connect your phone to control its music and videos."
@@ -649,6 +678,15 @@ impl NowPlaying {
         self.show_items(player.as_ref(), shape);
         self.show_time();
         true
+    }
+
+    /// Media is read through the phone's notification access.
+    fn access_is_off(&self) -> bool {
+        if self.demo {
+            return DEMO_NO_ACCESS.get();
+        }
+        let granted = self.ctx.state.with(|d| d.permissions.map(|p| p.notification_listener_granted));
+        access_is_off(self.f.notifications.listener_bound(), granted)
     }
 
     fn app_name(self: &Rc<Self>, package: &str) -> String {
@@ -1003,6 +1041,32 @@ impl NowPlaying {
 
     // MARK: Sample pictures
 
+    /// The open picker as a part of the page: a real menu has a surface of its own, which pictures don't get.
+    fn sample_picker(&self) {
+        let sample = self.outputs[0].sample.get();
+        self.take_sample_picker();
+        for o in &self.outputs {
+            o.sample.set(sample);
+            o.render();
+        }
+        let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        frame.add_css_class("np-out-sample");
+        frame.set_widget_name("np-out-sample");
+        frame.set_halign(gtk::Align::Start);
+        frame.append(&self.outputs[0].picker());
+        self.root.append(&frame);
+    }
+
+    fn take_sample_picker(&self) {
+        if let Some(old) = self.root.last_child().filter(|w| w.widget_name() == "np-out-sample") {
+            self.root.remove(&old);
+        }
+        for o in &self.outputs {
+            o.sample.set(None);
+            o.render();
+        }
+    }
+
     fn sample_picture(self: &Rc<Self>) {
         let scene = crate::design::backdrop::procedural_scene(600, 600, 0.58, true, 11);
         self.f.art.show_sample(Art::new(&scene));
@@ -1015,8 +1079,38 @@ impl NowPlaying {
                 f(&c);
             }
         };
-        let (a, b, c, d) = (run.clone(), run.clone(), run.clone(), run);
-        state(page, "side", move || a(&|c| style(c, Style::Side)));
+        let (a, b, c, d) = (run.clone(), run.clone(), run.clone(), run.clone());
+        let e = run.clone();
+        state(page, "no-access", move || {
+            e(&|c| {
+                DEMO_SILENT.set(true);
+                DEMO_NO_ACCESS.set(true);
+                c.render();
+            })
+        });
+        for (name, output, carried, available) in [
+            ("sound-phone", Output::Phone, false, false),
+            ("sound-here", Output::Computer, true, true),
+        ] {
+            let run = run.clone();
+            state(page, name, move || {
+                run(&|c| {
+                    DEMO_SILENT.set(false);
+                    DEMO_NO_ACCESS.set(false);
+                    c.outputs.iter().for_each(|o| {
+                        o.sample.set(Some(View { output, carried, available }));
+                    });
+                    c.sample_picker();
+                    c.render();
+                })
+            });
+        }
+        state(page, "side", move || {
+            a(&|c| {
+                c.take_sample_picker();
+                style(c, Style::Side);
+            })
+        });
         state(page, "side-silent", move || {
             b(&|c| {
                 DEMO_SILENT.set(true);
@@ -1047,10 +1141,17 @@ impl NowPlaying {
     }
 }
 
-thread_local!(
+thread_local! {
     /// Sample content only: nothing plays.
-    static DEMO_SILENT: Cell<bool> = const { Cell::new(false) }
-);
+    static DEMO_SILENT: Cell<bool> = const { Cell::new(false) };
+    /// Sample content only: the phone's notification access is off.
+    static DEMO_NO_ACCESS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The phone said its notification access is off, and nothing says it works all the same.
+fn access_is_off(listener_bound: Option<bool>, granted: Option<bool>) -> bool {
+    listener_bound != Some(true) && granted == Some(false)
+}
 
 fn set_text(l: &gtk::Label, text: &str) {
     if l.text() != text {
@@ -1132,7 +1233,7 @@ fn install_css() {
     }
     let Some(display) = gdk::Display::default() else { return };
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
+    provider.load_from_string(&format!("{CSS}{}", output::CSS));
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 4);
 }
 
@@ -1152,6 +1253,17 @@ mod tests {
             extra.insert(Style::KEY.into(), odd);
             assert_eq!(Style::read(&extra), Style::Across);
         }
+    }
+
+    #[test]
+    fn access_is_off_only_when_the_phone_says_so() {
+        assert!(access_is_off(None, Some(false)));
+        assert!(access_is_off(Some(false), Some(false)));
+        // Alerts arrive: an older answer about the permission is out of date.
+        assert!(!access_is_off(Some(true), Some(false)));
+        // Granted, and Android has not started the listener yet.
+        assert!(!access_is_off(Some(false), Some(true)));
+        assert!(!access_is_off(Some(false), None) && !access_is_off(None, None));
     }
 
     #[test]

@@ -8,11 +8,13 @@ use crate::design::icon::sym;
 use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::features::handoff::{Activity, ActivityEntry, Handoff};
+use crate::features::transfers::{self, words, Batch};
 use crate::features::{self, policy};
+use crate::ui::transfers::parts::{BatchView, SECRET};
 use crate::ui::Ctx;
 use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// An entry's one line.
@@ -26,7 +28,6 @@ pub struct Brief {
 
 pub fn brief(what: &Activity) -> Brief {
     let b = |symbol, title: &str, detail: String| Brief { symbol, title: title.to_owned(), detail, failed: false };
-    let file_name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match what {
         Activity::Screenshot(s) => {
             b("screenshot", "Screenshot from phone", format!("{} × {} · {}", s.width, s.height, policy::format_bytes(s.size_bytes)))
@@ -37,18 +38,9 @@ pub fn brief(what: &Activity) -> Brief {
         Activity::ClipboardIn { chars } => {
             b(sym::CLIPBOARD, "Phone clipboard copied", if *chars == 1 { "1 character".into() } else { format!("{chars} characters") })
         }
-        Activity::FileOut { name } => b("arrow_upward", "File to phone", name.clone()),
-        Activity::FilesIn { saved, total, failure, .. } => {
-            let failed = saved.is_empty();
-            let what = if *total == 1 { "File".to_owned() } else { format!("{total} files") };
-            let names: Vec<String> = saved.iter().take(2).map(|p| file_name(p)).collect();
-            let more = if saved.len() > 2 { format!(" +{}", saved.len() - 2) } else { String::new() };
-            Brief {
-                symbol: if failed { "error" } else { "arrow_downward" },
-                title: if failed { "Transfer failed".into() } else { format!("{what} to this computer") },
-                detail: if failed { failure.clone().unwrap_or_default() } else { format!("{}{more}", names.join(", ")) },
-                failed,
-            }
+        Activity::Transfer(t) => {
+            let words::Line { symbol, title, detail, failed } = words::line(t);
+            Brief { symbol, title, detail, failed }
         }
     }
 }
@@ -65,6 +57,31 @@ pub fn count_text(n: usize) -> String {
     if n == 1 { "1 event".to_owned() } else { format!("{n} events") }
 }
 
+struct Live {
+    title: gtk::Label,
+    detail: gtk::Label,
+    open: Option<BatchView>,
+}
+
+impl Live {
+    fn set(&self, t: &Batch) {
+        let l = words::line(t);
+        self.title.set_text(&l.title);
+        self.detail.set_text(&l.detail);
+        if let Some(v) = &self.open {
+            v.set(t);
+        }
+    }
+}
+
+/// Changes when an entry has to be built anew.
+fn shape(what: &Activity) -> String {
+    match what {
+        Activity::Transfer(t) => format!("{}-{}", words::shape(t), transfers::is_private()),
+        _ => String::new(),
+    }
+}
+
 struct Page {
     handoff: Rc<Handoff>,
     head: PageHead,
@@ -75,7 +92,9 @@ struct Page {
     /// Older entries the user opened. The newest is always open.
     opened: RefCell<HashSet<u64>>,
     /// What the feed was built from.
-    shown: RefCell<Vec<(u64, bool)>>,
+    shown: RefCell<Vec<(u64, bool, String)>>,
+    /// Transfers that are up to date without being built anew.
+    live: RefCell<HashMap<u64, Live>>,
     times: RefCell<Vec<(gtk::Label, i64)>>,
     pending: Cell<bool>,
 }
@@ -117,6 +136,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         feed,
         opened: RefCell::default(),
         shown: RefCell::default(),
+        live: RefCell::default(),
         times: RefCell::default(),
         pending: Cell::new(false),
     });
@@ -127,12 +147,14 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             p.handoff.clear_activity();
         }
     });
-    let weak = Rc::downgrade(&page);
-    page.handoff.changed.add(move || {
-        if let Some(p) = weak.upgrade() {
-            p.schedule();
-        }
-    });
+    for changes in [&page.handoff.changed, &page.handoff.progress] {
+        let weak = Rc::downgrade(&page);
+        changes.add(move || {
+            if let Some(p) = weak.upgrade() {
+                p.schedule();
+            }
+        });
+    }
     let weak = Rc::downgrade(&page);
     root.connect_map(move |_| {
         if let Some(p) = weak.upgrade() {
@@ -193,17 +215,24 @@ impl Page {
         self.scroll.set_visible(!entries.is_empty());
         let newest = entries.last().map(|e| e.id);
         let opened = self.opened.borrow().clone();
-        let look: Vec<(u64, bool)> =
-            entries.iter().map(|e| (e.id, Some(e.id) == newest || opened.contains(&e.id))).collect();
+        let look: Vec<(u64, bool, String)> =
+            entries.iter().map(|e| (e.id, Some(e.id) == newest || opened.contains(&e.id), shape(&e.what))).collect();
         if *self.shown.borrow() == look {
+            for e in &entries {
+                if let (Activity::Transfer(t), Some(l)) = (&e.what, self.live.borrow().get(&e.id)) {
+                    l.set(t);
+                }
+            }
             return self.tell_time();
         }
-        let grew = self.shown.borrow().last().map(|l| l.0) != newest;
+        // The newest one is new, or it grew (graph, files, buttons): keep it in view.
+        let grew = self.shown.borrow().last() != look.last();
         while let Some(c) = self.feed.first_child() {
             self.feed.remove(&c);
         }
         self.times.borrow_mut().clear();
-        for (e, (_, open)) in entries.iter().zip(&look) {
+        self.live.borrow_mut().clear();
+        for (e, (_, open, _)) in entries.iter().zip(&look) {
             let row = self.entry(e, *open, Some(e.id) == newest);
             self.feed.append(&row);
         }
@@ -227,7 +256,8 @@ impl Page {
         let (dot, _) = pixel::circle(b.symbol, 28, 15, true);
         dot.add_css_class(if b.failed { "px-failed" } else { "px-lit" });
         line.append(&dot);
-        line.append(&text(&b.title, &["cg-row-title", "cg-ink"]));
+        let title = text(&b.title, &["cg-row-title", "cg-ink"]);
+        line.append(&title);
         let detail = text(&b.detail, &["cg-label", "cg-ink-muted"]);
         detail.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         detail.set_hexpand(true);
@@ -258,7 +288,14 @@ impl Page {
             });
             root.append(&fold);
         }
-        if open {
+        if let Activity::Transfer(t) = &e.what {
+            pixel::toggle_class(&detail, SECRET, transfers::is_private());
+            let view = open.then(|| BatchView::new(&self.handoff, t));
+            if let Some(v) = &view {
+                root.append(&v.root);
+            }
+            self.live.borrow_mut().insert(e.id, Live { title, detail, open: view });
+        } else if open {
             root.append(&self.preview(e));
         }
         root
@@ -329,31 +366,7 @@ impl Page {
             Activity::ClipboardIn { chars } => {
                 col.append(&note(&format!("{chars} characters from the phone were put on this computer's clipboard.")));
             }
-            Activity::FileOut { name } => {
-                col.append(&note(&format!("{name} is in Download/Conduit on the phone.")));
-            }
-            Activity::FilesIn { saved, total, failure, can_open } => {
-                for p in saved.iter().take(4) {
-                    let l = text(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &["cg-label", "cg-ink"]);
-                    l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                    col.append(&l);
-                }
-                if saved.len() > 4 {
-                    col.append(&note(&format!("+{} more", saved.len() - 4)));
-                }
-                if let Some(f) = failure {
-                    let l = note(&format!("{f} ({} of {total} arrived)", saved.len()));
-                    l.add_css_class("px-warn");
-                    col.append(&l);
-                }
-                if let Some(first) = saved.first().cloned() {
-                    if saved.len() == 1 && *can_open {
-                        let p = first.clone();
-                        chip("Open", true, Box::new(move |h| h.open_local(&p, false)));
-                    }
-                    chip("Show in folder", saved.len() > 1 || !*can_open, Box::new(move |h| h.open_local(&first, true)));
-                }
-            }
+            Activity::Transfer(_) => {}
         }
         if buttons.first_child().is_some() {
             col.append(&buttons);
@@ -364,11 +377,20 @@ impl Page {
 
 /// Labelled samples for design runs.
 fn samples() -> Vec<ActivityEntry> {
+    use crate::features::transfers::meter::Snapshot;
+    use crate::features::transfers::monitor::{FileState, Row};
     let now = policy::now_ms();
     let e = |id, minutes: i64, what| ActivityEntry { id, at_ms: now - minutes * 60_000, what };
+    let sent = |name: &str| Batch {
+        files: vec![Row { file: Snapshot { id: 1, name: name.into(), incoming: false, total: 840_000, done: 840_000 }, state: FileState::Done }],
+        started_ms: 0,
+        ended_ms: Some(900),
+        ..Batch::default()
+    };
     vec![
-        e(4, 0, Activity::LinkIn("https://example.com/sample/article".into())),
-        e(3, 4, Activity::FileOut { name: "sample-notes.pdf".into() }),
+        e(5, 0, Activity::Transfer(Box::new(crate::ui::transfers::sample_batch()))),
+        e(4, 2, Activity::LinkIn("https://example.com/sample/article".into())),
+        e(3, 4, Activity::Transfer(Box::new(sent("Sample notes.pdf")))),
         e(2, 12, Activity::ClipboardIn { chars: 42 }),
         e(1, 26, Activity::TextIn("Sample text shared from the phone.".into())),
     ]
@@ -380,6 +402,12 @@ mod tests {
 
     #[test]
     fn a_line_says_what_moved_and_where() {
+        let received = |files: &[&str], failure: Option<&str>| transfers::Receipt {
+            files: files.iter().map(Into::into).collect(),
+            total: 2,
+            failure: failure.map(str::to_owned),
+            can_open: true,
+        };
         let line = |a| {
             let b = brief(&a);
             (b.title, b.detail, b.failed)
@@ -387,15 +415,8 @@ mod tests {
         assert_eq!(line(Activity::LinkOut("https://example.com/a?b".into())), ("Link sent to phone".into(), "example.com".into(), false));
         assert_eq!(line(Activity::TextIn("one\ntwo".into())), ("Text from phone".into(), "one two".into(), false));
         assert_eq!(line(Activity::ClipboardIn { chars: 1 }).1, "1 character");
-        let files = |n: usize, total| Activity::FilesIn {
-            saved: (0..n).map(|i| format!("/x/f{i}.txt").into()).collect(),
-            total,
-            failure: (n < total).then(|| "The link dropped".to_owned()),
-            can_open: true,
-        };
-        assert_eq!(line(files(1, 1)), ("File to this computer".into(), "f0.txt".into(), false));
-        assert_eq!(line(files(3, 3)), ("3 files to this computer".into(), "f0.txt, f1.txt +1".into(), false));
-        assert_eq!(line(files(0, 2)), ("Transfer failed".into(), "The link dropped".into(), true));
+        let t = Batch { ended_ms: Some(1), receipt: Some(received(&[], Some("The link dropped"))), ..Batch::default() };
+        assert_eq!(line(Activity::Transfer(Box::new(t))), ("Transfer failed".into(), "The link dropped".into(), true));
     }
 
     #[test]

@@ -390,6 +390,7 @@ async fn accept_loop(listener: TcpListener, state: Arc<State>) {
 }
 
 struct Params {
+    picture: bool,
     audio: bool,
     raw_audio: bool,
     h265: bool,
@@ -402,6 +403,7 @@ impl Params {
     fn parse(line: &str) -> Params {
         let value = |key: &str| line.split(' ').find_map(|w| w.strip_prefix(key)?.strip_prefix('='));
         Params {
+            picture: value("video") != Some("false"),
             audio: value("audio") != Some("false"),
             raw_audio: value("audio_codec") == Some("raw"),
             h265: value("video_codec") == Some("h265"),
@@ -412,17 +414,41 @@ impl Params {
     }
 }
 
+fn name_field(state: &State) -> [u8; 64] {
+    let mut name = [0u8; 64];
+    let n = state.config.device_name.len().min(63);
+    name[..n].copy_from_slice(&state.config.device_name.as_bytes()[..n]);
+    name
+}
+
+/// `video=false control=false`: one socket, which also gets the greeting and the name. The server leaves when
+/// the sound ends.
+async fn serve_sound(mut audio: TcpStream, raw: bool, state: &Arc<State>) -> io::Result<()> {
+    audio.write_all(&name_field(state)).await?;
+    state.sessions.fetch_add(1, Ordering::Relaxed);
+    let state = state.clone();
+    let mut events = state.events.subscribe();
+    tokio::spawn(async move {
+        stream_audio(audio, raw, state.clone(), state.events.subscribe()).await;
+        // A pulled cable or a crash brings its own exit status.
+        if !std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Hangup)) {
+            state.exit_server(0);
+        }
+    });
+    Ok(())
+}
+
 async fn serve(mut video: TcpStream, listener: &TcpListener, state: &Arc<State>) -> io::Result<()> {
     let params = Params::parse(state.read("params").trim());
     // The real server removes its own file as soon as it runs.
     let _ = std::fs::remove_file(state.dir.join("jar"));
     video.write_u8(0).await?;
+    if !params.picture {
+        return serve_sound(video, params.raw_audio, state).await;
+    }
     let audio = if params.audio { Some(listener.accept().await?.0) } else { None };
     let control = listener.accept().await?.0;
-    let mut name = [0u8; 64];
-    let n = state.config.device_name.len().min(63);
-    name[..n].copy_from_slice(&state.config.device_name.as_bytes()[..n]);
-    video.write_all(&name).await?;
+    video.write_all(&name_field(state)).await?;
     state.sessions.fetch_add(1, Ordering::Relaxed);
 
     let (read, write) = control.into_split();

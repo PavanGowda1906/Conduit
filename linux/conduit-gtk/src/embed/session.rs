@@ -11,6 +11,7 @@
 //! for it, so two servers never fight over the phone's settings.
 
 use super::host::{Host, Route, Speaker, SpeakerFactory, View};
+use crate::features::phone_sound::SoundUse;
 use crate::scrcpy_ui::{Listeners, StreamRoute};
 use crate::video;
 use crate::wireless_video::policy::LinkMonitor;
@@ -18,7 +19,7 @@ use crate::wireless_video::recorder::{Recorder, Sound as RecordedSound, Unit};
 use conduit_adb::Serial;
 use conduit_mirror::keys::Lights;
 use conduit_mirror::{
-    AudioCodec, AudioPacket, EndReason, MirrorControl, MirrorError, MirrorSession, MirrorSink, MirrorStats,
+    AudioChoice, AudioCodec, AudioPacket, EndReason, MirrorControl, MirrorError, MirrorSession, MirrorSink, MirrorStats,
     ServerInstall, SessionOptions, VideoCodec, VideoPacket, VideoSize, VideoSource, VirtualDisplayInfo,
 };
 use gtk::{gdk, glib};
@@ -481,6 +482,10 @@ pub struct Session {
     find_encoder: Cell<bool>,
     late: Cell<u32>,
     no_sound: Cell<bool>,
+    /// The phone's sound had a stream of its own at the last start, so this one runs without it.
+    left_sound: Cell<bool>,
+    /// A recording needs the sound in here, until the next [`Session::start`].
+    own_sound: Cell<bool>,
     lights: Cell<Option<Lights>>,
     sound: Arc<Sound>,
     link: Arc<Mutex<LinkMonitor>>,
@@ -515,6 +520,8 @@ impl Session {
             find_encoder: Cell::default(),
             late: Cell::new(0),
             no_sound: Cell::new(false),
+            left_sound: Cell::new(false),
+            own_sound: Cell::new(false),
             lights: Cell::new(None),
             sound,
             tap: Arc::default(),
@@ -666,12 +673,42 @@ impl Session {
         }
     }
 
+    /// What this session does with the phone's sound while it runs.
+    pub fn sound_use(&self) -> SoundUse {
+        let asked = self.state.borrow().is_active()
+            && self.options.borrow().as_ref().is_some_and(|o| o.audio != AudioChoice::Off);
+        SoundUse::of(asked, asked && !self.left_sound.get())
+    }
+
+    /// A recording keeps its sound: a picture that left it to the sound's own stream starts again with it.
+    /// `false` when there is nothing to take back.
+    pub fn take_sound_back(&self) -> bool {
+        if self.sound_use() != SoundUse::LeavesToStream {
+            return false;
+        }
+        self.own_sound.set(true);
+        self.restart();
+        true
+    }
+
     // ---- Recording -------------------------------------------------------------------------------
 
     /// What a recording of the running stream holds; `None` while nothing runs.
     pub fn recording_format(&self) -> Option<(video::Codec, Option<RecordedSound>)> {
         let codec = self.attempt.borrow().as_ref()?.feed.codec;
         Some((video_codec(codec), lock(&self.tap).sound))
+    }
+
+    /// [`Session::recording_format`]; right after [`Session::take_sound_back`] it waits a moment for the sound.
+    pub async fn recording_format_with_sound(&self) -> Option<(video::Codec, Option<RecordedSound>)> {
+        for _ in 0..30 {
+            let missing = self.own_sound.get() && !self.no_sound.get() && lock(&self.tap).sound.is_none();
+            if !missing || !self.state.borrow().is_active() {
+                break;
+            }
+            glib::timeout_future(Duration::from_millis(50)).await;
+        }
+        self.recording_format()
     }
 
     /// Gives `r` everything from the next keyframe on, through reconnects, until `None` is set.
@@ -707,6 +744,8 @@ impl Session {
         }
         *self.options.borrow_mut() = Some(options);
         self.find_encoder.set(false);
+        self.own_sound.set(false);
+        self.left_sound.set(self.host.sound_has_a_stream());
         self.restarts.set(0);
         self.fresh(None);
         if let Some(why) = self.host.blocker() {
@@ -1003,6 +1042,10 @@ impl Session {
         };
         let epoch = self.epoch.get();
         let mut options = self.host.prepare(options);
+        self.left_sound.set(!self.own_sound.get() && self.host.sound_has_a_stream());
+        if self.left_sound.get() {
+            options.audio = AudioChoice::Off;
+        }
         let find_encoder = self.find_encoder.get();
         if find_encoder || options.software_encoder.is_some() {
             options.video_codec = VideoCodec::H264;

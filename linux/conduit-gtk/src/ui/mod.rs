@@ -19,6 +19,7 @@ pub mod phones;
 pub mod recent_clips;
 pub mod settings;
 pub mod settings_window;
+pub mod transfers;
 pub mod widgets;
 pub mod window;
 

@@ -212,6 +212,7 @@ fn child_clicks() {
         time_line(&d).await;
         volume(&d).await;
         an_older_phone(&d, &features.player).await;
+        sound_output(&d).await;
         d.window.destroy();
     });
 }
@@ -322,4 +323,34 @@ async fn an_older_phone(d: &Desk, player: &Rc<PhonePlayer>) {
     d.click(&d.card.play, 0.5).await;
     d.click(&d.card.next, 0.5).await;
     assert_eq!(d.sent(), ["Pause", "Next"]);
+}
+
+/// The icon beside the app's name opens the picker; choosing this computer fills the icon.
+async fn sound_output(d: &Desk) {
+    let b = &d.card.outputs[0];
+    let view = |output| Some(View { output, carried: false, available: true });
+    b.sample.set(view(Output::Phone));
+    b.render();
+    assert!(!b.button.has_css_class("np-on"));
+    d.click(&b.button, 0.5).await;
+    let menu = b.button.popover().expect("menu");
+    // It is filled when it opens; the test compositor has no menus that stay open.
+    until("the picker", || menu.child().is_some()).await;
+    let rows = || {
+        let list = menu.child().expect("list");
+        std::iter::successors(list.first_child(), |w| w.next_sibling()).filter_map(|w| w.downcast::<gtk::Button>().ok()).collect::<Vec<_>>()
+    };
+    assert_eq!(rows().len(), 2);
+    assert!(rows()[0].has_css_class("np-chosen") && !rows()[1].has_css_class("np-chosen"));
+    // A row's click is what the sound goes by.
+    let sound = Rc::clone(&crate::features::start(&d.ctx).phone_sound);
+    assert_eq!(sound.view().output, Output::Phone);
+    rows()[1].emit_clicked();
+    until("the computer", || sound.view().output == Output::Computer).await;
+    b.sample.set(view(Output::Computer));
+    menu.set_child(Some(&b.picker()));
+    rows()[0].emit_clicked();
+    until("the phone", || sound.view().output == Output::Phone).await;
+    b.render();
+    assert!(b.button.has_css_class("np-on"));
 }
