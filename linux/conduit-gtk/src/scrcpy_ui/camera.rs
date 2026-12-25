@@ -412,7 +412,7 @@ impl Camera {
     /// "Record Phone Camera" of the tray: the camera that is shown in the app, or else scrcpy's.
     pub fn record_from_tray(&self) {
         // The menu may be older than a recording.
-        if self.is_recording() {
+        if self.is_recording() || crate::mirror::camera_changes_over() {
             return;
         }
         if crate::mirror::shaped_camera().is_some() || self.in_app().is_some() {

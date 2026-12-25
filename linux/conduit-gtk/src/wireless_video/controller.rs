@@ -484,8 +484,22 @@ impl WirelessVideo {
             input
         };
         video::lock(&self.feed).input = input;
-        if !on {
+        if on {
+            self.record_unseen();
+        } else {
             self.request_keyframe();
+        }
+    }
+
+    /// A recording that waits for the first picture begins with the stream when no picture is made,
+    /// because nobody can see it.
+    fn record_unseen(&self) {
+        let now = {
+            let mut i = self.inner.borrow_mut();
+            i.paused && i.phase == Phase::Streaming && i.stream_id.is_some() && std::mem::take(&mut i.record_when_live)
+        };
+        if now {
+            self.start_recording();
         }
     }
 
@@ -1022,6 +1036,7 @@ impl WirelessVideo {
             self.end_locally(None);
         } else {
             self.refresh();
+            self.record_unseen();
         }
     }
 

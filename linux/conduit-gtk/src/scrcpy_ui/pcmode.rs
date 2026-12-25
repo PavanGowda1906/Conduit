@@ -248,8 +248,6 @@ pub struct PcMode {
     switching: RefCell<HashMap<SystemToggle, Option<bool>>>,
     /// The notifications seen in PC Mode; it outlives the window.
     unread: RefCell<Unread>,
-    /// The journal knows whether adaptive brightness was on; this session's end turns it on again.
-    adaptive_noted: Cell<bool>,
     cadence: Cell<PollCadence>,
     /// Ends the wait before the next read of the window list.
     wake: RefCell<Option<async_channel::Sender<()>>>,
@@ -356,7 +354,6 @@ impl PcMode {
             slides: Default::default(),
             switching: RefCell::default(),
             unread: RefCell::default(),
-            adaptive_noted: Cell::new(false),
             cadence: Cell::new(PollCadence::new(false)),
             wake: RefCell::new(None),
             emptied: Cell::new(false),
@@ -2130,12 +2127,8 @@ impl PcMode {
         self.slide(Slide::Volume, level, 0);
     }
 
-    /// Phone screen brightness at `level` of `max` (the slider; adaptive brightness goes off).
-    /// `was_adaptive`: it is on until this.
-    pub fn set_brightness(&self, level: u32, max: u32, was_adaptive: bool) {
-        if was_adaptive {
-            self.adaptive_noted.set(false);
-        }
+    /// Phone screen brightness at `level` of `max` (the slider; adaptive brightness goes off until the end).
+    pub fn set_brightness(&self, level: u32, max: u32) {
         self.slide(Slide::Brightness, level, max);
     }
 
@@ -2147,13 +2140,12 @@ impl PcMode {
         }
         let Some((q, serial)) = self.quick_target() else { return };
         state.set((true, None));
-        let note = matches!(what, Slide::Brightness) && !self.adaptive_noted.get();
         let me = self.me.clone();
         self.ctx.hub.spawn(
             async move {
                 match what {
                     Slide::Volume => within(ANSWER, q.set_media_volume(&serial, level)).await,
-                    Slide::Brightness => within(ANSWER, q.set_brightness(&serial, level, max, note)).await.map(|()| None),
+                    Slide::Brightness => within(ANSWER, q.set_brightness(&serial, level, max)).await.map(|()| None),
                 }
             },
             move |r| {
@@ -2161,9 +2153,6 @@ impl PcMode {
                 let (_, next) = p.slides[what as usize].replace((false, None));
                 match r {
                     Ok(took) => {
-                        if note {
-                            p.adaptive_noted.set(true);
-                        }
                         if let Some((level, max)) = next {
                             return p.slide(what, level, max);
                         }
@@ -2259,7 +2248,6 @@ impl SessionHost for Host {
 
     fn restore(&self) -> LocalFuture<'_, SettingsRestoreOutcome> {
         let (guard, first, now) = (Arc::clone(&self.guard), self.serial.clone(), self.p.serial.borrow().clone());
-        self.p.adaptive_noted.set(false);
         let restored = self.p.ctx.hub.run(async move {
             let outcome = restore_over(&guard, &first, now.as_ref()).await;
             (outcome, guard.has_pending_restore())

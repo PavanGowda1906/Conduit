@@ -1381,14 +1381,14 @@ impl Controller {
             ShellAction::SetBrightness(level) => {
                 let set = {
                     let mut q = self.quick.borrow_mut();
-                    let adaptive = std::mem::take(&mut q.adaptive_brightness);
+                    q.adaptive_brightness = false;
                     q.brightness.as_mut().map(|b| {
                         b.value = level;
-                        (b.max, adaptive)
+                        b.max
                     })
                 };
-                if let Some((max, adaptive)) = set {
-                    pc.set_brightness(level, max, adaptive);
+                if let Some(max) = set {
+                    pc.set_brightness(level, max);
                 }
             }
             ShellAction::Screenshot => pc.screenshot(),

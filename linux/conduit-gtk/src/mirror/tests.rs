@@ -790,6 +790,45 @@ fn a_screen_recording_begins_although_the_window_was_closed_meanwhile() {
 }
 
 #[test]
+fn a_mirror_that_waits_for_the_phone_waits_for_the_window_too() {
+    run(vec![], |s| async move {
+        s.link(true);
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Companion).await;
+        s.c.set_shown(false);
+        until("paused", || s.tunnel.did("pause") == 1).await;
+        // Disconnect on the phone.
+        s.world.linked.set(false);
+        s.world.paused.set(true);
+        s.tunnel.set(TunnelPhase::Off);
+        pause(700).await;
+        s.world.paused.set(false);
+        s.link(true);
+        pause(300).await;
+        assert_eq!(s.tunnel.did("start"), 1, "nothing starts while nobody can see it");
+        s.c.set_shown(true);
+        s.live_over(RouteKind::Companion).await;
+    });
+}
+
+#[test]
+fn a_recording_of_the_basic_view_is_not_cut_by_a_better_way() {
+    run(one(), |s| async move {
+        s.route(None);
+        s.link(true);
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Companion).await;
+        s.tunnel.record.set(2);
+        s.route(Some(0));
+        pause(400).await;
+        assert_eq!((s.tunnel.did("stop"), s.servers(0).len()), (0, 0));
+        s.tunnel.record.set(0);
+        s.c.follow();
+        s.live_over(RouteKind::Usb).await;
+    });
+}
+
+#[test]
 fn a_wish_to_record_is_for_one_phone() {
     run(vec![], |s| async move {
         s.link(true);

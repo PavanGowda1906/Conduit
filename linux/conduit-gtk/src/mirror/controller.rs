@@ -834,6 +834,13 @@ impl Controller {
             (i.source, i.leave_gen)
         };
         let works = self.works_unseen();
+        if source == Source::None && !works {
+            // It waits for the phone: from now on for the window too, or it would start unseen.
+            let mut i = self.inner.borrow_mut();
+            if i.wanted && i.suspended.is_none() {
+                i.suspended = Some(Instant::now());
+            }
+        }
         if source == Source::Direct && !works {
             let held = self.session.snapshot().map(|t| t.upcast());
             {
@@ -862,6 +869,8 @@ impl Controller {
 
     /// Hidden for a while now: what only waited for the window to come back ends.
     fn still_unseen(&self) {
+        // The picture it was to begin with never came.
+        self.record_first.set(false);
         if self.works_unseen() || self.tunnel.phase() == TunnelPhase::Off {
             return self.unseen();
         }
@@ -1130,9 +1139,11 @@ impl Controller {
 
     fn steer_tunnel(&self) {
         let warming = self.inner.borrow().warming;
+        // A better way to the phone waits for the end of a recording, which it would cut.
+        let records = self.tunnel.recording().is_some() || self.tunnel.recording_soon();
         if warming {
             match self.session.state() {
-                State::Live => {
+                State::Live if !records => {
                     self.inner.borrow_mut().source = Source::Direct;
                     self.inner.borrow_mut().warming = false;
                     if self.screen_tunnel_on() {
@@ -1148,7 +1159,7 @@ impl Controller {
                 }
                 _ => {}
             }
-        } else if self.direct_ok() && !self.env.prefers_external() {
+        } else if self.direct_ok() && !self.env.prefers_external() && !records {
             self.inner.borrow_mut().warming = true;
             self.session.start(self.options());
             return self.again.set(true);
@@ -1321,7 +1332,7 @@ impl Controller {
             self.toggle_recording();
             return Ok(());
         }
-        if self.take_busy.get() {
+        if self.take_busy.get() || self.tunnel.recording_soon() {
             return Err("The last recording is just being saved. Try again in a moment.".into());
         }
         if self.env.external_running() || (!self.screen_running() && self.env.prefers_external() && self.env.blocker().is_none()) {

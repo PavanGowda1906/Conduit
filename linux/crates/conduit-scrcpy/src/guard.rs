@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex as StdMutex, MutexGuard};
 
 use conduit_adb::{Adb, Serial};
@@ -34,6 +35,8 @@ pub struct FreeformSettingsGuard {
     lock: Mutex<()>,
     /// Phones a session prepared (or is preparing) and has not put back.
     in_session: StdMutex<HashSet<Serial>>,
+    /// The journal knows whether adaptive brightness was on, for this session.
+    adaptive_noted: AtomicBool,
 }
 
 impl FreeformSettingsGuard {
@@ -43,6 +46,7 @@ impl FreeformSettingsGuard {
             journal_path: journal_path.into(),
             lock: Mutex::new(()),
             in_session: StdMutex::default(),
+            adaptive_noted: AtomicBool::new(false),
         }
     }
 
@@ -120,6 +124,7 @@ impl FreeformSettingsGuard {
     }
 
     async fn restore_held(&self, serial: &Serial) -> SettingsRestoreOutcome {
+        self.adaptive_noted.store(false, Ordering::Relaxed);
         // Nothing was ever changed: there is nothing to say about a phone that does not answer.
         if load_journals(&self.journal_path).is_empty() {
             return SettingsRestoreOutcome::Clean;
@@ -179,13 +184,30 @@ impl FreeformSettingsGuard {
         SettingsRestoreOutcome::make(true, display_off, left)
     }
 
-    /// Journals adaptive brightness when it is on: call it before a brightness set by hand turns it off.
-    pub async fn note_adaptive_brightness(&self, serial: &Serial) -> Result<(), PhoneError> {
+    /// Sets the phone's brightness by hand during a session. Adaptive brightness, which that turns off, is
+    /// journaled before the first time; a restore that comes meanwhile waits, and after it nothing is set.
+    pub async fn set_brightness(&self, serial: &Serial, level: u32) -> Result<(), PhoneError> {
+        let command = shell::set_brightness(level)?;
         let _held = self.lock.lock().await;
-        let mode = phone::exec(&self.adb, serial, &shell::adaptive_brightness_get()).await?;
-        if mode.trim() != "1" {
+        if self.sessions().is_empty() {
             return Ok(());
         }
+        if !self.adaptive_noted.load(Ordering::Relaxed) {
+            let mode = phone::exec(&self.adb, serial, &shell::adaptive_brightness_get()).await?;
+            if mode.trim() == "1" {
+                self.journal_adaptive(serial).await?;
+            }
+            self.adaptive_noted.store(true, Ordering::Relaxed);
+        }
+        let out = phone::exec(&self.adb, serial, &command).await?;
+        // Somebody switched it on again on the phone meanwhile.
+        if shell::adaptive_was_on(&out) {
+            self.journal_adaptive(serial).await?;
+        }
+        Ok(())
+    }
+
+    async fn journal_adaptive(&self, serial: &Serial) -> Result<(), PhoneError> {
         let serial_no = phone::serial_no(&self.adb, serial).await?;
         let list = plan::marking_adaptive_brightness_off(&serial_no, &load_journals(&self.journal_path));
         save_journals(&self.journal_path, &list)
@@ -368,6 +390,7 @@ mod tests {
 case "$4" in
 "getprop ro.serialno") echo HW1 ;;
 "settings get system screen_brightness_mode") cat {d}/adaptive ;;
+"set -- "*) echo brightness >> {d}/log; [ "$(cat {d}/adaptive)" = 1 ] && echo adaptive; echo 0 > {d}/adaptive ;;
 "settings put system screen_brightness_mode 1;"*) cat {d}/adaptive-on 2>/dev/null; echo adaptive-on >> {d}/log ;;
 *"cmd display "*) v=${{4##*cmd display }}; v=${{v% 0}}; echo "$v" >> {d}/log; cat "{d}/$v" 2>/dev/null; exit 0 ;;
 *) echo "$4" >> {d}/log ;;
@@ -424,11 +447,16 @@ esac
     #[tokio::test]
     async fn adaptive_brightness_comes_back_also_after_a_crash() {
         let (dir, guard, phone) = display_rig("adaptive");
+        let kept = |g: &FreeformSettingsGuard| load_journals(g.journal_path()).iter().any(|j| j.adaptive_brightness_off);
+        guard.sessions().insert(phone.clone());
         std::fs::write(dir.join("adaptive"), "0\n").unwrap();
-        guard.note_adaptive_brightness(&phone).await.unwrap();
-        assert!(!guard.has_pending_restore(), "it was off already");
+        guard.set_brightness(&phone, 40).await.unwrap();
+        assert!(!kept(&guard), "it was off already");
+        // Switched on again on the phone during the session.
         std::fs::write(dir.join("adaptive"), "1\n").unwrap();
-        guard.note_adaptive_brightness(&phone).await.unwrap();
+        guard.set_brightness(&phone, 41).await.unwrap();
+        assert!(kept(&guard));
+        std::fs::remove_file(dir.join("log")).unwrap();
         drop(guard);
         let next = display_rig_guard(&dir);
         assert!(next.has_pending_restore());
@@ -440,6 +468,20 @@ esac
         assert_eq!(next.recover(&phone).await, Some(SettingsRestoreOutcome::Clean));
         assert_eq!(log(&dir), ["adaptive-on", "adaptive-on"]);
         assert!(!next.has_pending_restore());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_brightness_on_its_way_when_the_session_ends_leaves_nothing_behind() {
+        let (dir, guard, phone) = display_rig("adaptive-race");
+        guard.sessions().insert(phone.clone());
+        std::fs::write(dir.join("adaptive"), "1\n").unwrap();
+        let (set, outcome) = tokio::join!(guard.set_brightness(&phone, 40), guard.restore(&phone));
+        assert!(set.is_ok() && outcome.is_clean());
+        assert_eq!(log(&dir), ["brightness", "adaptive-on"]);
+        guard.set_brightness(&phone, 90).await.unwrap();
+        assert_eq!(log(&dir).len(), 2, "the phone has its own brightness back");
+        assert!(!guard.has_pending_restore());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

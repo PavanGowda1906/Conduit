@@ -34,7 +34,8 @@ pub fn brightness_get() -> ShellCommand {
     ))
 }
 
-/// Brightness set by hand: adaptive brightness goes off first, or it would take the level back.
+/// Brightness set by hand: adaptive brightness goes off first, or it would take the level back. The answer
+/// says when it was on ([`adaptive_was_on`]).
 /// OriginOS 7 ignores `settings put` (see [`super::insert_global`]).
 pub fn set_brightness(level: u32) -> Result<ShellCommand, ShellError> {
     if !(1..=MAX_BRIGHTNESS).contains(&level) {
@@ -44,6 +45,7 @@ pub fn set_brightness(level: u32) -> Result<ShellCommand, ShellError> {
     c.push(level.to_string());
     c.tokens.push(Token::Sep);
     c.tokens.push(Token::Raw(concat!(
+        "[ \"$(settings get system screen_brightness_mode)\" = 1 ] && echo adaptive; ",
         "settings put system screen_brightness_mode 0; settings put system screen_brightness $1; ",
         "if [ \"$(settings get system screen_brightness)\" != $1 ]; then ",
         "content insert --uri content://settings/system --bind name:s:screen_brightness_mode --bind value:s:0; ",
@@ -51,6 +53,10 @@ pub fn set_brightness(level: u32) -> Result<ShellCommand, ShellError> {
         "[ \"$(settings get system screen_brightness)\" = $1 ] || echo 'Error: the phone kept its own brightness'; fi"
     )));
     Ok(c)
+}
+
+pub fn adaptive_was_on(output: &str) -> bool {
+    output.lines().any(|l| l.trim() == "adaptive")
 }
 
 /// Adaptive brightness on again.
@@ -115,8 +121,12 @@ cmd() { if [ -n "$TOP" ]; then echo "$TOP"; else echo "Error: no such resource" 
     #[test]
     fn brightness_reaches_the_phone_or_says_so() {
         let set = set_brightness(40).unwrap();
-        assert_eq!(run(&set, 1, Phone::Stores, ""), (String::new(), "40".into(), "0".into()));
-        assert_eq!(run(&set, 1, Phone::OnlyProvider, ""), (String::new(), "40".into(), "0".into()));
+        for phone in [Phone::Stores, Phone::OnlyProvider] {
+            let (out, level, mode) = run(&set, 1, phone, "");
+            assert_eq!((level.as_str(), mode.as_str()), ("40", "0"));
+            assert!(adaptive_was_on(&out) && refusal(&out).is_none());
+            assert_eq!(run(&set, 0, phone, ""), (String::new(), "40".into(), "0".into()));
+        }
         let (out, level, _) = run(&set, 0, Phone::Refuses, "");
         assert_eq!(level, "77");
         assert!(refusal(&out).is_some(), "never shown as done");
