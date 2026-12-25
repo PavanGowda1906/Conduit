@@ -26,6 +26,7 @@ mod files;
 mod handoff;
 mod media;
 mod pairing;
+mod phones;
 /// Remote PC (phone controls this computer); Rust-only, not exported to Swift.
 pub mod remote_pc;
 mod share;
@@ -686,7 +687,7 @@ impl ConduitClient {
     }
 }
 
-/// Rust-only: hosts with several paired phones (Conduit for Linux). One client serves one phone;
+/// Rust-only: hosts with several paired phones (Swift goes through `phones.rs`). One client serves one phone;
 /// `policy` says which USB serials are its own and which belong to the others.
 impl ConduitClient {
     pub fn for_phone(

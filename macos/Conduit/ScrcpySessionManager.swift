@@ -2,6 +2,7 @@ import AppKit
 import ConduitHelpers
 import ConduitScrcpy
 import Foundation
+import os
 
 /// Independent scrcpy sessions (screen mirror, PC Mode, camera preview, one window per app, sound alone).
 /// Each key owns at most one process, so stopping the camera never touches the screen mirror.
@@ -172,6 +173,10 @@ final class ScrcpySessionManager {
     var onPanelReport: ((ScrcpySessionKey, Bool) -> Void)?
     /// The mirrored picture was double-clicked. The click itself has already gone to the phone.
     var onDoubleClick: ((ScrcpySessionKey) -> Void)?
+    /// The session starts again with Android's own video encoder: its virtual display is gone and
+    /// the next one is reported like the first.
+    var onRestart: ((ScrcpySessionKey) -> Void)?
+    private static let log = Logger(subsystem: "com.conduit.mac", category: "scrcpy")
     /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
     /// report their own failures in the Apps tab (`AppWindowController`), the sound on Home.
     private(set) var lastError: String?
@@ -193,6 +198,12 @@ final class ScrcpySessionManager {
         var forwardsPhoneSound = false
         /// Opened without the phone's sound, which has a stream of its own.
         var leavesSoundToStream = false
+        /// What was asked for, to start once more with Android's own encoder (`SoftwareEncoder`).
+        var requested: ScrcpyConfig
+        var onDisplay: ((VirtualDisplayInfo) -> Void)?
+        var startedAt = ProcessInfo.processInfo.systemUptime
+        var encoderFailures = 0
+        var usesSoftwareEncoder = false
     }
 
     /// How a session stopped by `stopAndWait` ended.
@@ -294,6 +305,16 @@ final class ScrcpySessionManager {
         launching.values.contains(false) || sessions.values.contains { !$0.stopping }
     }
 
+    /// A window of the phone is open or opening. Sound alone is none.
+    var hasOpenWindows: Bool {
+        launching.contains { $0.key != .sound && !$0.value } || sessions.contains { $0.key != .sound && !$0.value.stopping }
+    }
+
+    /// Ends every session and waits for each one (another phone is about to be used).
+    func stopAllAndWait() async {
+        for key in Set(sessions.keys).union(launching.keys) { await stopAndWait(sessionKey: key) }
+    }
+
     /// A Mirror, PC Mode, App Window or Camera session streams over the Wi-Fi bridge (or one
     /// is launching there). The tunnel must not switch routes under it.
     var hasBridgeSessions: Bool {
@@ -392,6 +413,9 @@ final class ScrcpySessionManager {
         // (ScrcpyRouteTuning, A3). USB is left exactly as configured.
         config = ScrcpyRouteTuning.apply(
             config, route: ScrcpyRouteTuning.route(forSerial: config.serial, isBridgeSerial: WirelessScrcpy.isBridgeSerial))
+        if config.videoEncoder == nil, key != .sound, let phone = SessionSecretStore.roster.inUse?.peerId {
+            config.videoEncoder = Self.encoderMemory.name(for: phone, at: Date())
+        }
         guard sessions[key] == nil, launching[key] == nil else { throw LaunchError.alreadyRunning }
         let overBridge = config.serial.map(WirelessScrcpy.isBridgeSerial) ?? false
         // Every stream plays all of the phone's sound: a second one would be heard as an echo. Over the
@@ -440,6 +464,7 @@ final class ScrcpySessionManager {
                         switch notice {
                         case .panel(let on): self.onPanelReport?(key, on)
                         case .doubleClick: self.onDoubleClick?(key)
+                        case .encoderFailed: self.encoderFailed(key, p)
                         }
                     }
                 }
@@ -456,7 +481,8 @@ final class ScrcpySessionManager {
         let cancelled = launching.removeValue(forKey: key) ?? false
         let recording = config.recordPath != nil
         sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge,
-                                forwardsPhoneSound: config.forwardsPhoneSound, leavesSoundToStream: leavesSoundToStream)
+                                forwardsPhoneSound: config.forwardsPhoneSound, leavesSoundToStream: leavesSoundToStream,
+                                requested: requested, onDisplay: onDisplay, usesSoftwareEncoder: config.videoEncoder != nil)
         // F-56: scrcpy may have exited before this registration; its exit callback then found no
         // session and did nothing, which left a zombie entry. Settle it now.
         if proc.exit.exitStatus != nil {
@@ -483,6 +509,68 @@ final class ScrcpySessionManager {
             }
         }
         onChange?()
+    }
+
+    // MARK: A phone whose video chip does not work
+
+    private static var encoderMemory: SoftwareEncoderMemory {
+        get { SoftwareEncoderMemory(data: UserDefaults.standard.data(forKey: DefaultsKey.mirrorSoftwareEncoder.rawValue)) }
+        set { UserDefaults.standard.set(newValue.data, forKey: DefaultsKey.mirrorSoftwareEncoder.rawValue) }
+    }
+
+    private func encoderFailed(_ key: ScrcpySessionKey, _ proc: ScrcpyProcess) {
+        guard var s = sessions[key], s.process === proc, !s.stopping else { return }
+        s.encoderFailures += 1
+        sessions[key] = s
+        guard SoftwareEncoder.shouldTakeOver(
+            failures: s.encoderFailures, secondsSinceStart: ProcessInfo.processInfo.systemUptime - s.startedAt,
+            alreadyUsed: s.usesSoftwareEncoder, isRecording: s.isRecording) else { return }
+        // Stopped at once: every further try restarts the phone's media service. The key stays taken.
+        s.stopping = true
+        sessions[key] = s
+        launching[key] = false
+        onRestart?(key)
+        onChange?()
+        Task { await startWithSoftwareEncoder(key, after: s) }
+    }
+
+    private func startWithSoftwareEncoder(_ key: ScrcpySessionKey, after failed: Session) async {
+        _ = await Self.end(failed.process, recording: false, timeout: .seconds(2))
+        if sessions[key]?.process === failed.process { sessions[key] = nil }
+        let phone = SessionSecretStore.roster.inUse?.peerId
+        let name = await listedSoftwareEncoder(serial: failed.requested.serial ?? AdbTarget.shared.streamingSerial)
+        let stopped = launching.removeValue(forKey: key) ?? true
+        guard !stopped, phone == SessionSecretStore.roster.inUse?.peerId else {
+            onChange?()
+            return
+        }
+        Self.log.notice("video encoder failed twice; Android's own encoder \(name == nil ? "not found" : "takes over", privacy: .public)")
+        guard let name else { return giveUp(key, "This phone's video encoder doesn't work, and Android's own isn't there either.") }
+        var config = failed.requested
+        config.videoEncoder = name
+        do {
+            try await start(key, config: config, onDisplay: failed.onDisplay)
+            if let phone { Self.encoderMemory.remember(name, for: phone, at: Date()) }
+        } catch {
+            giveUp(key, error.localizedDescription)
+        }
+    }
+
+    private func giveUp(_ key: ScrcpySessionKey, _ message: String) {
+        if Self.reportsGlobally(key) { lastError = message }
+        onUnexpectedExit?(key, 1, message)
+        onChange?()
+    }
+
+    private func listedSoftwareEncoder(serial: String?) async -> String? {
+        guard let scrcpyPath, let serial, ScrcpyCommandBuilder.isValidSerial(serial) else { return nil }
+        // It copies the server to the phone like any other start.
+        let wait = spacing.wait(at: ProcessInfo.processInfo.systemUptime)
+        try? await Task.sleep(for: .seconds(wait))
+        let env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
+        let r = await ProcessRunner.run(scrcpyPath, ["--serial=\(serial)", "--list-encoders"],
+                                        options: .init(timeout: 10, outputLimit: 64 * 1024, mergeStderr: true, environment: env))
+        return r.flatMap { SoftwareEncoder.pick(fromListing: $0.outputString) }
     }
 
     /// Sends SIGTERM (SIGINT first for a recording, see `stopAndWait`) and returns without waiting.
@@ -585,8 +673,14 @@ final class ScrcpySessionManager {
         sessions[key] = nil
         let status = proc.exit.exitStatus ?? -1
         let summary = proc.stderrTail.summary
-        if status != 0, Self.reportsGlobally(key) {
-            lastError = summary ?? "scrcpy exited with status \(status)"
+        if status != 0 {
+            // A session that never got going may name an encoder a system update took away.
+            if s.usesSoftwareEncoder, ProcessInfo.processInfo.systemUptime - s.startedAt < SoftwareEncoder.startWindow,
+               let phone = SessionSecretStore.roster.inUse?.peerId {
+                Self.encoderMemory.forget(phone)
+            }
+            Self.log.notice("a session ended by itself: status \(status, privacy: .public), encoder failures \(s.encoderFailures, privacy: .public)")
+            if Self.reportsGlobally(key) { lastError = summary ?? "scrcpy exited with status \(status)" }
         }
         onUnexpectedExit?(key, status, summary)
         onChange?()

@@ -8,6 +8,8 @@ struct SettingsView: View {
     @Environment(\.pixelPalette) private var palette
     @AppStorage(DefaultsKey.homePlayerStyle.rawValue) private var savedPlayerStyle: String?
     @State private var confirmingUnpair = false
+    /// The phone (not in use) the user is asked about.
+    @State private var unpairing: PairedPhone?
     @StateObject private var phoneSetup = PhoneSetupController()
 
     private static let localNetworkSettingsURL = URL(
@@ -118,6 +120,10 @@ struct SettingsView: View {
                     }
                 }
 
+                ForEach(pairing.otherPhones) { phone in
+                    PixelGroupRow(position: .middle) { otherPhoneRow(phone) }
+                }
+
                 PixelGroupRow(position: .middle) {
                     HStack(spacing: 14) {
                         circularBadge("sync_alt", highlighted: true)
@@ -160,12 +166,11 @@ struct SettingsView: View {
 
                 PixelGroupRow(position: .last) {
                     HStack(spacing: 10) {
-                        PixelPillButton(pairing.isPairing ? "QR Pairing Open" : "Pair via QR",
+                        PixelPillButton(pairing.isPairing ? "QR Pairing Open" : (pairing.isPaired ? "Pair Another via QR" : "Pair via QR"),
                                         icon: "qr_code_2", role: .primary, height: 38) {
                             pairing.presentQrPairing()
                         }
-                        PixelPillButton(pairing.isPaired ? "Rotate via Code" : "Pair via Code",
-                                        icon: "key", role: .tonal, height: 38) {
+                        PixelPillButton("Pair via Code", icon: "key", role: .tonal, height: 38) {
                             pairing.requestPairViaCode()
                         }
                         .disabled(pairing.isPairing)
@@ -174,7 +179,7 @@ struct SettingsView: View {
                             PixelPillButton("Unpair", icon: "link_off", role: .destructive, height: 38) {
                                 confirmingUnpair = true
                             }
-                            .disabled(pairing.isPairing)
+                            .disabled(pairing.isPairing || pairing.isSwitching)
                         }
                     }
                 }
@@ -190,8 +195,45 @@ struct SettingsView: View {
             Button("Unpair", role: .destructive) { pairing.unpair() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes the stored session key from Keychain and disconnects the tunnel.")
+            Text("Removes this phone's session key from Keychain and disconnects it. Other paired phones stay paired.")
         }
+        .alert("Unpair \(unpairing?.name ?? "phone")?",
+               isPresented: Binding(get: { unpairing != nil }, set: { if !$0 { unpairing = nil } }),
+               presenting: unpairing) { phone in
+            Button("Unpair", role: .destructive) { pairing.unpair(other: phone.peerId) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Removes that phone's session key from Keychain. The phone in use stays connected.")
+        }
+    }
+
+    /// A paired phone that is not in use.
+    private func otherPhoneRow(_ phone: PairedPhone) -> some View {
+        let pairing = env.pairing
+        return HStack(spacing: 14) {
+            circularBadge("smartphone", highlighted: false)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(phone.name)
+                    .font(PixelTypography.titleMedium)
+                    .foregroundStyle(palette.onSurface)
+                Text(otherPhoneStatus(phone))
+                    .font(PixelTypography.bodyMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
+            }
+            Spacer()
+            PixelPillButton("Unpair", icon: "link_off", role: .surface, height: 34) { unpairing = phone }
+                .disabled(pairing.isBusy)
+            PixelPillButton(pairing.isSwitching ? "Switching…" : "Use This Phone", icon: "swap_vert", role: .tonal, height: 34) {
+                Task { await pairing.switchPhone(to: phone.peerId) }
+            }
+            .disabled(pairing.isBusy)
+        }
+    }
+
+    private func otherPhoneStatus(_ phone: PairedPhone) -> String {
+        if SessionSecretStore.roster.owner(of: env.tunnel.cable) == .stored(phone.peerId) { return "Paired · on the USB cable" }
+        guard let seen = phone.lastSeen else { return "Paired" }
+        return "Paired · last used \(seen.formatted(.relative(presentation: .named)))"
     }
 
     // MARK: - Phone setup

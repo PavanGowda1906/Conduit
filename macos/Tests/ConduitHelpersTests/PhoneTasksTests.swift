@@ -93,6 +93,19 @@ enum Fixture {
         #expect(tasks.allSatisfy { $0.windowingMode == nil })
     }
 
+    /// The words of Android 11 (`ActivityManager.StackInfo.toString`).
+    @Test func android11SaysStack() throws {
+        let text = """
+        Stack id=44 bounds=[0,0][1280,720] displayId=5 userId=0
+          taskId=44: com.android.settings/com.android.settings.Settings bounds=[0,0][1280,720] userId=0 visible=true topActivity=ComponentInfo{com.android.settings/com.android.settings.Settings}
+        \(PhoneTaskSnapshot.marker)
+        """
+        let tasks = try PhoneTaskSnapshot.parseChecked(text)
+        #expect(tasks.map(\.taskId) == [44])
+        #expect(PcModeTasks.windows(in: tasks, display: 5).map(\.package) == ["com.android.settings"])
+        #expect(PhoneShellCommand.taskSnapshot[0].contains("^(RootTask|Stack) "))
+    }
+
     @Test func malformedLinesAreSkipped() {
         let text = """
         RootTask id=x bounds=[0,0][10,10] displayId=3 userId=0

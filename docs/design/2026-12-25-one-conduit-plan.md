@@ -72,9 +72,11 @@ Checked by name in the source, not yet by using both apps side by side. Each row
 1. **Merge.** Commit it, then run the Linux tests online from a draft pull request (`linux.yml` runs on pull requests;
    a release only happens on a push to `main`). The Linux window cannot be built on a Mac.
 2. **Port 5555 on Linux**, so it never stops Shizuku.
-3. **Several phones on the Mac.** Needed before testing other brands: today pairing a second phone replaces the first.
+3. **Several phones on the Mac.** Built (HANDOFF 10.7l); switching tried between three phones.
 4. **Other phones:** double-tap and home-screen detection beyond vivo, Android version checks (scrcpy sound needs 11,
-   camera 12), then live tests on the Samsung and the POCO.
+   camera 12), then live tests on the Samsung and the POCO. Built so far, on both apps (HANDOFF 10.7m): a phone whose
+   video chip fails uses Android's own encoder, PC Mode sets the developer options it needs by itself, the window list
+   of Android 11 is understood. Not yet tried on the Samsung with these builds.
 5. **Look setting on the Mac:** Home first, shown to the user before the other pages follow.
 6. **Flow and look setting on Linux.**
 7. **The two tables**, one feature at a time, test first, on both apps before the next one starts.

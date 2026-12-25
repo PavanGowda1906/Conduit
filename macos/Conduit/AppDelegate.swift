@@ -239,6 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard let self else { return }
             switch edge {
             case .started:
+                self.pairing.phoneSeen()
                 self.notifications.sessionStarted()
             case .replaced:
                 // Auto mode moved the live session onto USB without leaving Active: the phone
@@ -314,6 +315,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         pairing.onPairingCompleted = { [weak self] peerId, remoteHost in
             self?.lanDiscovery.restartAfterPairing(peerId: peerId, remoteHost: remoteHost)
         }
+        pairing.handover = PairingController.Handover(
+            leave: { [weak self] in await self?.leavePhone() },
+            enter: { [weak self] arm in self?.wirelessScrcpy.enterPhone(arm) }
+        )
+        pairing.onWillUnpairOther = { [weak self] peerId in self?.autoConnect.userWillUnpair(other: peerId) }
+        model.onCableProven = { [weak self] serial in self?.pairing.cableProven(serial: serial) }
+        wirelessScrcpy.onSerialReported = { [weak self] serial in self?.pairing.serialReported(serial) }
         pairing.onRequestPairViaCode = { [weak self] in
             self?.pairViaCode()
         }
@@ -361,6 +369,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         scrcpy.onDoubleClick = { [weak self] key in
             if key == .screen { self?.phoneActions.doubleTap.doubleClicked() }
+        }
+        scrcpy.onRestart = { [weak self] key in
+            if key == .desktop { self?.pcMode.displayRestarting() }
         }
         phoneActions.mirrorPanel.onChange = { [weak self] in self?.storeDidChange() }
         appCatalog.onChange = { [weak self] in self?.storeDidChange() }
@@ -651,7 +662,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         connectToggleItem.title = model.state == .disconnected ? "Connect" : "Disconnect"
         pairQrItem.title = pairing.isPairing ? "QR Pairing Open…" : "Pair Phone via QR…"
-        pairItem.title = pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Rotate Pairing Key…" : "Pair via Code…")
+        pairItem.title = pairing.isPairing ? "Pairing…" : "Pair via Code…"
 
         switch mounts.state {
         case .unmounted, .failed: mountItem.title = "Mount in Finder"
@@ -777,7 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc private func pairViaCode() {
         activateForDialog()
         let alert = NSAlert()
-        alert.messageText = pairing.isPaired ? "Rotate Pairing Key" : "Pair Android Device"
+        alert.messageText = "Pair Android Device"
         alert.informativeText = "Paste the one-time conduit://pair code shown on your phone."
         alert.addButton(withTitle: "Pair")
         alert.addButton(withTitle: "Cancel")
@@ -811,13 +822,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         activateForDialog()
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Unpair Device?"
-        alert.informativeText = "Removes the stored session key from Keychain and disconnects the tunnel."
+        alert.messageText = "Unpair \(pairing.pairedDeviceName ?? "Device")?"
+        alert.informativeText = "Removes this phone's session key from Keychain and disconnects it. Other paired phones stay paired."
         alert.addButton(withTitle: "Unpair")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {
             pairing.unpair()
         }
+    }
+
+    /// Ends everything that runs on the phone in use, so another one can take its place: windows
+    /// and PC Mode close the normal way (the phone gets its settings and its screen back), the
+    /// Finder volume is ejected, the bridge goes. Nil: the user stays, or something did not end.
+    private func leavePhone() async -> WirelessArm? {
+        var running: [String] = []
+        if pcMode.isActive { running.append("PC Mode") }
+        if cameraRecording.isActive { running.append("the recording") }
+        if scrcpy.hasOpenWindows { running.append("the phone's windows") }
+        if await model.activeTransferCount() > 0 { running.append("the file transfer") }
+        if !running.isEmpty {
+            activateForDialog()
+            let alert = NSAlert()
+            alert.messageText = "Switch Phones?"
+            alert.informativeText = "This ends \(running.formatted(.list(type: .and))) on \(pairing.pairedDeviceName ?? "this phone")."
+            alert.addButton(withTitle: "End and Switch")
+            alert.addButton(withTitle: "Stay")
+            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        }
+        await cameraRecording.finishForTermination()
+        pcMode.stop()
+        await Self.wait(seconds: 12) { !self.pcMode.isActive }
+        guard !pcMode.isActive else {
+            showSwitchFailed("PC Mode is still closing. Try again in a moment.")
+            return nil
+        }
+        await scrcpy.stopAllAndWait()
+        // The Mirror lights the phone's screen again and gives double-tap back over adb.
+        await Self.wait(seconds: 6) {
+            !UserDefaults.standard.bool(forKey: DefaultsKey.mirrorPanelDark.rawValue)
+                && (UserDefaults.standard.stringArray(forKey: DefaultsKey.mirrorDoubleTapHeld.rawValue) ?? []).isEmpty
+        }
+        camera.stop()
+        await mounts.unmountForUnpair()
+        guard let arm = await wirelessScrcpy.leavePhone() else {
+            showSwitchFailed("Wireless scrcpy is still working on the phone. Try again in a moment.")
+            return nil
+        }
+        lanDiscovery.updatePairing(peerId: nil, lastKnownHost: nil)
+        return arm
+    }
+
+    private func showSwitchFailed(_ why: String) {
+        activateForDialog()
+        let alert = NSAlert()
+        alert.messageText = "Couldn't Switch Phones"
+        alert.informativeText = why
+        alert.runModal()
+    }
+
+    private static func wait(seconds: Int, until done: @MainActor () -> Bool) async {
+        for _ in 0..<(seconds * 10) where !done() { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     private func activateForDialog() {

@@ -659,4 +659,32 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
     func testBridgeSerialIsAcceptedByTheBuilder() {
         XCTAssertTrue(ScrcpyCommandBuilder.isValidSerial("127.0.0.1:51234"))
     }
+
+    // MARK: Software encoder
+
+    func testASoftwareEncoderReplacesCodecSizeAndRate() throws {
+        var c = ScrcpyConfig(mode: .screen(ScrcpyScreenOptions(maxSize: 1920, maxFPS: 60, codec: .h265)))
+        let before = try ScrcpyCommandBuilder.arguments(for: c)
+        c.videoEncoder = "OMX.google.h264.encoder"
+        let args = try ScrcpyCommandBuilder.arguments(for: c)
+        XCTAssertTrue(args.filter { $0.hasPrefix("--video-codec=") } == ["--video-codec=h264"])
+        XCTAssertTrue(args.filter { $0.hasPrefix("--video-encoder=") } == ["--video-encoder=OMX.google.h264.encoder"])
+        XCTAssertTrue(args.filter { $0.hasPrefix("--max-size=") } == ["--max-size=1280"])
+        XCTAssertTrue(args.filter { $0.hasPrefix("--max-fps=") } == ["--max-fps=30"])
+        XCTAssertTrue(!before.contains { $0.hasPrefix("--video-encoder") })
+        // Smaller wishes stay.
+        c.mode = .screen(ScrcpyScreenOptions(maxSize: 800, maxFPS: 24))
+        let small = try ScrcpyCommandBuilder.arguments(for: c)
+        XCTAssertTrue(small.contains("--max-size=800") && small.contains("--max-fps=24"))
+        // PC Mode keeps its display; only the picture is smaller.
+        c.mode = .desktop(ScrcpyDesktopOptions(width: 1920, height: 1080, dpi: 240, codec: .h264, maxFPS: 60))
+        let desktop = try ScrcpyCommandBuilder.arguments(for: c)
+        XCTAssertTrue(desktop.contains("--new-display=1920x1080/240") && desktop.contains("--max-size=1280"))
+        XCTAssertTrue(desktop.filter { $0.hasPrefix("--video-codec=") }.count == 1)
+        c.mode = .sound
+        XCTAssertTrue(try !ScrcpyCommandBuilder.arguments(for: c).contains { $0.hasPrefix("--video-") })
+        c.mode = .screen(ScrcpyScreenOptions())
+        c.videoEncoder = "x --record=/tmp/a"
+        XCTAssertThrowsError(try ScrcpyCommandBuilder.arguments(for: c))
+    }
 }

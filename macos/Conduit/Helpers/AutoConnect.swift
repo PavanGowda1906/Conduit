@@ -11,8 +11,10 @@ public struct UsbAutoPairPolicy: Sendable {
     public enum Trigger: Equatable, Sendable {
         /// No pairing on this Mac yet.
         case firstPairing
-        /// This Mac's key was rejected (it is paired with another phone, or the phone re-paired).
+        /// The phone in use rejected this Mac's key (it was paired again elsewhere).
         case keyRejected
+        /// A phone this Mac has never paired with, next to the paired ones: it is added.
+        case newPhone
     }
 
     public enum Outcome: Equatable, Sendable {
@@ -45,8 +47,9 @@ public struct UsbAutoPairPolicy: Sendable {
     public init() {}
 
     /// A trigger when an attempt should start now (and marks it in flight), else nil.
-    public mutating func trigger(enabled: Bool, serial: String?, isPaired: Bool, keyRejected: Bool,
-                                 busy: Bool, now: Date) -> Trigger? {
+    /// `owner` is who that phone is to this Mac; with several phones only a proven answer counts.
+    public mutating func trigger(enabled: Bool, serial: String?, owner: CableOwner, isPaired: Bool,
+                                 keyRejected: Bool, busy: Bool, now: Date) -> Trigger? {
         // An attempt in flight keeps its state: the pairing itself drops the serial for a moment
         // (the pre-pairing watcher stops), and that must not erase what the attempt learns.
         if let forgotten = unpairedSerial {
@@ -67,7 +70,9 @@ public struct UsbAutoPairPolicy: Sendable {
         let trigger: Trigger
         if !isPaired {
             trigger = .firstPairing
-        } else if keyRejected {
+        } else if owner == .stranger {
+            trigger = .newPhone
+        } else if keyRejected, owner == .inUse {
             if let last = lastPaired, last.serial == serial,
                now.timeIntervalSince(last.at) < Self.repairQuietPeriod {
                 return nil

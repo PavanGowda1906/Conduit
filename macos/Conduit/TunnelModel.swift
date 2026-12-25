@@ -30,6 +30,11 @@ final class TunnelModel {
     /// True while the paired phone is on USB (authorized, companion installed, stable 1.5 s),
     /// pushed by the Rust `adb track-devices` watcher: no polling.
     private(set) var usbAdbAttached = false
+    /// Whose phone is on the cable. Any phone with Conduit shows up here, also one that is not
+    /// the phone in use; adb only ever addresses `AdbTarget`.
+    private(set) var cable: UsbCableState = .unknown
+    /// The phone in use authenticated over the cable: this serial is certainly its own.
+    var onCableProven: ((String) -> Void)?
     /// Counts phone sessions; it changes without leaving `.active` when Auto mode moves a
     /// Wi-Fi session onto USB. Per-session phone state must be set up again when it does.
     private(set) var sessionEpoch: UInt64 = 0
@@ -148,7 +153,9 @@ final class TunnelModel {
             if client == nil {
                 guard let secret = cached else { throw SessionSecretStore.StoreError.missing(SessionSecretStore.fileURL) }
                 let adb = Self.locateADB()
-                let c = try ConduitClient(secret: secret, port: Self.companionPort, adbPath: adb, adbSerial: nil)
+                let rule = SessionSecretStore.roster.usbRule
+                let c = try ConduitClient.forPairedPhone(secret: secret, port: Self.companionPort, adbPath: adb,
+                                                         policy: UsbPhonePolicy(rule))
                 c.setTransportMode(mode: transportMode)
                 c.setRouteHold(hold: routeHold)
                 if !pendingEndpoints.isEmpty {
@@ -163,9 +170,9 @@ final class TunnelModel {
                     handle: { [weak self] snapshot in self?.apply(snapshot) }
                 )
                 usbSubscription = FfiSubscription(
-                    FfiStream<UsbPhonePresence>(),
-                    subscribe: { c.subscribeUsbPresence(listener: $0).cancel },
-                    handle: { [weak self] presence in self?.applyUsbPresence(presence) }
+                    FfiStream<UsbCableInfo>(),
+                    subscribe: { c.watchUsbCable(listener: $0).cancel },
+                    handle: { [weak self] info in self?.applyCable(UsbCableState(info)) }
                 )
             }
             lastError = nil
@@ -224,6 +231,10 @@ final class TunnelModel {
         sessionSubscription = nil
         usbSubscription?.cancel()
         usbSubscription = nil
+        // The next client may be another phone's: nothing may reach this one through it.
+        cable = .unknown
+        usbAdbAttached = false
+        AdbTarget.shared.serial = nil
         // Releases the runtime's work, the adb watcher, WebDAV and the bridge now, instead of
         // whenever the last store drops its reference (R-01).
         let hadClient = client != nil
@@ -373,6 +384,11 @@ final class TunnelModel {
     /// `EHOSTUNREACH` means "blocked by Local Network privacy" only when the address is on a
     /// network the Mac is actually connected to; a saved address from another network is just gone.
     private func describeCurrent(_ p: ConnectionProblem) -> String {
+        // With several phones the "no" can come from another one, at an address this one had or
+        // might have (a hotspot, the way out to the internet), while this one just isn't there.
+        if p == .authRejected, SessionSecretStore.roster.phones.count > 1 {
+            return "This phone isn't answering. Check that Conduit is on there and both use the same network. If it was reset or paired elsewhere, pair it again."
+        }
         guard p == .localNetworkBlocked else { return Self.describe(p, mode: transportMode) }
         if localNetworkBlocked {
             return Self.describe(.localNetworkBlocked, mode: transportMode)
@@ -420,8 +436,9 @@ final class TunnelModel {
             return mode == .usbOnly
                 ? "No phone on USB. Plug it in, or switch Connection Mode to Auto."
                 : "Phone isn't on USB and no Wi-Fi address is known yet. Plug in USB or pair via QR."
-        case .other(let message):
-            return message
+        case .other:
+            // The cause is in the log ("connection problem"); it says nothing to a person.
+            return "The connection to your phone broke off. Conduit tries again by itself."
         }
     }
 
@@ -455,23 +472,46 @@ final class TunnelModel {
 
     // MARK: USB presence
 
-    private func applyUsbPresence(_ presence: UsbPhonePresence) {
+    private func applyCable(_ next: UsbCableState) {
         // Unknown means adb is restarting: keep the last answer so USB features (Mirror, PC
         // Mode) are not switched off for those seconds.
-        guard presence.state != .unknown else { return }
-        AdbTarget.shared.serial = presence.serial
-        let attached = presence.state == .present
-        guard attached != usbAdbAttached else { return }
-        usbAdbAttached = attached
-        Self.log.info("usb phone: \(attached ? "attached" : "detached", privacy: .public)")
+        guard next != .unknown else { return }
+        let plugged = next.serial != nil && next.serial != cable.serial
+        let changed = next != cable
+        cable = next
+        let serial = SessionSecretStore.roster.addressable(next)
+        AdbTarget.shared.serial = serial
+        if case .mine(let proven) = next { onCableProven?(proven) }
         // Plugging the cable in connects a paired Mac that sits disconnected, even after a
         // manual Disconnect: the cable is the user asking for it. While reconnecting, the
-        // tunnel itself retries at once.
-        if attached, state == .disconnected, client != nil {
-            client?.connect()
+        // tunnel itself retries at once. Another phone on the cable asks for nothing.
+        if plugged, state == .disconnected, let client {
+            switch next {
+            case .mine, .unproven: client.connect()
+            default: break
+            }
         }
-        if !attached { onUsbDetached?() }
+        let attached = serial != nil
+        if attached != usbAdbAttached {
+            usbAdbAttached = attached
+            Self.log.info("usb phone: \(attached ? "attached" : "detached", privacy: .public)")
+            if !attached { onUsbDetached?() }
+        } else if !changed {
+            return
+        }
         onChange?()
+    }
+
+    /// A phone was paired, unpaired or recognised: the live client learns the serials again.
+    func updateUsbRule() {
+        client?.setUsbPhonePolicy(policy: UsbPhonePolicy(SessionSecretStore.roster.usbRule))
+        applyCable(cable)
+    }
+
+    /// File transfers that a switch to another phone would cut off.
+    func activeTransferCount() async -> Int {
+        guard let client else { return 0 }
+        return await Task.detached(priority: .userInitiated) { client.vfsActiveTransfers().count }.value
     }
 
     // MARK: Transport mode persistence

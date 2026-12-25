@@ -198,7 +198,7 @@ Shell and state:
 - `main.swift` sets `.accessory` activation policy. `AppDelegate.swift` (693 lines) owns every store, builds the
   status menu (header; hidden "Local Network access denied" and "Wireless Mode is off on the phone: USB only"
   hints; Open Workspace; Connect/Disconnect; Connection Mode submenu Auto (USB Preferred) / USB Only / Wi-Fi Only;
-  Pair Phone via QR; Pair via Code (titled "Rotate Pairing Key" when paired); Unpair; Mount in Finder; Mirror
+  Pair Phone via QR; Pair via Code; Unpair (the phone in use); Mount in Finder; Mirror
   Screen; PC Mode; Phone Camera; Record Phone Camera; Arm Wireless scrcpy; Ring Phone; Auto-Sync Clipboard; Photo
   & Screenshot Popups; Auto-Copy Photos & Screenshots; Floating Alerts; Hide Sensitive Apps; Quit) and the main
   menu (App, Edit, Go, Phone, Window). Every store's `onChange` calls `storeDidChange()` = `refresh()` +
@@ -1325,6 +1325,51 @@ holds the setting and puts it back when its connection ends (`PhoneShellCommand.
 restarts it and keeps the crash record; `MirrorDoubleTap` connects both to `MirrorPanelController`; the mirror's own
 double-click comes from `scripts/scrcpy-double-click.patch`. Design, measurements and limits: section 1d of
 `docs/design/2026-12-23-screen-power-and-hardening-plan.md`.
+
+### 10.7l Several paired phones on the Mac (2026-12-25)
+
+One client is still one phone: the **phone in use**. The others stay paired and wait in Settings > Pairing.
+
+- **List**: `Helpers/PhoneRoster.swift`, UserDefaults `conduit.pairing.phones`, no secrets: name, peer id, USB serial
+  (only from a session proven over the cable), `serialNo` (`ro.serialno` read through the phone's own bridge), LAN
+  host, last use, Wi-Fi arm state.
+  Saved through `PhoneRosterStore`, never under a lock: writing UserDefaults while a view update waits for the same
+  lock froze the app (2026-12-25).
+- **Keys**: `Helpers/PhoneVault.swift` + `KeychainItems.swift`. All keys are in **one** Keychain item, written in turn
+  to `phones-a` and `phones-b` (new one written and read back before the old one goes). One item because macOS asks
+  once per item after every new build of an app without an Apple team; with one item per phone each switch waited for
+  that question. `paired-device` stays as a copy of the phone in use for older builds and `rtt_probe`; its comment
+  holds a tag, so a copy an older build wrote is noticed and wins. Items `phone:<peer id>` are from a build of a few
+  hours and are only read when the one item lacks that phone.
+- **Cable**: `crates/conduit-ffi/src/phones.rs` gives the Mac the core's `usb_gate` (`forPairedPhone`,
+  `watchUsbCable`, `setUsbPhonePolicy`). `PhoneRoster.addressable` decides which serial adb may use: never a phone
+  that is or could be another one. A stranger's refused key no longer replaces the pairing.
+- **Pairing**: plugging in a new phone adds it and leaves the phone in use alone. QR and code pairing add it and
+  switch to it. A phone with the same USB serial is the same phone; with only the same name, the user is asked.
+- **Switching** (`PairingController.switchPhone`, `AppDelegate.leavePhone`): asks if windows, PC Mode, a recording or a
+  transfer would end, closes them the normal way so the phone gets its settings back, ejects the Finder volume, closes
+  the bridge without disarming 5555, then loads the other key and builds a new client. If anything will not end, the
+  Mac stays on the old phone.
+- **Unpair** removes one phone. When it was the phone in use, the one used last takes over.
+- **Wrong phone at the address**: on a phone's hotspot, or behind a router one of them feeds, that phone answers for
+  the one in use and refuses the key. The core leaves such an address alone for 30 s, doubling to 15 min, also when
+  the phone has locked the computer out and only hangs up (`lan_sessions`).
+- Not built: switching by itself, renaming, a switcher in the menu or the pill.
+
+### 10.7m Other phones than the vivo (2026-12-25)
+
+- **Broken video chip** (Galaxy J6, ArrowOS 11: the codec service may not open `/dev/m2m1shot_scaler1`, so both
+  hardware encoders fail on the first frame). Found by the failure, never by the model: the second
+  `Capture/encoding error` within 15 s of the start ends that try, the phone is asked for its encoders and the next try
+  uses Android's own H.264 encoder, at most 1280 pixels and 30 fps. Remembered per phone for 30 days. Mac:
+  `Helpers/SoftwareEncoder.swift`, `ScrcpySessionManager`. Linux: `conduit-mirror/src/encoder.rs`,
+  `EndReason::EncoderFailed`, `embed/session.rs`.
+- **Developer options by themselves**: PC Mode also sets `force_resizable_activities` for its duration and puts it back
+  with the other two. Phones older than Android 12 do not know `set-ignore-orientation-request`; that is no error.
+- **Android 11**: `Ranking.isConversation` (Android 12) crashed the companion on every start. Lint `NewApi` is fatal in
+  release builds since then, and a call a phone does not have fails that one request instead of the app.
+- Below Android 13 there are no free windows on a virtual display: PC Mode shows full-screen apps, and the phone must
+  stay unlocked. Still to be tried on the phone itself: `cmd activity stack list` prints another format there.
 
 ### 10.8 Considered and rejected (do not re-propose)
 

@@ -18,6 +18,9 @@ public enum PhoneShellCommand {
         /// launcher crash-loops on such a display larger than 1080p, which breaks gesture
         /// navigation on the phone, so PC Mode turns this off for its session.
         case forceDesktopModeOnExternalDisplays = "force_desktop_mode_on_external_displays"
+        /// Developer options' "Force activities to be resizable": apps that refuse to be resized
+        /// open as windows too.
+        case forceResizableActivities = "force_resizable_activities"
     }
 
     /// Android `KeyEvent` codes sent with `input keyevent`.
@@ -42,10 +45,10 @@ public enum PhoneShellCommand {
 
     // MARK: Tasks
 
-    /// Root and task lines of `stack list` (its per-root configuration lines would push the
+    /// Root (`Stack` on Android 11) and task lines of `stack list` (its per-root configuration lines would push the
     /// output past 16 KiB), then the marker, then the root and child `Task{` lines of `dumpsys`.
     public static let taskSnapshot: [String] = [
-        "cmd activity stack list | grep -E '^RootTask |^ +taskId='; echo \(PhoneTaskSnapshot.marker);"
+        "cmd activity stack list | grep -E '^(RootTask|Stack) |^ +taskId='; echo \(PhoneTaskSnapshot.marker);"
             + " dumpsys activity activities | grep -E '^Display #|^ {2,4}[*] Task[{]'",
     ]
 

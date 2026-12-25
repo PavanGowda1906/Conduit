@@ -9,6 +9,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case transportMode = "conduit.transportMode"
     case lastLanHost = "conduit.pairing.lastLanHost"
     case lastLanHostPeer = "conduit.pairing.lastLanHostPeer"
+    /// Every paired phone and which one is in use (`PhoneRoster`, no secrets).
+    case pairedPhones = "conduit.pairing.phones"
     /// Zero-click pairing when an adb-authorized phone is plugged in (default on).
     case autoPairOverUsb = "conduit.pairing.autoPairOverUsb"
     /// Set once the first launch made its Open at Login decision (`LoginItemPolicy`).
@@ -31,6 +33,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     /// Serial numbers of phones whose double-tap setting the Mirror switched off and has not yet
     /// confirmed back on (`DoubleTapTakeover`).
     case mirrorDoubleTapHeld = "conduit.mirror.doubleTapHeld"
+    /// Phones whose own video encoder does not work (`SoftwareEncoderMemory`).
+    case mirrorSoftwareEncoder = "conduit.mirror.softwareEncoder"
     // PC Mode
     case pcModeOptions = "conduit.pcMode.options"
     case pcModeAutoTile = "conduit.pcMode.autoTile"

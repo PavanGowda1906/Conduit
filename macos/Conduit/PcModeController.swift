@@ -583,6 +583,17 @@ final class PcModeController {
         }
     }
 
+    /// scrcpy starts again with another video encoder: the display and its windows are gone, and
+    /// `displayReady` comes once more.
+    func displayRestarting() {
+        guard phase.isActive, phase != .stopping else { return }
+        stopPolling()
+        desktopReady = false
+        windows = []
+        transition(.restarting)
+        armLaunchDeadline()
+    }
+
     private func disarmLaunchDeadline() {
         launchDeadline?.cancel()
         launchDeadline = nil
@@ -600,7 +611,7 @@ final class PcModeController {
                 let freeform = try await tasks.prepareDesktop(serial: serial, display: info.displayId)
                 if phase.display?.displayId == info.displayId { desktopReady = true }
                 if !freeform {
-                    lastError = "This phone's Android version can't show apps as windows on the PC Mode display, so they open full screen. Free-form windows need Android 13 or later."
+                    lastError = "This phone's Android version opens apps full screen in PC Mode; windows need Android 13 or later. Keep the phone unlocked: its lock screen covers PC Mode too."
                     onChange?()
                 }
             } catch {

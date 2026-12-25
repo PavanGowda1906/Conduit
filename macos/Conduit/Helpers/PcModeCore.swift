@@ -17,6 +17,8 @@ public enum PcModePhase: Equatable, Sendable {
         case start
         case prepared
         case displayReady(VirtualDisplayInfo)
+        /// scrcpy starts again with another encoder; its display will be a new one.
+        case restarting
         case stop
         /// The launch failed before the display came up.
         case failed
@@ -29,6 +31,7 @@ public enum PcModePhase: Equatable, Sendable {
         case (.idle, .start): return .preparing
         case (.preparing, .prepared): return .launching
         case (.launching, .displayReady(let d)): return .running(d)
+        case (.running, .restarting): return .launching
         case (.preparing, .stop), (.launching, .stop), (.running, .stop): return .stopping
         case (.preparing, .failed), (.launching, .failed): return .idle
         case (_, .ended): return .idle
@@ -111,11 +114,13 @@ public struct FreeformSettingsJournal: Equatable, Sendable, Codable {
 }
 
 public enum FreeformSettingsPlan {
-    /// What PC Mode needs while it runs: freeform windows on, and no forced desktop decorations
+    /// What PC Mode needs while it runs, so nobody has to open Developer options: freeform windows
+    /// on, every app resizable, and no forced desktop decorations
     /// (which put vivo's crash-looping launcher on the PC Mode display).
     public static let targets: [(setting: PhoneShellCommand.GlobalSetting, value: Int)] = [
         (.enableFreeformSupport, 1),
         (.forceDesktopModeOnExternalDisplays, 0),
+        (.forceResizableActivities, 1),
     ]
 
     public static func needsChange(_ current: SettingValue, target: Int) -> Bool { current != .int(target) }

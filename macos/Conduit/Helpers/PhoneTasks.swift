@@ -152,7 +152,7 @@ public enum PhoneTaskParser {
         var rootsPerDisplay: [Int: Int] = [:]
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = raw.drop(while: { $0 == " " })
-            if line.hasPrefix("RootTask ") {
+            if isRoot(line) {
                 root = nil
                 let fields = keyValues(line)
                 guard let id = fields["id"].flatMap({ Int($0) }),
@@ -173,7 +173,7 @@ public enum PhoneTaskParser {
         var count = 0
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = raw.drop(while: { $0 == " " })
-            guard line.hasPrefix("RootTask ") else { continue }
+            guard isRoot(line) else { continue }
             let fields = keyValues(line)
             if fields["id"].flatMap({ Int($0) }) != nil, fields["displayId"].flatMap({ Int($0) }) != nil { count += 1 }
         }
@@ -225,6 +225,11 @@ public enum PhoneTaskParser {
     }
 
     // MARK: Helpers
+
+    /// Android 12 renamed `Stack` to `RootTask`; the fields are the same.
+    private static func isRoot(_ line: Substring) -> Bool {
+        line.hasPrefix("RootTask ") || line.hasPrefix("Stack ")
+    }
 
     private static func parseTaskLine(_ line: Substring, root: (id: Int, display: Int, order: Int)) -> PhoneTask? {
         let body = line.dropFirst("taskId=".count)

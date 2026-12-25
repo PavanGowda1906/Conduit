@@ -310,12 +310,15 @@ public enum ScrcpyNotice: Equatable, Sendable {
     case panel(on: Bool)
     /// The mirrored picture was double-clicked (`scripts/scrcpy-double-click.patch`).
     case doubleClick
+    /// The phone's video encoder gave up (`SoftwareEncoder`).
+    case encoderFailed
 
     /// Also found in the client binary, to tell a client that reports double-clicks.
     public static let doubleClickMarker = "Conduit: double click"
 
     public static func parse(line: String) -> ScrcpyNotice? {
         if line == "INFO: " + doubleClickMarker { return .doubleClick }
+        if line.hasPrefix("[server] ERROR: Capture/encoding error") { return .encoderFailed }
         return PanelPowerLog.parse(line: line).map { .panel(on: $0) }
     }
 }

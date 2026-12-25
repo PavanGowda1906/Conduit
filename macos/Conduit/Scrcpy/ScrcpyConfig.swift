@@ -499,6 +499,12 @@ public struct ScrcpyConfig: Equatable, Sendable {
     public var windowTitle: String?
     /// Set for Wi-Fi bridge sessions; `nil` on USB keeps today's exact flags.
     public var wifiTuning: ScrcpyWifiTuning?
+    /// Android's own H.264 encoder, for a phone whose video chip does not work; `nil`: the phone's choice.
+    public var videoEncoder: String?
+
+    /// What an encoder on the processor is asked for at most.
+    public static let softwareMaxSize = 1280
+    public static let softwareMaxFPS = 30
 
     public init(mode: ScrcpyMode, serial: String? = nil, windowTitle: String? = nil,
                 wifiTuning: ScrcpyWifiTuning? = nil) {

@@ -256,7 +256,7 @@ final class WirelessScrcpyController: ObservableObject {
     /// Zero-touch arming: plugging the phone in arms adbd on the shared port (once per plug-in),
     /// and on Wi-Fi a port this Mac saw made persistent is re-armed with no cable after a reboot.
     private func autoArmIfNeeded() {
-        guard busy == nil else { return }
+        guard busy == nil, !leaving else { return }
         if WirelessScrcpy.shouldAutoArm(autoArm: autoArm, tunnelActive: tunnelActive, supported: info.supported,
                                         usbSerial: usbSerial, alreadyTriedThisPlug: autoArmTriedSerial == usbSerial,
                                         enabled: info.enabled, armedPort: info.armedPort) {
@@ -529,6 +529,45 @@ final class WirelessScrcpyController: ObservableObject {
         onChange?()
     }
 
+    /// Set while phones are switched: nothing may reach for the phone that is being left.
+    private var leaving = false
+    /// The phone's own serial, read through its verified bridge.
+    var onSerialReported: ((String) -> Void)?
+
+    /// Another phone is about to be used: closes the bridge and hands over what belongs to this
+    /// one. Unlike `forgetPairing` nothing changes on the phone. Nil while an operation will not end.
+    func leavePhone() async -> WirelessArm? {
+        leaving = true
+        for _ in 0..<150 where busy != nil { try? await Task.sleep(for: .milliseconds(100)) }
+        guard busy == nil else {
+            leaving = false
+            return nil
+        }
+        await teardownBridge()
+        return WirelessArm(serialNo: armedSerialNo, port: armedPort, userDisarmed: userDisarmed,
+                           portPersistent: portPersistent)
+    }
+
+    /// The phone in use changed (or stayed, when switching failed): `arm` is what is known about it.
+    func enterPhone(_ arm: WirelessArm?) {
+        armedSerialNo = arm?.serialNo
+        armedPort = arm?.port
+        userDisarmed = arm?.userDisarmed ?? false
+        portPersistent = arm?.portPersistent ?? false
+        info = client?.adbBridgeInfo() ?? AdbBridgeInfo(supported: false, enabled: false, armedPort: nil)
+        autoArmTriedSerial = nil
+        cableFreeRearmTried = false
+        cableFreeRearmPending = false
+        wirelessRearmPending = false
+        bridgeConnectFailures = 0
+        retryAfter = .distantPast
+        wirelessDebuggingMisses = 0
+        wirelessDebuggingNextTry = .distantPast
+        leaving = false
+        onChange?()
+        reconcile()
+    }
+
     /// Removes a bridge serial a previous run left in `adb devices` (crash, force quit).
     func cleanupStaleEntry() {
         guard let stale = Self.lastBridgeSerial, bridgeSerial == nil, WirelessScrcpy.isBridgeSerial(stale) else { return }
@@ -553,7 +592,7 @@ final class WirelessScrcpyController: ObservableObject {
     // MARK: Bridge lifecycle
 
     private func reconcile() {
-        guard busy == nil else { return }
+        guard busy == nil, !leaving else { return }
         let wanted = tunnelActive && wifiHost != nil && usbSerial == nil && info.supported
             && info.enabled && info.armedPort != nil && armedSerialNo != nil
         if bridgeSerial != nil {
@@ -620,6 +659,7 @@ final class WirelessScrcpyController: ObservableObject {
         wirelessRearmPending = false
         bridgeConnectFailures = 0
         Self.log.info("bridge: connected and verified")
+        if let armedSerialNo { onSerialReported?(armedSerialNo) }
         bridgeSerial = serial
         connectedHost = host
         AdbTarget.shared.bridgeSerial = serial

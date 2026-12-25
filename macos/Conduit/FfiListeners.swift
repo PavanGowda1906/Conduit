@@ -13,6 +13,30 @@ extension FfiStream: UsbPresenceListener where Event == UsbPhonePresence {
     public func onUsbPresence(presence: UsbPhonePresence) { yield(presence) }
 }
 
+extension FfiStream: UsbCableListener where Event == UsbCableInfo {
+    public func onUsbCable(cable: UsbCableInfo) { yield(cable) }
+}
+
+extension UsbCableState {
+    init(_ c: UsbCableInfo) {
+        switch (c.owner, c.serial) {
+        case (.absent, _): self = .absent
+        case (.several, _): self = .several
+        case (.mine, let s?): self = .mine(s)
+        case (.unproven, let s?): self = .unproven(s)
+        case (.other, let s?): self = .other(s)
+        case (.refused, let s?): self = .refused(s)
+        default: self = .unknown
+        }
+    }
+}
+
+extension UsbPhonePolicy {
+    init(_ r: PhoneRoster.UsbRule) {
+        self.init(known: r.known, foreign: r.foreign, strict: r.strict)
+    }
+}
+
 extension FfiStream: ClipboardListener where Event == ClipboardPushEvent {
     public func onClipboard(event: ClipboardPushEvent) { yield(event) }
 }

@@ -22,10 +22,27 @@ public enum ScrcpyCommandBuilder {
         if let tuning = config.wifiTuning {
             try appendWifiTuning(tuning, mode: config.mode, to: &args)
         }
+        if let name = config.videoEncoder, config.mode != .sound { try useSoftwareEncoder(name, in: &args) }
         if let title = config.windowTitle.map(sanitizedTitle), !title.isEmpty {
             args.append("--window-title=\(title)")
         }
         return args
+    }
+
+    /// Replaces the session's codec, and caps its picture size and rate: smaller wishes stay.
+    private static func useSoftwareEncoder(_ name: String, in args: inout [String]) throws {
+        guard !name.isEmpty, name.utf8.count <= 64,
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }) else {
+            throw ScrcpyConfigError.invalidValue("videoEncoder")
+        }
+        func capped(_ option: String, _ limit: Int) -> String {
+            let asked = args.first { $0.hasPrefix(option) }.flatMap { Int($0.dropFirst(option.count)) }
+            return option + String(min(asked ?? limit, limit))
+        }
+        let own = [capped("--max-size=", ScrcpyConfig.softwareMaxSize), capped("--max-fps=", ScrcpyConfig.softwareMaxFPS),
+                   "--video-codec=h264", "--video-encoder=\(name)"]
+        args.removeAll { a in ["--max-size=", "--max-fps=", "--video-codec="].contains { a.hasPrefix($0) } }
+        args += own
     }
 
     // MARK: Wi-Fi bridge tuning

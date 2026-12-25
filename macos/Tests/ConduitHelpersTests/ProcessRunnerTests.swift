@@ -14,6 +14,12 @@ import Testing
         #expect(!fail.succeeded && !fail.timedOut)
     }
 
+    @Test func theChildGetsTheGivenEnvironment() async throws {
+        let out = try #require(await ProcessRunner.run("/usr/bin/env", [], options: .init(timeout: 5, outputLimit: 256, environment: ["ADB": "/x"])))
+        #expect(out.outputString.split(separator: "\n").contains("ADB=/x"))
+        #expect(!out.outputString.contains("HOME="))
+    }
+
     @Test func aMissingToolIsNil() async {
         #expect(await ProcessRunner.run("/nonexistent/tool", [], options: .init(timeout: 1)) == nil)
     }

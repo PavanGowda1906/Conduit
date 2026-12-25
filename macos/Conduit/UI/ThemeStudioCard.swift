@@ -279,6 +279,9 @@ private struct TerminalThemeBrowser: View {
     @State private var searchDebounce: Task<Void, Never>?
     @State private var filterCache = Memoized<ThemeFilterKey, [TerminalTheme]>()
     @State private var brightness: Brightness = .all
+    /// The theme that was chosen when the list appeared: it stands first, so the list needs no
+    /// scrolling to show it (`scrollTo` also moved the whole Settings page).
+    @State private var pinnedName: String?
 
     private struct ThemeFilterKey: Equatable {
         let catalogVersion: Int
@@ -310,6 +313,13 @@ private struct TerminalThemeBrowser: View {
         }
     }
 
+    private func firstShown(_ themes: [TerminalTheme]) -> [TerminalTheme] {
+        guard let pinnedName, let i = themes.firstIndex(where: { $0.name == pinnedName }), i > 0 else { return themes }
+        var out = themes
+        out.insert(out.remove(at: i), at: 0)
+        return out
+    }
+
     private func searchChanged(_ text: String) {
         searchDebounce?.cancel()
         let delay = SearchDebounce.delay(for: text)
@@ -325,7 +335,7 @@ private struct TerminalThemeBrowser: View {
     }
 
     var body: some View {
-        let themes = filtered
+        let themes = firstShown(filtered)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
@@ -370,37 +380,34 @@ private struct TerminalThemeBrowser: View {
                     .foregroundStyle(palette.onSurfaceVariant)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(themes, id: \.name) { t in
-                                ThemeListRow(
-                                    theme: t,
-                                    caption: nil,
-                                    isSelected: selectedName == t.name
-                                ) {
-                                    withAnimation(PixelMotion.defaultEffects) {
-                                        env.theme.staticTheme = .terminal(t.name)
-                                    }
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(themes, id: \.name) { t in
+                            ThemeListRow(
+                                theme: t,
+                                caption: nil,
+                                isSelected: selectedName == t.name
+                            ) {
+                                withAnimation(PixelMotion.defaultEffects) {
+                                    env.theme.staticTheme = .terminal(t.name)
                                 }
-                                .id(t.name)
                             }
                         }
-                        .padding(6)
                     }
-                    .frame(height: 320)
-                    .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .onAppear {
-                        if let selectedName { proxy.scrollTo(selectedName, anchor: .center) }
-                    }
+                    .padding(6)
                 }
+                .frame(height: 320)
+                .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
 
             Text("Themes bundled from Ghostty (iTerm2-Color-Schemes, MIT). Each theme sets its own light or dark background.")
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.outline)
         }
-        .onAppear { catalog.loadIfNeeded() }
+        .onAppear {
+            pinnedName = selectedName
+            catalog.loadIfNeeded()
+        }
     }
 }
 

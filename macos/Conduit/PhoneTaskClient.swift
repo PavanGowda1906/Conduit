@@ -202,7 +202,11 @@ actor PhoneTaskClient {
     /// full screen on the PC Mode display instead of as windows.
     @discardableResult
     func prepareDesktop(serial: String, display: Int) async throws -> Bool {
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.ignoreOrientationRequests(display: display))
+        do {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.ignoreOrientationRequests(display: display))
+        } catch let error as PhoneShellError where error.isUnknownCommand {
+            // Older than Android 12: such an app turns the display, and the desktop still works.
+        }
         var freeform = true
         do {
             _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.setDisplayWindowingMode(display: display, .freeform))

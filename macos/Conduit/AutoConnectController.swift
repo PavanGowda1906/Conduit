@@ -70,6 +70,12 @@ final class AutoConnectController: ObservableObject {
         lastAutoPairSummary = "Unpaired. Unplug and plug the phone in again to pair it automatically."
     }
 
+    /// The same for a phone that is not in use: only when it is the one on the cable.
+    func userWillUnpair(other peerId: String) {
+        guard SessionSecretStore.roster.owner(of: tunnel.cable) == .stored(peerId) else { return }
+        policy.userUnpaired(serial: tunnel.cable.serial)
+    }
+
     /// Call on every tunnel or pairing change. Cheap: no I/O unless an attempt starts.
     func evaluate() {
         // Runs whenever there is no pairing, even with auto-pairing off: code pairing needs the
@@ -78,13 +84,13 @@ final class AutoConnectController: ObservableObject {
         if wantWatcher { startWatcherIfNeeded() } else { stopWatcher() }
         guard pairing.isMetadataLoaded else { return }
 
-        let serial: String? = tunnel.hasClient
-            ? (tunnel.usbAdbAttached ? AdbTarget.shared.serial : nil)
-            : standaloneSerial
+        let serial: String? = tunnel.hasClient ? tunnel.cable.serial : standaloneSerial
+        let owner = tunnel.hasClient ? SessionSecretStore.roster.owner(of: tunnel.cable) : .undecided
         let now = Date()
         guard let trigger = policy.trigger(
             enabled: autoPairOverUsb,
             serial: serial,
+            owner: owner,
             isPaired: pairing.isPaired,
             keyRejected: tunnel.connectionProblem == .authRejected,
             busy: pairing.isBusy || attemptTask != nil,
@@ -93,17 +99,17 @@ final class AutoConnectController: ObservableObject {
             scheduleRetry(after: policy.nextAttemptAt.timeIntervalSince(now))
             return
         }
-        Self.log.info("usb auto-pair: \(trigger == .firstPairing ? "first pairing" : "key rejected", privacy: .public)")
+        Self.log.info("usb auto-pair: \(String(describing: trigger), privacy: .public)")
         attemptTask = Task { [weak self] in
             guard let self else { return }
             let result = await self.pairing.autoPairOverUsb(serial: serial)
             self.attemptTask = nil
             switch result {
-            case .success(let name):
+            case .success(let (name, nowInUse)):
                 self.policy.finished(.paired, serial: serial, now: Date())
                 Self.log.info("usb auto-pair: paired")
                 self.lastAutoPairSummary = "Paired with \(name.isEmpty ? "your phone" : name) over USB"
-                self.showPairedToast(name: name, replaced: trigger == .keyRejected)
+                self.showPairedToast(name: name, nowInUse: nowInUse)
                 self.setUpPhone(serial: serial, name: name)
             case .failure(let error):
                 let outcome = UsbAutoPairPolicy.outcome(errorReason: Self.reason(error))
@@ -197,14 +203,14 @@ final class AutoConnectController: ObservableObject {
         evaluate()
     }
 
-    private func showPairedToast(name: String, replaced: Bool) {
+    private func showPairedToast(name: String, nowInUse: Bool) {
         toast?.dismiss()
         let panel = HandoffToastPanel(
             icon: "usb",
             title: "Paired with \(name.isEmpty ? "your phone" : name)",
-            detail: replaced
-                ? "The phone on the cable replaced the previous pairing. It reconnects by itself over USB or Wi-Fi."
-                : "It reconnects by itself over USB or Wi-Fi from now on."
+            detail: nowInUse
+                ? "It reconnects by itself over USB or Wi-Fi from now on."
+                : "Your other phone stays in use. Switch phones in Settings."
         )
         toast = panel
         panel.show(autoDismiss: 6)
