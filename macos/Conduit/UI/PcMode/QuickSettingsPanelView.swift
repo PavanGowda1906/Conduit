@@ -56,6 +56,7 @@ enum QuickSettingsConfirmation: Equatable {
 @MainActor
 protocol QuickSettingsActions: AnyObject {
     func openConduitSettings()
+    func showShortcutList()
     func stopPcMode()
     func mediaPrevious()
     func mediaPlayPause()
@@ -195,6 +196,9 @@ struct QuickSettingsPanelView: View {
                 }
             }
             Spacer(minLength: PcModeStyle.spaceSM)
+            QuickSettingsCircleButton(icon: "keyboard", title: "Keyboard Shortcuts") {
+                model.actions?.showShortcutList()
+            }
             QuickSettingsCircleButton(icon: "settings", title: "Conduit Settings") {
                 model.actions?.openConduitSettings()
             }

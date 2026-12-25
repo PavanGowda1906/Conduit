@@ -57,6 +57,12 @@ struct TaskbarView: View {
             let right = anchors[.rightZone]?.width ?? 0
             if right != rightWidth { rightWidth = right }
         }
+        .contextMenu {
+            Button("Overview") { model.actions?.toggleOverview() }
+            Button("Show Desktop") { model.actions?.showDesktop() }
+            Divider()
+            Button("Keyboard Shortcuts") { model.actions?.showShortcutList() }
+        }
         .environment(\.colorScheme, .dark)
     }
 
@@ -198,7 +204,18 @@ struct TaskbarTrayZone: View {
             if model.routeText != nil || model.batteryPercent != nil {
                 statusPill
             }
-            TaskbarClock()
+            Button {
+                model.actions?.toggleCalendar()
+            } label: {
+                TaskbarClock()
+                    .frame(height: TaskbarView.Metrics.button)
+            }
+            .buttonStyle(PcModeFlatButtonStyle(resting: model.isCalendarOpen ? PcModeStyle.containerHigh : .clear,
+                                               cornerRadius: PcModeStyle.radiusSM))
+            .help("Calendar")
+            .accessibilityHint("Shows the calendar")
+            .accessibilityAddTraits(model.isCalendarOpen ? .isSelected : [])
+            .taskbarAnchor(.clock)
             Button {
                 model.actions?.toggleQuickSettings()
             } label: {

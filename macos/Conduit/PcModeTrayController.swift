@@ -29,6 +29,8 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     /// Volume keys run one after another, in click order; PC Mode ending drops the rest (R-32).
     private var volumeQueue = SerialTaskQueue()
     private var pendingVolumeSteps = 0
+    /// The newest level of the volume shortcuts that is not on its way yet.
+    private var wantedVolume: Int?
     private var messageTask: Task<Void, Never>?
     private var screenshotResetTask: Task<Void, Never>?
     /// A mount started from Quick Settings; its failure is reported there.
@@ -131,6 +133,7 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         volumeQueue.cancelAll()
         volumeQueue = SerialTaskQueue()
         pendingVolumeSteps = 0
+        wantedVolume = nil
         wasNotificationsOpen = false
         notificationsModel.resetTransientState()
         dismissedKeys = []
@@ -454,6 +457,10 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         taskbar.onOpenSettings?()
     }
 
+    func showShortcutList() {
+        taskbar.showShortcutList()
+    }
+
     func stopPcMode() {
         taskbar.dismissPopoversKeepingFocus()
         environment.pcMode.stop()
@@ -649,5 +656,36 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
             if self.pendingVolumeSteps == 0, let level { m.set(\.volume, level) }
             if let failure { self.showMessage(failure) }
         }, onDrop: { [weak self] in self?.pendingVolumeSteps = max(0, (self?.pendingVolumeSteps ?? 1) - 1) })
+    }
+
+    /// The level of the volume shortcuts (`PcModeLevelController`), in one queue with the − / + keys so
+    /// neither overtakes the other. Of several waiting levels only the newest is sent. `done` gets what
+    /// the phone has then, or why it did not work.
+    func setVolume(to level: Int, done: @escaping (MediaVolume?, String?) -> Void) {
+        let m = quickSettingsModel
+        if let v = m.volume { m.set(\.volume, MediaVolume(level: level, min: v.min, max: v.max)) }
+        let isWaiting = wantedVolume != nil
+        wantedVolume = level
+        guard !isWaiting else { return }
+        pendingVolumeSteps += 1
+        let pcMode = environment.pcMode
+        let display = pcMode.displayId
+        volumeQueue.enqueue({ [weak self] in
+            guard let self else { return }
+            defer { self.pendingVolumeSteps = max(0, self.pendingVolumeSteps - 1) }
+            guard !Task.isCancelled, display != nil, pcMode.displayId == display, let level = self.wantedVolume else { return }
+            self.wantedVolume = nil
+            do {
+                let answer = try await pcMode.setVolume(to: level)
+                guard !Task.isCancelled else { return }
+                if self.pendingVolumeSteps == 1, let answer { m.set(\.volume, answer) }
+                done(answer, nil)
+            } catch {
+                if !Task.isCancelled { done(nil, "Volume did not reach the phone: \(error.localizedDescription)") }
+            }
+        }, onDrop: { [weak self] in
+            self?.wantedVolume = nil
+            self?.pendingVolumeSteps = max(0, (self?.pendingVolumeSteps ?? 1) - 1)
+        })
     }
 }

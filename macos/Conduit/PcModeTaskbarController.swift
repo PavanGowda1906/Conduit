@@ -45,6 +45,8 @@ enum TaskbarAnchor: Hashable {
     case notifications
     /// The tray's Quick Settings button.
     case quickSettings
+    /// The tray's clock (calendar).
+    case clock
 }
 
 /// What the taskbar's buttons do. Implemented by `PcModeTaskbarController`.
@@ -74,6 +76,8 @@ protocol TaskbarActions: AnyObject {
     func selectLayout(_ layout: TileLayout)
     func toggleNotifications()
     func toggleQuickSettings()
+    func toggleCalendar()
+    func showShortcutList()
 }
 
 /// State the PC Mode taskbar and its popovers render. Values are only assigned when they change,
@@ -122,6 +126,7 @@ final class TaskbarTrayModel: ObservableObject {
     @Published var batteryCharging = false
     @Published var isNotificationsOpen = false
     @Published var isQuickSettingsOpen = false
+    @Published var isCalendarOpen = false
 
     weak var actions: TaskbarActions?
 
@@ -154,6 +159,8 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     private let environment: AppEnvironment
     /// The right zone: notifications popover, route and battery, Quick Settings.
     private lazy var tray = PcModeTrayController(taskbar: self, environment: environment, tiling: tiling)
+    /// Window switcher and pictures, calendar, list of shortcuts, level bars, swipes.
+    private lazy var extras = PcModeExtras(taskbar: self, tray: tray, environment: environment)
     private var pcMode: PcModeController { environment.pcMode }
     private var scrcpy: ScrcpySessionManager { environment.scrcpy }
     private var appCatalog: AppCatalogStore { environment.appCatalog }
@@ -163,6 +170,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     private var drawerPanel: TaskbarPopoverPanel?
     /// Failed taskbar and window actions (memory only).
     private let toastModel = TaskbarToastModel()
+    let shortcutList = ShortcutListModel()
     private var toastPanel: TaskbarToastPanel?
     private static let toastDuration: TimeInterval = 4.5
     /// The catalog the drawer's tiles were built from (rebuilt only when it changes).
@@ -170,7 +178,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     private var drawerSourceIconCount = 0
     private var popovers: [TaskbarPopoverPanel] = []
     /// A popover is replacing another; its dismissal must not hand focus back to scrcpy.
-    private var presenting = false
+    private(set) var presenting = false
     private var observers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var sessionActive = false
@@ -227,6 +235,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     /// App termination: close every panel and stop observing.
     func tearDown() {
         isTornDown = true
+        let hadSession = sessionActive
         sessionActive = false
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
@@ -235,6 +244,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         dismissPopovers(animated: false)
         taskbarPanel?.orderOut(nil)
         toastPanel?.hide(animated: false)
+        if hadSession { extras.endSession() }
     }
 
     func isPinned(_ package: String) -> Bool { pinned.contains(package) }
@@ -257,6 +267,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         model.tray.set(\.isQuickSettingsOpen, false)
         drawerModel.set(\.query, "")
         tray.endSession()
+        extras.endSession()
         setContextActive(false)
     }
 
@@ -294,6 +305,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         model.set(\.isDrawerOpen, drawerOpen)
         if drawerOpen { updateDrawerModel() }
         tray.update(model.tray)
+        extras.update()
     }
 
     private func catalogLabels(for packages: Set<String>) -> [String: String] {
@@ -432,6 +444,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         if let panel = taskbarPanel { return panel }
         PixelFonts.registerIfNeeded()
         let panel = TaskbarPanel(rootView: TaskbarView(model: model))
+        panel.onScroll = { [weak self] event in self?.extras.scrolled(event) }
         taskbarPanel = panel
         return panel
     }
@@ -464,6 +477,24 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
             popover.show(trailingEdge: strip.maxX - inset, above: strip)
         }
     }
+
+    /// Shows `popover` in the middle of the PC Mode window (window switcher, list of shortcuts), closing
+    /// any other popover.
+    func presentCentred(_ popover: TaskbarPopoverPanel) {
+        guard sessionActive, let area = pcModeArea() else { return }
+        popover.centre = area
+        showExclusively(popover) {
+            popover.fitToContent()
+            popover.show(size: popover.frame.size, centeredIn: area)
+        }
+    }
+
+    /// The taskbar's place on the screen while PC Mode runs.
+    var strip: CGRect? { sessionActive && !isTornDown ? taskbarPanel?.frame ?? targetFrame() : nil }
+    var isToastVisible: Bool { toastPanel?.isVisible ?? false }
+    var isPopoverOpen: Bool { popovers.contains { $0.isVisible && !$0.isDismissing } }
+    /// Also while it fades out.
+    var isOverviewVisible: Bool { overviewPanel?.isVisible ?? false }
 
     /// Closes every other popover (without handing focus back to scrcpy), then runs `show`.
     private func showExclusively(_ popover: TaskbarPopoverPanel, _ show: () -> Void) {
@@ -505,7 +536,8 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
 
     private func ensureOverview() -> TaskbarPopoverPanel {
         if let panel = overviewPanel { return panel }
-        let panel = makePopover(rootView: TaskbarOverviewView(model: model), width: TaskbarOverviewView.width)
+        let panel = makePopover(rootView: TaskbarOverviewView(model: model, extras: extras, pictures: extras.pictures),
+                                width: TaskbarOverviewView.width)
         overviewPanel = panel
         return panel
     }
@@ -554,7 +586,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
 
     /// The PC Mode window in AppKit coordinates: the located scrcpy window (windowed style), else
     /// the planned window rect.
-    private func pcModeArea() -> CGRect? {
+    func pcModeArea() -> CGRect? {
         guard let plan = pcMode.plan else { return nil }
         if !plan.borderless, let frame = scrcpyWindowFrame { return frame }
         guard let primary = NSScreen.screens.first else { return nil }
@@ -592,6 +624,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     /// shortcuts macOS refused to register (`failed`) are named in the tooltip, and a refused
     /// drawer shortcut dims the chip.
     func updateShortcutNotes(failed: [ShortcutAction], store: ShortcutStore) {
+        shortcutList.update(bindings: store.bindings(in: .pcMode), unavailable: Set(failed))
         let drawerKey = store.combo(for: .pcToggleAppDrawer)?.displayString
         drawerModel.set(\.shortcutLabel, drawerKey)
         let drawerFailed = failed.contains(.pcToggleAppDrawer)
@@ -632,7 +665,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
 
     /// A PC Mode shortcut was pressed (only delivered while the context is active).
     func performShortcut(_ action: ShortcutAction) {
-        guard sessionActive, contextActive, action.scope == .pcMode else { return }
+        guard sessionActive, contextActive, action.scope == .pcMode, !extras.perform(action) else { return }
         // Window shortcuts act on the PC Mode desktop, so an open drawer or Overview closes first.
         func act(_ body: () -> Void) {
             dismissPopovers(animated: true)
@@ -697,6 +730,10 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         }
     }
 
+    func shortcutReleased(_ action: ShortcutAction) {
+        extras.released(action)
+    }
+
     /// Copies the PC Mode display to the Mac clipboard and says so in the toast.
     private func screenshotToClipboard() {
         let pcMode = self.pcMode
@@ -734,7 +771,9 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     }
 
     func toggleOverview() {
-        toggle(ensureOverview(), anchor: .overview)
+        let panel = ensureOverview()
+        if !panel.isVisible, !panel.wasJustDismissed { extras.startPictures() }
+        toggle(panel, anchor: .overview)
     }
 
     func showDesktop() {
@@ -835,7 +874,15 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         tray.toggleQuickSettings()
     }
 
-    private func focus(_ window: PhoneTask) {
+    func toggleCalendar() {
+        extras.toggleCalendar()
+    }
+
+    func showShortcutList() {
+        extras.toggleShortcutList()
+    }
+
+    func focus(_ window: PhoneTask) {
         setOptimisticFocus(window.taskId)
         tiling.noteFocused(taskId: window.taskId)
         pcMode.focus(tiling.raising(window))

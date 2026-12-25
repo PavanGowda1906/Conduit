@@ -36,6 +36,7 @@ final class ShortcutCoordinator {
         self.store = store
         hotkeys = HotkeyCenter(store: store)
         hotkeys.onAction = { [weak self] action in self?.perform(action) }
+        hotkeys.onRelease = { [weak self] action in self?.taskbar.shortcutReleased(action) }
         hotkeys.onFailuresChange = { [weak self] in self?.updateNotes() }
         store.didChange.sink { [weak self] in self?.bindingsChanged() }.store(in: &cancellables)
         environment.commands.$isRecordingShortcut

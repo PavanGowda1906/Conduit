@@ -7,6 +7,8 @@ import SwiftUI
 /// nothing on scrcpy displays (G7), so this is the task switcher.
 struct TaskbarOverviewView: View {
     @ObservedObject var model: TaskbarModel
+    unowned let extras: PcModeExtras
+    @ObservedObject var pictures: WindowPictureModel
 
     static let width: CGFloat = 384
     private static let rowHeight: CGFloat = 44
@@ -29,6 +31,10 @@ struct TaskbarOverviewView: View {
                     .foregroundColor(PcModeStyle.onSurfaceVariant)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, PcModeStyle.spaceSM)
+            } else if pictures.isOn {
+                WindowCardsView(entries: model.windows, stack: model.windows.map(\.window), selected: model.focusedTaskId,
+                                space: extras.overviewSpace, maxHeight: 240, pictures: pictures, actions: model.actions,
+                                onPick: { model.actions?.focusWindow($0.window) })
             } else if model.windows.count > Self.maxVisibleRows {
                 ScrollView(.vertical, showsIndicators: false) { rows }
                     .frame(height: CGFloat(Self.maxVisibleRows) * (Self.rowHeight + PcModeStyle.spaceXS))
@@ -40,7 +46,9 @@ struct TaskbarOverviewView: View {
                 .foregroundColor(PcModeStyle.onSurfaceVariant)
         }
         .padding(PcModeStyle.spaceLG)
-        .frame(width: Self.width)
+        // Cards are as wide as they need to be.
+        .frame(width: pictures.isOn && !model.windows.isEmpty ? nil : Self.width)
+        .frame(minWidth: Self.width)
         .background(PcModeStyle.container.opacity(0.95))
         .clipShape(RoundedRectangle(cornerRadius: PcModeStyle.radiusXL, style: .continuous))
         .overlay(
@@ -135,17 +143,7 @@ private struct OverviewRow: View {
             .help("Close \(entry.label)")
             .accessibilityLabel("Close \(entry.label)")
         }
-        .contextMenu {
-            Button(entry.isMinimized ? "Restore" : "Focus") { actions?.focusWindow(entry.window) }
-            Button("Minimize") { actions?.toggleMinimizeWindow(entry.window) }
-                .disabled(entry.isMinimized)
-            Button(entry.isMaximized ? "Restore Size" : "Maximize") { actions?.toggleMaximizeWindow(entry.window) }
-            Divider()
-            Button("Snap Left") { actions?.snapWindow(.left, window: entry.window) }
-            Button("Snap Right") { actions?.snapWindow(.right, window: entry.window) }
-            Divider()
-            Button("Close") { actions?.closeWindow(entry.window) }
-        }
+        .contextMenu { TaskbarWindowMenu(entry: entry, actions: actions) }
     }
 
     private var subtitle: String {
@@ -153,5 +151,23 @@ private struct OverviewRow: View {
         if entry.isMinimized { return "Minimized · \(size)" }
         if entry.isMaximized { return entry.isFocused ? "Focused · Maximized" : "Maximized" }
         return entry.isFocused ? "Focused · \(size)" : size
+    }
+}
+
+/// What a window's right-click menu offers, on a row and on a card.
+struct TaskbarWindowMenu: View {
+    let entry: TaskbarWindowEntry
+    weak var actions: TaskbarActions?
+
+    var body: some View {
+        Button(entry.isMinimized ? "Restore" : "Focus") { actions?.focusWindow(entry.window) }
+        Button("Minimize") { actions?.toggleMinimizeWindow(entry.window) }
+            .disabled(entry.isMinimized)
+        Button(entry.isMaximized ? "Restore Size" : "Maximize") { actions?.toggleMaximizeWindow(entry.window) }
+        Divider()
+        Button("Snap Left") { actions?.snapWindow(.left, window: entry.window) }
+        Button("Snap Right") { actions?.snapWindow(.right, window: entry.window) }
+        Divider()
+        Button("Close") { actions?.closeWindow(entry.window) }
     }
 }

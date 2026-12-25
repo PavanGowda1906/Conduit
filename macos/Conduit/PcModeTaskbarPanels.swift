@@ -19,6 +19,9 @@ final class PcModeHostingView<Content: View>: NSHostingView<Content> {
 /// Conduit or takes keyboard focus from scrcpy. Its content view is the panel's only
 /// NSVisualEffectView; the SwiftUI bar inside draws flat fills.
 final class TaskbarPanel: NSPanel {
+    /// Scrolling over the bar, which has nothing to scroll itself (`PcModeExtras` makes swipes of it).
+    var onScroll: ((NSEvent) -> Void)?
+
     init<Content: View>(rootView: Content) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 960, height: PcModeStyle.taskbarHeight),
                    styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
@@ -54,6 +57,11 @@ final class TaskbarPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .scrollWheel, let onScroll { return onScroll(event) }
+        super.sendEvent(event)
+    }
 }
 
 /// A floating PC Mode popover (Overview, App Drawer, notifications, Quick Settings) shown above
@@ -65,6 +73,8 @@ final class TaskbarPopoverPanel: NSPanel {
     var onDismiss: (() -> Void)?
     /// Make the panel key when it is shown (needed for Esc and for typing).
     var becomesKeyOnShow = true
+    /// Stays centred here when its content changes size, instead of keeping its bottom edge.
+    var centre: CGRect?
     /// Set when a dismissal starts. A click on the taskbar button that toggles this popover
     /// dismisses it on mouse-down; the button's action then sees this and does not reopen it.
     private(set) var lastDismissStart: Date?
@@ -221,6 +231,7 @@ final class TaskbarPopoverPanel: NSPanel {
         var f = frame
         f.origin.x += (f.width - size.width) / 2
         f.size = size
+        if let centre { f.origin.y = (centre.midY - size.height / 2).rounded() }
         if let visible = screen?.visibleFrame, f.maxY > visible.maxY { f.origin.y = max(visible.minY, visible.maxY - f.height) }
         setFrame(f, display: true)
         invalidateShadow()

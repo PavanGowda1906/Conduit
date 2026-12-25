@@ -94,7 +94,9 @@ public enum KeyCode {
     public static let n: UInt32 = 0x2D, m: UInt32 = 0x2E
     /// `1` to `9`, then `0` (kVK_ANSI_5 is 0x17, after kVK_ANSI_6 0x16).
     public static let digits: [UInt32] = [0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D]
-    public static let comma: UInt32 = 0x2B
+    public static let comma: UInt32 = 0x2B, slash: UInt32 = 0x2C
+    public static let equal: UInt32 = 0x18, minus: UInt32 = 0x1B
+    public static let leftBracket: UInt32 = 0x21, rightBracket: UInt32 = 0x1E
     public static let returnKey: UInt32 = 0x24
     public static let tab: UInt32 = 0x30
     public static let space: UInt32 = 0x31
@@ -298,6 +300,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     case pcScreenshot = "pc.screenshot"
     case pcScreenOff = "pc.screenOff"
     case pcStop = "pc.stop"
+    case pcSwitchWindows = "pc.switchWindows"
+    case pcShortcutList = "pc.shortcutList"
+    case pcVolumeUp = "pc.volumeUp"
+    case pcVolumeDown = "pc.volumeDown"
+    case pcMute = "pc.mute"
+    case pcBrightnessUp = "pc.brightnessUp"
+    case pcBrightnessDown = "pc.brightnessDown"
 
     public var scope: ShortcutScope {
         switch self {
@@ -313,7 +322,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
             return .mirrorMode
         case .pcSnapLeft, .pcSnapRight, .pcMonocle, .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5,
              .pcFocusNext, .pcFocusPrevious, .pcCloseWindow, .pcToggleAppDrawer, .pcMinimizeWindow, .pcBack,
-             .pcHome, .pcOverview, .pcQuickSettings, .pcNotifications, .pcScreenshot, .pcScreenOff, .pcStop:
+             .pcHome, .pcOverview, .pcQuickSettings, .pcNotifications, .pcScreenshot, .pcScreenOff, .pcStop,
+             .pcSwitchWindows, .pcShortcutList, .pcVolumeUp, .pcVolumeDown, .pcMute, .pcBrightnessUp, .pcBrightnessDown:
             return .pcMode
         }
     }
@@ -375,6 +385,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .pcScreenshot: return "Screenshot to Clipboard"
         case .pcScreenOff: return "Toggle Phone Screen Off"
         case .pcStop: return "Stop PC Mode"
+        case .pcSwitchWindows: return "Switch Windows (Hold to Choose)"
+        case .pcShortcutList: return "List of Shortcuts"
+        case .pcVolumeUp: return "Volume Up"
+        case .pcVolumeDown: return "Volume Down"
+        case .pcMute: return "Sound Off or On"
+        case .pcBrightnessUp: return "Phone Screen Brighter"
+        case .pcBrightnessDown: return "Phone Screen Darker"
         }
     }
 
@@ -410,9 +427,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .toggleLocation: return "location_on"
         case .mirrorBack, .pcBack: return "arrow_back"
         case .mirrorHome: return "circle"
-        case .mirrorRecents, .pcOverview: return "filter_none"
-        case .mirrorVolumeUp: return "volume_up"
-        case .mirrorVolumeDown: return "volume_down"
+        case .mirrorRecents, .pcOverview, .pcSwitchWindows: return "filter_none"
+        case .pcShortcutList: return "keyboard"
+        case .mirrorVolumeUp, .pcVolumeUp: return "volume_up"
+        case .mirrorVolumeDown, .pcVolumeDown: return "volume_down"
+        case .pcMute: return "volume_off"
+        case .pcBrightnessUp: return "light_mode"
+        case .pcBrightnessDown: return "dark_mode"
         case .mirrorRotate: return "screen_rotation"
         case .mirrorGameMode: return "sports_esports"
         case .mirrorStop, .pcStop: return "stop_circle"
@@ -454,6 +475,10 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .toggleWifi, .toggleMobileData, .toggleBluetooth, .cycleRinger, .toggleLocation:
             return ["quick settings"]
         case .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5: return ["tile", "tiling"]
+        case .pcSwitchWindows: return ["tab", "switcher"]
+        case .pcShortcutList: return ["keyboard", "help"]
+        case .pcVolumeUp, .pcVolumeDown, .pcMute: return ["sound", "mute", "level"]
+        case .pcBrightnessUp, .pcBrightnessDown: return ["brightness", "display", "level"]
         default: return []
         }
     }
@@ -463,6 +488,15 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         let layouts: [ShortcutAction] = [.pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5]
         guard let index = layouts.firstIndex(of: self), index < TileLayout.allCases.count else { return nil }
         return TileLayout.allCases[index]
+    }
+
+    /// Seconds between two steps while the keys are held; `nil` for what happens once a press.
+    public var repeatInterval: TimeInterval? {
+        switch self {
+        case .pcSwitchWindows: return 0.16
+        case .pcVolumeUp, .pcVolumeDown, .pcBrightnessUp, .pcBrightnessDown: return 0.08
+        default: return nil
+        }
     }
 
     public static func pcLayout(_ layout: TileLayout) -> ShortcutAction? {
@@ -540,6 +574,13 @@ public enum ShortcutDefaults {
         .pcFocusPrevious: KeyCombo(KeyCode.k, ctrlOpt),
         .pcCloseWindow: KeyCombo(KeyCode.w, ctrlOpt),
         .pcToggleAppDrawer: KeyCombo(KeyCode.space, ctrlOpt),
+        .pcSwitchWindows: KeyCombo(KeyCode.tab, ctrlOpt),
+        .pcShortcutList: KeyCombo(KeyCode.slash, ctrlOpt),
+        .pcVolumeUp: KeyCombo(KeyCode.equal, ctrlOpt),
+        .pcVolumeDown: KeyCombo(KeyCode.minus, ctrlOpt),
+        .pcMute: KeyCombo(KeyCode.digits[9], ctrlOpt),
+        .pcBrightnessUp: KeyCombo(KeyCode.rightBracket, ctrlOpt),
+        .pcBrightnessDown: KeyCombo(KeyCode.leftBracket, ctrlOpt),
     ]
 
     public static func combo(for action: ShortcutAction) -> KeyCombo? {
