@@ -225,19 +225,54 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     }
 
     func dismissNotification(key: String) {
+        let store = environment.notifications
+        act(on: key) { [weak self] in
+            let error = await store.toastDismissOnPhone(key: key)
+            if error == nil { self?.dismissedKeys.insert(key) }
+            return error
+        }
+    }
+
+    func openNotification(package: String) {
+        notificationsPanel?.dismiss()
+        taskbar.open(package)
+    }
+
+    func pressNotificationButton(key: String, index: UInt8) {
+        let store = environment.notifications
+        act(on: key) { await store.toastInvoke(key: key, index: index) }
+    }
+
+    /// Marks the card busy meanwhile and shows on it why it did not work.
+    private func act(on key: String, _ op: @escaping @MainActor () async -> String?) {
         let m = notificationsModel
         guard !m.busyKeys.contains(key) else { return }
         m.busyKeys.insert(key)
         m.errors[key] = nil
+        Task { [weak self] in
+            let error = await op()
+            m.busyKeys.remove(key)
+            if let error { m.errors[key] = error }
+            self?.taskbar.refresh()
+        }
+    }
+
+    func copyNotificationCode(key: String) {
+        let store = environment.notifications
+        guard let code = store.active[key]?.otp else { return }
+        store.copyConcealedOTP(code)
+        taskbar.showToast("Code copied")
+    }
+
+    func clearNotifications() {
+        let m = notificationsModel
+        guard !m.isClearing else { return }
+        m.isClearing = true
+        m.clearError = nil
         let store = environment.notifications
         Task { [weak self] in
-            let error = await store.toastDismissOnPhone(key: key)
-            m.busyKeys.remove(key)
-            if let error {
-                m.errors[key] = error
-            } else {
-                self?.dismissedKeys.insert(key)
-            }
+            m.clearError = await store.clearAll()
+            m.isClearing = false
             self?.taskbar.refresh()
         }
     }
@@ -299,12 +334,17 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         m.set(\.screenOff, pcMode.isScreenOff)
         m.set(\.autoTile, tiling.autoTile)
         m.set(\.floatingAlerts, env.notifications.floatingAlertsEnabled)
+        m.set(\.wallpaper, pcMode.canChangeWallpaper ? pcMode.wallpaper : nil)
         let scanner = QrScannerApps.pick(installed: Set(env.appCatalog.apps.map(\.package)))
         m.set(\.qrScannerAvailable, scanner != nil)
         m.set(\.qrScannerLabel, scanner.map { pkg in
             env.appCatalog.apps.first { $0.package == pkg }.map(\.label).flatMap { $0.isEmpty ? nil : $0 }
                 ?? PcModeTaskbarController.fallbackLabel(pkg)
         })
+    }
+
+    func setWallpaper(_ wallpaper: PcModeWallpaper) {
+        environment.pcMode.wallpaper = wallpaper
     }
 
     // MARK: Phone system controls

@@ -156,6 +156,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     var onContextChange: ((Bool) -> Void)?
 
     private(set) var pinned: PinnedApps
+    private var recent: RecentApps
     private let environment: AppEnvironment
     /// The right zone: notifications popover, route and battery, Quick Settings.
     private lazy var tray = PcModeTrayController(taskbar: self, environment: environment, tiling: tiling)
@@ -194,6 +195,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         self.environment = environment
         self.tiling = tiling
         pinned = PinnedApps.decode(UserDefaults.standard.data(forKey: PinnedApps.defaultsKey))
+        recent = RecentApps(UserDefaults.standard.stringArray(forKey: DefaultsKey.pcModeRecentPackages.rawValue) ?? [])
         model.actions = self
         drawerModel.actions = self
         tiling.onChange = { [weak self] in self?.refresh() }
@@ -579,6 +581,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         drawerModel.set(\.size, size)
         drawerModel.set(\.query, "")
         drawerModel.set(\.filter, .all)
+        drawerModel.set(\.category, nil)
         updateDrawerModel()
         drawerModel.openCount += 1
         showExclusively(panel) { panel.show(size: size, centeredIn: area) }
@@ -608,6 +611,8 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
                 let label = app.label.isEmpty ? Self.fallbackLabel(app.package) : app.label
                 entries.append(AppDrawerEntry(package: app.package, label: label, icon: icons[app.package],
                                               isSystem: app.isSystem,
+                                              category: .of(label: label, package: app.package, isSystem: app.isSystem,
+                                                            isGame: app.isGame),
                                               searchKey: AppDrawerSearch.key(label: label, package: app.package)))
             }
             entries.sort { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
@@ -615,6 +620,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         }
         drawerModel.set(\.installedCount, apps.count)
         drawerModel.set(\.pinned, Set(pinned.packages))
+        drawerModel.set(\.recent, recent.packages)
         drawerModel.set(\.pinnedFull, pinned.isFull)
         drawerModel.set(\.isLoading, appCatalog.isLoading)
         drawerModel.set(\.catalogError, appCatalog.lastError)
@@ -648,13 +654,30 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     func launchFromDrawer(_ package: String) {
         guard sessionActive, AndroidName.isValidPackage(package) else { return }
         drawerPanel?.dismiss()
+        open(package)
+    }
+
+    /// Shows the app's window when it has one, or opens it.
+    func open(_ package: String) {
+        guard sessionActive, AndroidName.isValidPackage(package) else { return }
         if let window = pcMode.windows.first(where: { $0.package == package }) {
+            noteOpened(package)
             focus(window)
         } else {
-            // PcModeController.perform asks for fast polls once the launch went through.
-            pcMode.launch(package: package, bounds: tiling.slotForNewWindow())
-            reactivateScrcpy()
+            openNew(package)
         }
+    }
+
+    private func openNew(_ package: String) {
+        noteOpened(package)
+        // PcModeController.perform asks for fast polls once the launch went through.
+        pcMode.launch(package: package, bounds: tiling.slotForNewWindow())
+        reactivateScrcpy()
+    }
+
+    private func noteOpened(_ package: String) {
+        recent.opened(package)
+        UserDefaults.standard.set(recent.packages, forKey: DefaultsKey.pcModeRecentPackages.rawValue)
     }
 
     func togglePinFromDrawer(_ package: String) {
@@ -791,8 +814,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         if let window = topWindow(of: item) {
             focus(window)
         } else if item.isPinned {
-            pcMode.launch(package: item.package, bounds: tiling.slotForNewWindow())
-            reactivateScrcpy()
+            openNew(item.package)
         }
     }
 

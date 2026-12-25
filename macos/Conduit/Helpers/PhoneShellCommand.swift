@@ -142,6 +142,24 @@ public enum PhoneShellCommand {
              "-n", desktopComponent]
     }
 
+    /// What the desktop answers to when it can draw a picture in given colours.
+    public static let desktopStyleAction = "com.conduit.companion.action.DESKTOP_STYLE"
+
+    /// Asks which activity of the phone app does that; nothing is started. One that can answers with
+    /// `desktopComponent`.
+    public static let findDesktopStyle = ["cmd", "package", "resolve-activity", "--brief", "-a", desktopStyleAction,
+                                          "-p", "com.conduit.companion"]
+
+    /// The desktop on `display` redraws itself in these colours, and no window moves; one that starts later
+    /// has them from the beginning. The phone remembers one look for one display id, so a look for a display
+    /// that does not exist brings its own picture back.
+    public static func styleDesktop(display: Int, _ wallpaper: PcModeWallpaper) throws -> [String] {
+        let id = try displayArg(display)
+        let colors = (wallpaper.colors ?? [0, 0, 0, 0, 0]).map { String(format: "%06x", $0) }.joined(separator: ",")
+        return ["cmd", "activity", "broadcast", "-a", desktopStyleAction, "-p", "com.conduit.companion",
+                "--ei", "display", wallpaper.colors == nil ? String(Int32.max) : id, "--es", "colors", colors]
+    }
+
     /// Several `task resize` commands in one shell call. Bounds must be non-negative.
     public static func resize(_ entries: [(taskId: Int, bounds: PixelRect)]) throws -> [String] {
         guard (1...maxResizeBatch).contains(entries.count) else { throw Failure.invalidArgument("resize batch size") }

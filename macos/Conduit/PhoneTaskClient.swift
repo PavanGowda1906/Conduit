@@ -200,8 +200,9 @@ actor PhoneTaskClient {
     /// Returns `false` when the phone has no per-display windowing mode (`cmd window
     /// set-display-windowing-mode` arrived in Android 13): the desktop still starts and apps open
     /// full screen on the PC Mode display instead of as windows.
-    @discardableResult
-    func prepareDesktop(serial: String, display: Int) async throws -> Bool {
+    /// `styled`: whether the phone app can draw other pictures; an older one draws only its first.
+    func prepareDesktop(serial: String, display: Int,
+                        wallpaper: PcModeWallpaper) async throws -> (freeform: Bool, styled: Bool) {
         do {
             _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.ignoreOrientationRequests(display: display))
         } catch let error as PhoneShellError where error.isUnknownCommand {
@@ -213,8 +214,17 @@ actor PhoneTaskClient {
         } catch let error as PhoneShellError where error.isUnknownCommand {
             freeform = false
         }
+        // Before it starts, so it opens in its colours. Without them it is still a desktop.
+        let answer = try? await PhoneShell.run(serial: serial, PhoneShellCommand.findDesktopStyle, checkRefusal: false)
+        let styled = answer?.split(whereSeparator: \.isNewline)
+            .contains { $0.trimmingCharacters(in: .whitespaces) == PhoneShellCommand.desktopComponent } ?? false
+        if styled, wallpaper != .clock { try? await style(serial: serial, display: display, wallpaper) }
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.startDesktop(display: display))
-        return freeform
+        return (freeform, styled)
+    }
+
+    func style(serial: String, display: Int, _ wallpaper: PcModeWallpaper) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.styleDesktop(display: display, wallpaper))
     }
 
     /// Closes Conduit desktop tasks on `display` (all displays when `nil`). Used before PC Mode

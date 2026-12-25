@@ -38,6 +38,22 @@ final class PcModeController {
             onChange?()
         }
     }
+    /// The desktop's picture. A running one changes at once.
+    var wallpaper = UserDefaults.standard.string(forKey: DefaultsKey.pcModeWallpaper.rawValue)
+        .flatMap(PcModeWallpaper.init) ?? .clock {
+        didSet {
+            guard wallpaper != oldValue else { return }
+            UserDefaults.standard.set(wallpaper.rawValue, forKey: DefaultsKey.pcModeWallpaper.rawValue)
+            onChange?()
+            guard phase.display != nil else { return }
+            let picture = wallpaper
+            perform("Could not change the wallpaper") { tasks, serial, display in
+                try await tasks.style(serial: serial, display: display, picture)
+            }
+        }
+    }
+    /// The phone app of this session can draw other pictures than its first.
+    private(set) var canChangeWallpaper = false
     var onChange: (() -> Void)?
     /// A taskbar, tiling or Quick Settings action failed: the taskbar shows `message` as a toast,
     /// so a failed click never looks like a dead one.
@@ -605,11 +621,17 @@ final class PcModeController {
         disarmLaunchDeadline()
         lastDisplayId = info.displayId
         transition(.displayReady(info))
+        let picture = wallpaper
         startPolling(serial: serial, display: info.displayId)
         Task {
             do {
-                let freeform = try await tasks.prepareDesktop(serial: serial, display: info.displayId)
-                if phase.display?.displayId == info.displayId { desktopReady = true }
+                let (freeform, styled) = try await tasks.prepareDesktop(serial: serial, display: info.displayId,
+                                                                        wallpaper: picture)
+                if phase.display?.displayId == info.displayId {
+                    desktopReady = true
+                    canChangeWallpaper = styled
+                    onChange?()
+                }
                 if !freeform {
                     lastError = "This phone's Android version opens apps full screen in PC Mode; windows need Android 13 or later. Keep the phone unlocked: its lock screen covers PC Mode too."
                     onChange?()

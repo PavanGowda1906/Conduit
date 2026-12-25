@@ -73,6 +73,7 @@ protocol QuickSettingsActions: AnyObject {
     func toggleFloatingAlerts()
     func openQrScanner()
     func stepVolume(up: Bool)
+    func setWallpaper(_ wallpaper: PcModeWallpaper)
 }
 
 /// State the Quick Settings panel renders. Values are only assigned when they change; controls
@@ -104,6 +105,8 @@ final class QuickSettingsModel: ObservableObject {
     @Published var screenOff = false
     @Published var autoTile = true
     @Published var floatingAlerts = true
+    /// nil: the app on the phone draws only its first picture.
+    @Published var wallpaper: PcModeWallpaper?
     /// The phone app the QR Scanner tile opens (Google Lens or a camera); nil when none is listed.
     @Published var qrScannerLabel: String?
     @Published var qrScannerAvailable = false
@@ -151,6 +154,7 @@ struct QuickSettingsPanelView: View {
                     .transition(.opacity)
             }
             volumePill
+            if let wallpaper = model.wallpaper { wallpaperRow(wallpaper) }
             if let message = model.message {
                 Text(message)
                     .font(PcModeStyle.labelSm)
@@ -411,6 +415,32 @@ struct QuickSettingsPanelView: View {
         case .busy: return "Working…"
         case .mounted: return "Eject the phone from Finder"
         }
+    }
+
+    // MARK: Wallpaper
+
+    private func wallpaperRow(_ current: PcModeWallpaper) -> some View {
+        HStack(spacing: PcModeStyle.spaceSM) {
+            Text("Wallpaper")
+                .font(PcModeStyle.labelMd)
+                .foregroundColor(PcModeStyle.onSurface)
+            Spacer(minLength: 0)
+            ForEach(PcModeWallpaper.allCases, id: \.self) { picture in
+                Button { model.actions?.setWallpaper(picture) } label: {
+                    WallpaperSwatch(wallpaper: picture)
+                        .frame(width: 36, height: 24)
+                        .clipShape(RoundedRectangle(cornerRadius: PcModeStyle.radiusSM, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PcModeStyle.radiusSM, style: .continuous)
+                            .strokeBorder(picture == current ? PcModeStyle.active : PcModeStyle.outline,
+                                          lineWidth: picture == current ? 2 : 1))
+                }
+                .buttonStyle(.plain)
+                .help("\(picture.title) wallpaper")
+                .accessibilityLabel("\(picture.title) wallpaper")
+                .accessibilityAddTraits(picture == current ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, PcModeStyle.spaceXS)
     }
 
     // MARK: Confirmation

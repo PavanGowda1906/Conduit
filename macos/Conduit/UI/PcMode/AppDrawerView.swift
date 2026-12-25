@@ -9,13 +9,15 @@ struct AppDrawerEntry: Identifiable, Equatable {
     let icon: NSImage?
     /// Preinstalled (FLAG_SYSTEM): Settings, File Manager, Camera, Clock, ...
     let isSystem: Bool
+    let category: AppCategory
     /// `AppDrawerSearch.key(label:package:)`, computed once per catalog change.
     let searchKey: String
 
     var id: String { package }
 
     static func == (a: AppDrawerEntry, b: AppDrawerEntry) -> Bool {
-        a.package == b.package && a.label == b.label && a.isSystem == b.isSystem && a.searchKey == b.searchKey
+        a.package == b.package && a.label == b.label && a.isSystem == b.isSystem && a.category == b.category
+            && a.searchKey == b.searchKey
             && a.icon === b.icon
     }
 }
@@ -38,6 +40,10 @@ final class AppDrawerModel: ObservableObject {
     @Published var query = ""
     /// All (user and system apps), Pinned, or System.
     @Published var filter: AppDrawerFilter = .all
+    /// One group of apps within the filter.
+    @Published var category: AppCategory?
+    /// Latest first (`RecentApps`).
+    @Published var recent: [String] = []
     @Published var pinned: Set<String> = []
     @Published var pinnedFull = false
     @Published var isLoading = false
@@ -63,11 +69,25 @@ final class AppDrawerModel: ObservableObject {
         let terms = AppDrawerSearch.terms(query)
         let filter = self.filter
         let pinned = self.pinned
-        guard !terms.isEmpty || filter != .all else { return apps }
+        let category = self.category
+        guard !terms.isEmpty || filter != .all || category != nil else { return apps }
         return apps.filter {
             filter.includes(isPinned: pinned.contains($0.package), isSystem: $0.isSystem)
+                && (category == nil || $0.category == category)
                 && AppDrawerSearch.matches(terms: terms, key: $0.searchKey)
         }
+    }
+
+    /// The groups that have apps.
+    var categories: [AppCategory] {
+        let present = Set(apps.map(\.category))
+        return AppCategory.allCases.filter(present.contains)
+    }
+
+    /// Above the whole list only: a search or a filter shows what was asked for.
+    var recentApps: [AppDrawerEntry] {
+        guard filter == .all, category == nil, AppDrawerSearch.terms(query).isEmpty else { return [] }
+        return recent.compactMap { package in apps.first { $0.package == package } }
     }
 
     /// Apps the System chip shows.
@@ -85,6 +105,8 @@ struct AppDrawerView: View {
 
     enum Metrics {
         static let searchWidth: CGFloat = 320
+        /// In a small drawer.
+        static let searchMinimum: CGFloat = 150
         static let searchHeight: CGFloat = 40
         static let tile: CGFloat = 56
         static let icon: CGFloat = 36
@@ -102,6 +124,7 @@ struct AppDrawerView: View {
         let visible = model.visibleApps
         VStack(alignment: .leading, spacing: PcModeStyle.spaceXL) {
             header(firstMatch: visible.first)
+            if !model.apps.isEmpty { categoryChips }
             content(visible)
         }
         .padding(PcModeStyle.spaceXL)
@@ -159,6 +182,21 @@ struct AppDrawerView: View {
         .animation(PixelMotion.defaultEffects, value: model.filter)
     }
 
+    /// One line that scrolls sideways. A second click on a group shows all apps again.
+    private var categoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: PcModeStyle.spaceXS) {
+                ForEach(model.categories, id: \.self) { category in
+                    AppDrawerChip(title: category.title, isActive: model.category == category) {
+                        model.category = model.category == category ? nil : category
+                    }
+                }
+            }
+        }
+        .padding(.top, -PcModeStyle.spaceSM)
+        .animation(PixelMotion.defaultEffects, value: model.category)
+    }
+
     private func chipTitle(_ filter: AppDrawerFilter) -> String {
         switch filter {
         case .all: return filter.title
@@ -210,7 +248,8 @@ struct AppDrawerView: View {
             }
         }
         .padding(.horizontal, PcModeStyle.spaceMD)
-        .frame(width: Metrics.searchWidth, height: Metrics.searchHeight)
+        .frame(minWidth: Metrics.searchMinimum, maxWidth: Metrics.searchWidth)
+        .frame(height: Metrics.searchHeight)
         .background(Capsule().fill(PcModeStyle.container))
         .overlay(Capsule().strokeBorder(PcModeStyle.outline, lineWidth: 1))
     }
@@ -228,7 +267,10 @@ struct AppDrawerView: View {
             }
         } else if visible.isEmpty {
             let noQuery = AppDrawerSearch.terms(model.query).isEmpty
-            if model.filter == .pinned && noQuery {
+            if let category = model.category, noQuery, model.filter != .all {
+                AppDrawerEmptyState(title: "No \(model.filter.title.lowercased()) apps in \(category.title)", detail: nil,
+                                    showsProgress: false)
+            } else if model.filter == .pinned && noQuery {
                 AppDrawerEmptyState(title: "No pinned apps yet",
                                     detail: "Right-click an app and choose Pin to Taskbar.", showsProgress: false)
             } else if model.filter == .system && noQuery {
@@ -236,22 +278,47 @@ struct AppDrawerView: View {
                                     detail: "Refresh the app list from the Apps tab.", showsProgress: false)
             } else {
                 AppDrawerEmptyState(title: "No apps match “\(model.query.trimmingCharacters(in: .whitespaces))”",
-                                    detail: model.filter == .pinned ? "Only pinned apps are shown."
-                                        : model.filter == .system ? "Only system apps are shown." : nil,
+                                    detail: model.category.map { "Only \($0.title) is shown." }
+                                        ?? (model.filter == .pinned ? "Only pinned apps are shown."
+                                        : model.filter == .system ? "Only system apps are shown." : nil),
                                     showsProgress: false)
             }
         } else {
+            let recent = model.recentApps
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: Metrics.columnMinimum), spacing: Metrics.columnSpacing)],
-                          spacing: Metrics.rowSpacing) {
-                    ForEach(visible) { entry in
-                        AppDrawerTile(entry: entry, isPinned: model.pinned.contains(entry.package),
-                                      pinnedFull: model.pinnedFull, actions: model.actions)
+                VStack(alignment: .leading, spacing: PcModeStyle.spaceLG) {
+                    if !recent.isEmpty {
+                        sectionTitle("Recent")
+                        grid(Array(recent.prefix(recentColumns)))
+                        sectionTitle("All")
                     }
+                    grid(visible)
                 }
                 .padding(.vertical, PcModeStyle.spaceXS)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// One row: as many columns as the grid makes in this width.
+    private var recentColumns: Int {
+        let width = model.size.width - 2 * PcModeStyle.spaceXL
+        return max(1, Int((width + Metrics.columnSpacing) / (Metrics.columnMinimum + Metrics.columnSpacing)))
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(PcModeStyle.labelMd)
+            .foregroundColor(PcModeStyle.onSurfaceVariant)
+    }
+
+    private func grid(_ entries: [AppDrawerEntry]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: Metrics.columnMinimum), spacing: Metrics.columnSpacing)],
+                  spacing: Metrics.rowSpacing) {
+            ForEach(entries) { entry in
+                AppDrawerTile(entry: entry, isPinned: model.pinned.contains(entry.package),
+                              pinnedFull: model.pinnedFull, actions: model.actions)
+            }
         }
     }
 }
