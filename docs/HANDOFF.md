@@ -1033,7 +1033,7 @@ the phone, Notification access / All Files Access (Android Restricted Settings),
 
 Layout: the phone Ethernet-tethers a home router (USB-C gigabit adapter with PD pass-through) and the Mac sits
 on that router's LAN. The phone is then hop 2 from the Mac, its tether address changes every tethering session
-(seen `10.19.52.32`, then `10.95.222.90` after a reboot), Bonjour cannot cross the router's NAT and the Mac's
+(seen `10.20.40.50`, then `10.20.30.40` after a reboot), Bonjour cannot cross the router's NAT and the Mac's
 gateway is the router, so no existing candidate reaches it.
 
 | Piece | Where | What it does |
@@ -1047,7 +1047,7 @@ Not done: a Tailscale fallback. The phone's F-08 guard closes peers that arrive 
 Tailscale Mac to phone only goes via DERP here (the router's WAN is private, so UPnP maps nothing).
 
 Live (2026-12-12, Release in `/Applications`): Mac on the router's Wi-Fi `192.168.0.81`, phone tether
-`10.95.222.90`; the app connected `192.168.0.81 -> 10.95.222.90:27777` on its own and held past the 3 s pre-auth
+`10.20.30.40`; the app connected `192.168.0.81 -> 10.20.30.40:27777` on its own and held past the 3 s pre-auth
 timeout; Encrypted Wi-Fi mirror with Conduit Input taps. Tests: Swift `LanUpstreamHelpersTests` (6).
 
 2026-12-13, two routers: the Mac sat behind an extender in front of the router, so TTL 1 and 2 answered with

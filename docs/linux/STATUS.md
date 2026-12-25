@@ -1,6 +1,6 @@
 # Conduit for Linux: feature parity status
 
-Snapshot: 2026-12-19, branch `linux/arch-port`. Derived from reading the code in `linux/` and the
+Snapshot: 2026-12-25. Derived from reading the code in `linux/` and the
 live-check list in [`TESTING.md`](TESTING.md). The macOS column is the feature inventory in `docs/HANDOFF.md`
 section 5. Plan: [`PLAN.md`](PLAN.md). Design system: [`DESIGN.md`](DESIGN.md).
 
@@ -23,7 +23,10 @@ Columns:
 | Code pairing over `adb -s` forward | yes | yes | `ui/pairing.rs` | | not yet (L-1.2) | |
 | Pairing secret storage | Keychain | yes: Secret Service over D-Bus (`zbus`) or a 0600 file with a warning | `conduit-platform::secrets` (same `CNDT` payload) | yes (payload codec) | not yet (L-1.1, L-12.4) | |
 | Phone kill switches (paused / off) | yes | yes (core + state text) | `state.rs` | yes (problem text) | not yet (L-1.4, L-1.5) | |
-| LAN discovery (mDNS `_conduit._tcp`, `sys.lan`, gateway) | yes | yes | `conduit-platform::lan` (`mdns-sd`) | yes (endpoint ordering) | not yet (L-2.2, L-2.5) | |
+| LAN discovery (mDNS `_conduit._tcp`, `sys.lan` every 30 s, gateway) | yes | yes | `conduit-platform::lan` (`mdns-sd`), `session.rs` | yes (endpoint ordering, rotating tag) | Fedora 44, Android 11 phone, 2026-12-25: found in 1 s with no address remembered | |
+| Pairing by plugging the phone in | yes | yes (switch in Settings) | `auto_pair.rs` | yes (policy) | not yet | |
+| Finding the phone over Bluetooth, also for a QR code it can't answer | yes | yes, through BlueZ, in short turns | `conduit-platform::bluetooth`, `by_bluetooth.rs` | yes (against a pretend BlueZ) | not yet: needs a computer with Bluetooth | |
+| Finding a phone behind the router | yes | yes (switch in Settings, off by default) | `conduit-platform::upstream`, `behind_router.rs` | yes | the sweep only, on a real network | Needs `net.ipv4.ping_group_range` to allow the user (the default on current distributions) |
 | Safe phone selection (`adb -s`, one USB phone with the companion) | yes (known `selector == []` gap) | yes; selector returns `None`, never an empty argv | `conduit-adb` | yes | resolver self-test passes (21/21, no device) | |
 
 ## 2. Everyday features
@@ -40,35 +43,35 @@ Columns:
 | Share handoff (phone -> desktop, desktop -> phone) | yes | yes (`~/Downloads/Conduit`, `/Download/Conduit`) | `features/handoff.rs`, `ui/alerts.rs` | yes (`features/policy.rs`) | not yet | Not in TESTING.md yet |
 | Files: browse, categories, thumbnails, search, upload, download | yes | yes | `ui/files.rs` | yes (path helpers) | not yet (L-5.1-5.3) | |
 | Files in the file manager | WebDAV + NetFS in Finder | yes: FUSE at `$XDG_RUNTIME_DIR/conduit/<device>` | `conduit-fuse`, `features/mount.rs` | yes (inode map, staging) | not yet (L-5.4-5.6) | |
-| No FUSE: loopback WebDAV fallback | n/a | **no** | | | n/a (L-5.7) | `linux/README.md` and TESTING.md 5.7 promise a `webdav://127.0.0.1:<port>/` address; the GTK app never starts `start_webdav_mount_server`. It only reports "install fuse3" |
+| No FUSE: loopback WebDAV fallback | n/a | **no** | | | n/a (L-5.7) | The packages depend on fuse3; without it the app says how to install it |
 | All Files Access missing: honest guidance | yes | yes | `ui/settings.rs` (phone permissions) | | not yet (L-5.8) | |
 | Apps catalog with cached icons, search | yes | yes (`$XDG_CACHE_HOME/conduit/AppIcons/<device>/`) | `ui/apps.rs` | yes (cache naming) | not yet (L-6) | |
 | Open on phone (`monkey -p`, validated package) | yes | yes | `features/app_windows.rs` | yes (package grammar) | not yet (L-6.2) | |
-| App Info, Uninstall, Install APK | yes | **no** | | | n/a | Not ported |
+| App Info, Uninstall, Install APK | yes | yes | `ui/apps.rs`, `ui/apps/catalog.rs` | yes (commands) | not yet | |
 | Battery, Now Playing with media controls | yes | yes | `ui/home.rs`, `state.rs` | yes (telemetry reducer) | not yet | Not in TESTING.md yet |
 | Ring Phone | yes | yes | `ui/home.rs`, `session.rs` | | not yet | Not in TESTING.md yet |
-| Call awareness (ringing / off-hook, answer / end) | yes (opt-in) | **partial** | `state.rs` keeps `TelemetryUpdate::Call` | | n/a | No UI shows the call state or offers answer / end |
+| Call awareness (ringing / off-hook, answer / end) | yes (opt-in) | yes (opt-in) | `features/calls.rs`, `toasts.rs`, `tray.rs` | yes (call model) | not yet | |
 
 ## 3. scrcpy features
 
 | Feature | macOS | Linux implemented | Linux home | Unit-tested | Live-verified | Gap |
 |---|---|---|---|---|---|---|
 | Mirror with presets, bit rate, FPS, Stay Awake, Turn Screen Off | yes | yes | `conduit-scrcpy::{config,command,session}`, `ui/mirror.rs` | yes (argv per preset) | not yet (L-7) | |
-| Runtime rotation | patched bundled scrcpy | partial: distro scrcpy, no runtime-rotation patch | | | not yet (L-7.4) | TESTING.md 7.4 expects a restart upright on rotation; no restart-on-rotation code was found in `scrcpy_ui` or `conduit-scrcpy`, so verify live before relying on it |
+| Runtime rotation | patched bundled scrcpy | yes: Conduit's own mirror follows the phone's new size | `conduit-mirror::{queue,media}`, `embed/` | the input side | not yet (L-7.4) | Windows opened with the distribution's scrcpy only turn as that version does |
 | Stop: SIGINT -> TERM -> KILL, no orphans | yes | yes | `conduit-scrcpy::session` | yes | not yet (L-7.5) | |
 | App Windows (`--new-display`, `Conduit · <App>`) | yes | yes | `features/app_windows.rs`, `scrcpy_ui` | yes (argv) | not yet (L-8) | |
 | Camera preview, back / front | yes | yes | `scrcpy_ui/camera.rs`, `ui/mirror.rs` | yes (argv) | not yet (L-9.1) | Auto orientation (SIGUSR rotation) is not ported: `capture_orientation` is fixed at 0 |
 | Phone as webcam (`--v4l2-sink`, v4l2loopback) | n/a | yes (Linux only) | `conduit-scrcpy::camera`, `scrcpy_ui/camera.rs` | yes (device discovery) | not yet (L-9.2) | |
 | Camera recording MP4 / MKV, mic or muted, file check | yes | yes (`$XDG_VIDEOS_DIR/Conduit`) | `scrcpy_ui/{camera,recording}.rs` | yes (file naming, box check) | not yet (L-9.3, 9.4) | |
-| Recording status "Stop Camera Recording · MM:SS · MB" | menu bar | partial: a live "Recording · MM:SS · MB" line in the Mirror & Camera section | `scrcpy_ui/camera.rs` (`take_line`) | | not yet (L-9.5) | The tray menu (`tray.rs`: status line, Open, Connect/Disconnect, Mirror, Ring, Quit) has no recording entry |
-| Wireless scrcpy over the ADB bridge (arm, verify `ro.serialno`, disarm, idle auto-disarm) | yes | yes (port 5555, shared with Shizuku) | `conduit-scrcpy::wireless`, `scrcpy_ui/wireless.rs` | yes (port rules, plan) | not yet (L-10) | |
-| Wireless H.264 fallback viewer | VideoToolbox | yes, behind the `wireless-video` cargo feature (GStreamer `avdec_h264`) | `conduit-gtk/src/wireless_video/` | yes (Annex B, geometry, policy) | not yet | Off in default builds (`run-linux.sh`, packages); not in TESTING.md yet |
+| Recording status "Stop Camera Recording · MM:SS · MB" | menu bar | yes, in the tray menu and on the camera page | `tray.rs`, `scrcpy_ui/camera.rs` | yes | not yet (L-9.5) | |
+| Wireless scrcpy over the ADB bridge (arms itself on the cable and after a phone restart, verify `ro.serialno`, disarm, idle auto-disarm) | yes | yes (port 5555, shared with Shizuku) | `conduit-scrcpy::wireless`, `scrcpy_ui/wireless.rs` | yes (rules, port plan) | not yet (L-10) | |
+| Wireless H.264 fallback viewer | VideoToolbox | yes (`wireless-video` feature, on by default; needs a GStreamer H.264 decoder) | `conduit-gtk/src/wireless_video/` | yes (Annex B, geometry, policy) | not yet | Not in TESTING.md yet |
 | PC Mode: freeform guard journal, crash recovery, Restore Now | yes | yes | `conduit-scrcpy::{guard,pcmode}`, `scrcpy_ui/pcmode.rs` | yes (journal, planner) | not yet (L-11.1, 11.6, 11.7) | |
 | PC Mode tiling (50/50, 60/40, Master+Stack, 2x2, Monocle, Auto-Tile) | yes | yes | `conduit-scrcpy::tile`, `scrcpy_ui/pcmode.rs` | yes (tile math) | not yet (L-11.2) | |
 | PC Mode taskbar, window controls, Quick Settings | docked 48 pt taskbar | yes, as a separate small window `Conduit · PC Mode Taskbar` | `scrcpy_ui/taskbar.rs`, `conduit-scrcpy::{quick,system}` | yes (toggle parser) | not yet (L-11.3, 11.4) | Wayland has no client positioning: pin it with a compositor rule |
 | Keep Phone Screen Off (`cmd display power-off 0` / `power-reset 0`) | yes | yes | `conduit-scrcpy::quick`, `ui/pcmode.rs` | yes | not yet (L-11.5) | |
 | Cross-mode coexistence | yes (CP4-5) | yes (one session per `SessionKey`) | `conduit-scrcpy::session` | | not yet (L-11.8) | |
-| Phone quick actions outside PC Mode (Back / Home / Recents, volume) | yes | partial | `conduit-scrcpy::quick` | yes | n/a | Reached from the PC Mode taskbar; the Mirror Mode shortcut handlers are not registered (see section 4) |
+| Phone quick actions outside PC Mode (Back / Home / Recents, volume) | yes | yes | `conduit-scrcpy::quick`, `shortcuts/handlers.rs`, the mirror's buttons | yes | not yet | |
 
 ## 4. Desktop integration and polish
 
@@ -78,7 +81,7 @@ Columns:
 | Background start, single instance | yes | yes (`--hidden` only with a tray; second launch raises the window) | `app.rs` | | not yet (L-12.3) | |
 | Start at login | Login Items | yes (XDG autostart) | `ui/settings.rs` | | not yet (L-12.3) | |
 | Keyboard shortcuts: in-app navigation and actions | yes | yes | `shortcuts/` | yes (model, checker, store) | not yet | |
-| Global hot keys (Mirror Mode / PC Mode scopes) | Carbon | partial: `org.freedesktop.portal.GlobalShortcuts` client exists | `shortcuts/portal.rs`, `shortcuts/coordinator.rs` | yes | not yet | No feature calls `ShortcutCoordinator::on_action` yet, so Mirror Mode and PC Mode actions answer "not handled" (this snapshot; the UI workflow owns `shortcuts/`) |
+| Global hot keys (Mirror Mode / PC Mode scopes) | Carbon | yes, where the desktop has the GlobalShortcuts portal (on Hyprland the user binds the keys in `hyprland.conf`) | `shortcuts/{portal,coordinator,handlers}.rs` | yes | not yet | Elsewhere the keys work while a Conduit window is in front |
 | Theme: Monet presets, terminal themes, Light / Dark / System | yes | yes | `theme/` | yes (tonal math, contrast) | not yet | |
 | Follow the phone's Material You palette, push palette to the phone ("Match Mac") | yes | yes (`set_mac_theme`) | `theme/store.rs` | yes | not yet | |
 | Dynamic theme from wallpaper or Now Playing | yes | yes | | | n/a | `theme/{wallpaper,seed}.rs`, `design/picture.rs`, `ui/now_playing/store.rs` |

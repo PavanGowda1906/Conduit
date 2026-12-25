@@ -327,6 +327,43 @@ impl AdbBridgeListener for Forward {
 /// An operation was overtaken by a switch to another phone; nobody reads this for long.
 const OTHER_PHONE: &str = "Conduit switched to another phone.";
 
+/// Why the bridge isn't up. Only a connection nobody answered says something about the phone's port.
+#[derive(Debug, PartialEq, Eq)]
+enum NoBridge {
+    /// The phone is there, but adbd didn't answer on the port, or another device did.
+    PortClosed(String),
+    /// The link dropped, the phone refused, the phones were switched, …
+    Other(String),
+}
+
+impl NoBridge {
+    fn text(self) -> String {
+        match self {
+            NoBridge::PortClosed(t) | NoBridge::Other(t) => t,
+        }
+    }
+
+    /// The same, in the words of an arm that relied on the port being open already.
+    fn while_arming(self, closed: &str) -> String {
+        match self {
+            NoBridge::PortClosed(_) => closed.into(),
+            NoBridge::Other(t) => t,
+        }
+    }
+}
+
+impl From<String> for NoBridge {
+    fn from(t: String) -> Self {
+        NoBridge::Other(t)
+    }
+}
+
+impl From<&str> for NoBridge {
+    fn from(t: &str) -> Self {
+        NoBridge::Other(t.into())
+    }
+}
+
 const NO_INFO: AdbBridgeInfo = AdbBridgeInfo { supported: false, enabled: false, armed_port: None };
 
 pub struct Wireless {
@@ -681,14 +718,16 @@ impl Wireless {
             glib::spawn_future_local(async move {
                 me.perform(Op::Arming, true, |w, c| async move {
                     let r = Rc::clone(&w).arm_on_the_open_port(c).await;
-                    if r.is_err() {
+                    if let Err(NoBridge::PortClosed(_)) = r {
                         // adbd did not come back on it: not again until the next plug-in.
                         w.remember(|p| {
                             p.port_persistent = false;
                             p.armed_port = None;
                         });
                     }
-                    r.map_err(|_| "Re-arming after the phone restarted didn't work. Plug the phone in for a few seconds to re-arm.".into())
+                    r.map_err(|e| {
+                        e.while_arming("Re-arming after the phone restarted didn't work. Plug the phone in for a few seconds to re-arm.")
+                    })
                 })
                 .await;
             });
@@ -734,10 +773,11 @@ impl Wireless {
             return self.arm_found(c, target, ours).await;
         }
         // adbd usually still listens on the shared port (only a restart of the phone or `adb usb` closes it).
-        Rc::clone(&self).arm_on_the_open_port(c).await.map_err(|_| {
-            "Arming over Wi-Fi didn't connect: the phone's adb port is closed (it closes at every phone restart). \
-             Plug the phone in for a few seconds to arm it."
-                .into()
+        self.arm_on_the_open_port(c).await.map_err(|e| {
+            e.while_arming(
+                "Arming over Wi-Fi didn't connect: the phone's adb port is closed (it closes at every phone restart). \
+                 Plug the phone in for a few seconds to arm it.",
+            )
         })
     }
 
@@ -774,7 +814,7 @@ impl Wireless {
     }
 
     /// Tells the phone to forward to the shared port and lets the bridge prove that adbd listens there.
-    async fn arm_on_the_open_port(self: Rc<Self>, c: Arc<ConduitClient>) -> Result<(), String> {
+    async fn arm_on_the_open_port(self: Rc<Self>, c: Arc<ConduitClient>) -> Result<(), NoBridge> {
         let host = self.wifi_host.borrow().clone().ok_or("The phone left Wi-Fi while arming.")?;
         if !self.info.get().enabled {
             let c1 = Arc::clone(&c);
@@ -789,7 +829,7 @@ impl Wireless {
                 self.remember(|p| p.armed_port = Some(wl::SHARED_PORT));
                 Ok(())
             }
-            Err(e) if e == OTHER_PHONE => Err(e),
+            Err(e @ NoBridge::Other(_)) => Err(e),
             Err(e) => {
                 let _ = self.call(async move { c.adb_bridge_disarm().await }).await;
                 let next = Some(Instant::now() + Duration::from_secs(600));
@@ -897,7 +937,7 @@ impl Wireless {
                         Some(format!("Armed on port {port} over Wi-Fi. scrcpy runs through the encrypted bridge."));
                     return Ok(());
                 }
-                Err(e) => last = e,
+                Err(e) => last = e.text(),
             }
         }
         Err(format!("Armed on port {port}, but the bridge didn't answer yet ({last}). Conduit keeps retrying."))
@@ -1114,11 +1154,11 @@ impl Wireless {
         }
         let Some(host) = self.wifi_host.borrow().clone() else { return };
         glib::spawn_future_local(async move {
-            me.clone().perform(Op::Connecting, true, move |w, c| async move { w.connect_bridge(c, host).await }).await;
+            me.clone().perform(Op::Connecting, true, move |w, c| async move { w.connect_bridge(c, host).await.map_err(NoBridge::text) }).await;
         });
     }
 
-    async fn connect_bridge(self: Rc<Self>, c: Arc<ConduitClient>, host: String) -> Result<(), String> {
+    async fn connect_bridge(self: Rc<Self>, c: Arc<ConduitClient>, host: String) -> Result<(), NoBridge> {
         let adb = self.ctx.adb().ok_or("adb was not found")?;
         let expected = self.prefs.borrow().armed_serial_no.clone().ok_or("Arm Wireless scrcpy with the cable first.")?;
         let c1 = Arc::clone(&c);
@@ -1139,9 +1179,12 @@ impl Wireless {
                 return Err(OTHER_PHONE.into());
             }
             self.retry_after.set(Some(Instant::now() + Duration::from_secs(30)));
-            self.bridge_failures.set(self.bridge_failures.get() + 1);
             return Err(match verified {
-                Some(Err(e)) => e,
+                Some(Err(e)) if self.tunnel_active.get() => {
+                    self.bridge_failures.set(self.bridge_failures.get() + 1);
+                    NoBridge::PortClosed(e)
+                }
+                Some(Err(e)) => NoBridge::Other(e),
                 _ => "Connecting was interrupted.".into(),
             });
         }
@@ -1506,6 +1549,20 @@ mod tests {
         assert_eq!(bridge_health(Some("OTHER"), "ABC123"), Health::WrongPhone);
         assert_eq!(bridge_health(Some(""), "ABC123"), Health::WrongPhone);
         assert_eq!(bridge_health(None, "ABC123"), Health::Down);
+    }
+
+    #[test]
+    fn only_an_unanswered_port_counts_as_closed() {
+        const CLOSED: &str = "Plug the phone in";
+        assert_eq!(NoBridge::PortClosed("no answer".into()).while_arming(CLOSED), CLOSED);
+        for e in [ConduitError::Remote { status: 409 }, ConduitError::Timeout, ConduitError::NotConnected] {
+            let e = NoBridge::from(message(&e));
+            let NoBridge::Other(said) = &e else { panic!("{e:?} is not about the port") };
+            let said = said.clone();
+            assert_eq!(e.while_arming(CLOSED), said, "the real reason is shown");
+        }
+        // `perform` recognises it and stays quiet.
+        assert_eq!(NoBridge::from(OTHER_PHONE).while_arming(CLOSED), OTHER_PHONE);
     }
 
     fn base() -> StatusInputs {
