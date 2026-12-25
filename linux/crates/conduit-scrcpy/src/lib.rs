@@ -28,6 +28,10 @@
 //! | [`guard`] | the freeform settings guard: journal file, apply and restore on the phone |
 //! | [`keyboard_layout`] | the layout the phone uses for the attached keyboard |
 //! | [`system`] | Quick Settings toggles model and parser |
+//! | [`panel`] | the phone's panel while a mirror runs: asked for, confirmed, lit again |
+//! | [`double_tap`] | what a double-tap on the phone's home screen means meanwhile |
+//! | [`line_process`] | a long-running helper, line by line, that ends when its input closes |
+//! | [`screen_power`] | the one lane for every wake, relight and display power command |
 //! | [`quick`] | Back / Home / Recents, volume, screenshot, screen off, toggles |
 //! | [`wireless`] | Wireless scrcpy arm / disarm helpers (port 5555, shared with Shizuku) |
 //! | [`camera`] | v4l2loopback discovery and recording file naming |
@@ -40,11 +44,14 @@
 pub mod camera;
 pub mod command;
 pub mod config;
+pub mod double_tap;
 pub mod error;
 pub mod guard;
 pub mod keyboard_layout;
+pub mod line_process;
 pub mod names;
 pub mod output;
+pub mod panel;
 pub mod pcmode;
 pub mod pcmode_queue;
 pub mod pcmode_rate;
@@ -53,6 +60,7 @@ pub mod pcmode_watch;
 pub mod phone;
 pub mod phone_tiler;
 pub mod quick;
+pub mod screen_power;
 pub mod session;
 pub mod shell;
 pub mod system;

@@ -1690,8 +1690,17 @@ impl PcMode {
     /// The phone's own screen off (journaled first) while PC Mode keeps streaming, or back on.
     pub fn toggle_screen_off(&self) {
         let Some((q, serial)) = self.quick_target() else { return };
+        // A mirror that runs too may have darkened the panel; no display power command lights that.
+        if q.is_screen_off() && !q.is_powered_off() && crate::mirror::light_if_dark() {
+            return;
+        }
         let me = self.me.clone();
+        let lights = q.is_screen_off();
         self.ctx.hub.spawn(async move { q.toggle_screen_off(&serial, false).await }, move |r| {
+            // Both may have been dark: the panel can only be lit once it has power.
+            if lights && r.is_ok() {
+                crate::mirror::light_if_dark();
+            }
             if let Some(p) = me.upgrade() {
                 p.show(r.map_err(|e| format!("Could not change the phone screen: {}", error_text(&e))));
                 p.emit();
@@ -2141,11 +2150,13 @@ impl SessionHost for Host {
 }
 
 /// Puts the phone's settings back over the route the session began on; when that is gone, over the one
-/// it moved to (the journal belongs to the phone, not to the route).
+/// it moved to (the journal belongs to the phone, not to the route). The phone is woken first.
 pub async fn restore_over(guard: &FreeformSettingsGuard, first: &Serial, now: Option<&Serial>) -> SettingsRestoreOutcome {
+    guard.wake(first).await;
     let outcome = guard.restore(first).await;
     match now {
         Some(s) if outcome == SettingsRestoreOutcome::Unreachable && s != first => {
+            guard.wake(s).await;
             guard.recover(s).await.unwrap_or(outcome)
         }
         _ => outcome,

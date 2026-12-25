@@ -206,6 +206,14 @@ thread_local! {
     static AUTO: RefCell<Option<Rc<AutoPair>>> = const { RefCell::new(None) };
 }
 
+/// What Settings says once the phone was set up after a pairing over the cable, as on the Mac.
+fn setup_line(phone: &str, left: Option<&str>) -> String {
+    match left {
+        None => format!("Paired with {phone} over USB and set it up"),
+        Some(left) => format!("Paired with {phone}. Still needs on the phone: {left}"),
+    }
+}
+
 fn running() -> Option<Rc<AutoPair>> {
     AUTO.with(|a| a.borrow().clone())
 }
@@ -356,6 +364,12 @@ impl AutoPair {
         let phone = if name.trim().is_empty() { "your phone".to_owned() } else { name };
         let (in_use, same) = session::after_auto_pairing(&self.ctx, new, serial.to_owned());
         self.say(format!("Paired with {phone} over USB"));
+        let (me, named) = (Rc::downgrade(self), phone.clone());
+        crate::ui::settings::phone_setup::after_pairing(&self.ctx, serial, move |left| {
+            let Some(me) = me.upgrade() else { return };
+            me.say(setup_line(&named, left.as_deref()));
+            session::refresh_phone_info(&me.ctx);
+        });
         self.ctx.toasts.note(
             &format!("Paired with {phone}"),
             if in_use {
@@ -467,6 +481,15 @@ mod tests {
     }
 
     const FIRST: Option<Trigger> = Some(Trigger::First);
+
+    #[test]
+    fn the_line_says_what_the_phone_still_needs() {
+        assert_eq!(setup_line("Galaxy", None), "Paired with Galaxy over USB and set it up");
+        assert_eq!(
+            setup_line("your phone", Some("Notification access, All Files Access")),
+            "Paired with your phone. Still needs on the phone: Notification access, All Files Access"
+        );
+    }
 
     #[test]
     fn plugging_in_pairs_once() {

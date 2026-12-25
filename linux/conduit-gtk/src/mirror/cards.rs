@@ -11,6 +11,9 @@ use crate::design::icon::sym;
 use crate::design::widgets::pixel::{self, PillButton, Role, Tile};
 use crate::design::widgets::set_accessible_label;
 use crate::design::GlassSurface;
+use super::window_rows::WindowRows;
+use crate::scrcpy_ui::camera_aspect::ASPECTS;
+use crate::scrcpy_ui::mirror_prefs::{AUTO_FPS, MAX_SIZES};
 use crate::scrcpy_ui::prefs::{CameraQuality, MirrorSwitch};
 use crate::scrcpy_ui::Scrcpy;
 use adw::prelude::*;
@@ -82,6 +85,7 @@ fn badge_of(mode: StageMode, phase: &Phase, recording: bool) -> Option<&'static 
 fn preset_line(q: &Quality) -> String {
     match q.preset {
         Some(p) => preset_detail(p),
+        None if q.auto_fps => format!("Custom · {AUTO_FPS} · {} Mbit/s", q.mbps),
         None => format!("Custom · {} fps · {} Mbit/s", q.fps, q.mbps),
     }
 }
@@ -211,12 +215,14 @@ pub(super) struct ScreenCard {
     preset: Choices,
     preset_line: gtk::Label,
     rate: Slider,
+    size: ChipList,
     fps: ChipList,
     codec: ChipList,
     codec_box: gtk::Box,
     note: gtk::Label,
     sound: SwitchRow,
     awake: SwitchRow,
+    window: WindowRows,
     options: OptRows,
     go: PillButton,
 }
@@ -257,10 +263,20 @@ impl ScreenCard {
         ends.set_end_widget(Some(&mark(hi)));
         rate_box.append(&ends);
 
+        let f = Rc::clone(&edit);
+        let size = ChipList::new("Max size", move |i| {
+            if let Some((px, _)) = MAX_SIZES.get(i) {
+                f(QualityEdit::MaxSize(*px));
+            }
+        });
         let (f, values) = (Rc::clone(&edit), q.fps_choices.clone());
-        let fps = ChipList::new("Frame rate", move |i| {
-            if let Some(v) = values.get(i) {
-                f(QualityEdit::Fps(*v));
+        // Auto comes first.
+        let fps = ChipList::new("Frame rate", move |i| match i.checked_sub(1) {
+            None => f(QualityEdit::AutoFps),
+            Some(i) => {
+                if let Some(v) = values.get(i) {
+                    f(QualityEdit::Fps(*v));
+                }
             }
         });
         let f = Rc::clone(&edit);
@@ -286,14 +302,18 @@ impl ScreenCard {
         let awake = SwitchRow::new("light_mode", "Stay awake", "The phone's screen doesn't time out", press(Control::StayAwake, links));
         rows.append(&sound.root);
         rows.append(&awake.root);
+        let window = WindowRows::new(links);
+        window.append_to(&rows);
         let options = OptRows::new(&rows, links, StageMode::Screen);
         let go = go_button(StageMode::Screen, links);
         for w in [
             head.root.upcast_ref::<gtk::Widget>(),
             presets.upcast_ref(),
             rate_box.upcast_ref(),
+            section("Max size", &size.root).upcast_ref(),
             section("Max FPS", &fps.root).upcast_ref(),
             codec_box.upcast_ref(),
+            window.rotation_box.upcast_ref(),
             note.upcast_ref(),
             rows.upcast_ref(),
             go.button.upcast_ref(),
@@ -301,7 +321,9 @@ impl ScreenCard {
             col.append(w);
         }
         let links = links.clone();
-        ScreenCard { root, links, head, preset, preset_line, rate, fps, codec, codec_box, note, sound, awake, options, go }
+        ScreenCard {
+            root, links, head, preset, preset_line, rate, size, fps, codec, codec_box, note, sound, awake, window, options, go,
+        }
     }
 
     /// The check marks of the presets: five words and a mark don't fit a very narrow window.
@@ -315,8 +337,11 @@ impl ScreenCard {
         self.preset.set(q.preset.and_then(|p| Preset::USER_CHOICES.iter().position(|c| *c == p)));
         self.preset_line.set_text(&preset_line(q));
         self.rate.set(f64::from(q.mbps));
-        let fps: Vec<String> = q.fps_choices.iter().map(u32::to_string).collect();
-        self.fps.set(&fps, q.fps_choices.iter().position(|v| *v == q.fps));
+        self.size.set(&MAX_SIZES.map(|s| s.1), MAX_SIZES.iter().position(|s| s.0 == q.max_size));
+        let mut fps = vec![AUTO_FPS.to_owned()];
+        fps.extend(q.fps_choices.iter().map(|f| format!("{f} fps")));
+        let at = q.fps_choices.iter().position(|v| *v == q.fps).map(|i| i + 1);
+        self.fps.set(&fps, if q.auto_fps { Some(0) } else { at });
         self.codec.set(&CODECS.map(|c| c.1), CODECS.iter().position(|c| c.0 == q.codec));
         self.codec_box.set_visible(q.codec_choice);
         let note = q.note.as_deref().filter(|_| m.mode == mode);
@@ -324,6 +349,7 @@ impl ScreenCard {
         self.note.set_visible(note.is_some());
         self.sound.set(env.switch(MirrorSwitch::Sound));
         self.awake.set(m.toggles.stay_awake);
+        self.window.update(env, m.is_basic());
         self.options.set(&kept(env.options_of(mode), false));
         let wireless = m.route.as_ref().is_some_and(|r| r.kind != RouteKind::Usb);
         let (symbol, words, role) = go_words(mode, phase, wireless, false);
@@ -349,9 +375,11 @@ pub(super) struct CameraCard {
     links: Links,
     head: Head,
     /// Lens, orientation, zoom and light: they wait while a recording runs.
-    held: [gtk::Widget; 4],
+    held: [gtk::Widget; 3],
     lens: Choices,
     turn: ChipList,
+    aspect: ChipList,
+    aspect_note: gtk::Label,
     quality: ChipList,
     quality_line: gtk::Label,
     zoom: Slider,
@@ -385,6 +413,16 @@ impl CameraCard {
         let turn_box = section("Orientation", &turn.root);
         turn_box.append(&hint("Auto follows how the phone is held; pick an angle to lock it."));
 
+        let env = Rc::clone(&links.env);
+        let aspect = ChipList::new("Aspect ratio", move |i| {
+            if let Some((a, _)) = ASPECTS.get(i) {
+                env.set_aspect(*a);
+            }
+        });
+        let aspect_box = section("Aspect ratio", &aspect.root);
+        let aspect_note = hint("Only the scrcpy camera can change its shape (Always use a scrcpy window).");
+        aspect_box.append(&aspect_note);
+
         let f = Rc::clone(&links.actions.quality);
         let quality = ChipList::new("Camera quality", move |i| {
             if let Some(q) = CameraQuality::ALL.get(i) {
@@ -403,9 +441,9 @@ impl CameraCard {
         zoom.head.append(&reset);
         let zoom_box = well(&zoom.root);
 
-        let light = Tile::new(sym::FLASHLIGHT, "Light");
+        let light = Tile::new(sym::FLASHLIGHT, "Torch (Flashlight)");
         let env = Rc::clone(&links.env);
-        light.button.connect_clicked(move |_| env.edit_camera(|v| v.torch = !v.torch));
+        light.button.connect_clicked(move |_| env.toggle_torch());
 
         let webcam = WebcamPanel::new(m, &links.actions);
         let panel = webcam.root();
@@ -424,7 +462,7 @@ impl CameraCard {
         record.button.connect_clicked(move |_| s.camera.toggle_recording());
         let kept = pixel::group();
         let recording = OptRows::new(&kept, links, StageMode::Camera);
-        let held_note = hint("Lens, orientation, zoom and light stay as they are until the recording stops.");
+        let held_note = hint("Lens, orientation, aspect ratio, zoom and light stay as they are until the recording stops.");
         let record_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
         for w in [title.upcast_ref::<gtk::Widget>(), record.button.upcast_ref(), held_note.upcast_ref(), kept.upcast_ref()] {
             record_box.append(w);
@@ -435,6 +473,7 @@ impl CameraCard {
             head.root.upcast_ref::<gtk::Widget>(),
             lens_box.upcast_ref(),
             turn_box.upcast_ref(),
+            aspect_box.upcast_ref(),
             quality_box.upcast_ref(),
             zoom_box.upcast_ref(),
             light.button.upcast_ref(),
@@ -445,10 +484,10 @@ impl CameraCard {
         ] {
             col.append(w);
         }
-        let held = [lens_box.upcast(), turn_box.upcast(), zoom_box.upcast(), light.button.clone().upcast()];
+        let held = [lens_box.upcast(), turn_box.upcast(), zoom_box.upcast()];
         let links = links.clone();
         CameraCard {
-            root, links, head, held, lens, turn, quality, quality_line, zoom, reset, light, webcam, options, take, record,
+            root, links, head, held, lens, turn, aspect, aspect_note, quality, quality_line, zoom, reset, light, webcam, options, take, record,
             recording, held_note, go,
         }
     }
@@ -469,9 +508,10 @@ impl CameraCard {
         for w in &self.held {
             w.set_sensitive(!taking);
         }
-        let lit = s.view.torch && !s.front;
-        let what = if s.front { "Back camera only" } else if lit { "On" } else { "Off" };
-        self.light.set(lit, !s.front && !taking, what, None);
+        self.aspect.set(&ASPECTS.map(|a| a.1), ASPECTS.iter().position(|a| a.0 == s.aspect));
+        self.aspect.root.set_sensitive(!taking && !s.in_app);
+        self.aspect_note.set_visible(s.in_app);
+        self.light.set(s.light.on, s.light.can, &s.light.words, Some(s.light.help()));
         self.webcam.update(m);
         let options = self.links.env.options_of(mode);
         let is = |id: OptId| options.iter().any(|o| o.id == id && o.on == Some(true));
@@ -539,6 +579,7 @@ mod tests {
         assert_eq!(preset_line(&Quality::default()), preset_detail(Preset::Balanced));
         let own = Quality { preset: None, fps: 90, mbps: 12, ..Quality::default() };
         assert_eq!(preset_line(&own), "Custom · 90 fps · 12 Mbit/s");
+        assert_eq!(preset_line(&Quality { auto_fps: true, ..own }), "Custom · Auto FPS · 12 Mbit/s");
         assert_eq!(record_words(None), "Record");
         assert!(record_words(Some(Recording { seconds: 65.0, bytes: 0 })).starts_with("Stop Recording · 01:05"));
     }

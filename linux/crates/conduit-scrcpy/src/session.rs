@@ -60,6 +60,11 @@ pub enum SessionEvent {
         key: SessionKey,
         info: VirtualDisplayInfo,
     },
+    /// scrcpy's server switched the phone's own panel (mirror sessions).
+    Panel {
+        key: SessionKey,
+        on: bool,
+    },
     /// The process is gone. `code` is `None` when a signal ended it. `requested` is true when
     /// [`SessionManager::stop`] asked for it; otherwise the window was closed, the phone went away
     /// or the launch failed, and `summary` holds scrcpy's last error line.
@@ -467,6 +472,10 @@ async fn scan<R: AsyncRead + Unpin>(
             }
         }
         for line in scanner.feed(chunk) {
+            if let Some(on) = crate::panel::parse_log_line(&line) {
+                inner.emit(SessionEvent::Panel { key: key.clone(), on });
+                continue;
+            }
             if found {
                 continue;
             }
@@ -629,6 +638,29 @@ mod tests {
             mgr.stop(&SessionKey::Desktop).await,
             StopOutcome::NotRunning
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_mirror_window_reports_the_panel() {
+        let dir = std::env::temp_dir().join(format!("conduit-session-panel-{}", std::process::id()));
+        let script = fake_scrcpy(
+            &dir,
+            "echo '[server] INFO: Device display turned off'\necho '[server] INFO: Device display turned on'",
+        );
+        let Some(serial) = test_serial() else { return };
+        let mgr = SessionManager::new(&script);
+        let mut events = mgr.subscribe();
+        assert!(mgr.start(SessionKey::Screen, vec![], &serial).await.is_ok());
+        let mut panel = Vec::new();
+        while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
+            match ev {
+                SessionEvent::Panel { on, .. } => panel.push(on),
+                SessionEvent::Exited { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(panel, [false, true]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

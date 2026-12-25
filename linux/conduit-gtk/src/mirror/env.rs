@@ -5,8 +5,9 @@ use super::controller::{Env, ExternalCamera, Tunnel, TunnelPhase};
 use super::input_map::{Frac, Scroll, Touch, TouchPhase};
 use super::model::*;
 use crate::embed::SessionOptions;
+use crate::features::flashlight::{CameraLight, TorchRoute, TorchTile};
 use crate::scrcpy_ui::prefs::{self, MirrorSwitch};
-use crate::scrcpy_ui::{Scrcpy, StreamRoute};
+use crate::scrcpy_ui::{mirror_prefs, Scrcpy, StreamRoute};
 use crate::ui::Ctx;
 use crate::video;
 use crate::wireless_video::adb_input::keycode as key;
@@ -15,7 +16,11 @@ use crate::wireless_video::geometry::{classify_press, scroll_swipe, Gesture, Ges
 use crate::wireless_video::{self, MAX_FPS, MAX_MBPS};
 use conduit_ffi::{WirelessLens, WirelessStreamKind};
 use conduit_scrcpy::camera::{self as cam, VideoDevice};
-use conduit_scrcpy::config::{CameraFacing, MirrorOptions, RecordFormat};
+use conduit_adb::Serial;
+use conduit_scrcpy::config::{CameraAspectRatio, CameraFacing, MirrorOptions, RecordFormat, RotationLock};
+use conduit_scrcpy::panel::Outcome;
+use conduit_scrcpy::pcmode_session::LocalFuture;
+use conduit_scrcpy::screen_power;
 use conduit_scrcpy::SessionKey;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -45,6 +50,10 @@ pub(super) struct CameraSettings {
     pub view: prefs::CameraView,
     /// The lens's largest zoom, once the phone told it.
     pub most_zoom: Option<f64>,
+    pub aspect: Option<CameraAspectRatio>,
+    /// The camera shows in this window, where its shape is the phone app's.
+    pub in_app: bool,
+    pub light: TorchTile,
     pub recording: Option<Recording>,
 }
 
@@ -182,11 +191,44 @@ impl AppEnv {
     pub(super) fn camera(&self) -> CameraSettings {
         let c = &self.scrcpy.camera;
         let live = wireless_video::existing().filter(|v| v.is_active(WirelessStreamKind::Camera));
-        CameraSettings {
+        let limits = live.map(|v| v.camera_limits());
+        let recording = c.take_progress().map(|(seconds, bytes)| Recording { seconds, bytes });
+        let light = CameraLight {
             front: c.facing() == CameraFacing::Front,
+            on: c.view().torch,
+            has_flash: limits.is_some_and(|l| l.0),
+            recording: recording.is_some(),
+        };
+        CameraSettings {
+            front: light.front,
             view: c.view(),
-            most_zoom: live.map(|v| v.camera_limits().1).filter(|z| *z > 1.0),
-            recording: c.take_progress().map(|(seconds, bytes)| Recording { seconds, bytes }),
+            most_zoom: limits.map(|l| l.1).filter(|z| *z > 1.0),
+            aspect: c.aspect(),
+            in_app: self.scrcpy.camera_in_app(),
+            light: crate::features::start(&self.ctx).flashlight.tile(c.is_running() || c.is_busy(), light),
+            recording,
+        }
+    }
+
+    pub(super) fn rotation_lock(&self) -> RotationLock {
+        mirror_prefs::rotation_lock(&self.ctx.settings.borrow().extra)
+    }
+
+    pub(super) fn set_rotation_lock(&self, r: RotationLock) {
+        self.extra(|e| mirror_prefs::write_rotation_lock(e, r));
+    }
+
+    pub(super) fn set_aspect(&self, aspect: Option<CameraAspectRatio>) {
+        self.scrcpy.camera.set_aspect(aspect);
+    }
+
+    /// The running camera's light, else the phone's flashlight.
+    pub(super) fn toggle_torch(&self) {
+        let light = self.camera().light;
+        match light.route {
+            _ if !light.can => {}
+            TorchRoute::Flashlight => crate::features::start(&self.ctx).flashlight.toggle(),
+            _ => self.edit_camera(|v| v.torch = !v.torch),
         }
     }
 
@@ -243,10 +285,14 @@ impl AppEnv {
         let preset = prefs::preset_from_key(&st.mirror_preset);
         let o = prefs::mirror_options(&st);
         let (mbps, fps) = (st.mirror_bit_rate_mbps, prefs::nearest_fps(st.mirror_fps));
-        let own = prefs::preset_values(preset) == (mbps, fps) && MirrorOptions::preset(preset).codec == o.codec;
+        let p = MirrorOptions::preset(preset);
+        let same = p.codec == o.codec && p.max_size == o.max_size && o.max_fps.is_some();
+        let own = prefs::preset_values(preset) == (mbps, fps) && same;
         let mut q = Quality {
             preset: own.then_some(preset),
             fps,
+            auto_fps: o.max_fps.is_none(),
+            max_size: o.max_size,
             mbps,
             codec: o.codec,
             camera: prefs::camera_view(&st.extra).quality,
@@ -412,16 +458,21 @@ impl Env for AppEnv {
                 s.mirror_preset = l.key().to_owned();
                 s.mirror_bit_rate_mbps = mbps;
                 s.mirror_fps = fps;
-                prefs::write_mirror_codec(&mut s.extra, None);
+                mirror_prefs::forget_own(&mut s.extra);
             }
             QualityEdit::Preset(p) => {
                 let (mbps, fps) = prefs::preset_values(p);
                 s.mirror_preset = prefs::preset_key(p).to_owned();
                 s.mirror_bit_rate_mbps = mbps;
                 s.mirror_fps = fps;
-                prefs::write_mirror_codec(&mut s.extra, None);
+                mirror_prefs::forget_own(&mut s.extra);
             }
-            QualityEdit::Fps(f) => s.mirror_fps = f,
+            QualityEdit::Fps(f) => {
+                s.mirror_fps = f;
+                mirror_prefs::write_auto_fps(&mut s.extra, false);
+            }
+            QualityEdit::AutoFps => mirror_prefs::write_auto_fps(&mut s.extra, true),
+            QualityEdit::MaxSize(px) => mirror_prefs::write_max_size(&mut s.extra, px),
             QualityEdit::Mbps(m) => s.mirror_bit_rate_mbps = m,
             QualityEdit::Codec(c) => prefs::write_mirror_codec(&mut s.extra, Some(c)),
             QualityEdit::Camera(_) => {}
@@ -468,6 +519,59 @@ impl Env for AppEnv {
 
     fn notice(&self, text: &str) {
         self.ctx.toast(text);
+    }
+
+    fn remember_dark(&self, dark: bool) {
+        if panel_dark(&self.ctx) != dark {
+            self.extra(|e| write_panel_dark(e, dark));
+        }
+    }
+
+    fn left_dark(&self) -> Option<Serial> {
+        panel_dark(&self.ctx).then(|| self.scrcpy.stream_target()).flatten()
+    }
+
+    fn light(&self, phone: Serial, wake: bool) -> LocalFuture<'static, bool> {
+        let Some(adb) = self.ctx.adb() else { return Box::pin(async { false }) };
+        let lit = self.ctx.hub.run(async move { screen_power::light(&adb, &phone, wake).await.is_ok() });
+        Box::pin(async move { lit.await == Some(true) })
+    }
+
+    fn panel_changed(&self, off: bool) {
+        if let Some(q) = self.scrcpy.quick() {
+            q.note_screen_off(off);
+        }
+        // PC Mode shows it too.
+        let s = Rc::clone(&self.scrcpy);
+        glib::idle_add_local_once(move || s.changed.emit());
+    }
+
+    fn panel_outcome(&self, o: Outcome) {
+        let (title, detail) = o.words();
+        self.ctx.toast(&if detail.is_empty() { title.to_owned() } else { format!("{title}. {detail}") });
+    }
+
+    fn power_on_by_command(&self, panel_off: bool) -> bool {
+        let off = !panel_off && self.scrcpy.quick().is_some_and(|q| q.is_screen_off());
+        if off {
+            crate::shortcuts::handlers::switch_screen_by_command(&self.ctx);
+        }
+        off
+    }
+}
+
+/// The glass is dark on the mirror's account: a crash or a lost link still gets it lit later.
+const PANEL_DARK: &str = "conduit.mirror.panelDark";
+
+pub(super) fn panel_dark(ctx: &Ctx) -> bool {
+    ctx.settings.borrow().extra.get(PANEL_DARK).and_then(serde_json::Value::as_bool).unwrap_or(false)
+}
+
+pub(super) fn write_panel_dark(extra: &mut serde_json::Map<String, serde_json::Value>, dark: bool) {
+    if dark {
+        extra.insert(PANEL_DARK.into(), true.into());
+    } else {
+        extra.remove(PANEL_DARK);
     }
 }
 
@@ -605,7 +709,10 @@ impl Tunnel for AppTunnel {
     fn start(&self, mode: StageMode) {
         match mode {
             StageMode::Screen => self.video.start_mirror(),
-            StageMode::Camera => self.video.start_camera(),
+            StageMode::Camera => {
+                crate::features::start(&self.ctx).flashlight.hand_to_camera();
+                self.video.start_camera();
+            }
         }
     }
 

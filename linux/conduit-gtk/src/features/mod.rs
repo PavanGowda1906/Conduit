@@ -14,6 +14,7 @@ pub mod calls;
 pub mod choices;
 pub mod clipboard;
 pub mod clips;
+pub mod flashlight;
 pub mod handoff;
 pub mod mount;
 pub mod notifications;
@@ -45,6 +46,7 @@ pub struct Features {
     pub art: Rc<ArtStore>,
     pub phone_sound: Rc<phone_sound::PhoneSoundService>,
     pub transfers: Rc<transfers::Transfers>,
+    pub flashlight: Rc<flashlight::Flashlight>,
 }
 
 thread_local! {
@@ -67,6 +69,7 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
     let art = ArtStore::start(ctx);
     let phone_sound = phone_sound::PhoneSoundService::start(ctx);
     let transfers = transfers::Transfers::start(ctx, &handoff);
+    let flashlight = flashlight::Flashlight::start(ctx);
     let f = Rc::new(Features {
         notifications,
         clipboard,
@@ -79,10 +82,16 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
         art,
         phone_sound,
         transfers,
+        flashlight,
     });
     FEATURES.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&f)));
     answer_alerts(ctx, &f);
     f
+}
+
+/// The services, once started.
+pub fn existing() -> Option<Rc<Features>> {
+    FEATURES.with(|f| f.borrow().clone())
 }
 
 /// The buttons of an alert pop-up whose work is done by a feature.

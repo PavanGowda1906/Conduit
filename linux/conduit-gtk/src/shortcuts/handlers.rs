@@ -341,9 +341,13 @@ fn phone_volume(ctx: &Ctx, up: bool) {
 
 fn phone_screen_off(ctx: &Ctx) {
     // The full view switches the panel itself and restores it at its end.
-    if crate::mirror::toggle_screen_off() {
-        return;
+    if !crate::mirror::toggle_screen_off() {
+        switch_screen_by_command(ctx);
     }
+}
+
+/// The phone's display by its power command: without the full view, or when it went off that way.
+pub(crate) fn switch_screen_by_command(ctx: &Ctx) {
     let Some((s, q, serial)) = quick_target(ctx) else { return };
     let mirroring = s.mirror_running();
     let c = ctx.clone();

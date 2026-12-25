@@ -22,6 +22,7 @@ enum Seen {
     Audio(usize),
     NoAudio,
     Display(VirtualDisplayInfo),
+    Panel(bool),
     Clipboard(usize),
     Ack(u64),
     Ended(EndReason),
@@ -82,6 +83,9 @@ impl MirrorSink for Recorder {
     }
     fn display(&self, info: VirtualDisplayInfo) {
         self.push(Seen::Display(info));
+    }
+    fn panel(&self, on: bool) {
+        self.push(Seen::Panel(on));
     }
     fn clipboard(&self, text: Zeroizing<String>) {
         self.push(Seen::Clipboard(text.len()));
@@ -254,6 +258,24 @@ async fn unplugging_is_told_apart_from_a_crash() {
         assert_eq!(phone.leftovers(), [""; 0]);
         assert_eq!(sink.ended().len(), 1);
     }
+}
+
+/// "Off" and "on" count when the server says so, also when it was not asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_tells_when_it_switched_the_panel() {
+    let phone = FakePhone::start(FakeConfig::default()).await.unwrap();
+    let sink = Arc::new(Recorder::default());
+    let panel = |sink: &Recorder| -> Vec<bool> {
+        sink.all().iter().filter_map(|s| if let Seen::Panel(on) = s { Some(*on) } else { None }).collect()
+    };
+    let session = connect(&phone, SessionOptions { screen_off: true, ..SessionOptions::default() }, &sink).await.unwrap();
+    until("off at the start", || panel(&sink) == [false]).await;
+    session.control().send(ControlMessage::DisplayPower(true));
+    until("on again", || panel(&sink) == [false, true]).await;
+    phone.panel_switched(false);
+    until("by itself", || panel(&sink) == [false, true, false]).await;
+    session.stop().await;
+    assert_eq!((sink.ended(), phone.leftovers()), (vec![EndReason::Stopped], vec![]));
 }
 
 /// The video chip of the phone does not work: the session says so at once, and Android's own encoder does it.

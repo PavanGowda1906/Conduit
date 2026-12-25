@@ -9,13 +9,14 @@
 //! (`recording::check_file`) before it is reported as saved. File names and folders are shown in
 //! the UI only, never logged.
 
+use super::camera_aspect;
 use super::prefs;
 use super::recording::{self, RecordingCheck};
 use super::Scrcpy;
 use crate::client::ForPhone;
 use crate::ui::Ctx;
 use conduit_scrcpy::camera::{self as cam, CameraRecordingSettings, CivilTime};
-use conduit_scrcpy::config::{window_title, CameraFacing, CameraOptions, RecordFormat, RecordOptions};
+use conduit_scrcpy::config::{window_title, CameraAspectRatio, CameraFacing, CameraOptions, RecordFormat, RecordOptions};
 use conduit_scrcpy::{ScrcpyConfig, ScrcpyMode, SessionKey};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
@@ -42,6 +43,7 @@ pub struct CameraPlan {
     pub record: Option<RecordOptions>,
     /// Zoom, torch and quality remembered from the camera view (shared with the in-app view).
     pub view: prefs::CameraView,
+    pub aspect: Option<CameraAspectRatio>,
 }
 
 /// Camera options for a plan. Without a sink or a recording the window is always shown (scrcpy
@@ -51,7 +53,7 @@ pub fn camera_options(plan: &CameraPlan) -> CameraOptions {
     let zoom = plan.view.zoom;
     CameraOptions {
         facing: plan.facing,
-        aspect_ratio: None,
+        aspect_ratio: plan.aspect,
         max_size: Some(u32::from(plan.view.quality.max_edge())),
         zoom: (zoom.is_finite() && zoom > 1.0).then_some(zoom),
         fps: None,
@@ -150,6 +152,7 @@ impl Camera {
             show_window: prefs::camera_show_window(&s.extra),
             record,
             view: prefs::camera_view(&s.extra),
+            aspect: camera_aspect::read(&s.extra),
         }
     }
 
@@ -165,6 +168,22 @@ impl Camera {
             // flip_lens saves the same key; the setting above already holds the new lens.
             w.flip_lens();
         } else if self.is_running() && self.take.borrow().is_none() {
+            self.relaunch(None);
+        }
+        self.emit();
+    }
+
+    pub fn aspect(&self) -> Option<CameraAspectRatio> {
+        camera_aspect::read(&self.ctx.settings.borrow().extra)
+    }
+
+    /// A running scrcpy camera (not recording) starts again in the new shape.
+    pub fn set_aspect(&self, aspect: Option<CameraAspectRatio>) {
+        if self.aspect() == aspect {
+            return;
+        }
+        self.ctx.update_settings(move |s| camera_aspect::write(&mut s.extra, aspect));
+        if self.in_app().is_none() && self.is_running() && self.take.borrow().is_none() {
             self.relaunch(None);
         }
         self.emit();
@@ -237,6 +256,7 @@ impl Camera {
     }
 
     pub fn start(&self) {
+        crate::features::start(&self.ctx).flashlight.hand_to_camera();
         self.launch(None, |_| {});
     }
 
@@ -266,12 +286,13 @@ impl Camera {
         *self.last_error.borrow_mut() = None;
         let me = self.me.clone();
         let show = camera_options(&plan).show_window;
+        let shape = camera_aspect::window_aspect(plan.aspect);
         o.start_session(SessionKey::Camera, config, serial, move |r| {
             let Some(c) = me.upgrade() else { return };
             let ok = r.is_ok();
             match r {
-                // Camera sensors are 4:3 landscape: a floating window of that shape, centred.
-                Ok(pid) if show => super::float_scrcpy_window(&c.ctx, window_title::CAMERA, pid, None, 4.0 / 3.0),
+                // A floating window of the picture's shape, centred.
+                Ok(pid) if show => super::float_scrcpy_window(&c.ctx, window_title::CAMERA, pid, None, shape),
                 Ok(_) => {}
                 Err(e) => *c.last_error.borrow_mut() = Some(format!("The camera did not start: {e}")),
             }
@@ -373,6 +394,7 @@ impl Camera {
                 if c.is_running() {
                     c.relaunch(Some(record));
                 } else {
+                    crate::features::start(&c.ctx).flashlight.hand_to_camera();
                     c.switching.set(true);
                     let me = c.me.clone();
                     c.launch(Some(record), move |ok| {
@@ -479,7 +501,8 @@ impl Camera {
                 let preview = c.preview_after.take().is_some_and(|p| p.is_current());
                 c.emit();
                 if preview && !c.is_running() {
-                    c.start();
+                    // Not a new start: its light stays as it was.
+                    c.launch(None, |_| {});
                 }
             },
         );
@@ -552,7 +575,7 @@ mod tests {
 
     #[test]
     fn camera_needs_an_output() {
-        let plan = CameraPlan { facing: CameraFacing::Front, sink: None, show_window: false, record: None, view: prefs::CameraView::default() };
+        let plan = CameraPlan { facing: CameraFacing::Front, sink: None, show_window: false, record: None, view: prefs::CameraView::default(), aspect: None };
         let o = camera_options(&plan);
         assert!(o.show_window, "no sink and no recording: the window stays");
         let plan = CameraPlan { sink: Some(PathBuf::from("/dev/video9")), ..plan };
@@ -574,6 +597,7 @@ mod tests {
                 audio: true,
             }),
             view: prefs::CameraView { zoom: 2.0, torch: true, quality: prefs::CameraQuality::FullHd, orientation: None },
+            aspect: Some(CameraAspectRatio::SIXTEEN_BY_NINE),
         };
         let cfg = ScrcpyConfig::new(ScrcpyMode::Camera(camera_options(&plan))).with_serial("10AD5F1E2B");
         let argv = conduit_scrcpy::arguments(&cfg).expect("argv");
@@ -581,7 +605,7 @@ mod tests {
         assert!(argv.iter().any(|a| a.starts_with("--record=")));
         assert!(!argv.iter().any(|a| a == "--no-window"));
         // The remembered view settings reach scrcpy.
-        for want in ["--camera-zoom=2", "--camera-torch", "--max-size=1920", "--video-bit-rate=10000000"] {
+        for want in ["--camera-ar=16:9", "--camera-zoom=2", "--camera-torch", "--max-size=1920", "--video-bit-rate=10000000"] {
             assert!(argv.iter().any(|a| a == want), "{want} in {argv:?}");
         }
     }

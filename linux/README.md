@@ -144,11 +144,16 @@ Build needs Rust stable, `pkg-config`, and the GTK4 + libadwaita development fil
 
 ## Phone setup
 
-1. Install the Conduit companion APK on the phone and grant Notification access and All Files Access when it asks.
-   On Android 15/16, sideloaded apps may need **Restricted Settings** enabled first: App info, then the ⋮ menu,
-   then *Allow restricted settings*.
+1. Install the Conduit companion APK on the phone.
 2. Turn on USB debugging (Developer options), connect the cable and accept the RSA prompt on the phone.
-3. Start Conduit and pair. You can scan the QR code shown on screen, or use the pairing code over USB.
+3. Start Conduit. The phone on the cable is paired by itself (*Pair Automatically over USB* in Settings), and Conduit
+   allows on the phone what it needs: Notification access, All Files Access and the like. You can also scan the QR
+   code shown on screen, or use the pairing code over USB.
+4. *Set up everything* in Settings allows the rest with one click: mirroring without a tap on the phone, and
+   controlling the phone from here.
+
+Without USB debugging the phone app asks for each permission itself. On Android 15/16, sideloaded apps may need
+**Restricted Settings** enabled first: App info, then the ⋮ menu, then *Allow restricted settings*.
 
 If several phones are connected, set `CONDUIT_PHONE_SERIAL=<serial>` (or `ANDROID_SERIAL`). Conduit uses a phone
 only when exactly one valid USB phone with the companion installed is present. It never guesses.
@@ -170,8 +175,8 @@ If `adb devices -l` shows the phone as `no permissions`, install that package an
 ### Phone files (FUSE)
 
 Conduit mounts the phone's storage at `$XDG_RUNTIME_DIR/conduit/<device>` with `fusermount3` (package `fuse3`).
-It needs no root and no `user_allow_other`. Without FUSE, the Files section still works, and the app shows the
-loopback WebDAV address (`webdav://127.0.0.1:<port>/`) for Nautilus or Dolphin.
+It needs no root and no `user_allow_other`. Without FUSE, the Files section still works, and the app says how to
+install it.
 
 ### Phone camera as a webcam (v4l2loopback)
 
@@ -215,10 +220,14 @@ look: **Pixel** (solid, the default) or **Liquid Glass**, with a slider from *Cl
 every setting. On Hyprland your desktop shows through the glass, blurred; elsewhere Conduit paints your wallpaper (or
 a scene of its own) behind it. Reduced motion and high contrast are respected.
 
+Your own colours: put theme files into `~/.config/conduit/themes/`. Conduit reads the common terminal formats and
+pywal's `colors.json`, and follows a file that changes. A file it can't read is listed with the reason.
+
 ## Desktop integration
 
-Conduit is a normal window app that can also live in the background (`conduit --hidden`, or *Start at login* in
-Settings, which copies `/usr/share/conduit/io.conduit.Conduit-autostart.desktop` to `~/.config/autostart/`).
+Conduit is a normal window app that can also live in the background (`conduit --hidden`). An installed copy adds
+itself to the desktop's autostart (`~/.config/autostart/`) at its first start, once; *Open at Login* in Settings turns
+that off for good.
 
 Live phone alerts use your desktop's notification server (`org.freedesktop.Notifications`), with action buttons
 and inline reply where the server supports them. With no notification server, alerts appear as in-app toasts, and

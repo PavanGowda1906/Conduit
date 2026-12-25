@@ -728,6 +728,10 @@ impl Stage {
     /// Width / height of what the stage shows or is about to show, as the user sees it.
     pub fn aspect(&self) -> f64 {
         let m = self.model.borrow();
+        if m.flexible {
+            // The display follows the view, not the other way round.
+            return m.outline_aspect();
+        }
         let stream = self.screen.picture_aspect().filter(|_| self.shows_picture(&m));
         stream.map_or_else(|| m.outline_aspect(), |a| turned_aspect(a, m.turn))
     }
@@ -852,8 +856,11 @@ impl Stage {
         if let Some(c) = &self.chrome {
             return self.place_cased(c, w, h);
         }
-        let immersive = self.model.borrow().is_bare();
-        let aspect = self.aspect();
+        let (immersive, flexible) = (self.model.borrow().is_bare(), self.model.borrow().flexible);
+        let mut aspect = self.aspect();
+        if flexible {
+            aspect = super::window_rows::flex_aspect(immersive, aspect, f64::from(w), f64::from(h));
+        }
         let origin = self.origin();
         let (full_len, least) = self.rail.lengths();
         let (info_w, _, _, _) = self.column.root.measure(gtk::Orientation::Horizontal, -1);

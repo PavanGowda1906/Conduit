@@ -17,7 +17,9 @@
 //! or phone output).
 
 pub mod camera;
+pub mod camera_aspect;
 pub mod floating;
+pub mod mirror_prefs;
 pub mod pcmode;
 pub mod prefs;
 pub mod quit;
@@ -27,6 +29,7 @@ pub mod tasks;
 pub mod wireless;
 
 use crate::client::HubEvent;
+use crate::embed::PanelNews;
 use crate::features::phone_sound::{self, SoundUse};
 use crate::state::Changes;
 use crate::ui::Ctx;
@@ -221,6 +224,7 @@ impl Scrcpy {
             }
         });
         self.ctx.app.add_action(&action);
+        crate::features::flashlight::follow_camera(self);
 
         // Client lifecycle for the bridge subscription.
         let weak = Rc::downgrade(self);
@@ -250,6 +254,7 @@ impl Scrcpy {
                 glib::idle_add_local_once(move || {
                     s2.wireless.update(active, wifi_host, usb, peer_known);
                     s2.pcmode.recover_if_needed();
+                    crate::mirror::recover_panel(&s2.ctx);
                     s2.changed.emit();
                 });
             }
@@ -259,6 +264,7 @@ impl Scrcpy {
                 glib::idle_add_local_once(move || {
                     s2.wireless.cleanup_stale_entry();
                     s2.pcmode.check_pending();
+                    crate::mirror::recover_panel(&s2.ctx);
                 });
             }
         });
@@ -501,7 +507,9 @@ impl Scrcpy {
         self.pcmode.stop();
         let embedded = crate::embed::leave_phone();
         let sound = phone_sound::leave_phone();
-        if serials.is_empty() && !pc_mode && bridge.is_none() && embedded.is_none() && sound.is_none() {
+        let lit = crate::mirror::panel_lit();
+        let nothing_embedded = embedded.is_none() && sound.is_none() && lit.is_none();
+        if serials.is_empty() && !pc_mode && bridge.is_none() && nothing_embedded {
             return None;
         }
         let s = self.me.upgrade()?;
@@ -519,6 +527,9 @@ impl Scrcpy {
             if let Some(sound) = sound {
                 sound.await;
             }
+            if let Some(lit) = lit {
+                lit.await;
+            }
             if let Some((serial, client)) = bridge {
                 s.wireless.close_left_bridge(serial, client).await;
             }
@@ -528,6 +539,11 @@ impl Scrcpy {
     fn on_event(&self, ev: SessionEvent) {
         match ev {
             SessionEvent::Started { .. } => {}
+            SessionEvent::Panel { key, on } => {
+                if key == SessionKey::Screen {
+                    crate::mirror::window_panel(&self.ctx, PanelNews::Switched { on });
+                }
+            }
             SessionEvent::DisplayId { key, info } => {
                 if key == SessionKey::Desktop {
                     self.pcmode.display_ready(info);
@@ -653,10 +669,21 @@ impl Scrcpy {
         let aspect = prefs::phone_aspect(&self.ctx.settings.borrow().extra);
         let size = self.phone_window_size(aspect);
         options.window_size = Some(size);
+        let on_top = options.always_on_top;
         let config = ScrcpyConfig::new(ScrcpyMode::Screen(options)).with_title(window_title::MIRROR);
-        let ctx = self.ctx.clone();
+        let (ctx, weak, phone) = (self.ctx.clone(), self.me.clone(), serial.clone());
         self.start_session(SessionKey::Screen, config, serial, move |r| match r {
-            Ok(pid) => float_scrcpy_window(&ctx, window_title::MIRROR, pid, Some(size), aspect),
+            Ok(pid) => {
+                if weak.upgrade().is_some_and(|s| s.is_running(&SessionKey::Screen)) {
+                    crate::mirror::window_panel(&ctx, PanelNews::Started(phone));
+                }
+                let c = ctx.clone();
+                float_scrcpy_window_then(&ctx, window_title::MIRROR, pid, Some(size), aspect, move || {
+                    if on_top {
+                        crate::mirror::keep_on_top(&c, window_title::MIRROR, pid);
+                    }
+                });
+            }
             Err(e) => ctx.toast(&format!("Mirror did not start: {e}")),
         });
         self.changed.emit();
@@ -668,14 +695,24 @@ impl Scrcpy {
         floating::fit_window(aspect, 0, floating::monitor_area(anchor.as_ref()))
     }
 
-    /// The phone's screen comes back on if Screen Off was used while mirroring.
+    /// The phone's screen comes back on if Screen Off was used while mirroring, and is lit.
     fn mirror_ended(&self, serial: Option<Serial>) {
-        let (Some(q), Some(serial)) = (self.quick.borrow().clone(), serial) else { return };
-        self.ctx.hub.spawn(async move { q.mirror_session_changed(&serial, false).await }, |r| {
-            if r.is_err() {
-                log::warn!("phone screen did not come back on after the mirror closed");
+        let Some(serial) = serial else { return };
+        let quick = self.quick.borrow().clone();
+        let on = self.ctx.hub.run(async move {
+            match quick {
+                Some(q) => q.mirror_session_changed(&serial, false).await.is_ok(),
+                None => true,
             }
         });
+        crate::mirror::window_panel(
+            &self.ctx,
+            PanelNews::Ended(Box::pin(async move {
+                if on.await == Some(false) {
+                    log::warn!("phone screen did not come back on after the mirror closed");
+                }
+            })),
+        );
     }
 
     // ---- Quit -------------------------------------------------------------------------------
@@ -689,6 +726,7 @@ impl Scrcpy {
         if let Some(m) = &manager {
             m.interrupt_all_now();
         }
+        crate::mirror::light_for_quit(&self.ctx);
         let restore = self.pcmode.quit_restore_target().and_then(|serial| Some((self.guard()?, serial)));
         let (serial, client) = self.wireless.take_for_quit();
         let bridge = quit::Bridge { adb: self.ctx.adb(), serial, client };
@@ -708,6 +746,18 @@ impl Scrcpy {
 /// On Hyprland, floats the scrcpy window titled `title` of `pid` once it maps, at `size` (or a
 /// fit for `aspect`), centred. Elsewhere the scrcpy size flags already applied.
 pub fn float_scrcpy_window(ctx: &Ctx, title: &str, pid: u32, size: Option<(i32, i32)>, aspect: f64) {
+    float_scrcpy_window_then(ctx, title, pid, size, aspect, || {});
+}
+
+/// `then` runs once the window floats.
+fn float_scrcpy_window_then(
+    ctx: &Ctx,
+    title: &str,
+    pid: u32,
+    size: Option<(i32, i32)>,
+    aspect: f64,
+    then: impl FnOnce() + 'static,
+) {
     if !floating::is_hyprland() {
         return;
     }
@@ -715,7 +765,9 @@ pub fn float_scrcpy_window(ctx: &Ctx, title: &str, pid: u32, size: Option<(i32, 
     ctx.hub.spawn(
         async move { floating::float_on_hyprland(title, Some(pid), size, aspect, 0, Duration::from_secs(10)).await },
         |placed| {
-            if !placed {
+            if placed {
+                then();
+            } else {
                 log::info!("scrcpy window was not floated (not found in time)");
             }
         },

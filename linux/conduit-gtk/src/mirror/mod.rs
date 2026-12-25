@@ -20,6 +20,8 @@
 //! hub.rs         the Mirror & Camera page: its cards, what to know first, where to scroll
 //! cards.rs       the screen's and the camera's card: start and settings
 //! parts.rs       what the cards are made of (PC Mode's too)
+//! panel.rs       the phone's own panel: off, confirmed, lit again
+//! double_tap.rs  a double-tap on the phone's home switches only that (vivo)
 //! controller.rs  what runs: picks the source, follows every change, builds the model
 //! env.rs         the app behind it: routes, settings, files; the basic view
 //! ```
@@ -37,6 +39,7 @@
 pub(crate) mod captures;
 mod cards;
 mod controller;
+mod double_tap;
 #[cfg(feature = "demo")]
 pub mod demo;
 pub mod dock;
@@ -48,6 +51,7 @@ pub mod input_map;
 pub mod layout;
 pub mod model;
 mod page;
+mod panel;
 pub(crate) mod parts;
 // The shell and the Settings page of the new look call these; the old look has no caller.
 #[allow(dead_code)]
@@ -56,14 +60,17 @@ pub mod popovers;
 pub mod quality;
 pub mod rail;
 mod room;
+pub use room::keep_on_top;
 pub mod screen;
 pub mod stage;
+mod window_rows;
 
 pub use model::{Phase, StageMode};
 pub use hub::{build, show_part};
 pub use stage::Stage;
 
 use controller::Controller;
+use double_tap::{AdbPhone, DoubleTap};
 use crate::scrcpy_ui::{self, Scrcpy};
 use crate::ui::Ctx;
 use conduit_scrcpy::SessionKey;
@@ -79,6 +86,7 @@ struct Mirror {
     env: Rc<AppEnv>,
     scrcpy: Rc<Scrcpy>,
     controller: Rc<Controller>,
+    double_tap: Rc<DoubleTap>,
 }
 
 thread_local!(static MIRROR: RefCell<Option<Mirror>> = const { RefCell::new(None) });
@@ -133,7 +141,9 @@ fn get(ctx: &Ctx) -> Mirror {
             glib::idle_add_local_once(move || s.changed.emit());
         }
     });
-    let m = Mirror { env, scrcpy, controller };
+    let double_tap =
+        DoubleTap::new(Rc::clone(controller.panel()), Rc::clone(controller.session()), AdbPhone::new(ctx, &scrcpy));
+    let m = Mirror { env, scrcpy, controller, double_tap };
     MIRROR.with(|slot| *slot.borrow_mut() = Some(m.clone()));
     page::install(ctx, &m);
     m
@@ -261,6 +271,77 @@ pub fn stop_screen() {
 /// Switches the phone's panel through the running full view. False: it doesn't run.
 pub fn toggle_screen_off() -> bool {
     existing().is_some_and(|m| m.controller.toggle_screen_off())
+}
+
+// ---- The phone's own panel --------------------------------------------------------------------------
+
+/// The scrcpy window's part of what the full view reports by itself.
+pub fn window_panel(ctx: &Ctx, news: crate::embed::PanelNews) {
+    get(ctx).controller.panel().news(news);
+}
+
+/// The phone is in reach, maybe again: lights a panel that an earlier mirror left dark, and gives vivo's
+/// double-tap back.
+pub fn recover_panel(ctx: &Ctx) {
+    if env::panel_dark(ctx) {
+        get(ctx).controller.panel().recover_if_needed();
+    }
+    let held = !double_tap::held(&ctx.settings.borrow().extra).is_empty();
+    if held {
+        get(ctx).double_tap.recover();
+    }
+}
+
+/// Lights a panel that the running mirror darkened; false when it did not.
+pub fn light_if_dark() -> bool {
+    existing().is_some_and(|m| m.controller.panel().light_if_dark())
+}
+
+/// For a phone that is being left: resolves once its dark panel is lit and its double-tap is back.
+/// `None`: there is nothing to put right.
+pub fn panel_lit() -> Option<impl std::future::Future<Output = ()> + 'static> {
+    let m = existing()?;
+    let (lit, tap) = (m.controller.panel().lit(), m.double_tap.given_back());
+    (lit.is_some() || tap.is_some()).then_some(async move {
+        let both = (futures_util::future::OptionFuture::from(lit), futures_util::future::OptionFuture::from(tap));
+        futures_util::future::join(both.0, both.1).await;
+    })
+}
+
+/// The longest the end of the app waits for the phone's screen.
+const QUIT_LIGHT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// A mirror that closes with the app leaves the phone lit; one that only sleeps is woken, and vivo's
+/// double-tap is given back. For `GApplication::shutdown`, before any session ends: it blocks for four
+/// seconds at most.
+pub fn light_for_quit(ctx: &Ctx) {
+    let Some(m) = existing() else { return };
+    let (held, phone) = (m.double_tap.close(), m.controller.panel().close());
+    let (Some(phone), Some(adb)) = (phone, ctx.adb()) else { return };
+    let mut settings = ctx.settings.borrow().clone();
+    let dark = env::panel_dark(ctx);
+    let lit = ctx.hub.runtime().block_on(async move {
+        let mut extra = settings.extra.clone();
+        let light = conduit_scrcpy::screen_power::light(&adb, &phone, true);
+        let light = tokio::time::timeout(QUIT_LIGHT, light);
+        let give_back = async {
+            let Some(held) = held else { return false };
+            let work = double_tap::give_back_for_quit(&adb, &held, &mut extra);
+            tokio::time::timeout(QUIT_LIGHT, work).await.unwrap_or(false)
+        };
+        let (lit, given_back) = tokio::join!(light, give_back);
+        let lit = matches!(lit, Ok(Ok(())));
+        // What did not happen stays on record, and the next start does it.
+        if lit && dark {
+            env::write_panel_dark(&mut extra, false);
+        }
+        if given_back || (lit && dark) {
+            settings.extra = extra;
+            let _ = tokio::task::spawn_blocking(move || settings.save()).await;
+        }
+        lit
+    });
+    log::info!("phone screen lit at quit: {lit}");
 }
 
 /// Material Symbols without a better place, checked against the bundled font.

@@ -22,6 +22,7 @@ use tokio::sync::Mutex;
 use crate::error::PhoneError;
 use crate::pcmode::{plan, FreeformSettingsJournal, SettingValue, SettingsRestoreOutcome};
 use crate::phone;
+use crate::screen_power;
 use crate::shell::{self, GlobalSetting, ShellCommand};
 
 /// One guard per app, shared by PC Mode and the Screen Off quick action, so every journal update
@@ -133,7 +134,7 @@ impl FreeformSettingsGuard {
         };
         let mut display_off = false;
         if journal.display_powered_off {
-            match self.power_on_display_inner(serial).await {
+            match screen_power::display_on(&self.adb, serial).await {
                 Ok(()) => {
                     let list = plan::clearing_display_powered_off(
                         &serial_no,
@@ -167,39 +168,32 @@ impl FreeformSettingsGuard {
         SettingsRestoreOutcome::make(true, display_off, 0)
     }
 
-    /// Journals that the display is about to be powered off. Call before `cmd display power-off 0`.
-    pub async fn mark_display_powered_off(&self, serial: &Serial) -> Result<(), PhoneError> {
+    /// Journals that the display is off, then powers it off: a crash right after still gets it back
+    /// on. A restore that comes meanwhile waits, and then sees the flag.
+    pub async fn power_off_display(&self, serial: &Serial) -> Result<(), PhoneError> {
         let _held = self.lock.lock().await;
         let serial_no = phone::serial_no(&self.adb, serial).await?;
         let list =
             plan::marking_display_powered_off(&serial_no, &load_journals(&self.journal_path));
-        save_journals(&self.journal_path, &list)
+        save_journals(&self.journal_path, &list)?;
+        screen_power::display_off(&self.adb, serial).await
     }
 
-    /// The display is on again; forgets the flag (and the journal when nothing else is pending).
-    pub async fn clear_display_powered_off(&self, serial: &Serial) -> Result<(), PhoneError> {
+    /// Powers the display on, then forgets the flag (and the journal when nothing else is pending).
+    pub async fn power_on_display(&self, serial: &Serial) -> Result<(), PhoneError> {
         let _held = self.lock.lock().await;
+        screen_power::display_on(&self.adb, serial).await?;
         let serial_no = phone::serial_no(&self.adb, serial).await?;
         let list =
             plan::clearing_display_powered_off(&serial_no, &load_journals(&self.journal_path));
         save_journals(&self.journal_path, &list)
     }
 
-    /// `cmd display power-reset 0`; phones before Android 16 only know `power-on 0`.
-    pub async fn power_on_display(&self, serial: &Serial) -> Result<(), PhoneError> {
-        self.power_on_display_inner(serial).await
-    }
-
-    async fn power_on_display_inner(&self, serial: &Serial) -> Result<(), PhoneError> {
-        match phone::exec(&self.adb, serial, &shell::display_power_reset()).await {
-            Ok(_) => Ok(()),
-            Err(PhoneError::Refused(_)) | Err(PhoneError::Status(_)) => {
-                phone::exec(&self.adb, serial, &shell::display_power_on_legacy())
-                    .await
-                    .map(|_| ())
-            }
-            Err(e) => Err(e),
-        }
+    /// Wakes a sleeping phone, best effort: leaving PC Mode never leaves the phone asleep (a
+    /// double-tap or its power button). The display power command of the restore then waits until that
+    /// wake has settled.
+    pub async fn wake(&self, serial: &Serial) {
+        screen_power::wake(&self.adb, serial).await;
     }
 
     /// Writes `value` and confirms it by reading it back; `false` when no write path stuck.
@@ -335,6 +329,66 @@ mod tests {
         let list = plan::clearing_display_powered_off("V2437X", &list);
         assert!(save_journals(&path, &list).is_ok());
         assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An adb whose phone answers `cmd display <verb> 0` from the file of that name, and logs it.
+    fn display_rig(name: &str) -> (PathBuf, FreeformSettingsGuard, Serial) {
+        let dir = temp_dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("adb");
+        let d = dir.display();
+        let body = format!(
+            r#"#!/bin/sh
+[ "$1" = probe ] && exit 0
+[ "$1 $2 $3" = "-s PHONE1 shell" ] || exit 9
+case "$4" in
+"getprop ro.serialno") echo HW1 ;;
+*"cmd display "*) v=${{4##*cmd display }}; v=${{v% 0}}; echo "$v" >> {d}/log; cat "{d}/$v" 2>/dev/null; exit 0 ;;
+*) echo "$4" >> {d}/log ;;
+esac
+"#
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another test may fork while the script is still open for writing (ETXTBSY).
+        while matches!(std::process::Command::new(&script).arg("probe").status(), Err(e) if e.raw_os_error() == Some(26)) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let adb = Adb::new(conduit_adb::AdbPath::from_path(&script).unwrap());
+        let guard = FreeformSettingsGuard::new(adb, dir.join("journal.json"));
+        (dir, guard, Serial::parse("PHONE1").unwrap())
+    }
+
+    fn log(dir: &Path) -> Vec<String> {
+        let text = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    #[tokio::test]
+    async fn only_a_phone_without_power_reset_gets_the_old_command() {
+        let (dir, guard, phone) = display_rig("display-on");
+        guard.power_off_display(&phone).await.unwrap();
+        assert!(load_journals(guard.journal_path())[0].display_powered_off);
+        // The wait's own refusal is not an old phone: nothing else is sent, and the flag stays.
+        std::fs::write(dir.join("power-reset"), "Error: the phone screen is still changing\n").unwrap();
+        assert!(matches!(guard.power_on_display(&phone).await, Err(PhoneError::Refused(_))));
+        assert_eq!(log(&dir), ["power-off", "power-reset"]);
+        assert!(guard.has_pending_restore());
+        std::fs::write(dir.join("power-reset"), "Unknown command: power-reset\n").unwrap();
+        guard.power_on_display(&phone).await.unwrap();
+        assert_eq!(log(&dir)[2..], ["power-reset", "power-on"]);
+        assert!(!guard.has_pending_restore());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_restore_that_comes_during_a_power_off_undoes_it() {
+        let (dir, guard, phone) = display_rig("display-race");
+        let (off, outcome) = tokio::join!(guard.power_off_display(&phone), guard.restore(&phone));
+        assert!(off.is_ok() && outcome.is_clean());
+        assert_eq!(log(&dir), ["power-off", "power-reset"]);
+        assert!(!guard.has_pending_restore());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

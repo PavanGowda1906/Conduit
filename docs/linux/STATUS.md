@@ -24,7 +24,8 @@ Columns:
 | Pairing secret storage | Keychain | yes: Secret Service over D-Bus (`zbus`) or a 0600 file with a warning | `conduit-platform::secrets` (same `CNDT` payload) | yes (payload codec) | not yet (L-1.1, L-12.4) | |
 | Phone kill switches (paused / off) | yes | yes (core + state text) | `state.rs` | yes (problem text) | not yet (L-1.4, L-1.5) | |
 | LAN discovery (mDNS `_conduit._tcp`, `sys.lan` every 30 s, gateway) | yes | yes | `conduit-platform::lan` (`mdns-sd`), `session.rs` | yes (endpoint ordering, rotating tag) | Fedora 44, Android 11 phone, 2026-12-25: found in 1 s with no address remembered | |
-| Pairing by plugging the phone in | yes | yes (switch in Settings) | `auto_pair.rs` | yes (policy) | not yet | |
+| Pairing by plugging the phone in | yes | yes (switch in Settings); then allows what the phone needs, except silent capture and remote input | `auto_pair.rs`, `ui/settings/phone_setup.rs` | yes (policy) | not yet | |
+| "Set up your phone": every permission checked over adb, granted with one click, read back | yes | yes | `conduit-scrcpy::shell::phone_setup`, `ui/settings/phone_setup.rs` | yes (all of the Mac's cases) | not yet | The older permission rows further down show four of them again |
 | Finding the phone over Bluetooth, also for a QR code it can't answer | yes | yes, through BlueZ, in short turns | `conduit-platform::bluetooth`, `by_bluetooth.rs` | yes (against a pretend BlueZ) | not yet: needs a computer with Bluetooth | |
 | Finding a phone behind the router | yes | yes (switch in Settings, off by default) | `conduit-platform::upstream`, `behind_router.rs` | yes | the sweep only, on a real network | Needs `net.ipv4.ping_group_range` to allow the user (the default on current distributions) |
 | Safe phone selection (`adb -s`, one USB phone with the companion) | yes (known `selector == []` gap) | yes; selector returns `None`, never an empty argv | `conduit-adb` | yes | resolver self-test passes (21/21, no device) | |
@@ -33,7 +34,7 @@ Columns:
 
 | Feature | macOS | Linux implemented | Linux home | Unit-tested | Live-verified | Gap |
 |---|---|---|---|---|---|---|
-| Live phone alerts | NSPanel toasts | yes: freedesktop notifications with actions and `inline-reply`, in-app `adw::Toast` without a daemon | `toasts.rs`, `conduit-platform::notify` | yes (notify model) | not yet (L-3.1-3.5) | Wayland gives no free positioning, so the notification server is the surface (by design) |
+| Live phone alerts | NSPanel toasts | yes: freedesktop notifications with Copy code, Reply (a small window where the server has no reply field), up to two of the app's actions, Open on Phone and Dismiss; in-app `adw::Toast` without a daemon | `toasts.rs`, `conduit-platform::notify` | yes (notify model) | not yet (L-3.1-3.5) | Wayland gives no free positioning, so the notification server is the surface (by design). GNOME draws three buttons at most |
 | Alerts list, reply, actions, dismiss, Copy code | yes | yes | `ui/alerts.rs`, `features/notifications.rs` | | not yet (L-3) | |
 | Hide Sensitive Apps | yes | yes (redaction in the core) | `ui/settings.rs` | core tests | not yet (L-3.6) | |
 | Notification access missing: honest guidance | yes | yes (Restricted Settings text) | `ui/settings.rs`, `ui/alerts.rs` | | not yet (L-3.7) | |
@@ -41,6 +42,8 @@ Columns:
 | Password-manager items skipped | concealed pasteboard types | yes (`x-kde-passwordManagerHint`) | `features/clipboard.rs` | | not yet (L-4.6) | Only managers that set that hint are detected |
 | Screenshot handoff (popup, auto-copy) | yes | yes (notification with Copy / Save, or in-app toast) | `features/handoff.rs` | yes (policy) | not yet | Not in TESTING.md yet |
 | Share handoff (phone -> desktop, desktop -> phone) | yes | yes (`~/Downloads/Conduit`, `/Download/Conduit`) | `features/handoff.rs`, `ui/alerts.rs` | yes (`features/policy.rs`) | not yet | Not in TESTING.md yet |
+| Recent Clips: what went over the clipboard in the last hour, in memory only | yes | yes (Home, command bar) | `features/clips.rs`, `ui/recent_clips.rs` | yes | not yet | |
+| Transfers: floating panel with rate and time left, live entries in Activity, copy received files | yes | yes | `features/transfers/`, `ui/transfers/`, `ui/activity.rs` | yes (rates, placement, words) | not yet | The panel lives inside Conduit's window, because Wayland has no floating window that never takes the focus; while the window is not in front a notification shows the progress |
 | Files: browse, categories, thumbnails, search, upload, download | yes | yes | `ui/files.rs` | yes (path helpers) | not yet (L-5.1-5.3) | |
 | Files in the file manager | WebDAV + NetFS in Finder | yes: FUSE at `$XDG_RUNTIME_DIR/conduit/<device>` | `conduit-fuse`, `features/mount.rs` | yes (inode map, staging) | not yet (L-5.4-5.6) | |
 | No FUSE: loopback WebDAV fallback | n/a | **no** | | | n/a (L-5.7) | The packages depend on fuse3; without it the app says how to install it |
@@ -49,14 +52,20 @@ Columns:
 | Open on phone (`monkey -p`, validated package) | yes | yes | `features/app_windows.rs` | yes (package grammar) | not yet (L-6.2) | |
 | App Info, Uninstall, Install APK | yes | yes | `ui/apps.rs`, `ui/apps/catalog.rs` | yes (commands) | not yet | |
 | Battery, Now Playing with media controls | yes | yes | `ui/home.rs`, `state.rs` | yes (telemetry reducer) | not yet | Not in TESTING.md yet |
+| Phone's sound on this computer without a mirror, output picker beside the player | yes | yes | `features/phone_sound/`, `ui/now_playing/output.rs`, `conduit-platform::sound_output` | yes (all of the Mac's cases, and the service against a pretend phone) | not yet | |
+| Flashlight without the camera | yes | yes | `features/flashlight.rs` | yes | not yet | |
 | Ring Phone | yes | yes | `ui/home.rs`, `session.rs` | | not yet | Not in TESTING.md yet |
-| Call awareness (ringing / off-hook, answer / end) | yes (opt-in) | yes (opt-in) | `features/calls.rs`, `toasts.rs`, `tray.rs` | yes (call model) | not yet | |
+| Call awareness (ringing / off-hook, answer / end) | yes (opt-in on the phone) | yes (opt-in on the phone; a switch here turns the alerts off) | `features/calls.rs`, `toasts.rs`, `tray.rs` | yes (call model) | not yet | |
 
 ## 3. scrcpy features
 
 | Feature | macOS | Linux implemented | Linux home | Unit-tested | Live-verified | Gap |
 |---|---|---|---|---|---|---|
 | Mirror with presets, bit rate, FPS, Stay Awake, Turn Screen Off | yes | yes | `conduit-scrcpy::{config,command,session}`, `ui/mirror.rs` | yes (argv per preset) | not yet (L-7) | |
+| Mirror options: largest size, Auto FPS, rotation lock, Flex Display, Always on Top, Borderless | yes | yes; Always on Top on Hyprland and X11 | `scrcpy_ui/mirror_prefs.rs`, `mirror/window_rows.rs` | yes | not yet | Other Wayland desktops let no app stay on top: the row says so |
+| The phone's panel dark while mirroring, and lit again at every end (also after a crash or a lost phone) | yes | yes | `conduit-scrcpy::{panel,screen_power}`, `mirror/panel.rs` | yes | not yet | |
+| Double-tap at home darkens only the panel (vivo) | yes | yes, in Conduit's own full view | `mirror/double_tap.rs`, `embed/double_click.rs`, `conduit-scrcpy::double_tap` | yes | not yet | A window of the distribution's scrcpy keeps the phone's own gesture |
+| Camera shape (aspect ratio) | yes | yes, with scrcpy's camera | `scrcpy_ui/camera_aspect.rs` | yes | not yet | The camera shown inside the app has no such field |
 | Runtime rotation | patched bundled scrcpy | yes: Conduit's own mirror follows the phone's new size | `conduit-mirror::{queue,media}`, `embed/` | the input side | not yet (L-7.4) | Windows opened with the distribution's scrcpy only turn as that version does |
 | Stop: SIGINT -> TERM -> KILL, no orphans | yes | yes | `conduit-scrcpy::session` | yes | not yet (L-7.5) | |
 | App Windows (`--new-display`, `Conduit · <App>`) | yes | yes | `features/app_windows.rs`, `scrcpy_ui` | yes (argv) | not yet (L-8) | |
@@ -68,7 +77,7 @@ Columns:
 | Wireless H.264 fallback viewer | VideoToolbox | yes (`wireless-video` feature, on by default; needs a GStreamer H.264 decoder) | `conduit-gtk/src/wireless_video/` | yes (Annex B, geometry, policy) | not yet | Not in TESTING.md yet |
 | PC Mode: freeform guard journal, crash recovery, Restore Now | yes | yes | `conduit-scrcpy::{guard,pcmode}`, `scrcpy_ui/pcmode.rs` | yes (journal, planner) | not yet (L-11.1, 11.6, 11.7) | |
 | PC Mode tiling (50/50, 60/40, Master+Stack, 2x2, Monocle, Auto-Tile) | yes | yes | `conduit-scrcpy::tile`, `scrcpy_ui/pcmode.rs` | yes (tile math) | not yet (L-11.2) | |
-| PC Mode taskbar, window controls, Quick Settings | docked 48 pt taskbar | yes, as a separate small window `Conduit · PC Mode Taskbar` | `scrcpy_ui/taskbar.rs`, `conduit-scrcpy::{quick,system}` | yes (toggle parser) | not yet (L-11.3, 11.4) | Wayland has no client positioning: pin it with a compositor rule |
+| PC Mode taskbar, window controls, Quick Settings (toggles, now playing, Clipboard Sync, Mount, Auto-Tile, QR Scanner, Alerts) | docked 48 pt taskbar | yes, in Conduit's own PC Mode window; beside a scrcpy window as a separate small window `Conduit · PC Mode Taskbar` | `pcmode/`, `scrcpy_ui/taskbar.rs`, `conduit-scrcpy::{quick,system}` | yes (toggle parser) | not yet (L-11.3, 11.4) | Wayland has no client positioning: pin it with a compositor rule |
 | Keep Phone Screen Off (`cmd display power-off 0` / `power-reset 0`) | yes | yes | `conduit-scrcpy::quick`, `ui/pcmode.rs` | yes | not yet (L-11.5) | |
 | Cross-mode coexistence | yes (CP4-5) | yes (one session per `SessionKey`) | `conduit-scrcpy::session` | | not yet (L-11.8) | |
 | Phone quick actions outside PC Mode (Back / Home / Recents, volume) | yes | yes | `conduit-scrcpy::quick`, `shortcuts/handlers.rs`, the mirror's buttons | yes | not yet | |
@@ -77,12 +86,12 @@ Columns:
 
 | Feature | macOS | Linux implemented | Linux home | Unit-tested | Live-verified | Gap |
 |---|---|---|---|---|---|---|
-| Menu bar / tray | `NSStatusItem` | yes: StatusNotifierItem (`ksni`) only when a tray host exists | `tray.rs` | | not yet (L-12.1, 12.2) | Plain Hyprland has no tray host: the app stays a window that quits on close |
+| Menu bar / tray with the Mac's entries | `NSStatusItem` | yes: StatusNotifierItem (`ksni`) only when a tray host exists | `tray.rs`, `features/choices.rs` | yes | not yet (L-12.1, 12.2) | Plain Hyprland has no tray host: the app stays a window that quits on close |
 | Background start, single instance | yes | yes (`--hidden` only with a tray; second launch raises the window) | `app.rs` | | not yet (L-12.3) | |
-| Start at login | Login Items | yes (XDG autostart) | `ui/settings.rs` | | not yet (L-12.3) | |
+| Start at login, switched on once by the first start of an installed copy | Login Items | yes (XDG autostart) | `features/open_at_login.rs` | yes | not yet (L-12.3) | |
 | Keyboard shortcuts: in-app navigation and actions | yes | yes | `shortcuts/` | yes (model, checker, store) | not yet | |
 | Global hot keys (Mirror Mode / PC Mode scopes) | Carbon | yes, where the desktop has the GlobalShortcuts portal (on Hyprland the user binds the keys in `hyprland.conf`) | `shortcuts/{portal,coordinator,handlers}.rs` | yes | not yet | Elsewhere the keys work while a Conduit window is in front |
-| Theme: Monet presets, terminal themes, Light / Dark / System | yes | yes | `theme/` | yes (tonal math, contrast) | not yet | |
+| Theme: Monet presets, terminal themes, the user's own theme files, Light / Dark / System | yes | yes | `theme/` | yes (tonal math, contrast) | not yet | |
 | Follow the phone's Material You palette, push palette to the phone ("Match Mac") | yes | yes (`set_mac_theme`) | `theme/store.rs` | yes | not yet | |
 | Dynamic theme from wallpaper or Now Playing | yes | yes | | | n/a | `theme/{wallpaper,seed}.rs`, `design/picture.rs`, `ui/now_playing/store.rs` |
 | Look: Pixel (default) or Liquid Glass with a Clear-to-Tinted slider | yes | yes (desktop blur on Hyprland, a painted backdrop elsewhere) | `design/glass.rs`, `design/css.rs`, `design/widgets/pixel.rs` | yes (contrast solver) | design screenshots only (`design-shots.sh`) | The pages follow the Mac app since 2026-12-25 |

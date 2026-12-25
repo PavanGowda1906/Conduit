@@ -86,6 +86,7 @@ pub fn mirror_options(s: &Settings) -> MirrorOptions {
         o.codec = c;
     }
     o.audio_enabled = MirrorSwitch::Sound.read(&s.extra);
+    super::mirror_prefs::apply(&s.extra, &mut o);
     o
 }
 
@@ -119,6 +120,12 @@ pub enum MirrorSwitch {
     Sound,
     /// Start when the Mirror page is opened.
     StartOnOpen,
+    /// The phone's window stays above the others, where the desktop can be asked for that.
+    AlwaysOnTop,
+    /// scrcpy's window has no title bar.
+    Borderless,
+    /// A virtual display that takes the size of its window, instead of the phone's own screen.
+    FlexDisplay,
 }
 
 impl MirrorSwitch {
@@ -127,6 +134,9 @@ impl MirrorSwitch {
         match self {
             MirrorSwitch::Sound => ("conduit.mirror.sound", true),
             MirrorSwitch::StartOnOpen => ("conduit.mirror.startOnOpen", false),
+            MirrorSwitch::AlwaysOnTop => ("conduit.mirror.alwaysOnTop", false),
+            MirrorSwitch::Borderless => ("conduit.mirror.borderless", false),
+            MirrorSwitch::FlexDisplay => ("conduit.mirror.flexDisplay", false),
         }
     }
 

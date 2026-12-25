@@ -144,7 +144,7 @@ impl Advanced {
             *fps = Some((q.fps_choices.clone(), row));
         }
         if let Some((choices, row)) = &*fps {
-            row.set(choices.iter().position(|v| *v == q.fps));
+            row.set(choices.iter().position(|v| *v == q.fps && !q.auto_fps));
         }
         self.rate.set(f64::from(q.mbps));
         self.codec.set(CODECS.iter().position(|c| c.0 == q.codec));

@@ -25,6 +25,7 @@ use conduit_mirror::{
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -184,8 +185,21 @@ enum Msg {
     Clipboard(Zeroizing<String>),
     NoSound,
     Lights(Lights),
+    Panel(bool),
     Ended(EndReason),
 }
+
+/// About the phone's own panel, for the mirror that looks after it.
+pub enum PanelNews {
+    /// A connection to this phone is up.
+    Started(Serial),
+    /// The phone switched its panel.
+    Switched { on: bool },
+    /// The connection is over; resolves when it has left the phone.
+    Ended(Pin<Box<dyn Future<Output = ()>>>),
+}
+
+type PanelHook = Rc<dyn Fn(PanelNews)>;
 
 /// Volume and mute, kept across attempts.
 struct Sound {
@@ -408,6 +422,10 @@ impl MirrorSink for EngineEnd {
         }
     }
 
+    fn panel(&self, on: bool) {
+        self.feed.report(Msg::Panel(on));
+    }
+
     fn ended(&self, reason: EndReason) {
         self.feed.report(Msg::Ended(reason));
     }
@@ -438,6 +456,8 @@ struct Attempt {
     cleanup: Cleanup,
     serial: Serial,
     control: Option<MirrorControl>,
+    /// What the phone said about its panel before the engine reported the connection.
+    early_panel: Option<bool>,
     /// The first picture arrived (it may do so before the engine reports the connection).
     picture: bool,
     live_since: Option<Instant>,
@@ -491,6 +511,7 @@ pub struct Session {
     link: Arc<Mutex<LinkMonitor>>,
     tap: Arc<Mutex<Tap>>,
     changed: Listeners,
+    panel: RefCell<Option<PanelHook>>,
 }
 
 impl Session {
@@ -527,6 +548,7 @@ impl Session {
             tap: Arc::default(),
             link: Arc::default(),
             changed: Listeners::default(),
+            panel: RefCell::default(),
         });
         let weak = Rc::downgrade(&s);
         glib::spawn_future_local(async move {
@@ -556,6 +578,18 @@ impl Session {
     /// virtual display or the paintable.
     pub fn connect_changed(&self, f: impl Fn() + 'static) -> u64 {
         self.changed.add(f)
+    }
+
+    /// `f` hears about the phone's own panel from now on.
+    pub fn connect_panel(&self, f: impl Fn(PanelNews) + 'static) {
+        *self.panel.borrow_mut() = Some(Rc::new(f));
+    }
+
+    fn panel_news(&self, news: PanelNews) {
+        let hook = self.panel.borrow().clone();
+        if let Some(f) = hook {
+            f(news);
+        }
     }
 
     pub fn disconnect_changed(&self, id: u64) {
@@ -737,11 +771,7 @@ impl Session {
     /// as [`State::Ended`]. A flexible display takes the size of its view if there is one.
     pub fn start(&self, mut options: SessionOptions) {
         self.retire();
-        if let (VideoSource::NewDisplay(d), Some(size)) = (&mut options.source, self.view_size.get()) {
-            if d.flexible {
-                d.size = Some(size);
-            }
-        }
+        self.fit_view(&mut options);
         *self.options.borrow_mut() = Some(options);
         self.find_encoder.set(false);
         self.own_sound.set(false);
@@ -753,6 +783,15 @@ impl Session {
         }
         self.set_state(State::Starting);
         self.next_try();
+    }
+
+    /// A flexible display has the size of its view, once that is known.
+    fn fit_view(&self, o: &mut SessionOptions) {
+        if let (VideoSource::NewDisplay(d), Some(size)) = (&mut o.source, self.view_size.get()) {
+            if d.flexible {
+                d.size = Some(size);
+            }
+        }
     }
 
     /// Applies another quality. A running stream restarts with the last picture kept; a virtual
@@ -776,6 +815,7 @@ impl Session {
             let Some(o) = o.as_mut() else { return };
             let before = o.clone();
             f(o);
+            self.fit_view(o);
             if *o == before {
                 return;
             }
@@ -914,14 +954,21 @@ impl Session {
     /// Leaves the running attempt, if any.
     fn retire(&self) {
         let Some(a) = self.attempt.borrow_mut().take() else { return };
+        let connected = a.control.is_some() || lock(&a.feed.slot).session.is_some();
         let speaker = a.feed.cut();
         if speaker.is_some() {
             self.host.runtime().spawn_blocking(move || drop(speaker));
         }
         self.display.set(None);
-        let mut c = self.cleanups.borrow_mut();
-        c.retain(Cleanup::pending);
-        c.push(a.cleanup);
+        let left = a.cleanup.clone();
+        {
+            let mut c = self.cleanups.borrow_mut();
+            c.retain(Cleanup::pending);
+            c.push(a.cleanup);
+        }
+        if connected {
+            self.panel_news(PanelNews::Ended(Box::pin(left.wait())));
+        }
     }
 
     /// Runs `f` after `delay` unless something newer happened.
@@ -1140,6 +1187,7 @@ impl Session {
             cleanup: Cleanup(cleanup),
             serial,
             control: None,
+            early_panel: None,
             picture: false,
             live_since: None,
             launched,
@@ -1158,12 +1206,16 @@ impl Session {
             }
             Msg::Connected(control, name) => {
                 *self.device_name.borrow_mut() = Some(name);
-                let picture = {
+                let (picture, serial, dark) = {
                     let mut a = self.attempt.borrow_mut();
                     let Some(a) = a.as_mut() else { return };
                     a.control = Some(control);
-                    a.picture
+                    (a.picture, a.serial.clone(), a.early_panel.take())
                 };
+                self.panel_news(PanelNews::Started(serial));
+                if let Some(on) = dark {
+                    self.panel_news(PanelNews::Switched { on });
+                }
                 if picture {
                     return self.go_live();
                 }
@@ -1199,6 +1251,19 @@ impl Session {
             Msg::Lights(l) => {
                 self.lights.set(Some(l));
                 self.emit();
+            }
+            Msg::Panel(on) => {
+                // The log can be faster than the news of the connection.
+                let early = self.attempt.borrow_mut().as_mut().is_some_and(|a| {
+                    let early = a.control.is_none();
+                    if early {
+                        a.early_panel = Some(on);
+                    }
+                    early
+                });
+                if !early {
+                    self.panel_news(PanelNews::Switched { on });
+                }
             }
             Msg::Ended(reason) => {
                 if let EndReason::ServerFailed(error) = &reason {

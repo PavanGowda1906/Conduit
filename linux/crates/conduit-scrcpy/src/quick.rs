@@ -67,6 +67,8 @@ pub struct PhoneQuickActions {
     screen_off: AtomicBool,
     /// Turned off while mirroring: it comes back on when the mirror stops.
     screen_off_with_mirror: AtomicBool,
+    /// Powered off by command, whatever a mirror did to its panel.
+    powered_off: AtomicBool,
     screenshot_in_flight: AtomicBool,
 }
 
@@ -78,6 +80,7 @@ impl PhoneQuickActions {
             queue: Mutex::new(()),
             screen_off: AtomicBool::new(false),
             screen_off_with_mirror: AtomicBool::new(false),
+            powered_off: AtomicBool::new(false),
             screenshot_in_flight: AtomicBool::new(false),
         }
     }
@@ -86,11 +89,22 @@ impl PhoneQuickActions {
         self.screen_off.load(Ordering::SeqCst)
     }
 
+    /// Off by a display power command, not by the mirror's own panel switch.
+    pub fn is_powered_off(&self) -> bool {
+        self.powered_off.load(Ordering::SeqCst)
+    }
+
+    /// The running mirror switched the panel itself: PC Mode and the shortcut share this one flag.
+    pub fn note_screen_off(&self, off: bool) {
+        self.screen_off.store(off, Ordering::SeqCst);
+    }
+
     /// The phone's screen was powered back on by someone else (the PC Mode restore replays the
     /// journal's display flag): forget the off state, so the next toggle turns it off again.
     pub fn forget_screen_off(&self) {
         self.screen_off.store(false, Ordering::SeqCst);
         self.screen_off_with_mirror.store(false, Ordering::SeqCst);
+        self.powered_off.store(false, Ordering::SeqCst);
     }
 
     /// Back, Home or Recents on `display` (0 is the phone's own screen), or a volume key.
@@ -218,18 +232,17 @@ impl PhoneQuickActions {
         r
     }
 
-    /// Journals, then powers the display off; or powers it on, then clears the journal flag.
+    /// Journaled, so a crash still gets the display back on.
     async fn apply_screen_power(&self, serial: &Serial, screen_on: bool) -> Result<(), PhoneError> {
         let _q = self.queue.lock().await;
         if screen_on {
             self.guard.power_on_display(serial).await?;
-            self.guard.clear_display_powered_off(serial).await
         } else {
-            self.guard.mark_display_powered_off(serial).await?;
-            phone::exec(&self.adb, serial, &shell::display_power_off())
-                .await
-                .map(|_| ())
+            self.powered_off.store(true, Ordering::SeqCst);
+            self.guard.power_off_display(serial).await?;
         }
+        self.powered_off.store(!screen_on, Ordering::SeqCst);
+        Ok(())
     }
 
     /// Reads the Quick Settings state in one round trip.

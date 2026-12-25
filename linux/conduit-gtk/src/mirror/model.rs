@@ -270,6 +270,10 @@ pub struct Quality {
     /// `None`: the user changed a value of the preset ("Custom").
     pub preset: Option<Preset>,
     pub fps: u32,
+    /// As many pictures as the phone shows, instead of `fps`.
+    pub auto_fps: bool,
+    /// The longest side; `None` is the phone's own size.
+    pub max_size: Option<u32>,
     pub mbps: u32,
     pub codec: VideoCodec,
     /// What the frame-rate choice offers.
@@ -290,6 +294,8 @@ impl Default for Quality {
         Quality {
             preset: Some(Preset::Balanced),
             fps: 60,
+            auto_fps: false,
+            max_size: Some(1920),
             mbps: 8,
             codec: VideoCodec::H264,
             fps_choices: vec![30, 60, 90, 120],
@@ -377,6 +383,8 @@ pub enum QualityEdit {
     Look(Look),
     Preset(Preset),
     Fps(u32),
+    AutoFps,
+    MaxSize(Option<u32>),
     Mbps(u32),
     Codec(VideoCodec),
     Camera(CameraQuality),
@@ -485,6 +493,8 @@ pub struct StageModel {
     pub aspect: f64,
     /// Clockwise turn the view adds to the picture (0 / 90 / 180 / 270).
     pub turn: u16,
+    /// The picture is a virtual display that takes the view's size.
+    pub flexible: bool,
     /// Sample data: the status says so.
     pub sample: bool,
 }

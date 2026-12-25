@@ -18,6 +18,7 @@ use super::geometry::{Gesture, GestureKind, VideoGeometry};
 use super::policy::{unwanted_action, Finger, KeyframeThrottle, LinkMonitor, RateControl, StartGate, UnwantedAction};
 use crate::embed::adapt::{Adapt, Step};
 use super::recorder::{Recorder, Spec, Unit};
+use crate::scrcpy_ui::mirror_prefs;
 use crate::scrcpy_ui::prefs::{self, CameraQuality, CameraView};
 use crate::state::Changes;
 use crate::ui::Ctx;
@@ -505,13 +506,15 @@ impl WirelessVideo {
     /// What the in-app mirror asks the phone for with the current settings.
     pub fn mirror_quality(&self) -> super::MirrorQuality {
         let st = self.ctx.settings.borrow();
-        super::mirror_quality(
+        let mut q = super::mirror_quality(
             prefs::preset_from_key(&st.mirror_preset),
             st.mirror_bit_rate_mbps,
-            st.mirror_fps,
+            mirror_prefs::basic_fps(&st),
             !self.over_wifi(),
             self.link_limit(),
-        )
+        );
+        q.max_edge = mirror_prefs::basic_edge(&st, q.max_edge);
+        q
     }
 
     /// The upright picture size, e.g. "1600×720", once a picture arrived.
@@ -751,12 +754,14 @@ impl WirelessVideo {
     /// What the saved settings ask of the phone's screen over this link.
     fn wanted_mirror(&self) -> WirelessMirrorConfig {
         let st = self.ctx.settings.borrow();
-        super::mirror_config(
+        let mut c = super::mirror_config(
             prefs::preset_from_key(&st.mirror_preset),
             st.mirror_bit_rate_mbps,
-            st.mirror_fps,
+            mirror_prefs::basic_fps(&st),
             !self.over_wifi(),
-        )
+        );
+        c.max_edge = mirror_prefs::basic_edge(&st, c.max_edge);
+        c
     }
 
     /// The saved settings changed: the mirror starts again when that asks for another stream (a

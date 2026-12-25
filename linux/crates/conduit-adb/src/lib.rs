@@ -37,6 +37,7 @@
 mod adb;
 mod devices;
 mod error;
+mod held;
 mod mirror_server;
 mod mouse_helper;
 mod path;

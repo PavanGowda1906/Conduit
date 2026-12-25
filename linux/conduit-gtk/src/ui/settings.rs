@@ -22,7 +22,7 @@ use crate::design::widgets::controls::pixel_switch;
 use crate::design::widgets::lens::SegmentedControl;
 use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
-use crate::scrcpy_ui::{pcmode, prefs};
+use crate::scrcpy_ui::{mirror_prefs, pcmode, prefs};
 use crate::session;
 use crate::state::{route_badge, state_label, Changes, PairingActivity, SecretLocation, StateData};
 use crate::ui::{pairing, Ctx};
@@ -39,6 +39,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
+
+pub(crate) mod phone_setup;
 
 pub(crate) const MODES: [TransportMode; 3] = [TransportMode::Auto, TransportMode::UsbOnly, TransportMode::WifiOnly];
 pub(crate) const MODE_LABELS: [&str; 3] = ["Auto", "USB Only", "Wi-Fi Only"];
@@ -62,6 +64,7 @@ pub const INDEX: &[Entry] = &[
     entry("Device pairing & wireless", "auto_switch_phone", "Switch Automatically", "nearby other phone"),
     entry("Device pairing & wireless", "connection", "Connection Mode", "usb cable wi-fi wifi automatic transport route"),
     entry("Device pairing & wireless", "link_facts", "Link & Encryption", "keys pairing keyring latency address wi-fi wifi android version model"),
+    entry("Set up your phone", "phone_setup", "Set Up the Phone", "permissions grant automatic accessibility notification access"),
     entry("Control this computer", "remote", "Control this computer from the phone", "remote touchpad keyboard mouse input allow"),
     entry("Wireless scrcpy", "wireless", "Wireless scrcpy", "adb arm disarm bridge wi-fi wifi"),
     entry("Wireless scrcpy", "idle_disarm", "Idle Auto-Disarm", "timer turn off unused bridge"),
@@ -103,8 +106,8 @@ pub const INDEX: &[Entry] = &[
 ];
 
 /// Ids that stand for more than one row ([`show_category`] also takes any row's id).
-pub const PANELS: [&str; 15] = [
-    "phone", "connection", "wireless", "firewall", "permissions", "computer", "remote", "alerts", "appearance", "font", "keyboard",
+pub const PANELS: [&str; 16] = [
+    "phone", "phone_setup", "connection", "wireless", "firewall", "permissions", "computer", "remote", "alerts", "appearance", "font", "keyboard",
     "mirroring", "pcmode", "tools", "about",
 ];
 
@@ -360,6 +363,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     };
     for (id, w) in [
         ("", pairing_group(ctx)),
+        ("phone_setup", phone_setup::group(ctx)),
         ("remote", remote_group(ctx)),
         ("wireless", wireless_group(ctx)),
         ("appearance", crate::theme::studio::card(ctx, &crate::theme::install(ctx))),
@@ -1881,7 +1885,8 @@ pub(crate) fn screen_off_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
 /// What the picture is asked for and where it is shown; `note` says what that really gives.
 pub(crate) fn mirror_rows(ctx: &Ctx, list: &gtk::ListBox, note: gtk::Label) {
     let preset = choice_row("mirror_quality", sym::MIRROR, "Mirror Quality", "", &Preset::USER_CHOICES.map(Preset::title));
-    let fps_labels: Vec<String> = prefs::FPS_CHOICES.iter().map(|f| format!("{f} fps")).collect();
+    let mut fps_labels = vec![mirror_prefs::AUTO_FPS.to_owned()];
+    fps_labels.extend(prefs::FPS_CHOICES.iter().map(|f| format!("{f} fps")));
     let fps = choice_row("mirror_fps", sym::SPEED, "Frame Rate", "", &refs(&fps_labels));
     let rate = choice_row("mirror_bit_rate", sym::BOLT, "Bit Rate", "", &[]);
     let view = segment_row("mirror_view", sym::SCREEN, "Show the Mirror In", "", &VIEWS);
@@ -1898,13 +1903,16 @@ pub(crate) fn mirror_rows(ctx: &Ctx, list: &gtk::ListBox, note: gtk::Label) {
                 s.mirror_preset = prefs::preset_key(p).to_owned();
                 s.mirror_bit_rate_mbps = mbps;
                 s.mirror_fps = fps;
+                mirror_prefs::forget_own(&mut s.extra);
             });
         }
     });
     fps.on_change(ctx, |ctx, i| {
-        if let Some(f) = prefs::FPS_CHOICES.get(i).copied() {
-            ctx.update_settings(move |s| s.mirror_fps = f);
-        }
+        let picked = i.checked_sub(1).and_then(|i| prefs::FPS_CHOICES.get(i)).copied();
+        ctx.update_settings(move |s| {
+            mirror_prefs::write_auto_fps(&mut s.extra, picked.is_none());
+            s.mirror_fps = picked.unwrap_or(s.mirror_fps);
+        });
     });
     {
         let rates = Rc::clone(&rates);
@@ -1927,7 +1935,8 @@ pub(crate) fn mirror_rows(ctx: &Ctx, list: &gtk::ListBox, note: gtk::Label) {
         let picked = prefs::preset_from_key(&s.mirror_preset);
         preset.set(Preset::USER_CHOICES.iter().position(|p| *p == picked).unwrap_or(1));
         let f = prefs::nearest_fps(s.mirror_fps);
-        fps.set(prefs::FPS_CHOICES.iter().position(|x| *x == f).unwrap_or(1));
+        let at = prefs::FPS_CHOICES.iter().position(|x| *x == f).unwrap_or(1) + 1;
+        fps.set(if mirror_prefs::auto_fps(&s.extra) { 0 } else { at });
         let choices = bit_rate_choices(s.mirror_bit_rate_mbps);
         if *rates.borrow() != choices {
             let labels: Vec<String> = choices.iter().map(|m| format!("{m} Mbit/s")).collect();
@@ -1940,10 +1949,13 @@ pub(crate) fn mirror_rows(ctx: &Ctx, list: &gtk::ListBox, note: gtk::Label) {
             Some(v) => v.mirror_quality(),
             None => {
                 let usb = !matches!(d.session.route, conduit_ffi::ActiveRoute::Wifi { .. });
-                wireless_video::mirror_quality(picked, s.mirror_bit_rate_mbps, s.mirror_fps, usb, None)
+                let fps = mirror_prefs::basic_fps(&s);
+                let mut q = wireless_video::mirror_quality(picked, s.mirror_bit_rate_mbps, fps, usb, None);
+                q.max_edge = mirror_prefs::basic_edge(&s, q.max_edge);
+                q
             }
         };
-        note.set_text(&quality_note(&q, s.mirror_fps, s.mirror_bit_rate_mbps));
+        note.set_text(&quality_note(&q, mirror_prefs::basic_fps(&s), s.mirror_bit_rate_mbps));
     });
 }
 

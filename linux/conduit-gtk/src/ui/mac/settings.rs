@@ -119,7 +119,7 @@ impl Group {
             return Group::ALL.into_iter().find(|g| g.title() == e.place);
         }
         Some(match id {
-            "hero" | "idle_disarm" => Group::Connection,
+            "hero" | "idle_disarm" | "phone_setup" => Group::Connection,
             "font" => Group::Look,
             "keyboard" => Group::Shortcuts,
             "alerts" => Group::Notifications,
@@ -531,8 +531,9 @@ mod tests {
         for id in PANELS.into_iter().chain(OLD.iter().map(|e| e.id)) {
             assert!(Group::of(id).is_some(), "{id}");
         }
-        // The interface font is gone (the new look has one); Idle Auto-Disarm is on the Mirror page only.
-        for e in OLD.iter().filter(|e| !["font", "idle_disarm"].contains(&e.id)) {
+        // The interface font is gone (the new look has one); Idle Auto-Disarm is on the Mirror page only, and
+        // that look has no "Set up your phone".
+        for e in OLD.iter().filter(|e| !["font", "idle_disarm", "phone_setup"].contains(&e.id)) {
             assert!(INDEX.iter().any(|n| n.id == e.id), "{} is missing", e.id);
         }
         assert_eq!(Group::of("nothing"), None);

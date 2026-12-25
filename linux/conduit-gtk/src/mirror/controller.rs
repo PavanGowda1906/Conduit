@@ -17,6 +17,7 @@
 
 use super::input_map::{Scroll, Touch};
 use super::model::*;
+use super::panel::Panel;
 use crate::embed::adapt::{Adapt, Step};
 use crate::embed::meter::Reading;
 use crate::embed::{Cause, Ended, Session, SessionOptions, State};
@@ -26,7 +27,10 @@ use crate::scrcpy_ui::{camera::pick_named, Listeners, StreamRoute};
 use crate::wireless_video::recorder::{Recorder, Sound, Spec};
 use conduit_mirror::keys::keycode;
 use conduit_mirror::{ControlMessage, KeyAction};
+use conduit_adb::Serial;
 use conduit_scrcpy::config::RecordFormat;
+use conduit_scrcpy::panel::Outcome;
+use conduit_scrcpy::pcmode_session::LocalFuture;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
@@ -35,7 +39,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const fn ms(app: u64, test: u64) -> Duration {
+pub(super) const fn ms(app: u64, test: u64) -> Duration {
     Duration::from_millis(if cfg!(test) { test } else { app })
 }
 
@@ -156,6 +160,25 @@ pub trait Env {
     /// Fills in what comes from the settings: quality, connection, webcam, options, aspect.
     fn decorate(&self, m: &mut StageModel);
     fn notice(&self, text: &str);
+
+    // The phone's own panel, for `panel.rs`.
+
+    /// The glass is dark on Conduit's account, or no longer. Kept across a crash.
+    fn remember_dark(&self, _dark: bool) {}
+    /// The phone, when an earlier view left it dark and it is in reach.
+    fn left_dark(&self) -> Option<Serial> {
+        None
+    }
+    /// Lights the glass, or wakes a sleeping phone if `wake`. False: it did not happen.
+    fn light(&self, _phone: Serial, _wake: bool) -> LocalFuture<'static, bool> {
+        Box::pin(async { true })
+    }
+    fn panel_changed(&self, _off: bool) {}
+    fn panel_outcome(&self, _o: Outcome) {}
+    /// Turns on a screen that was powered off by command, which the view can't do. False: it was not.
+    fn power_on_by_command(&self, _panel_off: bool) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -215,8 +238,6 @@ struct Inner {
     popped_out: bool,
     full_screen: bool,
     game: bool,
-    screen_off: bool,
-    was_live: bool,
 }
 
 type WindowControl = Rc<dyn Fn(Control)>;
@@ -227,6 +248,7 @@ pub struct Controller {
     env: Rc<dyn Env>,
     tunnel: Rc<dyn Tunnel>,
     session: Rc<Session>,
+    panel: Rc<Panel>,
     inner: RefCell<Inner>,
     take: RefCell<Option<Take>>,
     take_busy: Cell<bool>,
@@ -260,7 +282,7 @@ fn lighter(mut o: SessionOptions, level: u8) -> SessionOptions {
     o
 }
 
-fn after(delay: Duration, f: impl FnOnce() + 'static) {
+pub(super) fn after(delay: Duration, f: impl FnOnce() + 'static) {
     glib::spawn_future_local(async move {
         glib::timeout_future(delay).await;
         f();
@@ -270,8 +292,10 @@ fn after(delay: Duration, f: impl FnOnce() + 'static) {
 impl Controller {
     /// The caller runs [`Self::follow`] after changes of `env` and `tunnel`.
     pub fn new(env: Rc<dyn Env>, tunnel: Rc<dyn Tunnel>, session: Rc<Session>) -> Rc<Controller> {
+        let panel = Panel::new(Rc::clone(&env), Rc::clone(&session));
         let c = Rc::new_cyclic(|me: &Weak<Controller>| Controller {
             me: me.clone(),
+            panel,
             env,
             tunnel,
             session,
@@ -302,8 +326,6 @@ impl Controller {
                 popped_out: false,
                 full_screen: false,
                 game: false,
-                screen_off: false,
-                was_live: false,
             }),
             take: RefCell::new(None),
             take_busy: Cell::new(false),
@@ -323,7 +345,17 @@ impl Controller {
                 c.follow();
             }
         });
+        let weak = Rc::downgrade(&c);
+        c.panel.connect_changed(move || {
+            if let Some(c) = weak.upgrade() {
+                c.follow();
+            }
+        });
         c
+    }
+
+    pub fn panel(&self) -> &Rc<Panel> {
+        &self.panel
     }
 
     pub fn session(&self) -> &Rc<Session> {
@@ -531,15 +563,17 @@ impl Controller {
             Control::Rotate => {
                 k.send(ControlMessage::Rotate);
             }
-            Control::ScreenOff => {
-                let off = {
-                    let mut i = self.inner.borrow_mut();
-                    i.screen_off = !i.screen_off;
-                    i.screen_off
-                };
-                k.send(ControlMessage::DisplayPower(!off));
-            }
+            Control::ScreenOff => self.switch_panel(),
             _ => {}
+        }
+    }
+
+    /// The panel goes dark, the phone stays unlocked and the picture goes on. A screen that was already
+    /// off by command (before the view began) comes back on the same way.
+    fn switch_panel(&self) {
+        let off = self.panel.is_off();
+        if !self.env.power_on_by_command(off) {
+            self.panel.request(!off);
         }
     }
 
@@ -613,6 +647,7 @@ impl Controller {
             if source == Source::Direct || c.inner.borrow().warming {
                 let new = c.options();
                 c.session.change(|o| {
+                    o.source = new.source;
                     o.max_size = new.max_size;
                     o.max_fps = new.max_fps;
                     o.video_bit_rate = new.video_bit_rate;
@@ -967,14 +1002,10 @@ impl Controller {
                 let mut i = self.inner.borrow_mut();
                 i.held = None;
                 i.lost_since = None;
-                if !std::mem::replace(&mut i.was_live, true) {
-                    i.screen_off = self.session.options().is_some_and(|o| o.screen_off);
-                }
             }
             State::Reconnecting(cause) => {
                 let since = {
                     let mut i = self.inner.borrow_mut();
-                    i.was_live = false;
                     *i.lost_since.get_or_insert_with(Instant::now)
                 };
                 let other = cause == Cause::Lost && self.env.direct().is_none() && self.env.tunnel_up() && self.env.built_in();
@@ -985,11 +1016,8 @@ impl Controller {
                     }
                 }
             }
-            State::Ended(e) => {
-                self.inner.borrow_mut().was_live = false;
-                self.direct_ended(&e);
-            }
-            State::Starting | State::Idle => self.inner.borrow_mut().was_live = false,
+            State::Ended(e) => self.direct_ended(&e),
+            State::Starting | State::Idle => {}
         }
     }
 
@@ -1089,8 +1117,6 @@ impl Controller {
             i.suspended = None;
             i.wait_until = None;
             i.lost_since = None;
-            i.was_live = false;
-            i.screen_off = false;
             i.capture = false;
             i.external_why = None;
             i.turn = 0;
@@ -1536,7 +1562,7 @@ impl Controller {
         let mut m = StageModel {
             mode: i.mode,
             toggles: Toggles {
-                screen_off: i.screen_off,
+                screen_off: self.panel.is_off(),
                 keyboard: i.keyboard && (!basic || self.tunnel.blocked(Control::Keyboard).is_none()),
                 popped_out: i.popped_out,
                 full_screen: i.full_screen,
@@ -1561,6 +1587,7 @@ impl Controller {
         m.recording = self.recording();
         m.caps = self.caps();
         m.phase = phase;
+        m.flexible = self.on(Source::Direct) && self.session.is_flexible();
         self.env.decorate(&mut m);
         if self.on(Source::Direct) && self.inner.borrow().lighter > 0 {
             let o = self.options();

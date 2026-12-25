@@ -19,6 +19,14 @@ use crate::tasks::{snapshot, DisplayWindowingMode, PixelRect};
 
 /// Apps page details sheet and App Windows: `dumpsys package`, sizes, force stop, clear cache.
 pub mod apps;
+mod double_tap;
+pub mod phone_setup;
+mod screen;
+pub use double_tap::{give_back_double_tap, hold_double_tap, home_in_front, read_double_tap};
+pub use screen::{
+    display_power_off, display_power_on_legacy, display_power_reset, light_screen, wake_up,
+    DISPLAY_POWER_TIMEOUT, LIGHT_SCREEN_TIMEOUT,
+};
 
 /// A builder refused a value.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -544,19 +552,6 @@ pub fn screencap_main_display_exec_out() -> Vec<String> {
     vec!["exec-out".into(), "screencap".into(), "-p".into()]
 }
 
-pub fn display_power_off() -> ShellCommand {
-    ShellCommand::words(["cmd", "display", "power-off", "0"])
-}
-
-/// Android 16 replaced `power-on` with `power-reset`.
-pub fn display_power_reset() -> ShellCommand {
-    ShellCommand::words(["cmd", "display", "power-reset", "0"])
-}
-
-pub fn display_power_on_legacy() -> ShellCommand {
-    ShellCommand::words(["cmd", "display", "power-on", "0"])
-}
-
 // MARK: Settings, volume, identity
 
 pub fn get_global(setting: GlobalSetting) -> ShellCommand {
@@ -971,8 +966,6 @@ mod tests {
             insert_global(GlobalSetting::EnableFreeformSupport, 1).map(|c| c.render()),
             Ok("content insert --uri content://settings/global --bind name:s:enable_freeform_support --bind value:s:1".into())
         );
-        assert_eq!(display_power_off().render(), "cmd display power-off 0");
-        assert_eq!(display_power_reset().render(), "cmd display power-reset 0");
         assert_eq!(serial_number().argv(), Some(vec!["getprop", "ro.serialno"]));
         assert!(task_snapshot().render().contains(snapshot::MARKER));
         assert_eq!(task_snapshot().argv(), None);

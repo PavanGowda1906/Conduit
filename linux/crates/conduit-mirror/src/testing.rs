@@ -105,6 +105,8 @@ pub struct FakeConfig {
     pub behaviour: Behaviour,
     /// Conduit's mouse helper can run on this phone.
     pub mouse_helper: bool,
+    /// The server says when it switched the phone's panel, as the real one does.
+    pub reports_panel: bool,
     /// Stamp every picture with [`clock_us`] at the moment it is sent, to measure delays with.
     pub real_stamps: bool,
 }
@@ -127,6 +129,7 @@ impl Default for FakeConfig {
             start_delay: Duration::ZERO,
             behaviour: Behaviour::Normal,
             mouse_helper: true,
+            reports_panel: true,
             real_stamps: false,
         }
     }
@@ -163,13 +166,22 @@ impl State {
 
     /// Lets the `adb shell` that runs the server exit with `status`. No effect when none waits.
     fn exit_server(&self, status: i32) {
+        self.to_server(&status.to_string());
+    }
+
+    /// Lets the server print a line of its log.
+    fn server_says(&self, line: &str) {
+        self.to_server(&format!("say {line}"));
+    }
+
+    fn to_server(&self, order: &str) {
         /// `O_NONBLOCK`: opening fails instead of waiting for a reader.
         const NONBLOCK: i32 = 0o4000;
         use std::io::Write;
         if let Ok(mut f) =
             std::fs::OpenOptions::new().write(true).custom_flags(NONBLOCK).open(self.dir.join("exit"))
         {
-            let _ = writeln!(f, "{status}");
+            let _ = f.write_all(format!("{order}\n").as_bytes());
         }
     }
 }
@@ -240,6 +252,11 @@ impl FakePhone {
     /// The user copies text on the phone.
     pub fn copy_text(&self, text: &str) {
         let _ = self.state.events.send(Event::Clipboard(text.to_owned()));
+    }
+
+    /// scrcpy's server switches the panel by itself, or says so again.
+    pub fn panel_switched(&self, on: bool) {
+        self.state.server_says(&format!("[server] INFO: Device display turned {}", if on { "on" } else { "off" }));
     }
 
     /// The lights of the attached keyboard change: bit 0 Num Lock, bit 1 Caps Lock.
@@ -323,7 +340,7 @@ fn adb_script(dir: &Path, port: u16, serial: &str, config: &FakeConfig) -> Strin
             format!("printf '%s\\n' '{}' >&2; rm -f server; exit {status}", stderr.replace('\'', r"'\''"))
         }
         _ => format!(
-            "{broken}sleep {delay}; exec 3<>exit; echo \"$*\" > params; echo x >> starts; read -r status <&3; rm -f server; exit \"$status\"",
+            "{broken}sleep {delay}; exec 3<>exit; echo \"$*\" > params; echo x >> starts; while read -r status <&3; do case \"$status\" in \"say \"*) echo \"${{status#say }}\" ;; *) break ;; esac; done; rm -f server; exit \"$status\"",
             broken = if config.behaviour == Behaviour::BrokenEncoder {
                 r#"case "$*" in *video_encoder=*) ;; *) (sleep 0.3; for n in 1 2 3; do echo "[server] ERROR: Capture/encoding error: java.lang.IllegalStateException: null" >&2; done) & ;; esac; "#
             } else {
@@ -486,6 +503,10 @@ async fn serve(mut video: TcpStream, listener: &TcpListener, state: &Arc<State>)
                         break;
                     }
                     let _ = state.events.send(Event::Resize(*width, *height));
+                }
+                ControlMessage::DisplayPower(on) if state.config.reports_panel => {
+                    let on = if *on { "on" } else { "off" };
+                    state.server_says(&format!("[server] INFO: Device display turned {on}"));
                 }
                 ControlMessage::SetClipboard { sequence, .. } if *sequence != 0 => {
                     let _ = acks.send(*sequence);

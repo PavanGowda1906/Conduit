@@ -43,6 +43,7 @@
 #![allow(dead_code)]
 
 pub mod adapt;
+mod double_click;
 pub mod game;
 mod gamepad;
 pub(crate) mod host;
@@ -71,7 +72,7 @@ pub use game::{FrontApp, Game};
 #[allow(unused_imports)] // API
 pub use input::{ButtonAction, Input, InputOptions, KeyboardMode};
 #[allow(unused_imports)] // API
-pub use session::{sentence, Cause, Ended, Quality, Session, State, Stats};
+pub use session::{sentence, Cause, Ended, PanelNews, Quality, Session, State, Stats};
 #[allow(unused_imports)] // API
 pub use surface::{Fit, Placement, Surface, SurfaceOptions};
 

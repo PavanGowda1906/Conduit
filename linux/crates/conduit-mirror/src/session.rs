@@ -792,6 +792,8 @@ impl ServerLog {
                 if let Some(info) = VirtualDisplayInfo::parse(&line) {
                     self.display.send_replace(Some(info));
                     self.sink.display(info);
+                } else if let Some(on) = conduit_scrcpy::panel::parse_log_line(&line) {
+                    self.sink.panel(on);
                 } else {
                     self.state.line(&line, stderr);
                 }
