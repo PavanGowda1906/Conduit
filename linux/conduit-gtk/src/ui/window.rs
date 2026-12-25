@@ -442,6 +442,10 @@ pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
         session::set_clipboard_autosync(&c, on);
     });
     let c = ctx.clone();
+    bar.add_command("history", "Recent clips", "What went over the clipboard in the last hour", "clipboard history copy paste clips", move || {
+        crate::ui::recent_clips::present(&c, &crate::features::start(&c).clipboard)
+    });
+    let c = ctx.clone();
     bar.add_command(sym::SETTINGS, "Connection settings", "Mode, Wireless scrcpy and the firewall for QR pairing", "connection firewall wireless scrcpy settings port", move || {
         settings::show_category(&c, "connection")
     });

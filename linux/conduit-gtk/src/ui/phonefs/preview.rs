@@ -87,7 +87,7 @@ pub(crate) async fn read_preview(client: Arc<ConduitClient>, item: FileItem) -> 
         let text = String::from_utf8_lossy(&bytes[..end]).replace('\0', " ");
         return Ok(Preview::Text(text, more));
     }
-    tokio::task::spawn_blocking(move || decode(&bytes))
+    tokio::task::spawn_blocking(move || decode(&bytes, MAX_EDGE))
         .await
         .ok()
         .flatten()
@@ -95,11 +95,11 @@ pub(crate) async fn read_preview(client: Arc<ConduitClient>, item: FileItem) -> 
         .ok_or_else(|| "This picture's format can't be shown here".to_owned())
 }
 
-/// Upright (as the camera was held) and no larger than [`MAX_EDGE`].
-fn decode(bytes: &[u8]) -> Option<gdk::Texture> {
+/// Upright (as the camera was held) and no larger than `max`.
+pub fn decode(bytes: &[u8], max: i32) -> Option<gdk::Texture> {
     let loader = gdk_pixbuf::PixbufLoader::new();
-    loader.connect_size_prepared(|l, w, h| {
-        let (fit_w, fit_h) = fit(w, h, MAX_EDGE);
+    loader.connect_size_prepared(move |l, w, h| {
+        let (fit_w, fit_h) = fit(w, h, max);
         if (fit_w, fit_h) != (w, h) {
             l.set_size(fit_w, fit_h);
         }
@@ -164,8 +164,8 @@ mod tests {
         let src = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, 6, 4).expect("pixbuf");
         src.fill(0x3366_99ff);
         let png = src.save_to_bufferv("png", &[]).expect("png");
-        let t = decode(&png).expect("a picture");
+        let t = decode(&png, MAX_EDGE).expect("a picture");
         assert_eq!((t.width(), t.height()), (6, 4));
-        assert!(decode(b"not a picture").is_none());
+        assert!(decode(b"not a picture", MAX_EDGE).is_none());
     }
 }

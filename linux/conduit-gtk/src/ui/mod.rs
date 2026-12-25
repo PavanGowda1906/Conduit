@@ -16,6 +16,7 @@ pub mod pairing;
 pub mod pcmode;
 pub(crate) mod phonefs;
 pub mod phones;
+pub mod recent_clips;
 pub mod settings;
 pub mod settings_window;
 pub mod widgets;

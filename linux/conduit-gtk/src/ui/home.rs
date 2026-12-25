@@ -498,6 +498,7 @@ struct Home {
     c_clip: HomeCard,
     clip_push: gtk::Button,
     clip_pull: gtk::Button,
+    clip_recent: gtk::Button,
     c_store: HomeCard,
     store_open: gtk::Button,
     store_browse: gtk::Button,
@@ -630,7 +631,10 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     };
     let clip_push = pixel::round_button("arrow_upward", 18, "Push: send this computer's clipboard to the phone");
     let clip_pull = pixel::round_button("arrow_downward", 18, "Pull: copy the phone's clipboard to this computer");
-    let c_clip = HomeCard::new(sym::CLIPBOARD, "Clipboard", &pair(&clip_push, &clip_pull));
+    let clip_recent = pixel::round_button("history", 18, "Recent Clips: what went over the clipboard in the last hour");
+    let clip_buttons = pair(&clip_push, &clip_pull);
+    clip_buttons.append(&clip_recent);
+    let c_clip = HomeCard::new(sym::CLIPBOARD, "Clipboard", &clip_buttons);
     let store_open = pixel::round_button("open_in_new", 18, "Open the mounted phone storage in the file manager");
     let store_browse = pixel::round_button(sym::FILES, 18, "Browse the phone's files");
     let c_store = HomeCard::new("storage", "Storage", &pair(&store_open, &store_browse));
@@ -725,6 +729,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         c_clip,
         clip_push,
         clip_pull,
+        clip_recent,
         c_store,
         store_open,
         store_browse,
@@ -833,6 +838,7 @@ impl Home {
 
         go(&self.clip_push, |h| h.f.clipboard.push_to_phone());
         go(&self.clip_pull, |h| h.f.clipboard.pull_from_phone());
+        go(&self.clip_recent, |h| crate::ui::recent_clips::present(&h.ctx, &h.f.clipboard));
         go(&self.store_browse, |h| h.ctx.navigate(Section::Files));
         go(&self.store_open, |h| {
             if let Some(at) = h.f.mount.mountpoint() {
