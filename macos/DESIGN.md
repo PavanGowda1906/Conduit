@@ -108,7 +108,7 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
   - The quick controls and the player's buttons are above the nav pill without scrolling, down to the minimum window.
 - **Now Playing (`NowPlayingCard`):**
   - The picture fills the card: sharp at the right (or top), easing into its own soft copy. Text is white over a black fade that lies behind the text block itself, at full strength from the title's first line. Its strength follows the brightest place text may cross (`textLuminance`, `TextScrim`: at least 4.5:1).
-  - Previous and next are dimmed in place when the app does not offer them, so play never jumps. Everything else (`PlayerSlots`) shows only when offered: 10 s back / forward, heart or thumbs, the app's own buttons with the app's own icons in our ink, speed, volume at the top right.
+  - Previous and next are dimmed in place when the app does not offer them, so play never jumps. Everything else (`PlayerSlots`) shows only when offered: 10 s back / forward, the app's own buttons with the app's own icons in our ink (a heart or thumbs from us only when it has none), speed, volume at the top right.
   - Tall: the app's own two buttons stand around previous / play / next, always as a pair so play stays in the middle; the rest is a second line, and a "more" menu from the seventh on. Wide: one line.
   - An own button without a usable icon shows its label, or its first letter where space is short.
   - Clicks show at once and are taken back if the phone does not follow within `2s`.

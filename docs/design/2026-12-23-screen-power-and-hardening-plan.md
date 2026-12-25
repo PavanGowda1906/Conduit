@@ -269,7 +269,8 @@ Repeat, Radio), each with a name and an icon; `getRatingType()` 0, so Like is an
   an older phone app answers 404 and the Mac shows the plain card. The byte layout is in the header of `conduit-protocol/src/player.rs`.
 - **What it holds**: whether the position moves on, position, duration, speed, can seek, can set speed, rating kind and rating, volume
   and its maximum, a number for the picture, and up to 6 of the app's own buttons {id, label, icon number}.
-- **Rating** goes by `getRatingType()` alone: SimpMusic sets the "can rate" bit with type 0. **10 s back / forward** is a seek from the
+- **Rating** goes by `getRatingType()` alone: SimpMusic sets the "can rate" bit with type 0. An app with buttons of its own gets none from us:
+  YouTube Music has Like and Dislike there, takes thumbs as well, and reports "disliked" for a song nobody rated. **10 s back / forward** is a seek from the
   Mac, not rewind / fast-forward, which every app treats differently.
 - **`player.command`**: seek, own button, rating, speed, volume. Refused (409) when another app plays by now, so a late click never lands
   in the wrong app. A button's id is looked up in the app's live list at the click.

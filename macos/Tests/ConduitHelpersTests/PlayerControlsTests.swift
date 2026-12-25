@@ -178,6 +178,16 @@ struct PlayerSlotsTests {
         #expect(thumbs.row == [.back, .forward])
     }
 
+    // YouTube Music has Like and Dislike of its own, takes a rating as well, and reports "disliked" for a song nobody rated.
+    @Test("an app with its own buttons gets no second like and dislike", arguments: [PlayerState.RatingKind.thumbs, .heart])
+    func ownButtonsReplaceTheRating(kind: PlayerState.RatingKind) {
+        let app = state { $0.ratingKind = kind; $0.rating = .down; $0.buttons = buttons(4) }
+        #expect(PlayerSlots(state: app, isTall: false).row == [.back, .forward] + buttons(4).map { .own($0) })
+        let tall = PlayerSlots(state: app, isTall: true)
+        #expect([tall.left, tall.right] == buttons(4).prefix(2).map { .own($0) })
+        #expect(tall.row == [.back, .forward] + buttons(4).dropFirst(2).map { .own($0) })
+    }
+
     @Test("one lone button does not leave the big ones off centre")
     func tallHeart() {
         let slots = PlayerSlots(state: state { $0.ratingKind = .heart }, isTall: true)
@@ -188,22 +198,24 @@ struct PlayerSlotsTests {
 
     @Test("what does not fit in the tall card goes into a menu, nothing is lost")
     func overflow() {
-        let full = state { $0.ratingKind = .thumbs; $0.buttons = buttons(6); $0.canSetSpeed = true }
+        let full = state { $0.buttons = buttons(6); $0.canSetSpeed = true }
         let slots = PlayerSlots(state: full, isTall: true)
         #expect(slots.row.count + (slots.menu.isEmpty ? 0 : 1) <= PlayerSlots.tallRowCapacity)
         let all = [slots.left, slots.right].compactMap { $0 } + slots.row + slots.menu
-        #expect(all.count == 11)
-        #expect(Set(all).count == 11)
+        #expect(all.count == 9)
+        #expect(Set(all).count == 9)
         #expect(slots.menu.count != 1)
     }
 
     @Test("the wide card has room for everything in one line")
     func wide() {
-        let slots = PlayerSlots(state: state { $0.ratingKind = .heart; $0.buttons = buttons(6); $0.canSetSpeed = true }, isTall: false)
+        let slots = PlayerSlots(state: state { $0.buttons = buttons(6); $0.canSetSpeed = true }, isTall: false)
         #expect(slots.left == nil)
         #expect(slots.right == nil)
         #expect(slots.menu == [])
-        #expect(slots.row == [.back, .forward, .heart] + buttons(6).map { .own($0) } + [.speed])
+        #expect(slots.row == [.back, .forward] + buttons(6).map { .own($0) } + [.speed])
+        let rated = PlayerSlots(state: state { $0.ratingKind = .thumbs; $0.canSetSpeed = true }, isTall: false)
+        #expect(rated.row == [.back, .forward, .thumbUp, .thumbDown, .speed])
     }
 
     @Test("a toggled button stays the same button, and no two share an identity")

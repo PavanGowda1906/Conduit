@@ -245,11 +245,17 @@ public struct PlayerSlots: Equatable, Sendable {
         }
         let skips: [Item] = state.canSeek ? [.back, .forward] : []
         let speed: [Item] = state.canSetSpeed ? [.speed] : []
-        var own: [Item] = state.buttons.map { .own($0) }
-        switch state.ratingKind {
-        case .none: break
-        case .heart: own.insert(.heart, at: 0)
-        case .thumbs: own.insert(contentsOf: [.thumbUp, .thumbDown], at: 0)
+        // An app with buttons of its own has like among them if it wants one, and the phone's card shows
+        // no other. Ours beside them would be a second pair.
+        let own: [Item]
+        if !state.buttons.isEmpty {
+            own = state.buttons.map { .own($0) }
+        } else {
+            switch state.ratingKind {
+            case .none: own = []
+            case .heart: own = [.heart]
+            case .thumbs: own = [.thumbUp, .thumbDown]
+            }
         }
         guard isTall else {
             self.init(left: nil, right: nil, row: skips + own + speed, menu: [])
