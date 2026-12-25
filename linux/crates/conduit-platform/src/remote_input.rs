@@ -121,6 +121,9 @@ pub enum InputAction {
     /// `code` is a Linux evdev key code; `mods` ([`mods`]) are held around it.
     Key { code: u16, press: Press, mods: u8 },
     Text(String),
+    /// Release everything that is held down. Only for the desktop's own remote control: whoever uses an
+    /// [`Injector`] keeps the [`Held`] itself.
+    LetGo,
 }
 
 impl std::fmt::Debug for InputAction {
@@ -132,6 +135,7 @@ impl std::fmt::Debug for InputAction {
             Self::Scroll { .. } => f.write_str("Scroll"),
             Self::Key { press, .. } => write!(f, "Key(<redacted>, {press:?})"),
             Self::Text(t) => write!(f, "Text(<{} bytes>)", t.len()),
+            Self::LetGo => f.write_str("LetGo"),
         }
     }
 }
@@ -884,6 +888,7 @@ impl Injector for WaylandVirtual {
                 }
             }
             InputAction::Text(t) => self.type_text(t),
+            InputAction::LetGo => Ok(()),
         }
     }
 }
@@ -1092,6 +1097,7 @@ impl Injector for Uinput {
                     }
                 }
             }
+            InputAction::LetGo => Ok(()),
             InputAction::Text(t) => {
                 for c in t.chars() {
                     if let Some((code, shift)) = us_key_for(c) {
@@ -1211,6 +1217,7 @@ impl Injector for Ydotool {
             }
             // `--file -` reads the text from stdin, so it never shows up in a process list.
             InputAction::Text(t) => self.run(["type", "--file", "-"], Some(t.as_bytes())),
+            InputAction::LetGo => Ok(()),
         }
     }
 }

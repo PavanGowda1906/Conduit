@@ -266,12 +266,14 @@ impl Hands {
         match action {
             InputAction::Button { button, press: Press::Up } => self.held.has(Pressed::Button(*button)),
             InputAction::Key { code, press: Press::Up, .. } => self.held.has(Pressed::Key(*code)),
+            InputAction::LetGo => true,
             _ => false,
         }
     }
 
     async fn apply(&mut self, action: &InputAction) -> Result<(), InjectError> {
         match action {
+            InputAction::LetGo => {}
             InputAction::Key { .. } | InputAction::Text(_) if !self.caps.keyboard => return Err(InjectError::Unsupported("the keyboard")),
             InputAction::Key { .. } | InputAction::Text(_) => {}
             _ if !self.caps.pointer => return Err(InjectError::Unsupported("the touchpad")),
@@ -294,6 +296,10 @@ impl Hands {
                 self.tell("NotifyPointerAxis", &(session, none, dx * 15.0, dy * 15.0)).await
             }
             InputAction::Button { button, press } => self.press(Pressed::Button(*button), *press).await,
+            InputAction::LetGo => {
+                self.let_go().await;
+                Ok(())
+            }
             InputAction::Key { code, press: Press::Tap, mods } => {
                 let around = mod_keys(mods & !self.held.mods());
                 for k in &around {

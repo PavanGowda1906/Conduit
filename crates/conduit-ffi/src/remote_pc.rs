@@ -62,12 +62,14 @@ impl ConduitClient {
     /// Delivers Remote PC pushes in arrival order on a runtime thread for as long as the
     /// subscription lives. The subscription survives reconnects (it reads the transport's push
     /// bus, which outlives sessions).
+    ///
+    /// `None` where some were dropped: one of them may have let a key or button go, so whatever is held
+    /// down has to be released.
     pub fn subscribe_remote_pc(
         &self,
-        on_event: impl Fn(RemotePcEvent) + Send + Sync + 'static,
+        on_event: impl Fn(Option<RemotePcEvent>) + Send + Sync + 'static,
     ) -> RemotePcSubscription {
-        // Input that is late enough to be dropped is stale anyway; carry on with the newest.
-        RemotePcSubscription { task: self.remote_pc_feed(move |ev| ev.into_iter().for_each(&on_event)) }
+        RemotePcSubscription { task: self.remote_pc_feed(on_event) }
     }
 
     /// Calls `on_event` for each message, and with `None` where some were dropped.

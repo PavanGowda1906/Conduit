@@ -246,6 +246,10 @@ async fn everything_held_is_let_go() {
             ends.lock.send(()).unwrap();
             arrived(&w, 2).await;
             assert_eq!(input(&w), ["button 0x110 0", "key 42 0"], "the last one first");
+            // Some of what the phone said got lost: a key may be one of them.
+            ends.phone.send(vec![key(32, Press::Down), InputAction::LetGo]).unwrap();
+            arrived(&w, 2).await;
+            assert_eq!(input(&w), ["key 32 1", "key 32 0"]);
             ends.phone.send(vec![key(31, Press::Down)]).unwrap();
             arrived(&w, 1).await;
             // Stop, a lost phone, or the app ends.

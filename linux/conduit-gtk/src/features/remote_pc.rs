@@ -228,6 +228,8 @@ enum FromWorker {
     Probed(Probe),
     /// With the hub's generation: what the previous phone sent last is dropped.
     Event(u64, RemotePcEvent),
+    /// Some messages of the phone were dropped, perhaps the one that lets a key go.
+    Missed(u64),
     /// The backend failed mid-use; it is reopened on the next probe.
     InputFailed,
     /// With the view's number: what an earlier one still says (but its token) is dropped.
@@ -379,6 +381,11 @@ impl RemotePc {
                             this.on_event(ev);
                         }
                     }
+                    FromWorker::Missed(generation) => {
+                        if generation == this.ctx.hub.generation() {
+                            this.let_go();
+                        }
+                    }
                     // Each token is good for one use, so the newest one counts, also from a view that just ended.
                     FromWorker::View(_, view::Event::Token(token)) => this.keep_token(view::KEY_SCREEN_TOKEN, token),
                     FromWorker::Control(_, control::Event::Token(token)) => this.keep_token(control::KEY_CONTROL_TOKEN, token),
@@ -448,7 +455,7 @@ impl RemotePc {
         let Some(client) = self.ctx.hub.client() else { return };
         let (tx, generation) = (self.tx_back.clone(), self.ctx.hub.generation());
         let sub = client.subscribe_remote_pc(move |ev| {
-            let _ = tx.try_send(FromWorker::Event(generation, ev));
+            let _ = tx.try_send(ev.map_or(FromWorker::Missed(generation), |ev| FromWorker::Event(generation, ev)));
         });
         *self.sub.borrow_mut() = Some(sub);
     }
@@ -604,13 +611,26 @@ impl RemotePc {
         self.stop_view();
         if self.controlling.replace(false) {
             self.close_control();
-            // The desktop's way needs no thread; asking for one here would start it.
-            if let Some(tx) = &*self.injector.borrow() {
-                let _ = tx.send(ToInjector::LetGo(mpsc::channel().0));
-            }
+            self.let_go_own();
             log::info!("remote pc: control ended");
             self.observers.notify();
         }
+    }
+
+    /// Releases what the phone holds down on Conduit's own devices.
+    fn let_go_own(&self) {
+        // The desktop's way needs no thread; asking for one here would start it.
+        if let Some(tx) = &*self.injector.borrow() {
+            let _ = tx.send(ToInjector::LetGo(mpsc::channel().0));
+        }
+    }
+
+    /// Releases everything the phone holds down; control goes on.
+    fn let_go(&self) {
+        if let Some(desktop) = self.control.borrow().as_ref().map(control::Running::input) {
+            let _ = desktop.send(vec![InputAction::LetGo]);
+        }
+        self.let_go_own();
     }
 
     fn begin_control(&self) {

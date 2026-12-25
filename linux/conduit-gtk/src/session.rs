@@ -661,7 +661,13 @@ fn leave_active(ctx: &Ctx) {
 
 /// Settings that belong to a phone although they are kept with everyone's: each phone gets its
 /// own back when it becomes the active one.
-const PHONE_KEYS: [&str; 3] = [crate::ui::apps::KEY_PINNED, crate::ui::apps::KEY_RECENT, crate::scrcpy_ui::prefs::KEY_PHONE_ASPECT];
+const PHONE_KEYS: [&str; 4] = [
+    crate::ui::apps::KEY_PINNED,
+    crate::ui::apps::KEY_RECENT,
+    crate::scrcpy_ui::prefs::KEY_PHONE_ASPECT,
+    // A yes to one phone is no yes to the next.
+    crate::features::remote_pc::KEY_REMOTE_PC_ALLOW,
+];
 
 /// Makes `to` the active phone in the settings and swaps in what belongs to it.
 fn activate_in_settings(s: &mut Settings, to: &str) {
@@ -1985,6 +1991,23 @@ mod tests {
         assert_eq!(WirelessPrefs::read(&s.extra), armed("SERIALA"));
         activate_in_settings(&mut s, "b");
         assert_eq!(s.extra.get(crate::ui::apps::KEY_PINNED), Some(&serde_json::json!(["two"])));
+    }
+
+    #[test]
+    fn only_the_phone_that_was_allowed_controls_this_computer() {
+        use crate::features::remote_pc::{remote_pc_allowed, write_remote_pc_allowed};
+        let mut s = settings_with(&["a", "b"]);
+        activate_in_settings(&mut s, "a");
+        write_remote_pc_allowed(&mut s.extra, true);
+        activate_in_settings(&mut s, "b");
+        assert!(!remote_pc_allowed(&s.extra));
+        activate_in_settings(&mut s, "a");
+        assert!(remote_pc_allowed(&s.extra), "it was allowed before");
+        // Unpaired: b takes over, and a paired again starts without it.
+        activate_in_settings(&mut s, "b");
+        s.forget_phone("a");
+        activate_in_settings(&mut s, "a");
+        assert!(!remote_pc_allowed(&s.extra));
     }
 
     #[test]
