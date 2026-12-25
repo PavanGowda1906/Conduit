@@ -235,7 +235,7 @@ struct AppsView: View {
             }
             .padding(.horizontal, 16)
             .frame(height: 44)
-            .background(palette.surfaceContainerLow, in: Capsule())
+            .pixelSurface(palette.surfaceContainerLow, in: Capsule())
     }
 
     private func chipCount(for f: Filter) -> String? {
@@ -269,7 +269,7 @@ struct AppsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     @ViewBuilder
@@ -288,7 +288,7 @@ struct AppsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous), tone: .error)
     }
 
     // MARK: - Grid

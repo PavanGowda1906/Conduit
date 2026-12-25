@@ -154,6 +154,7 @@ public struct PixelPillButton: View {
     }
 
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
@@ -197,8 +198,7 @@ public struct PixelPillButton: View {
             .frame(maxWidth: fillWidth ? .infinity : nil)
             .frame(height: height)
             .background {
-                Capsule()
-                    .fill(backgroundColor)
+                PixelSurfaceFill(backgroundColor, in: Capsule(), tone: tone, isControl: isEnabled)
                     .animation(PixelMotion.fastEffects, value: hovering)
             }
             .opacity(isEnabled ? 1.0 : 0.45)
@@ -207,10 +207,18 @@ public struct PixelPillButton: View {
         .onHover { hovering = $0 }
     }
 
+    private var tone: PixelSurfaceTone {
+        switch role {
+        case .primary: return .primary
+        case .tonal, .surface: return .neutral
+        case .destructive: return .error
+        }
+    }
+
     private var backgroundColor: Color {
         switch role {
         case .primary:
-            return hovering && isEnabled ? palette.primary : palette.primaryContainer
+            return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
         case .tonal:
             return hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerHigh
         case .surface:
@@ -235,6 +243,7 @@ public struct PixelPillButton: View {
 /// squircle (on) corner morph, outlined <-> filled icon swap, default-effects tonal fill, haptic tap.
 public struct PixelQuickTile: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
@@ -290,13 +299,21 @@ public struct PixelQuickTile: View {
             .frame(height: 68)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                // Tonal fill animates on effects springs; the clip shape morphs on fast spatial.
-                Rectangle()
-                    .fill(tileBackground)
-                    .animation(PixelMotion.fastEffects, value: hovering)
-                    .animation(PixelMotion.defaultEffects, value: isActive)
-                    .clipShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
-                    .animation(PixelMotion.fastSpatial, value: isActive)
+                if glass == nil {
+                    // Tonal fill animates on effects springs; the clip shape morphs on fast spatial.
+                    Rectangle()
+                        .fill(tileBackground)
+                        .animation(PixelMotion.fastEffects, value: hovering)
+                        .animation(PixelMotion.defaultEffects, value: isActive)
+                        .clipShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
+                        .animation(PixelMotion.fastSpatial, value: isActive)
+                } else {
+                    // Glass takes the shape itself: a clip would cut off its edge.
+                    PixelSurfaceFill(tileBackground, in: RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous),
+                                     tone: isActive ? .primary : .neutral, isControl: isEnabled)
+                        .animation(PixelMotion.fastEffects, value: hovering)
+                        .animation(PixelMotion.fastSpatial, value: isActive)
+                }
             }
             .contentShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
             .opacity(isEnabled ? 1.0 : 0.45)
@@ -307,7 +324,7 @@ public struct PixelQuickTile: View {
 
     private var tileBackground: Color {
         if isActive {
-            return hovering && isEnabled ? palette.primary : palette.primaryContainer
+            return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
         }
         return hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerHigh
     }
@@ -340,6 +357,19 @@ public struct PixelSegmentedGroup<Content: View>: View {
         VStack(spacing: 2) {
             content
         }
+        .modifier(GroupGlass())
+    }
+}
+
+/// One glass behind a whole group; its rows are tints on it.
+private struct GroupGlass: ViewModifier {
+    @Environment(\.pixelGlass) private var glass
+    @Environment(\.pixelSurfacePlace) private var place
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.pixelSurfacePlace, glass == nil ? place : .inside)
+            .background { PixelGlassBacking(shape: RoundedRectangle(cornerRadius: 24, style: .continuous)) }
     }
 }
 
@@ -378,14 +408,14 @@ public struct PixelGroupRow<Content: View>: View {
         content
             .padding(paddingInsets)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                PixelUnevenRoundedRectangle(
+            .pixelSurface(
+                hovering && useHighestOnHover ? hovered : resting,
+                in: PixelUnevenRoundedRectangle(
                     topLeading: topR,
                     bottomLeading: botR,
                     bottomTrailing: botR,
                     topTrailing: topR
                 )
-                .fill(hovering && useHighestOnHover ? hovered : resting)
             )
             .onHover { hovering = $0 }
             .animation(PixelMotion.fastEffects, value: hovering)
@@ -396,6 +426,7 @@ public struct PixelGroupRow<Content: View>: View {
 
 public struct PixelSwitch: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @Binding public var isOn: Bool
     @State private var isPressed = false
@@ -425,7 +456,8 @@ public struct PixelSwitch: View {
                         .frame(width: thumbWidth, height: thumbHeight)
 
                     PixelIcon(isOn ? "check" : "close", size: 14, isFilled: false, weight: .bold)
-                        .foregroundStyle(isOn ? palette.primaryContainer : palette.surfaceContainerHighest)
+                        .foregroundStyle(isOn ? palette.primaryContainer
+                            : glass?.theme.surfaceContainerHighest ?? palette.surfaceContainerHighest)
                 }
                 .padding(.horizontal, isOn ? 4 : 6)
             }
@@ -446,6 +478,7 @@ public struct PixelSwitch: View {
 
 public struct PixelSlider: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
 
     @Binding public var value: Double
@@ -490,9 +523,9 @@ public struct PixelSlider: View {
                     }
                 }
 
-                // Vertical pill handle with gap collar
+                // Vertical pill handle with gap collar (never see-through: it hides the track)
                 Capsule()
-                    .fill(palette.surfaceContainer)
+                    .fill(glass?.theme.surfaceContainer ?? palette.surfaceContainer)
                     .frame(width: 12, height: 28)
                     .position(x: thumbX, y: geo.size.height / 2)
 
@@ -797,7 +830,7 @@ public struct PixelSegmentedButtons<Value: Hashable>: View {
             }
         }
         .padding(4)
-        .background(trackColor ?? palette.surfaceContainer, in: Capsule())
+        .pixelSurface(trackColor ?? palette.surfaceContainer, in: Capsule())
         .fixedSize(horizontal: !fillWidth, vertical: false)
         .animation(PixelMotion.fastSpatial, value: selection)
     }
@@ -807,6 +840,7 @@ public struct PixelSegmentedButtons<Value: Hashable>: View {
 
 public struct PixelFilterChip: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.pixelGlideGroup) private var glide
     @State private var hovering = false
@@ -873,8 +907,7 @@ public struct PixelFilterChip: View {
             .frame(height: 36)
             .background {
                 ZStack {
-                    Capsule()
-                        .fill(restingBackground)
+                    PixelSurfaceFill(restingBackground, in: Capsule(), isControl: isEnabled)
                         .animation(PixelMotion.fastEffects, value: hovering)
                     if isSelected {
                         selectedFill
@@ -891,7 +924,7 @@ public struct PixelFilterChip: View {
 
     @ViewBuilder
     private var selectedFill: some View {
-        let color = hovering && isEnabled ? palette.primary : palette.primaryContainer
+        let color = hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
         if let glide {
             Capsule()
                 .fill(color)
@@ -910,6 +943,7 @@ public struct PixelFilterChip: View {
 
 public struct PixelFAB: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
@@ -938,8 +972,8 @@ public struct PixelFAB: View {
             .padding(.horizontal, title == nil ? 0 : 20)
             .frame(minWidth: 56, minHeight: 56)
             .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(bgColor)
+                PixelSurfaceFill(bgColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                                 tone: tonal ? .neutral : .primary, isControl: isEnabled)
                     .animation(PixelMotion.fastEffects, value: hovering)
             }
             .opacity(isEnabled ? 1.0 : 0.45)
@@ -952,7 +986,7 @@ public struct PixelFAB: View {
         if tonal {
             return hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerHigh
         }
-        return hovering && isEnabled ? palette.primary : palette.primaryContainer
+        return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
     }
 }
 
@@ -981,7 +1015,7 @@ public struct PixelCard<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
+            .pixelSurface(
                 surfaceColor ?? palette.surfaceContainerHigh,
                 in: RoundedRectangle(cornerRadius: radius, style: .continuous)
             )

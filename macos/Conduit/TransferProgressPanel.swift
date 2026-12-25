@@ -267,12 +267,13 @@ final class TransferMonitor: ObservableObject {
 struct TransferActivityView: View {
     @ObservedObject var monitor: TransferMonitor
     @ObservedObject private var theme = PixelThemeStore.shared
+    @ObservedObject private var look = LookStore.shared
     var onClose: () -> Void
 
     private static let maxRows = 4
 
     var body: some View {
-        let palette = theme.currentAppKitPalette
+        let palette = look.panelPalette(theme.currentAppKitPalette)
         let running = monitor.running
         let receipt = running.isEmpty ? monitor.receipt : nil
         VStack(alignment: .leading, spacing: 12) {
@@ -488,6 +489,7 @@ final class TransferPanelState: ObservableObject {
 struct TransferPanelView: View {
     @ObservedObject var monitor: TransferMonitor
     @ObservedObject var state: TransferPanelState
+    @ObservedObject private var theme = PixelThemeStore.shared
     var onClose: () -> Void
     /// `true` while the pointer drags the panel, `false` once on release.
     var onDrag: (Bool) -> Void
@@ -500,6 +502,7 @@ struct TransferPanelView: View {
                 TransferPillView(monitor: monitor, onClose: onClose)
             }
         }
+        .background { PanelGlassTint(theme: theme.currentAppKitPalette) }
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .global)
@@ -513,10 +516,11 @@ struct TransferPanelView: View {
 struct TransferPillView: View {
     @ObservedObject var monitor: TransferMonitor
     @ObservedObject private var theme = PixelThemeStore.shared
+    @ObservedObject private var look = LookStore.shared
     var onClose: () -> Void
 
     var body: some View {
-        let palette = theme.currentAppKitPalette
+        let palette = look.panelPalette(theme.currentAppKitPalette)
         let running = monitor.running
         let receipt = running.isEmpty ? monitor.receipt : nil
         let failed = running.isEmpty && (receipt?.failed ?? monitor.rows.contains { $0.state == .failed })
@@ -687,7 +691,8 @@ final class TransferProgressPanel: NSPanel {
     private let monitor: TransferMonitor
     private let state: TransferPanelState
     private let hosting: SizeReportingHostingView<TransferPanelView>
-    private let background = HoverTrackingEffectView()
+    private let content: HoverTrackingView
+    private let surface: PanelSurface
 
     /// Saved drop spot; `nil` means the default bottom-right corner.
     private var anchor: PanelAnchor?
@@ -715,6 +720,9 @@ final class TransferProgressPanel: NSPanel {
             onClose: { weakMonitor?.close() },
             onDrag: { moving in weakSelf?.drag(moving: moving) }
         ))
+        let content = HoverTrackingView()
+        self.content = content
+        surface = PanelSurface(content: content, cornerRadius: Self.radius, mask: Self.roundedMask(radius: Self.radius))
         PixelFonts.registerIfNeeded()
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 60),
@@ -734,19 +742,15 @@ final class TransferProgressPanel: NSPanel {
         hasShadow = true
         animationBehavior = .utilityWindow
 
-        background.material = .hudWindow
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.maskImage = Self.roundedMask(radius: Self.radius)
-        background.onHover = { [weak self] inside in self?.hoverChanged(inside) }
-        contentView = background
+        content.onHover = { [weak self] inside in self?.hoverChanged(inside) }
+        surface.attach(to: self)
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(hosting)
+        content.addSubview(hosting)
         NSLayoutConstraint.activate([
-            hosting.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: background.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+            hosting.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            hosting.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            hosting.topAnchor.constraint(equalTo: content.topAnchor),
+            hosting.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
         hosting.onSizeChange = { [weak self] in self?.refit() }
         anchor = Self.loadAnchor()
@@ -781,7 +785,7 @@ final class TransferProgressPanel: NSPanel {
             // A hidden window gets no mouseExited: forget the hover so it can't leak into the
             // next batch (the panel would open expanded with the pointer far away).
             collapseTask?.cancel()
-            background.resetHover()
+            content.resetHover()
             hovering = false
             monitor.holdReceipt = false
             if state.expanded { state.expanded = false }
@@ -923,9 +927,9 @@ final class TransferProgressPanel: NSPanel {
     }
 }
 
-/// The panel's glass background; reports the pointer entering and leaving even while Conduit is
-/// not the active app (`.activeAlways`), which SwiftUI's `onHover` does not guarantee.
-final class HoverTrackingEffectView: NSVisualEffectView {
+/// Reports the pointer entering and leaving even while Conduit is not the active app
+/// (`.activeAlways`), which SwiftUI's `onHover` does not guarantee.
+final class HoverTrackingView: NSView {
     var onHover: ((Bool) -> Void)?
     private var area: NSTrackingArea?
 

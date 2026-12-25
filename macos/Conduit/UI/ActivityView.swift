@@ -161,9 +161,9 @@ private struct ActivityEntryView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, isOpen ? 14 : 9)
-        .background(
-            RoundedRectangle(cornerRadius: isOpen ? 20 : 14, style: .continuous)
-                .fill(isOpen ? palette.surfaceContainerHigh : (hovering ? palette.surfaceContainer : palette.surfaceContainerLow))
+        .pixelSurface(
+            isOpen ? palette.surfaceContainerHigh : (hovering ? palette.surfaceContainer : palette.surfaceContainerLow),
+            in: RoundedRectangle(cornerRadius: isOpen ? 20 : 14, style: .continuous)
         )
         .contentShape(Rectangle())
         .onTapGesture(perform: onToggle)

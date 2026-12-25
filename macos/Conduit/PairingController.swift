@@ -14,6 +14,9 @@ final class PairingController: ObservableObject {
     @Published private(set) var lastLanHost: String?
     /// The stored pairing has been read once; until then `isPaired` means nothing.
     @Published private(set) var isMetadataLoaded = false
+    /// Reading it takes so long that macOS must be asking for the login password (a new build's first
+    /// start).
+    @Published private(set) var isWaitingForKeychain = false
     /// Every paired phone, the one in use included.
     @Published private(set) var phones: [PairedPhone] = []
     /// Another phone is being taken into use.
@@ -65,6 +68,13 @@ final class PairingController: ObservableObject {
     }
 
     func refreshMetadata() {
+        if !isMetadataLoaded {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !self.isMetadataLoaded else { return }
+                self.isWaitingForKeychain = true
+            }
+        }
         Task { [weak self] in
             let creds = await Task.detached(priority: .utility) {
                 try? SessionSecretStore.loadCredentials()
@@ -74,6 +84,7 @@ final class PairingController: ObservableObject {
             self.pairedDeviceName = creds?.deviceName
             self.lastLanHost = creds?.lastLanHost
             self.isMetadataLoaded = true
+            if self.isWaitingForKeychain { self.isWaitingForKeychain = false }
             self.reloadPhones()
             self.onChange?()
         }

@@ -78,6 +78,7 @@ struct HomeView: View {
         .sheet(isPresented: $showingSendSheet) {
             SendToPhoneSheet()
                 .environmentObject(env)
+                .modifier(SolidInGlass())
         }
         .onAppear {
             env.fileBrowser.loadStorageSummaryIfStale()
@@ -185,7 +186,8 @@ struct HomeView: View {
 
             Spacer(minLength: 12)
 
-            if !active {
+            // Unknown yet whether a phone is paired: offer neither.
+            if !active, env.pairing.isMetadataLoaded {
                 PixelPillButton(
                     env.pairing.isPairing ? "Pairing…" : "Pair via QR",
                     icon: "qr_code_2",
@@ -486,8 +488,8 @@ struct HomeView: View {
                                 recentAlertRow(item)
                                     .padding(16)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                                    .background(palette.surfaceContainerHigh,
-                                                in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                                    .pixelSurface(palette.surfaceContainerHigh,
+                                                  in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                                     .transition(PixelAlertTransition.card)
                             }
                         }
@@ -657,7 +659,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous), tone: .error)
     }
 
     // MARK: - Helpers
@@ -711,6 +713,10 @@ struct HomeView: View {
         case .active:
             return "Connected"
         case .disconnected:
+            if env.pairing.isWaitingForKeychain {
+                return "macOS is asking for your password: choose Always Allow, so Conduit can read its pairing"
+            }
+            if !env.pairing.isMetadataLoaded { return "Reading this Mac's pairing…" }
             if env.pairing.isPaired, let name = env.pairing.pairedDeviceName {
                 return "Paired with \(name) · Connect over encrypted Wi-Fi or USB"
             }
@@ -804,7 +810,7 @@ private struct HomeCard<Control: View>: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, minHeight: 76, maxHeight: .infinity, alignment: .leading)
-        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .pixelSurface(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private func bar(_ progress: Double) -> some View {
@@ -862,7 +868,7 @@ private struct SettingsGearButton: View {
             PixelIcon("settings", size: 19, isFilled: hovering)
                 .foregroundStyle(palette.onSurface)
                 .frame(width: 36, height: 36)
-                .background(hovering ? palette.surfaceContainerHighest : palette.surfaceContainerHigh, in: Circle())
+                .pixelSurface(hovering ? palette.surfaceContainerHighest : palette.surfaceContainerHigh, in: Circle(), isControl: true)
         }
         .buttonStyle(PixelTactileButtonStyle(focusShape: .capsule))
         .onHover { hovering = $0 }

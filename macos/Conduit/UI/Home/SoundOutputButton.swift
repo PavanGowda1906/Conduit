@@ -28,6 +28,7 @@ struct SoundOutputButton: View {
         .accessibilityValue(isOnMac ? "This Mac" : phoneName)
         .popover(isPresented: $isOpen, arrowEdge: .bottom) {
             SoundOutputPicker(sound: sound, phoneName: phoneName) { isOpen = false }
+                .modifier(SolidInGlass())
         }
     }
 }

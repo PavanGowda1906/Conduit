@@ -49,7 +49,7 @@ struct AlertsView: View {
                 }
                 .padding(.horizontal, 16)
                 .frame(height: 40)
-                .background((solidPalette ?? palette).surfaceContainerHigh, in: Capsule())
+                .pixelSurface((solidPalette ?? palette).surfaceContainerHigh, in: Capsule())
 
                 Spacer()
 
@@ -143,7 +143,7 @@ struct AlertsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
@@ -162,7 +162,7 @@ struct AlertsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     // MARK: - Content

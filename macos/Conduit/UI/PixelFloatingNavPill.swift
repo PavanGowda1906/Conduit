@@ -48,6 +48,7 @@ struct PixelFloatingNavPill: View {
 
 private struct PixelNavDestination: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @State private var hovering = false
 
     let item: WorkspaceView.Section
@@ -94,7 +95,7 @@ private struct PixelNavDestination: View {
                         .padding(.horizontal, 5)
                         .frame(minWidth: 18, minHeight: 18)
                         .background(palette.primary, in: Capsule())
-                        .overlay(Capsule().strokeBorder(palette.surfaceContainerHigh, lineWidth: 1.5))
+                        .overlay(Capsule().strokeBorder(glass?.theme.surfaceContainerHigh ?? palette.surfaceContainerHigh, lineWidth: 1.5))
                         .offset(x: isSelected ? 4 : 2, y: -2)
                         .transition(.scale(scale: 0.2).combined(with: .opacity))
                 }
@@ -135,7 +136,7 @@ struct PixelCompanionStatusPill: View {
     }
 
     private var needsPairing: Bool {
-        state == .disconnected && !env.pairing.isPaired && !env.tunnel.usbAdbAttached
+        state == .disconnected && env.pairing.isMetadataLoaded && !env.pairing.isPaired && !env.tunnel.usbAdbAttached
     }
 
     var body: some View {
@@ -216,15 +217,27 @@ struct PixelCompanionStatusPill: View {
 extension View {
     /// `surfaceContainerHigh` capsule with a 1px `outlineVariant` stroke and soft tonal elevation.
     func pixelFloatingCapsule(palette: PixelPalette) -> some View {
-        background {
+        background { FloatingCapsuleFill(palette: palette) }
+        .overlay {
+            Capsule()
+                .strokeBorder(palette.outlineVariant.opacity(0.28), lineWidth: 1)
+        }
+    }
+}
+
+private struct FloatingCapsuleFill: View {
+    @Environment(\.pixelGlass) private var glass
+    let palette: PixelPalette
+
+    var body: some View {
+        if glass == nil {
             Capsule()
                 .fill(palette.surfaceContainerHigh)
                 .shadow(color: Color.black.opacity(palette.isDark ? 0.36 : 0.14), radius: 16, x: 0, y: 6)
                 .shadow(color: Color.black.opacity(palette.isDark ? 0.20 : 0.06), radius: 2, x: 0, y: 1)
-        }
-        .overlay {
-            Capsule()
-                .strokeBorder(palette.outlineVariant.opacity(0.28), lineWidth: 1)
+        } else {
+            // Glass has its own shadow; one of a see-through fill would show inside it.
+            PixelSurfaceFill(palette.surfaceContainerHigh, in: Capsule())
         }
     }
 }

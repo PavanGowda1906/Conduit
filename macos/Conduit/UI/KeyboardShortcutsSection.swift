@@ -234,7 +234,7 @@ private struct KeyboardShortcutsEditor: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 44)
-        .background(palette.surfaceContainerHigh, in: Capsule())
+        .pixelSurface(palette.surfaceContainerHigh, in: Capsule())
     }
 
     private func scopeHeader(_ scope: ShortcutScope) -> some View {

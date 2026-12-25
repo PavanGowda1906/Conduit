@@ -16,7 +16,7 @@ final class RemotePcPanel {
         let p = Pill(contentRect: NSRect(origin: .zero, size: size), cornerRadius: size.height / 2)
         host.frame = NSRect(origin: .zero, size: size)
         host.autoresizingMask = [.width, .height]
-        p.background.addSubview(host)
+        p.content.addSubview(host)
         if let screen = NSScreen.screens.first {
             let area = screen.visibleFrame
             p.setFrameOrigin(NSPoint(x: area.midX - size.width / 2, y: area.maxY - size.height - 8))
@@ -38,12 +38,14 @@ final class RemotePcPanel {
 
 private struct RemotePcPill: View {
     @ObservedObject private var theme = PixelThemeStore.shared
+    @ObservedObject private var look = LookStore.shared
     @Environment(\.colorScheme) private var colorScheme
     let phone: String
     let onStop: () -> Void
 
     var body: some View {
-        let palette = theme.palette(forSystemColorScheme: colorScheme)
+        let solid = theme.palette(forSystemColorScheme: colorScheme)
+        let palette = look.panelPalette(solid)
         HStack(spacing: 10) {
             PixelIcon("smartphone", size: 18, isFilled: true)
                 .foregroundStyle(palette.primary)
@@ -57,6 +59,7 @@ private struct RemotePcPill: View {
         .padding(.trailing, 7)
         .padding(.vertical, 7)
         .fixedSize()
+        .background { PanelGlassTint(theme: solid) }
         .environment(\.pixelPalette, palette)
     }
 }

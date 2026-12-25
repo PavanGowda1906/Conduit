@@ -204,19 +204,23 @@ private struct PixelSolidPaletteKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// The palette without the ambient tints, for anything that floats over scrolling content.
+    /// The palette without the ambient tints, for anything that floats over scrolling content (in the
+    /// Liquid Glass look as see-through as text there allows).
     var pixelSolidPalette: PixelPalette? {
         get { self[PixelSolidPaletteKey.self] }
         set { self[PixelSolidPaletteKey.self] = newValue }
     }
 }
 
-/// Gives floating bars solid colours while the ambient background is on.
+/// Gives floating bars solid colours while the ambient background is on, and in the Liquid Glass
+/// look the glass for anything over scrolling content.
 struct SolidSurfaces: ViewModifier {
     @Environment(\.pixelSolidPalette) private var solid
     @Environment(\.pixelPalette) private var palette
 
     func body(content: Content) -> some View {
-        content.environment(\.pixelPalette, solid ?? palette)
+        content
+            .environment(\.pixelPalette, solid ?? palette)
+            .environment(\.pixelSurfacePlace, .floating)
     }
 }

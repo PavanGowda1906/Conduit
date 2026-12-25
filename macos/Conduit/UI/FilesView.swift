@@ -9,6 +9,7 @@ struct FilesView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
     @Environment(\.pixelSolidPalette) private var solidPalette
+    @Environment(\.pixelGlass) private var glass
 
     enum FilterTab: Equatable, Hashable {
         case browse
@@ -111,8 +112,8 @@ struct FilesView: View {
         .onChange(of: env.fileBrowser.searchFilter) { _ in
             env.fileBrowser.searchQueryChanged(inMedia: !isBrowse)
         }
-        .sheet(isPresented: $showNewFolderSheet) { newFolderSheet }
-        .sheet(isPresented: $showTransferHistory) { transferHistorySheet }
+        .sheet(isPresented: $showNewFolderSheet) { newFolderSheet.modifier(SolidInGlass()) }
+        .sheet(isPresented: $showTransferHistory) { transferHistorySheet.modifier(SolidInGlass()) }
         .alert("Rename", isPresented: .init(
             get: { renameItem != nil },
             set: { if !$0 { renameItem = nil } }
@@ -267,7 +268,7 @@ struct FilesView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous), tone: .error)
     }
 
     // MARK: - Browse Mode
@@ -315,7 +316,7 @@ struct FilesView: View {
             .foregroundStyle(palette.onSurface)
             .padding(.horizontal, 12)
             .frame(height: 36)
-            .background(palette.surfaceContainer, in: Capsule())
+            .pixelSurface(palette.surfaceContainer, in: Capsule(), isControl: true)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -370,8 +371,7 @@ struct FilesView: View {
                 Button {
                     env.fileBrowser.navigateUp()
                 } label: {
-                    Circle()
-                        .fill(palette.surfaceContainerHigh)
+                    PixelSurfaceFill(palette.surfaceContainerHigh, in: Circle(), isControl: true)
                         .frame(width: 32, height: 32)
                         .overlay {
                             PixelIcon("chevron_left", size: 18)
@@ -432,7 +432,7 @@ struct FilesView: View {
         }
         .padding(.horizontal, 14)
         .frame(width: 220, height: 36)
-        .background(palette.surfaceContainerLow, in: Capsule())
+        .pixelSurface(palette.surfaceContainerLow, in: Capsule())
     }
 
     @ViewBuilder
@@ -458,7 +458,7 @@ struct FilesView: View {
             .foregroundStyle(palette.onSurface)
             .padding(.horizontal, 12)
             .frame(height: 36)
-            .background(palette.surfaceContainer, in: Capsule())
+            .pixelSurface(palette.surfaceContainer, in: Capsule(), isControl: true)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -468,8 +468,7 @@ struct FilesView: View {
     @ViewBuilder
     private func refreshButton(action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Circle()
-                .fill(palette.surfaceContainer)
+            PixelSurfaceFill(palette.surfaceContainer, in: Circle(), isControl: true)
                 .frame(width: 36, height: 36)
                 .overlay {
                     PixelIcon("refresh", size: 18)
@@ -751,7 +750,7 @@ struct FilesView: View {
             .padding(.horizontal, 4)
         }
         .padding(10)
-        .background(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .pixelSurface(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .onTapGesture(count: 2) {
             env.fileBrowser.download(item: item)
         }
@@ -763,6 +762,7 @@ struct FilesView: View {
 
     @ViewBuilder
     private var newFolderSheet: some View {
+        let palette = glass?.solid ?? self.palette
         VStack(alignment: .leading, spacing: 18) {
             Text("New Folder")
                 .font(PixelTypography.titleLarge)
@@ -800,6 +800,7 @@ struct FilesView: View {
 
     @ViewBuilder
     private var transferHistorySheet: some View {
+        let palette = glass?.solid ?? self.palette
         VStack(spacing: 0) {
             HStack {
                 Text("Transfer History")

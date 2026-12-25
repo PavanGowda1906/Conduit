@@ -89,6 +89,11 @@ struct NowPlayingCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background { ArtworkBackdrop(picture: picture, isTall: isTall) }
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .environment(\.pixelSurfacePlace, .inside)
+        .background {
+            // A picture covers the card.
+            if picture == nil { PixelGlassBacking(shape: RoundedRectangle(cornerRadius: 28, style: .continuous)) }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Now Playing")
     }
@@ -401,6 +406,6 @@ struct NothingPlayingRow: View {
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, minHeight: HomeArrangement.slimPlayerHeight, alignment: .leading)
-        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .pixelSurface(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 }

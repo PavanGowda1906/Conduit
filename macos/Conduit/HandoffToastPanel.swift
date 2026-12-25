@@ -41,7 +41,7 @@ final class HandoffToastPanel: ConduitToastPanel {
         titleLabel.stringValue = title
         detailLabel.stringValue = detail
         applyTheme()
-        themeCancellable = PixelThemeStore.shared.objectWillChange.sink { [weak self] _ in
+        themeCancellable = LookStore.panelChanges.sink { [weak self] _ in
             Task { @MainActor [weak self] in self?.applyTheme() }
         }
     }
@@ -56,21 +56,21 @@ final class HandoffToastPanel: ConduitToastPanel {
     private func buildViews() {
         tonalTintView.wantsLayer = true
         tonalTintView.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(tonalTintView)
+        content.addSubview(tonalTintView)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(stack)
+        content.addSubview(stack)
         NSLayoutConstraint.activate([
-            tonalTintView.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            tonalTintView.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            tonalTintView.topAnchor.constraint(equalTo: background.topAnchor),
-            tonalTintView.bottomAnchor.constraint(equalTo: background.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: background.topAnchor),
+            tonalTintView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            tonalTintView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            tonalTintView.topAnchor.constraint(equalTo: content.topAnchor),
+            tonalTintView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
         ])
 
         badgeView.wantsLayer = true
@@ -126,8 +126,8 @@ final class HandoffToastPanel: ConduitToastPanel {
     func applyTheme() {
         let theme = PixelThemeStore.shared
         appearance = theme.nsAppearance
-        let p = theme.currentAppKitPalette
-        tonalTintView.layer?.backgroundColor = p.nsSurfaceContainerHigh.withAlphaComponent(0.95).cgColor
+        let p = LookStore.shared.panelPalette(theme.currentAppKitPalette)
+        tonalTintView.layer?.backgroundColor = tint(p, pixel: 0.95)
         badgeView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
         badgeImageView.image = PixelIcon.nsImage(iconName, size: 14, filled: true, color: p.nsPrimaryContainer)
         titleLabel.textColor = p.nsOnSurface
@@ -182,7 +182,7 @@ final class HandoffToastPanel: ConduitToastPanel {
     }
 
     private func resize() {
-        background.layoutSubtreeIfNeeded()
+        content.layoutSubtreeIfNeeded()
         let height = max(stack.fittingSize.height, 72)
         setContentSize(NSSize(width: Self.width, height: height))
         if isVisible { positionBottomLeft() }

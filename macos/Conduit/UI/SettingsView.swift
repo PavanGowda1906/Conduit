@@ -94,7 +94,8 @@ struct SettingsView: View {
                     HStack(spacing: 14) {
                         circularBadge("smartphone", highlighted: pairing.isPaired)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(pairing.isPaired ? (pairing.pairedDeviceName ?? "Paired phone") : "No phone paired")
+                            Text(pairing.isPaired ? (pairing.pairedDeviceName ?? "Paired phone")
+                                 : pairing.isMetadataLoaded ? "No phone paired" : "Reading this Mac's pairing…")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
                             if let peerId = pairing.pairedPeerId {
@@ -104,7 +105,9 @@ struct SettingsView: View {
                                     detailLabel("Last LAN", pairing.lastLanHost ?? "None yet")
                                 }
                             } else {
-                                Text("Plug in your phone with USB to pair automatically, or pair via QR over Wi-Fi")
+                                Text(pairing.isWaitingForKeychain
+                                     ? "macOS is asking for your password: choose Always Allow"
+                                     : "Plug in your phone with USB to pair automatically, or pair via QR over Wi-Fi")
                                     .font(PixelTypography.bodyMedium)
                                     .foregroundStyle(palette.onSurfaceVariant)
                             }
@@ -114,7 +117,7 @@ struct SettingsView: View {
                             if let route = env.tunnel.routeBadge {
                                 statusChip(route, positive: true, isError: false)
                             } else {
-                                statusChip(pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Paired" : "Not paired"),
+                                statusChip(pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Paired" : pairing.isMetadataLoaded ? "Not paired" : "Waiting"),
                                            positive: false, isError: false)
                             }
                         }

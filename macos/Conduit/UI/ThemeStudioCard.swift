@@ -4,7 +4,8 @@ import SwiftUI
 
 /// Settings → Wallpaper & Style: dynamic color source (Off / Wallpaper / Phone / Now Playing),
 /// the static or fallback theme (Material You seeds, ~800 bundled terminal themes, user theme
-/// files), the accent hue for terminal themes, and Light / Dark / System appearance.
+/// files), the accent hue for terminal themes, Light / Dark / System appearance, and the look
+/// (Pixel, or Liquid Glass with its tint).
 struct ThemeStudioCard: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -16,6 +17,7 @@ struct ThemeStudioCard: View {
     @State private var tab: ThemeTab = .material
     @State private var didPickInitialTab = false
     @State private var importError: String?
+    @ObservedObject private var look = LookStore.shared
 
     private var theme: PixelThemeStore { env.theme }
 
@@ -29,6 +31,7 @@ struct ThemeStudioCard: View {
                     accentSection(selected)
                 }
                 appearanceSection
+                lookSection
             }
         }
         .onAppear {
@@ -254,6 +257,54 @@ struct ThemeStudioCard: View {
                     .foregroundStyle(palette.onSurfaceVariant)
             }
         }
+    }
+
+    // MARK: Look
+
+    private var lookSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionLabel("LOOK")
+            PixelSegmentedButtons(
+                AppLook.allCases.map { PixelSegment($0, $0.title) },
+                selection: $look.look,
+                trackColor: palette.surfaceContainerLow
+            )
+            .frame(maxWidth: 320)
+
+            if look.look == .glass {
+                if look.reduceTransparency {
+                    Text("Reduce Transparency is on in System Settings, so the Pixel look shows.")
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                } else {
+                    glassSlider.transition(.opacity)
+                }
+            }
+        }
+    }
+
+    private var glassSlider: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Glass")
+                .font(PixelTypography.labelMedium)
+                .foregroundStyle(palette.onSurface)
+            PixelSlider(value: $look.glassTint, in: 0...1)
+                .accessibilityElement()
+                .accessibilityLabel("Glass")
+                .accessibilityValue("\(Int((look.glassTint * 100).rounded())) percent tinted")
+                .accessibilityAdjustableAction { direction in
+                    let step = direction == .increment ? 0.05 : -0.05
+                    look.glassTint = GlassTint.saved(look.glassTint + step)
+                }
+            HStack {
+                Text("Clear")
+                Spacer()
+                Text("Tinted")
+            }
+            .font(PixelTypography.labelSmall)
+            .foregroundStyle(palette.onSurfaceVariant)
+        }
+        .frame(maxWidth: 320)
     }
 
     private func sectionLabel(_ text: String) -> some View {

@@ -768,7 +768,7 @@ struct MirrorCameraView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous), tone: .error)
     }
 
     // MARK: - Bindings
@@ -885,7 +885,7 @@ struct MirrorCameraView: View {
             Spacer(minLength: 0)
         }
         .padding(14)
-        .background(palette.primaryContainer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .pixelSurface(palette.primaryContainer, in: RoundedRectangle(cornerRadius: 20, style: .continuous), tone: .primary)
     }
 }
 

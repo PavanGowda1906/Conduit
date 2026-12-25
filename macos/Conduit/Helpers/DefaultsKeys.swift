@@ -63,6 +63,10 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case themeDynamicSource = "pixelThemeDynamicSource"
     case themeAccent = "pixelThemeAccent"
     case themePhoneTones = "pixelThemeLastPhoneTones"
+    /// Pixel or Liquid Glass surfaces: `AppLook`.
+    case look = "conduit.look"
+    /// The Glass slider, 0 (Clear) to 1 (Tinted): `GlassTint`.
+    case lookGlassTint = "conduit.look.glassTint"
     /// Home's player: `PlayerStyle`.
     case homePlayerStyle = "conduit.home.playerStyle"
 }
