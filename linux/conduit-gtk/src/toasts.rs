@@ -676,19 +676,23 @@ fn alert_title(plan: &AlertPlan) -> gtk::Box {
 /// CSS class on the window's toast overlay.
 const OVERLAY_CLASS: &str = "cg-toasts";
 
-/// Lens glass for in-app toasts (colours from the design system's `@cg_*` names).
+/// On the overlay of a window with a dock: toasts sit above it, not on it.
+pub const OVER_DOCK_CLASS: &str = "cg-over-dock";
+
+/// In-app toasts (colours from the design system's `@cg_*` names). Solid in both looks: they lie over text.
 const CSS: &str = r#"
 toastoverlay.cg-toasts > toast {
   margin: 18px;
   min-height: 52px;
   padding: 6px 6px 6px 14px;
   border-radius: 26px;
-  background-color: @cg_float;
+  background-color: @cg_solid;
   background-image: none;
   color: @cg_ink;
   box-shadow: inset 0 1px @cg_rim, inset 0 -1px @cg_shade, 0 18px 40px -10px @cg_lens_shadow, 0 1px 2px @cg_lens_shadow;
   font-family: "Google Sans Flex", "Plus Jakarta Sans", sans-serif;
 }
+toastoverlay.cg-toasts.cg-over-dock > toast { margin-bottom: 88px; }
 toastoverlay.cg-toasts > toast .heading { font-weight: 600; color: @cg_ink_strong; }
 toastoverlay.cg-toasts > toast button {
   min-height: 40px;

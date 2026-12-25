@@ -757,7 +757,11 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     {
         // For the design pictures: Recent Clips over the page, and gone again.
         let (ctx, clipboard) = (ctx.clone(), Rc::clone(&home.f.clipboard));
-        crate::design::snapshot::scene(Section::Home, "clips", move || crate::ui::recent_clips::present(&ctx, &clipboard));
+        crate::design::snapshot::scene(Section::Home, "clips", move || {
+            // Nothing drives the opening animation in a picture run.
+            crate::design::snapshot::freeze_motion();
+            crate::ui::recent_clips::present(&ctx, &clipboard);
+        });
         let ctx = home.ctx.clone();
         crate::design::snapshot::scene(Section::Home, "after-clips", move || {
             if let Some(d) = ctx.window().and_then(|w| w.visible_dialog()) {

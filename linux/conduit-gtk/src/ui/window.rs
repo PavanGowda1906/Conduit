@@ -190,6 +190,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     }
     follow_contrast(&win);
 
+    toasts.add_css_class(crate::toasts::OVER_DOCK_CLASS);
     ctx.toasts.set_overlay(&toasts);
     ctx.set_window(&win);
     // Fail closed without a home folder: say so instead of writing settings or secrets elsewhere.
