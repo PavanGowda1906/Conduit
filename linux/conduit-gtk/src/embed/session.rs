@@ -175,6 +175,8 @@ pub struct Stats {
 // ---- The engine's end ----------------------------------------------------------------------------
 
 enum Msg {
+    /// Android's own encoder, found on a phone whose video chip does not work.
+    Encoder(String),
     Connected(MirrorControl, String),
     Failed(MirrorError),
     Display(VirtualDisplayInfo),
@@ -475,6 +477,8 @@ pub struct Session {
     display: Cell<Option<VirtualDisplayInfo>>,
     device_name: RefCell<Option<String>>,
     restarts: Cell<u32>,
+    /// This phone's video chip failed; the next attempt looks for Android's own encoder first.
+    find_encoder: Cell<bool>,
     late: Cell<u32>,
     no_sound: Cell<bool>,
     lights: Cell<Option<Lights>>,
@@ -508,6 +512,7 @@ impl Session {
             display: Cell::new(None),
             device_name: RefCell::new(None),
             restarts: Cell::new(0),
+            find_encoder: Cell::default(),
             late: Cell::new(0),
             no_sound: Cell::new(false),
             lights: Cell::new(None),
@@ -701,6 +706,7 @@ impl Session {
             }
         }
         *self.options.borrow_mut() = Some(options);
+        self.find_encoder.set(false);
         self.restarts.set(0);
         self.fresh(None);
         if let Some(why) = self.host.blocker() {
@@ -937,6 +943,15 @@ impl Session {
         }
     }
 
+    /// The phone's side gave up before the first picture. With a remembered encoder that may be the reason: a
+    /// system update can take it away. If the chip still fails, it is found again.
+    fn forget_encoder(&self) {
+        let started = self.attempt.borrow().as_ref().is_some_and(|a| a.live_since.is_none());
+        if started && !self.find_encoder.get() {
+            self.host.set_software_encoder(None);
+        }
+    }
+
     /// The attempt broke or could not start. `may_retry` is false when trying again can't help.
     fn broken(&self, why: Ended, may_retry: bool) {
         let failed = self.attempt.borrow().as_ref().map(|a| (a.serial.clone(), a.live_since));
@@ -986,6 +1001,11 @@ impl Session {
             return self.end(Ended::Failed(MirrorError::ScrcpyMissing.to_string()));
         };
         let epoch = self.epoch.get();
+        let mut options = self.host.prepare(options);
+        let find_encoder = self.find_encoder.get();
+        if find_encoder || options.software_encoder.is_some() {
+            options.video_codec = VideoCodec::H264;
+        }
         let codec = options.video_codec;
         let view = self.view().unwrap_or_else(|| {
             let me = self.me.clone();
@@ -1002,7 +1022,7 @@ impl Session {
         });
         view.begin(video_codec(codec), true);
         let input = view.input();
-        let options = self.host.prepare(options).tuned_for(&route.serial);
+        let mut options = options.tuned_for(&route.serial);
         let launched = match &options.source {
             VideoSource::NewDisplay(d) if d.flexible => d.size,
             _ => None,
@@ -1040,6 +1060,13 @@ impl Session {
                 let _ = tokio::time::timeout(CLEANUP_WAIT, wait_all(before)).await;
                 let connected = async {
                     let install = ServerInstall::discover(&scrcpy).await?;
+                    if find_encoder {
+                        let name = conduit_mirror::find_software_encoder(&route.adb, &route.serial, &install)
+                            .await?
+                            .ok_or(MirrorError::NoEncoder)?;
+                        feed.report(Msg::Encoder(name.clone()));
+                        options.software_encoder = Some(name);
+                    }
                     MirrorSession::connect(&route.adb, &route.serial, &install, options, sink).await
                 };
                 match connected.await {
@@ -1081,6 +1108,10 @@ impl Session {
 
     fn handle(&self, m: Msg) {
         match m {
+            Msg::Encoder(name) => {
+                self.find_encoder.set(false);
+                self.host.set_software_encoder(Some(&name));
+            }
             Msg::Connected(control, name) => {
                 *self.device_name.borrow_mut() = Some(name);
                 let picture = {
@@ -1106,6 +1137,9 @@ impl Session {
                 self.emit();
             }
             Msg::Failed(e) => {
+                if matches!(e, MirrorError::ServerExited { .. }) {
+                    self.forget_encoder();
+                }
                 let (why, may_retry) = start_failure(&e);
                 self.broken(why, may_retry);
             }
@@ -1123,8 +1157,16 @@ impl Session {
                 self.emit();
             }
             Msg::Ended(reason) => {
+                if matches!(reason, EndReason::ServerFailed(_)) {
+                    self.forget_encoder();
+                }
                 let (why, may_retry) = match reason {
                     EndReason::Stopped => return,
+                    EndReason::EncoderFailed => {
+                        log::info!("embedded display: this phone's video chip fails, going on with Android's own encoder");
+                        self.find_encoder.set(true);
+                        return self.restart();
+                    }
                     EndReason::Disconnected => (Ended::Disconnected, true),
                     EndReason::ServerFailed(text) => (
                         Ended::Failed(match text {
@@ -1297,6 +1339,7 @@ fn start_failure(e: &MirrorError) -> (Ended, bool) {
         MirrorError::ScrcpyMissing
         | MirrorError::VersionMismatch
         | MirrorError::InvalidOption(_)
+        | MirrorError::NoEncoder
         | MirrorError::Protocol(_) => (Ended::Failed(sentence(&e.to_string())), false),
         MirrorError::Adb(_) | MirrorError::Io(_) | MirrorError::Cancelled => {
             (Ended::Failed("The phone could not be reached.".into()), true)

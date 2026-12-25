@@ -24,7 +24,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 use tokio::process::Child;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Notify};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::control::ControlMessage;
@@ -32,6 +32,7 @@ use crate::demux::{
     audio_start, parse_header, read_device_message, read_header, read_payload, video_start, AudioPacket,
     DeviceMessage, DeviceMessageError, Header, StreamStart, VideoPacket,
 };
+use crate::encoder;
 use crate::error::{EndReason, MirrorError};
 use crate::install::ServerInstall;
 use crate::media::{AudioItem, AudioQueue, Limits, Push, VideoItem, VideoQueue};
@@ -183,7 +184,7 @@ impl std::fmt::Debug for MirrorSession {
 }
 
 /// Random enough to keep two sessions' socket names apart (it is not a secret).
-fn random_bits() -> u32 {
+pub(crate) fn random_bits() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u32(std::process::id());
@@ -289,6 +290,8 @@ enum Exit {
     Failed,
     SinkPanicked,
     ServerGone,
+    /// The phone's video chip does not work ([`encoder`]).
+    EncoderFailed,
 }
 
 #[allow(clippy::too_many_arguments)] // Called once; a struct would only rename the list.
@@ -353,6 +356,7 @@ async fn supervise(
     let exit = tokio::select! {
         biased;
         () = handle_dropped(&mut stop) => Exit::Stop,
+        () = log_state.encoder_gave_up(started), if options.software_encoder.is_none() => Exit::EncoderFailed,
         e = pumps.next_exit() => e,
         s = phone.wait_exit(Duration::MAX) => {
             status = s;
@@ -368,6 +372,7 @@ async fn supervise(
         }
         Exit::Protocol(what) => EndReason::Protocol(what),
         Exit::SinkPanicked => EndReason::SinkFailed,
+        Exit::EncoderFailed => EndReason::EncoderFailed,
         Exit::Eof | Exit::Failed | Exit::ServerGone => {
             // The exit status tells a server that gave up from a cable that was pulled.
             if status.is_none() {
@@ -399,6 +404,7 @@ fn reason_kind(r: &EndReason) -> &'static str {
         EndReason::Stopped => "stopped",
         EndReason::Disconnected => "disconnected",
         EndReason::ServerFailed(_) => "server failed",
+        EndReason::EncoderFailed => "encoder failed",
         EndReason::Protocol(_) => "protocol",
         EndReason::SinkFailed => "viewer failed",
     }
@@ -692,6 +698,8 @@ async fn pump_device_messages(socket: OwnedReadHalf, sink: Arc<dyn MirrorSink>) 
 #[derive(Default)]
 struct LogState {
     inner: Mutex<LogFacts>,
+    /// The encoder failed once more after [`encoder::FAILURES_NEEDED`] times.
+    encoder: Notify,
 }
 
 #[derive(Default)]
@@ -701,9 +709,18 @@ struct LogFacts {
     /// Last other line on stderr: adb's or Android's own complaint.
     other: Option<String>,
     version_mismatch: bool,
+    encoder_failures: u32,
 }
 
 impl LogState {
+    /// Resolves when the encoder keeps failing right after the start. Later it is something else.
+    async fn encoder_gave_up(&self, started: Instant) {
+        self.encoder.notified().await;
+        if started.elapsed() > encoder::START_WINDOW {
+            std::future::pending::<()>().await;
+        }
+    }
+
     fn facts(&self) -> std::sync::MutexGuard<'_, LogFacts> {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -712,6 +729,12 @@ impl LogState {
         let mut f = self.facts();
         if let Some((_, message)) = line.split_once("[server] ERROR: ") {
             f.version_mismatch |= message.contains("does not match the client");
+            if message.starts_with("Capture/encoding error") {
+                f.encoder_failures += 1;
+                if f.encoder_failures >= encoder::FAILURES_NEEDED {
+                    self.encoder.notify_one();
+                }
+            }
             f.error = Some(message.trim().chars().take(200).collect());
         } else if stderr && !line.starts_with(char::is_whitespace) && !line.contains("[server]") && !line.trim().is_empty()
         {
@@ -790,6 +813,24 @@ mod tests {
         assert_eq!(log.summary().as_deref(), Some("Could not create default video encoder for h265"));
         log.line("[server] ERROR: The server version (5.0) does not match the client (5.1)", true);
         assert!(matches!(log.launch_error(), MirrorError::VersionMismatch));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_encoder_gave_up_after_its_second_failure() {
+        async fn seen(log: &LogState, started: Instant) -> bool {
+            tokio::time::timeout(Duration::from_millis(50), log.encoder_gave_up(started)).await.is_ok()
+        }
+        let failure = "[server] ERROR: Capture/encoding error: java.lang.IllegalStateException: null";
+        let log = LogState::default();
+        log.line(failure, true);
+        assert!(!seen(&log, Instant::now()).await, "the server asks for another size first");
+        log.line("[server] ERROR: Could not invoke method", true);
+        assert!(!seen(&log, Instant::now()).await);
+        log.line(failure, true);
+        assert!(seen(&log, Instant::now()).await);
+        log.line(failure, true);
+        let Some(long_ago) = Instant::now().checked_sub(Duration::from_secs(60)) else { return };
+        assert!(!seen(&log, long_ago).await);
     }
 
     #[test]

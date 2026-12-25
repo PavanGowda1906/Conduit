@@ -267,7 +267,7 @@ impl StateData {
             return NextStep::Pair;
         }
         let problem = self.session.problem.as_ref();
-        if self.needs_keyring().is_none() && problem == Some(&ConnectionProblem::AuthRejected) && self.cable_note().is_none() {
+        if self.needs_keyring().is_none() && self.key_refused() && self.cable_note().is_none() {
             return NextStep::PairAgain;
         }
         if !self.client_alive || self.session.state == ConnState::Disconnected {
@@ -280,6 +280,12 @@ impl StateData {
         }
     }
 
+    /// The phone in use refused the key. With several phones the "no" can come from another one, at an address
+    /// this one had or might have (a hotspot, the way out to the internet), while this one just isn't there.
+    fn key_refused(&self) -> bool {
+        self.session.problem == Some(ConnectionProblem::AuthRejected) && self.phones.len() < 2
+    }
+
     /// The state in a word or two while the paired phone is known not to take the connection.
     pub fn problem_label(&self) -> Option<&'static str> {
         if self.is_active() || !self.is_paired() || !self.client_alive {
@@ -289,7 +295,8 @@ impl StateData {
             ConnectionProblem::PausedOnPhone => Some("Paused on phone"),
             ConnectionProblem::TurnedOffOnPhone => Some("Off on phone"),
             ConnectionProblem::ConnectionRefused | ConnectionProblem::PhoneUnreachable => Some("Not answering"),
-            ConnectionProblem::AuthRejected => Some("Pair again"),
+            ConnectionProblem::AuthRejected if self.key_refused() => Some("Pair again"),
+            ConnectionProblem::AuthRejected => Some("Not answering"),
             _ => None,
         }
     }
@@ -313,6 +320,13 @@ impl StateData {
             if let Some(note) = self.cable_note().filter(|_| self.session.problem.is_some()) {
                 return Some(note);
             }
+        }
+        if self.session.problem == Some(ConnectionProblem::AuthRejected) && !self.key_refused() {
+            return Some(
+                "This phone isn't answering. Open Conduit on it and keep both on the same Wi-Fi. If it was reset or \
+                 paired elsewhere, pair it again."
+                    .into(),
+            );
         }
         self.session.problem.as_ref().map(|p| describe_problem(p, self.transport_mode, &self.lan_hosts))
     }
@@ -684,7 +698,10 @@ pub fn describe_problem(p: &ConnectionProblem, mode: TransportMode, lan_hosts: &
                 .to_owned(),
             _ => "Looking for your phone. Plug in USB, or open Conduit on it on the same Wi-Fi. No QR code needed.".to_owned(),
         },
-        ConnectionProblem::Other { message } => message.clone(),
+        ConnectionProblem::Other { message } => {
+            log::info!("connection problem: {message}");
+            "The connection to your phone broke off. Conduit tries again by itself. No QR code needed.".to_owned()
+        }
     }
 }
 
@@ -975,10 +992,9 @@ mod tests {
         assert!(blocked.contains("192.168.1.9"));
         assert!(describe_problem(&ConnectionProblem::PausedOnPhone, TransportMode::Auto, &[]).contains("Reconnect"));
         assert!(describe_problem(&ConnectionProblem::TurnedOffOnPhone, TransportMode::Auto, &[]).contains("turned off"));
-        assert_eq!(
-            describe_problem(&ConnectionProblem::Other { message: "x".into() }, TransportMode::Auto, &[]),
-            "x"
-        );
+        let other = ConnectionProblem::Other { message: "i/o error: ConnectionReset".into() };
+        let other = describe_problem(&other, TransportMode::Auto, &[]);
+        assert!(other.contains("tries again") && !other.contains("i/o"));
     }
 
     #[test]
@@ -1026,7 +1042,12 @@ mod tests {
         }
         // Only a refused key leads to pairing, and that is "Pair again".
         d.session.problem = Some(P::AuthRejected);
-        assert_eq!(d.next_step(), NextStep::PairAgain);
+        assert_eq!((d.next_step(), d.problem_label()), (NextStep::PairAgain, Some("Pair again")));
+        // With several phones it may have been another one that refused.
+        d.phones = vec![PhoneInfo { peer_id: "b".into(), ..Default::default() }, PhoneInfo { peer_id: "c".into(), ..Default::default() }];
+        assert_eq!((d.next_step(), d.problem_label()), (NextStep::TryNow, Some("Not answering")));
+        assert!(d.problem_text().unwrap_or_default().contains("isn't answering"));
+        d.phones.clear();
         d.session.state = ConnState::Active;
         assert_eq!((d.next_step(), d.problem_label()), (NextStep::Wait, None));
     }

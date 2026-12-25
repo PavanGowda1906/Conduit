@@ -124,12 +124,16 @@ pub enum GlobalSetting {
     /// Forces system decorations (and vivo's launcher) onto every public display. vivo's launcher
     /// crash-loops on such a display larger than 1080p, so PC Mode turns this off.
     ForceDesktopModeOnExternalDisplays,
+    /// Developer options' "Force activities to be resizable": apps that refuse to be resized open as
+    /// windows too.
+    ForceResizableActivities,
 }
 
 impl GlobalSetting {
-    pub const ALL: [GlobalSetting; 2] = [
+    pub const ALL: [GlobalSetting; 3] = [
         GlobalSetting::EnableFreeformSupport,
         GlobalSetting::ForceDesktopModeOnExternalDisplays,
+        GlobalSetting::ForceResizableActivities,
     ];
 
     pub fn key(self) -> &'static str {
@@ -138,6 +142,7 @@ impl GlobalSetting {
             GlobalSetting::ForceDesktopModeOnExternalDisplays => {
                 "force_desktop_mode_on_external_displays"
             }
+            GlobalSetting::ForceResizableActivities => "force_resizable_activities",
         }
     }
 
@@ -232,10 +237,10 @@ fn edges(b: &PixelRect) -> [String; 4] {
 
 // MARK: Tasks
 
-/// Root and task lines of `stack list`, the marker, then the root and child `Task{` lines of `dumpsys`.
+/// Root (`Stack` on Android 11) and task lines of `stack list`, the marker, then the root and child `Task{` lines of `dumpsys`.
 pub fn task_snapshot() -> ShellCommand {
     const LINE: &str = concat!(
-        "cmd activity stack list | grep -E '^RootTask |^ +taskId='; echo @@CONDUIT-TASK-MODES@@;",
+        "cmd activity stack list | grep -E '^(RootTask|Stack) |^ +taskId='; echo @@CONDUIT-TASK-MODES@@;",
         " dumpsys activity activities | grep -E '^Display #|^ {2,4}[*] Task[{]'"
     );
     debug_assert!(LINE.contains(snapshot::MARKER));

@@ -80,6 +80,8 @@ pub enum Behaviour {
     NeverListens,
     /// Prints this on stderr and exits before listening.
     ExitsAtStart { status: i32, stderr: String },
+    /// Its video chip does not work: no picture without `video_encoder=`.
+    BrokenEncoder,
     /// Keeps running after the client disconnected, like a hung server.
     IgnoresDisconnect,
 }
@@ -313,14 +315,20 @@ fn write_script(path: &Path, body: &str) -> io::Result<()> {
 }
 
 /// The adb side: files stand for what a real phone would hold, and the server process is a script that waits
-/// on a pipe for its exit status.
+/// on a pipe for its exit status. It holds the pipe open from before the first connection, so that no status
+/// is written while nobody reads.
 fn adb_script(dir: &Path, port: u16, serial: &str, config: &FakeConfig) -> String {
     let start = match &config.behaviour {
         Behaviour::ExitsAtStart { status, stderr } => {
             format!("printf '%s\\n' '{}' >&2; rm -f server; exit {status}", stderr.replace('\'', ""))
         }
         _ => format!(
-            "sleep {delay}; echo \"$*\" > params; echo x >> starts; read -r status < exit; rm -f server; exit \"$status\"",
+            "{broken}sleep {delay}; exec 3<>exit; echo \"$*\" > params; echo x >> starts; read -r status <&3; rm -f server; exit \"$status\"",
+            broken = if config.behaviour == Behaviour::BrokenEncoder {
+                r#"case "$*" in *video_encoder=*) ;; *) (sleep 0.3; for n in 1 2 3; do echo "[server] ERROR: Capture/encoding error: java.lang.IllegalStateException: null" >&2; done) & ;; esac; "#
+            } else {
+                ""
+            },
             delay = config.start_delay.as_secs_f32()
         ),
     };
@@ -342,6 +350,12 @@ case "$1 $2" in
   "forward tcp:0") touch forward; echo {port} ;;
   "forward --remove") rm -f forward ;;
   "shell CLASSPATH="*)
+    case "$*" in *list_encoders=true*)
+      echo "[server] INFO: List of video encoders:"
+      echo "    --video-codec=h264 --video-encoder=OMX.demo.AVC.Encoder    (hw) [vendor]"
+      echo "    --video-codec=h264 --video-encoder=OMX.google.h264.encoder (sw)"
+      rm -f jar; exit 0 ;;
+    esac
     [ -e exit ] || mkfifo exit
     touch server
     echo "[server] INFO: Device: [demo] demo Demo (Android 16)"
@@ -381,6 +395,7 @@ struct Params {
     h265: bool,
     flexible: bool,
     display: Option<String>,
+    software: bool,
 }
 
 impl Params {
@@ -392,6 +407,7 @@ impl Params {
             h265: value("video_codec") == Some("h265"),
             flexible: value("flex_display") == Some("true"),
             display: value("new_display").map(str::to_owned),
+            software: value("video_encoder").is_some(),
         }
     }
 }
@@ -415,7 +431,16 @@ async fn serve(mut video: TcpStream, listener: &TcpListener, state: &Arc<State>)
     if let Some(audio) = audio {
         tokio::spawn(stream_audio(audio, params.raw_audio, state.clone(), state.events.subscribe()));
     }
-    tokio::spawn(stream_video(video, state.clone(), state.events.subscribe(), params.display.is_some(), params.h265));
+    if state.config.behaviour == Behaviour::BrokenEncoder && !params.software {
+        let mut events = state.events.subscribe();
+        tokio::spawn(async move {
+            // Open, and silent.
+            let _video = video;
+            while !matches!(events.recv().await, Ok(Event::Hangup) | Err(broadcast::error::RecvError::Closed)) {}
+        });
+    } else {
+        tokio::spawn(stream_video(video, state.clone(), state.events.subscribe(), params.display.is_some(), params.h265));
+    }
     let state = state.clone();
     tokio::spawn(async move {
         let mut read = BufReader::new(read);

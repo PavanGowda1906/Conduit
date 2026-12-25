@@ -7,6 +7,7 @@ use conduit_scrcpy::config::route::{BRIDGE_MAX_BIT_RATE, MIRROR_BRIDGE_MAX_SIZE}
 use conduit_scrcpy::config::{ImePolicy, Preset, RotationLock};
 use conduit_scrcpy::{names, DesktopOptions, MirrorOptions};
 
+use crate::encoder;
 use crate::demux::{AudioCodec, VideoCodec};
 use crate::error::MirrorError;
 
@@ -79,6 +80,9 @@ pub struct SessionOptions {
     /// Bits per second.
     pub video_bit_rate: Option<u32>,
     pub video_codec: VideoCodec,
+    /// Android's own H.264 encoder ([`crate::find_software_encoder`]), for a phone whose video chip does not
+    /// work. It gets H.264 and a smaller picture whatever else is asked for.
+    pub software_encoder: Option<String>,
     pub audio: AudioChoice,
     /// Keep the sound on the phone's speaker too. Needs Android 13.
     pub audio_on_phone_too: bool,
@@ -106,6 +110,7 @@ impl Default for SessionOptions {
             max_fps: Some(60),
             video_bit_rate: Some(8_000_000),
             video_codec: VideoCodec::H264,
+            software_encoder: None,
             audio: AudioChoice::Auto,
             audio_on_phone_too: false,
             stay_awake: false,
@@ -208,16 +213,23 @@ impl SessionOptions {
             v => Ok(v),
         };
         let mut p = vec!["tunnel_forward=true".to_owned(), "log_level=info".to_owned()];
-        if let Some(v) = in_range(self.max_size, MAX_SIZE, "picture size")? {
+        let software = self.software_encoder.as_deref();
+        if software.is_some_and(|n| !encoder::is_valid_encoder(n)) {
+            return Err(MirrorError::InvalidOption("video encoder"));
+        }
+        let capped = |v: Option<u32>, limit: u32| if software.is_some() { Some(v.unwrap_or(limit).min(limit)) } else { v };
+        if let Some(v) = capped(in_range(self.max_size, MAX_SIZE, "picture size")?, encoder::MAX_SIDE) {
             p.push(format!("max_size={v}"));
         }
-        if let Some(v) = in_range(self.max_fps, FPS, "frame rate")? {
+        if let Some(v) = capped(in_range(self.max_fps, FPS, "frame rate")?, encoder::MAX_RATE) {
             p.push(format!("max_fps={v}"));
         }
         if let Some(v) = in_range(self.video_bit_rate, BIT_RATE, "bit rate")? {
             p.push(format!("video_bit_rate={v}"));
         }
-        if self.video_codec == VideoCodec::H265 {
+        if let Some(name) = software {
+            p.push(format!("video_encoder={name}"));
+        } else if self.video_codec == VideoCodec::H265 {
             p.push("video_codec=h265".into());
         }
         match (self.audio, serial.is_bridge()) {
@@ -292,6 +304,26 @@ impl NewDisplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_software_encoder_gets_h264_and_a_smaller_picture() {
+        let mut o = SessionOptions {
+            max_size: Some(1920),
+            video_codec: VideoCodec::H265,
+            software_encoder: Some("OMX.google.h264.encoder".into()),
+            ..SessionOptions::default()
+        };
+        let p = o.server_params(&usb()).unwrap();
+        for wanted in ["max_size=1280", "max_fps=30", "video_encoder=OMX.google.h264.encoder"] {
+            assert!(p.iter().any(|w| w == wanted), "{wanted} in {p:?}");
+        }
+        assert!(!p.iter().any(|w| w.starts_with("video_codec=")));
+        (o.max_size, o.max_fps) = (Some(800), Some(24));
+        let p = o.server_params(&usb()).unwrap();
+        assert!(p.contains(&"max_size=800".to_owned()) && p.contains(&"max_fps=24".to_owned()));
+        o.software_encoder = Some("x y=1".into());
+        assert!(matches!(o.server_params(&usb()), Err(MirrorError::InvalidOption(_))));
+    }
 
     fn usb() -> Serial {
         Serial::parse("10AD0B1C2D").unwrap()

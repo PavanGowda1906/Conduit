@@ -3,7 +3,7 @@
 
 use super::super::host::ClipboardRules;
 use super::*;
-use conduit_mirror::testing::{Clip, FakeConfig, FakePhone};
+use conduit_mirror::testing::{Behaviour, Clip, FakeConfig, FakePhone};
 use conduit_mirror::{AudioChoice, ControlMessage, NewDisplay};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -77,6 +77,7 @@ pub(crate) struct TestHost {
     copied: RefCell<Vec<usize>>,
     sounds: Arc<Mutex<Vec<String>>>,
     pub(crate) game: GameHost,
+    encoder: RefCell<Option<String>>,
 }
 
 /// What game mode asks its host.
@@ -162,6 +163,13 @@ impl Host for TestHost {
         self.game.true_mouse.get()
     }
 
+    fn software_encoder(&self) -> Option<String> {
+        self.encoder.borrow().clone()
+    }
+    fn set_software_encoder(&self, name: Option<&str>) {
+        *self.encoder.borrow_mut() = name.map(str::to_owned);
+    }
+
     fn phone_sdk(&self) -> Option<u32> {
         self.game.sdk.get()
     }
@@ -218,6 +226,7 @@ pub(crate) async fn host(runtime: &tokio::runtime::Handle, phones: Vec<FakeConfi
         copied: RefCell::default(),
         sounds: Arc::default(),
         game: GameHost::default(),
+        encoder: RefCell::default(),
     })
 }
 
@@ -343,6 +352,50 @@ fn a_quality_restart_keeps_the_picture() {
         assert_eq!(s.stats().restarts, 2);
         s.stop().await;
         assert_eq!(h.phones.borrow()[0].leftovers(), Vec::<&str>::new());
+    });
+}
+
+/// The phone's video chip does not work: Android's own encoder takes over without a word from the user, and
+/// the next start uses it at once.
+#[test]
+fn a_broken_encoder_is_replaced() {
+    run(|rt| async move {
+        let h = host(&rt, vec![FakeConfig { behaviour: Behaviour::BrokenEncoder, ..FakeConfig::default() }]).await;
+        let (s, _) = session(&h);
+        s.start(quiet());
+        live(&s).await;
+        assert_eq!(h.encoder.borrow().as_deref(), Some("OMX.google.h264.encoder"));
+        s.stop().await;
+        let before = h.phones.borrow()[0].adb_calls().len();
+        s.start(quiet());
+        live(&s).await;
+        let calls = h.phones.borrow()[0].adb_calls()[before..].join("\n");
+        assert!(calls.contains("video_encoder=OMX.google.h264.encoder") && !calls.contains("list_encoders"));
+        s.stop().await;
+        assert_eq!(h.phones.borrow()[0].leftovers(), Vec::<&str>::new());
+    });
+}
+
+/// A remembered encoder goes when the phone's side gives up with it, not when the phone can't be reached.
+#[test]
+fn a_remembered_encoder_outlives_a_bad_connection() {
+    run(|rt| async move {
+        let gone = FakeConfig {
+            behaviour: Behaviour::ExitsAtStart { status: 1, stderr: "[server] ERROR: no such encoder".into() },
+            ..FakeConfig::default()
+        };
+        for (phone, reachable) in [(FakeConfig::default(), false), (gone, true)] {
+            let h = host(&rt, vec![phone]).await;
+            h.set_software_encoder(Some("OMX.google.h264.encoder"));
+            if !reachable {
+                std::fs::remove_file(h.phones.borrow()[0].adb().path().as_path()).expect("the fake adb");
+            }
+            let (s, _) = session(&h);
+            s.start(quiet());
+            until("over", || !s.state().is_active()).await;
+            assert!(matches!(s.state(), State::Ended(Ended::Failed(_))));
+            assert_eq!(h.encoder.borrow().is_some(), !reachable);
+        }
     });
 }
 
@@ -606,6 +659,7 @@ fn on_a_private_display() {
             copied: RefCell::default(),
             sounds: Arc::default(),
         game: GameHost::default(),
+        encoder: RefCell::default(),
         });
         let (s, _) = session(&h);
         let view = Surface::new(&s, SurfaceOptions::mirror());

@@ -186,10 +186,12 @@ fn lenient_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 pub mod plan {
     use super::*;
 
-    /// Freeform windows on, and no forced desktop decorations (vivo's crash-looping launcher).
-    pub const TARGETS: [(GlobalSetting, i64); 2] = [
+    /// So nobody has to open Developer options: freeform windows on, every app resizable, and no forced
+    /// desktop decorations (vivo's crash-looping launcher).
+    pub const TARGETS: [(GlobalSetting, i64); 3] = [
         (GlobalSetting::EnableFreeformSupport, 1),
         (GlobalSetting::ForceDesktopModeOnExternalDisplays, 0),
+        (GlobalSetting::ForceResizableActivities, 1),
     ];
 
     pub fn needs_change(current: SettingValue, target: i64) -> bool {

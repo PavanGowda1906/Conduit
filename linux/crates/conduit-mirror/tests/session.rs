@@ -5,6 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use conduit_mirror::testing::{Behaviour, Clip, FakeConfig, FakePhone};
+use conduit_mirror::find_software_encoder;
 use conduit_mirror::{
     AudioChoice, AudioCodec, AudioPacket, ControlMessage, EndReason, KeyAction, MirrorError, MirrorSession,
     MirrorSink, NewDisplay, ServerInstall, SessionOptions, VideoCodec, VideoPacket, VideoSize, VideoSource,
@@ -253,6 +254,28 @@ async fn unplugging_is_told_apart_from_a_crash() {
         assert_eq!(phone.leftovers(), [""; 0]);
         assert_eq!(sink.ended().len(), 1);
     }
+}
+
+/// The video chip of the phone does not work: the session says so at once, and Android's own encoder does it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_encoder_is_told_and_replaced() {
+    let phone = FakePhone::start(FakeConfig { behaviour: Behaviour::BrokenEncoder, ..FakeConfig::default() }).await.unwrap();
+    let sink = Arc::new(Recorder::default());
+    let session = connect(&phone, SessionOptions::default(), &sink).await.unwrap();
+    until("the end", || !sink.ended().is_empty()).await;
+    assert_eq!(sink.ended(), [EndReason::EncoderFailed]);
+    assert_eq!(frames(&sink), 0);
+    session.stop().await;
+    assert_eq!(phone.leftovers(), Vec::<&str>::new());
+
+    let name = find_software_encoder(&phone.adb(), &phone.serial(), &phone.install().unwrap()).await.unwrap();
+    assert_eq!(name.as_deref(), Some("OMX.google.h264.encoder"));
+    assert_eq!(phone.leftovers(), Vec::<&str>::new());
+    let sink = Arc::new(Recorder::default());
+    let session = connect(&phone, SessionOptions { software_encoder: name, ..SessionOptions::default() }, &sink).await.unwrap();
+    until("a picture", || frames(&sink) > 3).await;
+    session.stop().await;
+    assert_eq!(sink.ended(), [EndReason::Stopped]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -133,6 +133,7 @@ pub trait Host {
     fn prepare(&self, mut o: SessionOptions) -> SessionOptions {
         o.clipboard_sync = self.clipboard().engine_sync();
         o.true_mouse = self.true_mouse(matches!(o.source, conduit_mirror::VideoSource::NewDisplay(_)));
+        o.software_encoder = self.software_encoder();
         o
     }
 
@@ -158,11 +159,40 @@ pub trait Host {
     fn game_raw(&self) -> bool {
         true
     }
+    /// Android's own encoder, when the video chip of the phone in use is known not to work.
+    fn software_encoder(&self) -> Option<String> {
+        None
+    }
+    fn set_software_encoder(&self, _name: Option<&str>) {}
     /// The next session runs Conduit's mouse helper on the phone, for PC Mode's desktop or for the phone's
     /// own screen.
     fn true_mouse(&self, _desktop: bool) -> bool {
         false
     }
+}
+
+/// `Settings.extra` key: `{"<peer id>": {"name": "<encoder>", "since": <seconds>}}`.
+const ENCODER_KEY: &str = "softwareEncoder";
+/// A system update may repair the video chip, so it gets another try after a month.
+const ENCODER_LIFETIME: u64 = 30 * 86_400;
+
+fn known_encoder(extra: &Json, phone: &str, now: u64) -> Option<String> {
+    let e = extra.get(ENCODER_KEY)?.get(phone)?;
+    let since = e.get("since")?.as_u64()?;
+    let name = e.get("name")?.as_str().filter(|n| conduit_mirror::is_valid_encoder(n))?;
+    now.checked_sub(since).filter(|age| *age < ENCODER_LIFETIME).map(|_| name.to_owned())
+}
+
+fn remember_encoder(extra: &mut Json, phone: &str, name: Option<&str>, now: u64) {
+    let Some(phones) = object(extra, ENCODER_KEY) else { return };
+    match name {
+        Some(n) => phones.insert(phone.to_owned(), serde_json::json!({"name": n, "since": now})),
+        None => phones.remove(phone),
+    };
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// `Settings.extra` key of game mode: `{"apps": {"<package>": bool}, "raw": bool}`.
@@ -270,6 +300,18 @@ impl Host for AppHost {
         self.0.update_settings(|s| set_game_choice(&mut s.extra, package, choice));
     }
 
+    fn software_encoder(&self) -> Option<String> {
+        let phone = self.0.state.with(|d| d.paired_summary().map(|p| p.peer_id.clone()))?;
+        known_encoder(&self.0.settings.borrow().extra, &phone, unix_seconds())
+    }
+
+    fn set_software_encoder(&self, name: Option<&str>) {
+        let Some(phone) = self.0.state.with(|d| d.paired_summary().map(|p| p.peer_id.clone())) else { return };
+        if name.is_some() || self.software_encoder().is_some() {
+            self.0.update_settings(|s| remember_encoder(&mut s.extra, &phone, name, unix_seconds()));
+        }
+    }
+
     fn game_raw(&self) -> bool {
         let s = self.0.settings.borrow();
         s.extra.get(GAME_KEY).and_then(|g| g.get("raw")).and_then(|v| v.as_bool()).unwrap_or(true)
@@ -302,6 +344,20 @@ fn set_game_choice(extra: &mut Json, package: &str, choice: Option<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_software_encoder_is_kept_per_phone_for_a_month() {
+        let mut extra = serde_json::Map::new();
+        remember_encoder(&mut extra, "j6", Some("OMX.google.h264.encoder"), 1_000);
+        assert_eq!(known_encoder(&extra, "j6", 2_000).as_deref(), Some("OMX.google.h264.encoder"));
+        assert_eq!(known_encoder(&extra, "vivo", 2_000), None);
+        assert_eq!(known_encoder(&extra, "j6", 1_000 + ENCODER_LIFETIME), None);
+        assert_eq!(known_encoder(&extra, "j6", 0), None, "the clock went back");
+        remember_encoder(&mut extra, "j6", Some("not a name"), 1_000);
+        assert_eq!(known_encoder(&extra, "j6", 2_000), None);
+        remember_encoder(&mut extra, "j6", None, 1_000);
+        assert_eq!(serde_json::Value::from(extra), serde_json::json!({"softwareEncoder": {}}));
+    }
 
     #[test]
     fn game_choices_are_kept_beside_other_settings() {

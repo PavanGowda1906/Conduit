@@ -183,7 +183,7 @@ pub mod parser {
         let mut roots_per_display: HashMap<u32, u32> = HashMap::new();
         for raw in non_empty_lines(text) {
             let line = raw.trim_start_matches(' ');
-            if line.starts_with("RootTask ") {
+            if is_root(line) {
                 root = None;
                 let f = key_values(line);
                 let (Some(id), Some(display)) =
@@ -209,7 +209,7 @@ pub mod parser {
     pub fn root_task_count(text: &str) -> usize {
         non_empty_lines(text)
             .map(|raw| raw.trim_start_matches(' '))
-            .filter(|l| l.starts_with("RootTask "))
+            .filter(|l| is_root(l))
             .filter(|l| {
                 let f = key_values(l);
                 parse_u32(f.get("id")).is_some()
@@ -278,6 +278,11 @@ pub mod parser {
                 t
             })
             .collect()
+    }
+
+    /// Android 12 renamed `Stack` to `RootTask`; the fields are the same.
+    fn is_root(line: &str) -> bool {
+        line.starts_with("RootTask ") || line.starts_with("Stack ")
     }
 
     fn parse_task_line(line: &str, root: (u32, u32, u32)) -> Option<PhoneTask> {
@@ -589,6 +594,17 @@ Resumed activities in task display areas (from top to bottom):
             merged[3].root_activity_type,
             Some(TaskActivityType::Standard)
         );
+    }
+
+    /// The words of Android 11 (`ActivityManager.StackInfo.toString`).
+    #[test]
+    fn android_11_says_stack() {
+        let out = STACK.replace("RootTask id=", "Stack id=") + snapshot::MARKER + "\n" + DUMPSYS;
+        let new = format!("{STACK}{}\n{DUMPSYS}", snapshot::MARKER);
+        assert_ne!(out, new);
+        assert_eq!(snapshot::parse_checked(&out), snapshot::parse_checked(&new));
+        let line = crate::shell::task_snapshot();
+        assert!(format!("{line:?}").contains("^(RootTask|Stack) "));
     }
 
     #[test]
