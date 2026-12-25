@@ -231,6 +231,10 @@ class CompanionSession(
         } catch (_: RuntimeException) {
             // e.g. SecurityException when the listener is revoked mid-call
             Reply(Rpc.STATUS_INTERNAL)
+        } catch (e: LinkageError) {
+            // A call this Android version or brand does not have: this request fails, not the app.
+            runCatching { android.util.Log.e("ConduitSession", "${req.method}: ${e.javaClass.simpleName}") }
+            Reply(Rpc.STATUS_INTERNAL)
         }
         val status = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(reply.status.toShort()).array()
         val session = aead ?: return

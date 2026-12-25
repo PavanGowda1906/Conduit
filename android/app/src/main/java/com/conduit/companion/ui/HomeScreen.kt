@@ -14,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,12 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 
@@ -195,50 +190,19 @@ private fun DetailRow(position: SegmentPosition, icon: String, title: String, va
     }
 }
 
-/**
- * The connection at a glance, with the one thing to do next. A soft glow in the corner shifts
- * colour with the link state on the default effects spring (nothing animates at rest).
- */
+/** The connection at a glance, with the one thing to do next. */
 @Composable
 private fun HeroCard(status: CompanionStatus, actions: CompanionActions, onOpen: (Destination) -> Unit) {
     val p = LocalPixelPalette.current
     val feedback = LocalFeedback.current
-    val glow = animateColorAsState(
-        when {
-            status.connected -> p.primary.copy(alpha = 0.30f)
-            status.link == LinkState.Waiting -> p.primary.copy(alpha = 0.14f)
-            else -> p.outline.copy(alpha = 0.12f)
-        },
-        PixelMotion.defaultEffects(), label = "glow",
-    )
-    val base = p.surfaceContainerHigh
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(32.dp))
-            .drawBehind {
-                drawRect(base)
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(glow.value, Color.Transparent),
-                        center = Offset(size.width * 0.92f, 0f),
-                        radius = size.maxDimension * 0.85f,
-                    ),
-                )
-            }
-            .padding(22.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            DeviceOrb(status.connected)
-            Spacer(Modifier.width(14.dp))
-            StatusChip(
-                linkLine(status),
-                dot = if (status.connected) p.primary else p.outline,
-                pulsing = status.link == LinkState.Waiting,
-                container = p.surfaceContainerLow,
-            )
-        }
-        Spacer(Modifier.height(16.dp))
+    PixelCard(radius = 28.dp, padding = PaddingValues(20.dp)) {
+        StatusChip(
+            linkLine(status),
+            dot = if (status.connected) p.primary else p.outline,
+            pulsing = status.link == LinkState.Waiting,
+            container = p.surfaceContainerLow,
+        )
+        Spacer(Modifier.height(14.dp))
         AnimatedContent(
             targetState = heroTitle(status),
             transitionSpec = { fadeIn(PixelMotion.defaultEffects()).togetherWith(fadeOut(PixelMotion.fastEffects())) },
@@ -282,37 +246,6 @@ private fun HeroCard(status: CompanionStatus, actions: CompanionActions, onOpen:
                 }
             }
         }
-    }
-}
-
-/** Round device badge whose ring sweeps closed when connected. */
-@Composable
-private fun DeviceOrb(connected: Boolean) {
-    val p = LocalPixelPalette.current
-    val ring = animateFloatAsState(if (connected) 1f else 0f, PixelMotion.defaultSpatial(), label = "ring")
-    val ringColor = p.primary
-    val track = p.outlineVariant
-    Box(
-        Modifier
-            .size(52.dp)
-            .drawBehind {
-                val w = 3.dp.toPx()
-                drawCircle(track, radius = size.minDimension / 2 - w / 2, style = Stroke(w))
-                drawArc(
-                    ringColor, startAngle = -90f, sweepAngle = 360f * ring.value.coerceIn(0f, 1f), useCenter = false,
-                    topLeft = Offset(w / 2, w / 2),
-                    size = Size(size.width - w, size.height - w),
-                    style = Stroke(w, cap = StrokeCap.Round),
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        PixelMorphIcon(
-            if (connected) "devices" else "desktop_windows",
-            filled = connected,
-            tint = if (connected) p.primary else p.onSurfaceVariant,
-            size = 24.dp,
-        )
     }
 }
 
