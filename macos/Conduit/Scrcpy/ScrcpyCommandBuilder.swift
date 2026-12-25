@@ -17,6 +17,7 @@ public enum ScrcpyCommandBuilder {
         case .desktop(let o): try appendDesktop(o, tuning: config.wifiTuning, to: &args)
         case .camera(let o): try appendCamera(o, to: &args)
         case .appWindow(let o): try appendAppWindow(o, to: &args)
+        case .sound: appendSound(to: &args)
         }
         if let tuning = config.wifiTuning {
             try appendWifiTuning(tuning, mode: config.mode, to: &args)
@@ -32,6 +33,8 @@ public enum ScrcpyCommandBuilder {
     private static let bufferRange = 0...1000
 
     private static func appendWifiTuning(_ t: ScrcpyWifiTuning, mode: ScrcpyMode, to args: inout [String]) throws {
+        // It has neither a picture nor a keyboard, and its own buffer.
+        if mode == .sound { return }
         // The camera source has no input to control; PC Mode and App Windows may set their own keyboard.
         if let keyboard = t.keyboard, !isCamera(mode), ownKeyboard(mode) == nil {
             args.append("--keyboard=\(keyboard.rawValue)")
@@ -56,7 +59,7 @@ public enum ScrcpyCommandBuilder {
         switch mode {
         case .screen(let o): return o.bitRate != nil
         case .desktop(let o): return o.bitRate != nil
-        case .camera, .appWindow: return false
+        case .camera, .appWindow, .sound: return false
         }
     }
 
@@ -74,7 +77,7 @@ public enum ScrcpyCommandBuilder {
         switch mode {
         case .desktop(let o): return o.keyboard
         case .appWindow(let o): return o.keyboard
-        case .screen, .camera: return nil
+        case .screen, .camera, .sound: return nil
         }
     }
 
@@ -84,7 +87,8 @@ public enum ScrcpyCommandBuilder {
         case .screen(let o): return o.audioEnabled
         case .desktop(let o): return o.audioEnabled
         case .camera(let o): return o.playsAudio
-        case .appWindow: return false
+        case .appWindow(let o): return o.audioEnabled
+        case .sound: return true
         }
     }
 
@@ -245,6 +249,16 @@ public enum ScrcpyCommandBuilder {
             args.append("--mouse-bind=\(bind)")
         }
         if let ime = o.imePolicy { args.append("--display-ime-policy=\(ime.rawValue)") }
+        if !o.audioEnabled { args.append("--no-audio") }
+    }
+
+    /// The phone's mix goes over the link uncompressed: 48 kHz, 16 bit, stereo. scrcpy then plays it up to
+    /// 2 % faster or slower to keep the buffer level, as the two clocks differ.
+    private static let soundBufferMs = 200
+
+    private static func appendSound(to args: inout [String]) {
+        args += ["--no-video", "--no-window", "--no-control", "--require-audio", "--audio-codec=raw",
+                 "--audio-buffer=\(soundBufferMs)"]
     }
 
     // MARK: Helpers

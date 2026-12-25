@@ -3,13 +3,15 @@ import ConduitHelpers
 import ConduitScrcpy
 import Foundation
 
-/// Independent scrcpy sessions (screen mirror, PC Mode, camera preview, one window per app).
+/// Independent scrcpy sessions (screen mirror, PC Mode, camera preview, one window per app, sound alone).
 /// Each key owns at most one process, so stopping the camera never touches the screen mirror.
 enum ScrcpySessionKey: Hashable, Sendable {
     case screen
     case desktop
     case camera
     case app(String)
+    /// The phone's sound without a window (`PhoneSoundController`).
+    case sound
 }
 
 /// One-shot exit signal that any number of tasks can await with a timeout. Completed from the
@@ -171,7 +173,7 @@ final class ScrcpySessionManager {
     /// The mirrored picture was double-clicked. The click itself has already gone to the phone.
     var onDoubleClick: ((ScrcpySessionKey) -> Void)?
     /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
-    /// report their own failures in the Apps tab (`AppWindowController`).
+    /// report their own failures in the Apps tab (`AppWindowController`), the sound on Home.
     private(set) var lastError: String?
 
     var screenOptions: ScrcpyScreenOptions = .preset(.balanced) {
@@ -188,6 +190,7 @@ final class ScrcpySessionManager {
         var isRecording = false
         /// Runs over the encrypted Wi-Fi ADB bridge (not USB).
         var overBridge = false
+        var forwardsPhoneSound = false
     }
 
     /// How a session stopped by `stopAndWait` ended.
@@ -208,6 +211,9 @@ final class ScrcpySessionManager {
     /// Keys whose process is being spawned; `true` once a stop was requested meanwhile.
     private var launching: [ScrcpySessionKey: Bool] = [:]
     private var launchingOverBridge: Set<ScrcpySessionKey> = []
+    private var launchingWithSound: Set<ScrcpySessionKey> = []
+    /// The phone's sound has, or is about to get, a stream of its own: windows then open without it.
+    var soundHasItsOwnStream: () -> Bool = { false }
     /// Called once per launch when scrcpy reports its virtual display (`--new-display` sessions).
     private var displayHandlers: [ScrcpySessionKey: (VirtualDisplayInfo) -> Void] = [:]
 
@@ -286,6 +292,12 @@ final class ScrcpySessionManager {
     /// is launching there). The tunnel must not switch routes under it.
     var hasBridgeSessions: Bool {
         !launchingOverBridge.isEmpty || sessions.values.contains { $0.overBridge && !$0.stopping }
+    }
+
+    /// An open phone window (or one that is opening) plays the phone's sound.
+    var isPhoneSoundCarried: Bool {
+        launchingWithSound.contains { $0 != .sound && launching[$0] == false }
+            || sessions.contains { $0.key != .sound && $0.value.forwardsPhoneSound && !$0.value.stopping }
     }
 
     /// Process id of a running session; `nil` while it is launching, stopping or gone.
@@ -369,14 +381,18 @@ final class ScrcpySessionManager {
         config = ScrcpyRouteTuning.apply(
             config, route: ScrcpyRouteTuning.route(forSerial: config.serial, isBridgeSerial: WirelessScrcpy.isBridgeSerial))
         guard sessions[key] == nil, launching[key] == nil else { throw LaunchError.alreadyRunning }
+        // Every stream plays all of the phone's sound: a second one would be heard as an echo.
+        if key != .sound, soundHasItsOwnStream() { config = config.withoutPhoneSound() }
         let args: [String]
         do {
             args = try ScrcpyCommandBuilder.arguments(for: config)
         } catch let e as ScrcpyConfigError {
             throw LaunchError.invalidConfig(e)
         }
-        lastError = nil
+        if key != .sound { lastError = nil }
         launching[key] = false
+        if config.forwardsPhoneSound { launchingWithSound.insert(key) }
+        defer { launchingWithSound.remove(key) }
         let overBridge = config.serial.map(WirelessScrcpy.isBridgeSerial) ?? false
         if overBridge { launchingOverBridge.insert(key) }
         defer { launchingOverBridge.remove(key) }
@@ -410,7 +426,8 @@ final class ScrcpySessionManager {
         }
         let cancelled = launching.removeValue(forKey: key) ?? false
         let recording = config.recordPath != nil
-        sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge)
+        sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge,
+                                forwardsPhoneSound: config.forwardsPhoneSound)
         // F-56: scrcpy may have exited before this registration; its exit callback then found no
         // session and did nothing, which left a zombie entry. Settle it now.
         if proc.exit.exitStatus != nil {
@@ -423,7 +440,7 @@ final class ScrcpySessionManager {
         // A stop request arrived while spawning: honour it now.
         if cancelled {
             if recording { finalizeInBackground(proc) } else { proc.process.terminate() }
-        } else {
+        } else if key != .sound {
             let pid = proc.pid
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(350))
@@ -547,8 +564,10 @@ final class ScrcpySessionManager {
     }
 
     private static func reportsGlobally(_ key: ScrcpySessionKey) -> Bool {
-        if case .app = key { return false }
-        return true
+        switch key {
+        case .app, .sound: return false
+        case .screen, .desktop, .camera: return true
+        }
     }
 
     // MARK: Process plumbing (off the main thread)

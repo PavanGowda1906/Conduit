@@ -66,7 +66,15 @@ final class PhonePlayer: ObservableObject {
 
     func press(_ button: PlayerState.Button) {
         guard let package = state?.package else { return }
+        if let refusal = PlayerQuirks.refusal(button: button.id, package: package) {
+            onResult?(Refusal(errorDescription: refusal))
+            return
+        }
         Task { await send(.button(id: button.id), to: package, click: nil) }
+    }
+
+    private struct Refusal: LocalizedError {
+        let errorDescription: String?
     }
 
     /// One at a time, always the newest: a drag passes many levels.

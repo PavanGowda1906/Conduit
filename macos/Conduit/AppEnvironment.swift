@@ -32,6 +32,8 @@ final class AppEnvironment: ObservableObject {
     let fileBrowser: FileBrowserStore
     /// The phone's flashlight while no camera preview holds the lens (Mirror tab Torch tile).
     let flashlight: PhoneFlashlightController
+    /// Not forwarded into `objectWillChange`: the output button observes it.
+    let phoneSound: PhoneSoundController
     let theme: PixelThemeStore
     /// Now Playing's pictures. Not forwarded into `objectWillChange`: the card and the windows'
     /// ambient background observe it.
@@ -74,6 +76,7 @@ final class AppEnvironment: ObservableObject {
          appCatalog: AppCatalogStore,
          fileBrowser: FileBrowserStore,
          flashlight: PhoneFlashlightController,
+         phoneSound: PhoneSoundController,
          theme: PixelThemeStore,
          activity: ActivityStore,
          autoConnect: AutoConnectController) {
@@ -96,6 +99,7 @@ final class AppEnvironment: ObservableObject {
         self.appCatalog = appCatalog
         self.fileBrowser = fileBrowser
         self.flashlight = flashlight
+        self.phoneSound = phoneSound
         self.theme = theme
         self.activity = activity
         self.autoConnect = autoConnect

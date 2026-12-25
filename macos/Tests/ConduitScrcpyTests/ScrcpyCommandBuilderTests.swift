@@ -6,6 +6,46 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         try ScrcpyCommandBuilder.arguments(for: ScrcpyConfig(mode: mode, serial: serial, windowTitle: title))
     }
 
+    // MARK: Sound alone
+
+    func testSoundAlone() throws {
+        let expected = ["--no-video", "--no-window", "--no-control", "--require-audio", "--audio-codec=raw", "--audio-buffer=200"]
+        XCTAssertEqual(try args(.sound), expected)
+        // Nothing of the picture's Wi-Fi tuning, and no keyboard, which needs the control channel.
+        XCTAssertEqual(try bridged(.sound).filter { !$0.hasPrefix("--serial") && !$0.hasPrefix("--window-title") }, expected)
+    }
+
+    func testWhatForwardsThePhonesSound() {
+        func forwards(_ mode: ScrcpyMode) -> Bool { ScrcpyConfig(mode: mode).forwardsPhoneSound }
+        XCTAssertTrue(forwards(.sound))
+        XCTAssertTrue(forwards(.screen(ScrcpyScreenOptions())))
+        XCTAssertTrue(forwards(.desktop(ScrcpyDesktopOptions())))
+        XCTAssertTrue(forwards(.appWindow(.conduitDefault(package: "com.a.b"))))
+        // The microphone, which leaves the phone's own sound alone.
+        XCTAssertFalse(forwards(.camera(ScrcpyCameraOptions(audioEnabled: true))))
+    }
+
+    /// Two windows that both play it are heard twice.
+    func testAWindowWithoutThePhonesSound() throws {
+        for mode in [ScrcpyMode.screen(ScrcpyScreenOptions()), .desktop(ScrcpyDesktopOptions()),
+                     .appWindow(.conduitDefault(package: "com.a.b"))] {
+            let config = ScrcpyConfig(mode: mode)
+            XCTAssertFalse(try ScrcpyCommandBuilder.arguments(for: config).contains("--no-audio"))
+            let quiet = config.withoutPhoneSound()
+            XCTAssertFalse(quiet.forwardsPhoneSound)
+            let a = try ScrcpyCommandBuilder.arguments(for: quiet.tunedForBridge())
+            XCTAssertTrue(a.contains("--no-audio"))
+            XCTAssertFalse(a.contains { $0.hasPrefix("--audio-buffer") })
+        }
+        // A recording keeps its sound.
+        let take = ScrcpyConfig(mode: .screen(ScrcpyScreenOptions(recordPath: take)))
+        XCTAssertEqual(take.withoutPhoneSound(), take)
+    }
+
+    func testAnAppWindowOverWiFiHasTheWiFiAudioBuffer() throws {
+        XCTAssertTrue(try bridged(.appWindow(.conduitDefault(package: "com.a.b"))).contains("--audio-buffer=80"))
+    }
+
     // MARK: Screen
 
     func testBalancedPresetScreenMirror() throws {
@@ -362,7 +402,6 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertEqual(a.filter { $0.hasPrefix("--keyboard") }, ["--keyboard=uhid"])
         XCTAssertTrue(a.contains("--video-buffer=50"))
         XCTAssertTrue(a.contains("--display-ime-policy=local"))
-        XCTAssertFalse(a.contains { $0.hasPrefix("--audio-buffer") })
     }
 
     // MARK: Conduit window titles
@@ -588,11 +627,10 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertTrue(low.contains("--video-bit-rate=4000000"))
     }
 
-    func testBridgeAppWindowGetsKeyboardButNoAudioBuffer() throws {
+    func testBridgeAppWindowGetsKeyboardAndVideoBuffer() throws {
         let a = try bridged(.appWindow(ScrcpyAppWindowOptions(package: "com.spotify.music")))
         XCTAssertTrue(a.contains("--keyboard=uhid"))
         XCTAssertTrue(a.contains("--video-buffer=50"))
-        XCTAssertFalse(a.contains { $0.hasPrefix("--audio-buffer") })
     }
 
     /// The camera source has no input, so no keyboard flag.

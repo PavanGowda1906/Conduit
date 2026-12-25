@@ -273,3 +273,13 @@ public struct PlayerSlots: Equatable, Sendable {
         self.init(left: beside.first, right: beside.dropFirst().first, row: rest, menu: menu)
     }
 }
+
+/// Known faults of players, so that a button never does something else than it says.
+public enum PlayerQuirks {
+    /// What to say instead of sending a click the app would get wrong; nil for every other button.
+    /// SimpMusic 2.9.0 passes Repeat from outside to its inner player only: the song loops from then on
+    /// while the app, and so its button, still says "off".
+    public static func refusal(button id: String, package: String) -> String? {
+        package == "com.maxrave.simpmusic" && id == "repeat" ? "SimpMusic only changes Repeat inside its own app" : nil
+    }
+}

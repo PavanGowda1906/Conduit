@@ -112,6 +112,7 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
   - Tall: the app's own two buttons stand around previous / play / next, always as a pair so play stays in the middle; the rest is a second line, and a "more" menu from the seventh on. Wide: one line.
   - An own button without a usable icon shows its label, or its first letter where space is short.
   - Clicks show at once and are taken back if the phone does not follow within `2s`.
+  - Sound output (`SoundOutputButton`): a `28pt` circle beside the app's name, filled while the sound plays on this Mac. Its popover lists the phone and this Mac with the Mac's current output; a choice that is not possible is dimmed, with the reason below. Also in the slim "Nothing playing" row, so the sound can always be sent back.
 - **Ambient background (`AmbientBackground`):**
   - Only while the theme follows Now Playing and something plays. One prepared soft picture per track, cross-faded (`1.2s`) and drifting slowly in Core Animation (8–20 fps). It fades back to the theme when playback pauses or stops, and does not drift while hidden or under Reduce Motion. The theme colour comes from the same picture (`NowPlayingArtStore`), so both change together. When the player appears or goes, the colours wait `0.4s` for the layout to settle. Nothing is blurred live and it adds no `NSVisualEffectView`.
   - Held to a luminance ceiling (dark `0.045`) or floor (light `0.72`) so theme text stays readable, with a fine static grain against banding.

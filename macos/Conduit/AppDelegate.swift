@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var transferPanel = TransferProgressPanel(monitor: transferMonitor)
     private var transferBlurCancellable: AnyCancellable?
     private let flashlight = PhoneFlashlightController()
+    private lazy var phoneSound = PhoneSoundController(scrcpy: scrcpy)
     private lazy var pairing: PairingController = PairingController(tunnel: model) { [weak self] in
         // Before the client goes: the phone on the cable is not auto-paired again until replugged.
         self?.autoConnect.userWillUnpair()
@@ -61,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         appCatalog: appCatalog,
         fileBrowser: fileBrowser,
         flashlight: flashlight,
+        phoneSound: phoneSound,
         theme: PixelThemeStore.shared,
         activity: activity,
         autoConnect: autoConnect
@@ -351,6 +353,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.phoneActions.mirrorSessionChanged(running: self.scrcpy.isRunning(.screen))
             self.storeDidChange()
         }
+        scrcpy.soundHasItsOwnStream = { [weak self] in self?.phoneSound.isMacChosen ?? false }
+        phoneSound.isReachable = { [weak self] in self?.environment.streamRoute.isScrcpy ?? false }
+        phoneSound.onProblem = { [weak self] in self?.storeDidChange() }
         scrcpy.onPanelReport = { [weak self] key, on in
             if key == .screen { self?.phoneActions.mirrorPanel.reported(on: on) }
         }
@@ -365,6 +370,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             if key == .desktop {
                 self?.pcMode.sessionEnded()
+            }
+            if key == .sound {
+                self?.phoneSound.streamEnded(message: message)
             }
             if case .app(let package) = key {
                 self?.appWindows.sessionEnded(package: package, status: status, message: message)
@@ -549,6 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func storeDidChange() {
         flashlight.cameraRunningChanged(environment.isCameraRunning)
+        phoneSound.update()
         // Never move the tunnel from Wi-Fi to USB under a live stream: scrcpy over the Wi-Fi
         // bridge, or the encrypted Wi-Fi H.264 mirror/camera (a static screen can go seconds
         // without a frame, so the tunnel's own media check is not enough).

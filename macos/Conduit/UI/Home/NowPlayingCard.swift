@@ -8,6 +8,8 @@ struct NowPlayingCard: View {
     @ObservedObject var model: PhoneMediaModel
     @ObservedObject var player: PhonePlayer
     @ObservedObject var art: NowPlayingArtStore
+    let sound: PhoneSoundController
+    let phoneName: String
 
     /// Tall, at the side; otherwise wide, across the top.
     let isTall: Bool
@@ -108,6 +110,7 @@ struct NowPlayingCard: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(ink.chip, in: Capsule())
+            SoundOutputButton(sound: sound, phoneName: phoneName, ink: ink)
             Spacer()
             // The narrow card has no room for both; its play button says the same.
             if !media.isPlaying, !isTall || volume == nil {
@@ -233,6 +236,8 @@ struct NowPlayingCard: View {
     struct Ink {
         let text: Color
         let muted: Color
+        /// On a button filled with `text`.
+        let selectedText: Color
         let chip: Color
         let button: Color
         let buttonHover: Color
@@ -242,6 +247,7 @@ struct NowPlayingCard: View {
         init(picture: NowPlayingArtStore.Art?, palette: PixelPalette) {
             if picture != nil {
                 text = .white
+                selectedText = .black
                 muted = .white.opacity(0.88)
                 chip = .black.opacity(0.52)
                 button = .black.opacity(0.46)
@@ -250,6 +256,7 @@ struct NowPlayingCard: View {
                 played = palette.primaryContainer
             } else {
                 text = palette.onSurface
+                selectedText = palette.surface
                 muted = palette.onSurfaceVariant
                 chip = palette.surfaceContainerLow
                 button = palette.surfaceContainerLow
@@ -367,6 +374,8 @@ struct NothingPlayingRow: View {
     let message: String
     /// Set when Conduit cannot see media on the phone until the user allows something.
     let fix: (title: String, action: () -> Void)?
+    let sound: PhoneSoundController
+    let phoneName: String
 
     var body: some View {
         HStack(spacing: 14) {
@@ -388,6 +397,7 @@ struct NothingPlayingRow: View {
                 PixelPillButton(fix.title, role: .surface, height: 32, action: fix.action)
                     .fixedSize()
             }
+            SoundOutputButton(sound: sound, phoneName: phoneName, ink: NowPlayingCard.Ink(picture: nil, palette: palette))
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, minHeight: HomeArrangement.slimPlayerHeight, alignment: .leading)

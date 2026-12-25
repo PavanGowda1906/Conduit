@@ -23,7 +23,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: HomeArrangement.sectionSpacing) {
                 headerBar
 
-                if let err = env.tunnel.lastError ?? env.telemetry.lastError, !err.isEmpty {
+                if let err = env.tunnel.lastError ?? env.telemetry.lastError ?? env.phoneSound.problem, !err.isEmpty {
                     statusBanner(err)
                 }
 
@@ -151,7 +151,8 @@ struct HomeView: View {
 
     private func nowPlayingCard(isTall: Bool) -> some View {
         NowPlayingCard(
-            model: env.telemetry.mediaModel, player: env.telemetry.player, art: env.nowPlayingArt, isTall: isTall,
+            model: env.telemetry.mediaModel, player: env.telemetry.player, art: env.nowPlayingArt,
+            sound: env.phoneSound, phoneName: phoneName, isTall: isTall,
             sourceLabel: mediaSourceLabel(for:),
             onPrevious: { env.telemetry.prev() },
             onPlayPause: { env.telemetry.togglePlayPause() },
@@ -167,9 +168,12 @@ struct HomeView: View {
             message: blocked ? "Notification access is off on the phone."
                 : connected ? "Play something on your phone and it appears here."
                 : "Connect your phone to control its music and videos.",
-            fix: blocked ? ("Open Settings", onOpenSettings) : nil
+            fix: blocked ? ("Open Settings", onOpenSettings) : nil,
+            sound: env.phoneSound, phoneName: phoneName
         )
     }
+
+    private var phoneName: String { env.tunnel.deviceModel ?? "Phone" }
 
     // MARK: - Header
 

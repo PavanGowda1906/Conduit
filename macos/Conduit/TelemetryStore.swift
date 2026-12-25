@@ -57,6 +57,7 @@ final class TelemetryStore {
     /// Track whose artwork was last requested, so a track without art is asked for only once.
     private var artworkRequestedFor: String?
     private var artworkTask: Task<Void, Never>?
+    private var errorExpiry: Task<Void, Never>?
 
     func attach(_ client: ConduitClient) {
         subscription?.cancel()
@@ -274,7 +275,13 @@ final class TelemetryStore {
         }
     }
 
+    /// Each is about one click, so it goes by itself after a while.
     private func setError(_ message: String?) {
+        errorExpiry?.cancel()
+        errorExpiry = message == nil ? nil : Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if !Task.isCancelled { self?.setError(nil) }
+        }
         // A volume drag succeeds many times a second.
         guard lastError != message else { return }
         lastError = message

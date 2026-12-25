@@ -301,6 +301,8 @@ public struct ScrcpyAppWindowOptions: Equatable, Sendable {
     /// `--mouse-bind`, e.g. `++++:bhsn` forwards every click and keeps the shortcuts on Shift.
     public var mouseBind: String?
     public var imePolicy: ScrcpyDisplayImePolicy?
+    /// Plays the phone's whole sound, not this app's alone: Android forwards all of it or nothing.
+    public var audioEnabled = true
 
     public init(package: String, width: Int? = nil, height: Int? = nil, dpi: Int? = nil,
                 renderDriver: ScrcpyRenderDriver = .metal, keyboard: ScrcpyKeyboardMode? = nil,
@@ -395,6 +397,8 @@ public enum ScrcpyMode: Equatable, Sendable {
     case desktop(ScrcpyDesktopOptions)
     case camera(ScrcpyCameraOptions)
     case appWindow(ScrcpyAppWindowOptions)
+    /// The phone's sound alone, uncompressed, without a window.
+    case sound
 }
 
 /// `--keyboard`: `uhid` simulates a real HID keyboard (full key repeat, shortcuts, IME-free
@@ -474,6 +478,8 @@ public enum ScrcpyRouteTuning {
         case .camera, .appWindow:
             // Capped through `tuning.maxBitRate`; their resolution is left alone.
             break
+        case .sound:
+            break
         }
         return c
     }
@@ -505,8 +511,41 @@ public struct ScrcpyConfig: Equatable, Sendable {
         switch mode {
         case .screen(let o): return o.recordPath
         case .camera(let o): return o.recordPath
-        case .desktop, .appWindow: return nil
+        case .desktop, .appWindow, .sound: return nil
         }
+    }
+
+    /// Plays the phone's own sound on the Mac, which silences the phone meanwhile. The microphone
+    /// of a camera session is something else.
+    public var forwardsPhoneSound: Bool {
+        switch mode {
+        case .screen(let o): return o.audioEnabled
+        case .desktop(let o): return o.audioEnabled
+        case .appWindow(let o): return o.audioEnabled
+        case .sound: return true
+        case .camera: return false
+        }
+    }
+
+    /// For a window beside the sound's own stream: two are heard twice.
+    /// A recording keeps its sound.
+    public func withoutPhoneSound() -> ScrcpyConfig {
+        guard recordPath == nil else { return self }
+        var c = self
+        switch c.mode {
+        case .screen(var o):
+            o.audioEnabled = false
+            c.mode = .screen(o)
+        case .desktop(var o):
+            o.audioEnabled = false
+            c.mode = .desktop(o)
+        case .appWindow(var o):
+            o.audioEnabled = false
+            c.mode = .appWindow(o)
+        case .camera, .sound:
+            break
+        }
+        return c
     }
 
     /// Bridge tuning (`ScrcpyRouteTuning`, HANDOFF A3): the jitter buffer and HID keyboard, at most

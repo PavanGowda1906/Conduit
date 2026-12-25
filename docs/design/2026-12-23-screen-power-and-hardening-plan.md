@@ -286,6 +286,15 @@ Repeat, Radio), each with a name and an icon; `getRatingType()` 0, so Like is an
   the app's own two buttons around previous / play / next, as the phone's card does, and the rest in a second line. The wide card has one
   line. Volume sits at the top right. What an app does not offer is not shown. PC Mode's Quick Settings keeps its three buttons for now.
 - **Clicks show at once** and are taken back when the phone refuses, or when it has not followed after 2 s.
+- **Repeat in SimpMusic 2.9.0** is that app's fault (read in its source, seen on the phone): it passes a Repeat from outside, by its own
+  button or by the standard request, to its inner player only. The song then loops while the app says "off". Conduit shows the state and
+  says so instead of sending the click (`PlayerQuirks`; to be removed once SimpMusic is fixed).
+- **Sound output** (asked for on 2026-12-25): a button beside the app's name, the phone or this Mac. See HANDOFF, "Phone sound on the Mac".
+  Measured over the encrypted Wi-Fi link with sound alone: uncompressed sound had 38 ms of gaps in 16 s with 80 ms of buffer, none in 24 s
+  with 150 ms, and with 200 ms one of 2 ms in 50 s, then none in 3 minutes (nor with 400 ms beside it). A killed stream was back after 1 s.
+- **Stutter while mirroring: open.** Sound alone with the mirror's settings (Opus, 80 ms) had no gap, so it takes a mirror to see it. Found
+  on the way, not shown to be the cause: every App Window forwards the phone's whole sound as well. Over Wi-Fi it did so with scrcpy's
+  50 ms of buffer (now 80 ms, as the mirror), and a second window plays it twice (open).
 - **Privacy.** Labels, titles and pictures stay in memory; `Debug` / `toString` stay redacted; nothing is logged.
 - Checked before the phone app is installed: golden bytes shared by Rust and Kotlin (made by hand, by neither encoder); the feed against
   a phone with and without `player.*`; the clock, the time text, the take-back rules and the button places in Swift; real clicks and

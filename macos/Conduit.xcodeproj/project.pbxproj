@@ -33,6 +33,7 @@
 		252E63074E9F9B86E552802E /* AppWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45658C0D7962C2BF049C20A8 /* AppWindows.swift */; };
 		271E144FD6BFB3B9A3ADD147 /* NetFS.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7D959FFEE708902EF842A03 /* NetFS.framework */; };
 		27A39986626BAE938CF865F2 /* TerminalTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D07DC5DDF469D88CDAD628C /* TerminalTheme.swift */; };
+		28D211F28F94D089EC8D59E9 /* PhoneSoundController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BFA51AA287B0DE2E696B398 /* PhoneSoundController.swift */; };
 		29FEF42B4D13EE3E90FFB7DB /* ActivityLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09959773CBB663D26653AD62 /* ActivityLog.swift */; };
 		2A0822358128EDE0731C59F5 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E95765411723F95EDC1D486A /* WorkspaceView.swift */; };
 		2CA27E27CC3BC8E1E9597C73 /* ThemeLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FEE4F825DF219778D3A488D /* ThemeLibrary.swift */; };
@@ -63,6 +64,7 @@
 		4BC4F2FAD4568334D2F87B8B /* LanEndpointHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8DD4A4FCA6D63DCA2021425 /* LanEndpointHelpers.swift */; };
 		4C5E29EFCCB7F225EE08349B /* RuntimeRotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = E900A480096F1166F02EF680 /* RuntimeRotation.swift */; };
 		4D632F48FB0466F216D333A1 /* TileEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50FB476DCBE22AEC8773C5D3 /* TileEngine.swift */; };
+		5290D829889831BBDB632172 /* PhoneSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDE5359B62DC5963C10FB506 /* PhoneSound.swift */; };
 		52A48089B9F3E77F9E70D4A1 /* PngProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48461710535B27ACE8DC9E68 /* PngProbe.swift */; };
 		52CF08F1D80929A6B6A967DB /* AppCatalogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D2A60F99DE6FBF863B9CCF5 /* AppCatalogStore.swift */; };
 		586E94F261821B14233643BD /* PixelThemeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A54776F5A41E505503BB6E9 /* PixelThemeStore.swift */; };
@@ -141,6 +143,7 @@
 		CCDC1936112ADC7A3E69037F /* ViewCaches.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E904662B2897750CC0E6F7E /* ViewCaches.swift */; };
 		CD7FC42FD81718856826A2AE /* TaskbarOverviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54F8A09B9837EF3B58683296 /* TaskbarOverviewView.swift */; };
 		CDC3E374636EBFD7C4951F65 /* PairingQRPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36508A9C75B00FED62672C5C /* PairingQRPanel.swift */; };
+		CE5330F5EEA7B7018180DEC1 /* SoundOutputButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5DB2CE3BD1B8219395A2591 /* SoundOutputButton.swift */; };
 		CE546329FE2F0099C8B3FD26 /* TelemetryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF3208CEF517CE44FC080023 /* TelemetryStore.swift */; };
 		CF6080273936F90E1BE6DC6F /* DefaultsKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47884140DABCBBDC68446458 /* DefaultsKeys.swift */; };
 		CFD308ADC52191C59BA5C458 /* AdbTlsLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F68448F9D98DC8C5931304F /* AdbTlsLocator.swift */; };
@@ -260,6 +263,7 @@
 		6455B834F1B83B917E0F4095 /* PhoneQuickActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneQuickActions.swift; sourceTree = "<group>"; };
 		66D880E0CCFCCC68C5676285 /* AdbDeviceList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdbDeviceList.swift; sourceTree = "<group>"; };
 		67F0858D90B6D731BD3697AF /* MountFailure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountFailure.swift; sourceTree = "<group>"; };
+		6BFA51AA287B0DE2E696B398 /* PhoneSoundController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSoundController.swift; sourceTree = "<group>"; };
 		6F91B3105C2571BFB1236DE6 /* AppWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppWindowController.swift; sourceTree = "<group>"; };
 		701A668D5F3FC00BCCF89CDC /* PairingSecretPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingSecretPayload.swift; sourceTree = "<group>"; };
 		71C2AD3D35C13FED92C12512 /* PhoneAppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneAppLauncher.swift; sourceTree = "<group>"; };
@@ -349,11 +353,13 @@
 		E900A480096F1166F02EF680 /* RuntimeRotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeRotation.swift; sourceTree = "<group>"; };
 		E95765411723F95EDC1D486A /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceView.swift; sourceTree = "<group>"; };
 		EACE55CC24E5C3DA4DDF2A36 /* ScrcpyCommandBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrcpyCommandBuilder.swift; sourceTree = "<group>"; };
+		EDE5359B62DC5963C10FB506 /* PhoneSound.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSound.swift; sourceTree = "<group>"; };
 		EE81DBC230CD5FA495ADB987 /* AdbRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdbRunner.swift; sourceTree = "<group>"; };
 		F09CFEE1CF8C5DC3C496F763 /* PixelPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelPalette.swift; sourceTree = "<group>"; };
 		F28AEDF584F09A5A6206F49E /* FilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesView.swift; sourceTree = "<group>"; };
 		F52E9C5605CF4FC086ECE81D /* LiveTouch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTouch.swift; sourceTree = "<group>"; };
 		F5D50CDFF1A44573B6B132AD /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = "<group>"; };
+		F5DB2CE3BD1B8219395A2591 /* SoundOutputButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundOutputButton.swift; sourceTree = "<group>"; };
 		F64FDA706FCFA47FDFF21706 /* ShortcutStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutStore.swift; sourceTree = "<group>"; };
 		F7A1B0A7B93D7A6338790EBA /* SessionEdges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionEdges.swift; sourceTree = "<group>"; };
 		F82265B3A094BF2B48020A3D /* ThemeStudioCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeStudioCard.swift; sourceTree = "<group>"; };
@@ -462,6 +468,7 @@
 				89C830A3588048E9592EFD3F /* PhoneKeys.swift */,
 				BC47A396047EFC4EEE140EE7 /* PhoneSetup.swift */,
 				439E56CEB7E5163BAD5FCD2C /* PhoneShellCommand.swift */,
+				EDE5359B62DC5963C10FB506 /* PhoneSound.swift */,
 				0759332C301A1C2FF4E325EF /* PhoneSystemControls.swift */,
 				009527DF79C4190F83E56389 /* PhoneTasks.swift */,
 				B40651122CE0358525C04DD0 /* PlayerControls.swift */,
@@ -543,6 +550,7 @@
 				CAF7A05FE159F7AA620CAFB9 /* AmbientBackground.swift */,
 				9E09AF8BF7F1B95B25A5EB00 /* NowPlayingCard.swift */,
 				130749A7332EAA60219D438C /* PlayerControls.swift */,
+				F5DB2CE3BD1B8219395A2591 /* SoundOutputButton.swift */,
 			);
 			path = Home;
 			sourceTree = "<group>";
@@ -624,6 +632,7 @@
 				6455B834F1B83B917E0F4095 /* PhoneQuickActions.swift */,
 				71C373E54AE99A8C23CF8224 /* PhoneScreenPower.swift */,
 				8BD01A8BEF3C91A64D02AB74 /* PhoneSetupController.swift */,
+				6BFA51AA287B0DE2E696B398 /* PhoneSoundController.swift */,
 				17C480CB6D0C22CB699F65FA /* PhoneTaskClient.swift */,
 				F9EC46F98E0725DE99876549 /* ScrcpySessionManager.swift */,
 				2C691D9A2AC628F2DF69873A /* ScrcpyWindowLocator.swift */,
@@ -853,6 +862,7 @@
 				3ADD5548BF2728EF7F0083DF /* PhoneQuickActions.swift in Sources */,
 				4589F4BBA64FEC167EAB25FD /* PhoneScreenPower.swift in Sources */,
 				494DF9AD1589BEBA296C849B /* PhoneSetupController.swift in Sources */,
+				28D211F28F94D089EC8D59E9 /* PhoneSoundController.swift in Sources */,
 				32C299BFA7AB5ACF7BD95F99 /* PhoneTaskClient.swift in Sources */,
 				318BDE8EFB82B55E241C3B6F /* PixelComponents.swift in Sources */,
 				0257F0274344C3A32E87B765 /* PixelFloatingNavPill.swift in Sources */,
@@ -874,6 +884,7 @@
 				0A430EFB265DBF8B28B749BF /* SettingsView.swift in Sources */,
 				9B4344EC063232CBCDB234E7 /* SettingsWindowController.swift in Sources */,
 				3A817B3A9D9EF2BEAB8601CB /* ShortcutCoordinator.swift in Sources */,
+				CE5330F5EEA7B7018180DEC1 /* SoundOutputButton.swift in Sources */,
 				CD7FC42FD81718856826A2AE /* TaskbarOverviewView.swift in Sources */,
 				434C666BEFD51F413E83240E /* TaskbarToastView.swift in Sources */,
 				091261488ACB06C90DC23BD4 /* TaskbarView.swift in Sources */,
@@ -939,6 +950,7 @@
 				A5D20AF15D7C6FCD5EE6B45B /* PhoneKeys.swift in Sources */,
 				2F897B2B5060CAC8FA2BCEF2 /* PhoneSetup.swift in Sources */,
 				A0B5FDA3D3C0E49FD1CD925C /* PhoneShellCommand.swift in Sources */,
+				5290D829889831BBDB632172 /* PhoneSound.swift in Sources */,
 				3169E4040E7719F3EEB95B53 /* PhoneSystemControls.swift in Sources */,
 				835159F69529F16BD1809D70 /* PhoneTasks.swift in Sources */,
 				C9CC518699732CA16FE21F65 /* PlayerControls.swift in Sources */,
