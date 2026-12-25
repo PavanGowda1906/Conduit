@@ -834,26 +834,37 @@ impl Catalog {
         );
     }
 
-    /// `pm clear --cache-only`: only the cache goes; `done` runs on success.
+    /// `pm clear --cache-only`, Android 14 and later: only the cache goes; `done` runs on success.
     pub(crate) fn clear_cache(self: &Rc<Self>, package: &str, label: &str, done: impl FnOnce(&Rc<Catalog>) + 'static) {
         let name = name_or_package(label, package).to_owned();
         if self.demo {
             return self.ctx.toast(&format!("Sample app: {name}'s cache cleared"));
         }
-        let Ok(cmd) = shell::apps::clear_cache(package) else {
+        if shell::apps::clear_cache(package, "").is_err() {
             return self.ctx.toast("Invalid app identifier");
-        };
+        }
         let (adb, serial) = match self.phone_target() {
             Ok(t) => t,
             Err(why) => return self.ctx.toast(why),
         };
-        let line = cmd.to_shell_line();
+        let package = package.to_owned();
         let weak = Rc::downgrade(self);
         self.ctx.hub.spawn(
-            async move { adb.shell(&serial, &line, MANAGE_TIMEOUT).await },
-            move |r: Result<AdbOutput, AdbError>| {
+            async move {
+                // Asked of this very phone, right before: an older one would delete all of the app's data.
+                let sdk = adb.shell(&serial, &shell::apps::sdk_level().to_shell_line(), MANAGE_TIMEOUT).await?;
+                match shell::apps::clear_cache(&package, &output_text(&sdk)) {
+                    Ok(Some(cmd)) => adb.shell(&serial, &cmd.to_shell_line(), MANAGE_TIMEOUT).await.map(Some),
+                    _ => Ok(None),
+                }
+            },
+            move |r: Result<Option<AdbOutput>, AdbError>| {
                 let Some(p) = weak.upgrade() else { return };
-                match verdict(r, "The phone did not answer in time") {
+                let answer = match r.transpose() {
+                    Some(r) => verdict(r, "The phone did not answer in time"),
+                    None => return p.ctx.toast("Clearing only the cache needs Android 14 or later on the phone."),
+                };
+                match answer {
                     Ok(()) => {
                         p.ctx.toast(&format!("Cleared {name}'s cache"));
                         done(&p);
