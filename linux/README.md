@@ -6,8 +6,8 @@ files in your file manager, screen mirroring, single app windows, a desktop-styl
 a webcam. It's the Linux sibling of the macOS menu-bar app in `macos/`. Both use the same Android companion
 (`android/`) and the same Rust core (`crates/`).
 
-Status: **preview**. Arch Linux is the first-class target. Fedora and Ubuntu/Debian packaging are drafts
-(phase L5 in [`docs/linux/PLAN.md`](../docs/linux/PLAN.md)).
+Status: **preview**. Arch Linux is the first-class target. Each release also has an `.rpm` for Fedora, a
+`.deb` for Ubuntu 24.04 and newer, and an AppImage (x86-64, not signed).
 
 ## Privacy
 

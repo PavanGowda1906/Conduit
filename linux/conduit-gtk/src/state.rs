@@ -699,10 +699,21 @@ pub fn describe_problem(p: &ConnectionProblem, mode: TransportMode, lan_hosts: &
             _ => "Looking for your phone. Plug in USB, or open Conduit on it on the same Wi-Fi. No QR code needed.".to_owned(),
         },
         ConnectionProblem::Other { message } => {
-            log::info!("connection problem: {message}");
+            log_once(message);
             "The connection to your phone broke off. Conduit tries again by itself. No QR code needed.".to_owned()
         }
     }
+}
+
+/// The text is asked for on every redraw, and a retry comes every few seconds: the log gets it once.
+fn log_once(message: &str) {
+    thread_local!(static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+    LAST.with_borrow_mut(|last| {
+        if last != message {
+            log::info!("connection problem: {message}");
+            message.clone_into(last);
+        }
+    });
 }
 
 /// `82% · Charging (USB) · 31.4 °C`.

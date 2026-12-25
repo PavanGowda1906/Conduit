@@ -106,7 +106,7 @@ Columns:
 | Packaging lint (`test-linux.sh --lint-only`) | passes (desktop files, AppStream, icons, `bash -n`; shellcheck skipped when not installed) | |
 | `phone-serial.sh --self-test` | 21/21 pass, no device | |
 | Arch `PKGBUILD` (`conduit-git`, builds `main`) | first-class | |
-| Fedora spec, Debian packaging | drafts (L5) | Not built in CI; no COPR / PPA |
+| Fedora spec, Debian packaging, AppImage | built, installed and started by `release.yml` (x86-64) | No COPR / PPA; not signed |
 | Flatpak | not started | PLAN.md: likely unsuitable (adb needs `--device=all`) |
-| CI (`.github/workflows/linux.yml`) | Ubuntu 24.04 + Arch container: `test-linux.sh --locked`, `makepkg --printsrcinfo` | Tests only, no release artifacts |
+| CI (`.github/workflows/linux.yml`) | Ubuntu 24.04 + Arch container: `test-linux.sh --locked`, `makepkg --printsrcinfo` | Tests only; the packages come from `release.yml` |
 | Release perf baselines (`perf-linux.sh`) | sizes and idle measurable | Startup reports `n/a`: the app does not print the `conduit-trace: first-window` line for `CONDUIT_TRACE_STARTUP=1` yet. No `docs/perf/linux-*.md` recorded |

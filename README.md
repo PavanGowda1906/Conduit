@@ -167,8 +167,8 @@ Limits of the CI-built artifacts:
 ## Linux
 
 Conduit for Linux (`linux/`, preview) is a GTK4 + libadwaita app with the same companion, protocol and privacy
-rules as the Mac app. Arch Linux (Hyprland on Wayland) is the reference system; Fedora and Debian/Ubuntu packaging
-are drafts. On Linux, alerts go to your notification server (`org.freedesktop.Notifications`, with actions and
+rules as the Mac app. Arch Linux (Hyprland on Wayland) is the reference system; every release
+also has packages for Fedora and Ubuntu/Debian and an AppImage, all for x86-64. On Linux, alerts go to your notification server (`org.freedesktop.Notifications`, with actions and
 inline reply) or appear in the window, phone files mount through FUSE at `$XDG_RUNTIME_DIR/conduit/<device>`,
 the pairing secret lives in the Secret Service (or a `0600` file, with a warning), the tray icon appears only when a
 StatusNotifierItem host is running, and the phone camera can also be a webcam through v4l2loopback.
