@@ -10,6 +10,8 @@
 //!
 //! Privacy: nothing here logs. Media titles live in memory only for display.
 
+use crate::design::icon::sym;
+use conduit_platform::lan::InterfaceKind;
 use conduit_platform::secrets::KeyringTrouble;
 use conduit_ffi::{
     ActiveRoute, ConnState, ConnectionProblem, PermissionsState, PhoneLanStatus, SessionSnapshot,
@@ -105,6 +107,8 @@ pub enum PairingActivity {
 
 pub struct StateData {
     pub session: SessionSnapshot,
+    /// What carries a link over the network: Wi-Fi, the phone's USB tethering or a cable.
+    pub medium: InterfaceKind,
     /// The active phone was connected since it became the active one: it is being reached again,
     /// not for the first time.
     pub had_session: bool,
@@ -157,6 +161,7 @@ impl Default for StateData {
             },
             transport_mode: TransportMode::Auto,
             usb: UsbPhonePresence { state: UsbPhoneState::Unknown, serial: None },
+            medium: InterfaceKind::Wifi,
             usb_cable: UsbCable::Unknown,
             phones: Vec::new(),
             had_session: false,
@@ -181,6 +186,32 @@ impl Default for StateData {
 }
 
 impl StateData {
+    /// `USB`, `Wi-Fi`, `USB tether`, `Ethernet` or `Offline`.
+    pub fn route_label(&self) -> &'static str {
+        route_label(&self.session.route, self.medium)
+    }
+
+    /// `USB · 3 ms` while active, else `None`.
+    pub fn route_badge(&self) -> Option<String> {
+        if !self.is_active() || self.session.route == ActiveRoute::Disconnected {
+            return None;
+        }
+        let name = self.route_label();
+        Some(match self.latency_ms {
+            Some(ms) => format!("{name} · {ms} ms"),
+            None => name.to_owned(),
+        })
+    }
+
+    /// The symbol that goes with [`Self::route_label`].
+    pub fn route_symbol(&self) -> &'static str {
+        match (&self.session.route, self.medium) {
+            (ActiveRoute::Usb, _) | (_, InterfaceKind::UsbTether) => sym::USB,
+            (_, InterfaceKind::Wifi) => sym::WIFI,
+            _ => sym::LAN,
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         self.session.state == ConnState::Active
     }
@@ -515,7 +546,7 @@ pub fn apply_usb_cable(d: &mut StateData, cable: UsbCable) -> bool {
 /// `Connected · USB · 3 ms`, `Nearby`, `Last seen 2 h ago`: one phone's line in the switcher.
 pub fn phone_line(d: &StateData, p: &PhoneInfo, now_ms: i64) -> String {
     if d.active_phone().is_some_and(|a| a.peer_id == p.peer_id) {
-        if let Some(badge) = route_badge(d.session.state, &d.session.route, d.latency_ms) {
+        if let Some(badge) = d.route_badge() {
             return format!("Connected · {badge}");
         }
         if d.client_alive && d.session.state != ConnState::Disconnected {
@@ -645,25 +676,13 @@ pub fn state_label(s: ConnState) -> &'static str {
     }
 }
 
-/// `USB`, `Wi-Fi` or `Offline`.
-pub fn route_label(route: &ActiveRoute) -> &'static str {
-    match route {
-        ActiveRoute::Usb => "USB",
-        ActiveRoute::Wifi { .. } => "Wi-Fi",
-        ActiveRoute::Disconnected => "Offline",
+fn route_label(route: &ActiveRoute, medium: InterfaceKind) -> &'static str {
+    match (route, medium) {
+        (ActiveRoute::Usb, _) => "USB",
+        (ActiveRoute::Disconnected, _) => "Offline",
+        (_, InterfaceKind::Bridge) => InterfaceKind::Ethernet.label(),
+        (_, m) => m.label(),
     }
-}
-
-/// `USB · 3 ms` while active, else `None`.
-pub fn route_badge(state: ConnState, route: &ActiveRoute, latency_ms: Option<u64>) -> Option<String> {
-    if state != ConnState::Active || *route == ActiveRoute::Disconnected {
-        return None;
-    }
-    let name = route_label(route);
-    Some(match latency_ms {
-        Some(ms) => format!("{name} · {ms} ms"),
-        None => name.to_owned(),
-    })
 }
 
 /// Plain-language reason for a failed connection (`TunnelModel.describe`, Linux wording).
@@ -941,12 +960,21 @@ pub(crate) mod tests {
 
     #[test]
     fn labels_and_badges() {
-        assert_eq!(route_badge(ConnState::Active, &ActiveRoute::Usb, Some(3)).as_deref(), Some("USB · 3 ms"));
-        assert_eq!(
-            route_badge(ConnState::Active, &ActiveRoute::Wifi { host: "10.0.0.2".into(), port: 27777 }, None).as_deref(),
-            Some("Wi-Fi")
-        );
-        assert_eq!(route_badge(ConnState::Connecting, &ActiveRoute::Usb, Some(3)), None);
+        let at = |state, route, medium, latency_ms| {
+            let mut d = StateData { medium, latency_ms, ..Default::default() };
+            (d.session.state, d.session.route) = (state, route);
+            d
+        };
+        let lan = || ActiveRoute::Wifi { host: "10.0.0.2".into(), port: 27777 };
+        let d = at(ConnState::Active, ActiveRoute::Usb, InterfaceKind::Wifi, Some(3));
+        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("USB · 3 ms"), sym::USB));
+        let d = at(ConnState::Active, lan(), InterfaceKind::Wifi, None);
+        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("Wi-Fi"), sym::WIFI));
+        let d = at(ConnState::Active, lan(), InterfaceKind::UsbTether, Some(1));
+        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("USB tether · 1 ms"), sym::USB));
+        let d = at(ConnState::Active, lan(), InterfaceKind::Bridge, None);
+        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("Ethernet"), sym::LAN));
+        assert_eq!(at(ConnState::Connecting, ActiveRoute::Usb, InterfaceKind::Wifi, Some(3)).route_badge(), None);
         assert_eq!(state_label(ConnState::Active), "Connected");
     }
 

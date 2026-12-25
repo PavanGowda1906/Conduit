@@ -230,7 +230,7 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
                 s.pcmode.stop();
             }
         }
-        _ => ctx.toast(&format!("{} is not available yet", action.title())),
+        _ => ctx.toasts.tell(&format!("{} is not available yet", action.title())),
     }
 }
 
@@ -253,7 +253,7 @@ pub fn toggle_pc_mode(ctx: &Ctx) {
     // A refused start sets the PC Mode card's error; say it here, as that page may be closed.
     if !was_active && !s.pcmode.is_active() {
         if let Some(e) = s.pcmode.last_error() {
-            ctx.toast(&e);
+            ctx.toasts.tell(&e);
         }
     }
 }
@@ -263,7 +263,7 @@ fn toggle_clipboard_sync(ctx: &Ctx) {
     let on = !ctx.settings.borrow().clipboard_autosync;
     ctx.update_settings(move |s| s.clipboard_autosync = on);
     ctx.hub.set_clipboard_autosync(on);
-    ctx.toast(if on { "Clipboard sync on" } else { "Clipboard sync paused" });
+    ctx.toasts.tell(if on { "Clipboard sync on" } else { "Clipboard sync paused" });
 }
 
 pub fn toggle_mount(ctx: &Ctx) {
@@ -271,13 +271,13 @@ pub fn toggle_mount(ctx: &Ctx) {
     match mount.status() {
         MountStatus::Mounted(_) => {
             mount.unmount_by_user();
-            ctx.toast("Phone files unmounted");
+            ctx.toasts.tell("Phone files unmounted");
         }
         MountStatus::Unmounted => {
             mount.mount();
             match mount.error() {
-                Some(e) if mount.status() == MountStatus::Unmounted => ctx.toast(&format!("Phone files not mounted: {e}")),
-                _ => ctx.toast("Mounting phone files…"),
+                Some(e) if mount.status() == MountStatus::Unmounted => ctx.toasts.tell(&format!("Phone files not mounted: {e}")),
+                _ => ctx.toasts.tell("Mounting phone files…"),
             }
         }
         MountStatus::Mounting | MountStatus::Unmounting => {}
@@ -290,7 +290,7 @@ pub fn toggle_mount(ctx: &Ctx) {
 fn mirror_control(ctx: &Ctx, control: Control) {
     if let Err(why) = crate::mirror::press(control) {
         let name = if control == Control::Rotate { "Rotate" } else { "Game Mode" };
-        ctx.toast(&format!("{name} is unavailable. {why}"));
+        ctx.toasts.tell(&format!("{name} is unavailable. {why}"));
     }
 }
 
@@ -301,7 +301,7 @@ fn mirror_control(ctx: &Ctx, control: Control) {
 fn quick_target(ctx: &Ctx) -> Option<(Rc<Scrcpy>, Arc<PhoneQuickActions>, Serial)> {
     let s = scrcpy_ui::get(ctx);
     if let Some(why) = s.blocker() {
-        ctx.toast(&why);
+        ctx.toasts.tell(&why);
         return None;
     }
     let serial = s.stream_target()?;
@@ -311,9 +311,9 @@ fn quick_target(ctx: &Ctx) -> Option<(Rc<Scrcpy>, Arc<PhoneQuickActions>, Serial
 
 fn show(ctx: &Ctx, r: Result<QuickMessage, String>) {
     match r {
-        Ok(m) if m.detail.is_empty() => ctx.toast(&m.title),
-        Ok(m) => ctx.toast(&format!("{}. {}", m.title, m.detail)),
-        Err(e) => ctx.toast(&e),
+        Ok(m) if m.detail.is_empty() => ctx.toasts.tell(&m.title),
+        Ok(m) => ctx.toasts.tell(&format!("{}. {}", m.title, m.detail)),
+        Err(e) => ctx.toasts.tell(&e),
     }
 }
 
@@ -322,7 +322,7 @@ fn phone_key(ctx: &Ctx, key: NavigationKey) {
     let c = ctx.clone();
     ctx.hub.spawn(async move { q.send_key(&serial, key, 0).await }, move |r| {
         if let Err(e) = r {
-            c.toast(&format!("{} did not reach the phone: {}", key.title(), error_text(&e)));
+            c.toasts.tell(&format!("{} did not reach the phone: {}", key.title(), error_text(&e)));
         }
     });
 }
@@ -336,9 +336,9 @@ fn phone_volume(ctx: &Ctx, up: bool) {
             q.media_volume(&serial).await
         },
         move |r| match r {
-            Ok(Some(v)) => c.toast(&format!("Media volume {} of {}", v.level, v.max)),
+            Ok(Some(v)) => c.toasts.tell(&format!("Media volume {} of {}", v.level, v.max)),
             Ok(None) => {}
-            Err(e) => c.toast(&format!("Volume did not reach the phone: {}", error_text(&e))),
+            Err(e) => c.toasts.tell(&format!("Volume did not reach the phone: {}", error_text(&e))),
         },
     );
 }
@@ -368,15 +368,15 @@ fn phone_screenshot(ctx: &Ctx) {
         Ok(Some(mut png)) => {
             if gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&png[..])).is_err() {
                 png.fill(0);
-                c.toast("The phone did not return a usable image");
+                c.toasts.tell("The phone did not return a usable image");
                 return;
             }
             // Through the clipboard sync so its echo guard keeps Auto-Sync from sending it back.
             crate::features::start(&c).clipboard.copy_image("image/png", png);
-            c.toast("Screenshot copied");
+            c.toasts.tell("Screenshot copied");
         }
         Ok(None) => {}
-        Err(e) => c.toast(&format!("Could not capture the phone screen: {}", error_text(&e))),
+        Err(e) => c.toasts.tell(&format!("Could not capture the phone screen: {}", error_text(&e))),
     });
 }
 
@@ -423,7 +423,7 @@ fn pc_overview(ctx: &Ctx) {
     let c = ctx.clone();
     ctx.hub.spawn(async move { q.send_key(&serial, NavigationKey::AppSwitch, d.display_id).await }, move |r| {
         if let Err(e) = r {
-            c.toast(&format!("Overview did not reach the phone: {}", error_text(&e)));
+            c.toasts.tell(&format!("Overview did not reach the phone: {}", error_text(&e)));
         }
     });
 }

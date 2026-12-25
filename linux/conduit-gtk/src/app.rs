@@ -14,7 +14,7 @@
 
 use crate::client::ClientHub;
 use crate::session;
-use crate::state::{route_badge, state_label, AppState, Changes, PairingActivity, StateData};
+use crate::state::{state_label, AppState, Changes, PairingActivity, StateData};
 use crate::toasts::Toasts;
 use crate::features::calls::CallView;
 use crate::features::choices::{self, Choice};
@@ -474,7 +474,7 @@ fn tray_status_from(d: &StateData) -> TrayStatus {
     let line = match &d.paired {
         Some(None) => "Not paired".to_owned(),
         None => "Starting…".to_owned(),
-        Some(Some(_)) => match route_badge(d.session.state, &d.session.route, d.latency_ms) {
+        Some(Some(_)) => match d.route_badge() {
             Some(b) => {
                 let battery = d.telemetry.as_ref().filter(|_| d.is_active()).map(|t| t.battery.level_pct.min(100));
                 let parts = [Some(d.phone_name()), Some(b), battery.map(|p| format!("{p}%"))];

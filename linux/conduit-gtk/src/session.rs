@@ -1342,7 +1342,14 @@ pub fn handle_event(ctx: &Ctx, ev: &HubEvent) {
                     ROSTER.with(|r| r.borrow_mut().rejected.insert(p));
                 }
             }
-            ctx.state.update(Changes::SESSION | Changes::ERROR, move |d| apply_session(d, snap));
+            let medium = match &snap.route {
+                ActiveRoute::Wifi { host, .. } if now_active => Some(conduit_platform::lan::link_kind(host)),
+                _ => None,
+            };
+            ctx.state.update(Changes::SESSION | Changes::ERROR, move |d| {
+                apply_session(d, snap);
+                d.medium = medium.unwrap_or(d.medium);
+            });
             if now_active && (!was_active || epoch != old_epoch) {
                 log::info!("session active");
                 let peer = active_peer(ctx);
@@ -1445,14 +1452,23 @@ fn mark_seen(ctx: &Ctx) {
 
 /// `sys.lan` and permissions once per session; the phone's own hosts join the dial list.
 pub fn refresh_phone_info(ctx: &Ctx) {
+    ask_phone_info(ctx, |_| {});
+}
+
+/// [`refresh_phone_info`] because the user asked for it: a missing answer is said.
+pub fn refresh_phone_info_now(ctx: &Ctx) {
+    let ctx2 = ctx.clone();
+    ask_phone_info(ctx, move |why| ctx2.toast(&format!("The phone did not say which permissions it has: {why}")));
+}
+
+fn ask_phone_info(ctx: &Ctx, failed: impl FnOnce(String) + 'static) {
     ask_phone_lan(ctx);
     let ctx3 = ctx.clone();
     ctx.hub.call(
         |c| async move { c.get_permissions().await },
-        move |r| {
-            if let Ok(p) = r {
-                ctx3.state.update(Changes::PHONE_INFO, move |d| d.permissions = Some(p));
-            }
+        move |r| match r {
+            Ok(p) => ctx3.state.update(Changes::PHONE_INFO, move |d| d.permissions = Some(p)),
+            Err(e) => failed(error_text(&e)),
         },
     );
 }
@@ -1685,19 +1701,20 @@ fn offer_later(ctx: &Ctx) {
         if !first {
             return; // offered, or tried, since a phone was last connected
         }
-        if ctx.settings.borrow().auto_switch_phone {
+        // Never ends anything on the phone in use without a question: then it is only offered.
+        if ctx.settings.borrow().auto_switch_phone && crate::ui::phones::running(&ctx).is_empty() {
             let back = active_peer(&ctx);
             switch_to(&ctx, &other.peer_id);
             let (c, text) = (ctx.clone(), format!("Switched to {}", other.name));
-            ctx.toasts.action(&text, "Go back", 8, move || {
+            ctx.toasts.offer(&text, "Go back", 8, move || {
                 if let Some(back) = &back {
-                    switch_to(&c, back);
+                    crate::ui::phones::switch(&c, back);
                 }
             });
         } else {
             let (c, peer) = (ctx.clone(), other.peer_id.clone());
             let where_ = if other.on_cable { "on the USB cable" } else { "nearby" };
-            ctx.toasts.action(&format!("{} is {where_}", other.name), "Switch", 10, move || switch_to(&c, &peer));
+            ctx.toasts.offer(&format!("{} is {where_}", other.name), "Switch", 10, move || crate::ui::phones::switch(&c, &peer));
         }
     });
 }

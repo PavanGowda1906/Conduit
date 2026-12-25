@@ -23,7 +23,7 @@ use conduit_platform::notify::{Alert, Notifier, NotifierEvent};
 use conduit_platform::settings::Settings;
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,6 +40,8 @@ pub const ACTION_REPLY: &str = "reply";
 pub const ACTION_OPEN_PHONE: &str = "open-phone";
 /// Action key: dismiss the alert on the phone.
 pub const ACTION_DISMISS: &str = "dismiss";
+/// The button of [`Toasts::offer`].
+const ACTION_OFFER: &str = "offer";
 /// The app's own actions one alert offers, and how much of a title fits, as on the Mac.
 const APP_ACTIONS: usize = 2;
 const APP_ACTION_CHARS: usize = 18;
@@ -172,6 +174,10 @@ pub struct Toasts {
     in_window: RefCell<Vec<(String, glib::WeakRef<adw::Toast>)>>,
     alert_view: RefCell<Option<AlertView>>,
     alert_handler: RefCell<Option<AlertHandler>>,
+    /// What the button of a message outside the window does ([`Toasts::offer`]).
+    offers: RefCell<HashMap<u32, Rc<dyn Fn()>>>,
+    /// The last notification of [`Toasts::tell`], or 0.
+    told: Cell<u32>,
 }
 
 /// Another place that shows alerts (PC Mode's window). `true`: the user sees it there, so it is not
@@ -194,6 +200,8 @@ impl Toasts {
             in_window: RefCell::default(),
             alert_view: RefCell::new(None),
             alert_handler: RefCell::new(None),
+            offers: RefCell::default(),
+            told: Cell::new(0),
         })
     }
 
@@ -266,6 +274,10 @@ impl Toasts {
     fn on_daemon_event(self: &Rc<Self>, ev: NotifierEvent) {
         match ev {
             NotifierEvent::Action { id, key } => {
+                let offer = self.offers.borrow_mut().remove(&id);
+                if let Some(take) = offer {
+                    return if key == ACTION_OFFER { take() } else { self.app.activate() };
+                }
                 let Some(at) = self.live.borrow().get(&id).cloned() else { return };
                 self.press(&key, at);
             }
@@ -277,6 +289,7 @@ impl Toasts {
             }
             NotifierEvent::Closed { id } => {
                 self.live.borrow_mut().remove(&id);
+                self.offers.borrow_mut().remove(&id);
             }
         }
     }
@@ -550,6 +563,23 @@ impl Toasts {
         );
     }
 
+    /// The answer to something that also works with no window open, such as a shortcut: in the window when that
+    /// is in front, else as a desktop notification that takes the last one's place (never phone content).
+    pub fn tell(self: &Rc<Self>, text: &str) {
+        let notifier = self.notifier.borrow().clone();
+        let Some(n) = notifier.filter(|_| self.front().is_none()) else { return self.info(text) };
+        let alert = Alert {
+            app_name: "Conduit".into(),
+            summary: "Conduit".into(),
+            body: text.into(),
+            replaces_id: self.told.get(),
+            expire_timeout_ms: 4_000,
+            ..Default::default()
+        };
+        let this = Rc::clone(self);
+        self.hub.spawn(async move { n.show(&alert).await.ok() }, move |id: Option<u32>| this.told.set(id.unwrap_or(0)));
+    }
+
     /// A short message in the window (never phone content).
     pub fn info(&self, text: &str) {
         show_in(&self.overlay(), text);
@@ -562,6 +592,30 @@ impl Toasts {
         };
         let alert = Alert { app_name: "Conduit".into(), summary: title.into(), body: text.into(), ..Default::default() };
         self.hub.spawn(async move { n.show(&alert).await.is_ok() }, |_| {});
+    }
+
+    /// A message with one button that has to be seen whatever is open: in the window when that is in front,
+    /// else as a desktop notification (never phone content).
+    pub fn offer(self: &Rc<Self>, text: &str, button: &str, seconds: u32, on_click: impl Fn() + 'static) {
+        let notifier = self.notifier.borrow().clone();
+        let Some(n) = notifier.filter(|_| self.front().is_none()) else {
+            self.action(text, button, seconds, on_click);
+            return;
+        };
+        let alert = Alert {
+            app_name: "Conduit".into(),
+            summary: "Conduit".into(),
+            body: text.into(),
+            actions: vec![(ACTION_DEFAULT.into(), "Open Conduit".into()), (ACTION_OFFER.into(), button.into())],
+            expire_timeout_ms: i32::try_from(seconds.saturating_mul(1000)).unwrap_or(-1),
+            ..Default::default()
+        };
+        let this = Rc::clone(self);
+        self.hub.spawn(async move { n.show(&alert).await.ok() }, move |id: Option<u32>| {
+            if let Some(id) = id {
+                this.offers.borrow_mut().insert(id, Rc::new(on_click));
+            }
+        });
     }
 
     /// A window toast with one button, e.g. "Phone is ringing" with Stop (never phone content).
@@ -589,16 +643,9 @@ impl Toasts {
 /// Something a bubble's button could not do. The bubble is gone by then, so it is said where the
 /// user looks: in the window when it is in front, else by the notification server.
 pub fn problem(toasts: &std::rc::Weak<Toasts>, text: String) {
-    let Some(this) = toasts.upgrade() else { return };
-    let notifier = this.notifier.borrow().clone();
-    let Some(n) = notifier.filter(|_| this.front().is_none()) else { return this.info(&text) };
-    let alert = Alert { app_name: "Conduit".to_owned(), summary: "Conduit".to_owned(), body: text, ..Default::default() };
-    this.hub.spawn(
-        async move {
-            let _ = n.show(&alert).await;
-        },
-        |()| {},
-    );
+    if let Some(this) = toasts.upgrade() {
+        this.tell(&text);
+    }
 }
 
 fn show_in(overlay: &glib::WeakRef<adw::ToastOverlay>, text: &str) {

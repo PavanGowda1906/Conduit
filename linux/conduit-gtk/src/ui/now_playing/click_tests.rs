@@ -250,6 +250,8 @@ async fn a_heart(d: &Desk, player: &Rc<PhonePlayer>) {
 }
 
 async fn time_line(d: &Desk) {
+    // A jump the phone never confirmed is taken back after a while: not in the middle of this.
+    wait(crate::features::player::rules::Optimism::PATIENCE as u64 + 200).await;
     // It moves by itself.
     let before = seconds(&d.card.elapsed.text());
     wait(2_200).await;

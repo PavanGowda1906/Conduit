@@ -20,7 +20,7 @@ use crate::features::mount::MountStatus;
 use crate::features::{self, notifications, policy, Features};
 use crate::scrcpy_ui::{self, Scrcpy, StreamRoute};
 use crate::session;
-use crate::state::{ago, battery_line, route_badge, state_label, Changes, NextStep, StateData};
+use crate::state::{ago, battery_line, state_label, Changes, NextStep, StateData};
 use crate::ui::alerts::app_avatar;
 use crate::ui::now_playing::{self, NowPlaying, Shape};
 use crate::ui::{pairing, Ctx, Section};
@@ -337,6 +337,8 @@ pub struct HeadView {
     pub live: bool,
     /// Icon and "USB · 3 ms".
     pub route: Option<(&'static str, String)>,
+    /// That is a link through adb, not over a network.
+    pub over_adb: bool,
     pub battery: Option<BatteryView>,
     /// "Pair via QR", and how strongly it is offered.
     pub pair: Option<Role>,
@@ -379,9 +381,8 @@ pub fn head_view(d: &StateData, now_ms: i64) -> HeadView {
         title,
         status,
         live,
-        route: route_badge(d.session.state, &d.session.route, d.latency_ms).map(|b| {
-            (if matches!(d.session.route, ActiveRoute::Usb) { sym::USB } else { sym::WIFI }, b)
-        }),
+        route: d.route_badge().map(|b| (d.route_symbol(), b)),
+        over_adb: matches!(d.session.route, ActiveRoute::Usb),
         battery: d.telemetry.as_ref().filter(|_| live && !d.telemetry_stale).map(|t| {
             let line = battery_line(&t.battery);
             let (level, rest) = line.split_once(" · ").unwrap_or((&line, ""));
@@ -1168,6 +1169,7 @@ impl Home {
                 status: "Android 16 · sample".to_owned(),
                 live: true,
                 route: Some((sym::USB, "USB · 3 ms".to_owned())),
+                over_adb: true,
                 battery: Some(BatteryView { charging: true, level: "82%".into(), more: "(USB) · 31.0 °C".into() }),
                 pair: None,
                 code: false,
@@ -1195,10 +1197,10 @@ impl Home {
         if let Some((symbol, badge)) = &v.route {
             icon::set_symbol(&self.route_icon, symbol);
             self.route_text.set_text(badge);
-            self.route.set_tooltip_text(Some(if *symbol == sym::USB {
+            self.route.set_tooltip_text(Some(if v.over_adb {
                 "USB tunnel via adb forward"
             } else {
-                "Encrypted Wi-Fi tunnel (Protocol v3 PFS + AEAD)"
+                "Encrypted network tunnel (Protocol v3 PFS + AEAD)"
             }));
         }
         self.battery.set_visible(v.battery.is_some());

@@ -24,7 +24,7 @@ use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::scrcpy_ui::{mirror_prefs, pc_sizes, pcmode, prefs};
 use crate::session;
-use crate::state::{route_badge, state_label, Changes, PairingActivity, SecretLocation, StateData};
+use crate::state::{state_label, Changes, PairingActivity, SecretLocation, StateData};
 use crate::ui::{pairing, Ctx};
 use crate::wireless_video::{self, MirrorQuality, MAX_FPS, MAX_MBPS};
 use adw::prelude::*;
@@ -479,7 +479,7 @@ pub struct HeroView {
 
 /// [`HeroView`] for the real state.
 pub fn hero_view(d: &StateData) -> HeroView {
-    let route = match route_badge(d.session.state, &d.session.route, d.latency_ms) {
+    let route = match d.route_badge() {
         Some(r) => r,
         None if d.session.state == ConnState::Disconnected => "Offline".to_owned(),
         None => state_label(d.session.state).to_owned(),
@@ -507,7 +507,7 @@ pub fn hero_view(d: &StateData) -> HeroView {
             } else if d.is_active() {
                 format!(
                     "Linked over {}, end-to-end encrypted. Session keys are new for every connection.",
-                    crate::state::route_label(&d.session.route)
+                    d.route_label()
                 )
             } else if let Some(problem) = d.problem_text() {
                 problem
@@ -1026,7 +1026,7 @@ fn permissions_group(ctx: &Ctx) -> gtk::Widget {
     head.append(&meta);
     head.append(&refresh);
     let c = ctx.clone();
-    refresh.connect_clicked(move |_| session::refresh_phone_info(&c));
+    refresh.connect_clicked(move |_| session::refresh_phone_info_now(&c));
     let list = switch_list();
     permission_rows(ctx, &list, &meta, &refresh);
     let calls = crate::features::calls::call_alerts_row(ctx);

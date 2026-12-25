@@ -151,7 +151,8 @@ impl Default for Settings {
             last_lan_host_peer: None,
             adb_path: None,
             scrcpy_path: None,
-            theme: "system".to_owned(),
+            // As the Mac app starts.
+            theme: "dark".to_owned(),
             extra: serde_json::Map::new(),
         }
     }

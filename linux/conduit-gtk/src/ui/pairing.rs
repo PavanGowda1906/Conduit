@@ -25,7 +25,7 @@ use crate::design::widgets::pixel::{self, PillButton, Role};
 use crate::design::widgets::set_accessible_label;
 use crate::design::{icon, mac, motion, AmbientLayer};
 use crate::session;
-use crate::state::{route_badge, Changes, PairedSummary, PairingActivity};
+use crate::state::{Changes, PairedSummary, PairingActivity};
 use crate::ui::mac::glyph;
 use crate::ui::Ctx;
 use conduit_ffi::{
@@ -115,6 +115,49 @@ pub fn sas_groups(sas: &str) -> Vec<String> {
 pub fn sas_spoken(sas: &str) -> String {
     let chars: Vec<String> = sas_groups(sas).concat().chars().map(String::from).collect();
     format!("Verification code {}", chars.join(" "))
+}
+
+const COMPARE: &str = "Confirm this security code matches your phone. If it differs, unpair it and pair again.";
+
+/// The security code's digits, in groups of three.
+fn fill_sas(row: &gtk::Box, sas: &str) {
+    while let Some(c) = row.first_child() {
+        row.remove(&c);
+    }
+    for (gi, group) in sas_groups(sas).iter().enumerate() {
+        let g = gtk::Box::new(gtk::Orientation::Horizontal, space::XXS);
+        for ch in group.chars() {
+            let d = gtk::Label::new(Some(&ch.to_string()));
+            d.add_css_class("cg-pair-digit");
+            d.set_xalign(0.5);
+            g.append(&d);
+        }
+        if gi > 0 {
+            g.set_margin_start(space::XXS);
+        }
+        row.append(&g);
+    }
+    set_accessible_label(row, &sas_spoken(sas), false);
+}
+
+/// Paired with a typed code: the security code stays until the user has compared it, then `then`.
+fn compare_code(ctx: &Ctx, name: &str, sas: &str, then: impl FnOnce() + 'static) {
+    install_css();
+    let alert = adw::AlertDialog::new(Some(&format!("Paired with {name}")), Some(COMPARE));
+    let digits = gtk::Box::new(gtk::Orientation::Horizontal, space::XXS);
+    digits.set_halign(gtk::Align::Center);
+    fill_sas(&digits, sas);
+    alert.set_extra_child(Some(&digits));
+    alert.add_response("ok", "OK");
+    alert.set_default_response(Some("ok"));
+    alert.set_close_response("ok");
+    let then = RefCell::new(Some(then));
+    alert.connect_response(None, move |_, _| {
+        if let Some(then) = then.take() {
+            then();
+        }
+    });
+    alert.present(ctx.front_window().as_ref());
 }
 
 fn texture_for(uri: &str) -> Option<gdk::MemoryTexture> {
@@ -524,7 +567,7 @@ fn open_qr(ctx: &Ctx, again: Option<String>) {
                 return;
             }
             if d.session.state == ConnState::Active {
-                let badge = route_badge(d.session.state, &d.session.route, d.latency_ms).unwrap_or_default();
+                let badge = d.route_badge().unwrap_or_default();
                 f.view.set_connection(&format!("Connected · {badge}"), true);
                 f.awaiting_connect.set(false);
             } else if let Some(p) = d.problem_text() {
@@ -772,7 +815,7 @@ fn show_networks(dd: &gtk::DropDown, chips: &gtk::Box) {
     for i in 0..names.n_items() {
         let name = names.string(i).unwrap_or_default();
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let symbol = if name.starts_with("Wi-Fi") { sym::WIFI } else { "lan" };
+        let symbol = if name.starts_with("Wi-Fi") { sym::WIFI } else { sym::LAN };
         row.append(&icon(symbol, 15, true));
         row.append(&gtk::Label::new(Some(&name)));
         let chip = gtk::ToggleButton::builder().child(&row).build();
@@ -855,29 +898,12 @@ impl QrView {
     fn show_paired(&self, name: &str, sas: &str) {
         self.set_step(Step::Compare, false);
         self.title.set_text(&format!("Paired with {name}"));
-        self.lead.set_text("Confirm this security code matches your phone. If it differs, unpair it and pair again.");
+        self.lead.set_text(COMPARE);
         self.ifaces.set_sensitive(false);
         self.set_connection("Connecting…", false);
         self.show_actions("done");
 
-        while let Some(c) = self.sas.first_child() {
-            self.sas.remove(&c);
-        }
-        let groups = sas_groups(sas);
-        for (gi, group) in groups.iter().enumerate() {
-            let g = gtk::Box::new(gtk::Orientation::Horizontal, space::XXS);
-            for ch in group.chars() {
-                let d = gtk::Label::new(Some(&ch.to_string()));
-                d.add_css_class("cg-pair-digit");
-                d.set_xalign(0.5);
-                g.append(&d);
-            }
-            if gi > 0 {
-                g.set_margin_start(space::XXS);
-            }
-            self.sas.append(&g);
-        }
-        set_accessible_label(&self.sas, &sas_spoken(sas), false);
+        fill_sas(&self.sas, sas);
         self.stack.set_visible_child_name("sas");
         let mut i = 0;
         let mut child = self.sas.first_child();
@@ -1633,15 +1659,17 @@ pub fn present_code(ctx: &Ctx) {
                 }
                 match r {
                     Ok((summary, serial, sas)) => {
-                        ctx2.toast(&format!("Paired. Code {sas}"));
                         if let Some(v) = v.as_ref() {
                             v.dialog.close();
                         }
-                        let peer = summary.peer_id.clone();
+                        let (peer, phone) = (summary.peer_id.clone(), summary.name.clone());
                         let found = session::after_pairing(&ctx2, summary, serial, None);
-                        if let session::SamePhone::Ask { peer: old, name } = found {
-                            ask_same_phone(&ctx2, old, &name, peer);
-                        }
+                        let c = ctx2.clone();
+                        compare_code(&ctx2, &phone, &sas, move || {
+                            if let session::SamePhone::Ask { peer: old, name } = found {
+                                ask_same_phone(&c, old, &name, peer);
+                            }
+                        });
                     }
                     Err(msg) => {
                         ctx2.state.update(Changes::PAIRING, |d| d.pairing = PairingActivity::Idle);

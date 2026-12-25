@@ -54,6 +54,7 @@ pub mod sym {
     pub const PALETTE: &str = "palette";
     pub const DEVICES: &str = "devices";
     pub const LINK_OFF: &str = "link_off";
+    pub const LAN: &str = "lan";
     pub const FLASHLIGHT: &str = "flashlight_on";
     pub const BANK: &str = "account_balance";
     pub const CHAT: &str = "chat_bubble";
@@ -128,7 +129,7 @@ pub fn fallback_name(symbol: &str) -> &'static str {
         "cast" | "screen_share" | "videocam" => "camera-video-symbolic",
         "settings" => "emblem-system-symbolic",
         "usb" => "drive-harddisk-usb-symbolic",
-        "router" => "network-wired-symbolic",
+        "router" | "lan" => "network-wired-symbolic",
         "wifi" => "network-wireless-symbolic",
         "wifi_off" => "network-wireless-offline-symbolic",
         "play_arrow" => "media-playback-start-symbolic",

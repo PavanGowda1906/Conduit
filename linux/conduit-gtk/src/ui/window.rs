@@ -21,10 +21,9 @@ use crate::design::widgets::shell::{AppFrame, FrameLayout, COMPACT_MAX_SP, HEADE
 use crate::design::{self, demo, AmbientLayer};
 use crate::session;
 use crate::shortcuts::ShortcutAction;
-use crate::state::{battery_line, route_badge, route_label, state_label, Changes, StateData};
+use crate::state::{battery_line, state_label, Changes, StateData};
 use crate::ui::{activity, alerts, apps, files, home, mirror, pairing, settings, Ctx, Immersion, Section};
 use adw::prelude::*;
-use conduit_ffi::ActiveRoute;
 use gtk::{gio, glib};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -46,7 +45,7 @@ pub(crate) fn pill_state(d: &StateData) -> PillState {
         None => ("Conduit".to_owned(), "Starting…".to_owned()),
         Some(None) => ("No phone".to_owned(), "Not paired".to_owned()),
         Some(Some(_)) => {
-            let detail = match route_badge(d.session.state, &d.session.route, d.latency_ms) {
+            let detail = match d.route_badge() {
                 Some(badge) => badge,
                 None if !d.client_alive => "Not connected".to_owned(),
                 None => d.problem_label().unwrap_or_else(|| state_label(d.session.state)).to_owned(),
@@ -62,15 +61,11 @@ pub(crate) fn pill_state(d: &StateData) -> PillState {
         PillTone::Idle
     };
     let label = match tone {
-        PillTone::Live => route_label(&d.session.route),
+        PillTone::Live => d.route_label(),
         PillTone::Busy => "Connecting",
         PillTone::Idle => "Offline",
     };
-    let symbol = match (tone, &d.session.route) {
-        (PillTone::Live, ActiveRoute::Usb) => sym::USB,
-        (PillTone::Live, _) => sym::WIFI,
-        _ => sym::LINK_OFF,
-    };
+    let symbol = if tone == PillTone::Live { d.route_symbol() } else { sym::LINK_OFF };
     let battery = d.telemetry.as_ref().filter(|_| live).map(|t| (t.battery.level_pct.min(100), battery_line(&t.battery)));
     let click = match (d.is_paired(), tone) {
         (false, _) => "Pair a phone",
@@ -524,7 +519,7 @@ mod tests {
         d.session.state = ConnState::Connecting;
         assert_eq!(line(&d), ("Phone".into(), "Connecting…".into(), PillTone::Busy));
         d.session.state = ConnState::Active;
-        d.session.route = ActiveRoute::Usb;
+        d.session.route = conduit_ffi::ActiveRoute::Usb;
         d.latency_ms = Some(3);
         assert_eq!(line(&d), ("Phone".into(), "USB · 3 ms".into(), PillTone::Live));
         let p = pill_state(&d);
@@ -545,7 +540,7 @@ mod tests {
         d.session.state = ConnState::Handshaking;
         assert_eq!(look(&d), ("Connecting", "Disconnect"));
         d.session.state = ConnState::Active;
-        d.session.route = ActiveRoute::Wifi { host: "h".into(), port: 1 };
+        d.session.route = conduit_ffi::ActiveRoute::Wifi { host: "h".into(), port: 1 };
         assert_eq!(look(&d), ("Wi-Fi", "Disconnect"));
     }
 }

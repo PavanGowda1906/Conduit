@@ -236,6 +236,21 @@ pub fn interface_containing(host: &str, subnets: &[LocalSubnet]) -> Option<Strin
     best.map(|(n, _)| n.to_owned())
 }
 
+/// The interface that carries a link to `host`: its own subnet's, the scope of a link-local address, or
+/// the way out when the phone is behind a router.
+pub fn interface_towards(host: &str, subnets: &[LocalSubnet], default_routes: &[DefaultRoute]) -> Option<String> {
+    let scope = host.split_once('%').map(|(_, s)| s.trim_end_matches(']').to_owned());
+    scope
+        .filter(|s| !s.is_empty())
+        .or_else(|| interface_containing(host, subnets))
+        .or_else(|| default_routes.first().map(|r| r.interface.clone()))
+}
+
+/// What carries a link to `host` now.
+pub fn link_kind(host: &str) -> InterfaceKind {
+    interface_towards(host, &local_ipv4s(), &default_routes()).map_or(InterfaceKind::Other, |i| interface_kind(&i))
+}
+
 /// Only candidates on a directly connected subnet (audit F-19): a remembered RFC 1918 address
 /// from a network this machine has left belongs to someone else's device. IPv6 literals pass
 /// (link-scoped).
@@ -853,6 +868,19 @@ mod tests {
         assert_eq!(routes[0], DefaultRoute { interface: "eth0".into(), gateway: Ipv4Addr::new(192, 168, 1, 1), metric: 100 });
         assert_eq!(routes[1].gateway, Ipv4Addr::new(192, 168, 43, 1));
         assert!(parse_proc_net_route("").is_empty());
+    }
+
+    #[test]
+    fn the_interface_that_carries_a_link() {
+        let net = |name: &str, ip: &str| LocalSubnet { name: name.into(), ip: ip.parse().unwrap(), netmask: "255.255.255.0".parse().unwrap() };
+        let nets = [net("wlan0", "192.168.0.5"), net("usb0", "10.42.0.2")];
+        let out = [DefaultRoute { interface: "enp3s0".into(), gateway: "192.168.7.1".parse().unwrap(), metric: 100 }];
+        let towards = |host: &str| interface_towards(host, &nets, &out);
+        assert_eq!(towards("192.168.0.77").as_deref(), Some("wlan0"));
+        assert_eq!(towards("10.42.0.129").as_deref(), Some("usb0"));
+        assert_eq!(towards("10.99.3.4").as_deref(), Some("enp3s0"), "behind a router");
+        assert_eq!(towards("fe80::1%usb0").as_deref(), Some("usb0"));
+        assert_eq!(interface_towards("fe80::1", &nets, &[]), None);
     }
 
     #[test]

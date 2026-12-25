@@ -23,6 +23,8 @@ use crate::state::{phone_line, Changes, ListenerId, PairedSummary, PairingActivi
 use crate::ui::mac::glyph;
 use crate::ui::settings::{self, Health, SettingRow, StatusChip};
 use crate::ui::{pairing, Ctx, SurfaceCommand};
+use conduit_scrcpy::pcmode::PcModePhase;
+use conduit_scrcpy::session::SessionKey;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -36,24 +38,51 @@ const MAX_NAME: usize = 40;
 // Actions
 // ---------------------------------------------------------------------------------------------
 
-/// Switches to `peer`. Running file transfers end with the old phone, so those are asked about.
+/// What a switch would end on the phone in use, as the Mac names it.
+pub fn running(ctx: &Ctx) -> Vec<&'static str> {
+    let s = crate::scrcpy_ui::existing();
+    let pc_mode = s.as_ref().is_some_and(|s| s.pcmode.phase() != PcModePhase::Idle);
+    let recording = s.as_ref().is_some_and(|s| s.camera.is_recording());
+    // PC Mode's own session is named already.
+    let windows = s.as_ref().is_some_and(|s| s.sessions().iter().any(|(k, _)| *k != SessionKey::Desktop))
+        || crate::mirror::is_screen_running()
+        || (!pc_mode && crate::embed::activity().0);
+    let transfers = ctx.hub.client().is_some_and(|c| !c.vfs_active_transfers().is_empty());
+    what_ends(pc_mode, recording, windows, transfers)
+}
+
+fn what_ends(pc_mode: bool, recording: bool, windows: bool, transfers: bool) -> Vec<&'static str> {
+    let all = [(pc_mode, "PC Mode"), (recording, "the recording"), (windows, "the phone's windows"), (transfers, "the file transfer")];
+    all.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect()
+}
+
+/// `a`, `a and b`, `a, b, and c`.
+fn listed(parts: &[&str]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [one, two] => format!("{one} and {two}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// Switches to `peer`. What runs on the phone in use ends with that, so it is asked about.
 pub fn switch(ctx: &Ctx, peer: &str) {
     let active = ctx.state.with(|d| d.paired_summary().is_some_and(|p| p.peer_id == peer));
-    let transfers = ctx.hub.client().map(|c| c.vfs_active_transfers().len()).unwrap_or(0);
-    if active || transfers == 0 {
+    let ends = if active { Vec::new() } else { running(ctx) };
+    if ends.is_empty() {
         return session::switch_to(ctx, peer);
     }
     let (from, to) = ctx.state.with(|d| {
         let to = d.phones.iter().find(|p| p.peer_id == peer).map(|p| p.name.clone());
         (d.phone_name(), to.unwrap_or_default())
     });
-    let what = if transfers == 1 { "A file transfer".to_owned() } else { format!("{transfers} file transfers") };
     let alert = adw::AlertDialog::new(
         Some(&format!("Switch to {to}?")),
-        Some(&format!("{what} with {from} will stop.")),
+        Some(&format!("This ends {} on {from}.", listed(&ends))),
     );
     alert.add_response("stay", "Stay");
-    alert.add_response("switch", "Stop and Switch");
+    alert.add_response("switch", "End and Switch");
     alert.set_response_appearance("switch", adw::ResponseAppearance::Destructive);
     alert.set_default_response(Some("stay"));
     alert.set_close_response("stay");
@@ -1051,5 +1080,13 @@ mod tests {
     #[test]
     fn local_css_has_balanced_braces() {
         assert_eq!(CSS.matches('{').count(), CSS.matches('}').count());
+    }
+
+    #[test]
+    fn a_switch_names_what_it_ends() {
+        assert!(what_ends(false, false, false, false).is_empty());
+        assert_eq!(listed(&what_ends(true, false, false, false)), "PC Mode");
+        assert_eq!(listed(&what_ends(false, true, true, false)), "the recording and the phone's windows");
+        assert_eq!(listed(&what_ends(true, true, false, true)), "PC Mode, the recording, and the file transfer");
     }
 }

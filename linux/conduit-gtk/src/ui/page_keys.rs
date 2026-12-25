@@ -99,7 +99,7 @@ pub fn refresh(ctx: &Ctx) {
     let page = in_front(ctx);
     let pc_mode = crate::scrcpy_ui::existing().filter(|s| s.pcmode.is_active());
     match reload(page, ctx.state.with(|d| d.is_active()), pc_mode.is_some()) {
-        Reload::Phone => crate::session::refresh_phone_info(ctx),
+        Reload::Phone => crate::session::refresh_phone_info_now(ctx),
         Reload::Page => match hook(page, Key::Refresh) {
             Some(f) => f(),
             None => beep(ctx),
