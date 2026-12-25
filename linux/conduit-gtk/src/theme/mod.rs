@@ -8,7 +8,8 @@
 //!   palettes (`PhoneThemeInfo`) and terminal themes.
 //! * [`terminal`]: the bundled 819 Ghostty themes (or a packaged copy in
 //!   `/usr/share/conduit/themes/terminal-themes.json`) plus user theme files, with search and a
-//!   dark/light filter.
+//!   dark/light filter; [`library`] lists the user's files and follows their changes, [`theme_file`] reads
+//!   one.
 //! * [`css`]: the GTK stylesheet (libadwaita named colors + PixelOS shapes, Plus Jakarta Sans when
 //!   installed).
 //! * [`store`]: settings, `adw::StyleManager` (Light / Dark / System), the CSS provider, the
@@ -31,11 +32,13 @@
 
 pub mod color;
 pub mod css;
+pub mod library;
 pub mod roles;
 pub mod seed;
 pub mod store;
 pub mod studio;
 pub mod terminal;
+pub mod theme_file;
 pub mod tonal;
 pub mod wallpaper;
 

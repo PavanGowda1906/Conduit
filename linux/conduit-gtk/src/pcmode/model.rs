@@ -2,6 +2,7 @@
 //! rules behind it: dock items, launcher search, Alt+Tab order, task view rows, key combinations.
 //! No GTK widgets, no phone code; unit-tested.
 
+use super::quick_more::{ExtraAction, Extras};
 use crate::scrcpy_ui::pcmode::desktop_model::category_for;
 pub use crate::scrcpy_ui::pcmode::desktop_model::{age_text, badge, monogram, Category, DesktopIcon, Wallpaper, MAX_ICONS};
 pub use conduit_scrcpy::system::{RingerMode, SystemState, SystemToggle};
@@ -242,6 +243,8 @@ pub struct ShellModel {
     /// The phone does not let Conduit read notifications.
     pub notifications_blocked: bool,
     pub quick: QuickState,
+    /// What Quick Settings shows besides the phone's own switches.
+    pub extras: Extras,
     /// `None`: the app on the phone draws its own picture only, with a clock.
     pub wallpaper: Option<Wallpaper>,
     /// The apps on the desktop.
@@ -332,6 +335,8 @@ pub enum ShellAction {
     Toggle(SystemToggle),
     ToggleScreen,
     CycleRinger,
+    /// What plays, and PC Mode's and Conduit's own switches.
+    Extra(ExtraAction),
     SetVolume(u32),
     SetBrightness(u32),
     Screenshot,

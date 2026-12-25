@@ -64,6 +64,7 @@ pub const INDEX: &[Entry] = &[
     entry("Device pairing & wireless", "link_facts", "Link & Encryption", "keys pairing keyring latency address wi-fi wifi android version model"),
     entry("Control this computer", "remote", "Control this computer from the phone", "remote touchpad keyboard mouse input allow"),
     entry("Wireless scrcpy", "wireless", "Wireless scrcpy", "adb arm disarm bridge wi-fi wifi"),
+    entry("Wireless scrcpy", "idle_disarm", "Idle Auto-Disarm", "timer turn off unused bridge"),
     entry("Wallpaper & Style", "appearance", "Theme and look", "dark light colour color accent wallpaper glass pixel transparency blur opacity tint terminal"),
     entry("Phone permissions", "permissions", "Phone Permissions", "notification access all files restricted settings grant"),
     entry("Phone permissions", "calls", "Call Alerts", "incoming answer decline ringing awareness"),
@@ -1103,6 +1104,7 @@ fn wireless_group(ctx: &Ctx) -> gtk::Widget {
         buttons.append(b);
     }
     list.append(&bare_row(&buttons));
+    list.append(&idle_row(ctx));
     let c = ctx.clone();
     open.connect_clicked(move |_| crate::ui::window::show_mirror_page(&c, "mirror"));
     root.append(&list);
@@ -1112,6 +1114,35 @@ fn wireless_group(ctx: &Ctx) -> gtk::Widget {
          shared with Shizuku.",
     ));
     root.upcast()
+}
+
+/// The same choice as in the Mirror page's connection panel.
+fn idle_row(ctx: &Ctx) -> gtk::ListBoxRow {
+    use crate::scrcpy_ui::{prefs::IDLE_CHOICES, wireless::idle_labels};
+    let r = segment_row(
+        "idle_disarm",
+        "timer",
+        "Idle Auto-Disarm",
+        "Stop the encrypted bridge after no scrcpy use. adb stays on port 5555 for Shizuku; plugging the phone in re-arms.",
+        &idle_labels(),
+    );
+    let sc = crate::scrcpy_ui::get(ctx);
+    r.on_change(ctx, |ctx, i| {
+        if let Some(v) = IDLE_CHOICES.get(i) {
+            crate::scrcpy_ui::get(ctx).wireless.set_idle_auto_disarm(*v);
+        }
+    });
+    let row = r.row.row.clone();
+    let weak = Rc::downgrade(&sc);
+    let update = move || {
+        let Some(sc) = weak.upgrade() else { return };
+        let now = sc.wireless.idle_auto_disarm();
+        r.set(IDLE_CHOICES.iter().position(|v| *v == now).unwrap_or(0));
+        r.row.light(now != IDLE_CHOICES[0]);
+    };
+    update();
+    sc.changed.add(update);
+    row
 }
 
 /// Adds the switch with its status to `list` and drives them, the error line and the two buttons.
@@ -1402,6 +1433,7 @@ pub(crate) fn switch_row(
     apply: fn(&Ctx, bool),
 ) -> gtk::ListBoxRow {
     let (r, sw) = plain_switch_row(id, symbol, title, subtitle, value);
+    follow_setting(ctx, &sw, set);
     let ctx = ctx.clone();
     sw.connect_active_notify(move |s| {
         let v = s.is_active();
@@ -1434,6 +1466,19 @@ fn live_switch_row(ctx: &Ctx, id: &str, symbol: &str, title: &str, line: fn(&Ctx
         }
     });
     r.row
+}
+
+/// Keeps a switch right when the tray or PC Mode's Quick Settings changes the same choice.
+fn follow_setting(ctx: &Ctx, sw: &gtk::Switch, set: fn(&mut Settings, bool)) {
+    let (c, sw) = (ctx.clone(), sw.downgrade());
+    ctx.state.listen(move |_, ch| {
+        let Some(sw) = sw.upgrade().filter(|_| ch.contains(Changes::SETTINGS)) else { return };
+        let now = c.settings.borrow().clone();
+        // On already when turning it on changes nothing.
+        let mut turned_on = now.clone();
+        set(&mut turned_on, true);
+        sw.set_active(turned_on == now);
+    });
 }
 
 pub(crate) fn plain_switch_row(id: &str, symbol: &str, title: &str, subtitle: &str, value: bool) -> (SettingRow, gtk::Switch) {
@@ -2200,7 +2245,7 @@ pub(crate) fn startup_rows(ctx: &Ctx, list: &gtk::ListBox) {
             ctx.hub.spawn_blocking(
                 move || set_autostart(on),
                 move |res: std::io::Result<()>| match res {
-                    Ok(()) => ctx2.update_settings(|s| s.autostart = on),
+                    Ok(()) => ctx2.update_settings(|s| crate::features::open_at_login::choose(s, on)),
                     Err(e) => {
                         log::warn!("autostart not changed: {:?}", e.kind());
                         ctx2.toast("Couldn't change the autostart entry");
@@ -2275,7 +2320,12 @@ fn appimage_file(var: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> 
     var.map(std::path::PathBuf::from).filter(|p| p.is_absolute() && p.is_file())
 }
 
-fn set_autostart(on: bool) -> std::io::Result<()> {
+/// What the autostart entry starts: the AppImage this runs from, or the program.
+pub(crate) fn startup_file() -> std::io::Result<PathBuf> {
+    appimage_file(std::env::var_os("APPIMAGE")).map_or_else(std::env::current_exe, Ok)
+}
+
+pub(crate) fn set_autostart(on: bool) -> std::io::Result<()> {
     let path = autostart_path(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no config dir"))?;
     if !on {
@@ -2284,10 +2334,7 @@ fn set_autostart(on: bool) -> std::io::Result<()> {
             _ => Ok(()),
         };
     }
-    let exe = match appimage_file(std::env::var_os("APPIMAGE")) {
-        Some(file) => file,
-        None => std::env::current_exe()?,
-    };
+    let exe = startup_file()?;
     let exe = exe.to_str().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "non-UTF-8 path"))?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

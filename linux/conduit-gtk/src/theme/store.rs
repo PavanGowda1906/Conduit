@@ -11,6 +11,7 @@
 //! Nothing here logs palette contents or theme names.
 
 use super::css;
+use super::library::Watch;
 use super::roles::{roles_from_terminal, MonetPreset, PhonePalettes, ThemeAccent, ThemeRoles};
 use super::seed::Seed;
 use super::terminal::Catalog;
@@ -180,6 +181,10 @@ pub struct ThemeStore {
     catalog: RefCell<Rc<Catalog>>,
     catalog_full: Cell<bool>,
     catalog_loading: Cell<bool>,
+    /// A theme file changed during a load, so it has to be read again.
+    catalog_again: Cell<bool>,
+    /// Tells when the user's theme files change.
+    files: Watch,
     phone: RefCell<Option<PhonePalettes>>,
     phone_status: Cell<PhoneStatus>,
     /// Of the picture that plays now, while the theme follows it.
@@ -214,6 +219,8 @@ impl ThemeStore {
             catalog: RefCell::new(Rc::new(Catalog::default())),
             catalog_full: Cell::new(false),
             catalog_loading: Cell::new(false),
+            catalog_again: Cell::new(false),
+            files: Watch::default(),
             phone: RefCell::new(phone),
             phone_status: Cell::new(PhoneStatus::Waiting),
             artwork: Cell::new(None),
@@ -378,10 +385,22 @@ impl ThemeStore {
         let weak = Rc::downgrade(self);
         self.ctx.hub.spawn_blocking(Catalog::load, move |cat| {
             if let Some(s) = weak.upgrade() {
-                s.catalog.replace(Rc::new(cat));
+                let w = weak.clone();
+                s.files.follow(&cat.user.watch, move || {
+                    if let Some(s) = w.upgrade() {
+                        s.reload_catalog();
+                    }
+                });
+                // The lists keep their place when nothing is new.
+                if *s.catalog() != cat {
+                    s.catalog.replace(Rc::new(cat));
+                }
                 s.catalog_full.set(true);
                 s.catalog_loading.set(false);
                 s.apply_forced();
+                if s.catalog_again.take() {
+                    s.reload_catalog();
+                }
             }
         });
     }
@@ -389,7 +408,7 @@ impl ThemeStore {
     /// Re-reads the user theme folders (and the packaged catalog).
     pub fn reload_catalog(self: &Rc<Self>) {
         if self.catalog_loading.get() {
-            return;
+            return self.catalog_again.set(true);
         }
         self.catalog_full.set(false);
         self.ensure_catalog();

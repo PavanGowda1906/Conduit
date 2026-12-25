@@ -1006,6 +1006,14 @@ impl Page {
             p.quiet.open.set(false);
             p.find.set_search_mode(false);
         });
+        scene("popup", |p| {
+            let mut item = p.sections().0.into_iter().find(|i| i.actions.iter().any(|a| a.has_reply));
+            if let Some(i) = item.as_mut() {
+                i.key = "popup".into();
+                p.ctx.toasts.alert(i);
+            }
+        });
+        scene("popup-gone", |p| p.ctx.toasts.retract("popup"));
     }
 
     /// Everything the page shows by itself.

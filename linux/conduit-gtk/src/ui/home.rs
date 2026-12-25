@@ -18,7 +18,7 @@ use crate::design::widgets::{set_accessible_label, text};
 use crate::features::handoff::Handoff;
 use crate::features::mount::MountStatus;
 use crate::features::{self, notifications, policy, Features};
-use crate::scrcpy_ui::{self, Scrcpy};
+use crate::scrcpy_ui::{self, Scrcpy, StreamRoute};
 use crate::session;
 use crate::state::{ago, battery_line, route_badge, state_label, Changes, NextStep, StateData};
 use crate::ui::alerts::{app_avatar, files_of};
@@ -149,18 +149,10 @@ impl BatteryTrend {
     }
 }
 
-/// The app name for a media package: a notification's label for it, else the last package part.
-pub fn media_app_name(package: &str, items: &[NotificationItem]) -> String {
-    if let Some(i) = items.iter().find(|i| i.package == package && !i.app_label.trim().is_empty()) {
-        return i.app_label.clone();
-    }
-    let last = package.rsplit('.').find(|s| !s.is_empty() && *s != "android" && *s != "music" && *s != "app");
-    let last = last.or_else(|| package.rsplit('.').next()).unwrap_or("");
-    let mut c = last.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => "the phone".to_owned(),
-    }
+/// The player's name, by its label in the phone's app list. That list arrives some seconds after the
+/// connection.
+pub fn media_app_name(label: Option<&str>) -> &str {
+    label.map(str::trim).filter(|l| !l.is_empty()).unwrap_or("Now Playing")
 }
 
 /// `41.2 GB free of 128 GB`.
@@ -422,6 +414,19 @@ pub fn stream_line(running: bool, live: bool, usb: bool, adb: bool) -> String {
         _ => return "Connect phone".to_owned(),
     };
     if running && route != "Starting…" { format!("{route} · live") } else { route.to_owned() }
+}
+
+/// The line under PC Mode: its state, or the route it would take, or what a start still needs.
+pub fn pc_line(on: bool, starting: bool, live: bool, route: Option<StreamRoute>, needs_rearm: bool) -> &'static str {
+    match route {
+        _ if starting => "Starting…",
+        _ if on => "Virtual display active",
+        Some(StreamRoute::Bridge) => "Encrypted Wi-Fi · desktop window",
+        Some(_) => "USB · desktop window",
+        None if needs_rearm => "Phone restarted · re-arm with the cable once",
+        None if live => "Arm Wireless scrcpy, or connect a cable",
+        None => "Connect your phone",
+    }
 }
 
 /// "2 active", or how many there are.
@@ -750,6 +755,17 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     home.wire();
     home.add_send_drop(&bin);
     {
+        // For the design pictures: Recent Clips over the page, and gone again.
+        let (ctx, clipboard) = (ctx.clone(), Rc::clone(&home.f.clipboard));
+        crate::design::snapshot::scene(Section::Home, "clips", move || crate::ui::recent_clips::present(&ctx, &clipboard));
+        let ctx = home.ctx.clone();
+        crate::design::snapshot::scene(Section::Home, "after-clips", move || {
+            if let Some(d) = ctx.window().and_then(|w| w.visible_dialog()) {
+                d.close();
+            }
+        });
+    }
+    {
         let weak = Rc::downgrade(&home);
         home.place.changed.replace(Some(Box::new(move || {
             if let Some(h) = weak.upgrade() {
@@ -808,7 +824,14 @@ impl Home {
             h.hook_scrcpy();
             h.settle();
         });
-        go(&self.t_pc.button, |h| crate::ui::window::show_mirror_page(&h.ctx, "pcmode"));
+        go(&self.t_pc.button, |h| {
+            if h.demo {
+                return crate::ui::window::show_mirror_page(&h.ctx, "pcmode");
+            }
+            scrcpy_ui::get(&h.ctx).pcmode.toggle();
+            h.hook_scrcpy();
+            h.settle();
+        });
         go(&self.t_ring.button, |h| session::toggle_ring(&h.ctx));
         go(&self.t_send.button, |h| h.send_menu.popup());
         let choices = vbox(0);
@@ -1237,7 +1260,16 @@ impl Home {
         let adb = !self.demo && adb_available(&self.ctx);
         let usb = self.demo || (adb && self.ctx.phone_serial().is_some());
         let (mirror_on, camera_on) = (mirror_on(), camera_on());
-        let pc_on = scrcpy_ui::existing().is_some_and(|s| s.pcmode.is_active());
+        let scrcpy = scrcpy_ui::existing();
+        let pc_on = scrcpy.as_ref().is_some_and(|s| s.pcmode.is_active());
+        let pc_starting = scrcpy.as_ref().is_some_and(|s| s.pcmode.is_starting());
+        let pc_route = if self.demo {
+            Some(StreamRoute::Usb)
+        } else {
+            scrcpy.as_ref().and_then(|s| s.stream_target()).map(|t| StreamRoute::of(&t))
+        };
+        let pc_blocker = scrcpy.as_ref().and_then(|s| s.blocker()).filter(|_| !self.demo && !pc_on && !pc_starting);
+        let needs_rearm = scrcpy.as_ref().is_some_and(|s| s.wireless.status().needs_rearm());
         // The screen and the camera need the encrypted link or an adb route.
         let video = paired && (live || adb);
         let ringing = live && self.ctx.state.with(|d| d.is_ringing());
@@ -1259,7 +1291,12 @@ impl Home {
         self.t_mount.set(mounted, mounted || (live && !busy && !no_fuse), &line, no_fuse.then_some("FUSE is missing on this computer"));
         self.t_mirror.set(mirror_on, video || mirror_on, &stream_line(mirror_on, live, usb, adb), need_link.filter(|_| !mirror_on));
         self.t_camera.set(camera_on, video || camera_on, &stream_line(camera_on, live, usb, adb), need_link.filter(|_| !camera_on));
-        self.t_pc.set(pc_on, paired, if pc_on { "Virtual display active" } else { "Desktop window" }, need_link.filter(|_| !pc_on));
+        self.t_pc.set(
+            pc_on || pc_starting,
+            pc_on || pc_starting || (paired && pc_blocker.is_none() && pc_route.is_some()),
+            pc_line(pc_on, pc_starting, live, pc_route, needs_rearm),
+            if paired { pc_blocker.as_deref() } else { need_link },
+        );
         self.t_ring.set_title(if ringing { "Ringing Phone" } else { "Ring Phone" });
         self.t_ring.set(ringing, live, if ringing { "Click to silence" } else { "Play alarm tone" }, need_live);
         let sending = self.f.handoff.is_sending();
@@ -1515,13 +1552,13 @@ pub(crate) fn clock(ms: i64) -> String {
 }
 
 /// Whether the phone's screen is being shown, in the app or in a scrcpy window.
-fn mirror_on() -> bool {
+pub fn mirror_on() -> bool {
     scrcpy_ui::existing().is_some_and(|s| s.mirror_running())
         || crate::wireless_video::existing().is_some_and(|v| v.is_active(WirelessStreamKind::Mirror))
 }
 
 /// The same for the phone's camera.
-fn camera_on() -> bool {
+pub fn camera_on() -> bool {
     scrcpy_ui::existing().is_some_and(|s| s.camera.is_running())
         || crate::wireless_video::existing().is_some_and(|v| v.is_active(WirelessStreamKind::Camera))
 }
@@ -1868,24 +1905,9 @@ mod tests {
 
     #[test]
     fn media_app_names() {
-        assert_eq!(media_app_name("com.spotify.music", &[]), "Spotify");
-        assert_eq!(media_app_name("com.google.android.youtube", &[]), "Youtube");
-        assert_eq!(media_app_name("", &[]), "the phone");
-        let item = NotificationItem {
-            key: "k".into(),
-            package: "com.spotify.music".into(),
-            app_label: "Spotify Premium".into(),
-            post_time_ms: 0,
-            is_ongoing: true,
-            is_silent: false,
-            is_sensitive: false,
-            redacted: false,
-            title: String::new(),
-            text: String::new(),
-            otp: None,
-            actions: vec![],
-        };
-        assert_eq!(media_app_name("com.spotify.music", &[item]), "Spotify Premium");
+        assert_eq!(media_app_name(Some("Spotify")), "Spotify");
+        assert_eq!(media_app_name(Some(" ")), "Now Playing");
+        assert_eq!(media_app_name(None), "Now Playing");
     }
 
     #[test]
@@ -2042,6 +2064,16 @@ mod tests {
         assert_eq!(stream_line(false, true, false, true), "Encrypted Wi-Fi");
         assert_eq!(stream_line(true, true, false, false), "Encrypted Wi-Fi H.264 · live");
         assert_eq!(stream_line(false, false, false, false), "Connect phone");
+
+        // PC Mode needs an adb route, so the in-app video link alone is not one.
+        let idle = |live, route, rearm| pc_line(false, false, live, route, rearm);
+        assert_eq!(idle(true, Some(StreamRoute::Usb), false), "USB · desktop window");
+        assert_eq!(idle(true, Some(StreamRoute::Bridge), false), "Encrypted Wi-Fi · desktop window");
+        assert_eq!(idle(true, None, false), "Arm Wireless scrcpy, or connect a cable");
+        assert_eq!(idle(true, None, true), "Phone restarted · re-arm with the cable once");
+        assert_eq!(idle(false, None, false), "Connect your phone");
+        assert_eq!(pc_line(true, false, true, None, false), "Virtual display active");
+        assert_eq!(pc_line(false, true, true, Some(StreamRoute::Usb), false), "Starting…");
         assert_eq!((controls_text(0), controls_text(2)), ("6 controls".into(), "2 active".into()));
     }
 

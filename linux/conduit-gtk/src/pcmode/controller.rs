@@ -11,14 +11,18 @@
 //! names, texts or keys.
 
 use super::model::*;
+use super::quick_more::{scanner, shown_playing, ExtraAction, Extras, Mount, Track, PLAY_PATIENCE};
 use super::shell::{Panel, Shell};
+use crate::client::error_text;
 use crate::embed::{self, Cause, Ended, Input, InputOptions, Session, State};
+use crate::features::choices::{self, Choice};
+use crate::features::mount::MountStatus;
 use crate::features::notifications::{self as notes, NotificationStore};
 use crate::scrcpy_ui::pcmode::{self, PcMode};
 use crate::state::{Changes, ListenerId};
 use crate::ui::Ctx;
 use conduit_adb::Serial;
-use conduit_ffi::NotificationItem;
+use conduit_ffi::{MediaAction, NotificationItem};
 use conduit_mirror::ControlMessage;
 use conduit_platform::remote_input::{self, LockMethod};
 use conduit_scrcpy::output::VirtualDisplayInfo;
@@ -376,6 +380,11 @@ pub struct Controller {
     app_watch: Cell<u64>,
     note_watch: Cell<u64>,
     state_watch: Cell<Option<ListenerId>>,
+    mount_watch: Cell<u64>,
+    /// Mount or eject was asked for here: a failure is said here too.
+    mount_asked: Cell<bool>,
+    /// Play or Pause was clicked, and when.
+    play_wish: Cell<Option<(bool, Instant)>>,
     close_timer: RefCell<Option<glib::SourceId>>,
     /// The message about another keyboard layout on the phone.
     layout_message: Cell<Option<u64>>,
@@ -411,6 +420,9 @@ impl Controller {
             app_watch: Cell::new(0),
             note_watch: Cell::new(0),
             state_watch: Cell::new(None),
+            mount_watch: Cell::new(0),
+            mount_asked: Cell::new(false),
+            play_wish: Cell::new(None),
             close_timer: RefCell::new(None),
             layout_message: Cell::new(None),
         });
@@ -446,7 +458,7 @@ impl Controller {
         }
         let (weak, linked) = (self.me.clone(), Cell::new(true));
         let state = self.ctx.state.listen(move |d, ch| {
-            if ch.contains(Changes::TELEMETRY | Changes::LATENCY | Changes::PHONE_INFO | Changes::SESSION) {
+            if ch.contains(Changes::TELEMETRY | Changes::LATENCY | Changes::PHONE_INFO | Changes::SESSION | Changes::SETTINGS) {
                 changed();
             }
             let up = d.is_active();
@@ -465,6 +477,12 @@ impl Controller {
             if let Some(c) = weak.upgrade() {
                 c.notifications_stale.set(true);
                 c.refresh_soon();
+            }
+        }));
+        let weak = self.me.clone();
+        self.mount_watch.set(crate::features::start(&self.ctx).mount.changed.add(move || {
+            if let Some(c) = weak.upgrade() {
+                c.mount_changed();
             }
         }));
         // Phone alerts show up here while the desktop is up.
@@ -608,6 +626,7 @@ impl Controller {
             self.ctx.state.unlisten(id);
         }
         self.store.changed.remove(self.note_watch.get());
+        crate::features::start(&self.ctx).mount.changed.remove(self.mount_watch.get());
         if let Some(s) = crate::scrcpy_ui::existing() {
             s.changed.remove(self.app_watch.get());
         }
@@ -702,6 +721,7 @@ impl Controller {
             notifications: Rc::clone(&self.notifications.borrow()),
             notifications_blocked: self.store.needs_access(),
             quick: QuickState { screen_off: pc.is_screen_off(), ..self.quick.borrow().clone() },
+            extras: self.extras(desk.auto_tile),
             wallpaper: pc.wallpaper(),
             desktop,
             game: None,
@@ -712,6 +732,33 @@ impl Controller {
             capture_keys: desk.capture_keys,
             true_mouse: embed::host::true_mouse(&self.ctx.settings.borrow().extra, true),
             leave_hint: !desk.hint_seen,
+        }
+    }
+
+    fn extras(&self, auto_tile: bool) -> Extras {
+        let (track, connected) = self.ctx.state.with(|d| {
+            let media = d.telemetry.as_ref().filter(|_| !d.telemetry_stale).map(|t| &t.media).filter(|m| m.available);
+            // The phone does what was asked for: from now on it is right.
+            if media.is_some_and(|m| self.play_wish.get().is_some_and(|(on, _)| on == m.is_playing)) {
+                self.play_wish.set(None);
+            }
+            let track = media.map(|m| Track {
+                title: m.title.clone(),
+                artist: m.artist.clone(),
+                playing: shown_playing(self.play_wish.get(), m.is_playing, Instant::now()),
+                can_previous: m.can_prev,
+                can_next: m.can_next,
+            });
+            (track, d.is_active())
+        });
+        let s = self.ctx.settings.borrow();
+        Extras {
+            track,
+            clipboard_sync: Choice::ClipboardSync.is_on(&s),
+            mount: Mount::of(&crate::features::start(&self.ctx).mount.status(), connected),
+            auto_tile,
+            scanner: scanner(&self.apps.borrow().1),
+            alerts: Choice::FloatingAlerts.is_on(&s),
         }
     }
 
@@ -909,6 +956,59 @@ impl Controller {
         });
     }
 
+    fn extra(&self, pc: &PcMode, a: ExtraAction) {
+        match a {
+            ExtraAction::PlayPause => {
+                let phone = self.ctx.state.with(|d| d.telemetry.as_ref().is_some_and(|t| t.media.is_playing));
+                let on = !shown_playing(self.play_wish.get(), phone, Instant::now());
+                self.play_wish.set(Some((on, Instant::now())));
+                self.refresh_soon();
+                let me = self.me.clone();
+                glib::timeout_add_local_once(PLAY_PATIENCE, move || {
+                    if let Some(c) = me.upgrade() {
+                        c.refresh_soon();
+                    }
+                });
+                self.media(if on { MediaAction::Play } else { MediaAction::Pause });
+            }
+            ExtraAction::Previous => self.media(MediaAction::Prev),
+            ExtraAction::Next => self.media(MediaAction::Next),
+            ExtraAction::Mount => {
+                let mount = Rc::clone(&crate::features::start(&self.ctx).mount);
+                self.mount_asked.set(true);
+                match mount.status() {
+                    MountStatus::Mounted(_) => mount.unmount_by_user(),
+                    MountStatus::Unmounted => mount.mount(),
+                    MountStatus::Mounting | MountStatus::Unmounting => {}
+                }
+            }
+            ExtraAction::AutoTile => pc.set_auto_tile(!pc.desktop_prefs().auto_tile),
+            ExtraAction::Toggle(c) => choices::toggle(&self.ctx, c),
+        }
+    }
+
+    fn media(&self, action: MediaAction) {
+        let me = self.me.clone();
+        self.ctx.hub.call(
+            move |c| async move { c.media_control(action).await },
+            move |r| {
+                let (Some(c), Err(e)) = (me.upgrade(), r) else { return };
+                c.play_wish.set(None);
+                c.say(&format!("Media control didn't reach the phone: {}", error_text(&e)), MessageKind::Problem, None);
+            },
+        );
+    }
+
+    fn mount_changed(&self) {
+        let mount = &crate::features::start(&self.ctx).mount;
+        if !matches!(mount.status(), MountStatus::Mounting | MountStatus::Unmounting) && self.mount_asked.replace(false) {
+            if let Some(why) = mount.error() {
+                self.say(&why, MessageKind::Problem, None);
+            }
+        }
+        self.refresh_soon();
+    }
+
     // MARK: Actions
 
     fn act(&self, a: ShellAction) {
@@ -973,6 +1073,7 @@ impl Controller {
             }
             ShellAction::ToggleScreen => pc.toggle_screen_off(),
             ShellAction::CycleRinger => pc.cycle_ringer(),
+            ShellAction::Extra(a) => self.extra(&pc, a),
             ShellAction::SetVolume(level) => {
                 if let Some(v) = &mut self.quick.borrow_mut().volume {
                     v.value = level;

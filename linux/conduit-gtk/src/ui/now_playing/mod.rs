@@ -17,6 +17,7 @@ use crate::features::player::{clock_ms, PhonePlayer};
 use crate::features::Features;
 use crate::state::{apply_telemetry, Changes, StateData};
 use crate::theme::store::DynamicSource;
+use crate::ui::apps::catalog::{self, Catalog};
 use crate::ui::home::{adb_available, adb_target, media_app_name, ADB_HINT};
 use crate::ui::Ctx;
 use adw::prelude::*;
@@ -25,7 +26,7 @@ use conduit_ffi::{MediaAction, MediaInfo, PlayerRating, TelemetryUpdate};
 use draw::{Mask, Sleeve};
 use gtk::{gdk, glib};
 use serde_json::{Map, Value};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -284,6 +285,8 @@ pub struct NowPlaying {
     pending_play: Cell<Option<(bool, i64)>>,
     /// Before muting.
     loud: Cell<u16>,
+    /// The phone's app list, from the first track on.
+    apps: OnceCell<Rc<Catalog>>,
     tick: Cell<Option<glib::SourceId>>,
 }
 
@@ -426,6 +429,7 @@ impl NowPlaying {
             drag: RefCell::default(),
             pending_play: Cell::default(),
             loud: Cell::new(0),
+            apps: OnceCell::new(),
             tick: Cell::default(),
         });
         card.lay_out();
@@ -647,13 +651,23 @@ impl NowPlaying {
         true
     }
 
-    fn app_name(&self, package: &str) -> String {
+    fn app_name(self: &Rc<Self>, package: &str) -> String {
         if self.demo {
             return "Music · sample".into();
         }
-        let (alerting, quiet) = self.f.notifications.sections();
-        let all: Vec<_> = alerting.into_iter().chain(quiet).collect();
-        media_app_name(package, &all)
+        let apps = self.apps.get_or_init(|| {
+            let apps = catalog::shared(&self.ctx);
+            let weak = Rc::downgrade(self);
+            apps.changed.add(move || {
+                let Some(c) = weak.upgrade() else { return };
+                let package = c.shown.borrow().as_ref().map(|t| t.package.clone());
+                if let Some(p) = package {
+                    set_text(&c.app, &c.app_name(&p));
+                }
+            });
+            apps
+        });
+        media_app_name(apps.app(package).as_ref().map(|a| a.label.as_str())).to_owned()
     }
 
     // MARK: Time

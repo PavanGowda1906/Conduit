@@ -54,6 +54,7 @@ mod notifications;
 mod osd;
 mod phone_desktop;
 mod quick;
+mod quick_more;
 mod shell;
 mod shortcut_sheet;
 mod splash;

@@ -77,6 +77,8 @@ pub struct PhoneTiler {
     /// The display shows apps as windows (freeform mode took effect).
     freeform: bool,
     layout: Option<TileLayout>,
+    /// Auto-Tile is off: a layout is applied when it is chosen, not when windows come and go.
+    manual: bool,
     tracker: TileTracker,
     /// The latest read, top first.
     windows: Vec<PhoneTask>,
@@ -110,6 +112,11 @@ impl PhoneTiler {
     /// The active layout; `None` is Floating.
     pub fn layout(&self) -> Option<TileLayout> {
         self.layout
+    }
+
+    /// Auto-Tile: re-tile when a window opens, closes or is minimized. On unless switched off.
+    pub fn set_auto_tile(&mut self, on: bool) {
+        self.manual = !on;
     }
 
     // ---- Session ----------------------------------------------------------------------------
@@ -147,6 +154,7 @@ impl PhoneTiler {
     pub fn end(&mut self) {
         *self = PhoneTiler {
             layout: self.layout,
+            manual: self.manual,
             // Answers still on their way carry an older ticket.
             ticket: self.ticket,
             ..PhoneTiler::default()
@@ -238,6 +246,10 @@ impl PhoneTiler {
     pub fn launch_bounds(&self, package: &str) -> Option<PixelRect> {
         let area = self.area.filter(|_| self.freeform)?;
         if let Some(layout) = self.layout {
+            // Nothing would move the window that has the master's place now.
+            if self.manual {
+                return None;
+            }
             let count = self.windows.iter().filter(|w| self.is_eligible(w)).count() + 1;
             return tile::frames(layout, count, area, self.gap).first().copied();
         }
@@ -364,6 +376,13 @@ impl PhoneTiler {
             .any(|id| !self.windows.iter().any(|w| w.task_id == *id));
         let minimized: BTreeSet<u32> = hidden.intersection(&self.hidden).copied().collect();
         self.hidden = hidden;
+        if self.manual {
+            // A window from now is not placed later, when Auto-Tile is on again.
+            self.newcomer = None;
+            if !self.stale {
+                return Vec::new();
+            }
+        }
         if !(gone || self.newcomer.is_some() || !minimized.is_empty() || self.stale) {
             return Vec::new();
         }
@@ -781,6 +800,42 @@ mod tests {
         p.windows.insert(0, win(2, left()));
         p.reads(3);
         assert_eq!(p.sent(), [vec![(1, right())]]);
+    }
+
+    #[test]
+    fn without_auto_tile_only_a_chosen_layout_places_windows() {
+        let mut p = Phone::new(Some(TileLayout::Split50), vec![win(1, cascade()), win(2, cascade())]);
+        p.reads(2);
+        p.sent();
+        p.tiler.set_auto_tile(false);
+        // Opens in the phone's cascade and stays there; closing one moves nobody.
+        assert_eq!(p.tiler.launch_bounds("app3"), None);
+        p.windows.insert(0, win(3, cascade()));
+        p.reads(3);
+        p.windows.retain(|w| w.task_id != 1);
+        p.reads(3);
+        assert!(p.sent().is_empty());
+        assert_eq!(p.tiler.layout(), Some(TileLayout::Split50), "still the layout");
+        // Choosing a layout places all of them, also without Auto-Tile.
+        let step = p.tiler.set_layout(Some(TileLayout::Split50), p.now);
+        p.run(step.commands);
+        p.reads(2);
+        assert_eq!(p.sent().len(), 1);
+        // On again: the next window that opens is placed.
+        p.tiler.set_auto_tile(true);
+        assert!(p.tiler.launch_bounds("app4").is_some());
+        p.windows.insert(0, win(4, cascade()));
+        p.reads(2);
+        assert_eq!(p.sent().len(), 1);
+    }
+
+    #[test]
+    fn auto_tile_off_outlives_the_session() {
+        let mut t = PhoneTiler::new(Some(TileLayout::Split50));
+        t.set_auto_tile(false);
+        t.start(&D, Some(TileLayout::Split50));
+        t.set_freeform(true);
+        assert_eq!(t.launch_bounds("app"), None);
     }
 
     #[test]

@@ -294,17 +294,22 @@ impl AppWindows {
 
     /// Opens `package` on the phone's own screen through adb.
     pub fn open_on_phone(&self, package: &str) {
+        let ctx = self.ctx.clone();
+        self.open_on_phone_or(package, move |why| ctx.toast(&why));
+    }
+
+    /// The same, with `refused` told why it did not work (an alert's button, with no window in front).
+    pub fn open_on_phone_or(&self, package: &str, refused: impl Fn(String) + 'static) {
         let Some(args) = launch_args(package) else {
-            return self.ctx.toast("Invalid app identifier");
+            return refused("Invalid app identifier".to_owned());
         };
         let Some(adb) = self.ctx.adb() else {
-            return self.ctx.toast("adb was not found; install android-tools");
+            return refused("adb was not found; install android-tools".to_owned());
         };
         // USB, or the armed encrypted Wi-Fi bridge (same target as Mirror and App Windows).
         let Some(serial) = crate::scrcpy_ui::get(&self.ctx).stream_target() else {
-            return self.ctx.toast("Opening apps on the phone needs USB, or Wireless scrcpy armed for Wi-Fi");
+            return refused("Opening apps on the phone needs USB, or Wireless scrcpy armed for Wi-Fi".to_owned());
         };
-        let ctx = self.ctx.clone();
         self.ctx.hub.spawn(
             async move {
                 let argv: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -312,8 +317,8 @@ impl AppWindows {
             },
             move |r| match r {
                 Ok(true) => {}
-                Ok(false) => ctx.toast("The phone couldn't open the app"),
-                Err(e) => ctx.toast(&format!("Couldn't open the app on the phone: {e}")),
+                Ok(false) => refused("The phone couldn't open the app".to_owned()),
+                Err(e) => refused(format!("Couldn't open the app on the phone: {e}")),
             },
         );
     }

@@ -381,6 +381,7 @@ impl PcMode {
             starting: Cell::new(None),
             start_count: Cell::new(0),
         });
+        p.phone_tiler.borrow_mut().set_auto_tile(p.prefs.borrow().auto_tile);
         p.start_tiler();
         p
     }
@@ -1911,6 +1912,12 @@ impl PcMode {
 
     pub fn set_capture_keys(&self, on: bool) {
         self.update_prefs(|p| p.capture_keys = on);
+    }
+
+    /// With it off, windows keep their places until a layout is chosen again.
+    pub fn set_auto_tile(&self, on: bool) {
+        self.phone_tiler.borrow_mut().set_auto_tile(on);
+        self.update_prefs(|p| p.auto_tile = on);
     }
 
     pub fn set_hint_seen(&self) {

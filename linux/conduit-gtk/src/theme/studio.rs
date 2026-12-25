@@ -8,7 +8,8 @@
 use super::color::Rgb;
 use super::roles::{resolved_accent, MonetPreset, ThemeAccent};
 use super::store::{Appearance, DynamicSource, StaticTheme, ThemeStore};
-use super::terminal::{self, Catalog, CatalogEntry, ModeFilter, TerminalTheme, ThemeOrigin};
+use super::library::UserTheme;
+use super::terminal::{self, Catalog, ModeFilter, TerminalTheme};
 use crate::design::glass::{GlassLevel, GlassMode};
 use crate::design::icon::{self, sym};
 use crate::design::widgets::lens::SegmentedControl;
@@ -43,7 +44,8 @@ fn tab_of(t: &StaticTheme) -> usize {
 /// A list of themes and what choosing each row means.
 struct ThemeList {
     list: gtk::ListBox,
-    keys: RefCell<Vec<StaticTheme>>,
+    /// `None` for a file that is no theme.
+    keys: RefCell<Vec<Option<StaticTheme>>>,
     /// The catalog it was built from, to rebuild only when that changes.
     built: RefCell<Weak<Catalog>>,
 }
@@ -67,16 +69,13 @@ impl ThemeList {
         self.built.borrow().upgrade().is_none_or(|c| !Rc::ptr_eq(&c, catalog))
     }
 
-    fn fill<'a>(&self, catalog: &Rc<Catalog>, entries: impl Iterator<Item = &'a CatalogEntry>) {
+    fn fill(&self, catalog: &Rc<Catalog>, rows: impl Iterator<Item = (gtk::ListBoxRow, Option<StaticTheme>)>) {
         self.list.remove_all();
         self.built.replace(Rc::downgrade(catalog));
         let mut keys = Vec::new();
-        for e in entries {
-            self.list.append(&theme_row(e));
-            keys.push(match &e.origin {
-                ThemeOrigin::Bundled => StaticTheme::Terminal(e.theme.name.clone()),
-                ThemeOrigin::User(p) => StaticTheme::Custom(p.clone()),
-            });
+        for (row, key) in rows {
+            self.list.append(&row);
+            keys.push(key);
         }
         self.keys.replace(keys);
     }
@@ -84,7 +83,7 @@ impl ThemeList {
     fn mark(&self, current: &StaticTheme) {
         for (i, k) in self.keys.borrow().iter().enumerate() {
             if let Some(row) = self.list.row_at_index(i as i32) {
-                toggle_class(&row, "cs-selected", k == current);
+                toggle_class(&row, "cs-selected", k.as_ref() == Some(current));
             }
         }
     }
@@ -93,7 +92,7 @@ impl ThemeList {
         let w = Rc::downgrade(studio);
         self.list.connect_row_activated(move |_, row| {
             let Some(s) = w.upgrade() else { return };
-            let key = usize::try_from(row.index()).ok().and_then(|i| of(&s).keys.borrow().get(i).cloned());
+            let key = usize::try_from(row.index()).ok().and_then(|i| of(&s).keys.borrow().get(i).cloned().flatten());
             if let Some(k) = key {
                 s.store.set_static_theme(k);
             }
@@ -245,20 +244,21 @@ pub fn card(ctx: &Ctx, store: &Rc<ThemeStore>) -> gtk::Widget {
     }
     let (mine, mine_well) = ThemeList::new(MY_LIST_H);
     let folder = terminal::user_themes_folder().map_or_else(|| "~/.config/conduit/themes".to_owned(), |p| tilde(&p));
+    let ghostty = terminal::ghostty_themes_folder().map_or_else(|| "~/.config/ghostty/themes".to_owned(), |p| tilde(&p));
     let mine_empty = gtk::Box::new(gtk::Orientation::Vertical, 6);
     for c in ["cs-well", "cs-pad"] {
         mine_empty.add_css_class(c);
     }
     mine_empty.append(&wrap_label("No theme files yet", &["cg-row-title", "cg-ink"]));
     mine_empty.append(&wrap_label(
-        &format!("Import a file or drop one into {folder}. Run pywal and its colors appear here."),
+        &format!("Import a file or drop one into {folder}. Run pywal and its colors appear here automatically."),
         &["cg-body", "cg-ink-muted"],
     ));
     for w in [buttons.upcast_ref::<gtk::Widget>(), mine_well.upcast_ref(), mine_empty.upcast_ref()] {
         own.append(w);
     }
     own.append(&small(&format!(
-        "Reads Ghostty, kitty, pywal colors.json and Windows Terminal JSON, from {folder}, ~/.config/ghostty/themes and the pywal cache."
+        "Reads Ghostty, kitty, Alacritty (TOML/YAML), pywal colors.json, base16/base24 YAML, Xresources, iTerm2 .itermcolors and Windows Terminal JSON. Files in {folder}, {ghostty} and the pywal cache re-apply live when they change."
     )));
     pages.add_child(&own);
 
@@ -454,8 +454,7 @@ fn swatch_button(p: MonetPreset) -> (gtk::Button, gtk::Widget, gtk::Label) {
 }
 
 /// One theme: "Aa" in its colours, its name, its six hues and a tick while it is in use.
-fn theme_row(e: &CatalogEntry) -> gtk::ListBoxRow {
-    let t = &e.theme;
+fn theme_row(t: &TerminalTheme, file: Option<&UserTheme>) -> gtk::ListBoxRow {
     let (bg, fg) = (t.background, t.foreground);
     let paper = gtk::DrawingArea::new();
     paper.set_content_width(44);
@@ -490,8 +489,19 @@ fn theme_row(e: &CatalogEntry) -> gtk::ListBoxRow {
         words.append(&l);
     };
     line(&t.name, &["cg-row-title"]);
-    if let ThemeOrigin::User(p) = &e.origin {
-        line(&p.parent().map(tilde).unwrap_or_default(), &["cg-caption", "cg-ink-muted"]);
+    if let Some(f) = file {
+        if f.live {
+            let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            if let Some(name) = words.first_child() {
+                words.remove(&name);
+                head.append(&name);
+            }
+            let badge = text("LIVE", &["cg-numeric", "cs-live"]);
+            badge.set_valign(gtk::Align::Center);
+            head.append(&badge);
+            words.append(&head);
+        }
+        line(&f.caption(), &["cg-caption", "cg-ink-muted"]);
     }
     let hues: Vec<Rgb> = t.ansi[1..7].to_vec();
     let tick = icon::icon(sym::CHECK, 16, true);
@@ -503,8 +513,31 @@ fn theme_row(e: &CatalogEntry) -> gtk::ListBoxRow {
     }
     let row = gtk::ListBoxRow::new();
     row.set_child(Some(&b));
-    row.set_tooltip_text(Some(&format!("{} · {} background", t.name, if t.is_dark() { "dark" } else { "light" })));
+    row.set_tooltip_text(Some(&match file {
+        Some(f) => f.path.display().to_string(),
+        None => format!("{} · {} background", t.name, if t.is_dark() { "dark" } else { "light" }),
+    }));
     set_accessible_label(&row, &t.name, false);
+    row
+}
+
+/// A file that is no theme: its name and why.
+fn broken_row(f: &UserTheme) -> gtk::ListBoxRow {
+    let sign = icon::icon("warning", 18, true);
+    sign.set_size_request(44, -1);
+    sign.add_css_class("px-warn");
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    words.set_hexpand(true);
+    words.append(&wrap_label(&f.file_name(), &["cg-row-title"]));
+    words.append(&wrap_label(&f.caption(), &["cg-caption", "px-warn"]));
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    b.append(&sign);
+    b.append(&words);
+    let row = gtk::ListBoxRow::new();
+    row.set_child(Some(&b));
+    row.set_activatable(false);
+    row.set_tooltip_text(Some(&f.path.display().to_string()));
+    set_accessible_label(&row, &format!("{}, {}", f.file_name(), f.caption()), false);
     row
 }
 
@@ -626,7 +659,8 @@ impl Studio {
             }
         });
         let ctx = self.ctx.clone();
-        open.connect_clicked(move |_| open_folder(&ctx));
+        let store = Rc::clone(&self.store);
+        open.connect_clicked(move |_| open_folder(&ctx, &store));
         let w = Rc::downgrade(self);
         reload.connect_clicked(move |_| {
             if let Some(s) = w.upgrade() {
@@ -647,6 +681,7 @@ impl Studio {
         dialog.open(ctx.front_window().as_ref(), gio::Cancellable::NONE, move |r| {
             let Some(source) = r.ok().and_then(|f| f.path()) else { return };
             let ctx2 = ctx.clone();
+            let file = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             ctx.hub.spawn_blocking(
                 move || terminal::import_theme(&source, &folder),
                 move |copy| match (copy, w.upgrade()) {
@@ -654,7 +689,7 @@ impl Studio {
                         s.store.reload_catalog();
                         s.store.set_static_theme(StaticTheme::Custom(path));
                     }
-                    (Err(why), _) => ctx2.toast(&format!("Couldn't import the theme: {why}")),
+                    (Err(why), _) => ctx2.toast(&format!("Couldn't import {file}: {why}")),
                     (Ok(_), None) => {}
                 },
             );
@@ -776,8 +811,10 @@ impl Studio {
             }
             Some(2) => {
                 if force || self.mine.stale(&catalog) {
-                    let own = catalog.entries.iter().filter(|e| matches!(e.origin, ThemeOrigin::User(_)));
-                    self.mine.fill(&catalog, own);
+                    self.mine.fill(&catalog, catalog.user.themes.iter().map(|f| match &f.theme {
+                        Ok((t, _)) => (theme_row(t, Some(f)), Some(StaticTheme::Custom(f.path.clone()))),
+                        Err(_) => (broken_row(f), None),
+                    }));
                     let count = catalog.user_count();
                     self.mine_well.set_min_content_height((count.min(100) as i32 * MY_ROW_H + 12).min(MY_LIST_H));
                     let any = count > 0;
@@ -795,11 +832,11 @@ impl Studio {
         let filter = self.filters.iter().position(|b| b.is_active()).and_then(|i| FILTERS.get(i)).map_or(ModeFilter::All, |f| f.0);
         let query = self.search.text();
         let mut hits = catalog.search(query.as_str(), filter);
-        hits.retain(|e| e.origin == ThemeOrigin::Bundled);
         if let Some(StaticTheme::Terminal(first)) = &*self.first.borrow() {
-            hits.sort_by_key(|e| e.theme.name != *first);
+            hits.sort_by_key(|t| t.name != *first);
         }
-        self.bundled.fill(catalog, hits.iter().take(MAX_LIST_ROWS).copied());
+        let rows = hits.iter().take(MAX_LIST_ROWS);
+        self.bundled.fill(catalog, rows.map(|t| (theme_row(t, None), Some(StaticTheme::Terminal(t.name.clone())))));
         self.bundled_note.set_visible(hits.is_empty() || hits.len() > MAX_LIST_ROWS);
         self.bundled_note.set_text(&if hits.len() > MAX_LIST_ROWS {
             format!("Showing {MAX_LIST_ROWS} of {}. Search to narrow the list.", hits.len())
@@ -811,15 +848,17 @@ impl Studio {
     }
 }
 
-fn open_folder(ctx: &Ctx) {
+fn open_folder(ctx: &Ctx, store: &Rc<ThemeStore>) {
     let Some(folder) = terminal::user_themes_folder() else { return };
-    let (c, target) = (ctx.clone(), folder.clone());
+    let (c, store, target) = (ctx.clone(), Rc::clone(store), folder.clone());
     ctx.hub.spawn_blocking(
         move || std::fs::create_dir_all(&target).is_ok(),
         move |ok| {
             if !ok {
                 return c.toast("Couldn't create the themes folder");
             }
+            // It may be new, and is followed from now on.
+            store.reload_catalog();
             let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&folder)));
             let c2 = c.clone();
             launcher.launch(c.front_window().as_ref(), gio::Cancellable::NONE, move |r| {
@@ -880,6 +919,7 @@ list.cs-theme-list > row.cs-selected { background-color: @cg_accent_soft; color:
 list.cs-theme-list > row:focus-visible { outline: 2px solid @cg_lens_accent; outline-offset: -2px; }
 .cs-theme-tick { opacity: 0; }
 row.cs-selected .cs-theme-tick { opacity: 1; }
+.cs-live { padding: 2px 6px; border-radius: 999px; background-color: @cg_lens_accent; color: @cg_on_accent; font-size: 9px; font-weight: 700; }
 scale.cs-slider { padding: 0 8px; min-height: 30px; }
 scale.cs-slider trough { margin: 0 -8px; min-height: 16px; border: none; border-radius: 999px; background-color: @cg_raised; box-shadow: none; }
 scale.cs-slider highlight { min-height: 16px; border: none; border-radius: 999px; background-image: none; background-color: @cg_lens_accent; }

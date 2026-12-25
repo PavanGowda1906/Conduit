@@ -1,12 +1,13 @@
 //! Terminal color themes: the 819 Ghostty themes bundled with the Mac app
 //! (`macos/Conduit/Resources/Themes/terminal-themes.json`), an optional packaged copy under
-//! `$XDG_DATA_DIRS/conduit/themes/`, and user theme files (Ghostty, kitty, generic `colorN` key
-//! files, pywal `colors.json`) from `~/.config/conduit/themes`, `~/.config/ghostty/themes` and
-//! `~/.cache/wal/colors.json`. Port of `Helpers/TerminalTheme.swift` and `ThemeLibrary.swift`.
+//! `$XDG_DATA_DIRS/conduit/themes/`, and user theme files (read by [`super::theme_file`]) from
+//! `~/.config/conduit/themes`, `~/.config/ghostty/themes` and `~/.cache/wal/colors.json`. Port of `Helpers/TerminalTheme.swift` and `ThemeLibrary.swift`.
 //!
 //! The JSON reader is a small self-contained parser so this module needs no new dependency.
 
 use super::color::Rgb;
+use super::library::{self, Found, Places};
+use super::theme_file;
 use std::path::{Path, PathBuf};
 
 /// The catalog shipped inside the binary (185 KiB).
@@ -14,8 +15,6 @@ pub const BUNDLED_JSON: &[u8] =
     include_bytes!("../../../../macos/Conduit/Resources/Themes/terminal-themes.json");
 /// Attribution for the bundled themes (shown in the Theme Studio).
 pub const ATTRIBUTION: &str = "Themes bundled from Ghostty (iTerm2-Color-Schemes, MIT).";
-/// Theme files are tiny; anything bigger is rejected before parsing.
-pub const MAX_THEME_FILE: u64 = 512 * 1024;
 const MAX_CATALOG_FILE: u64 = 8 * 1024 * 1024;
 const MAX_USER_FILES: usize = 400;
 
@@ -47,7 +46,7 @@ impl TerminalTheme {
     }
 }
 
-fn filled_ansi(partial: &[Option<Rgb>], background: Rgb, foreground: Rgb) -> Vec<Rgb> {
+pub(super) fn filled_ansi(partial: &[Option<Rgb>], background: Rgb, foreground: Rgb) -> Vec<Rgb> {
     const DEFAULTS: [u32; 8] = [
         0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
     ];
@@ -65,20 +64,6 @@ fn filled_ansi(partial: &[Option<Rgb>], background: Rgb, foreground: Rgb) -> Vec
     out
 }
 
-/// Where a theme in the catalog came from.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ThemeOrigin {
-    Bundled,
-    /// A user file; the path is the stable key stored in settings.
-    User(PathBuf),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CatalogEntry {
-    pub theme: TerminalTheme,
-    pub origin: ThemeOrigin,
-}
-
 /// Light/dark filter for [`Catalog::search`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModeFilter {
@@ -87,17 +72,19 @@ pub enum ModeFilter {
     Light,
 }
 
-/// Every theme the app knows: bundled first (sorted as shipped), then user files.
-#[derive(Debug, Clone, Default)]
+/// Every theme the app knows: the bundled ones (sorted as shipped) and the user's files.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Catalog {
-    pub entries: Vec<CatalogEntry>,
+    pub entries: Vec<TerminalTheme>,
+    pub user: Found,
 }
 
 impl Catalog {
     /// Parses the bundled JSON only (no I/O).
     pub fn bundled() -> Catalog {
         Catalog {
-            entries: entries_from(parse_catalog_json(BUNDLED_JSON)),
+            entries: parse_catalog_json(BUNDLED_JSON),
+            user: Found::default(),
         }
     }
 
@@ -113,62 +100,44 @@ impl Catalog {
             })
             .unwrap_or_else(|| parse_catalog_json(BUNDLED_JSON));
         bundled.dedup_by(|a, b| a.name == b.name);
-        let mut entries = entries_from(bundled);
-        entries.extend(load_user_themes());
-        Catalog { entries }
+        Catalog { entries: bundled, user: library::scan(&user_places()) }
     }
 
     pub fn bundled_count(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.origin == ThemeOrigin::Bundled)
-            .count()
+        self.entries.len()
     }
 
     pub fn user_count(&self) -> usize {
-        self.entries.len() - self.bundled_count()
+        self.user.themes.len()
     }
 
     pub fn find_bundled(&self, name: &str) -> Option<&TerminalTheme> {
         self.entries
             .iter()
-            .find(|e| e.origin == ThemeOrigin::Bundled && e.theme.name == name)
-            .map(|e| &e.theme)
+            .find(|t| t.name == name)
     }
 
     pub fn find_user(&self, path: &Path) -> Option<&TerminalTheme> {
-        self.entries
-            .iter()
-            .find(|e| matches!(&e.origin, ThemeOrigin::User(p) if p == path))
-            .map(|e| &e.theme)
+        let file = self.user.themes.iter().find(|t| t.path == path)?;
+        file.theme.as_ref().ok().map(|(t, _)| t)
     }
 
     /// Case-insensitive search: every whitespace-separated word must appear in the name.
-    pub fn search(&self, query: &str, filter: ModeFilter) -> Vec<&CatalogEntry> {
+    pub fn search(&self, query: &str, filter: ModeFilter) -> Vec<&TerminalTheme> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         self.entries
             .iter()
             .filter(|e| match filter {
                 ModeFilter::All => true,
-                ModeFilter::Dark => e.theme.is_dark(),
-                ModeFilter::Light => !e.theme.is_dark(),
+                ModeFilter::Dark => e.is_dark(),
+                ModeFilter::Light => !e.is_dark(),
             })
             .filter(|e| {
-                let name = e.theme.name.to_lowercase();
+                let name = e.name.to_lowercase();
                 words.iter().all(|w| name.contains(w.as_str()))
             })
             .collect()
     }
-}
-
-fn entries_from(themes: Vec<TerminalTheme>) -> Vec<CatalogEntry> {
-    themes
-        .into_iter()
-        .map(|theme| CatalogEntry {
-            theme,
-            origin: ThemeOrigin::Bundled,
-        })
-        .collect()
 }
 
 fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
@@ -181,13 +150,13 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 
 /// Blocking: copies the theme file `source` into `folder`, under a name that is free there, if this app can
 /// read it. A file that is there already stays the only one.
-pub fn import_theme(source: &Path, folder: &Path) -> Result<PathBuf, &'static str> {
-    let bytes = read_capped(source, MAX_THEME_FILE).ok_or("the file is empty, too large or can't be read")?;
+pub fn import_theme(source: &Path, folder: &Path) -> Result<PathBuf, String> {
+    let bytes = library::read(source).map_err(|e| e.to_string())?;
     let name = |p: Option<&std::ffi::OsStr>| p.and_then(|n| n.to_str()).unwrap_or_default().trim_start_matches('.').to_owned();
     let stem = Some(name(source.file_stem())).filter(|s| !s.is_empty()).unwrap_or_else(|| "Theme".to_owned());
-    parse_theme_file(&bytes, &stem).ok_or("it is not a Ghostty, kitty, pywal or Windows Terminal theme")?;
-    let failed = "the themes folder can't be written";
-    std::fs::create_dir_all(folder).map_err(|_| failed)?;
+    theme_file::parse(&bytes, &stem).map_err(|e| e.to_string())?;
+    let failed = "The themes folder can't be written.".to_owned();
+    std::fs::create_dir_all(folder).map_err(|_| failed.clone())?;
     let end = source.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     for n in 1..=MAX_USER_FILES {
         let to = folder.join(if n == 1 { format!("{stem}{end}") } else { format!("{stem} {n}{end}") });
@@ -246,63 +215,20 @@ pub fn user_themes_folder() -> Option<PathBuf> {
     config_home().map(|c| c.join("conduit/themes"))
 }
 
-fn user_sources() -> (Vec<PathBuf>, Option<PathBuf>) {
-    let mut folders = Vec::new();
-    if let Some(c) = config_home() {
-        folders.push(c.join("conduit/themes"));
-        folders.push(c.join("ghostty/themes"));
-    }
+/// Ghostty's own themes are read too, so a riced Ghostty setup carries over.
+pub fn ghostty_themes_folder() -> Option<PathBuf> {
+    config_home().map(|c| c.join("ghostty/themes"))
+}
+
+fn user_places() -> Places {
+    let folders = [(user_themes_folder(), "Conduit themes folder"), (ghostty_themes_folder(), "Ghostty themes")];
+    let folders = folders.into_iter().filter_map(|(f, source)| Some((f?, source))).collect();
     let wal = std::env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| home().map(|h| h.join(".cache")))
         .map(|c| c.join("wal/colors.json"));
-    (folders, wal)
-}
-
-/// Blocking: parses every readable theme file in the user folders (no recursion, capped).
-pub fn load_user_themes() -> Vec<CatalogEntry> {
-    let (folders, wal) = user_sources();
-    let mut files: Vec<PathBuf> = Vec::new();
-    for folder in folders {
-        let Ok(rd) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        let mut found: Vec<PathBuf> = rd
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| !n.starts_with('.'))
-            })
-            .collect();
-        found.sort();
-        files.extend(found);
-    }
-    files.truncate(MAX_USER_FILES);
-    if let Some(w) = wal {
-        files.push(w);
-    }
-    files
-        .into_iter()
-        .filter_map(|path| {
-            let bytes = read_capped(&path, MAX_THEME_FILE)?;
-            let fallback = if path.ends_with("wal/colors.json") {
-                "pywal".to_owned()
-            } else {
-                path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Theme")
-                    .to_owned()
-            };
-            let theme = parse_theme_file(&bytes, &fallback)?;
-            Some(CatalogEntry {
-                theme,
-                origin: ThemeOrigin::User(path),
-            })
-        })
-        .collect()
+    Places { folders, wal }
 }
 
 /// Parses the bundled catalog format: `{"themes":[{"n","p":[16 hex],"bg","fg",...}]}`.
@@ -339,151 +265,6 @@ pub fn parse_catalog_json(bytes: &[u8]) -> Vec<TerminalTheme> {
             ))
         })
         .collect()
-}
-
-/// Parses one user theme file: pywal `colors.json`, Windows Terminal JSON, or a key/value file
-/// (Ghostty `palette = N=#hex`, kitty `colorN #hex`, generic `background = #hex`).
-pub fn parse_theme_file(bytes: &[u8], fallback_name: &str) -> Option<TerminalTheme> {
-    if bytes.is_empty() || bytes.len() as u64 > MAX_THEME_FILE {
-        return None;
-    }
-    let text = std::str::from_utf8(bytes).ok()?;
-    let trimmed = text.trim();
-    if trimmed.starts_with('{') {
-        return parse_json_theme(trimmed, fallback_name);
-    }
-    parse_lines(text, fallback_name)
-}
-
-fn parse_json_theme(text: &str, fallback_name: &str) -> Option<TerminalTheme> {
-    let doc = json::parse(text)?;
-    let color = |v: Option<&json::Value>| v.and_then(json::Value::as_str).and_then(Rgb::parse);
-    if let Some(colors) = doc.get("colors") {
-        let special = doc.get("special");
-        let ansi: Vec<Rgb> = (0..16)
-            .filter_map(|i| color(colors.get(&format!("color{i}"))))
-            .collect();
-        let bg =
-            color(special.and_then(|s| s.get("background"))).or_else(|| ansi.first().copied())?;
-        let fg =
-            color(special.and_then(|s| s.get("foreground"))).or_else(|| ansi.get(7).copied())?;
-        return Some(TerminalTheme::new(fallback_name.to_owned(), bg, fg, ansi));
-    }
-    let scheme = doc
-        .get("schemes")
-        .and_then(json::Value::as_array)
-        .and_then(|s| s.first())
-        .unwrap_or(&doc);
-    let names = [
-        "black", "red", "green", "yellow", "blue", "purple", "cyan", "white",
-    ];
-    let normal: Vec<Rgb> = names.iter().filter_map(|n| color(scheme.get(n))).collect();
-    let bright: Vec<Rgb> = names
-        .iter()
-        .filter_map(|n| {
-            let mut key = String::from("bright");
-            let mut chars = n.chars();
-            if let Some(f) = chars.next() {
-                key.push(f.to_ascii_uppercase());
-                key.push_str(chars.as_str());
-            }
-            color(scheme.get(&key))
-        })
-        .collect();
-    let bg = color(scheme.get("background"))?;
-    let fg = color(scheme.get("foreground"))?;
-    let name = scheme
-        .get("name")
-        .and_then(json::Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback_name);
-    let mut ansi = Vec::new();
-    if normal.len() == 8 {
-        ansi.extend(normal);
-        if bright.len() == 8 {
-            ansi.extend(bright);
-        }
-    }
-    Some(TerminalTheme::new(
-        name.chars().take(128).collect(),
-        bg,
-        fg,
-        ansi,
-    ))
-}
-
-fn parse_lines(text: &str, fallback_name: &str) -> Option<TerminalTheme> {
-    let mut bg = None;
-    let mut fg = None;
-    let mut ansi: Vec<Option<Rgb>> = vec![None; 16];
-    let mut name: Option<String> = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty()
-            || line.starts_with('#')
-            || line.starts_with('!')
-            || line.starts_with(';')
-            || line.starts_with("//")
-        {
-            continue;
-        }
-        let (key, value) = match line.find(['=', ':', ' ', '\t']) {
-            Some(i) => (
-                line[..i].trim(),
-                line[i + 1..].trim().trim_start_matches(['=', ':']).trim(),
-            ),
-            None => continue,
-        };
-        let key = key
-            .trim_matches(|c| c == '"' || c == '\'')
-            .to_ascii_lowercase();
-        // Xresources `*.color0` / `URxvt*background`.
-        let key = key.rsplit(['*', '.']).next().unwrap_or("").to_owned();
-        if key == "name" || key == "scheme" {
-            let v = value.trim_matches(|c| c == '"' || c == '\'');
-            if !v.is_empty() && Rgb::parse(v).is_none() {
-                name = Some(v.chars().take(128).collect());
-            }
-            continue;
-        }
-        if key == "palette" {
-            if let Some((i, c)) = value.split_once('=') {
-                if let (Ok(i), Some(c)) = (i.trim().parse::<usize>(), Rgb::parse(c)) {
-                    if i < 16 {
-                        ansi[i] = Some(c);
-                    }
-                }
-            }
-            continue;
-        }
-        let first = value.split_whitespace().next().unwrap_or("");
-        let Some(color) = Rgb::parse(first) else {
-            continue;
-        };
-        if let Some(i) = key
-            .strip_prefix("color")
-            .and_then(|n| n.parse::<usize>().ok())
-        {
-            if i < 16 {
-                ansi[i] = Some(color);
-            }
-            continue;
-        }
-        match key.as_str() {
-            "background" => bg = Some(color),
-            "foreground" => fg = Some(color),
-            _ => {}
-        }
-    }
-    let bg = bg.or(ansi[0])?;
-    let fg = fg.or(ansi[7])?;
-    let filled = filled_ansi(&ansi, bg, fg);
-    Some(TerminalTheme {
-        name: name.unwrap_or_else(|| fallback_name.to_owned()),
-        background: bg,
-        foreground: fg,
-        ansi: filled,
-    })
 }
 
 /// Minimal JSON reader (RFC 8259 values, depth-limited). Objects keep key order.
@@ -695,7 +476,7 @@ mod tests {
     fn bundled_catalog_parses_completely() {
         let c = Catalog::bundled();
         assert!(c.entries.len() >= 800, "only {} themes", c.entries.len());
-        assert!(c.entries.iter().all(|e| e.theme.ansi.len() == 16));
+        assert!(c.entries.iter().all(|t| t.ansi.len() == 16));
         assert!(c.find_bundled("0x96f").is_some());
         let dark = c.search("", ModeFilter::Dark).len();
         let light = c.search("", ModeFilter::Light).len();
@@ -715,7 +496,7 @@ mod tests {
         std::fs::write(&file, "background = #202020\nforeground = #eeeeee\n").unwrap();
         assert_eq!(import_theme(&file, &to), Ok(to.join("Mine 2.conf")));
         std::fs::write(&file, "not a theme").unwrap();
-        assert!(import_theme(&file, &to).is_err());
+        assert_eq!(import_theme(&file, &to), Err("No usable colors found (expected background and foreground).".to_owned()));
         assert!(import_theme(&from.join("none"), &to).is_err());
         assert_eq!(std::fs::read_dir(&to).unwrap().count(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -725,14 +506,14 @@ mod tests {
     fn search_matches_all_words_case_insensitively() {
         let c = Catalog::bundled();
         let hits = c.search("3024 NIGHT", ModeFilter::All);
-        assert!(hits.iter().any(|e| e.theme.name == "3024 Night"));
+        assert!(hits.iter().any(|t| t.name == "3024 Night"));
         assert!(hits
             .iter()
-            .all(|e| e.theme.name.to_lowercase().contains("night")));
+            .all(|t| t.name.to_lowercase().contains("night")));
         assert!(c
             .search("3024", ModeFilter::Light)
             .iter()
-            .all(|e| !e.theme.is_dark()));
+            .all(|t| !t.is_dark()));
         assert!(c.search("zzzz-no-such-theme", ModeFilter::All).is_empty());
     }
 
@@ -749,33 +530,5 @@ mod tests {
         let deep = "[".repeat(200) + &"]".repeat(200);
         assert!(json::parse(&deep).is_none());
         assert!(parse_catalog_json(b"not json").is_empty());
-    }
-
-    #[test]
-    fn parses_ghostty_kitty_and_pywal_files() {
-        let ghostty = b"palette = 0=#1d1f21\npalette = 4=#81a2be\nbackground = #1d1f21\nforeground = #c5c8c6\ncursor-color = #c5c8c6\n";
-        let t = parse_theme_file(ghostty, "Mine").expect("ghostty");
-        assert_eq!(t.name, "Mine");
-        assert_eq!(t.background.to_u32(), 0x1d1f21);
-        assert_eq!(t.ansi[4].to_u32(), 0x81a2be);
-        assert_eq!(t.ansi[12].to_u32(), 0x81a2be);
-        assert_eq!(t.ansi.len(), 16);
-
-        let kitty = b"# kitty\nbackground #fdf6e3\nforeground   #657b83\ncolor1 #dc322f\n";
-        let k = parse_theme_file(kitty, "Sol").expect("kitty");
-        assert!(!k.is_dark());
-        assert_eq!(k.ansi[1].to_u32(), 0xdc322f);
-
-        let wal = br##"{"special":{"background":"#101010","foreground":"#e0e0e0"},"colors":{"color0":"#101010","color4":"#3366ff"}}"##;
-        let w = parse_theme_file(wal, "pywal").expect("pywal");
-        assert_eq!(w.foreground.to_u32(), 0xe0e0e0);
-
-        let wt = br##"{"name":"WT","background":"#000000","foreground":"#ffffff","black":"#000000","red":"#ff0000","green":"#00ff00","yellow":"#ffff00","blue":"#0000ff","purple":"#ff00ff","cyan":"#00ffff","white":"#ffffff"}"##;
-        let t = parse_theme_file(wt, "x").expect("windows terminal");
-        assert_eq!(t.name, "WT");
-        assert_eq!(t.ansi[9].to_u32(), 0xff0000);
-
-        assert!(parse_theme_file(b"", "x").is_none());
-        assert!(parse_theme_file(b"hello world\n", "x").is_none());
     }
 }

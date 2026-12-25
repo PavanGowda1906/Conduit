@@ -11,11 +11,13 @@
 
 pub mod app_windows;
 pub mod calls;
+pub mod choices;
 pub mod clipboard;
 pub mod clips;
 pub mod handoff;
 pub mod mount;
 pub mod notifications;
+pub mod open_at_login;
 pub mod player;
 pub mod policy;
 pub mod remote_pc;
@@ -61,7 +63,25 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
     let art = ArtStore::start(ctx);
     let f = Rc::new(Features { notifications, clipboard, handoff, mount, app_windows, calls, remote_pc, player, art });
     FEATURES.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&f)));
+    answer_alerts(ctx, &f);
     f
+}
+
+/// The buttons of an alert pop-up whose work is done by a feature.
+fn answer_alerts(ctx: &Ctx, f: &Rc<Features>) {
+    use crate::toasts::{problem, AlertCommand};
+    let (f, toasts) = (Rc::downgrade(f), Rc::downgrade(&ctx.toasts));
+    ctx.toasts.set_alert_handler(Rc::new(move |c| {
+        let Some(f) = f.upgrade() else { return };
+        match c {
+            AlertCommand::CopyCode(code) => f.notifications.copy_code(&code),
+            AlertCommand::DropLocal(key) => f.notifications.dismiss(&key),
+            AlertCommand::OpenOnPhone(package) => {
+                let toasts = toasts.clone();
+                f.app_windows.open_on_phone_or(&package, move |why| problem(&toasts, why));
+            }
+        }
+    }));
 }
 
 /// The app ends: what the clipboard page remembers is overwritten.

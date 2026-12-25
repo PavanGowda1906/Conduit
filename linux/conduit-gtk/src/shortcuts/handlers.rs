@@ -252,7 +252,7 @@ fn refresh(ctx: &Ctx) {
     }
 }
 
-fn toggle_pc_mode(ctx: &Ctx) {
+pub fn toggle_pc_mode(ctx: &Ctx) {
     let s = scrcpy_ui::get(ctx);
     let was_active = s.pcmode.is_active();
     s.pcmode.toggle();
@@ -272,7 +272,7 @@ fn toggle_clipboard_sync(ctx: &Ctx) {
     ctx.toast(if on { "Clipboard sync on" } else { "Clipboard sync paused" });
 }
 
-fn toggle_mount(ctx: &Ctx) {
+pub fn toggle_mount(ctx: &Ctx) {
     let mount = Rc::clone(&crate::features::start(ctx).mount);
     match mount.status() {
         MountStatus::Mounted(_) => {

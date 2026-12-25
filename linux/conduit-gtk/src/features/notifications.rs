@@ -28,7 +28,7 @@ use std::time::Duration;
 
 /// A dropped feed is shown as "not live" only after this long (macOS `NotificationFeedHealth`).
 pub const STALE_GRACE_MS: i64 = 5_000;
-const TEST_KEY_PREFIX: &str = "conduit.test.";
+pub const TEST_KEY_PREFIX: &str = "conduit.test.";
 /// Most removed alerts kept in the session history (memory only, never written to disk).
 pub const MAX_HISTORY: usize = 100;
 /// The settings key (`Settings::extra`) holding the package names whose banners are muted.

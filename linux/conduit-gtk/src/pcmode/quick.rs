@@ -3,6 +3,7 @@
 //! the phone has not confirmed yet pulses.
 
 use super::model::{Level, RingerMode, ShellAction, ShellModel, SystemToggle, Wallpaper};
+use super::quick_more::More;
 use super::shell::Cx;
 use super::style::{self, column, icon_button, line, row, set_class};
 use super::wallpaper::swatch;
@@ -43,30 +44,45 @@ struct Tile {
     state: gtk::Label,
 }
 
-struct Act {
-    button: gtk::Button,
+pub(super) struct Act {
+    pub button: gtk::Button,
     symbol: gtk::Box,
     text: gtk::Label,
+    shown: Cell<&'static str>,
 }
 
-fn act(cx: &Cx, symbol: &str, text: &str, a: ShellAction, close: bool) -> Act {
-    let c = column(5);
-    c.set_valign(gtk::Align::Center);
-    let face = row(0);
-    face.set_halign(gtk::Align::Center);
-    face.append(&style::glyph(symbol, 20));
-    let t = gtk::Label::new(Some(text));
-    c.append(&face);
-    c.append(&t);
-    let b = style::button(&c, text, &["pc-act"]);
+impl Act {
+    pub fn new(symbol: &str, text: &str, click: impl Fn() + 'static) -> Act {
+        let c = column(5);
+        c.set_valign(gtk::Align::Center);
+        let face = row(0);
+        face.add_css_class("pc-face");
+        face.set_halign(gtk::Align::Center);
+        face.append(&style::glyph(symbol, 20));
+        let t = gtk::Label::new(Some(text));
+        c.append(&face);
+        c.append(&t);
+        let b = style::button(&c, text, &["pc-act"]);
+        b.connect_clicked(move |_| click());
+        Act { button: b, symbol: face, text: t, shown: Cell::new("") }
+    }
+
+    pub fn set_symbol(&self, symbol: &'static str) {
+        if self.shown.replace(symbol) != symbol {
+            style::clear(&self.symbol);
+            self.symbol.append(&style::glyph(symbol, 20));
+        }
+    }
+}
+
+pub(super) fn act(cx: &Cx, symbol: &str, text: &str, a: ShellAction, close: bool) -> Act {
     let cx = cx.clone();
-    b.connect_clicked(move |_| {
+    Act::new(symbol, text, move || {
         if close {
             cx.close_panels();
         }
         cx.send(a.clone());
-    });
-    Act { button: b, symbol: face, text: t }
+    })
 }
 
 struct Slider {
@@ -139,6 +155,7 @@ pub struct Quick {
     tiles: Vec<Tile>,
     screen: Act,
     ringer: Act,
+    more: More,
     ringer_now: Cell<Option<RingerMode>>,
     volume: Slider,
     brightness: Slider,
@@ -202,6 +219,8 @@ impl Quick {
         scroll.set_vexpand(true);
         scroll.set_child(Some(&body));
         root.append(&scroll);
+        let more = More::new(cx);
+        body.append(&more.pill);
 
         let grid = gtk::Grid::new();
         grid.set_row_spacing(8);
@@ -239,6 +258,9 @@ impl Quick {
             acts.append(&a.button);
         }
         body.append(&acts);
+        for r in &more.acts {
+            body.append(r);
+        }
 
         let c1 = cx.clone();
         let volume = Slider::new("volume_up", "Media volume", move |v| c1.send(ShellAction::SetVolume(v)));
@@ -349,6 +371,7 @@ impl Quick {
             tiles,
             screen,
             ringer,
+            more,
             ringer_now: Cell::new(Some(RingerMode::Normal)),
             volume,
             brightness,
@@ -385,6 +408,7 @@ impl Quick {
         self.status.set_text(&parts.join("  ·  "));
         self.status.set_visible(!parts.is_empty());
 
+        self.more.update(&m.extras);
         let q = &m.quick;
         for t in &self.tiles {
             let v = q.system.get(t.toggle);
@@ -417,8 +441,7 @@ impl Quick {
                 Some(RingerMode::Normal) => ("volume_up", "Ring"),
                 None => ("volume_up", "Ringer"),
             };
-            style::clear(&self.ringer.symbol);
-            self.ringer.symbol.append(&style::glyph(s, 20));
+            self.ringer.set_symbol(s);
             self.ringer.text.set_text(t);
         }
         self.volume.show(q.volume);

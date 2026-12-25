@@ -5,6 +5,7 @@
 
 use super::keys::Change;
 use super::model::*;
+use super::quick_more::{Extras, Mount, Track};
 use super::shell::{Panel, Shell};
 use super::display::DisplayArea;
 use adw::prelude::*;
@@ -240,6 +241,20 @@ pub(super) fn sample() -> ShellModel {
             adaptive_brightness: true,
             screen_off: true,
             busy: vec![],
+        },
+        extras: Extras {
+            track: Some(Track {
+                title: "Sample track".into(),
+                artist: "Sample artist".into(),
+                playing: true,
+                can_previous: false,
+                can_next: true,
+            }),
+            clipboard_sync: true,
+            mount: Mount::Unmounted,
+            auto_tile: true,
+            scanner: Some(AppEntry::new("com.google.ar.lens", "Lens", false)),
+            alerts: true,
         },
         capture_keys: true,
         true_mouse: false,

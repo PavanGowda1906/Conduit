@@ -2,9 +2,9 @@
 //! card): when the phone rings, an incoming-call alert with Answer / Decline; while a call is up,
 //! an ongoing-call notice and a live indicator with End.
 //!
-//! Two opt-ins, like macOS: Call Awareness in the phone app (the phone reports nothing without
-//! it) and the "call_alerts" switch here, kept in `Settings::extra` and off by default
-//! ([`call_alerts_row`] builds the switch row for Settings).
+//! The opt-in is Call Awareness in the phone app, as on the Mac: the phone reports nothing without
+//! it. The "call_alerts" switch here (kept in `Settings::extra`, [`call_alerts_row`] builds its row
+//! for Settings) is on until the user turns it off.
 //!
 //! The phone sends phase, direction, start time and whether it can be controlled, never a caller
 //! name or number (`CallStateMonitor` on the phone never reads one). So the only caller label
@@ -27,15 +27,15 @@ use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// `Settings::extra` key: show call alerts on this computer (bool, default off).
+/// `Settings::extra` key: show call alerts on this computer (bool, default on).
 pub const KEY_CALL_ALERTS: &str = "call_alerts";
 
 /// A phone-reported start this far from the local clock is treated as skewed or bogus.
 const MAX_SKEW_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Whether call alerts are on (missing or non-bool reads as off).
+/// Whether call alerts are on (on unless the user turned them off).
 pub fn call_alerts_on(extra: &serde_json::Map<String, serde_json::Value>) -> bool {
-    extra.get(KEY_CALL_ALERTS).and_then(serde_json::Value::as_bool).unwrap_or(false)
+    extra.get(KEY_CALL_ALERTS).and_then(serde_json::Value::as_bool).unwrap_or(true)
 }
 
 /// Stores the call-alerts choice.
@@ -436,11 +436,11 @@ mod tests {
     }
 
     #[test]
-    fn toggle_defaults_off_and_round_trips() {
+    fn toggle_defaults_on_and_round_trips() {
         let mut extra = serde_json::Map::new();
-        assert!(!call_alerts_on(&extra));
+        assert!(call_alerts_on(&extra));
         extra.insert(KEY_CALL_ALERTS.into(), serde_json::Value::String("yes".into()));
-        assert!(!call_alerts_on(&extra));
+        assert!(call_alerts_on(&extra));
         write_call_alerts(&mut extra, true);
         assert!(call_alerts_on(&extra));
         write_call_alerts(&mut extra, false);

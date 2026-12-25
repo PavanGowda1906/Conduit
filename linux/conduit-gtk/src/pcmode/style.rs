@@ -216,6 +216,11 @@ button.pc-dock.pc-starting .pc-face { animation: pc-pulse 900ms ease-in-out infi
 .pc-tile .pc-ts { font-size: 11.5px; opacity: 0.76; }
 .pc-panel button.pc-act { border-radius: 12px; background-color: $w04$; min-height: 58px; font-size: 12px; font-weight: 550; }
 .pc-panel button.pc-act:hover { background-color: $w12$; }
+.pc-panel button.pc-act:disabled { opacity: 0.5; }
+.pc-panel button.pc-act.pc-busy .pc-face { animation: pc-pulse 900ms ease-in-out infinite; }
+.pc-playing { border-radius: 999px; background-color: $w08$; padding: 5px 8px 5px 5px; }
+.pc-playing button.pc-play { border-radius: 999px; background-color: $accent$; color: $on_accent$; min-width: 38px; min-height: 38px; }
+.pc-playing button.pc-play:disabled { background-color: $w08$; color: $muted$; }
 .pc-panel button.pc-act.pc-on { background-color: $accent_soft$; color: $accent$; }
 .pc-panel scale { padding: 0; min-height: 28px; }
 .pc-panel scale > trough { background-color: $w12$; min-height: 6px; border-radius: 3px; border: none; outline: none; box-shadow: none; }

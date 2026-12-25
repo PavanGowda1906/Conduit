@@ -112,6 +112,8 @@ pub struct DesktopPrefs {
     pub wallpaper: Wallpaper,
     /// While PC Mode has focus, Alt+Tab, Super and friends go to PC Mode.
     pub capture_keys: bool,
+    /// Re-tile when a window opens, closes or is minimized while a layout is active.
+    pub auto_tile: bool,
     /// The line that says how to leave was closed.
     pub hint_seen: bool,
     /// `None` until the user changed the icons: then a few common apps are there.
@@ -120,7 +122,7 @@ pub struct DesktopPrefs {
 
 impl Default for DesktopPrefs {
     fn default() -> Self {
-        DesktopPrefs { pinned: Vec::new(), recents: Vec::new(), wallpaper: Wallpaper::default(), capture_keys: true, hint_seen: false, icons: None }
+        DesktopPrefs { pinned: Vec::new(), recents: Vec::new(), wallpaper: Wallpaper::default(), capture_keys: true, auto_tile: true, hint_seen: false, icons: None }
     }
 }
 
@@ -142,6 +144,7 @@ impl DesktopPrefs {
             recents: packages(o.get("recents"), MAX_RECENTS),
             wallpaper: o.get("wallpaper").and_then(Value::as_str).and_then(Wallpaper::from_key).unwrap_or_default(),
             capture_keys: o.get("captureKeys").and_then(Value::as_bool).unwrap_or(true),
+            auto_tile: o.get("autoTile").and_then(Value::as_bool).unwrap_or(true),
             hint_seen: o.get("hintSeen").and_then(Value::as_bool).unwrap_or(false),
             icons: read_icons(o.get("icons")),
         }
@@ -153,6 +156,7 @@ impl DesktopPrefs {
             "recents": self.recents,
             "wallpaper": self.wallpaper.key(),
             "captureKeys": self.capture_keys,
+            "autoTile": self.auto_tile,
             "hintSeen": self.hint_seen,
         });
         if let Some(icons) = &self.icons {
@@ -401,6 +405,7 @@ mod tests {
         p.opened("com.example.a");
         p.wallpaper = Wallpaper::Tide;
         p.capture_keys = false;
+        p.auto_tile = false;
         let mut extra = Map::new();
         p.write(&mut extra);
         assert_eq!(DesktopPrefs::read(&extra), p);
@@ -410,7 +415,7 @@ mod tests {
         let r = DesktopPrefs::read(&junk);
         assert_eq!(r.pinned, vec!["ok.app".to_string()]);
         assert_eq!(r.wallpaper, Wallpaper::Blue);
-        assert!(r.capture_keys);
+        assert!(r.capture_keys && r.auto_tile, "on until the user turns them off");
         assert!(p.toggle_pin("com.example.mail"), "unpins");
         assert!(!p.is_pinned("com.example.mail"));
     }

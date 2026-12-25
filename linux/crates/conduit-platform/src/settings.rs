@@ -130,8 +130,8 @@ impl Default for Settings {
             clipboard_autosync: false,
             floating_alerts: true,
             hide_sensitive_apps: true,
-            screenshot_popups: false,
-            auto_copy_screenshots: false,
+            screenshot_popups: true,
+            auto_copy_screenshots: true,
             mirror_preset: "balanced".to_owned(),
             mirror_bit_rate_mbps: 8,
             mirror_fps: 60,
@@ -343,10 +343,17 @@ mod tests {
         let s = Settings::default();
         assert!(s.floating_alerts);
         assert!(s.hide_sensitive_apps);
-        assert!(!s.clipboard_autosync);
+        assert!(s.screenshot_popups && s.auto_copy_screenshots);
+        assert!(!s.clipboard_autosync && !s.autostart);
         assert_eq!(s.transport_mode, TransportModeSetting::Auto);
         // An empty object is all defaults.
         assert_eq!(Settings::from_json(b"{}").unwrap(), s);
+    }
+
+    #[test]
+    fn a_saved_choice_outlives_a_new_default() {
+        let s = Settings::from_json(br#"{"screenshot_popups": false, "auto_copy_screenshots": false}"#).unwrap();
+        assert!(!s.screenshot_popups && !s.auto_copy_screenshots);
     }
 
     #[test]

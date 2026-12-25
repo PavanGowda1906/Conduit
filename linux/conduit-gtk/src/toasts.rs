@@ -16,11 +16,12 @@
 
 use crate::client::{error_text, ClientHub};
 use crate::design::{self, icon::sym, widgets::lens::centre_in_tile};
-use crate::features::notifications::mask_code_in;
+use crate::features::notifications::{is_local_key, mask_code_in};
 use conduit_ffi::NotificationItem;
 use conduit_platform::notify::{Alert, Notifier, NotifierEvent};
 use conduit_platform::settings::Settings;
-use gtk::{gdk, glib, prelude::*};
+use adw::prelude::*;
+use gtk::{gdk, glib};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -32,6 +33,17 @@ pub const ACTION_DEFAULT: &str = "default";
 pub const ACTION_COPY_OTP: &str = "copy-otp";
 /// Prefix of the phone's own actions: `act:<index>`.
 pub const ACTION_PHONE_PREFIX: &str = "act:";
+/// Action key: write a reply in a small window (a daemon with its own reply field gets that instead).
+pub const ACTION_REPLY: &str = "reply";
+/// Action key: open the app on the phone's own screen.
+pub const ACTION_OPEN_PHONE: &str = "open-phone";
+/// Action key: dismiss the alert on the phone.
+pub const ACTION_DISMISS: &str = "dismiss";
+/// The app's own actions one alert offers, and how much of a title fits, as on the Mac.
+const APP_ACTIONS: usize = 2;
+const APP_ACTION_CHARS: usize = 18;
+/// Buttons GNOME Shell draws; it leaves out the rest without a word.
+const GNOME_BUTTONS: usize = 3;
 
 /// What to show for one phone alert, independent of the surface (unit-tested).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +58,8 @@ pub struct AlertPlan {
     pub otp: Option<String>,
 }
 
-/// Builds the alert for `item`. Redacted items show only the app name.
+/// Builds the alert for `item`. Redacted items show only the app name. Open on Phone and Dismiss are
+/// always there, as on the Mac (a test alert has no app to open).
 pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
     let app_name = if item.app_label.trim().is_empty() {
         item.package.clone()
@@ -54,7 +67,12 @@ pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
         item.app_label.clone()
     };
     let mut actions = vec![(ACTION_DEFAULT.to_owned(), "Open Conduit".to_owned())];
+    let mut ends = vec![(ACTION_DISMISS.to_owned(), "Dismiss".to_owned())];
+    if !is_local_key(&item.key) {
+        ends.insert(0, (ACTION_OPEN_PHONE.to_owned(), "Open on Phone".to_owned()));
+    }
     if item.redacted {
+        actions.append(&mut ends);
         return AlertPlan {
             app_name: app_name.clone(),
             summary: app_name,
@@ -67,16 +85,15 @@ pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
     if let Some(otp) = &item.otp {
         actions.push((ACTION_COPY_OTP.to_owned(), format!("Copy {otp}")));
     }
-    let mut reply_index = None;
-    for a in &item.actions {
-        if a.has_reply {
-            reply_index.get_or_insert(a.index);
-            continue;
-        }
-        if actions.len() < 4 && !a.title.trim().is_empty() {
-            actions.push((format!("{ACTION_PHONE_PREFIX}{}", a.index), a.title.clone()));
-        }
+    let reply_index = item.actions.iter().find(|a| a.has_reply).map(|a| a.index);
+    if reply_index.is_some() {
+        actions.push((ACTION_REPLY.to_owned(), "Reply".to_owned()));
     }
+    for a in item.actions.iter().filter(|a| !a.has_reply && !a.title.trim().is_empty()).take(APP_ACTIONS) {
+        let title = a.title.chars().take(APP_ACTION_CHARS).collect();
+        actions.push((format!("{ACTION_PHONE_PREFIX}{}", a.index), title));
+    }
+    actions.append(&mut ends);
     let summary = if item.title.trim().is_empty() {
         app_name.clone()
     } else {
@@ -92,17 +109,55 @@ pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
     }
 }
 
+/// The buttons for one notification server: without Reply where it has its own reply field, and at
+/// most `limit` of them (the click on the bubble is not one). The app's own actions go first, then
+/// Dismiss, which the bubble's close button is close to.
+fn daemon_actions(mut actions: Vec<(String, String)>, own_reply: bool, limit: Option<usize>) -> Vec<(String, String)> {
+    if own_reply {
+        actions.retain(|(k, _)| k != ACTION_REPLY);
+    }
+    let Some(limit) = limit else { return actions };
+    while actions.iter().filter(|(k, _)| k != ACTION_DEFAULT).count() > limit {
+        let spare = actions
+            .iter()
+            .rposition(|(k, _)| k.starts_with(ACTION_PHONE_PREFIX))
+            .or_else(|| actions.iter().rposition(|(k, _)| k == ACTION_DISMISS))
+            .or_else(|| actions.iter().rposition(|(k, _)| k != ACTION_DEFAULT));
+        let Some(i) = spare else { break };
+        actions.remove(i);
+    }
+    actions
+}
+
 /// Parses `act:<index>`.
 pub fn parse_phone_action(key: &str) -> Option<u8> {
     key.strip_prefix(ACTION_PHONE_PREFIX)?.parse().ok()
 }
 
-/// A bubble currently shown by the daemon.
+/// An alert on screen: what its buttons need.
+#[derive(Clone)]
 struct Live {
     key: String,
+    package: String,
+    app_name: String,
+    /// Who or what it is about, for the reply window.
+    title: String,
     otp: Option<String>,
     reply_index: Option<u8>,
+    /// The hub's generation it came in: after another phone took over, nothing goes to that one.
+    generation: u64,
 }
+
+/// A button whose work is not done here (`features::start` answers it).
+pub enum AlertCommand {
+    CopyCode(String),
+    /// Open this app on the phone.
+    OpenOnPhone(String),
+    /// Drop a test alert, which the phone does not know.
+    DropLocal(String),
+}
+
+pub type AlertHandler = Rc<dyn Fn(AlertCommand)>;
 
 pub struct Toasts {
     app: adw::Application,
@@ -112,7 +167,10 @@ pub struct Toasts {
     overlays: RefCell<Vec<glib::WeakRef<adw::ToastOverlay>>>,
     notifier: RefCell<Option<Arc<Notifier>>>,
     live: RefCell<HashMap<u32, Live>>,
+    /// Alerts shown in the window, by their key.
+    in_window: RefCell<Vec<(String, glib::WeakRef<adw::Toast>)>>,
     alert_view: RefCell<Option<AlertView>>,
+    alert_handler: RefCell<Option<AlertHandler>>,
 }
 
 /// Another place that shows alerts (PC Mode's window). `true`: the user sees it there, so it is not
@@ -132,12 +190,18 @@ impl Toasts {
             overlays: RefCell::default(),
             notifier: RefCell::new(None),
             live: RefCell::new(HashMap::new()),
+            in_window: RefCell::default(),
             alert_view: RefCell::new(None),
+            alert_handler: RefCell::new(None),
         })
     }
 
     pub fn set_alert_view(&self, view: Option<AlertView>) {
         *self.alert_view.borrow_mut() = view;
+    }
+
+    pub fn set_alert_handler(&self, handler: AlertHandler) {
+        *self.alert_handler.borrow_mut() = Some(handler);
     }
 
     /// A window's overlay for in-app toasts, the main window's first.
@@ -198,46 +262,117 @@ impl Toasts {
         });
     }
 
-    fn on_daemon_event(&self, ev: NotifierEvent) {
+    fn on_daemon_event(self: &Rc<Self>, ev: NotifierEvent) {
         match ev {
             NotifierEvent::Action { id, key } => {
-                let (phone_key, otp) = match self.live.borrow().get(&id) {
-                    Some(l) => (l.key.clone(), l.otp.clone()),
-                    None => return,
-                };
-                if key == ACTION_DEFAULT {
-                    self.app.activate();
-                } else if key == ACTION_COPY_OTP {
-                    if let Some(code) = otp {
-                        copy_text(&code);
-                    }
-                } else if let Some(index) = parse_phone_action(&key) {
-                    let me_hub = Rc::clone(&self.hub);
-                    let overlay = self.overlay();
-                    me_hub.call_quiet(
-                        move |c| async move { c.invoke_notification_action(phone_key, index).await },
-                        move |e| show_in(&overlay, &format!("Action failed: {}", error_text(&e))),
-                    );
-                }
+                let Some(at) = self.live.borrow().get(&id).cloned() else { return };
+                self.press(&key, at);
             }
             NotifierEvent::Reply { id, text } => {
-                let (phone_key, reply_ok) = match self.live.borrow().get(&id) {
-                    Some(l) => (l.key.clone(), l.reply_index.is_some()),
-                    None => return,
-                };
-                if !reply_ok {
-                    return;
+                let Some(at) = self.live.borrow().get(&id).cloned() else { return };
+                if at.reply_index.is_some() {
+                    self.send_reply(at, text);
                 }
-                let overlay = self.overlay();
-                self.hub.call_quiet(
-                    move |c| async move { c.reply_notification(phone_key, text).await },
-                    move |e| show_in(&overlay, &format!("Reply not sent: {}", error_text(&e))),
-                );
             }
             NotifierEvent::Closed { id } => {
                 self.live.borrow_mut().remove(&id);
             }
         }
+    }
+
+    /// A button of the alert `at` was pressed.
+    fn press(self: &Rc<Self>, action: &str, at: Live) {
+        let ask = |c: AlertCommand| {
+            let handler = self.alert_handler.borrow().clone();
+            if let Some(h) = handler {
+                h(c);
+            }
+        };
+        match action {
+            ACTION_DEFAULT => self.app.activate(),
+            ACTION_COPY_OTP => {
+                if let Some(code) = at.otp {
+                    ask(AlertCommand::CopyCode(code));
+                }
+            }
+            ACTION_REPLY => self.ask_reply(at, "", None),
+            ACTION_OPEN_PHONE => ask(AlertCommand::OpenOnPhone(at.package)),
+            ACTION_DISMISS if is_local_key(&at.key) => ask(AlertCommand::DropLocal(at.key)),
+            ACTION_DISMISS => {
+                let weak = Rc::downgrade(self);
+                self.hub.call_quiet(
+                    move |c| async move { c.dismiss_notification(at.key).await },
+                    move |e| problem(&weak, format!("Couldn't dismiss: {}", error_text(&e))),
+                );
+            }
+            _ => {
+                let Some(index) = parse_phone_action(action) else { return };
+                let weak = Rc::downgrade(self);
+                self.hub.call_quiet(
+                    move |c| async move { c.invoke_notification_action(at.key, index).await },
+                    move |e| problem(&weak, format!("Action failed: {}", error_text(&e))),
+                );
+            }
+        }
+    }
+
+    fn send_reply(self: &Rc<Self>, at: Live, text: String) {
+        if self.hub.generation() != at.generation {
+            return problem(&Rc::downgrade(self), "Reply not sent: the connection to the phone changed".to_owned());
+        }
+        let (weak, key) = (Rc::downgrade(self), at.key.clone());
+        let draft = text.clone();
+        self.hub.call(
+            move |c| async move { c.reply_notification(key, text).await },
+            move |r| {
+                let Some(this) = weak.upgrade() else { return };
+                match r {
+                    Ok(()) => this.info("Reply sent"),
+                    // The words are kept, so they can be sent again.
+                    Err(e) => this.ask_reply(at, &draft, Some(format!("Reply not sent: {}", error_text(&e)))),
+                }
+            },
+        );
+    }
+
+    /// The reply field, for a server without one: in the window when it is in front, else in a small
+    /// window of its own.
+    fn ask_reply(self: &Rc<Self>, at: Live, draft: &str, problem: Option<String>) {
+        let ask = adw::AlertDialog::new(Some(&format!("Reply to {}", at.title)), problem.as_deref());
+        let entry = gtk::Entry::new();
+        entry.set_text(draft);
+        entry.set_placeholder_text(Some("Reply…"));
+        entry.set_max_length(4096);
+        entry.set_activates_default(true);
+        entry.update_property(&[gtk::accessible::Property::Label(&format!("Reply to {}", at.app_name))]);
+        ask.set_extra_child(Some(&entry));
+        ask.add_response("cancel", "Cancel");
+        ask.add_response("send", "Send");
+        ask.set_response_appearance("send", adw::ResponseAppearance::Suggested);
+        ask.set_default_response(Some("send"));
+        ask.set_close_response("cancel");
+        let ready = |e: &gtk::Entry| !e.text().trim().is_empty();
+        ask.set_response_enabled("send", ready(&entry));
+        let dialog = ask.downgrade();
+        entry.connect_changed(move |e| {
+            if let Some(d) = dialog.upgrade() {
+                d.set_response_enabled("send", ready(e));
+            }
+        });
+        let (weak, field) = (Rc::downgrade(self), entry.clone());
+        ask.connect_response(Some("send"), move |_, _| {
+            if let Some(this) = weak.upgrade() {
+                this.send_reply(at.clone(), field.text().trim().to_owned());
+            }
+        });
+        ask.present(self.front().as_ref());
+        entry.grab_focus();
+    }
+
+    /// The window in front, if it is one of Conduit's.
+    fn front(&self) -> Option<gtk::Window> {
+        let window = self.overlay().upgrade()?.root().and_downcast::<gtk::Window>()?;
+        window.is_active().then_some(window)
     }
 
     /// Shows a phone alert, honouring the Floating Alerts setting.
@@ -257,35 +392,41 @@ impl Toasts {
             return;
         }
         let plan = plan_alert(item);
+        let live = Live {
+            key: item.key.clone(),
+            package: item.package.clone(),
+            app_name: plan.app_name.clone(),
+            title: plan.summary.clone(),
+            otp: plan.otp.clone(),
+            reply_index: plan.reply_index,
+            generation: self.hub.generation(),
+        };
         let notifier = self.notifier.borrow().clone();
         match notifier {
-            Some(n) => self.alert_daemon(n, item.key.clone(), plan),
-            None => self.alert_inline(plan),
+            Some(n) => self.alert_daemon(n, live, plan),
+            None => self.alert_inline(live, plan),
         }
     }
 
-    fn alert_daemon(self: &Rc<Self>, n: Arc<Notifier>, key: String, plan: AlertPlan) {
+    fn alert_daemon(self: &Rc<Self>, n: Arc<Notifier>, live: Live, plan: AlertPlan) {
         let replaces = self
             .live
             .borrow()
             .iter()
-            .find(|(_, l)| l.key == key)
+            .find(|(_, l)| l.key == live.key)
             .map(|(id, _)| *id);
-        let live = Live {
-            key,
-            otp: plan.otp.clone(),
-            reply_index: plan.reply_index,
-        };
+        let gnome = n.server_info().is_some_and(|s| s.name.eq_ignore_ascii_case("gnome-shell"));
+        let actions = daemon_actions(plan.actions, n.supports_inline_reply(), gnome.then_some(GNOME_BUTTONS));
         let alert = Alert {
             app_name: plan.app_name,
             summary: plan.summary,
             body: plan.body,
-            actions: plan.actions,
+            actions,
             inline_reply: plan.reply_index.is_some(),
             replaces_id: replaces.unwrap_or(0),
             ..Default::default()
         };
-        let (this, generation) = (Rc::clone(self), self.hub.generation());
+        let (this, generation) = (Rc::clone(self), live.generation);
         self.hub.spawn(
             async move { n.show(&alert).await.ok() },
             move |id: Option<u32>| {
@@ -300,7 +441,7 @@ impl Toasts {
         );
     }
 
-    fn alert_inline(&self, plan: AlertPlan) {
+    fn alert_inline(self: &Rc<Self>, live: Live, plan: AlertPlan) {
         let Some(overlay) = self.overlay().upgrade() else {
             return;
         };
@@ -324,17 +465,58 @@ impl Toasts {
         };
         let toast = adw::Toast::new(&first_line(&line, 120));
         toast.set_use_markup(false);
-        toast.set_timeout(6);
-        toast.set_custom_title(Some(&alert_title(&plan)));
-        if let Some(otp) = plan.otp {
-            toast.set_button_label(Some("Copy code"));
-            toast.connect_button_clicked(move |_| copy_text(&otp));
+        toast.set_timeout(if plan.otp.is_some() { 15 } else { 6 });
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        content.append(&alert_title(&plan));
+        let buttons = gtk::FlowBox::new();
+        buttons.add_css_class("cg-toast-actions");
+        buttons.set_selection_mode(gtk::SelectionMode::None);
+        buttons.set_max_children_per_line(3);
+        buttons.set_column_spacing(8);
+        buttons.set_row_spacing(8);
+        buttons.set_halign(gtk::Align::Start);
+        for (action, label) in plan.actions.iter().filter(|(k, _)| k != ACTION_DEFAULT) {
+            // The code itself is not drawn: a screen can be shared.
+            let b = gtk::Button::with_label(if action == ACTION_COPY_OTP { "Copy code" } else { label });
+            let (this, toast, action, live) = (Rc::downgrade(self), toast.downgrade(), action.clone(), live.clone());
+            b.connect_clicked(move |_| {
+                if let Some(t) = toast.upgrade() {
+                    t.dismiss();
+                }
+                if let Some(this) = this.upgrade() {
+                    this.press(&action, live.clone());
+                }
+            });
+            buttons.append(&b);
+            if let Some(cell) = b.parent() {
+                cell.set_focusable(false);
+            }
         }
+        content.append(&buttons);
+        toast.set_custom_title(Some(&content));
+        self.drop_in_window(|key| key == live.key);
+        self.in_window.borrow_mut().push((live.key, toast.downgrade()));
         overlay.add_toast(toast);
+    }
+
+    /// Closes the window's alerts `which` picks, and forgets those that are gone.
+    fn drop_in_window(&self, which: impl Fn(&str) -> bool) {
+        let mut gone = Vec::new();
+        self.in_window.borrow_mut().retain(|(key, toast)| match toast.upgrade() {
+            Some(t) if which(key) => {
+                gone.push(t);
+                false
+            }
+            t => t.is_some(),
+        });
+        for t in gone {
+            t.dismiss();
+        }
     }
 
     /// Another phone is the active one: close every bubble of the previous one.
     pub fn retract_all(&self) {
+        self.drop_in_window(|_| true);
         let ids: Vec<u32> = self.live.borrow_mut().drain().map(|(id, _)| id).collect();
         let Some(n) = self.notifier.borrow().clone() else { return };
         self.hub.spawn(
@@ -349,6 +531,7 @@ impl Toasts {
 
     /// The phone removed an alert: close its bubble.
     pub fn retract(&self, key: &str) {
+        self.drop_in_window(|k| k == key);
         let id = self
             .live
             .borrow()
@@ -401,6 +584,21 @@ impl Toasts {
         overlay.add_toast(t.clone());
         Some(t)
     }
+}
+
+/// Something a bubble's button could not do. The bubble is gone by then, so it is said where the
+/// user looks: in the window when it is in front, else by the notification server.
+pub fn problem(toasts: &std::rc::Weak<Toasts>, text: String) {
+    let Some(this) = toasts.upgrade() else { return };
+    let notifier = this.notifier.borrow().clone();
+    let Some(n) = notifier.filter(|_| this.front().is_none()) else { return this.info(&text) };
+    let alert = Alert { app_name: "Conduit".to_owned(), summary: "Conduit".to_owned(), body: text, ..Default::default() };
+    this.hub.spawn(
+        async move {
+            let _ = n.show(&alert).await;
+        },
+        |()| {},
+    );
 }
 
 fn show_in(overlay: &glib::WeakRef<adw::ToastOverlay>, text: &str) {
@@ -503,6 +701,8 @@ toastoverlay.cg-toasts > toast button {
   color: @cg_accent_soft_ink;
   font-weight: 600;
 }
+toastoverlay.cg-toasts > toast .cg-toast-actions > flowboxchild { padding: 0; }
+toastoverlay.cg-toasts > toast .cg-toast-actions button { min-height: 34px; padding: 0 14px; }
 toastoverlay.cg-toasts > toast button:hover { background-color: @cg_accent_soft_hover; }
 toastoverlay.cg-toasts > toast button.circular {
   min-width: 40px;
@@ -1141,7 +1341,8 @@ mod tests {
         assert_eq!(p.summary, "Ana");
         assert_eq!(p.reply_index, Some(0));
         let keys: Vec<&str> = p.actions.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, vec!["default", "copy-otp", "act:1"]);
+        assert_eq!(keys, vec!["default", "copy-otp", "reply", "act:1", "open-phone", "dismiss"]);
+        assert_eq!(p.actions.last().map(|(_, l)| l.as_str()), Some("Dismiss"));
         assert_eq!(parse_phone_action("act:1"), Some(1));
         assert_eq!(parse_phone_action("act:x"), None);
         assert_eq!(parse_phone_action("copy-otp"), None);
@@ -1157,8 +1358,45 @@ mod tests {
         let p = plan_alert(&i);
         assert_eq!(p.summary, "Chat");
         assert_eq!(p.body, "Hidden for privacy");
-        assert_eq!(p.actions.len(), 1);
+        // Open on Phone and Dismiss say nothing about it.
+        assert_eq!(keys(&p.actions), ["default", "open-phone", "dismiss"]);
         assert_eq!(p.reply_index, None);
+    }
+
+    fn keys(actions: &[(String, String)]) -> Vec<&str> {
+        actions.iter().map(|(k, _)| k.as_str()).collect()
+    }
+
+    #[test]
+    fn two_app_actions_with_short_titles_as_on_the_mac() {
+        let mut i = item();
+        i.otp = None;
+        i.actions = (0..4)
+            .map(|n| NotificationActionItem { index: n, title: format!("{n} a rather long action title"), has_reply: false })
+            .collect();
+        let p = plan_alert(&i);
+        assert_eq!(keys(&p.actions), ["default", "act:0", "act:1", "open-phone", "dismiss"]);
+        assert_eq!(p.actions[1].1.chars().count(), 18);
+    }
+
+    #[test]
+    fn a_test_alert_has_no_app_to_open() {
+        let mut i = item();
+        i.key = format!("{}1", crate::features::notifications::TEST_KEY_PREFIX);
+        i.actions.clear();
+        assert_eq!(keys(&plan_alert(&i).actions), ["default", "copy-otp", "dismiss"]);
+    }
+
+    #[test]
+    fn a_server_gets_the_buttons_it_can_draw() {
+        let all = plan_alert(&item()).actions;
+        assert_eq!(daemon_actions(all.clone(), false, None), all);
+        // Its own reply field stands in for the button.
+        assert!(!keys(&daemon_actions(all.clone(), true, None)).contains(&"reply"));
+        assert_eq!(keys(&daemon_actions(all, false, Some(3))), ["default", "copy-otp", "reply", "open-phone"]);
+        let mut plain = item();
+        (plain.otp, plain.actions) = (None, vec![]);
+        assert_eq!(keys(&daemon_actions(plan_alert(&plain).actions, false, Some(3))), ["default", "open-phone", "dismiss"]);
     }
 
     #[test]
