@@ -39,6 +39,7 @@ depends=(
 makedepends=('cargo' 'git' 'pkgconf')
 optdepends=(
   'xclip: clipboard sync on X11 sessions'
+  'gst-plugin-pipewire: the phone sees this screen (Remote PC) on GNOME and KDE'
   'v4l2loopback-dkms: use the phone camera as a webcam'
   'gnome-keyring: Secret Service store for the pairing secret'
   'kwallet: Secret Service store for the pairing secret on KDE'

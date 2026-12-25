@@ -118,6 +118,13 @@ pub fn forget_clips() {
     }
 }
 
+/// The app ends: the phone neither controls this computer nor sees its screen any more.
+pub fn end_remote_control() {
+    if let Some(f) = FEATURES.with(|f| f.borrow().clone()) {
+        f.remote_pc.shutdown();
+    }
+}
+
 type Observer = Rc<dyn Fn()>;
 
 /// A list of main-thread change observers (`Fn()`). Observers registered by a page hold only

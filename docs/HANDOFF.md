@@ -1441,6 +1441,33 @@ The user's Mac app is the model for both apps: layout, order, text and the Pixel
   both at the same moment. An app that hands Android no picture (YouTube with a video in front) has none to follow.
 - The second Linux look (`design::mac`, `ui/mac`, `CONDUIT_UI=mac`) is switched off and not developed further.
 
+### 10.7o The same features on both (2026-12-25)
+
+What each app had alone is now in the other; `docs/linux/STATUS.md` lists the Linux side feature by feature, with what
+was never tried on a real phone. **Nothing in this part ran against a phone** except finding a phone by mDNS.
+
+New on the Mac:
+
+- **Search (⌘K)**: `Helpers/CommandSearch.swift` (what there is, what fits now, ranking), `CommandCenter.swift`,
+  `UI/CommandBarView.swift`. Every app shortcut must be reachable there (test `everyAppActionIsReachable`), and every
+  part of Settings is a `SettingsPart`.
+- **Recent Clips**: `Helpers/ClipHistory.swift`, `RecentClips.swift`, `UI/RecentClipsSheet.swift`. 20 clips, 16 MB, one
+  hour, memory only; gone when the Mac locks, the phone changes or Conduit quits. Concealed pasteboard items are never
+  kept; codes and what looks like a password are shown hidden.
+- **Game Mode and controllers**: `Scrcpy/ScrcpyInput.swift` (rules), `GameModeController.swift`, `UI/GameModeViews.swift`.
+  scrcpy decides about devices when it starts, so the switch reopens the Mirror in place
+  (`ScrcpySessionManager.restart`). Left ⌘ frees the pointer. A phone that refuses such devices gets the window again
+  without them. Only the front window passes on controller buttons (`SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=0`).
+- **Stream numbers** (off by default): `StreamMeterController.swift`, `Helpers/{StreamMeter,LineTerminal}.swift`. Frames
+  as scrcpy counts them (it gets a pseudo-terminal, or its output comes in blocks), bits from macOS `nettop`.
+
+New on Linux, all after the Mac's code: finding, pairing and arming by itself (`auto_pair.rs`, `by_bluetooth.rs`,
+`behind_router.rs`, `scrcpy_ui/wireless.rs`); the phone's sound without a mirror (`features/phone_sound`); transfers
+(`features/transfers`, `ui/transfers`); the panel lit again and the double-tap (`mirror/{panel,double_tap}.rs`); one-click
+phone setup (`conduit-scrcpy::shell::phone_setup`), which also runs once after a pairing over the cable, without silent
+capture and remote input; tray, alert buttons, theme files and the Mac's defaults; the screen for Control PC on GNOME,
+KDE and X11 (`features/remote_pc/view.rs`, `video/desktop_feed.rs`, `conduit-platform::remote_input::screencast`).
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

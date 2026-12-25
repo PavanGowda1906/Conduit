@@ -17,6 +17,9 @@
 //! does not implement it, and on the desktops that do (GNOME, KDE) it is reported as missing
 //! rather than half-supported.
 //!
+//! The screen: `grim` where the compositor serves it ([`grim_served`]), else the desktop's own
+//! screen sharing ([`screencast`]).
+//!
 //! Privacy: typed text and key codes are keystrokes. They are never logged or written anywhere;
 //! errors name the backend and the failing step only. Text sent to ydotool goes over stdin,
 //! never argv (argv is visible to other processes).
@@ -30,6 +33,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::caps::find_in_path;
+
+pub mod screencast;
 
 /// Modifier bits (same values as the wire format).
 pub mod mods {
@@ -424,6 +429,9 @@ const WL_DISPLAY: u32 = 1;
 const VIRTUAL_POINTER_MANAGER: &str = "zwlr_virtual_pointer_manager_v1";
 const VIRTUAL_KEYBOARD_MANAGER: &str = "zwp_virtual_keyboard_manager_v1";
 
+/// What a compositor offers: name, interface, version.
+type Globals = Vec<(u32, String, u32)>;
+
 /// A minimal Wayland client holding one virtual pointer and one virtual keyboard.
 pub struct WaylandVirtual {
     sock: UnixStream,
@@ -439,7 +447,8 @@ pub struct WaylandVirtual {
 }
 
 impl WaylandVirtual {
-    pub fn open() -> Result<Self, InjectError> {
+    /// A connection, its registry, and what the compositor offers.
+    fn connect() -> Result<(Self, u32, Globals), InjectError> {
         let path = wayland_socket_path().ok_or_else(|| InjectError::Protocol("WAYLAND_DISPLAY is not set".into()))?;
         let sock = UnixStream::connect(&path).map_err(|source| InjectError::Io {
             backend: "Wayland",
@@ -460,7 +469,7 @@ impl WaylandVirtual {
         };
         let registry = w.new_id();
         w.send(&wl_message(WL_DISPLAY, 1, &[Arg::U(registry)]))?;
-        let mut globals: Vec<(u32, String, u32)> = Vec::new();
+        let mut globals = Globals::new();
         w.roundtrip(|obj, op, body| {
             if obj == registry && op == 0 {
                 if let (Some(name), Some((iface, off))) = (wl_u32(body, 0), wl_read_string(body, 4)) {
@@ -469,6 +478,11 @@ impl WaylandVirtual {
                 }
             }
         })?;
+        Ok((w, registry, globals))
+    }
+
+    pub fn open() -> Result<Self, InjectError> {
+        let (mut w, registry, globals) = Self::connect()?;
         let find = |iface: &str| globals.iter().find(|g| g.1 == iface).map(|g| (g.0, g.2));
         let seat = match find("wl_seat") {
             Some((name, _)) => Some(w.bind(registry, name, "wl_seat", 1)?),
@@ -1316,6 +1330,17 @@ pub fn screen_capture_tool() -> Option<PathBuf> {
     find_in_path("grim")
 }
 
+/// Whether the compositor lets `grim` take pictures. `None`: it could not be asked. Takes none.
+pub fn grim_served() -> Option<bool> {
+    let (_, _, globals) = WaylandVirtual::connect().ok()?;
+    Some(serves_grim(|name| globals.iter().any(|g| g.1 == name)))
+}
+
+fn serves_grim(offers: impl Fn(&str) -> bool) -> bool {
+    offers("zwlr_screencopy_manager_v1")
+        || offers("ext_image_copy_capture_manager_v1") && offers("ext_output_image_capture_source_manager_v1")
+}
+
 /// Captures the whole desktop layout as a JPEG with `grim`, scaled by `scale` (0.05..=1).
 /// Blocking: run on a worker thread.
 pub fn capture_jpeg(grim: &Path, scale: f64, quality: u8) -> Result<Vec<u8>, String> {
@@ -1428,6 +1453,14 @@ mod tests {
         assert_eq!(next_scale(0.5, 1290, 700, 1280), 0.5);
         assert_eq!(next_scale(0.5, 0, 0, 1280), 0.5);
         assert_eq!(next_scale(1.0, 100, 100, 5000), 1.0);
+    }
+
+    #[test]
+    fn grim_needs_a_compositor_that_serves_it() {
+        let offers = |have: &'static [&'static str]| serves_grim(|n| have.contains(&n));
+        assert!(offers(&["wl_seat", "zwlr_screencopy_manager_v1"]));
+        assert!(offers(&["ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1"]));
+        assert!(!offers(&["wl_seat", "xdg_wm_base"]), "GNOME and KDE");
     }
 
     #[test]

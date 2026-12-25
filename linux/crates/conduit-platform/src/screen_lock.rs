@@ -34,6 +34,39 @@ pub fn watch() -> mpsc::UnboundedReceiver<()> {
     rx
 }
 
+/// Whether the screen is locked right now, as far as the desktop tells (see the module docs).
+pub async fn locked_now() -> bool {
+    let ask = async {
+        if let Ok(system) = Connection::system().await {
+            if hinted(&system).await {
+                return true;
+            }
+        }
+        let Ok(session) = Connection::session().await else { return false };
+        for name in SAVERS {
+            // Asking must not start one.
+            if crate::dbus::name_has_owner(&session, name).await && saver_active(&session, name).await {
+                return true;
+            }
+        }
+        false
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), ask).await.unwrap_or(false)
+}
+
+/// logind's word for the session this app belongs to.
+async fn hinted(conn: &Connection) -> bool {
+    let session = crate::dbus::proxy(conn, "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", SESSION).await;
+    let Ok(session) = session else { return false };
+    session.get_property("LockedHint").await.unwrap_or(false)
+}
+
+async fn saver_active(conn: &Connection, name: &'static str) -> bool {
+    let path = format!("/{}", name.replace('.', "/"));
+    let Ok(saver) = crate::dbus::proxy(conn, name, path, name).await else { return false };
+    saver.call("GetActive", &()).await.unwrap_or(false)
+}
+
 fn rules(system: bool) -> Result<Vec<MatchRule<'static>>, zbus::Error> {
     let signal = || MatchRule::builder().msg_type(Type::Signal);
     if !system {
@@ -100,6 +133,40 @@ mod tests {
         assert!(is_lock(&signal(PROPERTIES, "PropertiesChanged", &props("LockedHint", true))));
         assert!(!is_lock(&signal(PROPERTIES, "PropertiesChanged", &props("LockedHint", false))));
         assert!(!is_lock(&signal(PROPERTIES, "PropertiesChanged", &props("IdleHint", true))));
+    }
+
+    struct Login(bool);
+
+    #[zbus::interface(name = "org.freedesktop.login1.Session")]
+    impl Login {
+        #[zbus(property)]
+        fn locked_hint(&self) -> bool {
+            self.0
+        }
+    }
+
+    struct Saver(bool);
+
+    #[zbus::interface(name = "org.gnome.ScreenSaver")]
+    impl Saver {
+        fn get_active(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn the_desktop_is_asked_whether_it_is_locked() {
+        for locked in [true, false] {
+            let (a, b) = tokio::net::UnixStream::pair().expect("pair");
+            let server = zbus::connection::Builder::unix_stream(a).server(zbus::Guid::generate()).expect("server").p2p();
+            let server = server.serve_at("/org/freedesktop/login1/session/auto", Login(locked)).expect("login");
+            let server = server.serve_at("/org/gnome/ScreenSaver", Saver(locked)).expect("saver");
+            let client = zbus::connection::Builder::unix_stream(b).p2p().method_timeout(std::time::Duration::from_secs(5));
+            let (_server, client) = tokio::try_join!(server.build(), client.build()).expect("connect");
+            assert_eq!(hinted(&client).await, locked);
+            assert_eq!(saver_active(&client, "org.gnome.ScreenSaver").await, locked);
+            assert!(!saver_active(&client, "org.cinnamon.ScreenSaver").await, "nobody there");
+        }
     }
 
     #[test]

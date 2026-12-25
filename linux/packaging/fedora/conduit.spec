@@ -78,6 +78,8 @@ Requires:       gstreamer1-plugins-bad-free
 Requires:       gstreamer1-plugin-libav
 Recommends:     gstreamer1-plugin-openh264
 Recommends:     gstreamer1-plugin-gtk4
+# The phone sees this screen (Remote PC) on GNOME and KDE.
+Recommends:     pipewire-gstreamer
 Recommends:     scrcpy
 Suggests:       xclip
 Suggests:       v4l2loopback

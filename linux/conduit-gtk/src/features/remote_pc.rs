@@ -8,11 +8,12 @@
 //! * Everything rides the existing encrypted, authenticated control tunnel: input arrives as
 //!   `remotepc.*` pushes from the paired phone; no listener is opened on any network.
 //! * While the phone controls the computer, a toast says so and [`RemotePc::indicator`] shows a
-//!   pill with Stop. Stop ignores the phone until its Remote PC screen is opened again.
+//!   pill with Stop. Stop ignores the phone until its Remote PC screen is opened again. With the
+//!   window closed, a notification says so and the tray shows it, with Stop in its menu.
 //!
 //! Injection runs on one dedicated thread (`conduit-remote-input`) that owns the backend from
-//! `conduit_platform::remote_input`; the shared screen is captured with `grim` on the hub
-//! runtime and paced by the phone's answers.
+//! `conduit_platform::remote_input`; the shared screen is captured on the hub runtime and paced by
+//! the phone's answers: with `grim` where the compositor serves it, else as [`view`] describes.
 //!
 //! Privacy: typed text and key codes never reach a log; logs carry event counts and states.
 
@@ -24,6 +25,7 @@ use crate::features::Observers;
 use crate::state::{Changes, StateData};
 use crate::ui::Ctx;
 use conduit_ffi::remote_pc::{FrameAck, RemotePcEvent, RemotePcSubscription};
+use conduit_platform::remote_input::screencast::{Area, Monitor};
 use conduit_platform::remote_input::{
     self as ri, Button, InputAction, InputReport, LockMethod, MediaKey, MediaOutcome, Press,
 };
@@ -33,10 +35,12 @@ use conduit_protocol::remote_pc::{
 };
 use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
+use view::{Method, Missing};
+
+mod view;
 
 /// `Settings::extra` key: the phone may control this computer (bool, default off).
 pub const KEY_REMOTE_PC_ALLOW: &str = "remote_pc_allow";
@@ -51,11 +55,11 @@ pub fn write_remote_pc_allowed(extra: &mut serde_json::Map<String, serde_json::V
 }
 
 /// What this computer can offer, found by the injector thread.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Probe {
     pub input: InputReport,
     pub lock: Option<LockMethod>,
-    pub grim: Option<PathBuf>,
+    pub screen: Result<Method, Missing>,
 }
 
 /// The status the phone sees (pure, so it is unit-tested).
@@ -90,26 +94,19 @@ pub fn build_status(allowed: bool, controlling: bool, probe: Option<&Probe>) -> 
     if c.unicode_text {
         bits |= caps::UNICODE_TEXT;
     }
-    if c.absolute && p.grim.is_some() {
+    if c.absolute && p.screen.is_ok() {
         bits |= caps::ABSOLUTE_POINTER;
     }
-    if p.grim.is_some() {
+    if p.screen.is_ok() {
         bits |= caps::SCREEN_VIEW | caps::MEDIA;
     }
     if p.lock.is_some() {
         bits |= caps::LOCK;
     }
-    let mut notes: Vec<&str> = Vec::new();
-    if !p.input.detail.is_empty() {
-        notes.push(&p.input.detail);
+    let mut detail = missing_text(p, Missing::text);
+    if detail.len() > MAX_DETAIL_LEN {
+        detail = missing_text(p, Missing::short);
     }
-    if p.grim.is_none() {
-        notes.push("Screen view needs grim (a Wayland screenshot tool).");
-    }
-    if p.lock.is_none() {
-        notes.push("Lock needs a screen locker such as hyprlock or swaylock.");
-    }
-    let mut detail = notes.join(" ");
     truncate_utf8(&mut detail, MAX_DETAIL_LEN);
     RemotePcStatus {
         enabled: true,
@@ -118,6 +115,21 @@ pub fn build_status(allowed: bool, controlling: bool, probe: Option<&Probe>) -> 
         backend: p.input.backend.unwrap_or("").to_owned(),
         detail,
     }
+}
+
+/// Everything that is missing here, and how to get it.
+fn missing_text(p: &Probe, screen: fn(Missing) -> &'static str) -> String {
+    let mut notes: Vec<&str> = Vec::new();
+    if !p.input.detail.is_empty() {
+        notes.push(&p.input.detail);
+    }
+    if let Err(m) = p.screen {
+        notes.push(screen(m));
+    }
+    if p.lock.is_none() {
+        notes.push("Lock needs a screen locker such as hyprlock or swaylock.");
+    }
+    notes.join(" ")
 }
 
 fn truncate_utf8(s: &mut String, max: usize) {
@@ -204,9 +216,11 @@ enum FromWorker {
     Event(u64, RemotePcEvent),
     /// The backend failed mid-use; it is reopened on the next probe.
     InputFailed,
+    /// With the view's number: what an earlier one still says (but its token) is dropped.
+    View(u64, view::Event),
 }
 
-fn spawn_injector(back: async_channel::Sender<FromWorker>) -> Option<mpsc::Sender<ToInjector>> {
+fn spawn_injector(back: async_channel::Sender<FromWorker>, rt: tokio::runtime::Handle) -> Option<mpsc::Sender<ToInjector>> {
     let (tx, rx) = mpsc::channel::<ToInjector>();
     let spawned = std::thread::Builder::new().name("conduit-remote-input".into()).spawn(move || {
         let mut inj: Option<Box<dyn ri::Injector>> = None;
@@ -223,7 +237,7 @@ fn spawn_injector(back: async_channel::Sender<FromWorker>) -> Option<mpsc::Sende
                         }
                     };
                     log::info!("remote pc: input backend {:?}", input.backend);
-                    let probe = Probe { input, lock: ri::lock_method(), grim: ri::screen_capture_tool() };
+                    let probe = Probe { input, lock: ri::lock_method(), screen: view::find_method(&rt) };
                     let _ = back.try_send(FromWorker::Probed(probe));
                 }
                 ToInjector::Apply(actions) => {
@@ -276,6 +290,10 @@ pub struct RemotePc {
     stopped_here: Cell<bool>,
     /// The running shared-screen loop.
     view: RefCell<Option<tokio::task::AbortHandle>>,
+    /// The same without `grim`, how far it is, and which one it is.
+    shared: RefCell<Option<view::Running>>,
+    shown: RefCell<view::State>,
+    view_number: Cell<u64>,
     /// Throttles the "turned off" status reply to stray input.
     last_refusal: Cell<Option<std::time::Instant>>,
     pub observers: Observers,
@@ -296,6 +314,9 @@ impl RemotePc {
             controlling: Cell::new(false),
             stopped_here: Cell::new(false),
             view: RefCell::new(None),
+            shared: RefCell::new(None),
+            shown: RefCell::default(),
+            view_number: Cell::new(0),
             last_refusal: Cell::new(None),
             observers: Observers::default(),
         });
@@ -308,6 +329,17 @@ impl RemotePc {
                     FromWorker::Event(generation, ev) => {
                         if generation == this.ctx.hub.generation() {
                             this.on_event(ev);
+                        }
+                    }
+                    // Each token is good for one use, so the newest one counts, also from a view that just ended.
+                    FromWorker::View(_, view::Event::Token(token)) => {
+                        if this.allowed.get() {
+                            this.keep_token(token);
+                        }
+                    }
+                    FromWorker::View(number, ev) => {
+                        if number == this.view_number.get() {
+                            this.on_view(ev);
                         }
                     }
                     FromWorker::InputFailed => {
@@ -325,6 +357,9 @@ impl RemotePc {
         ctx.hub.subscribe(move |ev| {
             let Some(this) = weak.upgrade() else { return };
             if let HubEvent::ClientChanged(alive) = ev {
+                // Another phone, or none: what the last one had ends here.
+                this.stopped_here.set(false);
+                this.end_control();
                 this.attach(*alive);
             }
         });
@@ -370,7 +405,7 @@ impl RemotePc {
 
     fn injector(&self) -> Option<mpsc::Sender<ToInjector>> {
         if self.injector.borrow().is_none() {
-            *self.injector.borrow_mut() = spawn_injector(self.tx_back.clone());
+            *self.injector.borrow_mut() = spawn_injector(self.tx_back.clone(), self.ctx.hub.runtime());
         }
         self.injector.borrow().clone()
     }
@@ -413,6 +448,8 @@ impl RemotePc {
             self.end_control();
             *self.probe.borrow_mut() = None;
             self.send_injector(ToInjector::Close);
+            // Switched on again, the desktop asks again.
+            self.keep_token(None);
             self.send_status();
         }
         self.observers.notify();
@@ -441,7 +478,13 @@ impl RemotePc {
         }
         log::info!("remote pc: control started");
         let phone = self.ctx.state.with(|d| d.phone_name());
-        self.ctx.toasts.info(&format!("{phone} is controlling this computer"));
+        let text = format!("{phone} is controlling this computer");
+        // The toast and the pill are in the window: whoever looks elsewhere gets a notification.
+        if self.ctx.app.windows().iter().any(|w| w.is_active()) {
+            self.ctx.toasts.info(&text);
+        } else {
+            self.ctx.toasts.note(&text, "Stop it in Conduit's window or its tray menu.");
+        }
         self.observers.notify();
     }
 
@@ -449,7 +492,9 @@ impl RemotePc {
         if !self.active.get() {
             return;
         }
-        let status = build_status(self.allowed.get(), self.controlling.get(), self.probe.borrow().as_ref());
+        let mut status = build_status(self.allowed.get(), self.controlling.get(), self.probe.borrow().as_ref());
+        self.shown.borrow().adjust(&mut status);
+        truncate_utf8(&mut status.detail, MAX_DETAIL_LEN);
         self.ctx.hub.call_quiet(
             move |c| async move { c.remote_pc_send_status(&status).await },
             |e| log::debug!("remote pc: status not delivered: {e:?}"),
@@ -460,8 +505,12 @@ impl RemotePc {
         match ev {
             RemotePcEvent::Control(RemoteControl::Open) => {
                 self.stopped_here.set(false);
+                if matches!(*self.shown.borrow(), view::State::Ended(_)) {
+                    self.shown.take();
+                }
                 if self.allowed.get() {
-                    if self.probe.borrow().is_none() {
+                    // grim or the desktop's portal may be there by now.
+                    if self.probe.borrow().as_ref().is_none_or(|p| p.screen.is_err()) {
                         self.request_probe();
                     }
                     self.begin_control();
@@ -474,6 +523,8 @@ impl RemotePc {
             }
             RemotePcEvent::Control(RemoteControl::ViewStart { max_edge, fps, quality }) => {
                 if self.may_apply() {
+                    // Whoever sees the screen is shown here, whatever came before.
+                    self.begin_control();
                     self.start_view(max_edge, fps, quality);
                 }
             }
@@ -484,7 +535,10 @@ impl RemotePc {
                     return;
                 }
                 self.begin_control();
-                let (actions, media, lock) = split_events(events);
+                let (mut actions, media, lock) = split_events(events);
+                if let view::State::Shown(taps) = &*self.shown.borrow() {
+                    taps.apply(&mut actions);
+                }
                 if !actions.is_empty() {
                     self.send_injector(ToInjector::Apply(actions));
                 }
@@ -544,11 +598,15 @@ impl RemotePc {
     }
 
     fn start_view(&self, max_edge: u16, fps: u8, quality: u8) {
-        self.stop_view();
-        let Some(grim) = self.probe.borrow().as_ref().and_then(|p| p.grim.clone()) else {
+        let Some(method) = self.probe.borrow().as_ref().and_then(|p| p.screen.clone().ok()) else {
+            self.stop_view();
             self.send_status();
             return;
         };
+        let Method::Grim(grim) = method else {
+            return self.share_view(method == Method::Portal, view::Request { max_edge, fps, quality });
+        };
+        self.stop_view();
         let Some(client) = self.ctx.hub.client() else { return };
         let interval = Duration::from_millis(1000 / u64::from(fps.max(1)));
         let task = self.ctx.hub.runtime().spawn(async move {
@@ -592,10 +650,76 @@ impl RemotePc {
         *self.view.borrow_mut() = Some(task.abort_handle());
     }
 
+    /// The ways that need no `grim`.
+    fn share_view(&self, portal: bool, request: view::Request) {
+        // After a no, or a stop on this computer, only the user opening the page again starts another.
+        if matches!(*self.shown.borrow(), view::State::Ended(_)) {
+            return self.send_status();
+        }
+        // The phone asks again after a short gap: nobody is asked twice.
+        if self.shared.borrow().as_ref().is_some_and(|r| r.update(request)) {
+            return;
+        }
+        self.stop_view();
+        let Some(client) = self.ctx.hub.client() else { return };
+        let job = view::Job {
+            portal,
+            app_id: self.ctx.app.application_id().map(|s| s.to_string()),
+            token: view::screen_token(&self.ctx.settings.borrow().extra),
+        };
+        let number = self.view_number.get();
+        let back = self.tx_back.clone();
+        let running = view::start(
+            &self.ctx.hub.runtime(),
+            job,
+            request,
+            move |frame| {
+                let client = std::sync::Arc::clone(&client);
+                async move { client.remote_pc_send_frame(&frame).await.ok() }
+            },
+            move |ev| {
+                let _ = back.try_send(FromWorker::View(number, ev));
+            },
+        );
+        self.shared.replace(Some(running));
+    }
+
+    fn on_view(&self, ev: view::Event) {
+        let state = match ev {
+            view::Event::Token(_) => return,
+            view::Event::Asking => view::State::Asking,
+            view::Event::Shown(place) => view::State::Shown(view::Taps::of(place, monitors())),
+            view::Event::Ended(end) => {
+                self.shared.take();
+                if end == view::End::PhoneGone { view::State::Idle } else { view::State::Ended(end) }
+            }
+        };
+        self.shown.replace(state);
+        self.send_status();
+    }
+
+    /// The desktop's token for the shared monitor.
+    fn keep_token(&self, token: Option<String>) {
+        if view::screen_token(&self.ctx.settings.borrow().extra) != token {
+            self.ctx.update_settings(|s| view::write_screen_token(&mut s.extra, token));
+        }
+    }
+
     fn stop_view(&self) {
         if let Some(h) = self.view.borrow_mut().take() {
             h.abort();
         }
+        // What the old one still says is about nothing that runs.
+        self.view_number.set(self.view_number.get() + 1);
+        self.shared.take();
+        if !matches!(*self.shown.borrow(), view::State::Ended(_)) {
+            self.shown.take();
+        }
+    }
+
+    /// The app ends.
+    pub fn shutdown(&self) {
+        self.end_control();
     }
 
     /// Stop pressed on this computer.
@@ -665,6 +789,19 @@ impl RemotePc {
     }
 }
 
+/// The monitors in the desktop's coordinates.
+fn monitors() -> Vec<Monitor> {
+    let Some(display) = gdk::Display::default() else { return Vec::new() };
+    let all = display.monitors();
+    let monitors = (0..all.n_items()).filter_map(|i| all.item(i).and_downcast::<gdk::Monitor>());
+    monitors
+        .map(|m| {
+            let g = m.geometry();
+            Monitor { area: Area { x: g.x(), y: g.y(), width: g.width(), height: g.height() }, scale: m.scale() }
+        })
+        .collect()
+}
+
 /// The Settings switch "Allow this phone to control this computer" (off by default). The
 /// subtitle reports honestly which input method works here and what is missing.
 pub fn remote_pc_row(ctx: &Ctx, service: &Rc<RemotePc>) -> gtk::ListBoxRow {
@@ -706,12 +843,16 @@ pub fn remote_pc_row(ctx: &Ctx, service: &Rc<RemotePc>) -> gtk::ListBoxRow {
 
 /// The Settings subtitle once enabled (pure).
 pub fn settings_status_text(p: &Probe) -> String {
-    let status = build_status(true, false, Some(p));
-    match p.input.backend {
-        Some(b) if status.detail.is_empty() => format!("On. Input: {b}. Screen view: grim."),
-        Some(b) => format!("On. Input: {b}. {}", status.detail),
-        None => status.detail,
-    }
+    let missing = missing_text(p, Missing::text);
+    let input = p.input.backend.map(|b| format!("On. Input: {b}."));
+    let notes = (!missing.is_empty()).then_some(missing);
+    let screen = match &p.screen {
+        // With something else missing there is less to say about what works.
+        Ok(Method::Grim(_)) if notes.is_some() => None,
+        Ok(m) => Some(format!("Screen view: {}.", m.name())),
+        Err(_) => None,
+    };
+    [input, notes, screen].into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
 const CSS: &str = r#"
@@ -743,6 +884,7 @@ fn install_css() {
 mod tests {
     use super::*;
     use conduit_platform::remote_input::InputCaps;
+    use std::path::PathBuf;
 
     fn probe(pointer: bool, keyboard: bool, grim: bool, lock: bool) -> Probe {
         Probe {
@@ -752,7 +894,7 @@ mod tests {
                 detail: String::new(),
             },
             lock: lock.then_some(LockMethod::Logind),
-            grim: grim.then(|| PathBuf::from("/usr/bin/grim")),
+            screen: if grim { Ok(Method::Grim(PathBuf::from("/usr/bin/grim"))) } else { Err(Missing::Grim) },
         }
     }
 
@@ -836,5 +978,31 @@ mod tests {
         let mut none = probe(false, false, true, true);
         none.input.detail = "No way to control this computer: x.".into();
         assert!(settings_status_text(&none).starts_with("No way to control"));
+        let mut gnome = probe(true, true, false, true);
+        gnome.screen = Ok(Method::Portal);
+        gnome.input.detail = "Typing follows US key positions.".into();
+        assert_eq!(
+            settings_status_text(&gnome),
+            "On. Input: Wayland virtual input. Typing follows US key positions. Screen view: your desktop's screen sharing, which asks you first."
+        );
+    }
+
+    #[test]
+    fn a_missing_package_is_named_and_fits_the_wire() {
+        // GNOME or KDE as it comes: no way in for input, no plugin for pictures.
+        let mut p = probe(false, false, false, true);
+        p.input.detail = "No way to control this computer: the compositor offers no Wayland virtual-input protocols, /dev/uinput is not writable by you, ydotool is not installed.".into();
+        p.screen = Err(Missing::PipeWirePlugin);
+        let here = settings_status_text(&p);
+        for package in ["gst-plugin-pipewire (Arch)", "pipewire-gstreamer (Fedora)", "gstreamer1.0-pipewire (Debian, Ubuntu)"] {
+            assert!(here.contains(package), "{package}");
+        }
+        let there = build_status(true, false, Some(&p));
+        assert!(there.detail.ends_with("see Settings in Conduit on the computer."), "{}", there.detail);
+        assert!(there.encode().is_ok());
+        assert_eq!(there.caps & caps::SCREEN_VIEW, 0);
+        // Alone it fits, so the phone names the package, too.
+        p.input = probe(true, true, false, true).input;
+        assert!(build_status(true, false, Some(&p)).detail.contains("gstreamer1.0-pipewire"));
     }
 }

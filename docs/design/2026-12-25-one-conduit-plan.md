@@ -40,15 +40,15 @@ pages per app, never two. The Mac app is the model for both the flow and the Pix
 | Feature | Core and phone | Linux work |
 |---|---|---|
 | Now Playing: artwork, both layouts, the app's own buttons | ready | built (`ui/now_playing`, `features/player`); tried with a real mouse against a recorded phone (`click_tests.rs`), a real phone is next |
-| Pairing over USB with no click | ready | page and trigger |
+| Pairing over USB with no click | ready | built 2026-12-25 (`auto_pair.rs`); then allows what the phone needs, like the Mac; not tried with a phone on the cable yet |
 | Mirror without adb: touch, scroll, typing | ready | viewer is off by default |
-| Phone's sound on the computer without mirroring | n/a | port; own stream, starts 2 s apart |
-| Screen off while mirroring, always lit afterwards | n/a | port of the panel rules |
-| Finding the phone over Bluetooth and behind a router | ready | native Bluetooth part |
-| Wireless adb re-armed with no cable after a phone restart | ready | port; the shared port 5555 itself is done (step 2) |
-| Flashlight, camera that turns with the phone | ready | page and trigger |
-| Set up everything on the phone with one click, over USB or Wi-Fi | n/a | port (`PhoneSetup`); Linux has one button per permission |
-| Flow: pill order, Activity, Settings window, page layouts | n/a | built 2026-12-25; the ambient background from Now Playing is still open |
+| Phone's sound on the computer without mirroring | n/a | built 2026-12-25 (`features/phone_sound`, picker in `ui/now_playing/output.rs`) |
+| Screen off while mirroring, always lit afterwards | n/a | built 2026-12-25 (`conduit-scrcpy::{panel,screen_power}`, `mirror/panel.rs`), with the double-tap at home (vivo) |
+| Finding the phone over Bluetooth and behind a router | ready | built 2026-12-25 (`by_bluetooth.rs`, `behind_router.rs`); Bluetooth needs a computer that has it to be tried |
+| Wireless adb re-armed with no cable after a phone restart | ready | built 2026-12-25 (`scrcpy_ui/wireless.rs`) |
+| Flashlight, camera that turns with the phone | ready | flashlight and camera shape built 2026-12-25 (`features/flashlight.rs`, `scrcpy_ui/camera_aspect.rs`) |
+| Set up everything on the phone with one click, over USB or Wi-Fi | n/a | built 2026-12-25 (`conduit-scrcpy::shell::phone_setup`, `ui/settings/phone_setup.rs`) |
+| Flow: pill order, Activity, Settings window, page layouts, transfer panel, tray, alert buttons, theme files, the Mac's defaults | n/a | built 2026-12-25 |
 
 ## From Linux to the Mac
 
@@ -57,11 +57,11 @@ pages per app, never two. The Mac app is the model for both the flow and the Pix
 | Several paired phones with a switcher | `for_phone`, `UsbPolicy` exist in Rust only | export to Swift, one Keychain item per phone, switcher |
 | Remote PC: the phone controls the computer | ready | built 2026-12-25 (Settings › Control this Mac, off by default, per phone); not tried with a phone yet: needs the user's Accessibility and Screen Recording permission |
 | PC Mode extras: window previews, calendar panel, shortcut list, level bars, touchpad gestures | n/a | extend the existing PC Mode |
-| Game mode (locked pointer) and game controllers | n/a | port |
+| Game mode (locked pointer) and game controllers | n/a | built 2026-12-25 with scrcpy's own input (`Scrcpy/ScrcpyInput`, `GameModeController`, `UI/GameModeViews`); not tried with a phone yet |
 | Search bar for every command (Ctrl+K; ⌘K on the Mac) | n/a | built 2026-12-25 (`Helpers/CommandSearch`, `CommandCenter`, `UI/CommandBarView`) |
-| Recent clips, in memory only | ready | built 2026-12-25 as a sheet from Home's Clipboard card (`Helpers/ClipHistory`, `RecentClips`); the same sheet is still to come in the Linux app's main look |
+| Recent clips, in memory only | ready | built 2026-12-25 as a sheet from Home's Clipboard card in both apps (`Helpers/ClipHistory`, `RecentClips`; Linux `ui/recent_clips.rs`) |
 | Photos page (exists only in the switched-off Linux look) | ready | both apps show the phone's photos as a grid under Files › Photos; no page of its own |
-| Picture quality that follows the link, stream numbers | partly | port |
+| Picture quality that follows the link, stream numbers | partly | stream numbers built 2026-12-25 (`StreamMeterController`). Quality that follows the link stays Linux only: scrcpy reports no lateness, and a new quality closes and reopens its window |
 
 Checked by name in the source, not yet by using both apps side by side. Each row is confirmed when its turn comes.
 

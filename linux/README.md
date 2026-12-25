@@ -247,6 +247,10 @@ Clipboard sync uses `wl-clipboard` (`wl-paste --watch`, `wl-copy`) on Wayland an
 doesn't let apps watch the clipboard, so there text copied on the computer isn't sent to the phone by itself; text
 from the phone still arrives.
 
+Remote PC shows this screen on the phone with `grim` on Hyprland and Sway, by itself on X11, and through the desktop's
+own screen sharing on GNOME and KDE: that asks you first and needs `gst-plugin-pipewire` (Arch), `pipewire-gstreamer`
+(Fedora) or `gstreamer1.0-pipewire` (Debian, Ubuntu).
+
 ## Mouse, games and controllers
 
 - **Game mode** (Ctrl+Alt+G, or the controller button in PC Mode's Quick Settings and beside the mirrored phone)

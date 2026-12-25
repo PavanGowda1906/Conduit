@@ -111,6 +111,7 @@ pub fn run() -> glib::ExitCode {
     });
     app.connect_shutdown(|_| {
         crate::features::forget_clips();
+        crate::features::end_remote_control();
         if let Some(c) = CONTROLLER.with(|c| c.borrow_mut().take()) {
             // What still has to happen on the phone goes through the client (and its ADB bridge).
             if let Some(s) = crate::scrcpy_ui::existing() {
@@ -356,6 +357,7 @@ impl Controller {
         };
         let f = crate::features::start(&self.ctx);
         f.calls.observers.add(push.clone());
+        f.remote_pc.observers.add(push.clone());
         f.mount.changed.add(push);
 
         let weak = Rc::downgrade(self);
@@ -404,6 +406,7 @@ impl Controller {
             CallView::Ringing { incoming, can_control } => TrayCall::Ringing { incoming, can_control },
             CallView::Ongoing { can_control, .. } => TrayCall::Ongoing { can_control },
         };
+        status.controlled = f.remote_pc.is_controlling();
         t.update(status);
     }
 
@@ -455,6 +458,7 @@ impl Controller {
             }
             TrayCommand::AnswerCall => crate::features::start(&self.ctx).calls.answer(),
             TrayCommand::EndCall => crate::features::start(&self.ctx).calls.end(),
+            TrayCommand::StopRemoteControl => crate::features::start(&self.ctx).remote_pc.stop_here(),
             TrayCommand::Switch(key) => ui::phones::switch_by_key(&self.ctx, key),
             TrayCommand::AddPhone => {
                 self.present(&app);

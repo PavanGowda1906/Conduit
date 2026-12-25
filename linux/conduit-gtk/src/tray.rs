@@ -35,6 +35,8 @@ pub enum TrayCommand {
     StopRecording,
     AnswerCall,
     EndCall,
+    /// The phone controls this computer, or sees its screen: end that.
+    StopRemoteControl,
     /// Switch to the phone with this [`phone_key`].
     Switch(u64),
     /// Pair another phone.
@@ -95,6 +97,8 @@ pub struct TrayStatus {
     /// The phone is ringing ("Ring phone"): the Ring entry reads "Stop Ringing Phone".
     pub ringing: bool,
     pub call: TrayCall,
+    /// The phone controls this computer, or sees its screen.
+    pub controlled: bool,
     /// The other paired phones: peer id, and the label with its state (`Work · Nearby`).
     pub others: Vec<(String, String)>,
     /// The phone said its Wireless Mode is off: unplugging USB cannot move to Wi-Fi.
@@ -191,6 +195,10 @@ pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
     if s.connected && s.wireless_off {
         rows.push(row("Wireless Mode is off on the phone: USB only", None, false));
     }
+    if s.controlled {
+        rows.push(row(&format!("Controlled by {}", s.phone), None, false));
+        rows.push(row("Stop Remote Control", Some(TrayCommand::StopRemoteControl), true));
+    }
     match s.call {
         TrayCall::None => {}
         TrayCall::Ringing { incoming, can_control } => {
@@ -268,6 +276,7 @@ pub fn row_icon(command: Option<TrayCommand>, connected: bool) -> &'static str {
         Some(TrayCommand::StartRecording) | Some(TrayCommand::StopRecording) => "media-record-symbolic",
         Some(TrayCommand::AnswerCall) => "call-start-symbolic",
         Some(TrayCommand::EndCall) => "call-stop-symbolic",
+        Some(TrayCommand::StopRemoteControl) => "process-stop-symbolic",
         Some(TrayCommand::Switch(_)) => "phone-symbolic",
         Some(TrayCommand::AddPhone) => "list-add-symbolic",
         Some(TrayCommand::Quit) => "application-exit-symbolic",
@@ -302,6 +311,19 @@ impl ksni::Tray for ConduitTray {
         }
     }
 
+    /// Seen without opening the menu: somebody else controls this computer.
+    fn status(&self) -> ksni::Status {
+        if self.status.controlled {
+            ksni::Status::NeedsAttention
+        } else {
+            ksni::Status::Active
+        }
+    }
+
+    fn attention_icon_name(&self) -> String {
+        "video-display-symbolic".into()
+    }
+
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: if self.status.paired && !self.status.phone.is_empty() {
@@ -309,7 +331,11 @@ impl ksni::Tray for ConduitTray {
             } else {
                 "Conduit".into()
             },
-            description: self.status.line.clone(),
+            description: if self.status.controlled {
+                format!("Controlled by {}", self.status.phone)
+            } else {
+                self.status.line.clone()
+            },
             ..Default::default()
         }
     }
@@ -455,6 +481,15 @@ mod tests {
         let on: Vec<&str> = rows.iter().filter(|r| matches!(r.mark, Mark::Check(true) | Mark::Mode(true))).map(|r| r.label.as_str()).collect();
         assert_eq!(on, ["Wi-Fi Only", "Auto-Copy Photos & Screenshots"]);
         assert!(enabled(&rows, TrayCommand::Toggle(Choice::HideSensitive)), "also without a phone");
+    }
+
+    #[test]
+    fn a_controlled_computer_says_so_and_can_stop_it() {
+        let s = TrayStatus { paired: true, connected: true, phone: "Pixel".into(), controlled: true, ..Default::default() };
+        let rows = menu_rows(&s);
+        assert_eq!(rows[1].label, "Controlled by Pixel");
+        assert_eq!((rows[2].command, rows[2].enabled), (Some(TrayCommand::StopRemoteControl), true));
+        assert_eq!(find(&menu_rows(&TrayStatus { controlled: false, ..s }), TrayCommand::StopRemoteControl), None);
     }
 
     #[test]
