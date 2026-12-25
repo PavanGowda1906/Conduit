@@ -373,6 +373,19 @@ class CompanionSession(
                 device.mediaControl(DeviceCodec.decodeActionBody(b))
                 Reply(Rpc.STATUS_OK)
             }
+            PlayerCodec.METHOD_GET -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                Reply(Rpc.STATUS_OK, PlayerCodec.encodeState(device.player()))
+            }
+            PlayerCodec.METHOD_COMMAND -> {
+                device.playerCommand(PlayerCodec.decodeCommand(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            PlayerCodec.METHOD_ICON -> PlayerCodec.decodeIconRequest(b).let { (packageName, icon) ->
+                Reply(Rpc.STATUS_OK, PlayerCodec.encodeIcon(device.playerIcon(packageName, icon)))
+            }
+            PlayerCodec.METHOD_ARTWORK ->
+                Reply(Rpc.STATUS_OK, PlayerCodec.encodeArtwork(device.playerArtwork(PlayerCodec.decodeArtworkRequest(b))))
             DeviceCodec.METHOD_CALL_CONTROL -> {
                 device.callControl(DeviceCodec.decodeActionBody(b))
                 Reply(Rpc.STATUS_OK)

@@ -9,12 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.Rating
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.session.MediaController
@@ -24,12 +22,12 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
 /*
@@ -458,32 +456,111 @@ class AndroidRingPlatform(context: Context) : RingPlatform {
 // ---------------------------------------------------------------- media
 
 /** Now Playing through the system `MediaSessionManager`, using the user-granted notification listener. */
-class MediaBridge(context: Context, private val onChange: () -> Unit) {
+class MediaBridge(context: Context, private val onChange: () -> Unit, private val onVolumeChange: () -> Unit) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val manager = app.getSystemService(MediaSessionManager::class.java)
+    private val audio = app.getSystemService(AudioManager::class.java)
     private val component = ComponentName(app, NotificationRelayService::class.java)
     @Volatile
     private var registered = false
 
     @Volatile
-    private var controllers: List<MediaController> = emptyList()
+    private var sessions: List<Session> = emptyList()
     private val debounced = Runnable { onChange() }
+    private val volumeDebounced = Runnable { onVolumeChange() }
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
         attach(list.orEmpty())
         schedule()
     }
 
-    private val controllerCallback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) = schedule()
-        override fun onPlaybackStateChanged(state: PlaybackState?) = schedule()
-        override fun onSessionDestroyed() = schedule()
+    /**
+     * The phone's own volume keys, mute, and another output (earbuds have a volume of their own): a
+     * local session reports no change for them.
+     */
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+            if (stream == AudioManager.STREAM_MUSIC && sessions.isNotEmpty()) scheduleVolume()
+        }
     }
 
-    private fun schedule() {
-        main.removeCallbacks(debounced)
-        main.postDelayed(debounced, DEBOUNCE_MS)
+    /** One session that Android lists, with the id of its picture. */
+    private inner class Session(val controller: MediaController) : MediaController.Callback() {
+        val pictureIds = PictureIds()
+
+        /** Announced so far. Only the main thread writes it. */
+        @Volatile
+        var metadataChanges = 0
+            private set
+
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            metadataChanges++
+            schedule()
+        }
+        override fun onPlaybackStateChanged(state: PlaybackState?) = schedule()
+        override fun onSessionDestroyed() = schedule()
+        override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) = scheduleVolume()
+    }
+
+    /** The session that plays now, read once: everything built from it describes the same app. */
+    private inner class Playing(val session: Session) {
+        val controller get() = session.controller
+        val packageName = controller.packageName.orEmpty()
+
+        /** Read before [metadata], see [PictureIds.id]. */
+        val metadataChange = session.metadataChanges
+        val metadata: MediaMetadata? = controller.metadata
+        val playback: PlaybackState? = controller.playbackState
+        val buttons = playback?.customActions.orEmpty().map { PlayerButton(it.action, it.name?.toString().orEmpty(), it.icon) }
+
+        fun reading() = PlayerReading(
+            packageName = packageName,
+            playback = playback?.state ?: PlaybackState.STATE_NONE,
+            positionMs = playback?.position ?: 0,
+            positionAtMs = playback?.lastPositionUpdateTime ?: 0,
+            speed = playback?.playbackSpeed ?: 0f,
+            appSpeed = appSpeed(),
+            actions = playback?.actions ?: 0,
+            durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1,
+            ratingType = controller.ratingType,
+            userRating = metadata?.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
+                ?.let { UserRating(it.ratingStyle, it.isRated, it.hasHeart() || it.isThumbUp) },
+            volume = volume(),
+            buttons = buttons,
+        )
+
+        /**
+         * The app fills this bundle, so reading it may throw. Before Android 13 one read unpacks all of it,
+         * and Android logs the names of the app's own classes in there: older phones do without.
+         */
+        private fun appSpeed(): Float {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return 0f
+            return runCatching { playback?.extras?.getFloat(EXTRA_CHOSEN_SPEED) }.getOrNull() ?: 0f
+        }
+
+        private fun volume(): PlayerVolume {
+            val info = controller.playbackInfo ?: return PlayerVolume.NONE
+            return PlayerRules.volume(
+                isLocal = info.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL,
+                control = info.volumeControl,
+                own = PlayerVolume(info.currentVolume, info.maxVolume),
+                stream = PlayerVolume(
+                    audio.getStreamVolume(AudioManager.STREAM_MUSIC), audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
+                ),
+                isStreamFixed = audio.isVolumeFixed,
+            )
+        }
+    }
+
+    private fun schedule() = debounce(debounced)
+
+    private fun scheduleVolume() = debounce(volumeDebounced)
+
+    private fun debounce(task: Runnable) {
+        main.removeCallbacks(task)
+        main.postDelayed(task, DEBOUNCE_MS)
     }
 
     /** Idempotent; succeeds only once the user has granted notification access. */
@@ -497,6 +574,9 @@ class MediaBridge(context: Context, private val onChange: () -> Unit) {
             manager.addOnActiveSessionsChangedListener(sessionsListener, component, main)
             registered = true
             attach(manager.getActiveSessions(component))
+            ContextCompat.registerReceiver(
+                app, volumeReceiver, IntentFilter().apply { VOLUME_ACTIONS.forEach(::addAction) }, ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
             schedule()
         } catch (_: SecurityException) {
             registered = false
@@ -506,53 +586,86 @@ class MediaBridge(context: Context, private val onChange: () -> Unit) {
     fun stop() {
         main.post {
             main.removeCallbacks(debounced)
-            if (registered) runCatching { manager.removeOnActiveSessionsChangedListener(sessionsListener) }
+            main.removeCallbacks(volumeDebounced)
+            if (registered) {
+                runCatching { manager.removeOnActiveSessionsChangedListener(sessionsListener) }
+                runCatching { app.unregisterReceiver(volumeReceiver) }
+            }
             registered = false
-            detach()
+            replaceSessions(emptyList())
         }
     }
 
-    private fun detach() {
-        controllers.forEach { runCatching { it.unregisterCallback(controllerCallback) } }
-        controllers = emptyList()
+    private fun attach(list: List<MediaController>) =
+        replaceSessions(list.map(::Session).onEach { it.controller.registerCallback(it, main) })
+
+    /** In one step: other threads read the list too, and must not find it empty while music plays. */
+    private fun replaceSessions(new: List<Session>) {
+        val old = sessions
+        sessions = new
+        old.forEach { runCatching { it.controller.unregisterCallback(it) } }
     }
 
-    private fun attach(list: List<MediaController>) {
-        detach()
-        controllers = list
-        list.forEach { it.registerCallback(controllerCallback, main) }
+    private fun active(): Session? {
+        val list = if (registered) sessions else emptyList()
+        return list.firstOrNull { it.controller.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: list.firstOrNull { it.controller.metadata != null }
     }
 
-    private fun active(): MediaController? {
-        val list = if (registered) controllers else emptyList()
-        return list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-            ?: list.firstOrNull { it.metadata != null }
+    private fun playing(): Playing? = active()?.let { Playing(it) }
+
+    /** Sends both records of one change, about one session. Not on the main thread. */
+    fun pushChange(pushes: PlaybackPushes) {
+        val p = playing()
+        pushes.changed(state(p, false)) { player(p) }
     }
 
-    fun state(includeArtwork: Boolean): MediaState {
-        val c = active() ?: return MediaState.NONE
-        val md = c.metadata
-        val pb = c.playbackState
+    fun state(includeArtwork: Boolean): MediaState = state(playing(), includeArtwork)
+
+    private fun state(p: Playing?, includeArtwork: Boolean): MediaState {
+        val md = (p ?: return MediaState.NONE).metadata
+        val pb = p.playback
         val actions = pb?.actions ?: 0L
         val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE).orEmpty()
         val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE).orEmpty()
         return MediaState(
             available = true,
-            packageName = c.packageName.orEmpty(),
+            packageName = p.packageName,
             title = title,
             artist = artist,
             album = md?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
             isPlaying = pb?.state == PlaybackState.STATE_PLAYING || pb?.state == PlaybackState.STATE_BUFFERING,
             canNext = actions and PlaybackState.ACTION_SKIP_TO_NEXT != 0L,
             canPrev = actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS != 0L,
-            artworkJpeg = if (includeArtwork) md?.let(::artwork) else null,
+            artworkJpeg = if (includeArtwork) {
+                md?.let(PlayerPictures::of)
+                    ?.let { PlayerPictures.jpeg(it, DeviceCodec.MAX_ARTWORK_PX, DeviceCodec.MAX_ARTWORK_BYTES, quality = 85) }
+            } else {
+                null
+            },
         )
     }
 
-    fun control(action: Int) {
+    /** Not on the main thread: it may have to look at a new picture. */
+    fun player(): PlayerState = player(playing())
+
+    private fun player(p: Playing?): PlayerState {
+        val reading = (p ?: return PlayerState.NONE).reading()
+        val track = state(p, false).let { TrackKey(it.title, it.artist, it.album, reading.durationMs) }
+        val artworkId = p.session.pictureIds.id(track, p.metadataChange) {
+            p.metadata?.let(PlayerPictures::of)?.let(PlayerPictures::id) ?: 0
+        }
+        return PlayerRules.state(reading, artworkId, SystemClock.elapsedRealtime())
+    }
+
+    private fun requireAccess() {
         if (!NotificationRelayService.isGranted(app)) throw DeviceException(Rpc.STATUS_UNAVAILABLE, "notification access off")
-        val t = (active() ?: throw DeviceException(Rpc.STATUS_NOT_FOUND, "no media session")).transportControls
+    }
+
+    fun control(action: Int) {
+        requireAccess()
+        val t = (active() ?: throw DeviceException(Rpc.STATUS_NOT_FOUND, "no media session")).controller.transportControls
         when (action) {
             DeviceCodec.MEDIA_PLAY -> t.play()
             DeviceCodec.MEDIA_PAUSE -> t.pause()
@@ -562,36 +675,55 @@ class MediaBridge(context: Context, private val onChange: () -> Unit) {
         }
     }
 
-    /** Scales to <= 256 px and JPEG-encodes under 96 KiB, or returns null. */
-    private fun artwork(md: MediaMetadata): ByteArray? {
-        val src = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
-            ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-            ?: return null
-        if (src.width <= 0 || src.height <= 0) return null
-        val scale = minOf(1f, DeviceCodec.MAX_ARTWORK_PX.toFloat() / maxOf(src.width, src.height))
-        val w = maxOf(1, (src.width * scale).toInt())
-        val h = maxOf(1, (src.height * scale).toInt())
-        val flat = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        try {
-            val canvas = Canvas(flat)
-            canvas.drawColor(Color.WHITE) // JPEG has no alpha
-            canvas.drawBitmap(Bitmap.createScaledBitmap(src, w, h, true), 0f, 0f, null)
-            var quality = 85
-            while (quality >= 30) {
-                val out = ByteArrayOutputStream()
-                flat.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                if (out.size() <= DeviceCodec.MAX_ARTWORK_BYTES) return out.toByteArray()
-                quality -= 15
-            }
-            return null
-        } finally {
-            flat.recycle()
+    /** The calls only hand the request to Android and return; the app's answer comes as a push. */
+    fun command(command: PlayerCommand) {
+        requireAccess()
+        val p = playing() ?: throw DeviceException(Rpc.STATUS_NOT_FOUND, "no media session")
+        if (p.packageName != command.packageName) throw DeviceException(Rpc.STATUS_CONFLICT, "another app plays")
+        val call = PlayerRules.call(command.action, p.reading()) ?: throw DeviceException(Rpc.STATUS_CONFLICT, "not offered")
+        val t = p.controller.transportControls
+        when (call) {
+            is PlayerCall.Seek -> t.seekTo(call.positionMs)
+            is PlayerCall.Button -> p.playback?.customActions?.getOrNull(call.index)?.let { t.sendCustomAction(it, it.extras) }
+            is PlayerCall.Heart -> t.setRating(Rating.newHeartRating(call.on))
+            is PlayerCall.Thumb ->
+                t.setRating(call.up?.let(Rating::newThumbRating) ?: Rating.newUnratedRating(Rating.RATING_THUMB_UP_DOWN))
+            is PlayerCall.Speed -> t.setPlaybackSpeed(call.factor)
+            is PlayerCall.Volume -> p.controller.setVolumeTo(call.value, 0) // no flags: no volume panel on the phone
         }
+    }
+
+    /** Only an icon that the playing app shows right now: this is no way to read other apps' resources. */
+    fun icon(packageName: String, icon: Int): ByteArray {
+        val p = playing()
+        return PlayerRules.icon(packageName, icon, p?.packageName, p?.buttons.orEmpty()) { PlayerPictures.icon(app, packageName, icon) }
+    }
+
+    /** The picture of this moment with its own id, whatever the last record said. */
+    fun artwork(maxEdgePx: Int): PlayerArtwork {
+        val picture = playing()?.metadata?.let(PlayerPictures::of)
+        val id = picture?.let(PlayerPictures::id) ?: 0
+        val jpeg = if (picture != null && id != 0) {
+            PlayerPictures.jpeg(picture, maxEdgePx.coerceIn(1, PlayerCodec.ARTWORK_EDGE), PlayerCodec.MAX_ARTWORK_BYTES, quality = 90)
+        } else {
+            null
+        }
+        return PlayerArtwork(id, jpeg ?: throw DeviceException(Rpc.STATUS_NOT_FOUND, "no artwork"))
     }
 
     private companion object {
         const val DEBOUNCE_MS = 150L
+
+        // From AudioManager, hidden by the SDK. All three carry the extra.
+        val VOLUME_ACTIONS = listOf(
+            "android.media.VOLUME_CHANGED_ACTION",
+            "android.media.STREAM_MUTE_CHANGED_ACTION",
+            "android.media.STREAM_DEVICES_CHANGED_ACTION",
+        )
+        const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+
+        /** Media3's `EXTRAS_KEY_PLAYBACK_SPEED_COMPAT`, the same in ExoPlayer 2. */
+        const val EXTRA_CHOSEN_SPEED = "EXO_SPEED"
     }
 }
 
@@ -622,7 +754,12 @@ class TelemetryBridge(
         emit(TelemetryPush.Ring(ringing))
         onRingChanged(ringing)
     }
-    val media: MediaBridge = MediaBridge(app) { emit(TelemetryPush.Media(media.state(false))) }
+    private val playback = PlaybackPushes(push, SystemClock::elapsedRealtime)
+    val media: MediaBridge = MediaBridge(
+        app,
+        onChange = { inBackground { media.pushChange(playback) } },
+        onVolumeChange = { inBackground { playback.playerChanged(media::player) } },
+    )
     val call: CallStateMonitor = CallStateMonitor(app, prefs) { emit(TelemetryPush.Call(call.state())) }
     val theme: PhoneThemeBridge = PhoneThemeBridge(app) { emit(TelemetryPush.Theme(it)) }
 
@@ -633,9 +770,11 @@ class TelemetryBridge(
         }
     }
 
-    private fun emit(p: TelemetryPush) {
+    private fun emit(p: TelemetryPush) = inBackground { push(p) }
+
+    private fun inBackground(task: () -> Unit) {
         // F-51: a push racing stop()'s shutdown is dropped, not thrown.
-        BackgroundWork.tryExecute(executor) { runCatching { push(p) } }
+        BackgroundWork.tryExecute(executor) { runCatching { task() } }
     }
 
     private fun offerBattery() {
@@ -688,6 +827,11 @@ class TelemetryBridge(
     fun snapshot(includeArtwork: Boolean): TelemetrySnapshot {
         media.ensureStarted()
         return TelemetrySnapshot(battery, media.state(includeArtwork), call.state(), ring.isRinging)
+    }
+
+    fun player(): PlayerState {
+        media.ensureStarted()
+        return playback.answer(media::player)
     }
 
     private companion object {

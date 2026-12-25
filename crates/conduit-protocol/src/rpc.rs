@@ -162,6 +162,8 @@ pub const CAP_ADB_BRIDGE: u32 = 1 << 1;
 pub const CAP_LIVE_INPUT: u32 = 1 << 2;
 /// The phone types into the focused text field: `media.key`, `media.text`, `media.edit` (Android 13+).
 pub const CAP_KEYBOARD: u32 = 1 << 3;
+/// The phone serves `player.*` and pushes `telemetry.player` (the playing app's own controls).
+pub const CAP_PLAYER: u32 = 1 << 4;
 
 /// Optional `sys.hello` tail: `capabilities u32 | AdbBridgeStatus`.
 ///
@@ -190,6 +192,11 @@ impl PeerFeatures {
     /// True when the phone accepts typing (`media.key` / `media.text` / `media.edit`).
     pub fn supports_keyboard(&self) -> bool {
         self.capabilities & CAP_KEYBOARD != 0
+    }
+
+    /// True when the phone reports the playing app's own controls (`player.*`).
+    pub fn supports_player(&self) -> bool {
+        self.capabilities & CAP_PLAYER != 0
     }
 }
 

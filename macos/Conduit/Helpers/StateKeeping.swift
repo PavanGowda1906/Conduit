@@ -139,13 +139,13 @@ public enum LaunchDeadline {
 /// snapshots, going offline, and the battery appearing or disappearing reach every observer.
 public enum TelemetryRouting {
     public enum Kind: Sendable, Equatable {
-        case snapshot, battery, media, call, ring, theme, offline
+        case snapshot, battery, media, player, call, ring, theme, offline
     }
 
     public static func needsAppWideChange(_ kind: Kind, batteryPresenceChanged: Bool) -> Bool {
         switch kind {
         case .battery: return batteryPresenceChanged
-        case .media: return false
+        case .media, .player: return false
         case .snapshot, .call, .ring, .theme, .offline: return true
         }
     }

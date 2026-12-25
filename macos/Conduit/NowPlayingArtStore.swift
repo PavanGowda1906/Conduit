@@ -115,7 +115,8 @@ final class NowPlayingArtStore: ObservableObject {
     }
 }
 
-private extension MediaInfo {
+extension MediaInfo {
+    /// Tells one track from the next; never logged.
     var track: [String] { [package, title, artist, album] }
 }
 

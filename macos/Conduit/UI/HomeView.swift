@@ -151,7 +151,7 @@ struct HomeView: View {
 
     private func nowPlayingCard(isTall: Bool) -> some View {
         NowPlayingCard(
-            model: env.telemetry.mediaModel, art: env.nowPlayingArt, isTall: isTall,
+            model: env.telemetry.mediaModel, player: env.telemetry.player, art: env.nowPlayingArt, isTall: isTall,
             sourceLabel: mediaSourceLabel(for:),
             onPrevious: { env.telemetry.prev() },
             onPlayPause: { env.telemetry.togglePlayPause() },

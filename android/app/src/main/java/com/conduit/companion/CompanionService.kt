@@ -816,7 +816,7 @@ class CompanionService : Service() {
         Build.VERSION.SDK_INT,
         cachedAppVersion,
         Build.MODEL.orEmpty().take(Rpc.MAX_TEXT_LEN / 2),
-        Rpc.CAP_SESSION_ROLES or Rpc.CAP_ADB_BRIDGE or Rpc.CAP_LIVE_INPUT or
+        Rpc.CAP_SESSION_ROLES or Rpc.CAP_ADB_BRIDGE or Rpc.CAP_LIVE_INPUT or Rpc.CAP_PLAYER or
             (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Rpc.CAP_KEYBOARD else 0),
         bridgeInstance?.status() ?: AdbBridgeStatus.DISABLED,
     )

@@ -18,6 +18,7 @@ pub mod lan;
 pub mod media;
 pub mod notif;
 pub mod pairing;
+pub mod player;
 pub mod rpc;
 pub mod share;
 pub mod stream;
@@ -59,9 +60,11 @@ pub use pairing::{
     PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_MAX_PAYLOAD, PAIRING_PROTOCOL_VERSION,
     PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
 };
+pub use player::{PlayerAction, PlayerArtwork, PlayerButton, PlayerCommand, PlayerState, Rating, RatingKind};
 pub use vfs::{FileEntry, MediaCategory, StorageSummary};
 pub use rpc::{
-    HelloInfo, PeerFeatures, Push, RpcRequest, RpcResponse, CAP_ADB_BRIDGE, CAP_KEYBOARD, CAP_LIVE_INPUT, CAP_SESSION_ROLES,
+    HelloInfo, PeerFeatures, Push, RpcRequest, RpcResponse, CAP_ADB_BRIDGE, CAP_KEYBOARD, CAP_LIVE_INPUT, CAP_PLAYER,
+    CAP_SESSION_ROLES,
     METHOD_SYS_HELLO,
 };
 pub use lan::{LanStatus, MAX_LAN_HOSTS, METHOD_SYS_LAN};

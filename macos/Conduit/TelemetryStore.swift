@@ -39,6 +39,8 @@ final class TelemetryStore {
     let batteryModel = PhoneBatteryModel()
     let mediaModel = PhoneMediaModel()
     let mediaPresence = PhoneMediaPresence()
+    /// The playing app's own controls; the media card observes it.
+    let player = PhonePlayer()
     var battery: BatteryInfo? { batteryModel.battery }
     var media: MediaInfo? { mediaModel.media }
     private(set) var call: CallInfo?
@@ -59,6 +61,8 @@ final class TelemetryStore {
     func attach(_ client: ConduitClient) {
         subscription?.cancel()
         self.client = client
+        player.attach(client)
+        player.onResult = { [weak self] error in self?.setError(error.map(Self.message(for:))) }
         // R-03: an ordered stream drained by one main-actor task.
         subscription = FfiSubscription(
             FfiStream<TelemetryUpdate>(),
@@ -74,6 +78,7 @@ final class TelemetryStore {
         artworkTask?.cancel()
         artworkTask = nil
         client = nil
+        player.attach(nil)
         // The feed's final `.offline` push may never arrive now: apply it here.
         handle(.offline)
     }
@@ -94,6 +99,9 @@ final class TelemetryStore {
         case .media(let m):
             kind = .media
             setMedia(m)
+        case .player(let p):
+            kind = .player
+            player.receive(p)
         case .call(let c):
             kind = .call
             call = c
@@ -107,6 +115,7 @@ final class TelemetryStore {
             kind = .offline
             setBattery(nil)
             setMedia(nil)
+            player.reset()
             artworkRequestedFor = nil
             artworkTask?.cancel()
             artworkTask = nil
@@ -170,6 +179,7 @@ final class TelemetryStore {
         if next.artworkJpeg == nil, let prev = media, Self.trackKey(prev) == Self.trackKey(next) {
             next.artworkJpeg = prev.artworkJpeg
         }
+        if let prev = media, Self.trackKey(prev) != Self.trackKey(next) { player.trackChanged() }
         publishMedia(next)
         guard next.available, next.artworkJpeg == nil else { return }
         let key = Self.trackKey(next)
@@ -184,7 +194,8 @@ final class TelemetryStore {
         artworkTask = Task { [weak self] in
             // Let a burst of pushes for one track change settle before asking.
             try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled else { return }
+            // A companion with player controls sends the picture by itself, and a sharper one.
+            guard !Task.isCancelled, self?.player.isSupported == false else { return }
             guard let info = try? await client.getTelemetry(includeArtwork: true) else { return }
             let m = info.media
             guard let self, !Task.isCancelled, Self.trackKey(m) == key else { return }
@@ -230,10 +241,10 @@ final class TelemetryStore {
         guard let client else { return }
         Task { [weak self] in
             do {
-                let info = try await client.getTelemetry(includeArtwork: true)
+                let info = try await client.getTelemetry(includeArtwork: self?.player.isSupported == false)
                 guard let self else { return }
                 self.setBattery(info.battery)
-                self.publishMedia(info.media)
+                self.setMedia(info.media)
                 self.call = info.call
                 self.isRinging = info.isRingingPhone
                 self.lastError = nil
@@ -264,6 +275,8 @@ final class TelemetryStore {
     }
 
     private func setError(_ message: String?) {
+        // A volume drag succeeds many times a second.
+        guard lastError != message else { return }
         lastError = message
         onChange?()
     }
@@ -276,6 +289,7 @@ final class TelemetryStore {
         case .Remote(let status):
             switch status {
             case 404: return "No active media on the phone"
+            case 409: return "The phone cannot do that right now"
             case 503: return "Notification access is off on the phone"
             default: return "Phone error \(status)"
             }

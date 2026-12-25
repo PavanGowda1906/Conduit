@@ -43,6 +43,11 @@ pub trait SessionFeed: Send {
     fn lagged(&mut self, handle: &TransportHandle) -> impl Future<Output = ()> + Send;
     /// The transport is gone; the runner returns right after.
     fn closed(&mut self) {}
+    /// Something slow the feed does beside the pushes (a fetch), so that they never wait for it.
+    /// Dropped and called again whenever something else happens first: keep the state in `self`.
+    fn work(&mut self) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
     /// An optional wake-up time (a retry); `on_deadline` runs when it passes.
     fn deadline(&self) -> Option<Instant> {
         None
@@ -108,6 +113,7 @@ pub async fn run_session_feed<S: SessionFeed>(handle: TransportHandle, mut feed:
         feed.up(&handle).await;
     }
     loop {
+        let deadline = feed.deadline();
         tokio::select! {
             changed = session.changed() => {
                 if changed.is_err() {
@@ -128,7 +134,8 @@ pub async fn run_session_feed<S: SessionFeed>(handle: TransportHandle, mut feed:
                     }
                 }
             }
-            _ = until(feed.deadline()) => feed.on_deadline(&handle).await,
+            _ = until(deadline) => feed.on_deadline(&handle).await,
+            () = feed.work() => {}
             msg = push.recv() => match msg {
                 Ok(p) => feed.push(&handle, &p).await,
                 Err(RecvError::Lagged(_)) => feed.lagged(&handle).await,

@@ -543,6 +543,13 @@ public struct PixelSquigglyProgress: View {
     public var progress: Double? = nil
     /// The unplayed part; the palette's own colour when nil.
     public var trackColor: Color? = nil
+    public var playedColor: Color? = nil
+    /// The progress at a moment, for one that moves on by itself; nil without a known length.
+    public var progressAt: ((Date) -> Double?)?
+    public var isThumbLarge = false
+
+    /// Room for the thumb at both ends of a line with progress.
+    public static let inset: CGFloat = 7
 
     @State private var amplitudeFrom: Double = 0
     @State private var amplitudeTarget: Double = 0
@@ -555,22 +562,30 @@ public struct PixelSquigglyProgress: View {
     private static let phaseSpeed: Double = 3.4
     private static let amplitudeToken = MotionTokens.slowEffects
 
-    public init(isPlaying: Bool, progress: Double? = nil, trackColor: Color? = nil) {
+    public init(isPlaying: Bool, progress: Double? = nil, trackColor: Color? = nil, playedColor: Color? = nil,
+                progressAt: ((Date) -> Double?)? = nil, isThumbLarge: Bool = false) {
         self.isPlaying = isPlaying
         self.progress = progress
         self.trackColor = trackColor
+        self.playedColor = playedColor
+        self.progressAt = progressAt
+        self.isThumbLarge = isThumbLarge
     }
 
     public var body: some View {
         let animating = motion.allowsContinuousAnimation && (isPlaying || settling)
-        TimelineView(.animation(minimumInterval: PixelMotion.timelineMinimumInterval, paused: !animating)) { timeline in
+        // Without the wave (Reduce Motion) the line still has to follow the track.
+        let ticking = !animating && isPlaying && motion.isWindowVisible && progressAt != nil
+        TimelineView(.animation(minimumInterval: ticking ? 1 : PixelMotion.timelineMinimumInterval, paused: !animating && !ticking)) { timeline in
             let now = timeline.date
             let amplitude = CGFloat(currentAmplitude(at: now))
             let phase = motion.allowsContinuousAnimation ? now.timeIntervalSinceReferenceDate * Self.phaseSpeed : 0
-            let strokeColor = isPlaying ? palette.primaryContainer : (self.trackColor ?? palette.outline)
+            let progress = progressAt?(now) ?? self.progress
+            let played = playedColor ?? palette.primaryContainer
+            let strokeColor = isPlaying || progress != nil ? played : (self.trackColor ?? palette.outline)
             let trackColor = self.trackColor ?? palette.outlineVariant.opacity(0.6)
-            let thumbColor = palette.primaryContainer
-            let progress = self.progress
+            let thumbColor = played
+            let thumbRadius: CGFloat = isThumbLarge ? Self.inset : 5
 
             Canvas { context, size in
                 Self.draw(
@@ -581,7 +596,8 @@ public struct PixelSquigglyProgress: View {
                     progress: progress,
                     strokeColor: strokeColor,
                     trackColor: trackColor,
-                    thumbColor: thumbColor
+                    thumbColor: thumbColor,
+                    thumbRadius: thumbRadius
                 )
             }
         }
@@ -625,18 +641,20 @@ public struct PixelSquigglyProgress: View {
         progress: Double?,
         strokeColor: Color,
         trackColor: Color,
-        thumbColor: Color
+        thumbColor: Color,
+        thumbRadius: CGFloat
     ) {
         let midY = size.height / 2.0
+        let inset = progress == nil ? 0 : Self.inset
         let activeRatio = CGFloat(min(max(progress ?? 1.0, 0.0), 1.0))
-        let activeEndX = max(min(size.width * activeRatio, size.width), 0)
+        let activeEndX = inset + max(size.width - 2 * inset, 0) * activeRatio
         let phaseValue = CGFloat(phase)
 
         // Unplayed flat track (only if a real progress ratio < 1.0 is supplied)
         if activeRatio < 0.999 {
             var rem = Path()
-            rem.move(to: CGPoint(x: activeEndX + 4, y: midY))
-            rem.addLine(to: CGPoint(x: size.width, y: midY))
+            rem.move(to: CGPoint(x: min(activeEndX + 4, size.width - inset), y: midY))
+            rem.addLine(to: CGPoint(x: size.width - inset, y: midY))
             context.stroke(rem, with: .color(trackColor), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
         }
 
@@ -646,8 +664,8 @@ public struct PixelSquigglyProgress: View {
 
         var wave = Path()
         let step: CGFloat = 2.0
-        var x: CGFloat = 0
-        wave.move(to: CGPoint(x: 0, y: y(at: 0)))
+        var x = inset
+        wave.move(to: CGPoint(x: x, y: y(at: x)))
         while x < activeEndX {
             x = min(x + step, activeEndX)
             wave.addLine(to: CGPoint(x: x, y: y(at: x)))
@@ -656,7 +674,7 @@ public struct PixelSquigglyProgress: View {
 
         if progress != nil {
             let thumbY = y(at: activeEndX)
-            let dotRect = CGRect(x: activeEndX - 5, y: thumbY - 5, width: 10, height: 10)
+            let dotRect = CGRect(x: activeEndX - thumbRadius, y: thumbY - thumbRadius, width: 2 * thumbRadius, height: 2 * thumbRadius)
             context.fill(Path(ellipseIn: dotRect), with: .color(thumbColor))
         }
     }

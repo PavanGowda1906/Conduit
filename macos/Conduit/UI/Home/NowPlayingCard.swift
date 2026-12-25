@@ -2,10 +2,11 @@ import ConduitHelpers
 import SwiftUI
 
 /// Now Playing on Home: the whole card is the album art or video thumbnail, with the controls on it.
-/// Observes only the media model and its pictures, so a media push never re-renders the dashboard.
+/// Observes only the media models and their pictures, so a media push never re-renders the dashboard.
 struct NowPlayingCard: View {
     @Environment(\.pixelPalette) private var palette
     @ObservedObject var model: PhoneMediaModel
+    @ObservedObject var player: PhonePlayer
     @ObservedObject var art: NowPlayingArtStore
 
     /// Tall, at the side; otherwise wide, across the top.
@@ -17,36 +18,56 @@ struct NowPlayingCard: View {
 
     /// What the card showed last. Playback that stops empties the model at once; the card keeps this
     /// while it fades out.
-    @State private var last: (media: MediaInfo, picture: NowPlayingArtStore.Art?)?
+    @State private var last: (media: MediaInfo, picture: NowPlayingArtStore.Art?, state: PlayerState?)?
 
     var body: some View {
         let live = model.media.flatMap { $0.isPresent ? $0 : nil }
         ZStack {
             if let media = live ?? last?.media {
-                card(media, picture: live == nil ? last?.picture : art.art)
+                card(media, picture: live == nil ? last?.picture : art.art,
+                     state: live == nil ? last?.state : state(for: media))
             }
         }
         .onReceive(model.$media) { media in
-            if let media, media.isPresent { last = (media, art.art) }
+            if let media, media.isPresent { last = (media, art.art, state(for: media)) }
         }
         .onReceive(art.$art) { picture in
             if model.media?.isPresent == true { last?.picture = picture }
         }
+        .onReceive(player.$state) { state in
+            if let media = model.media, media.isPresent, state?.package == media.package { last?.state = state }
+        }
     }
 
-    private func card(_ media: MediaInfo, picture: NowPlayingArtStore.Art?) -> some View {
+    /// The two arrive one after the other: for a moment they may be about different apps.
+    private func state(for media: MediaInfo) -> PlayerState? {
+        player.state?.package == media.package ? player.state : nil
+    }
+
+    private func card(_ media: MediaInfo, picture: NowPlayingArtStore.Art?, state: PlayerState?) -> some View {
         let ink = Ink(picture: picture, palette: palette)
+        let slots = PlayerSlots(state: state, isTall: isTall)
         return VStack(alignment: .leading, spacing: 0) {
             // Above the text's fade, which reaches up behind it.
-            chips(media, ink)
+            chips(media, state, ink)
                 .zIndex(1)
             Spacer(minLength: 12)
             VStack(alignment: .leading, spacing: 0) {
                 titles(media, ink)
-                PixelSquigglyProgress(isPlaying: media.isPlaying, trackColor: ink.track)
+                PlayerTimeline(state: state, media: media, isTall: isTall, ink: ink) {
+                    player.change(.seek(ms: $0))
+                }
+                .padding(.top, 14)
+                controls(media, state, slots, ink)
                     .padding(.top, 14)
-                controls(media, ink)
-                    .padding(.top, 14)
+                if isTall, let state, !slots.row.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach(slots.row) { item($0, state, ink) }
+                        if !slots.menu.isEmpty { more(slots.menu, state, ink) }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 12)
+                }
             }
             // Behind the text itself, out to the card's edges, so it fits one line or three.
             .background {
@@ -59,6 +80,7 @@ struct NowPlayingCard: View {
                 }
             }
             .animation(PixelMotion.slowEffects, value: picture?.id)
+            .animation(PixelMotion.defaultEffects, value: slots)
         }
         .padding(.horizontal, Self.sidePadding)
         .padding(.vertical, Self.edgePadding)
@@ -74,7 +96,9 @@ struct NowPlayingCard: View {
     /// Keeps a long title out of the part of the wide card where the fade eases off.
     private static let wideTextWidth: CGFloat = 600
 
-    private func chips(_ media: MediaInfo, _ ink: Ink) -> some View {
+    private func chips(_ media: MediaInfo, _ state: PlayerState?, _ ink: Ink) -> some View {
+        let volume = state.flatMap { $0.volumeMax > 0 ? $0 : nil }
+        return
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 PixelIcon("music_note", size: 15, isFilled: true)
@@ -85,12 +109,16 @@ struct NowPlayingCard: View {
             .padding(.vertical, 6)
             .background(ink.chip, in: Capsule())
             Spacer()
-            if !media.isPlaying {
+            // The narrow card has no room for both; its play button says the same.
+            if !media.isPlaying, !isTall || volume == nil {
                 Text("Paused")
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(ink.chip, in: Capsule())
                     .transition(.opacity)
+            }
+            if let volume {
+                PlayerVolume(level: volume.volume, maximum: volume.volumeMax, ink: ink) { player.change(.volume($0)) }
             }
         }
         .font(PixelTypography.labelMedium)
@@ -119,9 +147,10 @@ struct NowPlayingCard: View {
         }
     }
 
-    private func controls(_ media: MediaInfo, _ ink: Ink) -> some View {
-        HStack(spacing: 12) {
+    private func controls(_ media: MediaInfo, _ state: PlayerState?, _ slots: PlayerSlots, _ ink: Ink) -> some View {
+        HStack(spacing: isTall ? 10 : 12) {
             if isTall { Spacer(minLength: 0) }
+            if let state, let left = slots.left { item(left, state, ink) }
             PlayerButton(icon: "skip_previous", label: "Previous", ink: ink, action: onPrevious)
                 .disabled(!media.canPrev)
             Button(action: onPlayPause) {
@@ -143,8 +172,61 @@ struct NowPlayingCard: View {
             .accessibilityLabel(media.isPlaying ? "Pause" : "Play")
             PlayerButton(icon: "skip_next", label: "Next", ink: ink, action: onNext)
                 .disabled(!media.canNext)
+            if let state {
+                if let right = slots.right { item(right, state, ink) }
+                if !isTall, !slots.row.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        line(slots.row, state, ink, hasRoomForLabels: true)
+                        line(slots.row, state, ink, hasRoomForLabels: false)
+                    }
+                    .padding(.leading, 12)
+                }
+            }
             Spacer(minLength: 0)
         }
+    }
+
+    /// Smaller than previous and next, which are used most.
+    private static let itemSize: CGFloat = 38
+
+    private func line(_ items: [PlayerSlots.Item], _ state: PlayerState, _ ink: Ink, hasRoomForLabels: Bool) -> some View {
+        HStack(spacing: 10) {
+            ForEach(items) { item($0, state, ink, hasRoomForLabels: hasRoomForLabels) }
+        }
+    }
+
+    private func item(_ item: PlayerSlots.Item, _ state: PlayerState, _ ink: Ink, hasRoomForLabels: Bool = false) -> some View {
+        PlayerItemButton(item: item, state: state, player: player, ink: ink, size: Self.itemSize, hasRoomForLabels: hasRoomForLabels)
+            .transition(.opacity)
+    }
+
+    private func more(_ items: [PlayerSlots.Item], _ state: PlayerState, _ ink: Ink) -> some View {
+        Menu {
+            ForEach(items) { item in
+                switch item {
+                case .own(let button):
+                    Button(button.label) { player.press(button) }
+                case .speed:
+                    Menu("Speed") { PlayerSpeedChoices(state: state, player: player) }
+                case .back: Button("Back 10 seconds") { player.skip(seconds: -10) }
+                case .forward: Button("Forward 10 seconds") { player.skip(seconds: 10) }
+                // Always beside the big buttons, or first in the line.
+                case .heart, .thumbUp, .thumbDown: EmptyView()
+                }
+            }
+        } label: {
+            PixelIcon("more_horiz", size: 20)
+                .foregroundStyle(ink.text)
+                .frame(width: Self.itemSize, height: Self.itemSize)
+                .background(ink.button, in: Circle())
+                .contentShape(Circle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More")
+        .accessibilityLabel("More")
     }
 
     /// Colours for what lies on the card: white over a picture, the theme's own without one.
@@ -155,6 +237,7 @@ struct NowPlayingCard: View {
         let button: Color
         let buttonHover: Color
         let track: Color
+        let played: Color
 
         init(picture: NowPlayingArtStore.Art?, palette: PixelPalette) {
             if picture != nil {
@@ -164,13 +247,15 @@ struct NowPlayingCard: View {
                 button = .black.opacity(0.46)
                 buttonHover = .black.opacity(0.62)
                 track = .white.opacity(0.36)
+                played = palette.primaryContainer
             } else {
                 text = palette.onSurface
                 muted = palette.onSurfaceVariant
                 chip = palette.surfaceContainerLow
                 button = palette.surfaceContainerLow
                 buttonHover = palette.surfaceContainerHighest
-                track = palette.outlineVariant.opacity(0.6)
+                track = palette.onSurfaceVariant.opacity(0.45)
+                played = palette.primary
             }
         }
     }
@@ -273,30 +358,6 @@ private struct TextFade: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-}
-
-private struct PlayerButton: View {
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var hovering = false
-    let icon: String
-    let label: String
-    let ink: NowPlayingCard.Ink
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            PixelIcon(icon, size: 22, isFilled: true)
-                .foregroundStyle(ink.text)
-                .frame(width: 44, height: 44)
-                .background(hovering && isEnabled ? ink.buttonHover : ink.button, in: Circle())
-        }
-        .buttonStyle(PixelTactileButtonStyle())
-        .opacity(isEnabled ? 1 : 0.4)
-        .onHover { hovering = $0 }
-        .animation(PixelMotion.fastEffects, value: hovering)
-        .help(label)
-        .accessibilityLabel(label)
     }
 }
 

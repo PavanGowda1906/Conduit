@@ -146,7 +146,7 @@ FFI surface:
   `subscribe_usb_presence`, `set_lan_endpoints`, `set_transport_mode`, `transport_mode`, `set_hide_sensitive_apps`, `hide_sensitive_apps`, `subscribe_notifications`,
   `list_notifications`*, `reply_notification`*, `invoke_notification_action`*, `dismiss_notification`*,
   `get_permissions`*, `get_lan_status`*; `subscribe_telemetry`, `get_telemetry`*, `set_mac_theme`*,
-  `clip_set_text`*, `clip_get_text`*, `clip_set_image`*, `clip_get_image`*, `media_control`*, `call_control`*,
+  `clip_set_text`*, `clip_get_text`*, `clip_set_image`*, `clip_get_image`*, `media_control`*, `player_command`*, `player_icon`*, `call_control`*,
   `ring_start`*, `ring_stop`*, `set_clipboard_autosync`, `subscribe_clipboard`; `vfs_list`*, `vfs_stat`*,
   `vfs_mkdir`*, `vfs_rename`*, `vfs_delete`*, `vfs_storage_summary`*, `vfs_download_file`*, `vfs_read_file`*
   (16 MiB cap), `vfs_upload_file`*, `vfs_transfer_history`, `media_query`*, `media_thumbnail`*,
@@ -386,7 +386,7 @@ RPC: request `method:str | body` (stream_id = request id), response `status:u16 
   `-s2c`; ChaCha20-Poly1305, nonce `[0;4] || counter_le` per direction, header as AAD. Every new TCP connection
   needs a new handshake (no session resumption); the pairing secret is long-lived.
 
-### 6.3 RPC methods (51) and push topics (15)
+### 6.3 RPC methods (55) and push topics (16)
 
 - `sys.hello`, `sys.lan`, `sys.permissions`
 - `notif.list`, `notif.reply`, `notif.action`, `notif.dismiss`, `notif.clear`
@@ -398,6 +398,9 @@ RPC: request `method:str | body` (stream_id = request id), response `status:u16 
   older phone apps answer 404 and the Mac falls back to the folder filter)
 - `clip.set_text`, `clip.get_text`, `clip.set_image`, `clip.get_image`, `telemetry.get`, `media.control`,
   `call.control`, `ring.start`, `ring.stop`, `theme.get`, `theme.set`
+- `player.get`, `player.command`, `player.icon`, `player.artwork` (2026-12-24, `CAP_PLAYER`: position, seek, speed, rating, volume,
+  the playing app's own buttons and a picture of up to 1024 px; layout in `conduit-protocol/src/player.rs`; 409 when another
+  app plays by now; older phone apps answer 404 and the Mac keeps previous / play / next)
 - `apps.list`, `apps.icons`, `camera.sensors`, `camera.watch_orientation`, `camera.torch` (2026-12-06: action
   u8 off/on/query -> `available bool | on bool`; `CameraManager.setTorchMode` on the back lens with a flash; 409
   while a camera app holds the lens, 503 without a flash; the phone turns it off when the owning session ends)
@@ -408,7 +411,8 @@ RPC: request `method:str | body` (stream_id = request id), response `status:u16 
 - `adb.bridge.set_enabled`, `adb.bridge.arm`, `adb.bridge.disarm`
 
 Push topics: `notif.added`, `notif.updated`, `notif.removed`, `notif.listener`, `telemetry.battery`,
-`telemetry.media`, `telemetry.call`, `telemetry.ring`, `telemetry.theme`, `camera.orientation`,
+`telemetry.media`, `telemetry.player` (right after it, on a change only), `telemetry.call`, `telemetry.ring`,
+`telemetry.theme`, `camera.orientation`,
 `handoff.screenshot`, `handoff.share`, `media.state`, `adb.bridge.state`. Pushes carry no sequence numbers; each
 feed de-duplicates on its own (notification signatures, clipboard digests).
 

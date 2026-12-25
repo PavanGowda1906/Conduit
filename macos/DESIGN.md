@@ -108,7 +108,10 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
   - The quick controls and the player's buttons are above the nav pill without scrolling, down to the minimum window.
 - **Now Playing (`NowPlayingCard`):**
   - The picture fills the card: sharp at the right (or top), easing into its own soft copy. Text is white over a black fade that lies behind the text block itself, at full strength from the title's first line. Its strength follows the brightest place text may cross (`textLuminance`, `TextScrim`: at least 4.5:1).
-  - Controls the playing app does not offer are dimmed in place, never hidden, so nothing jumps.
+  - Previous and next are dimmed in place when the app does not offer them, so play never jumps. Everything else (`PlayerSlots`) shows only when offered: 10 s back / forward, heart or thumbs, the app's own buttons with the app's own icons in our ink, speed, volume at the top right.
+  - Tall: the app's own two buttons stand around previous / play / next, always as a pair so play stays in the middle; the rest is a second line, and a "more" menu from the seventh on. Wide: one line.
+  - An own button without a usable icon shows its label, or its first letter where space is short.
+  - Clicks show at once and are taken back if the phone does not follow within `2s`.
 - **Ambient background (`AmbientBackground`):**
   - Only while the theme follows Now Playing and something plays. One prepared soft picture per track, cross-faded (`1.2s`) and drifting slowly in Core Animation (8–20 fps). It fades back to the theme when playback pauses or stops, and does not drift while hidden or under Reduce Motion. The theme colour comes from the same picture (`NowPlayingArtStore`), so both change together. When the player appears or goes, the colours wait `0.4s` for the layout to settle. Nothing is blurred live and it adds no `NSVisualEffectView`.
   - Held to a luminance ceiling (dark `0.045`) or floor (light `0.72`) so theme text stays readable, with a fine static grain against banding.
@@ -126,6 +129,8 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
   - `16pt` thick pill track (`primaryContainer` active fill / `surfaceContainerHighest` remaining track), subtle stop dots, vertical pill handle (`6 × 28pt` with gap notch).
 - **Squiggly Media Progress (`PixelSquigglyProgress`):**
   - `Canvas` inside `TimelineView(.animation)`; phase comes from wall-clock time only. On pause the amplitude decays to a flat line, then the timeline pauses. Also paused while the Workspace window is hidden; oscillation freezes under Reduce Motion.
+  - With a known length the wave is the played part, up to the thumb; the rest is a flat line. Under Reduce Motion it still follows the track, once per second. The time text wakes only when its second changes.
+  - The bar, the volume and the speed step with Left / Right. Unmute returns to the last level heard before the mute or the drag, never above the current output's maximum.
 - **Chips & FAB (`PixelFilterChip`, `PixelFAB`):**
   - Stadium filter chips (`36pt` height, checkmark icon on selection, `primaryContainer` when selected, `surfaceContainer` / `surfaceContainerHigh` when resting).
   - `PixelFAB`: `16pt` squircle `primaryContainer` floating button with `onPrimaryContainer` icon & bold label.

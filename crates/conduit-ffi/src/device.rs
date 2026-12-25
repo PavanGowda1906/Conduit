@@ -3,7 +3,10 @@
 
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::device::{CallAction as WireCall, MediaAction as WireMedia};
-use conduit_protocol::{BatteryState, CallState, ChargeSource as WireCharge, MacTheme, MediaState, PhoneTheme, TelemetrySnapshot};
+use conduit_protocol::{
+    BatteryState, CallState, ChargeSource as WireCharge, MacTheme, MediaState, PhoneTheme, PlayerAction, PlayerState,
+    Rating as WireRating, RatingKind as WireRatingKind, TelemetrySnapshot,
+};
 use conduit_protocol::device::CallPhase as WirePhase;
 use conduit_transport::telemetry::{TelemetryEvent, TelemetryFeed};
 use conduit_transport::TransportError;
@@ -68,7 +71,7 @@ pub struct MediaInfo {
     pub is_playing: bool,
     pub can_next: bool,
     pub can_prev: bool,
-    /// JPEG, at most 96 KiB; present after a track change once the artwork was fetched.
+    /// JPEG, at most 512 KiB (96 KiB from an older phone); present after a track change once the artwork was fetched.
     pub artwork_jpeg: Option<Vec<u8>>,
 }
 
@@ -90,6 +93,133 @@ impl From<MediaState> for MediaInfo {
             can_next: m.can_next,
             can_prev: m.can_prev,
             artwork_jpeg: m.artwork_jpeg,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PlayerRatingKind {
+    None,
+    Heart,
+    Thumbs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PlayerRating {
+    None,
+    Up,
+    Down,
+}
+
+impl From<WireRating> for PlayerRating {
+    fn from(r: WireRating) -> Self {
+        match r {
+            WireRating::None => Self::None,
+            WireRating::Up => Self::Up,
+            WireRating::Down => Self::Down,
+        }
+    }
+}
+
+impl From<PlayerRating> for WireRating {
+    fn from(r: PlayerRating) -> Self {
+        match r {
+            PlayerRating::None => Self::None,
+            PlayerRating::Up => Self::Up,
+            PlayerRating::Down => Self::Down,
+        }
+    }
+}
+
+/// A button the playing app adds itself (like, shuffle, repeat, ...).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PlayerButtonInfo {
+    pub id: String,
+    pub label: String,
+    /// For `player_icon`; 0 without one.
+    pub icon: u32,
+}
+
+/// The playing app's own controls. What it does not offer is off, 0 or empty.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PlayerInfo {
+    pub available: bool,
+    pub package: String,
+    /// The position moves on by itself.
+    pub is_advancing: bool,
+    /// At the moment the phone sent this.
+    pub position_ms: i64,
+    /// -1 when unknown, as for a live stream.
+    pub duration_ms: i64,
+    pub speed_milli: u32,
+    pub can_seek: bool,
+    pub can_set_speed: bool,
+    pub rating_kind: PlayerRatingKind,
+    pub rating: PlayerRating,
+    pub volume: u16,
+    /// 0 when the volume cannot be set from here.
+    pub volume_max: u16,
+    pub buttons: Vec<PlayerButtonInfo>,
+}
+
+impl fmt::Debug for PlayerButtonInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlayerButtonInfo").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for PlayerInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlayerInfo").field("available", &self.available).finish_non_exhaustive()
+    }
+}
+
+impl From<PlayerState> for PlayerInfo {
+    fn from(p: PlayerState) -> Self {
+        Self {
+            available: p.available,
+            package: p.package,
+            is_advancing: p.is_advancing,
+            position_ms: p.position_ms,
+            duration_ms: p.duration_ms,
+            speed_milli: p.speed_milli,
+            can_seek: p.can_seek,
+            can_set_speed: p.can_set_speed,
+            rating_kind: match p.rating_kind {
+                WireRatingKind::None => PlayerRatingKind::None,
+                WireRatingKind::Heart => PlayerRatingKind::Heart,
+                WireRatingKind::Thumbs => PlayerRatingKind::Thumbs,
+            },
+            rating: p.rating.into(),
+            volume: p.volume,
+            volume_max: p.volume_max,
+            buttons: p
+                .buttons
+                .into_iter()
+                .map(|b| PlayerButtonInfo { id: b.id, label: b.label, icon: b.icon })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PlayerCommandKind {
+    Seek { position_ms: i64 },
+    /// A `PlayerButtonInfo::id`.
+    Button { id: String },
+    Rate { rating: PlayerRating },
+    Speed { milli: u32 },
+    Volume { level: u16 },
+}
+
+impl From<PlayerCommandKind> for PlayerAction {
+    fn from(c: PlayerCommandKind) -> Self {
+        match c {
+            PlayerCommandKind::Seek { position_ms } => Self::Seek { position_ms },
+            PlayerCommandKind::Button { id } => Self::Button { id },
+            PlayerCommandKind::Rate { rating } => Self::Rate(rating.into()),
+            PlayerCommandKind::Speed { milli } => Self::Speed { milli },
+            PlayerCommandKind::Volume { level } => Self::Volume(level),
         }
     }
 }
@@ -195,6 +325,8 @@ pub enum TelemetryUpdate {
     Snapshot { snapshot: TelemetryInfo },
     Battery { battery: BatteryInfo },
     Media { media: MediaInfo },
+    /// The playing app's own controls. Never arrives from a phone without them.
+    Player { player: PlayerInfo },
     Call { call: CallInfo },
     Ring { is_ringing: bool },
     /// Phone Material You palette (after each sync and on live theme changes).
@@ -209,6 +341,7 @@ impl From<TelemetryEvent> for TelemetryUpdate {
             TelemetryEvent::Snapshot(s) => Self::Snapshot { snapshot: s.into() },
             TelemetryEvent::Battery(b) => Self::Battery { battery: b.into() },
             TelemetryEvent::Media(m) => Self::Media { media: m.into() },
+            TelemetryEvent::Player(p) => Self::Player { player: p.into() },
             TelemetryEvent::Call(c) => Self::Call { call: c.into() },
             TelemetryEvent::Ring { is_ringing } => Self::Ring { is_ringing },
             TelemetryEvent::Theme(t) => Self::Theme { theme: t.into() },
@@ -315,6 +448,18 @@ impl ConduitClient {
             MediaAction::Prev => WireMedia::Prev,
         };
         Ok(self.handle().media_control(a).await?)
+    }
+
+    /// Works the playing app's own controls. `Remote(409)` when another app plays by now.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn player_command(&self, package: String, command: PlayerCommandKind) -> Result<(), ConduitError> {
+        Ok(self.handle().player_command(&package, command.into()).await?)
+    }
+
+    /// The icon of a button the playing app shows right now: a small PNG, white with alpha.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn player_icon(&self, package: String, icon: u32) -> Result<Vec<u8>, ConduitError> {
+        Ok(self.handle().player_icon(&package, icon).await?)
     }
 
     #[uniffi::method(async_runtime = "tokio")]

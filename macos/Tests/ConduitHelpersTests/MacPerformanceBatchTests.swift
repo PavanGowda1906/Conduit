@@ -379,6 +379,7 @@ import Testing
         #expect(!TelemetryRouting.needsAppWideChange(.battery, batteryPresenceChanged: false))
         #expect(TelemetryRouting.needsAppWideChange(.battery, batteryPresenceChanged: true))
         #expect(!TelemetryRouting.needsAppWideChange(.media, batteryPresenceChanged: false))
+        #expect(!TelemetryRouting.needsAppWideChange(.player, batteryPresenceChanged: false))
         for kind in [TelemetryRouting.Kind.snapshot, .call, .ring, .theme, .offline] {
             #expect(TelemetryRouting.needsAppWideChange(kind, batteryPresenceChanged: false))
         }

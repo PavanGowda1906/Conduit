@@ -87,6 +87,11 @@ public struct PixelIcon: View {
         "music_note": "\u{e405}",
         "skip_previous": "\u{e045}",
         "skip_next": "\u{e044}",
+        "replay_10": "\u{e059}",
+        "forward_10": "\u{e056}",
+        "favorite": "\u{e87e}",
+        "thumb_up": "\u{f577}",
+        "thumb_down": "\u{f578}",
         "play_arrow": "\u{e037}",
         "pause": "\u{e034}",
         "call": "\u{f0d4}",
@@ -249,6 +254,11 @@ public struct PixelIcon: View {
         case "music_note", "audiotrack": return "music.note"
         case "skip_previous": return "backward.fill"
         case "skip_next": return "forward.fill"
+        case "replay_10": return "gobackward.10"
+        case "forward_10": return "goforward.10"
+        case "favorite": return filled ? "heart.fill" : "heart"
+        case "thumb_up": return filled ? "hand.thumbsup.fill" : "hand.thumbsup"
+        case "thumb_down": return filled ? "hand.thumbsdown.fill" : "hand.thumbsdown"
         case "play_arrow": return "play.fill"
         case "pause": return "pause.fill"
         case "call", "phone_in_talk": return "phone.fill"

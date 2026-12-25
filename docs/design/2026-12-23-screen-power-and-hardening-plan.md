@@ -1,6 +1,6 @@
 # Screen power, reliability and UX polish: phased plan (2026-12-23)
 
-Status: **approved 2026-12-23. Phase 0 done (1a). Phase 1 done and verified live (1b, 1c). Phase 2 done and verified live (1d). Phase 3a and the Mac part of 3a-2 built, reviewed twice, all gates green; not yet tried live by the user. Phase 3b planned, waiting for the user.**
+Status: **approved 2026-12-23. Phase 0 done (1a). Phase 1 done and verified live (1b, 1c). Phase 2 done and verified live (1d). Phase 3a and the Mac part of 3a-2 done, committed and running on the user's Mac since 2026-12-24. The second slice of 3a-2 (the player's own controls) is being built. Phase 3b planned, waiting for the user.**
 
 Goal: while mirroring, a double-tap (on the phone) or double-click (on the mirror) on the home screen turns off
 only the phone's panel. The phone stays unlocked and the mirror stays live. The screen toggle works in both
@@ -243,28 +243,16 @@ the sharper picture, position and the new controls; it needs a new phone app, so
   default) and larger; the quick controls must be visible without scrolling at the default size.
 - **Now Playing card.** The picture fills the whole card: the sharp picture, a soft enlarged copy of it wherever its shape does not
   reach, and a dark fade under the text. A new track cross-fades. Without a picture the card uses the theme colours, never a blank box.
-- **Sharper pictures.** The phone sends at most 256 px and 96 KiB today, too little for a card about 1060 pt wide. First measure
-  what the apps hand over, then choose the new cap from that. The larger picture is fetched once per track, never pushed.
-- **More controls**: seek bar with times, back / forward 10 s, like, speed, the app's own extra buttons, and phone volume. Extras show
-  only when the playing app offers them; Previous / Next dim in place, so the play button never jumps. Seen on the V2437 (2026-12-24):
-  the YouTube app offers play, pause, next, seek and a thumbs rating (`getRatingType()` 2), and no previous or speed. Android's own
-  `TransportControls` has no shuffle or repeat, so those appear only as an app's own extra button. Volume goes through
-  `MediaController.setVolumeTo` over the tunnel, not adb. Other apps are not checked yet.
-- **New `media.control` codes** (seek with a position, rating, speed, extra button, volume) are sent only to a phone that has sent the
-  new fields; an older phone app would refuse them. PC Mode's Quick Settings keeps its controls for now and gains the sharper picture.
-- **Wire format.** `telemetry.media` pushes may grow at the end (`MediaState::decode` is lenient there). The `Telemetry` snapshot may
-  not: `CallState` follows the media state in it. So position, duration, speed, offered actions, rating and extra buttons go at the
-  end of the push and into a new method for the full state and the larger picture. An old phone app answers 404 and the Mac
-  shows today's controls. Needs the new phone app installed over the old one (pairing is kept).
-- **Position without traffic.** The phone sends position, speed and its age on a change only; the Mac counts on from there itself.
+- **Sharper pictures and more controls** need a new phone app: see "second slice" below. Seen on the V2437 (2026-12-24): the YouTube
+  app offers play, pause, next, seek and a thumbs rating (`getRatingType()` 2), and no previous or speed. Android's own
+  `TransportControls` has no shuffle or repeat, so those appear only as an app's own extra button.
 - **Ambient background.** Only while the theme follows Now Playing. The picture is shrunk and blurred once per track, then drawn behind
   every section and the Settings window, with a slow cross-fade between tracks. Cards become slightly see-through tints, not glass; this
   amends principles 2 and 3 of `macos/DESIGN.md` for this one theme setting. The light theme gets a light version. It
   changes per song or video, not with every video frame as on YouTube: the phone hands over a still picture only.
   With Reduce Motion there is no drift; a hidden window draws nothing; paused or stopped fades back to the chosen theme.
 - **Privacy.** Titles and pictures stay in memory, as today: never logged, never written to disk.
-- First failing tests: which controls show for which offered actions; position counting through play, pause, seek and speed; old phone
-  app with new Mac, and new phone app with old Mac; picture placement for square and wide pictures in both card shapes; text contrast of
+- First failing tests: picture placement for square and wide pictures in both card shapes; text contrast of
   at least 4.5:1 over white, black and busy pictures in light and dark; ambient off when the theme does not follow Now Playing.
 
 **Exit:** tests above; live with YouTube and one music app; Release-build CPU and memory with Home open while playing and while paused,
@@ -275,27 +263,31 @@ compared with today's build.
 Read from the V2437 while a song played (SimpMusic, a Media3 app): seeking, speed and four *extra buttons* of the app's own (Like, Shuffle,
 Repeat, Radio), each with a name and an icon; `getRatingType()` 0, so Like is an extra button there and a rating on YouTube.
 
-- **A record of its own instead of a longer `telemetry.media`.** `PlayerState` travels as a new push `telemetry.player`, sent right after
-  `telemetry.media`, and as the answer to `player.get` after a connect. Older Macs skip an unknown topic; an older phone app answers
-  `player.get` with 404 and the Mac shows today's card. `telemetry.get`, `telemetry.media` and `media.control` stay byte for byte.
-- **`PlayerState`**: available | package | playing | position ms | duration ms (-1 unknown) | speed (thousandths) | flags (seek, rewind,
-  fast-forward, speed, rating) | rating kind (none, heart, thumbs) | rating (none, up, down) | volume, volume max (0: cannot be set) |
-  artwork id u32 (0: none) | up to 6 extra buttons {id, label, icon id}. Position is worked out at the moment of sending.
-- **`player.command`** {package, code, argument}: seek to ms, extra button by id, rating, speed, volume, rewind, fast-forward. The phone
-  refuses it (409) when another app plays by now, so a late click never lands in the wrong app, and refuses an id the app does not offer.
-- **`player.icon`** {package, icon id} -> a small one-colour PNG (alpha only, 72 px, at most 8 KiB), only for buttons the playing app shows
-  right now. The Mac tints it like its own icons and keeps it in memory by (package, id). So a liked song shows the app's own filled heart.
-- **`player.artwork`** {longest side} -> artwork id | JPEG (at most 1024 px and 512 KiB). The Rust feed fetches it when the artwork id changes
-  and puts it where the 256 px picture goes today. This also covers a picture that arrives after its title. No file, URL or network access:
-  only the bitmap the app itself handed to Android.
-- **Traffic.** A push goes out on a change only: another state, or a position more than 1.5 s away from where it should be by now. No ticking.
-- **Mac.** The bar shows the played part as the wave and the rest as a line, with both times; drag or click to seek, arrow keys +/-10 s for VoiceOver
-  users. Beside previous / play / next: back 10 s, forward 10 s; then the app's own buttons (or heart / thumbs); volume at the far end; speed as a
-  small menu beside the app's name. Whatever the app does not offer is not shown. A click shows at once and is corrected by the next push.
+- **A record of its own.** `PlayerState` travels as a new push `telemetry.player`, right after `telemetry.media`, and as the answer to
+  `player.get`. `telemetry.get`, `telemetry.media` and `media.control` stay byte for byte, so old and new apps mix freely. The phone
+  says it can with `CAP_PLAYER` in its hello. The Mac's feed can start before the hello's answer is in, so until then it simply asks;
+  an older phone app answers 404 and the Mac shows the plain card. The byte layout is in the header of `conduit-protocol/src/player.rs`.
+- **What it holds**: whether the position moves on, position, duration, speed, can seek, can set speed, rating kind and rating, volume
+  and its maximum, a number for the picture, and up to 6 of the app's own buttons {id, label, icon number}.
+- **Rating** goes by `getRatingType()` alone: SimpMusic sets the "can rate" bit with type 0. **10 s back / forward** is a seek from the
+  Mac, not rewind / fast-forward, which every app treats differently.
+- **`player.command`**: seek, own button, rating, speed, volume. Refused (409) when another app plays by now, so a late click never lands
+  in the wrong app. A button's id is looked up in the app's live list at the click.
+- **`player.icon`**: a small white PNG with alpha, only for buttons shown right now. The Mac tints it and keeps it in memory. When an app has
+  no usable icon, the button shows its label, or its first letter where space is short.
+- **`player.artwork`**: at most 1024 px and 512 KiB, with the number it belongs to. The Rust feed fetches it once per number (an album's next
+  song usually has the same one) and never asks for the small picture again. It does so beside the updates, which never wait for a
+  picture, and tries again after a failure. Only the bitmap the app handed to Android: no file, URL or network access.
+- **Traffic.** A push goes out on a change only: another state, or a position more than 1.5 s from where it should be by now. No ticking.
+- **Mac.** Played part as the wave, the rest as a line, with the times; drag or click to seek; VoiceOver steps 10 s. The tall card puts
+  the app's own two buttons around previous / play / next, as the phone's card does, and the rest in a second line. The wide card has one
+  line. Volume sits at the top right. What an app does not offer is not shown. PC Mode's Quick Settings keeps its three buttons for now.
+- **Clicks show at once** and are taken back when the phone refuses, or when it has not followed after 2 s.
 - **Privacy.** Labels, titles and pictures stay in memory; `Debug` / `toString` stay redacted; nothing is logged.
-- First failing tests: golden bytes shared by Rust and Kotlin; truncated and oversized records; the push gate (no push while only time
-  passes, one after a seek); a command for another app is refused; the feed fetches the big picture once per id and falls back to today's
-  behaviour on 404; the Mac's clock (position while playing, paused, at double speed, never past the end), and time labels.
+- Checked before the phone app is installed: golden bytes shared by Rust and Kotlin (made by hand, by neither encoder); the feed against
+  a phone with and without `player.*`; the clock, the time text, the take-back rules and the button places in Swift; real clicks and
+  drags in the picture harness. **Still to measure on the V2437:** the real size of the pictures, whether other apps' icons load, whether
+  setting the volume works on OriginOS, and which buttons SimpMusic and YouTube show.
 
 **3b. Connection** (diagnosed read-only on 2026-12-24, each finding re-checked by a second reviewer; nothing built)
 
@@ -351,6 +343,9 @@ steps 1, 3 and parts of 5.
 Visual design stays as it is; this is about behaviour. Every action gives feedback, every error says what to do,
 no dead or lying controls, one shortcut per action whichever window is in front (today the screen toggle has two
 separate bindings), and keyboard focus and window placement that persist.
+
+Known already: with macOS's own "Keyboard navigation" setting off, no menu in the app opens by keyboard (Files, Apps, the player's
+"more" menu); it needs one shared way for all of them.
 
 Each round: walk every screen on the real devices, list the issues, the user ranks them, fix test-first, repeat until
 the user is satisfied.

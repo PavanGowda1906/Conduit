@@ -159,6 +159,9 @@ class DeviceException(val status: Int, message: String, val body: ByteArray = By
 sealed class TelemetryPush(val topic: String) {
     class Battery(val state: BatteryState) : TelemetryPush(DeviceCodec.TOPIC_BATTERY)
     class Media(val state: MediaState) : TelemetryPush(DeviceCodec.TOPIC_MEDIA)
+
+    /** Right after [Media], on a change only ([PlaybackPushes]). */
+    class Player(val state: PlayerState) : TelemetryPush(PlayerCodec.TOPIC_PLAYER)
     class Call(val state: CallState) : TelemetryPush(DeviceCodec.TOPIC_CALL)
     class Ring(val isRinging: Boolean) : TelemetryPush(DeviceCodec.TOPIC_RING)
     class Theme(val theme: PhoneTheme) : TelemetryPush(DeviceCodec.TOPIC_THEME)
@@ -279,6 +282,7 @@ object DeviceCodec {
     fun encodePush(p: TelemetryPush): ByteArray = when (p) {
         is TelemetryPush.Battery -> encodeBattery(p.state)
         is TelemetryPush.Media -> encodeMedia(p.state.withoutArtwork())
+        is TelemetryPush.Player -> PlayerCodec.encodeState(p.state)
         is TelemetryPush.Call -> encodeCall(p.state)
         is TelemetryPush.Ring -> byteArrayOf(if (p.isRinging) 1 else 0)
         is TelemetryPush.Theme -> encodeTheme(p.theme)

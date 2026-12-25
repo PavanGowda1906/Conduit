@@ -376,6 +376,9 @@ object Rpc {
     /** Types into the focused text field: `media.key`, `media.text`, `media.edit` (Android 13+). */
     const val CAP_KEYBOARD = 1 shl 3
 
+    /** Serves `player.*` and pushes `telemetry.player`: the playing app's own controls. */
+    const val CAP_PLAYER = 1 shl 4
+
     /**
      * Hello with the explicit capability tail (`capabilities u32 | AdbBridgeStatus`), so the Mac
      * never infers support from the version string. Matches Rust `HelloInfo` with `features`.
