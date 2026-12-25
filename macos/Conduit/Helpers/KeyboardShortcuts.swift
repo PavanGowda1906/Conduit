@@ -271,6 +271,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     case mirrorScreenOff = "mirror.screenOff"
     case mirrorScreenshot = "mirror.screenshot"
     case mirrorRotate = "mirror.rotate"
+    case mirrorGameMode = "mirror.gameMode"
     case mirrorStop = "mirror.stop"
 
     // PC Mode: the original twelve ⌃⌥ shortcuts first, in their old order.
@@ -306,7 +307,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
              .toggleDoNotDisturb, .cycleRinger, .toggleLocation:
             return .appActions
         case .mirrorBack, .mirrorHome, .mirrorRecents, .mirrorVolumeUp, .mirrorVolumeDown, .mirrorScreenOff,
-             .mirrorScreenshot, .mirrorRotate, .mirrorStop:
+             .mirrorScreenshot, .mirrorRotate, .mirrorGameMode, .mirrorStop:
             return .mirrorMode
         case .pcSnapLeft, .pcSnapRight, .pcMonocle, .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5,
              .pcFocusNext, .pcFocusPrevious, .pcCloseWindow, .pcToggleAppDrawer, .pcMinimizeWindow, .pcBack,
@@ -350,6 +351,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .mirrorScreenOff: return "Toggle Phone Screen Off"
         case .mirrorScreenshot: return "Screenshot to Clipboard"
         case .mirrorRotate: return "Rotate Mirror View"
+        case .mirrorGameMode: return "Toggle Game Mode"
         case .mirrorStop: return "Stop Mirroring"
         case .pcSnapLeft: return "Snap Window Left"
         case .pcSnapRight: return "Snap Window Right"
@@ -406,6 +408,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .mirrorVolumeUp: return "volume_up"
         case .mirrorVolumeDown: return "volume_down"
         case .mirrorRotate: return "screen_rotation"
+        case .mirrorGameMode: return "sports_esports"
         case .mirrorStop, .pcStop: return "stop_circle"
         case .pcSnapLeft: return "chevron_left"
         case .pcSnapRight: return "chevron_right"
@@ -438,6 +441,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .toggleClipboardSync: return ["copy", "paste"]
         case .mirrorRecents, .pcOverview: return ["app switch", "recent apps"]
         case .mirrorRotate: return ["orientation"]
+        case .mirrorGameMode: return ["games", "mouse", "pointer", "keyboard"]
         case .toggleDoNotDisturb: return ["dnd", "quick settings"]
         case .toggleWifi, .toggleMobileData, .toggleBluetooth, .cycleRinger, .toggleLocation:
             return ["quick settings"]
@@ -512,6 +516,7 @@ public enum ShortcutDefaults {
         .mirrorBack: KeyCombo(KeyCode.b, ctrlOpt),
         .mirrorHome: KeyCombo(KeyCode.h, ctrlOpt),
         .mirrorRecents: KeyCombo(KeyCode.r, ctrlOpt),
+        .mirrorGameMode: KeyCombo(KeyCode.g, ctrlOpt),
         .mirrorStop: KeyCombo(KeyCode.q, ctrlOpt),
         // PC Mode: the original twelve.
         .pcSnapLeft: KeyCombo(KeyCode.leftArrow, ctrlOpt),

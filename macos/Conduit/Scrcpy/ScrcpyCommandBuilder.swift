@@ -22,6 +22,7 @@ public enum ScrcpyCommandBuilder {
         if let tuning = config.wifiTuning {
             try appendWifiTuning(tuning, mode: config.mode, to: &args)
         }
+        try appendInput(config, to: &args)
         if let name = config.videoEncoder, config.mode != .sound { try useSoftwareEncoder(name, limits: config.softwareLimits, in: &args) }
         if let title = config.windowTitle.map(sanitizedTitle), !title.isEmpty {
             args.append("--window-title=\(title)")

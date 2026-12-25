@@ -140,6 +140,7 @@ struct MirrorCameraView: View {
                              : "\(env.streamRoute == .bridgeScrcpy ? "Encrypted Wi-Fi scrcpy" : "USB scrcpy") · pinned \(env.scrcpy.screenOptions.renderDriver.rawValue.capitalized) renderer")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
+                        if running, !wireless { StreamNumbersLine(meter: env.streamMeter, key: .screen) }
                     }
 
                     Spacer()
@@ -280,6 +281,7 @@ struct MirrorCameraView: View {
                     switchRow("Turn Screen Off", subtitle: "Phone screen dark while mirroring; it stays unlocked. Applies now if a mirror runs", position: .middle, isOn: screenOffBinding)
                     switchRow("Always on Top", subtitle: "Float mirror window above other apps", position: .middle, isOn: screenToggle(\.alwaysOnTop))
                     switchRow("Borderless Window", subtitle: "Hide window title bar chrome", position: .middle, isOn: screenToggle(\.borderless))
+                    GameModeRow(gameMode: env.gameMode, options: env.scrcpy.screenOptions)
                     switchRow("Flex Display", subtitle: "Resizable virtual display mirror", position: .last, isOn: screenToggle(\.flexDisplay))
                 }
                 }
@@ -323,6 +325,7 @@ struct MirrorCameraView: View {
                         Text(pc.statusLine ?? "Desktop-sized virtual display with freeform app windows")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
+                        if pc.display != nil { StreamNumbersLine(meter: env.streamMeter, key: .desktop) }
                     }
                     Spacer()
 

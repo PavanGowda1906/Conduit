@@ -19,6 +19,9 @@ final class AppEnvironment: ObservableObject {
     let wirelessScrcpy: WirelessScrcpyController
     let telemetry: TelemetryStore
     let scrcpy: ScrcpySessionManager
+    /// Neither is forwarded into `objectWillChange`: their rows and lines observe them.
+    let gameMode: GameModeController
+    let streamMeter: StreamMeterController
     /// Turns the phone's panel off / on during a running Mirror (scrcpy's own display power).
     /// Set by AppDelegate; false when no patched mirror runs.
     var setMirrorPanel: ((_ off: Bool) -> Bool)?
@@ -96,6 +99,9 @@ final class AppEnvironment: ObservableObject {
         self.wirelessScrcpy = wirelessScrcpy
         self.telemetry = telemetry
         self.scrcpy = scrcpy
+        gameMode = GameModeController(scrcpy: scrcpy)
+        streamMeter = StreamMeterController(scrcpy: scrcpy)
+        gameMode.phoneSdk = { [weak tunnel] in tunnel?.peer.map { Int($0.sdkInt) } }
         self.pcMode = pcMode
         self.appWindows = appWindows
         self.camera = camera

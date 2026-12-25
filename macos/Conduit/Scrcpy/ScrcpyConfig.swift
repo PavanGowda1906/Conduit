@@ -501,6 +501,14 @@ public struct ScrcpyConfig: Equatable, Sendable {
     public var wifiTuning: ScrcpyWifiTuning?
     /// Android's own H.264 encoder, for a phone whose video chip does not work; `nil`: the phone's choice.
     public var videoEncoder: String?
+    /// Game Mode and controllers (`ScrcpyInput.wanted`).
+    public var input = ScrcpyInput()
+    /// Where the Mirror's window opens; `nil`: scrcpy's choice.
+    public var place: ScrcpyWindowPlace?
+    /// How far the Mirror's view is turned, clockwise.
+    public var quarterTurns = 0
+    /// scrcpy counts the pictures it shows and says so every second.
+    public var reportsFrames = false
 
     /// What an encoder on the processor is asked for at most. Measured on a Galaxy J6 (2026-12-25) while
     /// the picture moves: 1280 px at 30 gives 16-20 fps, 1024 px at 60 gives 28-30. A desktop or an app

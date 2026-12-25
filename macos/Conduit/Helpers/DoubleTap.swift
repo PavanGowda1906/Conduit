@@ -314,6 +314,10 @@ public enum ScrcpyNotice: Equatable, Sendable {
     case encoderFailed
     /// The phone does not have the encoder it was asked for, as after a system update.
     case encoderMissing
+    /// The phone does not let adb create mouse, keyboard or controller devices, which ends the session.
+    case devicesRefused
+    /// Pictures shown in the last second (`--print-fps`).
+    case frames(Int)
 
     /// Also found in the client binary, to tell a client that reports double-clicks.
     public static let doubleClickMarker = "Conduit: double click"
@@ -323,6 +327,8 @@ public enum ScrcpyNotice: Equatable, Sendable {
         if line.hasPrefix("[server] ERROR: Capture/encoding error") { return .encoderFailed }
         if ["encoder '", "encoder type for "].contains(where: { line.hasPrefix("[server] ERROR: Video " + $0) })
             || line.hasPrefix("[server] ERROR: Could not create video encoder") { return .encoderMissing }
+        if line.hasPrefix("java.io.IOException: android.system.ErrnoException: open failed: ") { return .devicesRefused }
+        if let frames = FrameLine.parse(line) { return .frames(frames) }
         return PanelPowerLog.parse(line: line).map { .panel(on: $0) }
     }
 }

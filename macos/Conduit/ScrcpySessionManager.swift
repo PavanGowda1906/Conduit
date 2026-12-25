@@ -176,6 +176,15 @@ final class ScrcpySessionManager {
     /// The session starts again with Android's own video encoder: its virtual display is gone and
     /// the next one is reported like the first.
     var onRestart: ((ScrcpySessionKey) -> Void)?
+    /// Game Mode and controllers for a window that starts (`GameModeController`).
+    var inputFor: (ScrcpyMode) -> ScrcpyInput = { _ in ScrcpyInput() }
+    /// A window opened with these.
+    var onStarted: ((ScrcpySessionKey, ScrcpyInput) -> Void)?
+    /// The phone allowed none of these devices. The window starts again without them if `inputFor` then says so.
+    var onDevicesRefused: ((ScrcpySessionKey, ScrcpyInput) -> Void)?
+    /// Whether a Mirror or PC Mode that starts counts its pictures, and the count of each second (`StreamMeterController`).
+    var reportsFrames: () -> Bool = { false }
+    var onFrames: ((ScrcpySessionKey, Int) -> Void)?
     private static let log = Logger(subsystem: "com.conduit.mac", category: "scrcpy")
     /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
     /// report their own failures in the Apps tab (`AppWindowController`), the sound on Home.
@@ -204,6 +213,9 @@ final class ScrcpySessionManager {
         var startedAt = ProcessInfo.processInfo.systemUptime
         var encoderFailures = 0
         var usesSoftwareEncoder = false
+        var input = ScrcpyInput()
+        /// How far the view was turned, clockwise.
+        var quarterTurns = 0
     }
 
     /// How a session stopped by `stopAndWait` ended.
@@ -391,6 +403,7 @@ final class ScrcpySessionManager {
         let signal = plan.direction == .clockwise ? SIGUSR1 : SIGUSR2
         let proc = session.process
         guard kill(proc.pid, signal) == 0 else { return false }
+        sessions[key]?.quarterTurns += steps
         guard plan.count > 1 else { return true }
         // F-35 (sender): identical pending signals coalesce, so later steps are spaced out
         // (an awaited sleep, never blocking the main actor), and stop if scrcpy is gone.
@@ -421,6 +434,9 @@ final class ScrcpySessionManager {
         if config.videoEncoder == nil, key != .sound, let phone = SessionSecretStore.roster.inUse?.peerId {
             config.videoEncoder = Self.encoderMemory.name(for: phone, at: Date())
         }
+        config.input = inputFor(config.mode)
+        // Only the bundled client is known to have the options and to go with a terminal.
+        config.reportsFrames = (key == .screen || key == .desktop) && supportsRuntimeRotation && reportsFrames()
         guard sessions[key] == nil, launching[key] == nil else { throw LaunchError.alreadyRunning }
         let overBridge = config.serial.map(WirelessScrcpy.isBridgeSerial) ?? false
         // Every stream plays all of the phone's sound: a second one would be heard as an echo. Over the
@@ -459,7 +475,7 @@ final class ScrcpySessionManager {
         let env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
         let proc: ScrcpyProcess
         do {
-            proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, onDisplay: { [weak self] p, info in
+            proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, linesAtOnce: config.reportsFrames, onDisplay: { [weak self] p, info in
                 Task { @MainActor in self?.displayReported(key, p, info) }
             }, onNotice: { [weak self] p, notice in
                 // The main queue keeps the server's order; separate tasks would not promise it.
@@ -471,6 +487,8 @@ final class ScrcpySessionManager {
                         case .doubleClick: self.onDoubleClick?(key)
                         case .encoderFailed: self.encoderFailed(key, p)
                         case .encoderMissing: if s.usesSoftwareEncoder { Self.forgetSoftwareEncoder() }
+                        case .devicesRefused: self.devicesRefused(key, s)
+                        case .frames(let count): self.onFrames?(key, count)
                         }
                     }
                 }
@@ -489,7 +507,8 @@ final class ScrcpySessionManager {
         let recording = config.recordPath != nil
         sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge,
                                 forwardsPhoneSound: config.forwardsPhoneSound, leavesSoundToStream: leavesSoundToStream,
-                                requested: requested, onDisplay: onDisplay, usesSoftwareEncoder: config.videoEncoder != nil)
+                                requested: requested, onDisplay: onDisplay, usesSoftwareEncoder: config.videoEncoder != nil,
+                                input: config.input, quarterTurns: config.quarterTurns)
         // F-56: scrcpy may have exited before this registration; its exit callback then found no
         // session and did nothing, which left a zombie entry. Settle it now.
         if proc.exit.exitStatus != nil {
@@ -503,6 +522,7 @@ final class ScrcpySessionManager {
         if cancelled {
             if recording { finalizeInBackground(proc) } else { proc.process.terminate() }
         } else if key != .sound {
+            onStarted?(key, config.input)
             let pid = proc.pid
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(350))
@@ -527,6 +547,65 @@ final class ScrcpySessionManager {
             guard !Task.isCancelled else { return }
             _ = await ProcessRunner.run(adbPath, ["-s", serial, "shell", LeftoverServerFiles.sweep], options: .init(timeout: 10))
         }
+    }
+
+    // MARK: The same window again
+
+    /// What a running session was asked for, and how its view is turned by now; nil while it starts or stops.
+    func requested(for key: ScrcpySessionKey) -> ScrcpyConfig? {
+        guard launching[key] == nil, let s = sessions[key], !s.stopping else { return nil }
+        var config = s.requested
+        config.quarterTurns = s.quarterTurns
+        return config
+    }
+
+    /// Whether a running session comes over the Wi-Fi bridge; nil when there is none.
+    func isOverBridge(_ key: ScrcpySessionKey) -> Bool? {
+        guard let s = sessions[key], !s.stopping else { return nil }
+        return s.overBridge
+    }
+
+    /// Closes a window and opens it again with other settings. The key stays taken, so for everyone else it
+    /// never closed; a display made for it does end, with the apps on it. False when nothing runs under the
+    /// key, it was stopped meanwhile, or the start failed (reported like a session that ended by itself).
+    @discardableResult
+    func restart(_ key: ScrcpySessionKey, _ change: (inout ScrcpyConfig) -> Void) async -> Bool {
+        guard var config = requested(for: key), var s = sessions[key] else { return false }
+        change(&config)
+        s.stopping = true
+        sessions[key] = s
+        launching[key] = false
+        if s.overBridge { launchingOverBridge.insert(key) }
+        if s.forwardsPhoneSound { launchingWithSound.insert(key) }
+        if s.leavesSoundToStream { launchingBesideStream.insert(key) }
+        onRestart?(key)
+        onChange?()
+        _ = await Self.end(s.process, recording: s.isRecording, timeout: .seconds(2))
+        // scrcpy's cleanup on the phone lights the panel: a new session's "off" has to come after it.
+        try? await Task.sleep(for: Self.settleDelay)
+        if sessions[key]?.process === s.process { sessions[key] = nil }
+        launchingOverBridge.remove(key)
+        launchingWithSound.remove(key)
+        launchingBesideStream.remove(key)
+        guard launching.removeValue(forKey: key) == false else {
+            onChange?()
+            return false
+        }
+        do {
+            try await start(key, config: config, onDisplay: s.onDisplay)
+            return isRunning(key)
+        } catch {
+            giveUp(key, error.localizedDescription)
+            return false
+        }
+    }
+
+    /// scrcpy ends when the phone refuses one: the window is worth more.
+    private func devicesRefused(_ key: ScrcpySessionKey, _ s: Session) {
+        guard s.input != ScrcpyInput(), !s.isRecording else { return }
+        onDevicesRefused?(key, s.input)
+        guard inputFor(s.requested.mode) == ScrcpyInput() else { return }
+        Task { await restart(key) { _ in } }
     }
 
     // MARK: A phone whose video chip does not work
@@ -720,6 +799,9 @@ final class ScrcpySessionManager {
         // SDL3 leaves unbundled processes at NSApplicationActivationPolicyProhibited when
         // SDL_MAC_BACKGROUND_APP=1, which hides scrcpy windows behind other apps and blocks focus.
         env.removeValue(forKey: "SDL_MAC_BACKGROUND_APP")
+        // scrcpy asks for controller input in the background too: every open window would pass on the same
+        // buttons, to a different display each. SDL prefers this, so only the front window does.
+        env["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "0"
         if let adbPath { env["ADB"] = adbPath }
         if let serverPath { env["SCRCPY_SERVER_PATH"] = serverPath }
         // The bundled client has no install prefix, so without this it looks for its window icons
@@ -738,6 +820,7 @@ final class ScrcpySessionManager {
         path: String,
         arguments: [String],
         environment: [String: String],
+        linesAtOnce: Bool,
         onDisplay: @escaping @Sendable (ScrcpyProcess, VirtualDisplayInfo) -> Void,
         onNotice: @escaping @Sendable (ScrcpyProcess, ScrcpyNotice) -> Void,
         onExit: @escaping @Sendable (ScrcpyProcess) -> Void
@@ -749,18 +832,25 @@ final class ScrcpySessionManager {
             p.environment = environment
             p.standardInput = FileHandle.nullDevice
             // The server's `New display ... (id=N)` line arrives on stdout; it is scanned and dropped.
-            let outPipe = Pipe()
-            p.standardOutput = outPipe
+            // The frame count has to come every second (`LineTerminal`).
+            let terminal = linesAtOnce ? LineTerminal() : nil
+            let outPipe = terminal == nil ? Pipe() : nil
+            p.standardOutput = terminal?.childEnd ?? outPipe
             let errPipe = Pipe()
             p.standardError = errPipe
             let handle = ScrcpyProcess(process: p)
-            outPipe.fileHandleForReading.readabilityHandler = { [watcher = handle.displayWatcher] fh in
+            let readOutput: @Sendable (Data) -> Void = { [watcher = handle.displayWatcher] chunk in
+                handle.noticeWatcher.feed(chunk, stream: 1).forEach { onNotice(handle, $0) }
+                if let info = watcher.feed(chunk, stream: 1) { onDisplay(handle, info) }
+            }
+            terminal?.read(readOutput)
+            defer { terminal?.childStarted() }
+            outPipe?.fileHandleForReading.readabilityHandler = { fh in
                 let chunk = fh.availableData
                 if chunk.isEmpty {
                     fh.readabilityHandler = nil
                 } else {
-                    handle.noticeWatcher.feed(chunk, stream: 1).forEach { onNotice(handle, $0) }
-                    if let info = watcher.feed(chunk, stream: 1) { onDisplay(handle, info) }
+                    readOutput(chunk)
                 }
             }
             errPipe.fileHandleForReading.readabilityHandler = { [tail = handle.stderrTail, watcher = handle.displayWatcher] fh in
@@ -781,7 +871,7 @@ final class ScrcpySessionManager {
                 try p.run()
             } catch {
                 p.terminationHandler = nil
-                outPipe.fileHandleForReading.readabilityHandler = nil
+                outPipe?.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
                 throw LaunchError.spawnFailed(error.localizedDescription)
             }

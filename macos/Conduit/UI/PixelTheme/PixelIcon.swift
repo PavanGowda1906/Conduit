@@ -169,6 +169,7 @@ public struct PixelIcon: View {
         "left_panel_open": "\u{f716}",
         "left_panel_close": "\u{f717}",
         "speed": "\u{e9e4}",
+        "sports_esports": "\u{ea28}",
         "videocam": "\u{e04b}",
         "zoom_in": "\u{e8ff}",
         "aspect_ratio": "\u{e85b}",
@@ -327,6 +328,7 @@ public struct PixelIcon: View {
         case "auto_awesome": return "sparkles"
         case "dock_to_left", "side_navigation", "left_panel_open", "left_panel_close": return "sidebar.left"
         case "speed": return "gauge.medium"
+        case "sports_esports": return "gamecontroller"
         case "videocam": return "video.fill"
         case "zoom_in": return "plus.magnifyingglass"
         case "aspect_ratio": return "aspectratio"

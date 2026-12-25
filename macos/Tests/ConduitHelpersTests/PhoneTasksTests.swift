@@ -241,5 +241,7 @@ enum Fixture {
         """
         #expect(ScrcpyLog.summary(of: unplugged) == "WARN: Device disconnected")
         #expect(!ScrcpyLog.isNoise("ERROR: Could not load the video codec"))
+        // Conduit's own doing: a controller works in the front window only.
+        #expect(ScrcpyLog.isNoise("WARN: Could not allow joystick background events"))
     }
 }

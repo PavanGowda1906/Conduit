@@ -96,6 +96,7 @@ import Testing
         #expect(ShortcutDefaults.combo(for: .mirrorHome)?.displayString == "⌃⌥H")
         #expect(ShortcutDefaults.combo(for: .mirrorRecents)?.displayString == "⌃⌥R")
         #expect(ShortcutDefaults.combo(for: .mirrorStop)?.displayString == "⌃⌥Q")
+        #expect(ShortcutDefaults.combo(for: .mirrorGameMode)?.displayString == "⌃⌥G")
         for action in [ShortcutAction.mirrorVolumeUp, .mirrorVolumeDown, .mirrorScreenOff, .mirrorScreenshot, .mirrorRotate] {
             #expect(ShortcutDefaults.combo(for: action) == nil)
         }
@@ -114,7 +115,7 @@ import Testing
         }
         #expect(Set(ShortcutAction.allCases.map(\.rawValue)).count == ShortcutAction.allCases.count)
         #expect(ShortcutAction.actions(in: .appActions).contains(.cycleRinger))
-        #expect(ShortcutAction.actions(in: .mirrorMode).count == 9)
+        #expect(ShortcutAction.actions(in: .mirrorMode).count == 10)
         #expect(ShortcutAction.actions(in: .pcMode).count == 21)
     }
 
@@ -245,7 +246,7 @@ import Testing
         #expect(store.combo(for: .toggleMirror) == KeyCombo(KeyCode.m, .command))
         #expect(store.combo(for: .toggleCamera) == nil)
         #expect(store.bindings == ShortcutDefaults.combos)
-        #expect(store.bindings(in: .mirrorMode).count == 4)
+        #expect(store.bindings(in: .mirrorMode).count == 5)
         #expect(!store.hasCustomizations)
         #expect(try storedJSON(defaults) == nil)
     }

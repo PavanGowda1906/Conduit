@@ -37,6 +37,9 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case mirrorDoubleTapHeld = "conduit.mirror.doubleTapHeld"
     /// Phones whose own video encoder does not work (`SoftwareEncoderMemory`).
     case mirrorSoftwareEncoder = "conduit.mirror.softwareEncoder"
+    /// Controllers at this Mac also reach the phone. Stored only once switched off.
+    case mirrorGamepads = "conduit.mirror.gamepads"
+    case streamMeter = "conduit.stream.meter"
     // PC Mode
     case pcModeOptions = "conduit.pcMode.options"
     case pcModeAutoTile = "conduit.pcMode.autoTile"

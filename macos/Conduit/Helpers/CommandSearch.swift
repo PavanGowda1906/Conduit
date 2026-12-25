@@ -2,7 +2,7 @@ import Foundation
 
 /// The parts of the Settings window, in order. The command search jumps to one.
 public enum SettingsPart: String, CaseIterable, Sendable {
-    case phones, phoneSetup, controlPc, wirelessMirroring, look, permissions, preferences, pcMode, shortcuts, tools, about
+    case phones, phoneSetup, controlPc, wirelessMirroring, look, permissions, preferences, mirror, pcMode, shortcuts, tools, about
 
     public var title: String {
         switch self {
@@ -13,6 +13,7 @@ public enum SettingsPart: String, CaseIterable, Sendable {
         case .look: return "Wallpaper & Style"
         case .permissions: return "Phone permissions"
         case .preferences: return "Preferences"
+        case .mirror: return "Mirror settings"
         case .pcMode: return "PC Mode settings"
         case .shortcuts: return "Keyboard shortcuts"
         case .tools: return "Local tools"
@@ -29,6 +30,7 @@ public enum SettingsPart: String, CaseIterable, Sendable {
         case .look: return "Pixel or Liquid Glass, colours, light and dark"
         case .permissions: return "What Conduit may do on the phone"
         case .preferences: return "Clipboard, alerts, screenshots, sound, Open at Login"
+        case .mirror: return "Game controllers, frame rate and data rate"
         case .pcMode: return "Desktop size, mouse buttons, what happens at the end"
         case .shortcuts: return "See and change every shortcut"
         case .tools: return "adb and scrcpy on this Mac"
@@ -45,6 +47,7 @@ public enum SettingsPart: String, CaseIterable, Sendable {
         case .look: return "palette"
         case .permissions: return "verified_user"
         case .preferences: return "tune"
+        case .mirror: return "sports_esports"
         case .pcMode: return "desktop_windows"
         case .shortcuts: return "keyboard"
         case .tools: return "terminal"
@@ -61,6 +64,7 @@ public enum SettingsPart: String, CaseIterable, Sendable {
         case .look: return "theme appearance dark light accent monet wallpaper now playing glass transparency tint seed dynamic"
         case .permissions: return "notification access all files access battery restricted settings"
         case .preferences: return "auto sync clipboard toast sensitive privacy screenshot handoff login startup double tap"
+        case .mirror: return "game mode controller gamepad fps frame rate bit rate stream numbers"
         case .pcMode: return "desktop dex resolution density right click keep apps running"
         case .shortcuts: return "hotkey keys rebind"
         case .tools: return "path homebrew version"

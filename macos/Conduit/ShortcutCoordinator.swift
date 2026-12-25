@@ -260,6 +260,7 @@ final class ShortcutCoordinator {
                 phone.toast.show(icon: "screen_rotation", title: "Rotate is unavailable",
                                  detail: "It needs the scrcpy build bundled with Conduit (scripts/build-scrcpy.sh).")
             }
+        case .mirrorGameMode: environment.gameMode.toggle()
         case .mirrorStop: scrcpy.stop(.screen)
         default: break
         }

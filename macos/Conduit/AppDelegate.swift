@@ -392,6 +392,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if key == .desktop { self?.pcMode.displayRestarting() }
         }
         phoneActions.mirrorPanel.onChange = { [weak self] in self?.storeDidChange() }
+        environment.gameMode.isPanelDark = { [weak self] in self?.phoneActions.mirrorPanel.isOff ?? false }
+        environment.gameMode.announce = { [weak self] title, detail in
+            self?.phoneActions.toast.show(icon: "sports_esports", title: title, detail: detail)
+        }
         appCatalog.onChange = { [weak self] in self?.storeDidChange() }
         scrcpy.onUnexpectedExit = { [weak self] key, status, message in
             if key == .camera {

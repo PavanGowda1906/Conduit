@@ -36,8 +36,9 @@ public struct ScrcpyLineScanner: Sendable {
 public enum ScrcpyLog {
     /// The bundled client cannot find its window icons: two lines at every start, and two more
     /// for the "disconnected" icon when the phone goes away (`Could not load disconnected icon`).
+    /// And one because `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS` is set for it (`ScrcpySessionManager.environment`).
     public static func isNoise(_ line: String) -> Bool {
-        line.contains("Could not open icon image") || (line.contains("Could not load") && line.hasSuffix("icon"))
+        line.contains("Could not allow joystick background events") || line.contains("Could not open icon image") || (line.contains("Could not load") && line.hasSuffix("icon"))
     }
 
     private static let soundNeedsUnlocking = "audio capture must be started in the foreground"
