@@ -13,6 +13,10 @@ struct FilesListing<Menu: View>: View {
     /// Names the folder of each file, where they come from many.
     let showsLocation: Bool
     let bottomSpace: CGFloat
+    /// The next page is on its way.
+    var isLoadingMore = false
+    /// Files close to the end came into view.
+    var onNearEnd: (() -> Void)?
     /// Double-click, and the button of a row.
     let activate: (FileItem) -> Void
     /// The menu for these files: the one clicked, or the whole selection it is part of.
@@ -21,8 +25,9 @@ struct FilesListing<Menu: View>: View {
     var body: some View {
         GeometryReader { page in
             ScrollView {
-                Group {
+                VStack(spacing: 14) {
                     if layout == .list { list } else { tiles }
+                    if isLoadingMore { ProgressView().controlSize(.small) }
                 }
                 .padding(.bottom, bottomSpace)
                 .frame(minHeight: page.size.height, alignment: .top)
@@ -34,8 +39,12 @@ struct FilesListing<Menu: View>: View {
         .onChange(of: files.map(\.path)) { selection.keep(only: $0) }
     }
 
+    /// A few screens before the end.
+    private var last: Set<String> { onNearEnd == nil ? [] : Set(files.suffix(60).map(\.path)) }
+
     private var list: some View {
-        LazyVStack(spacing: 2) {
+        let last = self.last
+        return LazyVStack(spacing: 2) {
             ForEach(Array(files.enumerated()), id: \.element.path) { index, item in
                 FileRow(
                     item: item,
@@ -48,6 +57,7 @@ struct FilesListing<Menu: View>: View {
                     activate: { activate(item) },
                     menu: { menu(targets(item)) }
                 )
+                .onAppear { if last.contains(item.path) { onNearEnd?() } }
             }
         }
         .environment(\.pixelSurfacePlace, glass == nil ? place : .inside)
@@ -55,7 +65,8 @@ struct FilesListing<Menu: View>: View {
     }
 
     private var tiles: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 152, maximum: 200), spacing: 14)], spacing: 14) {
+        let last = self.last
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 152, maximum: 200), spacing: 14)], spacing: 14) {
             ForEach(files, id: \.path) { item in
                 FileTile(
                     item: item,
@@ -66,6 +77,7 @@ struct FilesListing<Menu: View>: View {
                     activate: { activate(item) },
                     menu: { menu(targets(item)) }
                 )
+                .onAppear { if last.contains(item.path) { onNearEnd?() } }
             }
         }
     }

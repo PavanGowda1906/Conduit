@@ -10,8 +10,8 @@ struct AppDrawerEntry: Identifiable, Equatable {
     /// Preinstalled (FLAG_SYSTEM): Settings, File Manager, Camera, Clock, ...
     let isSystem: Bool
     let category: AppCategory
-    /// `AppDrawerSearch.key(label:package:)`, computed once per catalog change.
-    let searchKey: String
+    /// Computed once per catalog change.
+    let searchKey: AppSearchKey
 
     var id: String { package }
 
@@ -64,18 +64,16 @@ final class AppDrawerModel: ObservableObject {
         if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
 
-    /// The tiles for the current query and filter.
+    /// The tiles for the current query and filter, the best match first.
     var visibleApps: [AppDrawerEntry] {
-        let terms = AppDrawerSearch.terms(query)
         let filter = self.filter
         let pinned = self.pinned
         let category = self.category
-        guard !terms.isEmpty || filter != .all || category != nil else { return apps }
-        return apps.filter {
+        let shown = filter == .all && category == nil ? apps : apps.filter {
             filter.includes(isPinned: pinned.contains($0.package), isSystem: $0.isSystem)
                 && (category == nil || $0.category == category)
-                && AppDrawerSearch.matches(terms: terms, key: $0.searchKey)
         }
+        return AppDrawerSearch.search(shown, query: query, recent: recent, key: \.searchKey, package: \.package)
     }
 
     /// The groups that have apps.
@@ -96,7 +94,7 @@ final class AppDrawerModel: ObservableObject {
 
 /// The Stitch App Drawer: "All Apps · N installed" and the search pill on top, an All / Pinned /
 /// System filter (All lists user and system apps), and a grid of the phone's apps. Click opens an
-/// app (Return opens the first match), right-click pins it to the taskbar. Shown in a key-capable
+/// app (Return opens the best match), right-click pins it to the taskbar. Shown in a key-capable
 /// `TaskbarPopoverPanel` centred over the PC Mode area; Esc or a click outside closes it. Observes
 /// only `AppDrawerModel`.
 struct AppDrawerView: View {

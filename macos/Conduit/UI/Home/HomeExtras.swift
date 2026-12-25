@@ -61,8 +61,10 @@ struct HomeNoticeRow: View {
             Text(notice.text)
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurface)
-            Spacer()
-            PixelPillButton("How to fix", role: .tonal, height: 32, action: howToFix)
+            Spacer(minLength: 0)
+            if notice.isPermission {
+                PixelPillButton("How to fix", role: .tonal, height: 32, action: howToFix)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

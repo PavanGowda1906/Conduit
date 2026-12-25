@@ -29,7 +29,8 @@ struct HomeView: View {
                     statusBanner(err)
                 }
 
-                ForEach(HomeNotice.all(isConnected: env.tunnel.state == .active, alertsBlocked: env.notifications.accessIsOff,
+                ForEach(HomeNotice.all(isConnected: env.tunnel.state == .active, cable: env.tunnel.cable,
+                                       alertsBlocked: env.notifications.accessIsOff,
                                        allFilesAccess: env.notifications.permissions?.allFilesAccess)) { notice in
                     HomeNoticeRow(notice: notice) { env.commands.showSettings(.permissions) }
                 }

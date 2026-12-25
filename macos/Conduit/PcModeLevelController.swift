@@ -1,8 +1,9 @@
 import AppKit
 import ConduitHelpers
 
-/// PC Mode's volume and brightness shortcuts and the bar they show above the taskbar. The bar moves with
-/// the key (`LevelKeys`); the phone follows, and of several presses only the newest level is sent.
+/// PC Mode's volume and brightness: the shortcuts, the bar they show above the taskbar, and the sliders in
+/// Quick Settings. The bar moves with the key (`LevelKeys`); the phone follows, and of several changes only
+/// the newest level is sent.
 @MainActor
 final class PcModeLevelController {
     private unowned let taskbar: PcModeTaskbarController
@@ -13,8 +14,9 @@ final class PcModeLevelController {
     private var panel: TaskbarToastPanel?
     private var keys = LevelKeys()
     private var reading: Set<LevelKind> = []
-    private var wantedBrightness: Int?
-    private var brightnessTask: Task<Void, Never>?
+    /// The newest level that is not on its way yet.
+    private var wanted: [LevelKind: Int] = [:]
+    private var sending: [LevelKind: Task<Void, Never>] = [:]
     /// Answers for an ended session are dropped.
     private var session = 0
 
@@ -22,6 +24,19 @@ final class PcModeLevelController {
         self.taskbar = taskbar
         self.tray = tray
         self.pcMode = pcMode
+        tray.levels = self
+    }
+
+    /// Quick Settings opened: its sliders start where the phone is.
+    func load() {
+        LevelKind.allCases.forEach(ask)
+    }
+
+    /// A slider in Quick Settings was moved. It shows the level itself, so no bar comes up.
+    func slide(_ kind: LevelKind, to level: PhoneLevel) {
+        keys.slid(kind, level, now: Date())
+        tray.show(kind, level)
+        send(kind, level.value)
     }
 
     func press(_ kind: LevelKind, _ step: LevelStep) {
@@ -36,22 +51,17 @@ final class PcModeLevelController {
         session += 1
         keys = LevelKeys()
         reading = []
-        wantedBrightness = nil
-        brightnessTask?.cancel()
-        brightnessTask = nil
+        wanted = [:]
+        sending.values.forEach { $0.cancel() }
+        sending = [:]
+        LevelKind.allCases.forEach { tray.show($0, nil) }
         panel?.hide(animated: false)
     }
 
     private func apply(_ kind: LevelKind, _ level: PhoneLevel) {
         show(kind, level)
-        switch kind {
-        case .volume: sendVolume(level.value)
-        case .brightness: sendBrightness(level.value)
-        }
-    }
-
-    private func answered(_ kind: LevelKind, _ level: PhoneLevel) {
-        if let next = keys.answered(kind, level, now: Date()) { apply(kind, next) }
+        tray.show(kind, level)
+        send(kind, level.value)
     }
 
     /// The phone's answer to the last level sent: the bar shows what it took.
@@ -60,13 +70,16 @@ final class PcModeLevelController {
             apply(kind, next)
         } else {
             model.settle(kind, level)
+            tray.show(kind, level)
         }
     }
 
     private func failed(_ kind: LevelKind, _ message: String) {
         keys.failed(kind)
         panel?.hide()
-        taskbar.showToast(message)
+        tray.report(message)
+        // The slider goes back to where the phone is.
+        if tray.isQuickSettingsOpen { ask(kind) }
     }
 
     // MARK: Phone
@@ -80,63 +93,53 @@ final class PcModeLevelController {
             let level = kind == .volume ? await pcMode.volumeLevel().map(PhoneLevel.init) : await pcMode.brightnessLevel()
             guard let self, self.session == session else { return }
             self.reading.remove(kind)
+            let now = Date()
             if let level {
-                self.answered(kind, level)
-            } else {
-                self.failed(kind, kind == .volume ? "Couldn't read the phone's volume" : "Couldn't read the phone's brightness")
-            }
-        }
-    }
-
-    /// Through the tray, whose volume keys must not overtake it.
-    private func sendVolume(_ level: Int) {
-        let session = self.session
-        tray.setVolume(to: level) { [weak self] answer, error in
-            guard let self, self.session == session else { return }
-            if let error {
-                self.failed(.volume, error)
-            } else if let answer {
-                if self.tray.hasWaitingVolume {
-                    self.answered(.volume, PhoneLevel(answer))
+                if let next = self.keys.answered(kind, level, now: now) {
+                    self.apply(kind, next)
                 } else {
-                    self.settled(.volume, PhoneLevel(answer))
+                    self.tray.show(kind, self.keys.level(kind, now: now))
                 }
+            } else if self.keys.waiting.contains(where: { $0.kind == kind }) {
+                self.failed(kind, "Couldn't read the phone's \(kind == .volume ? "volume" : "brightness")")
             }
         }
     }
 
-    private func sendBrightness(_ level: Int) {
-        wantedBrightness = level
-        guard brightnessTask == nil else { return }
+    private func send(_ kind: LevelKind, _ level: Int) {
+        wanted[kind] = level
+        guard sending[kind] == nil else { return }
         let pcMode = self.pcMode
         let session = self.session
-        brightnessTask = Task { [weak self] in
+        sending[kind] = Task { [weak self] in
             var failure: String?
+            var answer: PhoneLevel?
             do {
-                while let next = self?.takeBrightness(session) {
-                    try await pcMode.setBrightness(to: next)
+                while let next = self?.takeWanted(kind, session) {
+                    switch kind {
+                    case .volume: answer = try await pcMode.setVolume(to: next).map(PhoneLevel.init)
+                    case .brightness: try await pcMode.setBrightness(to: next)
+                    }
                 }
+                if kind == .brightness { answer = await pcMode.brightnessLevel() }
             } catch {
-                failure = "Brightness did not reach the phone: \(error.localizedDescription)"
+                failure = "\(kind == .volume ? "Volume" : "Brightness") did not reach the phone: \(error.localizedDescription)"
             }
-            let answer = failure == nil ? await pcMode.brightnessLevel() : nil
             guard let self, self.session == session else { return }
-            self.brightnessTask = nil
+            self.sending[kind] = nil
             if let failure {
-                self.wantedBrightness = nil
-                self.failed(.brightness, failure)
-            } else if let newer = self.wantedBrightness {
-                self.sendBrightness(newer)
+                self.wanted[kind] = nil
+                self.failed(kind, failure)
+            } else if let newer = self.wanted[kind] {
+                self.send(kind, newer)
             } else if let answer {
-                self.settled(.brightness, answer)
+                self.settled(kind, answer)
             }
         }
     }
 
-    private func takeBrightness(_ session: Int) -> Int? {
-        guard self.session == session else { return nil }
-        defer { wantedBrightness = nil }
-        return wantedBrightness
+    private func takeWanted(_ kind: LevelKind, _ session: Int) -> Int? {
+        self.session == session ? wanted.removeValue(forKey: kind) : nil
     }
 
     // MARK: Bar

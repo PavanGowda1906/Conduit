@@ -24,10 +24,19 @@ import Testing
     }
 
     @Test func whatThePhoneDoesNotAllow() {
-        #expect(HomeNotice.all(isConnected: false, alertsBlocked: true, allFilesAccess: false) == [])
-        #expect(HomeNotice.all(isConnected: true, alertsBlocked: false, allFilesAccess: nil) == [])
-        #expect(HomeNotice.all(isConnected: true, alertsBlocked: true, allFilesAccess: false) == [.alertsOff, .filesOff])
-        #expect(HomeNotice.all(isConnected: true, alertsBlocked: false, allFilesAccess: true) == [])
+        func notices(_ connected: Bool, _ blocked: Bool, _ files: Bool?, _ cable: UsbCableState = .absent) -> [HomeNotice] {
+            HomeNotice.all(isConnected: connected, cable: cable, alertsBlocked: blocked, allFilesAccess: files)
+        }
+        #expect(notices(false, true, false) == [])
+        #expect(notices(true, false, nil) == [])
+        #expect(notices(true, true, false) == [.alertsOff, .filesOff])
+        #expect(notices(true, false, true) == [])
+        // Said with and without a connection: over Wi-Fi the cable is still of no use.
+        #expect(notices(false, true, false, .several) == [.severalPhones])
+        #expect(notices(true, true, nil, .several) == [.severalPhones, .alertsOff])
+        #expect(notices(true, false, nil, .other("X")) == [])
+        #expect(!HomeNotice.severalPhones.isPermission && HomeNotice.alertsOff.isPermission && HomeNotice.filesOff.isPermission)
+        #expect(HomeNotice.severalPhones.text.contains("leave one or use Wi-Fi"))
     }
 }
 

@@ -366,11 +366,6 @@ public enum PhoneShellCommand {
     public static let serialNumber: [String] = ["getprop", "ro.serialno"]
     public static let mediaVolumeGet: [String] = ["cmd", "media_session", "volume", "--stream", "3", "--get"]
 
-    /// `cmd media_session volume --set` is ignored on some routes (Bluetooth A2DP); keys always work.
-    public static func volumeKey(up: Bool) -> [String] {
-        ["input", "keyevent", up ? "24" : "25"]
-    }
-
     /// The media volume of the output in use. Unlike `media_session volume --set` this also works on
     /// OriginOS, which ignores volume changes by apps in the background.
     public static func setMediaVolume(_ level: Int) throws -> [String] {

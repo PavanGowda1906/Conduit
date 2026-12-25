@@ -28,6 +28,13 @@ struct TaskbarWindowEntry: Identifiable, Equatable {
     var id: Int { window.taskId }
     /// Hidden behind the desktop (minimized, or Home).
     var isMinimized: Bool { !window.isVisible }
+    /// Its state and size.
+    var subtitle: String {
+        let size = "\(window.bounds.width) × \(window.bounds.height)"
+        if isMinimized { return "Minimized · \(size)" }
+        if isMaximized { return isFocused ? "Focused · Maximized" : "Maximized" }
+        return isFocused ? "Focused · \(size)" : size
+    }
 
     static func == (a: TaskbarWindowEntry, b: TaskbarWindowEntry) -> Bool {
         a.window == b.window && a.label == b.label && a.icon === b.icon && a.isFocused == b.isFocused
@@ -56,8 +63,9 @@ protocol TaskbarActions: AnyObject {
     func toggleOverview()
     func showDesktop()
     func goBack()
-    /// Click: focus the app's top window (restoring it when minimized), or open a pinned app that
-    /// is not running.
+    /// A click on the app's button: what `TaskbarItem.click` says.
+    func click(_ item: TaskbarItem)
+    /// Focuses the app's top window (restoring it when minimized), or opens an app that is not running.
     func activate(_ item: TaskbarItem)
     func closeTopWindow(of item: TaskbarItem)
     func focusWindow(_ window: PhoneTask)
@@ -613,7 +621,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
                                               isSystem: app.isSystem,
                                               category: .of(label: label, package: app.package, isSystem: app.isSystem,
                                                             isGame: app.isGame),
-                                              searchKey: AppDrawerSearch.key(label: label, package: app.package)))
+                                              searchKey: AppSearchKey(label: label, package: app.package)))
             }
             entries.sort { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
             drawerModel.set(\.apps, entries)
@@ -810,6 +818,29 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         reactivateScrcpy()
     }
 
+    func click(_ item: TaskbarItem) {
+        switch item.click {
+        case .launch, .focus: activate(item)
+        case .minimize: toggleMinimize(item)
+        case .choose: chooseWindow(of: item)
+        }
+    }
+
+    /// The app has several windows: a menu at the pointer lists them.
+    private func chooseWindow(of item: TaskbarItem) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for entry in model.windows where entry.window.package == item.package {
+            let row = WindowMenuItem(title: "\(entry.label) · \(entry.subtitle)") { [weak self] in self?.focusWindow(entry.window) }
+            row.state = entry.isFocused ? .on : .off
+            menu.addItem(row)
+        }
+        var point = NSEvent.mouseLocation
+        // Pressed by VoiceOver, with the pointer elsewhere.
+        if let strip, !strip.contains(point) { point = CGPoint(x: strip.midX, y: strip.maxY) }
+        menu.popUp(positioning: nil, at: point, in: nil)
+    }
+
     func activate(_ item: TaskbarItem) {
         if let window = topWindow(of: item) {
             focus(window)
@@ -920,4 +951,20 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         guard let id = item.taskIds.first else { return nil }
         return pcMode.windows.first { $0.taskId == id }
     }
+}
+
+/// A menu row that runs a closure.
+private final class WindowMenuItem: NSMenuItem {
+    private let run: () -> Void
+
+    init(title: String, run: @escaping () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(chosen), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func chosen() { run() }
 }

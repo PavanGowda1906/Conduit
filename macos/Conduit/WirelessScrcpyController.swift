@@ -110,37 +110,27 @@ final class WirelessScrcpyController: ObservableObject {
     /// session snapshot (R-02), through `update`.
     private var peerKnown = false
 
-    /// This Mac armed the phone before, the switch is still on, but the phone no longer has a
-    /// port: it restarted (adbd's TCP port does not survive a reboot) or adb was reset.
-    var needsRearm: Bool { tunnelActive && info.supported && info.enabled && !isArmed && armedPort != nil }
-
-    /// The phone forwards nothing, but adbd may still listen on the port this Mac armed (the
-    /// switch was turned off on the phone). Only `adb usb` or a reboot closes it.
-    var portMayBeOpen: Bool { !isArmed && !info.enabled && armedPort != nil }
-
-    var canToggle: Bool { tunnelActive && info.supported && busy == nil }
-    var canArm: Bool {
-        tunnelActive && info.supported && busy == nil && (usbSerial != nil || (canArmOverWifi && bridgeSerial == nil))
-    }
-    /// No cable, but the phone is on this Mac's network and was armed from this Mac once (its serial
-    /// is known, so the Wireless debugging device can be checked): arm through Wireless debugging.
-    var canArmOverWifi: Bool { usbSerial == nil && wifiHost != nil && armedSerialNo != nil }
-    /// Disarm through the phone's armed port, or with the cable when a port may be left open.
-    var canDisarm: Bool {
-        tunnelActive && info.supported && busy == nil && (isArmed || (portMayBeOpen && usbSerial != nil))
+    /// What can be done now, and how the menu and Settings say it.
+    var status: WirelessScrcpyStatus {
+        var s = WirelessScrcpyStatus()
+        s.busy = busy?.label
+        s.tunnelActive = tunnelActive
+        s.supported = info.supported
+        s.peerKnown = peerKnown
+        s.enabled = info.enabled
+        s.armedPort = info.armedPort
+        s.bridgeReady = isReady
+        s.usbAttached = usbSerial != nil
+        s.rememberedPort = armedPort
+        s.onWifi = wifiHost != nil
+        s.knownPhone = armedSerialNo != nil
+        s.userDisarmed = userDisarmed
+        return s
     }
 
-    /// Short chip text.
-    var statusLabel: String {
-        if let busy { return busy.label }
-        if !tunnelActive { return "Phone offline" }
-        if !info.supported { return peerKnown ? "Update phone app" : "Checking phone…" }
-        if bridgeSerial != nil { return "Connected · encrypted" }
-        if !info.enabled { return portMayBeOpen ? "Off on phone" : "Off" }
-        if let port = info.armedPort { return "Armed · port \(port)" }
-        if needsRearm { return usbSerial != nil || canArmOverWifi ? "Ready to re-arm" : "Re-arm needed" }
-        return usbSerial != nil || canArmOverWifi ? "Ready to arm" : "Needs cable once"
-    }
+    var needsRearm: Bool { status.needsRearm }
+    var canArm: Bool { status.canArm }
+    var canArmOverWifi: Bool { status.armsOverWifi }
 
     var statusIsPositive: Bool { bridgeSerial != nil || isArmed }
 
@@ -163,44 +153,6 @@ final class WirelessScrcpyController: ObservableObject {
         }
         if needsRearm { return "Your phone restarted: plug it in for a few seconds to turn scrcpy back on" }
         return "Plug the phone in once to turn on scrcpy over Wi-Fi"
-    }
-
-    /// One sentence on what happens next.
-    var statusDetail: String {
-        if !tunnelActive { return "Connect your phone to set up Wireless scrcpy." }
-        if !info.supported {
-            return peerKnown ? "Update Conduit on the phone to use stock scrcpy over Wi-Fi." : "Waiting for the phone to say hello…"
-        }
-        if bridgeSerial != nil {
-            return "Mirror, PC Mode, App Windows and Camera run through the encrypted bridge."
-        }
-        if !info.enabled {
-            if portMayBeOpen {
-                return usbSerial != nil
-                    ? "Turned off on the phone. Tap Disarm to close the phone's adb port now."
-                    : "Turned off on the phone. Its adb port stays open until you plug in and disarm, or the phone restarts."
-            }
-            return armedSerialNo != nil
-                ? "Stock scrcpy over Wi-Fi, end-to-end encrypted. Turn it on and it arms over Wireless debugging, or with the cable."
-                : "Stock scrcpy over Wi-Fi, end-to-end encrypted. Plug the phone in once and it arms by itself."
-        }
-        if needsRearm {
-            return usbSerial != nil
-                ? "The phone restarted, so its adb port closed. Re-arming over USB…"
-                : "The phone restarted, so its adb port closed. Conduit re-arms it over Wireless debugging once the phone is on Wi-Fi, or plug it in for a few seconds. Until then Mirror and Camera use the encrypted Wi-Fi stream."
-        }
-        if isArmed {
-            return usbSerial != nil
-                ? "Armed. Unplug the cable and scrcpy continues over encrypted Wi-Fi."
-                : "Armed. Waiting for the phone on Wi-Fi…"
-        }
-        if usbSerial != nil { return "Plugged in: arming by itself…" }
-        if canArmOverWifi {
-            return userDisarmed
-                ? "Disarmed. Press Arm to turn it on again over Wireless debugging, no cable needed."
-                : "Arms over Wireless debugging on this network, no cable needed. Keep Wireless debugging on (with \"Always allow on this network\") in the phone's Developer options."
-        }
-        return "Plug the phone in once and it arms by itself, on port \(WirelessScrcpy.sharedPort) shared with Shizuku."
     }
 
     // MARK: Inputs

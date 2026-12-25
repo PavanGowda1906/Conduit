@@ -2,8 +2,8 @@ import AppKit
 import Combine
 import ConduitHelpers
 
-/// Non-activating PixelOS toast for wireless handoff (links, text, files, clipboard). Lives in the
-/// bottom-left corner so it never overlaps the screenshot preview. Hover pauses auto-dismiss; the
+/// Non-activating PixelOS toast for wireless handoff (links, text, files, clipboard) and calls. Lives in
+/// the bottom-left corner so it never overlaps the screenshot preview. Hover pauses auto-dismiss; the
 /// shell (blur, mask, timer, self-dismiss) is `ConduitToastPanel` (R-39).
 @MainActor
 final class HandoffToastPanel: ConduitToastPanel {
@@ -13,6 +13,16 @@ final class HandoffToastPanel: ConduitToastPanel {
         let style: Style
         let handler: () -> Void
     }
+
+    enum Place {
+        case bottomLeft
+        /// Clear of every other toast.
+        case topCentre
+    }
+
+    var place = Place.bottomLeft
+    /// No countdown: the owner takes it away, or the user closes it.
+    var staysUntilClosed = false
 
     private let tonalTintView = NSView()
     private let stack = NSStackView()
@@ -49,7 +59,7 @@ final class HandoffToastPanel: ConduitToastPanel {
     override var canBecomeKey: Bool { false }
 
     /// A transfer in progress keeps the toast up.
-    override var canAutoDismiss: Bool { progress.isHidden }
+    override var canAutoDismiss: Bool { progress.isHidden && !staysUntilClosed }
 
     // MARK: Construction
 
@@ -185,7 +195,7 @@ final class HandoffToastPanel: ConduitToastPanel {
         content.layoutSubtreeIfNeeded()
         let height = max(stack.fittingSize.height, 72)
         setContentSize(NSSize(width: Self.width, height: height))
-        if isVisible { positionBottomLeft() }
+        if isVisible { position() }
     }
 
     // MARK: Lifetime
@@ -194,15 +204,20 @@ final class HandoffToastPanel: ConduitToastPanel {
         markShown()
         applyTheme()
         resize()
-        positionBottomLeft()
+        position()
         orderFrontRegardless()
         restartTimer(seconds: seconds)
     }
 
-    private func positionBottomLeft() {
+    private func position() {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let visible = screen.visibleFrame
-        setFrameOrigin(NSPoint(x: visible.minX + Self.margin, y: visible.minY + Self.margin))
+        switch place {
+        case .bottomLeft:
+            setFrameOrigin(NSPoint(x: visible.minX + Self.margin, y: visible.minY + Self.margin))
+        case .topCentre:
+            setFrameOrigin(NSPoint(x: (visible.midX - frame.width / 2).rounded(), y: visible.maxY - Self.margin - frame.height))
+        }
     }
 
     @objc private func actionTapped(_ sender: NSButton) {

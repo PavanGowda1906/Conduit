@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var pcModeTiling = PcModeTilingController(pcMode: pcMode)
     private lazy var pcModeTaskbar = PcModeTaskbarController(environment: environment, tiling: pcModeTiling)
     private lazy var phoneActions = PhoneQuickActions(environment: environment)
+    private lazy var callToast = CallToastController(environment: environment)
     private lazy var shortcuts = ShortcutCoordinator(
         environment: environment,
         workspace: { [unowned self] in self.workspaceController },
@@ -138,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var mountItem = makeItem("Mount in Finder", #selector(toggleMount))
     private lazy var mirrorItem = makeItem("Mirror Screen", #selector(toggleMirror))
     private lazy var pcModeItem = makeItem("PC Mode", #selector(togglePCMode))
-    private lazy var wirelessScrcpyItem = makeItem("Arm Wireless scrcpy (via USB)", #selector(toggleWirelessScrcpyArm))
+    private lazy var wirelessScrcpyItem = makeItem(WirelessScrcpyStatus().menuTitle, #selector(toggleWirelessScrcpyArm))
     private lazy var cameraItem = makeItem("Phone Camera", #selector(toggleCamera))
     private lazy var cameraRecordItem = makeItem("Record Phone Camera", #selector(toggleCameraRecording))
     private lazy var ringItem = makeItem("Ring Phone", #selector(toggleRing))
@@ -221,7 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         hideSensitiveItem.toolTip = "Hide content from banking, wallet, authenticator, and password-manager apps."
         autoSyncItem.toolTip = "Keeps Mac and phone clipboards in sync while connected."
-        wirelessScrcpyItem.toolTip = "Stock scrcpy over Wi-Fi through the encrypted bridge. Arming needs the cable once; disarming works without it."
+        wirelessScrcpyItem.toolTip = WirelessScrcpyStatus.menuHelp
         screenshotHandoffItem.toolTip = "Shows a floating preview when you take a photo or screenshot on the phone."
         screenshotAutoCopyItem.toolTip = "Copies each new phone photo or screenshot to the Mac clipboard automatically."
         cameraRecordItem.toolTip = "Records the phone camera to a file on this Mac (Mirror & Camera sets the folder, format and audio)."
@@ -512,6 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         mounts.unmountAll()
         shortcuts.tearDown()
         pcModeTaskbar.tearDown()
+        callToast.hide()
         // Needs adb, so before scrcpy and Wireless scrcpy shut down.
         phoneActions.restoreScreenBlocking()
         phoneActions.doubleTap.restoreBlocking()
@@ -626,6 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // Closed, the menu is rebuilt when it next opens (menuNeedsUpdate).
         if StatusMenuPolicy.rebuildOnStoreChange(menuOpen: statusMenuOpen) { refresh() }
         pcModeTaskbar.refresh()
+        callToast.update()
         environment.notifyChanged()
     }
 
@@ -723,11 +726,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         mirrorItem.title = environment.isMirroring ? "Stop Mirror" : "Mirror Screen"
         pcModeItem.title = pcMode.isActive ? "Stop PC Mode" : "PC Mode"
-        wirelessScrcpyItem.title = wirelessScrcpy.isArmed
-            ? "Disarm Wireless scrcpy (adb usb)"
-            : wirelessScrcpy.portMayBeOpen
-                ? "Close Phone adb Port (adb usb)"
-                : wirelessScrcpy.needsRearm ? "Re-arm Wireless scrcpy (via USB)" : "Arm Wireless scrcpy (via USB)"
+        wirelessScrcpyItem.title = wirelessScrcpy.status.menuTitle
         cameraItem.title = environment.isCameraRunning ? "Stop Phone Camera" : "Phone Camera"
         refreshCameraRecordItem()
         ringItem.title = telemetry.isRinging ? "Stop Ringing Phone" : "Ring Phone"
@@ -772,7 +771,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(togglePCMode):
             return pcMode.isActive || environment.streamRoute.isScrcpy
         case #selector(toggleWirelessScrcpyArm):
-            return wirelessScrcpy.isArmed || wirelessScrcpy.portMayBeOpen ? wirelessScrcpy.canDisarm : wirelessScrcpy.canArm
+            let status = wirelessScrcpy.status
+            return status.offersDisarm ? status.canDisarm : status.canArm
         case #selector(toggleCamera):
             return environment.isCameraRunning || Self.routeUsable(environment.streamRoute)
         case #selector(toggleCameraRecording):
@@ -972,7 +972,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc private func toggleWirelessScrcpyArm() {
-        if wirelessScrcpy.isArmed || wirelessScrcpy.portMayBeOpen { wirelessScrcpy.disarm() } else { wirelessScrcpy.arm() }
+        if wirelessScrcpy.status.offersDisarm { wirelessScrcpy.disarm() } else { wirelessScrcpy.arm() }
     }
 
     /// Feeds tunnel route and USB presence to Wireless scrcpy, which starts or stops the bridge.

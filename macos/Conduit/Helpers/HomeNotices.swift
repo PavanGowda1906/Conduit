@@ -36,23 +36,35 @@ public enum HomeStep: Equatable, Sendable {
     }
 }
 
-/// What the connected phone doesn't let Conduit do.
+/// What keeps Conduit from doing its work: the cable, or what the connected phone doesn't let it do.
 public enum HomeNotice: String, Identifiable, Sendable {
-    case alertsOff, filesOff
+    case severalPhones, alertsOff, filesOff
     public var id: String { rawValue }
 
     public var text: String {
         switch self {
+        // The core does not say how many there are.
+        case .severalPhones: return "More than one phone is plugged in: unplug the others or use Wi-Fi."
         case .alertsOff: return "Notification access is off on the phone, so alerts and codes don't arrive."
         case .filesOff: return "All files access is off on the phone, so its storage can't be opened here."
         }
     }
 
-    public var icon: String { self == .alertsOff ? "notifications_off" : "folder" }
+    public var icon: String {
+        switch self {
+        case .severalPhones: return "usb"
+        case .alertsOff: return "notifications_off"
+        case .filesOff: return "folder"
+        }
+    }
+
+    /// Something on the phone that Settings explains.
+    public var isPermission: Bool { self != .severalPhones }
 
     /// `allFilesAccess`: nil before the phone reported it.
-    public static func all(isConnected: Bool, alertsBlocked: Bool, allFilesAccess: Bool?) -> [HomeNotice] {
-        guard isConnected else { return [] }
-        return (alertsBlocked ? [.alertsOff] : []) + (allFilesAccess == false ? [.filesOff] : [])
+    public static func all(isConnected: Bool, cable: UsbCableState, alertsBlocked: Bool, allFilesAccess: Bool?) -> [HomeNotice] {
+        let several: [HomeNotice] = cable == .several ? [.severalPhones] : []
+        guard isConnected else { return several }
+        return several + (alertsBlocked ? [.alertsOff] : []) + (allFilesAccess == false ? [.filesOff] : [])
     }
 }

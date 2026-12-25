@@ -20,6 +20,17 @@ struct PhoneListView: View {
                 PhoneListRow(phone: phone, line: env.phones.line(phone), close: close)
                     .background { numberKey(index + 1) }
             }
+            if env.tunnel.cable == .several {
+                HStack(spacing: 8) {
+                    PixelIcon(HomeNotice.severalPhones.icon, size: 16)
+                    Text(HomeNotice.severalPhones.text)
+                        .font(PixelTypography.labelMedium)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(palette.onSurfaceVariant)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
             HStack(spacing: 8) {
                 PixelPillButton("Add a Phone", icon: "add", role: .surface, height: 32) {
                     close()

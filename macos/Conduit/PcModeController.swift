@@ -482,14 +482,6 @@ final class PcModeController {
         return MediaVolume.parse(out)
     }
 
-    /// One volume key press (`input keyevent 24` / `25`; `--set` has no effect on Bluetooth A2DP,
-    /// G9), then the new level. Throws when the key did not reach the phone.
-    func stepVolume(up: Bool) async throws -> MediaVolume? {
-        guard let serial = sessionSerial else { throw PhoneShellError.failed("PC Mode is not running") }
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.volumeKey(up: up), timeout: 3)
-        return await volumeLevel()
-    }
-
     // MARK: Quick Settings (phone system controls)
 
     /// The session reaches the phone over the encrypted Wi-Fi bridge, so turning the phone's Wi-Fi

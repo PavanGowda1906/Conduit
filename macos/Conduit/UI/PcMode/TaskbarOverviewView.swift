@@ -92,7 +92,7 @@ private struct OverviewRow: View {
                             .font(PcModeStyle.labelMd)
                             .foregroundColor(PcModeStyle.onSurface)
                             .lineLimit(1)
-                        Text(subtitle)
+                        Text(entry.subtitle)
                             .font(PcModeStyle.monoSm)
                             .foregroundColor(PcModeStyle.onSurfaceVariant)
                             .lineLimit(1)
@@ -146,12 +146,6 @@ private struct OverviewRow: View {
         .contextMenu { TaskbarWindowMenu(entry: entry, actions: actions) }
     }
 
-    private var subtitle: String {
-        let size = "\(entry.window.bounds.width) × \(entry.window.bounds.height)"
-        if entry.isMinimized { return "Minimized · \(size)" }
-        if entry.isMaximized { return entry.isFocused ? "Focused · Maximized" : "Maximized" }
-        return entry.isFocused ? "Focused · \(size)" : size
-    }
 }
 
 /// What a window's right-click menu offers, on a row and on a card.

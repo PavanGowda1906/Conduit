@@ -21,10 +21,8 @@ final class FileBrowserStore: ObservableObject {
     /// Bound to the search pill. Call `searchQueryChanged(inMedia:)` after it changes.
     @Published var searchFilter: String = ""
 
-    enum SortKey: String, CaseIterable { case name = "Name", size = "Size", date = "Modified" }
-    enum SortOrder: String { case ascending, descending }
-    @Published var sortKey: SortKey = .name { didSet { recomputeDisplay() } }
-    @Published var sortOrder: SortOrder = .ascending { didSet { recomputeDisplay() } }
+    @Published private(set) var sortKey: FileSort.Key = .name { didSet { recomputeDisplay() } }
+    @Published private(set) var sortOrder: FileSort.Order = .ascending { didSet { recomputeDisplay() } }
 
     /// What the browse list shows, filtered and sorted once per change instead of on every
     /// SwiftUI body pass: the open folder, or whole-phone search results.
@@ -76,6 +74,10 @@ final class FileBrowserStore: ObservableObject {
     @Published var mediaEntries: [FileItem] = []
     @Published var mediaTotalCount: UInt32 = 0
     @Published var isLoadingMedia = false
+    /// The next pages, read while the list is scrolled.
+    @Published private(set) var mediaPaging = MediaPaging()
+    /// What the listed media was searched for: its next page is of the same search.
+    private var mediaSearch = ""
     private var mediaGeneration = 0
     private var mediaReloadTask: Task<Void, Never>?
 
@@ -139,6 +141,7 @@ final class FileBrowserStore: ObservableObject {
         entries = []
         mediaEntries = []
         mediaTotalCount = 0
+        mediaPaging = MediaPaging()
         transfers = []
         clearSearch()
     }
@@ -264,17 +267,7 @@ final class FileBrowserStore: ObservableObject {
         if let query = FileSearch.normalizedQuery(searchFilter)?.lowercased() {
             items = items.filter { $0.name.lowercased().contains(query) }
         }
-        items.sort { a, b in
-            if a.isDir != b.isDir { return a.isDir }
-            let cmp: Bool
-            switch sortKey {
-            case .name: cmp = a.name.localizedStandardCompare(b.name) == .orderedAscending
-            case .size: cmp = a.size < b.size
-            case .date: cmp = a.mtimeMs < b.mtimeMs
-            }
-            return sortOrder == .ascending ? cmp : !cmp
-        }
-        displayEntries = items
+        displayEntries = FileSort.sorted(items, by: sortKey, sortOrder, isDir: \.isDir, name: \.name, size: \.size, date: \.mtimeMs)
     }
 
     // MARK: - Search
@@ -373,12 +366,12 @@ final class FileBrowserStore: ObservableObject {
         }
     }
 
-    func toggleSort(_ key: SortKey) {
+    func toggleSort(_ key: FileSort.Key) {
         if sortKey == key {
-            sortOrder = sortOrder == .ascending ? .descending : .ascending
+            sortOrder = sortOrder.reversed
         } else {
             sortKey = key
-            sortOrder = .ascending
+            sortOrder = key.firstOrder
         }
     }
 
@@ -449,7 +442,7 @@ final class FileBrowserStore: ObservableObject {
         loadDirectory()
         refreshSearchIfActive()
         loadStorageSummary()
-        if !mediaEntries.isEmpty { loadMedia() }
+        if !mediaEntries.isEmpty { loadMedia(keeping: mediaEntries.count) }
     }
 
     // MARK: - Delete
@@ -526,29 +519,39 @@ final class FileBrowserStore: ObservableObject {
 
     // MARK: - Media
 
-    func loadMedia() {
+    /// `keeping`: how many files the same list shows now. It stays on the page and is replaced by as many.
+    func loadMedia(keeping: Int = 0) {
         mediaReloadTask?.cancel()
         mediaReloadTask = nil
         mediaGeneration &+= 1
+        mediaPaging = MediaPaging()
         guard let client, connected else {
             mediaEntries = []
             mediaTotalCount = 0
             isLoadingMedia = false
             return
         }
-        isLoadingMedia = true
-        let category = mediaCategory
         let search = FileSearch.normalizedQuery(searchFilter) ?? ""
+        let keeping = search == mediaSearch ? keeping : 0
+        isLoadingMedia = keeping == 0
+        mediaSearch = search
+        let category = mediaCategory
         let generation = mediaGeneration
         Task { [weak self] in
             do {
-                let page = try await Task.detached(priority: .userInitiated) {
-                    try await client.mediaQuery(category: category, search: search, offset: 0, limit: 200)
-                }.value
+                var paging = MediaPaging()
+                var page = try await Self.mediaPage(client, category, search, offset: 0)
+                var entries = paging.accept(page.entries, shown: [], path: \.path)
+                while entries.count < keeping, self?.mediaGeneration == generation,
+                      let offset = paging.begin(shown: entries.count, total: page.totalCount) {
+                    page = try await Self.mediaPage(client, category, search, offset: offset)
+                    entries += paging.accept(page.entries, shown: entries, path: \.path)
+                }
                 // Only the newest request may land (category or query changed meanwhile).
                 guard let self, generation == self.mediaGeneration else { return }
-                self.mediaEntries = page.entries
+                self.mediaEntries = entries
                 self.mediaTotalCount = page.totalCount
+                self.mediaPaging = paging
                 self.isLoadingMedia = false
             } catch {
                 guard let self, generation == self.mediaGeneration else { return }
@@ -556,6 +559,34 @@ final class FileBrowserStore: ObservableObject {
                 self.setError(Self.message(for: error))
             }
         }
+    }
+
+    /// The end of the listed media comes into view: its next page.
+    func loadMoreMedia() {
+        guard !isLoadingMedia, let client, connected,
+              let offset = mediaPaging.begin(shown: mediaEntries.count, total: mediaTotalCount) else { return }
+        let category = mediaCategory
+        let search = mediaSearch
+        let generation = mediaGeneration
+        Task { [weak self] in
+            do {
+                let page = try await Self.mediaPage(client, category, search, offset: offset)
+                guard let self, generation == self.mediaGeneration else { return }
+                self.mediaEntries += self.mediaPaging.accept(page.entries, shown: self.mediaEntries, path: \.path)
+                self.mediaTotalCount = page.totalCount
+            } catch {
+                guard let self, generation == self.mediaGeneration else { return }
+                self.mediaPaging.failed()
+                self.fail(Self.message(for: error))
+            }
+        }
+    }
+
+    private static func mediaPage(_ client: ConduitClient, _ category: MediaCategory, _ search: String,
+                                  offset: UInt32) async throws -> MediaPage {
+        try await Task.detached(priority: .userInitiated) {
+            try await client.mediaQuery(category: category, search: search, offset: offset, limit: MediaPaging.pageSize)
+        }.value
     }
 
     /// One media query per typing pause instead of one per keystroke.

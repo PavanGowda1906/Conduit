@@ -1,0 +1,75 @@
+import AppKit
+import ConduitHelpers
+
+/// The panel with Answer and Decline while a call rings, also with the window closed. It stays until the
+/// ringing ends or the user closes it, and never says who is calling: the phone does not share that.
+@MainActor
+final class CallToastController {
+    private let environment: AppEnvironment
+    private var keeper = CallPopupKeeper()
+    private var panel: HandoffToastPanel?
+
+    init(environment: AppEnvironment) {
+        self.environment = environment
+    }
+
+    /// After every change of the app's state.
+    func update() {
+        let env = environment
+        let call = env.tunnel.state == .active ? env.telemetry.call : nil
+        let popup = CallMenu.isWanted() ? CallPopup(call, phone: env.phoneName) : nil
+        env.notifications.callIsShown = popup != nil
+        switch keeper.update(popup, isLive: call != nil) {
+        case .none: break
+        case .hide: hide()
+        case .show(let popup): show(popup)
+        }
+    }
+
+    func hide() {
+        panel?.hidePanel()
+        panel = nil
+    }
+
+    private func show(_ popup: CallPopup) {
+        hide()
+        let panel = HandoffToastPanel(icon: "call", title: popup.title, detail: popup.detail)
+        panel.staysUntilClosed = true
+        panel.place = .topCentre
+        panel.onDidDismiss = { [weak self] in
+            self?.keeper.close()
+            self?.panel = nil
+        }
+        if popup.canControl {
+            let telemetry = environment.telemetry
+            panel.setButtons([
+                .init(title: "Answer", style: .primary) { [weak panel] in
+                    panel?.setBusy(true)
+                    telemetry.answerCall { panel?.finished($0) }
+                },
+                .init(title: "Decline", style: .tonal) { [weak panel] in
+                    panel?.setBusy(true)
+                    telemetry.endCall { panel?.finished($0) }
+                },
+            ])
+        }
+        self.panel = panel
+        panel.show()
+    }
+}
+
+private extension HandoffToastPanel {
+    /// The call's state on the phone takes the panel away, not the answer to the button.
+    func finished(_ error: String?) {
+        setBusy(false)
+        showStatus(error.map { "Call control failed: \($0)" } ?? "")
+    }
+}
+
+private extension CallPopup {
+    init?(_ call: CallInfo?, phone: String?) {
+        guard let call else { return nil }
+        self.init(phase: call.phase == .ringing ? .ringing : .idle, isIncoming: call.isIncoming, canControl: call.canControl,
+                  isShared: call.supported && call.permissionGranted && call.enabled, phone: phone)
+    }
+}

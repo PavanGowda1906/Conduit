@@ -141,6 +141,13 @@ final class NotificationStore {
 
     private let defaults = UserDefaults.standard
     private let toasts = FloatingToastController()
+    /// A ringing call has its own panel (`CallToastController`): the phone app's alert would say it twice.
+    var callIsShown = false {
+        didSet {
+            guard callIsShown, !oldValue else { return }
+            for item in active.values where CallPopup.isCallApp(item.package) { toasts.dismiss(key: item.key) }
+        }
+    }
     private var client: ConduitClient?
     private var subscription: FfiSubscription?
 
@@ -205,7 +212,8 @@ final class NotificationStore {
         switch event {
         case .toast(let item):
             shelf.keep(item, hiding: hideSensitiveApps)
-            if floatingAlertsEnabled, !muted.contains(item.package) { toasts.show(item) }
+            let isShownAsCall = callIsShown && CallPopup.isCallApp(item.package)
+            if floatingAlertsEnabled, !muted.contains(item.package), !isShownAsCall { toasts.show(item) }
         case .changed(let item):
             shelf.keep(item, hiding: hideSensitiveApps)
         case .removed(let key):

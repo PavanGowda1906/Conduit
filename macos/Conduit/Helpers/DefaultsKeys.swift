@@ -37,15 +37,19 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     /// Serial numbers of phones whose double-tap setting the Mirror switched off and has not yet
     /// confirmed back on (`DoubleTapTakeover`).
     case mirrorDoubleTapHeld = "conduit.mirror.doubleTapHeld"
+    /// Preset, quality and switches of the Mirror page (`SavedMirrorChoices`).
+    case mirrorOptions = "conduit.mirror.options"
     /// Phones whose own video encoder does not work (`SoftwareEncoderMemory`).
     case mirrorSoftwareEncoder = "conduit.mirror.softwareEncoder"
     /// Controllers at this Mac also reach the phone. Stored only once switched off.
     case mirrorGamepads = "conduit.mirror.gamepads"
     case streamMeter = "conduit.stream.meter"
-    /// Calls on Home and in the menu bar menu. On until switched off.
+    /// Calls as a panel, on Home and in the menu bar menu. On until switched off.
     case callAlerts = "conduit.calls.alerts"
     /// The Mirror starts when its page opens.
     case mirrorStartOnOpen = "conduit.mirror.startOnOpen"
+    /// Lens, angle, shape and zoom (`SavedCameraChoices`).
+    case cameraOptions = "conduit.camera.options"
     /// `CameraQuality`.
     case cameraQuality = "conduit.camera.quality"
     // PC Mode

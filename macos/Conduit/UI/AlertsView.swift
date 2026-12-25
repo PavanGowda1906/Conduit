@@ -280,14 +280,23 @@ private struct NotificationRowView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
+            // The app's icon when known, else what kind of alert it is.
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(palette.surfaceContainerLow)
-                    .frame(width: 42, height: 42)
-                PixelIcon(item.redacted ? "lock" : (item.otp != nil ? "security" : "notifications_active"),
-                          size: 20, isFilled: true)
-                    .foregroundStyle(item.otp != nil ? palette.accent : palette.onSurfaceVariant)
+                if !item.redacted, let icon = env.appCatalog.icons[item.package] {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                } else {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.surfaceContainerLow)
+                    PixelIcon(item.redacted ? "lock" : (item.otp != nil ? "security" : "notifications_active"),
+                              size: 20, isFilled: true)
+                        .foregroundStyle(item.otp != nil ? palette.accent : palette.onSurfaceVariant)
+                }
             }
+            .frame(width: 42, height: 42)
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {

@@ -193,11 +193,21 @@ final class ScrcpySessionManager {
     /// report their own failures in the Apps tab (`AppWindowController`), the sound on Home.
     private(set) var lastError: String?
 
-    var screenOptions: ScrcpyScreenOptions = .preset(.balanced) {
-        didSet { onChange?() }
+    var screenOptions = savedChoices.options {
+        didSet { saveChoices() }
     }
-    var selectedPreset: ScrcpyQualityPreset? = .balanced {
-        didSet { onChange?() }
+    var selectedPreset: ScrcpyQualityPreset? = savedChoices.preset {
+        didSet { saveChoices() }
+    }
+
+    private static var savedChoices: SavedMirrorChoices {
+        SavedMirrorChoices(saved: UserDefaults.standard.dictionary(forKey: DefaultsKey.mirrorOptions.rawValue))
+    }
+
+    private func saveChoices() {
+        UserDefaults.standard.set(SavedMirrorChoices(preset: selectedPreset, options: screenOptions).saved,
+                                  forKey: DefaultsKey.mirrorOptions.rawValue)
+        onChange?()
     }
 
     private struct Session {

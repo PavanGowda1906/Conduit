@@ -441,6 +441,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var wirelessScrcpySection: some View {
         let w = env.wirelessScrcpy
+        let status = w.status
         VStack(alignment: .leading, spacing: 10) {
             Text("WIRELESS SCRCPY")
                 .font(PixelTypography.labelSmall)
@@ -454,36 +455,33 @@ struct SettingsView: View {
                             Text("Wireless scrcpy")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
-                            Text(w.statusDetail)
+                            Text(status.detail)
                                 .font(PixelTypography.bodyMedium)
                                 .foregroundStyle(palette.onSurfaceVariant)
                         }
                         Spacer()
-                        statusChip(w.statusLabel, positive: w.statusIsPositive, isError: w.lastError != nil)
+                        statusChip(status.label, positive: w.statusIsPositive, isError: w.lastError != nil)
                         PixelSwitch(isOn: Binding(
                             get: { w.isEnabled },
                             set: { w.setEnabled($0) }
                         ))
-                        .disabled(!w.canToggle)
+                        .disabled(!status.canToggle)
                     }
                 }
                 .settingsRow("Wireless scrcpy")
 
                 PixelGroupRow(position: .middle) {
                     HStack(spacing: 10) {
-                        PixelPillButton(w.canArmOverWifi
-                                            ? (w.needsRearm ? "Re-arm over Wi-Fi" : "Arm over Wi-Fi")
-                                            : (w.needsRearm ? "Re-arm via USB" : "Arm via USB"),
-                                        icon: w.canArmOverWifi ? "wifi" : "usb", role: .primary, height: 38) {
+                        PixelPillButton(status.armLabel, icon: status.armsOverWifi ? "wifi" : "usb", role: .primary, height: 38) {
                             w.arm()
                         }
-                        .disabled(!w.canArm)
+                        .disabled(!status.canArm)
                         .help("Turns on adb on port 5555 (shared with Shizuku) and tells the phone to forward only to it. Over USB when plugged in, otherwise through the phone's Wireless debugging on this network.")
                         PixelPillButton("Disarm", icon: "link_off", role: .tonal, height: 38) {
                             w.disarm()
                         }
-                        .disabled(!w.canDisarm)
-                        .help("Closes the phone's adb port. Works over Wi-Fi without the cable.")
+                        .disabled(!status.canDisarm)
+                        .help(WirelessScrcpyStatus.disarmHelp)
                         Spacer()
                         if let serial = w.bridgeSerial {
                             detailLabel("adb", serial)
@@ -820,8 +818,10 @@ struct SettingsView: View {
                         set: { env.notifications.floatingAlertsEnabled = $0 }
                     )
                 )
-                preferenceRow("Call Alerts", subtitle: "Calls on Home and in the menu bar menu, with Answer, Decline and End. The phone never shares who is calling",
+                preferenceRow("Call Alerts", subtitle: "A panel while a call rings, and calls on Home and in the menu bar menu, with Answer, Decline and End. The phone never shares who is calling",
                               icon: "call", position: .middle, isOn: $showsCalls)
+                    // A panel that is up goes at once.
+                    .onChange(of: showsCalls) { _ in env.telemetry.onChange?() }
                 preferenceRow(
                     "Hide Sensitive Apps",
                     subtitle: "Redact banking, wallet, authenticator, and password-manager alerts",

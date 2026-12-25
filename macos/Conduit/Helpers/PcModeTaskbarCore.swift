@@ -82,6 +82,21 @@ public struct TaskbarItem: Equatable, Sendable, Identifiable {
 
     public var id: String { package }
     public var isRunning: Bool { !taskIds.isEmpty }
+
+    /// What a click on the button does (the Linux app's `dock_click`).
+    public var click: TaskbarClick {
+        guard let top = taskIds.first else { return .launch }
+        if taskIds.count > 1 { return .choose }
+        return isFocused ? .minimize(top) : .focus(top)
+    }
+}
+
+public enum TaskbarClick: Equatable, Sendable {
+    case launch
+    case focus(Int)
+    case minimize(Int)
+    /// Several windows: the user picks one.
+    case choose
 }
 
 public enum TaskbarItems {
@@ -91,7 +106,8 @@ public enum TaskbarItems {
         windows.first { $0.isVisible && $0.zOrder == 0 }
     }
 
-    /// Pinned apps in pin order, then running apps that are not pinned, in z-order.
+    /// Pinned apps in pin order, then running apps that are not pinned, by their oldest window (task ids
+    /// grow): a button keeps its place whatever is focused.
     public static func make(pinned: PinnedApps, windows: [PhoneTask]) -> [TaskbarItem] {
         make(pinned: pinned, windows: windows, focusedTaskId: focusedWindow(in: windows)?.taskId)
     }
@@ -101,11 +117,9 @@ public enum TaskbarItems {
     public static func make(pinned: PinnedApps, windows: [PhoneTask], focusedTaskId: Int?) -> [TaskbarItem] {
         var running: [String: [Int]] = [:]
         var anyVisible: Set<String> = []
-        var runningOrder: [String] = []
         for w in windows {
             let pkg = w.package
             guard !pkg.isEmpty else { continue }
-            if running[pkg] == nil { runningOrder.append(pkg) }
             running[pkg, default: []].append(w.taskId)
             if w.isVisible { anyVisible.insert(pkg) }
         }
@@ -116,9 +130,8 @@ public enum TaskbarItems {
                                isMinimized: !ids.isEmpty && !anyVisible.contains(pkg))
         }
         var out = pinned.packages.map { item($0, pinned: true) }
-        for pkg in runningOrder where !pinned.contains(pkg) {
-            out.append(item(pkg, pinned: false))
-        }
+        let others = running.filter { !pinned.contains($0.key) }.sorted { ($0.value.min() ?? 0) < ($1.value.min() ?? 0) }
+        out += others.map { item($0.key, pinned: false) }
         return out
     }
 }

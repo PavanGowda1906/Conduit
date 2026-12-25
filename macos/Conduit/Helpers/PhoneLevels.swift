@@ -1,7 +1,7 @@
 import Foundation
 
-// Pure rules of the level bars PC Mode shows for its volume and brightness shortcuts. The bar moves
-// with the key and the phone follows (the Linux app's `pcmode/osd.rs`). No I/O.
+// Pure rules of the level bars PC Mode shows for its volume and brightness shortcuts, and of the sliders
+// in Quick Settings. The bar moves with the key and the phone follows (the Linux app's `pcmode/osd.rs`). No I/O.
 
 public enum LevelKind: Sendable, CaseIterable {
     case volume
@@ -45,6 +45,11 @@ public struct PhoneLevel: Equatable, Sendable {
     public var isOff: Bool { value <= min }
 
     public func at(_ value: Int) -> PhoneLevel { PhoneLevel(value: value, min: min, max: max) }
+
+    /// Where a slider dragged to `fraction` stands.
+    public func at(fraction: Double) -> PhoneLevel {
+        at(min + Int((Swift.min(Swift.max(fraction, 0), 1) * Double(max - min)).rounded()))
+    }
 
     /// The next level: fifteen steps from end to end, as on a phone.
     public func stepped(up: Bool) -> PhoneLevel {
@@ -112,6 +117,14 @@ public struct LevelKeys: Sendable {
         }
         mine[kind] = Known(level: next, at: now)
         return next
+    }
+
+    /// A slider was moved there. It counts like a key's level, and the keys go on from it.
+    public mutating func slid(_ kind: LevelKind, _ level: PhoneLevel, now: Date) {
+        if phone[kind] == nil { phone[kind] = Known(level: level, at: now) }
+        mine[kind] = Known(level: level, at: now)
+        waiting.removeAll { $0.kind == kind }
+        if kind == .volume, !level.isOff { loud = nil }
     }
 
     /// The phone told its level. The keys pressed before that count now: the level to show and to send.

@@ -79,6 +79,27 @@ import Testing
         #expect(l.press(.volume, up, now: t) == nil, "the phone is asked first")
     }
 
+    @Test func theKeysGoOnFromTheSlider() {
+        var l = LevelKeys()
+        l.slid(.volume, PhoneLevel(value: 9, min: 0, max: 15), now: t)
+        #expect(l.press(.volume, up, now: t)?.value == 10)
+        // An older answer does not pull it back, the answer to the last level sent does.
+        #expect(l.answered(.volume, volume, now: t) == nil && l.level(.volume, now: t)?.value == 10)
+        #expect(l.settled(.volume, PhoneLevel(value: 7, min: 0, max: 15), now: t) == nil && l.level(.volume, now: t)?.value == 7)
+        // The level before a mute is forgotten once the sound is on again.
+        _ = l.press(.volume, .mute, now: t)
+        l.slid(.volume, PhoneLevel(value: 3, min: 0, max: 15), now: t)
+        l.slid(.volume, PhoneLevel(value: 0, min: 0, max: 15), now: t)
+        #expect(l.press(.volume, .mute, now: t)?.value == 5)
+    }
+
+    @Test func aSliderStopsAtTheEnds() {
+        let bright = PhoneLevel(value: 9, min: 1, max: 255)
+        #expect(bright.at(fraction: 0).value == 1 && bright.at(fraction: 1).value == 255 && bright.at(fraction: 0.5).value == 128)
+        #expect(bright.at(fraction: -3).value == 1 && bright.at(fraction: 7).value == 255)
+        #expect(volume.at(fraction: 0.49).value == 7)
+    }
+
     @Test func muteWithNothingToGoBackTo() {
         var l = LevelKeys()
         _ = l.answered(.volume, PhoneLevel(value: 0, min: 0, max: 15), now: t)

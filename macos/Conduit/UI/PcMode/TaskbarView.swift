@@ -353,8 +353,8 @@ private struct TaskbarNavButton<Glyph: View>: View {
     }
 }
 
-/// A pinned or running app. Click focuses (or opens a pinned app), ⌥-click closes its top window,
-/// right-click offers window actions. The focused app gets the single focus pill, which glides
+/// A pinned or running app. Click focuses (or opens a pinned app), minimizes the focused window, or lists
+/// several windows; ⌥-click closes its top window, right-click offers window actions. The focused app gets the single focus pill, which glides
 /// between buttons with matchedGeometryEffect.
 private struct TaskbarAppButton: View {
     let entry: TaskbarAppEntry
@@ -367,7 +367,7 @@ private struct TaskbarAppButton: View {
             if NSEvent.modifierFlags.contains(.option) {
                 actions?.closeTopWindow(of: entry.item)
             } else {
-                actions?.activate(entry.item)
+                actions?.click(entry.item)
             }
         } label: {
             ZStack(alignment: .bottom) {
@@ -392,9 +392,15 @@ private struct TaskbarAppButton: View {
             }
         }
         .buttonStyle(PcModeFlatButtonStyle(showsHover: !entry.item.isFocused))
-        .help(entry.item.isMinimized ? "\(entry.label) (minimized, click to restore)" : entry.label)
+        .help(help)
         .accessibilityLabel(accessibilityText)
         .contextMenu { menu }
+    }
+
+    private var help: String {
+        if entry.item.taskIds.count > 1 { return "\(entry.label) (\(entry.item.taskIds.count) windows)" }
+        if entry.item.isMinimized { return "\(entry.label) (minimized, click to restore)" }
+        return entry.item.isFocused ? "\(entry.label) (click to minimize)" : entry.label
     }
 
     private var accessibilityText: String {

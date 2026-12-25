@@ -234,9 +234,10 @@ final class TelemetryStore {
 
     func prev() { send { try await $0.mediaControl(action: .prev) } }
 
-    func answerCall() { send { try await $0.callControl(action: .answer) } }
+    /// `done` gets why it did not work, or nil.
+    func answerCall(done: ((String?) -> Void)? = nil) { send({ try await $0.callControl(action: .answer) }, done: done) }
 
-    func endCall() { send { try await $0.callControl(action: .end) } }
+    func endCall(done: ((String?) -> Void)? = nil) { send({ try await $0.callControl(action: .end) }, done: done) }
 
     func refreshWithArtwork() {
         guard let client else { return }
@@ -263,14 +264,20 @@ final class TelemetryStore {
         }
     }
 
-    private func send(_ op: @escaping @Sendable (ConduitClient) async throws -> Void) {
-        guard let client else { return }
+    private func send(_ op: @escaping @Sendable (ConduitClient) async throws -> Void, done: ((String?) -> Void)? = nil) {
+        guard let client else {
+            done?("Phone not connected")
+            return
+        }
         Task { [weak self] in
             do {
                 try await op(client)
                 self?.setError(nil)
+                done?(nil)
             } catch {
-                self?.setError(Self.message(for: error))
+                let message = Self.message(for: error)
+                self?.setError(message)
+                done?(message)
             }
         }
     }

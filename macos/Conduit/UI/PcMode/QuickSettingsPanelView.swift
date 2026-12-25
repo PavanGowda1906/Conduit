@@ -31,14 +31,11 @@ enum QuickSettingsScreenshotState: Equatable {
 enum QuickSettingsConfirmation: Equatable {
     case wifiOff
     case airplaneOn
-    /// The Mac is on the phone's own Mobile Hotspot.
-    case wifiOnHotspot
 
     var message: String {
         switch self {
         case .wifiOff: return "PC Mode reaches the phone over Wi-Fi. Turning Wi-Fi off ends this session."
-        case .airplaneOn: return "Conduit or this Mac depends on the phone's Wi-Fi or Mobile Hotspot. Airplane mode can cut that link."
-        case .wifiOnHotspot: return "This Mac is on the phone's Mobile Hotspot. Turning Wi-Fi on can stop the hotspot and cut this Mac's connection."
+        case .airplaneOn: return "PC Mode reaches the phone over Wi-Fi. Airplane mode ends this session."
         }
     }
 
@@ -46,7 +43,6 @@ enum QuickSettingsConfirmation: Equatable {
         switch self {
         case .wifiOff: return "Turn Off Wi-Fi"
         case .airplaneOn: return "Turn On Airplane Mode"
-        case .wifiOnHotspot: return "Turn On Wi-Fi"
         }
     }
 }
@@ -72,7 +68,7 @@ protocol QuickSettingsActions: AnyObject {
     func toggleAutoTile()
     func toggleFloatingAlerts()
     func openQrScanner()
-    func stepVolume(up: Bool)
+    func setLevel(_ kind: LevelKind, to level: PhoneLevel)
     func setWallpaper(_ wallpaper: PcModeWallpaper)
 }
 
@@ -112,7 +108,8 @@ final class QuickSettingsModel: ObservableObject {
     @Published var qrScannerAvailable = false
     @Published var screenshot: QuickSettingsScreenshotState = .idle
     /// nil until the phone reported it.
-    @Published var volume: MediaVolume?
+    @Published var volume: PhoneLevel?
+    @Published var brightness: PhoneLevel?
     /// A short status ("Screenshot copied") or error, cleared after a few seconds.
     @Published var message: String?
 
@@ -133,7 +130,7 @@ final class QuickSettingsModel: ObservableObject {
 /// Stitch's Quick Settings card, wired only to what Conduit can really do: device header with
 /// Settings and Stop PC Mode, Now Playing and Route pills, an inner rounded card of circular
 /// toggles (white when on) in three groups (phone connectivity, modes and sound, Conduit tools),
-/// and the media volume bar with − / + keys. Phone tiles read back the phone's real state. Shown
+/// and sliders for the media volume and the phone's brightness. Phone tiles read back the phone's real state. Shown
 /// 10 pt above the taskbar, 16 pt from its right end, on the panel's single NSVisualEffectView.
 /// Observes only `QuickSettingsModel`.
 struct QuickSettingsPanelView: View {
@@ -153,7 +150,10 @@ struct QuickSettingsPanelView: View {
                 confirmationCard(confirmation)
                     .transition(.opacity)
             }
-            volumePill
+            VStack(spacing: PcModeStyle.spaceSM) {
+                levelRow(.volume, model.volume)
+                levelRow(.brightness, model.brightness)
+            }
             if let wallpaper = model.wallpaper { wallpaperRow(wallpaper) }
             if let message = model.message {
                 Text(message)
@@ -485,59 +485,72 @@ struct QuickSettingsPanelView: View {
             .strokeBorder(PcModeStyle.outline, lineWidth: 1))
     }
 
-    // MARK: Volume
-
-    private var volumePill: some View {
-        HStack(spacing: PcModeStyle.spaceSM) {
-            PixelIcon("music_note", size: 16, isFilled: true)
-                .foregroundColor(PcModeStyle.onActive)
-                .frame(width: 32, height: 32)
-                .background(Circle().fill(PcModeStyle.active))
-            volumeStep("remove", title: "Volume down", up: false)
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(PcModeStyle.container)
-                    Capsule()
-                        .fill(PcModeStyle.active)
-                        .frame(width: proxy.size.width * fraction)
-                }
-            }
-            .frame(height: 10)
-            .animation(PixelMotion.fastSpatial, value: fraction)
-            .accessibilityElement()
-            .accessibilityLabel("Media volume")
-            .accessibilityValue(model.volume.map(PcModeTrayText.volumeLabel) ?? "unknown")
-            volumeStep("add", title: "Volume up", up: true)
-            Text(model.volume.map(PcModeTrayText.volumeLabel) ?? "—")
-                .font(PcModeStyle.monoSm)
-                .foregroundColor(PcModeStyle.onSurfaceVariant)
-                .frame(minWidth: 34, alignment: .trailing)
-        }
-        .padding(PcModeStyle.spaceXS)
-        .padding(.trailing, PcModeStyle.spaceMD - PcModeStyle.spaceXS)
-        .background(Capsule().fill(PcModeStyle.containerHigh))
-        .overlay(Capsule().strokeBorder(PcModeStyle.outline, lineWidth: 1))
-    }
-
-    private var fraction: CGFloat {
-        CGFloat(model.volume.map(PcModeTrayText.volumeFraction) ?? 0)
-    }
-
-    private func volumeStep(_ icon: String, title: String, up: Bool) -> some View {
-        Button {
-            model.actions?.stepVolume(up: up)
-        } label: {
-            PixelIcon(icon, size: 16)
-                .foregroundColor(PcModeStyle.onSurface)
-                .frame(width: 28, height: 28)
-        }
-        .buttonStyle(PcModeFlatButtonStyle())
-        .help(title)
-        .accessibilityLabel(title)
+    private func levelRow(_ kind: LevelKind, _ level: PhoneLevel?) -> some View {
+        QuickSettingsLevelRow(kind: kind, level: level) { model.actions?.setLevel(kind, to: $0) }
     }
 }
 
 // MARK: - Pieces
+
+/// A slider for a level of the phone, disabled until it is known. Drag or click it, use the left and right
+/// arrow keys, or VoiceOver's up and down.
+private struct QuickSettingsLevelRow: View {
+    let kind: LevelKind
+    let level: PhoneLevel?
+    let set: (PhoneLevel) -> Void
+    /// Under the pointer while it is dragged: the phone's answers don't move it then.
+    @GestureState private var dragged: PhoneLevel?
+
+    private static let thumb: CGFloat = 18
+
+    var body: some View {
+        let shown = dragged ?? level
+        let percent = shown.map { Int(($0.fraction * 100).rounded()) }
+        HStack(spacing: PcModeStyle.spaceMD) {
+            PixelIcon(kind.icon(off: shown?.isOff ?? false), size: 16, isFilled: true)
+                .foregroundColor(PcModeStyle.onActive)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(PcModeStyle.active))
+            GeometryReader { proxy in
+                let span = max(proxy.size.width - Self.thumb, 1)
+                let filled = span * CGFloat(shown?.fraction ?? 0)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(PcModeStyle.outline).frame(height: 6)
+                    Capsule().fill(PcModeStyle.active).frame(width: filled + Self.thumb / 2, height: 6)
+                    Circle().fill(PcModeStyle.active).frame(width: Self.thumb, height: Self.thumb).offset(x: filled)
+                }
+                .frame(height: proxy.size.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).updating($dragged) { drag, value, _ in
+                    value = level?.at(fraction: Double((drag.location.x - Self.thumb / 2) / span))
+                })
+            }
+            .frame(height: 24)
+            .animation(dragged != nil || PixelMotion.reduceMotion ? nil : PixelMotion.fastEffects, value: level)
+            .pixelKeyboardFocus(.capsule, onHorizontalMove: step)
+            Text(percent.map { "\($0)%" } ?? "—")
+                .font(PcModeStyle.monoSm)
+                .foregroundColor(PcModeStyle.onSurfaceVariant)
+                .frame(width: 36, alignment: .trailing)
+        }
+        .padding(PcModeStyle.spaceXS)
+        .padding(.trailing, PcModeStyle.spaceMD - PcModeStyle.spaceXS)
+        .background(Capsule().fill(PcModeStyle.containerHigh))
+        .overlay(Capsule().strokeBorder(PcModeStyle.outline, lineWidth: 1).allowsHitTesting(false))
+        .opacity(level == nil ? 0.5 : 1)
+        .disabled(level == nil)
+        .help(kind.title)
+        .onChange(of: dragged) { if let new = $0, new != level { set(new) } }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(kind.title)
+        .accessibilityValue(percent.map { "\($0) percent" } ?? "unknown")
+        .accessibilityAdjustableAction { step(up: $0 == .increment) }
+    }
+
+    private func step(up: Bool) {
+        if let level { set(level.stepped(up: up)) }
+    }
+}
 
 /// A 32 pt circular header button (#242428 with a hairline; hover brightens the fill).
 private struct QuickSettingsCircleButton: View {

@@ -26,13 +26,9 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     private var routeKey: RouteKey?
     private var routeIcon = "link_off"
     private var routeBadge: String?
-    /// Volume keys run one after another, in click order; PC Mode ending drops the rest (R-32).
-    private var volumeQueue = SerialTaskQueue()
-    private var pendingVolumeSteps = 0
-    /// The newest level of the volume shortcuts that is not on its way yet.
-    private var wantedVolume: Int?
-    /// A newer level is on its way than the one just answered.
-    var hasWaitingVolume: Bool { wantedVolume != nil }
+    /// Reads and sets the phone's volume and brightness.
+    weak var levels: PcModeLevelController?
+    var isQuickSettingsOpen: Bool { isOpen(quickSettingsPanel) }
     private var messageTask: Task<Void, Never>?
     private var screenshotResetTask: Task<Void, Never>?
     /// A mount started from Quick Settings; its failure is reported there.
@@ -132,10 +128,6 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
 
     /// PC Mode ended: nothing of the session's tray state is kept except the seen notifications.
     func endSession() {
-        volumeQueue.cancelAll()
-        volumeQueue = SerialTaskQueue()
-        pendingVolumeSteps = 0
-        wantedVolume = nil
         wasNotificationsOpen = false
         notificationsModel.resetTransientState()
         dismissedKeys = []
@@ -148,7 +140,6 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         let m = quickSettingsModel
         m.set(\.message, nil)
         m.set(\.screenshot, .idle)
-        m.set(\.volume, nil)
         m.set(\.system, PhoneSystemState())
         m.set(\.systemLoaded, false)
         m.set(\.pendingToggles, [:])
@@ -300,7 +291,7 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
             panel.dismiss()
         } else if !panel.wasJustDismissed {
             updateQuickSettingsModel()
-            loadVolume()
+            levels?.load()
             taskbar.present(panel, trailingInset: Self.quickSettingsInset)
         }
     }
@@ -473,20 +464,16 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         }
     }
 
-    private func loadVolume() {
-        let pcMode = environment.pcMode
-        Task { [weak self] in
-            let volume = await pcMode.volumeLevel()
-            guard let self, let volume, self.pendingVolumeSteps == 0 else { return }
-            self.quickSettingsModel.set(\.volume, volume)
-        }
+    /// In Quick Settings while it is open, else above the taskbar.
+    func report(_ message: String) {
+        if isQuickSettingsOpen { showMessage(message) } else { taskbar.showToast(message) }
     }
 
-    private func showMessage(_ text: String) {
+    private func showMessage(_ text: String, for duration: Duration = .seconds(3)) {
         quickSettingsModel.set(\.message, text)
         messageTask?.cancel()
         messageTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: duration)
             guard !Task.isCancelled, let self, self.quickSettingsModel.message == text else { return }
             self.quickSettingsModel.set(\.message, nil)
         }
@@ -618,20 +605,21 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     }
 
     /// Flips a phone control. Turning Wi-Fi off or airplane mode on while PC Mode runs over the
-    /// Wi-Fi bridge would end the session, so that waits for the confirmation card. On the phone's
-    /// own Mobile Hotspot, turning Wi-Fi on asks too (it can stop the hotspot).
+    /// Wi-Fi bridge would end the session, so that waits for the confirmation card. While this Mac is on
+    /// the phone's own Mobile Hotspot, what could stop it is refused.
     func toggleSystem(_ toggle: PhoneSystemToggle) {
         let m = quickSettingsModel
         guard let current = m.displayed(toggle) else { return }
         let on = !current
-        let hotspot = environment.isPhoneHotspotLink
-        if toggle.needsLinkConfirmation(turningOn: on, phoneHotspot: hotspot, wirelessSession: isWirelessSession()) {
+        switch toggle.linkDecision(turningOn: on, phoneHotspot: environment.isPhoneHotspotLink, wirelessSession: isWirelessSession()) {
+        case .apply:
+            send(toggle, on: on)
+        case .confirm:
             confirmationTarget = (toggle, on)
-            let card: QuickSettingsConfirmation = toggle == .airplane ? .airplaneOn : (on ? .wifiOnHotspot : .wifiOff)
-            m.set(\.confirmation, card)
-            return
+            m.set(\.confirmation, toggle == .airplane ? .airplaneOn : .wifiOff)
+        case .refuse:
+            showMessage(toggle.hotspotRefusal(turningOn: on), for: .seconds(6))
         }
-        send(toggle, on: on)
     }
 
     func confirmPendingChange() {
@@ -686,61 +674,14 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         return false
     }
 
-    /// `input keyevent 24` / `25`. The bar moves at once; the phone's reading after the last queued
-    /// key replaces it.
-    func stepVolume(up: Bool) {
-        let m = quickSettingsModel
-        if let volume = m.volume { m.set(\.volume, PcModeTrayText.stepped(volume, up: up)) }
-        pendingVolumeSteps += 1
-        let pcMode = environment.pcMode
-        let display = pcMode.displayId
-        volumeQueue.enqueue({ [weak self] in
-            guard !Task.isCancelled, display != nil, pcMode.displayId == display else {
-                self?.pendingVolumeSteps = max(0, (self?.pendingVolumeSteps ?? 1) - 1)
-                return
-            }
-            var level: MediaVolume?
-            var failure: String?
-            do {
-                level = try await pcMode.stepVolume(up: up)
-            } catch {
-                failure = "Volume did not reach the phone: \(error.localizedDescription)"
-            }
-            guard let self else { return }
-            self.pendingVolumeSteps = max(0, self.pendingVolumeSteps - 1)
-            if self.pendingVolumeSteps == 0, let level { m.set(\.volume, level) }
-            if let failure { self.showMessage(failure) }
-        }, onDrop: { [weak self] in self?.pendingVolumeSteps = max(0, (self?.pendingVolumeSteps ?? 1) - 1) })
+    // MARK: Volume and brightness
+
+    func setLevel(_ kind: LevelKind, to level: PhoneLevel) {
+        levels?.slide(kind, to: level)
     }
 
-    /// The level of the volume shortcuts (`PcModeLevelController`), in one queue with the − / + keys so
-    /// neither overtakes the other. Of several waiting levels only the newest is sent. `done` gets what
-    /// the phone has then, or why it did not work.
-    func setVolume(to level: Int, done: @escaping (MediaVolume?, String?) -> Void) {
-        let m = quickSettingsModel
-        if let v = m.volume { m.set(\.volume, MediaVolume(level: level, min: v.min, max: v.max)) }
-        let isWaiting = wantedVolume != nil
-        wantedVolume = level
-        guard !isWaiting else { return }
-        pendingVolumeSteps += 1
-        let pcMode = environment.pcMode
-        let display = pcMode.displayId
-        volumeQueue.enqueue({ [weak self] in
-            guard let self else { return }
-            defer { self.pendingVolumeSteps = max(0, self.pendingVolumeSteps - 1) }
-            guard !Task.isCancelled, display != nil, pcMode.displayId == display, let level = self.wantedVolume else { return }
-            self.wantedVolume = nil
-            do {
-                let answer = try await pcMode.setVolume(to: level)
-                guard !Task.isCancelled else { return }
-                if self.pendingVolumeSteps == 1, let answer { m.set(\.volume, answer) }
-                done(answer, nil)
-            } catch {
-                if !Task.isCancelled { done(nil, "Volume did not reach the phone: \(error.localizedDescription)") }
-            }
-        }, onDrop: { [weak self] in
-            self?.wantedVolume = nil
-            self?.pendingVolumeSteps = max(0, (self?.pendingVolumeSteps ?? 1) - 1)
-        })
+    /// nil: not known.
+    func show(_ kind: LevelKind, _ level: PhoneLevel?) {
+        quickSettingsModel.set(kind == .volume ? \.volume : \.brightness, level)
     }
 }

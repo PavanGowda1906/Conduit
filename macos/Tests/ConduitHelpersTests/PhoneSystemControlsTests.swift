@@ -18,6 +18,24 @@ import Testing
         #expect(PhoneSystemToggle.airplane.cutsWirelessLink(turningOn: true, phoneHotspot: true))
     }
 
+    /// Port of the Linux app's `link_decision`: on the phone's hotspot nothing that cuts it is even asked.
+    @Test func onTheHotspotAChangeIsRefusedNotAsked() {
+        func decide(_ toggle: PhoneSystemToggle, on: Bool, hotspot: Bool, wireless: Bool) -> PhoneSystemToggle.LinkDecision {
+            toggle.linkDecision(turningOn: on, phoneHotspot: hotspot, wirelessSession: wireless)
+        }
+        #expect(decide(.wifi, on: true, hotspot: true, wireless: false) == .refuse)
+        #expect(decide(.wifi, on: false, hotspot: true, wireless: true) == .refuse)
+        #expect(decide(.airplane, on: true, hotspot: true, wireless: false) == .refuse, "over USB too")
+        #expect(decide(.airplane, on: false, hotspot: true, wireless: true) == .apply)
+        #expect(decide(.wifi, on: false, hotspot: false, wireless: true) == .confirm)
+        #expect(decide(.airplane, on: true, hotspot: false, wireless: true) == .confirm)
+        #expect(decide(.wifi, on: false, hotspot: false, wireless: false) == .apply)
+        #expect(decide(.bluetooth, on: false, hotspot: true, wireless: true) == .apply)
+        #expect(PhoneSystemToggle.wifi.hotspotRefusal(turningOn: true).hasPrefix("Wi-Fi stays off: this Mac is on the phone's Mobile Hotspot"))
+        #expect(PhoneSystemToggle.airplane.hotspotRefusal(turningOn: true).hasPrefix("Airplane mode stays off"))
+        #expect(PhoneSystemToggle.wifi.hotspotRefusal(turningOn: false).hasPrefix("Wi-Fi stays on"))
+    }
+
     @Test func otherTogglesNeverCutTheLink() {
         for toggle in [PhoneSystemToggle.mobileData, .bluetooth, .doNotDisturb, .location] {
             for on in [true, false] {

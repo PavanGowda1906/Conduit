@@ -513,7 +513,7 @@ struct FilesView: View {
     @ViewBuilder
     private var sortMenu: some View {
         Menu {
-            ForEach(FileBrowserStore.SortKey.allCases, id: \.self) { key in
+            ForEach(FileSort.Key.allCases, id: \.self) { key in
                 Button {
                     env.fileBrowser.toggleSort(key)
                 } label: {
@@ -716,7 +716,8 @@ struct FilesView: View {
             FilesListing(
                 selection: env.fileBrowser.selection, store: env.fileBrowser, files: env.fileBrowser.mediaEntries,
                 layout: mediaLayout, showsLocation: true,
-                bottomSpace: PixelLayout.floatingNavClearance + 72, activate: activate, menu: fileMenu
+                bottomSpace: PixelLayout.floatingNavClearance + 72, isLoadingMore: env.fileBrowser.mediaPaging.isLoading,
+                onNearEnd: env.fileBrowser.loadMoreMedia, activate: activate, menu: fileMenu
             )
         }
     }

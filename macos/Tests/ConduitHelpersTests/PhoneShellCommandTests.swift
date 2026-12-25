@@ -65,7 +65,6 @@ import Testing
         #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.insertGlobal(.enableFreeformSupport, -1) }
         #expect(PhoneShellCommand.screencapExecOut(surfaceFlingerId: 11_529_215_047_526_643_762)
             == ["exec-out", "screencap", "-d", "11529215047526643762", "-p"])
-        #expect(PhoneShellCommand.volumeKey(up: false) == ["input", "keyevent", "25"])
         #expect(try PhoneShellCommand.setMediaVolume(7) == ["cmd", "audio", "set-volume", "3", "7"])
         #expect(try PhoneShellCommand.setMediaVolume(0).last == "0")
         for bad in [-1, 1_001] {
