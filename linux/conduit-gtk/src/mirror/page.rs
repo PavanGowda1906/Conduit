@@ -240,7 +240,11 @@ impl Pane {
         self.stage.set_picture(c.picture().as_ref());
         let typing = m.toggles.keyboard && c.takes_input();
         self.input.set_typing(typing);
-        self.hold_system_keys(typing && m.toggles.capture);
+        let every_key = typing && m.toggles.capture;
+        self.hold_system_keys(every_key);
+        if let Some(c) = crate::shortcuts::coordinator() {
+            c.set_keys_to_phone(every_key && self.body.is_mapped());
+        }
         // Full screen is for a picture; without one the user gets the page back.
         let running = m.phase.is_running();
         if self.was_running.replace(running) && !running {

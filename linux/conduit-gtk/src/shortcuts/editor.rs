@@ -380,6 +380,9 @@ impl Editor {
             } else if let Some(others) = conflicts.get(&r.action) {
                 let names: Vec<&str> = others.iter().map(|a| a.title()).collect();
                 format!("Also used by {}", names.join(", "))
+            } else if let Some((shipped, holders)) = store.waiting_default(r.action) {
+                let names: Vec<&str> = holders.iter().map(|a| a.title()).collect();
+                format!("Its default, {}, is assigned to {}", shipped.display(), names.join(", "))
             } else if r.action.scope().uses_global_hotkeys() && active == Some(r.action.scope()) {
                 match self.coord.portal_trigger(r.action) {
                     Some(t) if !t.is_empty() => format!("Desktop binding: {t}"),

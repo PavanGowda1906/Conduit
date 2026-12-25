@@ -151,7 +151,8 @@ impl RemoteDesktop {
     }
 
     /// Does what the phone says until `stop` (sent, or its sender dropped) or until the desktop ends the
-    /// session. Lets go of everything the phone holds down when it stops, and when the screen locks.
+    /// session. Lets go of everything the phone holds down when it stops, and when the screen locks. Neither
+    /// waits for input that is still on its way: the rest of a long text is not typed any more.
     pub async fn serve(
         &mut self,
         phone: &mut mpsc::UnboundedReceiver<Vec<InputAction>>,
@@ -179,7 +180,19 @@ impl RemoteDesktop {
             while let Ok(more) = phone.try_recv() {
                 actions.extend(more);
             }
-            match hands.apply_all(merge_moves(actions)).await {
+            let done = tokio::select! {
+                biased;
+                _ = &mut *stop => break Served::Stopped,
+                () = talk.ended() => break Served::Closed,
+                Some(()) = locks.recv() => {
+                    // What waits behind it was meant for before the lock, too.
+                    while phone.try_recv().is_ok() {}
+                    hands.let_go().await;
+                    continue;
+                }
+                done = hands.apply_all(merge_moves(actions)) => done,
+            };
+            match done {
                 Ok(()) => failures = 0,
                 Err(e) => {
                     failures += 1;
@@ -232,16 +245,29 @@ struct Hands {
 
 impl Hands {
     async fn apply_all(&mut self, actions: Vec<InputAction>) -> Result<(), InjectError> {
+        // The pointer is not where the phone put it, and what follows was meant for that place.
+        let mut astray = false;
         for a in &actions {
+            if astray && !self.lets_go(a) {
+                continue;
+            }
             match self.apply(a).await {
                 Ok(()) => {}
-                // The click that follows was meant for that place.
-                Err(InjectError::Unsupported(_)) if matches!(a, InputAction::MoveTo { .. }) => break,
+                Err(InjectError::Unsupported(_)) if matches!(a, InputAction::MoveTo { .. }) => astray = true,
                 Err(InjectError::Unsupported(_)) => {}
                 Err(e) => return Err(e),
             }
         }
         Ok(())
+    }
+
+    /// `action` releases something that is held down.
+    fn lets_go(&self, action: &InputAction) -> bool {
+        match action {
+            InputAction::Button { button, press: Press::Up } => self.held.has(Pressed::Button(*button)),
+            InputAction::Key { code, press: Press::Up, .. } => self.held.has(Pressed::Key(*code)),
+            _ => false,
+        }
     }
 
     async fn apply(&mut self, action: &InputAction) -> Result<(), InjectError> {
@@ -317,12 +343,17 @@ impl Hands {
         Ok(())
     }
 
-    /// Releases everything that is held down, as far as the desktop still listens.
+    /// Releases everything that is held down. What the desktop does not take counts as held still, for the
+    /// next time.
     async fn let_go(&mut self) {
+        let mut stuck = Vec::new();
         for what in self.held.take() {
             if self.set(what, false).await.is_err() {
-                return;
+                stuck.push(what);
             }
+        }
+        for what in stuck.into_iter().rev() {
+            self.held.set(what, true);
         }
     }
 

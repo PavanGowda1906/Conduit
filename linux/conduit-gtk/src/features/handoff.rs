@@ -16,7 +16,7 @@
 //! Every handoff is listed in a short in-memory activity list for the Alerts page.
 //! Privacy: link, text and file names are shown to the user only; logs carry counts.
 
-use crate::client::{error_text, HubEvent, SWITCHED};
+use crate::client::{error_text, ForPhone, HubEvent, SWITCHED};
 use crate::features::clipboard::ClipboardSync;
 use crate::features::policy::{self, IncomingShare, ShareKind};
 use crate::features::transfers::{Batch, Feed, Receipt};
@@ -470,24 +470,26 @@ impl Handoff {
         if card.is_some_and(|show| show(&screenshot, auto_copy)) {
             return;
         }
+        let phone = self.ctx.hub.for_this_phone();
         if auto_copy {
-            // Told once the copy ended, so that it does not promise one.
+            // Told once the copy ended, so that it does not promise one. Another phone may be in use by then.
             let (weak, shot) = (Rc::downgrade(self), screenshot.clone());
             self.copy_screenshot(&screenshot, move |words| {
-                if let Some(this) = weak.upgrade() {
-                    this.notice_screenshot(shot, Some(words));
+                if let Some(this) = weak.upgrade().filter(|_| phone.is_current()) {
+                    this.notice_screenshot(shot, Some(words), phone);
                 }
             });
         } else {
-            self.notice_screenshot(screenshot, None);
+            self.notice_screenshot(screenshot, None, phone);
         }
     }
 
     /// The preview while Conduit's window is not in front: a desktop notification with the same buttons.
-    fn notice_screenshot(self: &Rc<Self>, shot: ScreenshotInfo, copied: Option<&'static str>) {
+    /// `phone` is the one it is from.
+    fn notice_screenshot(self: &Rc<Self>, shot: ScreenshotInfo, copied: Option<&'static str>, phone: ForPhone) {
         let icon = png_from_preview(&shot.preview_jpeg);
         let body = shot_line(&shot, copied);
-        let (weak, phone) = (Rc::downgrade(self), self.ctx.hub.for_this_phone());
+        let weak = Rc::downgrade(self);
         self.notice("Screenshot from phone", &body, icon, SHOT_ACTIONS.to_vec(), move |key| {
             let Some(this) = weak.upgrade() else { return };
             if !phone.is_current() {

@@ -33,6 +33,8 @@ pub const GACTION: &str = "shortcut";
 
 type Handler = Rc<dyn Fn()>;
 type Listener = Rc<dyn Fn()>;
+/// What [`ShortcutCoordinator::subscribe`] gave.
+pub type ListenerId = u64;
 
 pub struct ShortcutCoordinator {
     ctx: Ctx,
@@ -42,13 +44,16 @@ pub struct ShortcutCoordinator {
     handlers: RefCell<HashMap<ShortcutAction, Handler>>,
     scope: Cell<Option<ShortcutScope>>,
     recording: Cell<bool>,
+    /// The mirrored phone gets every key: the app's own are off.
+    keys_to_phone: Cell<bool>,
     portal: RefCell<Option<PortalClient>>,
     portal_status: RefCell<PortalStatus>,
     /// Action id -> the compositor's trigger description, from the last bind.
     portal_triggers: RefCell<BTreeMap<String, Option<String>>>,
     /// The set last sent to the portal (avoids rebinding, and re-prompting, for nothing).
     last_global: RefCell<Option<Vec<PortalShortcut>>>,
-    listeners: RefCell<Vec<Listener>>,
+    listeners: RefCell<Vec<(ListenerId, Listener)>>,
+    next_listener: Cell<ListenerId>,
     save_gen: Arc<AtomicU64>,
 }
 
@@ -65,11 +70,13 @@ impl ShortcutCoordinator {
             handlers: RefCell::new(HashMap::new()),
             scope: Cell::new(None),
             recording: Cell::new(false),
+            keys_to_phone: Cell::new(false),
             portal: RefCell::new(None),
             portal_status: RefCell::new(PortalStatus::Probing),
             portal_triggers: RefCell::new(BTreeMap::new()),
             last_global: RefCell::new(None),
             listeners: RefCell::new(Vec::new()),
+            next_listener: Cell::new(0),
             save_gen: Arc::new(AtomicU64::new(0)),
         });
 
@@ -143,8 +150,15 @@ impl ShortcutCoordinator {
     }
 
     /// Called back after every binding, portal or recording change (the editor, PC taskbar notes).
-    pub fn subscribe(&self, f: impl Fn() + 'static) {
-        self.listeners.borrow_mut().push(Rc::new(f));
+    pub fn subscribe(&self, f: impl Fn() + 'static) -> ListenerId {
+        let id = self.next_listener.get();
+        self.next_listener.set(id + 1);
+        self.listeners.borrow_mut().push((id, Rc::new(f)));
+        id
+    }
+
+    pub fn unsubscribe(&self, id: ListenerId) {
+        self.listeners.borrow_mut().retain(|(other, _)| *other != id);
     }
 
     pub fn combo(&self, action: ShortcutAction) -> Option<KeyCombo> {
@@ -217,6 +231,13 @@ impl ShortcutCoordinator {
         }
     }
 
+    /// While the phone gets every key, those that work in all of Conduit's windows are the phone's, too.
+    pub fn set_keys_to_phone(&self, on: bool) {
+        if self.keys_to_phone.replace(on) != on {
+            self.apply_accels();
+        }
+    }
+
     pub fn is_recording(&self) -> bool {
         self.recording.get()
     }
@@ -265,7 +286,7 @@ impl ShortcutCoordinator {
     }
 
     fn notify(&self) {
-        let listeners: Vec<Listener> = self.listeners.borrow().clone();
+        let listeners: Vec<Listener> = self.listeners.borrow().iter().map(|(_, f)| Rc::clone(f)).collect();
         for f in listeners {
             f();
         }
@@ -297,7 +318,7 @@ impl ShortcutCoordinator {
     }
 
     fn in_app(&self, scope: ShortcutScope) -> bool {
-        scope.always_in_app()
+        (scope.always_in_app() && !self.keys_to_phone.get())
             || (self.scope.get() == Some(scope)
                 && !matches!(*self.portal_status.borrow(), PortalStatus::Bound { .. }))
     }

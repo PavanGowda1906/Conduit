@@ -534,10 +534,16 @@ impl RemotePc {
                 }
             }
             control::Event::Ended(end) => {
-                if self.one_yes() {
+                // Stopped with the desktop's own button: as good as Conduit's.
+                let stopped = end == view::End::Stopped;
+                if stopped || self.one_yes() {
                     self.stop_view();
                 }
                 self.close_control();
+                if stopped {
+                    self.stopped_here.set(true);
+                    self.end_control();
+                }
                 self.allows.set(control::State::Ended(end));
             }
         }

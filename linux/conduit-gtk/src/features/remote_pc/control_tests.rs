@@ -104,3 +104,28 @@ fn a_dropped_session_stops_even_while_somebody_can_still_send() {
     // A media key that comes back late goes nowhere.
     let _ = late.send(Vec::new());
 }
+
+#[test]
+fn a_kept_yes_is_not_lost_when_the_phone_leaves_at_once() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    rt.block_on(async {
+        let ms = Duration::from_millis;
+        let came = |patience: Option<Duration>, answer_after: Duration| async move {
+            let (stop, mut stopped) = oneshot::channel::<()>();
+            drop(stop);
+            let came = std::cell::Cell::new(false);
+            let ask = async {
+                tokio::time::sleep(answer_after).await;
+                came.set(true);
+            };
+            assert!(answered(ask, &mut stopped, patience).await.is_none(), "nobody wants the session any more");
+            came.get()
+        };
+        assert!(came(Some(ms(5_000)), ms(20)).await, "the next token came");
+        assert!(!came(Some(ms(20)), ms(5_000)).await, "a question does not stay on the screen");
+        assert!(!came(None, ms(20)).await, "nothing to lose");
+
+        let (_stop, mut stopped) = oneshot::channel::<()>();
+        assert_eq!(answered(async { 7 }, &mut stopped, Some(ms(20))).await, Some(7));
+    });
+}

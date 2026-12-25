@@ -329,6 +329,78 @@ async fn motion_does_not_pile_up_behind_a_slow_desktop() {
     .await;
 }
 
+/// How many characters of the text were typed.
+fn typed(w: &Shared) -> usize {
+    input(w).iter().filter(|i| i.starts_with("sym") && i.ends_with(" 1")).count()
+}
+
+#[tokio::test]
+async fn a_stop_or_a_lock_does_not_wait_for_a_long_text() {
+    within(async {
+        for lock in [false, true] {
+            let (world, _server, mut desk) = start(World { slow: Duration::from_millis(20), ..World::new(Then::Yes) }).await;
+            assert!(desk.ask(true, None).await.is_ok());
+            let w = Arc::clone(&world);
+            let served = serving(&mut desk, |mut ends| async move {
+                ends.phone.send(vec![key(keys::LEFTSHIFT, Press::Down), InputAction::Text("a".repeat(400))]).unwrap();
+                arrived(&w, 4).await;
+                // More that was sent before the lock.
+                ends.phone.send(vec![InputAction::Text("b".repeat(400))]).unwrap();
+                if lock {
+                    ends.lock.send(()).unwrap();
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    assert!(w.lock().unwrap().input.contains(&"key 42 0".to_owned()), "Shift is let go");
+                    assert!(typed(&w) < 10);
+                    ends.phone.send(vec![key(30, Press::Tap)]).unwrap();
+                    arrived(&w, 2).await;
+                    assert_eq!(input(&w), ["key 30 1", "key 30 0"], "what the phone sends later counts again");
+                }
+                ends.stop.take();
+                ends
+            })
+            .await;
+            assert_eq!(served, Served::Stopped);
+            assert!(typed(&world) < 10, "the rest is not typed");
+            assert!(desk.hands.held.is_empty());
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_the_desktop_did_not_let_go_is_tried_again() {
+    within(async {
+        let (world, _server, mut desk) = start(World::new(Then::Yes)).await;
+        assert!(desk.ask(true, None).await.is_ok());
+        for a in [key(keys::LEFTCTRL, Press::Down), key(30, Press::Down)] {
+            desk.hands.apply(&a).await.unwrap();
+        }
+        world.lock().unwrap().refuses = true;
+        desk.hands.let_go().await;
+        world.lock().unwrap().refuses = false;
+        input(&world);
+        desk.hands.let_go().await;
+        assert_eq!(input(&world), ["key 30 0", "key 29 0"], "both, the last one first");
+        assert!(desk.hands.held.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_tap_that_has_no_place_is_left_out_but_not_the_releases() {
+    within(async {
+        let (world, _server, mut desk) = start(World { shows: false, ..World::new(Then::Yes) }).await;
+        assert!(desk.ask(true, None).await.is_ok());
+        let left = |press| InputAction::Button { button: Button::Left, press };
+        desk.hands.apply(&key(30, Press::Down)).await.unwrap();
+        input(&world);
+        let tap = vec![InputAction::MoveTo { x: 0.5, y: 0.5 }, left(Press::Tap), left(Press::Down), left(Press::Up), key(30, Press::Up)];
+        desk.hands.apply_all(tap).await.unwrap();
+        assert_eq!(input(&world), ["key 30 0"]);
+    })
+    .await;
+}
+
 /// Where the portal is installed it describes itself: the calls here must look the same.
 #[test]
 fn the_calls_are_the_ones_the_portal_describes() {

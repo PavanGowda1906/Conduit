@@ -78,9 +78,15 @@ pub fn follow<W: IsA<gtk::Widget>>(w: &W, action: ShortcutAction, f: impl Fn(&W,
     f(w, text().as_deref());
     if let Some(c) = coordinator() {
         let weak = w.downgrade();
-        c.subscribe(move || {
+        let id = c.subscribe(move || {
             if let Some(w) = weak.upgrade() {
                 f(&w, text().as_deref());
+            }
+        });
+        let c = Rc::downgrade(&c);
+        w.connect_destroy(move |_| {
+            if let Some(c) = c.upgrade() {
+                c.unsubscribe(id);
             }
         });
     }

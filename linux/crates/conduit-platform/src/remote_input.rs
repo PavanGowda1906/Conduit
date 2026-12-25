@@ -185,6 +185,10 @@ impl Held {
         }
     }
 
+    fn has(&self, what: Pressed) -> bool {
+        self.0.contains(&what)
+    }
+
     /// Everything, the last one first; from now on nothing counts as held.
     fn take(&mut self) -> Vec<Pressed> {
         let mut all = std::mem::take(&mut self.0);

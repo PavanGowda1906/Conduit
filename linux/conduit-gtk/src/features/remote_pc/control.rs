@@ -19,11 +19,15 @@ use conduit_platform::remote_input::screencast::SharedScreen;
 use conduit_platform::remote_input::{InputAction, InputCaps};
 use conduit_platform::screen_lock;
 use conduit_protocol::remote_pc::{caps, RemotePcStatus};
+use std::future::Future;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 /// `Settings::extra` key: the desktop's token that brings its yes back without a question.
 pub const KEY_CONTROL_TOKEN: &str = "remote_pc_control_token";
+
+/// How long a desktop may take to bring a kept yes back after nobody needs it any more.
+const RESTORE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum State {
@@ -162,11 +166,8 @@ where
     rt.spawn(async move {
         let mut desk = None;
         let mut locks = screen_lock::watch();
-        let answer = tokio::select! {
-            biased;
-            _ = &mut stopped => None,
-            a = ask(&mut desk, &job, &tell) => Some(a),
-        };
+        let patience = job.token.as_ref().map(|_| RESTORE_WAIT);
+        let answer = answered(ask(&mut desk, &job, &tell), &mut stopped, patience).await;
         let end = match (answer, desk.as_mut()) {
             (Some(Ok(())), Some(d)) => match d.serve(&mut phone, &mut stopped, &mut locks).await {
                 Served::Stopped => None,
@@ -190,6 +191,22 @@ where
         }
     });
     Running { input, stop, released }
+}
+
+/// The desktop's answer, or `None` when the owner stops it first. A kept yes is good for one use, and the
+/// answer brings the next one: `patience` is how long that answer is still waited for then.
+async fn answered<A>(ask: impl Future<Output = A>, stopped: &mut oneshot::Receiver<()>, patience: Option<Duration>) -> Option<A> {
+    let mut ask = std::pin::pin!(ask);
+    tokio::select! {
+        biased;
+        _ = stopped => {
+            if let Some(patience) = patience {
+                let _ = tokio::time::timeout(patience, ask).await;
+            }
+            None
+        }
+        a = &mut ask => Some(a),
+    }
 }
 
 async fn ask<T: Fn(Event)>(desk: &mut Option<RemoteDesktop>, job: &Job, tell: &T) -> Result<(), End> {
