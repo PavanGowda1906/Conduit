@@ -385,6 +385,14 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertFalse(a.contains("--display-ime-policy=hide"), "K3 lost typed text")
     }
 
+    /// Apps tab › Open in Landscape Window: a display as wide as the phone is tall, the rest as above.
+    func testLandscapeAppWindow() throws {
+        let landscape = try args(.appWindow(.landscape(package: "com.spotify.music", width: 2408, height: 1080)))
+        let normal = try args(.appWindow(.conduitDefault(package: "com.spotify.music")))
+        XCTAssertEqual(landscape.first, "--new-display=2408x1080")
+        XCTAssertEqual(landscape.dropFirst(), normal.dropFirst())
+    }
+
     func testAppWindowRejectsInvalidMouseBind() {
         var o = ScrcpyAppWindowOptions.conduitDefault(package: "com.a.b")
         for bad in ["", "++++:", "++b", "++++:bhsn:++++", "xxxx", "++++ --no-control"] {

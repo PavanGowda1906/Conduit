@@ -85,7 +85,7 @@ public enum ViewTarget: Equatable, Sendable {
 
     public var hasSearch: Bool {
         switch self {
-        case .settings, .section(.apps), .section(.files): return true
+        case .settings, .section(.apps), .section(.files), .section(.alerts): return true
         case .section: return false
         }
     }

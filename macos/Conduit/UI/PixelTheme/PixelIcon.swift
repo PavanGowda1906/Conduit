@@ -233,6 +233,10 @@ public struct PixelIcon: View {
         // Camera recording (checked against the bundled font's glyph names).
         "fiber_manual_record": "\u{e061}",
         "mic_off": "\u{e02b}",
+        // App details (checked against the bundled font's glyph names).
+        "push_pin": "\u{f10d}",
+        "block": "\u{e14b}",
+        "cleaning_services": "\u{f0ff}",
     ]
 
     private static func sfFallback(for name: String, filled: Bool) -> String {
@@ -376,6 +380,9 @@ public struct PixelIcon: View {
         case "circle": return filled ? "circle.fill" : "circle"
         case "restart_alt": return "arrow.counterclockwise"
         case "volume_down": return "speaker.wave.1"
+        case "push_pin": return filled ? "pin.fill" : "pin"
+        case "block": return "nosign"
+        case "cleaning_services": return "paintbrush"
         default: return "circle"
         }
     }

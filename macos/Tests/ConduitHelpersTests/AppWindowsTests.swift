@@ -78,6 +78,7 @@ import Testing
         #expect(ViewTarget.settings.hasSearch)
         #expect(ViewTarget.section(.apps).hasSearch)
         #expect(ViewTarget.section(.files).hasSearch)
+        #expect(ViewTarget.section(.alerts).hasSearch)
         #expect(!ViewTarget.section(.home).hasSearch)
         #expect(!ViewTarget.section(.activity).hasSearch)
     }

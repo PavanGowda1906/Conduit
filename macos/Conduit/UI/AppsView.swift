@@ -4,9 +4,10 @@ import ConduitScrcpy
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// PixelOS Apps catalog: ⌘K search pill with Install APK beside it, filter chips (All / User Apps /
-/// System Apps / Running), Refresh pill, cached 96×96 icon grid, Open in Window, Open on Phone, a
-/// More menu (App Info, Uninstall…), and active Stop pill.
+/// PixelOS Apps catalog: search pill with Install APK beside it, filter chips (All / User Apps /
+/// System Apps / Running), order menu, Refresh pill, cached 96×96 icon grid, Open in Window, Open on
+/// Phone, a More menu (landscape window, PC Mode, pin, App Info, Details…, Uninstall…), and active
+/// Stop pill.
 struct AppsView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -20,6 +21,12 @@ struct AppsView: View {
         var id: String { rawValue }
     }
 
+    enum OpenWay {
+        case window, landscape, phone, pcMode
+    }
+
+    static let pinsAreFull = "You can pin up to \(PackageList.maxPinned) apps."
+
     @State private var searchText = ""
     /// `searchText` once typing pauses (Task 12); the list filters on this.
     @State private var appliedQuery = ""
@@ -31,9 +38,13 @@ struct AppsView: View {
     /// Progress or result of App Info / Uninstall / Install (no app content, just names).
     @State private var actionNotice: String?
     @State private var pendingUninstall: AppInfo?
+    @State private var details: AppDetailsTarget?
+    /// Runs once the Details sheet is gone (a question cannot open over a closing sheet).
+    @State private var afterDetails: (() -> Void)?
     @State private var busyPackages: Set<String> = []
     @State private var installingName: String?
     @FocusState private var searchFocused: Bool
+    @ObservedObject private var shortcuts = ShortcutStore.shared
 
     private var runningCount: Int {
         env.appCatalog.apps.filter { env.appWindows.isOpen($0.package) }.count
@@ -41,6 +52,7 @@ struct AppsView: View {
 
     private struct AppFilterKey: Equatable {
         let catalogVersion: UInt64
+        let libraryVersion: UInt64
         let filter: Filter
         let query: String
         /// Only for the Running filter; empty otherwise.
@@ -50,7 +62,9 @@ struct AppsView: View {
     private var filteredApps: [AppInfo] {
         let catalog = env.appCatalog
         let running = filter == .running ? Set(catalog.apps.map(\.package).filter(env.appWindows.isOpen)) : []
-        let key = AppFilterKey(catalogVersion: catalog.appsVersion, filter: filter, query: appliedQuery, running: running)
+        let library = env.appLibrary
+        let key = AppFilterKey(catalogVersion: catalog.appsVersion, libraryVersion: library.version, filter: filter,
+                               query: appliedQuery, running: running)
         return filterCache.value(for: key) {
             var list = catalog.apps
             switch filter {
@@ -64,8 +78,14 @@ struct AppsView: View {
                 list = list.filter { running.contains($0.package) }
             }
             let terms = SearchDebounce.terms(appliedQuery)
-            guard !terms.isEmpty else { return list }
-            return list.filter { SearchDebounce.matches(terms: terms, fields: [$0.label, $0.package]) }
+            if !terms.isEmpty {
+                list = list.filter { SearchDebounce.matches(terms: terms, fields: [$0.label, $0.package]) }
+            }
+            return AppListOrder.sorted(list, by: library.sort, recents: library.recents,
+                                       totals: library.sort == .size ? library.sizes.mapValues(\.total) : [:],
+                                       pinned: library.pinned) {
+                AppSortKey(package: $0.package, label: $0.label, lastUpdateMs: $0.lastUpdateMs)
+            }
         }
     }
 
@@ -105,12 +125,6 @@ struct AppsView: View {
         .padding(.horizontal, 28)
         .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background {
-            Button("") { searchFocused = true }
-                .keyboardShortcut("k", modifiers: .command)
-                .opacity(0)
-                .frame(width: 0, height: 0)
-        }
         .onReceive(env.commands.requests) { request in
             if request == .focusSearch(.workspace), env.commands.takePendingFocusSearch(in: .workspace) { searchFocused = true }
         }
@@ -126,6 +140,24 @@ struct AppsView: View {
         } message: { app in
             Text("This removes \(app.label) (\(app.package)) and its data from the phone. This can't be undone.")
         }
+        .sheet(item: $details, onDismiss: {
+            afterDetails?()
+            afterDetails = nil
+        }) { target in
+            AppDetailsSheet(target: target,
+                            open: { way in afterDetails = { open(target.app, way) } },
+                            openAppInfo: { afterDetails = { openAppInfo(target.app) } },
+                            uninstall: { afterDetails = { pendingUninstall = target.app } })
+                .environmentObject(env)
+                .modifier(SolidInGlass())
+        }
+        // A question or a sheet about the phone that was left must not reach the new one.
+        .onChange(of: env.pairing.pairedPeerId) { _ in
+            pendingUninstall = nil
+            afterDetails = nil
+            details = nil
+        }
+        .onChange(of: env.appCatalog.appsVersion) { _ in measureIfNeeded() }
         .onAppear {
             // A2: the search survives the Workspace closing; a ⌘F that opened it focuses the field.
             if searchText.isEmpty, !env.commands.appSearchText.isEmpty {
@@ -137,7 +169,14 @@ struct AppsView: View {
                !env.appCatalog.isLoading {
                 env.appCatalog.refresh(device: env.tunnel.deviceModel)
             }
+            measureIfNeeded()
         }
+    }
+
+    /// Sizes are read only for what shows them: this order, and Details.
+    private func measureIfNeeded() {
+        guard env.appLibrary.sort == .size, !env.appCatalog.apps.isEmpty else { return }
+        env.appLibrary.measure(list: env.appCatalog.appsVersion)
     }
 
     // MARK: - Header & Controls
@@ -161,6 +200,11 @@ struct AppsView: View {
                         .font(PixelTypography.numeric(13, weight: .medium))
                         .foregroundStyle(runningCount > 0 ? palette.primary : palette.onSurfaceVariant)
                         .pixelNumericTransition(value: runningCount)
+                    if let sizesLine {
+                        Text("· \(sizesLine)")
+                            .font(PixelTypography.numeric(13, weight: .medium))
+                            .foregroundStyle(palette.onSurfaceVariant)
+                    }
                 }
             }
 
@@ -170,12 +214,58 @@ struct AppsView: View {
                 ProgressView().controlSize(.small)
             }
 
+            sortMenu
+
             PixelPillButton("Refresh", icon: "refresh", role: .tonal, height: 38) {
                 actionError = nil
                 env.appCatalog.refresh(device: env.tunnel.deviceModel)
             }
             .disabled(env.tunnel.state != .active || env.appCatalog.isLoading)
         }
+    }
+
+    private var sizesLine: String? {
+        guard env.appLibrary.sort == .size else { return nil }
+        switch env.appLibrary.sizesState {
+        case .loading: return "measuring sizes…"
+        case .failed: return "sizes unavailable"
+        case .notLoaded, .loaded: return nil
+        }
+    }
+
+    @ViewBuilder
+    private var sortMenu: some View {
+        let current = env.appLibrary.sort
+        Menu {
+            ForEach(AppSort.allCases, id: \.self) { sort in
+                Button {
+                    env.appLibrary.setSort(sort)
+                    measureIfNeeded()
+                } label: {
+                    if sort == current {
+                        Label(sort.title, systemImage: "checkmark")
+                    } else {
+                        Text(sort.title)
+                    }
+                }
+                .help(sort.explanation)
+            }
+        } label: {
+            HStack(spacing: 5) {
+                PixelIcon("swap_vert", size: 17)
+                Text(current.title)
+                    .font(PixelTypography.labelMedium)
+            }
+            .foregroundStyle(palette.onSurface)
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .pixelSurface(palette.surfaceContainer, in: Capsule(), isControl: true)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("Order: \(current.explanation)")
+        .accessibilityLabel("Order: \(current.title)")
     }
 
     @ViewBuilder
@@ -226,12 +316,14 @@ struct AppsView: View {
                     .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
                 }
 
-                Text("⌘K")
-                    .font(PixelTypography.numeric(11, weight: .semibold))
-                    .foregroundStyle(palette.onSurfaceVariant)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                if let keys = shortcuts.combo(for: .focusSearch) {
+                    Text(keys.displayString)
+                        .font(PixelTypography.numeric(11, weight: .semibold))
+                        .foregroundStyle(palette.onSurfaceVariant)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
             }
             .padding(.horizontal, 16)
             .frame(height: 44)
@@ -384,11 +476,18 @@ struct AppsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(app.label)
-                        .font(PixelTypography.titleMedium)
-                        .foregroundStyle(palette.onSurface)
-                        .lineLimit(1)
-                    Text(app.versionName.isEmpty ? app.package : "v\(app.versionName) · \(app.package)")
+                    HStack(spacing: 5) {
+                        Text(app.label)
+                            .font(PixelTypography.titleMedium)
+                            .foregroundStyle(palette.onSurface)
+                            .lineLimit(1)
+                        if env.appLibrary.isPinned(app.package) {
+                            PixelIcon("push_pin", size: 14, isFilled: true)
+                                .foregroundStyle(palette.primary)
+                                .accessibilityLabel("Pinned")
+                        }
+                    }
+                    Text(cardLine(app))
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.onSurfaceVariant)
                         .lineLimit(1)
@@ -404,9 +503,12 @@ struct AppsView: View {
                         PixelPillButton("Opening…", icon: "desktop_windows", role: .primary, height: 34, fillWidth: true) {}
                             .disabled(true)
                     case .closed:
-                        PixelPillButton("Open in Window", icon: "desktop_windows", role: .primary, height: 34, fillWidth: true) {
-                            openInWindow(app)
+                        // Whole words also on a narrow card.
+                        ViewThatFits(in: .horizontal) {
+                            openInWindowButton("Open in Window", app)
+                            openInWindowButton("Window", app)
                         }
+                        .help("Open in Window")
                         .disabled(!env.scrcpy.isAvailable || !validPkg)
                     }
 
@@ -420,10 +522,40 @@ struct AppsView: View {
         .contextMenu { appActions(app) }
     }
 
-    /// App Info and Uninstall…, shared by the card's More button and its right-click menu.
+    private func openInWindowButton(_ title: String, _ app: AppInfo) -> some View {
+        PixelPillButton(title, icon: "desktop_windows", role: .primary, height: 34, fillWidth: true) { openInWindow(app) }
+            .accessibilityLabel("Open in Window")
+    }
+
+    private func cardLine(_ app: AppInfo) -> String {
+        AppDetailsText.cardLine(package: app.package, version: app.versionName, lastUpdateMs: app.lastUpdateMs,
+                                sort: env.appLibrary.sort, total: env.appLibrary.sizes[app.package]?.total,
+                                now: Int64(Date().timeIntervalSince1970 * 1000))
+    }
+
+    /// Shared by the card's More button and its right-click menu.
     @ViewBuilder
     private func appActions(_ app: AppInfo) -> some View {
         let busy = busyPackages.contains(app.package)
+        let validPkg = AndroidName.isValidPackage(app.package)
+        if !env.appWindows.isOpen(app.package) {
+            Button { open(app, .landscape) } label: { Label("Open in Landscape Window", systemImage: "rotate.right") }
+                .disabled(!env.scrcpy.isAvailable || !validPkg)
+        }
+        if env.canOpenInPcMode {
+            Button { open(app, .pcMode) } label: { Label("Open in PC Mode", systemImage: "desktopcomputer") }
+                .disabled(!validPkg)
+        }
+        Button { togglePin(app) } label: {
+            env.appLibrary.isPinned(app.package)
+                ? Label("Unpin", systemImage: "pin.slash") : Label("Pin to Top", systemImage: "pin")
+        }
+        .disabled(!validPkg)
+        Divider()
+        Button { details = AppDetailsTarget(app: app, peer: env.pairing.pairedPeerId) } label: {
+            Label("Details…", systemImage: "list.bullet.rectangle")
+        }
+        .disabled(!validPkg)
         Button { openAppInfo(app) } label: { Label("App Info", systemImage: "info.circle") }
             .disabled(busy || !AndroidName.isValidPackage(app.package))
         Divider()
@@ -455,15 +587,32 @@ struct AppsView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("App Info, Uninstall")
+        .help("Pin, Details, App Info, Uninstall")
         .accessibilityLabel("More actions for \(app.label)")
     }
 
     // MARK: - Actions
 
-    private func openInWindow(_ app: AppInfo) {
+    private func open(_ app: AppInfo, _ way: OpenWay) {
+        switch way {
+        case .window: openInWindow(app)
+        case .landscape: openInWindow(app, landscape: true)
+        case .phone: openOnPhone(app)
+        case .pcMode:
+            actionError = nil
+            env.appLibrary.noteOpened(app.package)
+            env.openInPcMode?(app.package)
+        }
+    }
+
+    private func togglePin(_ app: AppInfo) {
+        if !env.appLibrary.togglePin(app.package) { actionNotice = Self.pinsAreFull }
+    }
+
+    private func openInWindow(_ app: AppInfo, landscape: Bool = false) {
         actionError = nil
-        env.appWindows.open(package: app.package, label: app.label)
+        env.appLibrary.noteOpened(app.package)
+        env.appWindows.open(package: app.package, label: app.label, landscape: landscape)
     }
 
     /// App Info / Uninstall / Install go through adb to the paired phone (USB or Wireless scrcpy).
@@ -496,6 +645,7 @@ struct AppsView: View {
         actionError = nil
         guard adbReady() else { return }
         let pkg = app.package
+        let peer = env.pairing.pairedPeerId
         busyPackages.insert(pkg)
         actionNotice = "Uninstalling \(app.label)…"
         Task {
@@ -503,6 +653,7 @@ struct AppsView: View {
             do {
                 try await PhoneAppActions.uninstall(package: pkg)
                 actionNotice = "Uninstalled \(app.label)."
+                if env.pairing.pairedPeerId == peer, env.appLibrary.isPinned(pkg) { env.appLibrary.togglePin(pkg) }
                 if env.appWindows.isOpen(pkg) { env.appWindows.stop(package: pkg) }
                 env.appCatalog.refresh(device: env.tunnel.deviceModel)
             } catch {
@@ -545,6 +696,7 @@ struct AppsView: View {
             return
         }
         let pkg = app.package
+        env.appLibrary.noteOpened(pkg)
         Task {
             do {
                 try await PhoneAppLauncher.launch(package: pkg, adbPath: TunnelModel.locateADB())

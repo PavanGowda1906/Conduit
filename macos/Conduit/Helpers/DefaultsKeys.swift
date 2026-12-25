@@ -49,6 +49,16 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     // Remote PC
     /// Peer ids of the phones that may control this Mac (`RemotePcAllowed`; none by default).
     case remotePcAllowed = "conduit.remotePc.allowed"
+    // Apps and Alerts pages: package names only
+    /// Peer id -> pinned packages (`PackagesByPhone`).
+    case appsPinned = "conduit.apps.pinned"
+    /// Peer id -> packages opened from Conduit, newest first (`PackagesByPhone`).
+    case appsRecent = "conduit.apps.recent"
+    /// `AppSort`.
+    case appsSort = "conduit.apps.sort"
+    /// Apps whose alerts never pop up on this Mac (`MutedApps`).
+    case alertsMuted = "conduit.alerts.muted"
+    case alertsByApp = "conduit.alerts.byApp"
     // Features (older bare keys kept as they are)
     case clipboardAutoSync = "clipboardAutoSync"
     case floatingAlerts = "floatingAlertsEnabled"

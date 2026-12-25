@@ -326,6 +326,14 @@ public struct ScrcpyAppWindowOptions: Equatable, Sendable {
     public static func conduitDefault(package: String) -> ScrcpyAppWindowOptions {
         ScrcpyAppWindowOptions(package: package, keyboard: .uhid, mouse: .sdk, mouseBind: "++++:bhsn", imePolicy: .local)
     }
+
+    /// The same App Window on a display of its own size; scrcpy takes the density from the phone's.
+    public static func landscape(package: String, width: Int, height: Int) -> ScrcpyAppWindowOptions {
+        var options = conduitDefault(package: package)
+        options.width = width
+        options.height = height
+        return options
+    }
 }
 
 /// Window titles of Conduit's own scrcpy windows. PC Mode and App Windows share the

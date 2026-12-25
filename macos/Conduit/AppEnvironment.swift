@@ -25,6 +25,9 @@ final class AppEnvironment: ObservableObject {
     /// Turns the phone's panel off / on during a running Mirror (scrcpy's own display power).
     /// Set by AppDelegate; false when no patched mirror runs.
     var setMirrorPanel: ((_ off: Bool) -> Bool)?
+    /// Opens an app on the running PC Mode desktop. Set by AppDelegate.
+    var openInPcMode: ((_ package: String) -> Void)?
+    var canOpenInPcMode: Bool { openInPcMode != nil && pcMode.displayId != nil }
     let pcMode: PcModeController
     let appWindows: AppWindowController
     let camera: CameraController
@@ -32,6 +35,8 @@ final class AppEnvironment: ObservableObject {
     /// Phase changes reach the rest of the UI through `notifyChanged()`.
     let cameraRecording: CameraRecordingController
     let appCatalog: AppCatalogStore
+    /// The Apps page's order, pins and sizes.
+    let appLibrary = AppLibrary()
     let fileBrowser: FileBrowserStore
     /// The phone's flashlight while no camera preview holds the lens (Mirror tab Torch tile).
     let flashlight: PhoneFlashlightController

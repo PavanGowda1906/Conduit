@@ -322,6 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         model.onUsbDetached = { [weak self] in self?.lanDiscovery.usbDetached() }
         pairing.onChange = { [weak self] in
+            self?.phoneInUseChanged()
             self?.autoConnect.evaluate()
             self?.storeDidChange()
         }
@@ -343,6 +344,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self?.pairViaCode()
         }
         environment.setMirrorPanel = { [weak self] off in self?.phoneActions.setMirrorPanel(off: off) ?? false }
+        environment.openInPcMode = { [weak self] in self?.pcModeTaskbar.launchFromDrawer($0) }
+        environment.appLibrary.onChange = { [weak self] in self?.storeDidChange() }
         environment.pcMode.lightMirrorPanel = { [weak self] in self?.phoneActions.mirrorPanel.lightIfDark() ?? false }
         lanDiscovery.onChange = { [weak self] in self?.storeDidChange() }
         model.localNetworkDenied = { [weak self] in self?.lanDiscovery.localNetworkDenied ?? false }
@@ -431,9 +434,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         phoneActions.doubleTap.recoverIfNeeded()
     }
 
+    /// What is kept for one phone goes with it. Says nothing new most of the time.
+    private func phoneInUseChanged() {
+        environment.appLibrary.phoneInUse(pairing.pairedPeerId, paired: pairing.phones.map(\.peerId))
+        notifications.phoneInUse(pairing.pairedPeerId)
+    }
+
     /// One attach/detach pair per store, so none can keep the client after it is shut down.
     private func registerClientAttachments() {
         let a = clientAttachments
+        // First of all: the old phone's alerts are gone before the new one's come in.
+        a.register(attach: { [unowned self] _ in self.phoneInUseChanged() }, detach: {})
         a.register(attach: { [unowned self] in self.notifications.attach($0) }, detach: { [unowned self] in self.notifications.detach() })
         a.register(attach: { [unowned self] in self.mounts.attach($0) }, detach: { [unowned self] in self.mounts.detach() })
         a.register(attach: { [unowned self] in self.telemetry.attach($0) }, detach: { [unowned self] in self.telemetry.detach() })
