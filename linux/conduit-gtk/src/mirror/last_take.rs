@@ -29,6 +29,10 @@ impl LastTake {
         Some(LastTake { path: path.to_owned(), seconds, bytes })
     }
 
+    pub fn seconds(&self) -> f64 {
+        self.seconds
+    }
+
     fn name(&self) -> String {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }

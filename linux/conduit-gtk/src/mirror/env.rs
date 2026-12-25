@@ -6,7 +6,7 @@ use super::input_map::{Frac, Scroll, Touch, TouchPhase};
 use super::last_take::LastTake;
 use super::model::*;
 use super::physical::Physical;
-use super::shaped_camera::{keeps_its_shape, Around, Reach as ShapeReach, ShapedCamera, Wish};
+use super::shaped_camera::{keeps_its_shape, shape_with_sound, stays_silent, Around, Reach as ShapeReach, ShapedCamera, Wish};
 use crate::client::HubEvent;
 use crate::embed::{Session, SessionOptions};
 use crate::features::flashlight::{CameraLight, TorchRoute, TorchTile};
@@ -158,6 +158,8 @@ impl AppEnv {
                 let mut r = c.recording_settings();
                 r.include_microphone = !r.include_microphone;
                 c.set_recording_settings(r);
+                // Asked for again: also where it did not start before.
+                super::camera_shape_changed();
             }
             OptId::CameraWindow => {
                 let on = prefs::camera_show_window(&self.ctx.settings.borrow().extra);
@@ -283,11 +285,22 @@ impl AppEnv {
         }
     }
 
+    /// Why a camera recording has no sound although the microphone is switched on.
+    pub(super) fn why_silent(&self) -> Option<String> {
+        let s = &self.scrcpy;
+        if s.camera.is_running() || !s.camera_in_app() {
+            return s.scrcpy_blocker();
+        }
+        let away = !self.ctx.state.with(|d| d.is_active()) && s.blocker().is_some();
+        (!away).then(super::why_silent).flatten()
+    }
+
     pub(super) fn options_of(&self, mode: StageMode) -> Vec<Opt> {
         let st = self.ctx.settings.borrow();
         let switch = |id, title, detail: &str, on| Opt { id, title, detail: detail.to_owned(), on: Some(on) };
         let rec = prefs::recording_settings(&st.extra);
         let dir = prefs::display_path(&prefs::recording_dir(&rec));
+        let mic = self.why_silent().unwrap_or_else(|| "With the video; it is not played here".into());
         let mut out = match mode {
             StageMode::Screen => vec![
                 switch(OptId::StartOnOpen, "Start when I open Mirror", "", MirrorSwitch::StartOnOpen.read(&st.extra)),
@@ -295,7 +308,7 @@ impl AppEnv {
                 switch(OptId::PreferExternal, "Always use a scrcpy window", "", wireless_video::prefers_scrcpy(&st.extra)),
             ],
             StageMode::Camera => vec![
-                switch(OptId::Microphone, "Record the phone's microphone", "With the scrcpy camera", rec.include_microphone),
+                switch(OptId::Microphone, "Record the phone's microphone", &mic, rec.include_microphone),
                 switch(OptId::CameraWindow, "Show the webcam's picture", "In a scrcpy window", prefs::camera_show_window(&st.extra)),
                 switch(OptId::PreferExternal, "Always use a scrcpy window", "", prefs::camera_prefers_scrcpy(&st.extra)),
             ],
@@ -638,6 +651,8 @@ pub struct AppTunnel {
     refused: RefCell<Option<(Option<CameraAspectRatio>, u64, String)>>,
     /// The shaped camera makes room for the phone app's.
     handing: Cell<bool>,
+    /// The shape of a camera that runs over adb because a recording is to have the phone's microphone.
+    for_sound: Cell<Option<CameraAspectRatio>>,
     /// The last camera was the shaped one.
     was_shaped: Cell<bool>,
     /// Where and when a finger went down that is sent as one gesture on release.
@@ -658,6 +673,7 @@ impl AppTunnel {
             physical,
             refused: RefCell::default(),
             handing: Cell::new(false),
+            for_sound: Cell::new(None),
             was_shaped: Cell::new(false),
             press: Cell::new(None),
             typed: RefCell::default(),
@@ -670,6 +686,7 @@ impl AppTunnel {
             // One that is only about to start must not start on the next phone.
             if let (HubEvent::PhoneChanged, Some(t)) = (ev, weak.upgrade()) {
                 t.handing.set(false);
+                t.for_sound.set(None);
                 if t.shaped.is_on() {
                     drop(t.shaped.stop());
                 }
@@ -732,9 +749,18 @@ impl AppTunnel {
 
     /// Why a shape can't be had in the app now.
     pub(super) fn why_no_shape(&self) -> Option<String> {
+        keeps_its_shape(&self.reach()?)
+    }
+
+    /// Why a recording of the camera in the app has no sound.
+    pub(super) fn why_silent(&self) -> Option<String> {
+        stays_silent(&self.reach()?)
+    }
+
+    fn reach(&self) -> Option<ShapeReach> {
         let s = crate::scrcpy_ui::existing()?;
         let refused = self.refused.borrow().clone();
-        keeps_its_shape(&ShapeReach {
+        Some(ShapeReach {
             adb: s.blocker().is_none() && s.stream_target().is_some(),
             sdk: self.ctx.state.with(|d| d.session.peer.as_ref().map(|p| p.sdk_int)),
             webcam: prefs::webcam_sink(&self.ctx.settings.borrow()).is_some(),
@@ -744,7 +770,42 @@ impl AppTunnel {
 
     fn wants_shape(&self) -> bool {
         let chosen = crate::scrcpy_ui::existing().is_some_and(|s| s.camera.aspect().is_some());
-        chosen && self.why_no_shape().is_none()
+        (chosen || self.for_sound.get().is_some()) && self.why_no_shape().is_none()
+    }
+
+    /// The next recording is to have the phone's microphone, and can have it: the camera runs over adb for it, in the
+    /// shape it has.
+    pub(super) fn want_sound(&self) -> bool {
+        let can = !self.shaped.is_on() && !self.handing.get() && self.microphone() && self.why_silent().is_none();
+        if can {
+            let shown = self.video.geometry().filter(|_| self.video.is_active(WirelessStreamKind::Camera));
+            let chosen = crate::scrcpy_ui::get(&self.ctx).camera.aspect();
+            self.for_sound.set(Some(shape_with_sound(chosen, shown.map(|g| (g.video_width, g.video_height)))));
+        }
+        can
+    }
+
+    pub(super) fn forget_sound(&self) {
+        self.for_sound.set(None);
+    }
+
+    /// The phone app's camera sends no sound: for a recording with the microphone the one over adb takes its place,
+    /// and gives it back afterwards. False: it is recorded as it is.
+    pub(super) fn record_with_sound(&self) -> bool {
+        let free = self.video.is_active(WirelessStreamKind::Camera) && !self.video.is_recording() && !self.video.recording_busy();
+        if !free || !self.want_sound() {
+            return false;
+        }
+        self.video.stop();
+        self.was_shaped.set(true);
+        self.shaped.start(CAMERA_FREE);
+        self.shaped.record_when_live();
+        true
+    }
+
+    /// One camera makes room for the other.
+    pub(super) fn is_handing(&self) -> bool {
+        self.handing.get()
     }
 
     /// The camera's saved settings changed. True: the shaped camera has them.
@@ -760,7 +821,7 @@ impl AppTunnel {
             if self.wants_shape() {
                 self.shaped.follow();
             } else if !self.shaped.is_recording() {
-                self.back_to_plain();
+                self.back_to_plain(false);
             }
         } else if self.video.is_active(WirelessStreamKind::Camera) && !self.video.is_recording() && self.wants_shape() {
             self.video.stop();
@@ -769,8 +830,8 @@ impl AppTunnel {
         }
     }
 
-    /// The phone app's own camera, as soon as the lens is free.
-    fn back_to_plain(&self) {
+    /// The phone app's own camera, as soon as the lens is free. `record`: from its first picture on.
+    fn back_to_plain(&self, record: bool) {
         self.handing.set(true);
         let (done, me) = (self.shaped.stop(), self.me.clone());
         glib::spawn_future_local(async move {
@@ -778,6 +839,9 @@ impl AppTunnel {
             if let Some(t) = me.upgrade().filter(|t| t.handing.replace(false)) {
                 t.was_shaped.set(false);
                 t.video.start_camera();
+                if record {
+                    t.video.record_when_live();
+                }
             }
         });
     }
@@ -786,7 +850,9 @@ impl AppTunnel {
 impl Around for AppTunnel {
     fn wish(&self) -> Wish {
         let s = crate::scrcpy_ui::get(&self.ctx);
-        Wish { options: s.camera.shaped_options(), orientation: s.camera.view().orientation }
+        let mut options = s.camera.shaped_options();
+        options.aspect_ratio = options.aspect_ratio.or(self.for_sound.get());
+        Wish { options, orientation: s.camera.view().orientation }
     }
 
     fn prepare(&self, auto: bool) -> LocalFuture<'static, ()> {
@@ -814,15 +880,30 @@ impl Around for AppTunnel {
         self.ctx.toast(text);
     }
 
+    fn microphone(&self) -> bool {
+        crate::scrcpy_ui::get(&self.ctx).camera.recording_settings().include_microphone
+    }
+
+    fn took(&self) {
+        let lent = self.for_sound.take().is_some();
+        if lent && self.shaped.is_on() && !self.wants_shape() {
+            self.back_to_plain(false);
+        }
+    }
+
     fn keep_last(&self, take: LastTake) {
         crate::scrcpy_ui::get(&self.ctx).camera.keep_last(take);
     }
 
     fn refused(&self, why: String) {
         let aspect = crate::scrcpy_ui::get(&self.ctx).camera.aspect();
+        let record = self.for_sound.take().is_some();
+        if record {
+            self.ctx.toast(&format!("Recording without sound: {why}"));
+        }
         *self.refused.borrow_mut() = Some((aspect, self.ctx.hub.generation(), why));
         // The camera itself was asked for: it shows as it is.
-        self.back_to_plain();
+        self.back_to_plain(record);
     }
 
     fn changed(&self) {
@@ -946,6 +1027,7 @@ impl Tunnel for AppTunnel {
     fn stop(&self) {
         self.handing.set(false);
         if self.shaped.is_on() {
+            self.for_sound.set(None);
             drop(self.shaped.stop());
         }
         if self.video.phase() != wv::Phase::Idle {
@@ -960,7 +1042,7 @@ impl Tunnel for AppTunnel {
     fn blocked(&self, c: Control) -> Option<String> {
         let camera = self.mode() == Some(StageMode::Camera);
         if self.is_shaped() {
-            let busy = self.shaped.recording_busy();
+            let busy = self.shaped.recording_busy() || self.handing.get();
             return match c {
                 Control::Torch if self.camera().lens != 0 => Some("This lens has no light".into()),
                 Control::Lens | Control::Torch | Control::Rotate if busy || self.shaped.is_recording() => Some(LOCKED.into()),

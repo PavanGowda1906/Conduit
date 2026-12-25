@@ -5,7 +5,7 @@
 //! [`PcMode`] on the private Broadway display of `design-shots.sh`.
 
 use super::controller::EmbeddedDisplay;
-use super::model::{ShellAction, ShellModel, SystemToggle};
+use super::model::{Asked, ShellAction, ShellModel, SystemToggle};
 use crate::embed::testing::{host, run, until, TestHost};
 use crate::embed::{Session, State};
 use conduit_adb::{Adb, AdbPath, Serial};
@@ -544,7 +544,8 @@ fn pc_whole() {
             (shown(&m, 11), shown(&m, 13)) == (Some(false), Some(false)) && m.quick.busy.is_empty()
         })
         .await;
-        assert!(begun.elapsed() < Duration::from_secs(8), "{:?}", begun.elapsed());
+        // A switch is shown as asked for a little longer: radios take their time.
+        assert!(begun.elapsed() < Asked::KEEP + Duration::from_secs(2), "{:?}", begun.elapsed());
         settings.silent(false);
         beat.remove();
         assert!(slowest.get() < Duration::from_millis(250), "{:?}", slowest.get());

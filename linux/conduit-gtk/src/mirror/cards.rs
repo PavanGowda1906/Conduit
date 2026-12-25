@@ -539,7 +539,7 @@ impl CameraCard {
         self.webcam.update(m);
         let options = self.links.env.options_of(mode);
         let is = |id: OptId| options.iter().any(|o| o.id == id && o.on == Some(true));
-        let sound = if is(OptId::Microphone) { "Phone mic" } else { "Muted" };
+        let sound = if is(OptId::Microphone) && self.links.env.why_silent().is_none() { "Phone mic" } else { "Muted" };
         self.take.set_text(&format!("{} · {sound}", if is(OptId::RecordMkv) { "MKV" } else { "MP4" }));
         self.recording.set(&kept(options.clone(), true));
         self.options.set(&kept(options, false));

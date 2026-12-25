@@ -301,7 +301,7 @@ impl Default for Quality {
             fps_choices: vec![30, 60, 90, 120],
             mbps_range: (1, 40),
             codec_choice: true,
-            camera: CameraQuality::Hd,
+            camera: CameraQuality::default(),
             saved: Preset::Balanced,
             own_codec: false,
             note: None,
@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(camera_detail(CameraQuality::Hd), "1280 px · 6 Mbit/s");
         let q = Quality { preset: None, ..Default::default() };
         assert_eq!(q.title(StageMode::Screen), "Custom");
-        assert_eq!(q.title(StageMode::Camera), "720p");
+        assert_eq!(q.title(StageMode::Camera), "1080p");
     }
 
     #[test]

@@ -646,9 +646,18 @@ impl NotificationStore {
         self.last_error.borrow().clone()
     }
 
-    fn fail(&self, what: &str, e: &ConduitError) {
-        *self.last_error.borrow_mut() = Some(format!("{what}: {}", error_text(e)));
+    /// Why the rows are not the phone's as they are now; `None` while they are live.
+    pub fn not_live(&self) -> Option<String> {
+        let stale = self.stale.get().is_some_and(|(_, since)| policy::now_ms() - since >= STALE_GRACE_MS);
+        (stale || self.listener_bound.get() != Some(true)).then(|| self.status_line())
+    }
+
+    /// Keeps the reason, and gives it to whoever shows it next to the alert.
+    fn fail(&self, what: &str, e: &ConduitError) -> String {
+        let why = format!("{what}: {}", error_text(e));
+        *self.last_error.borrow_mut() = Some(why.clone());
         self.changed.notify();
+        why
     }
 
     fn is_test(key: &str) -> bool {
@@ -657,50 +666,53 @@ impl NotificationStore {
 
     /// Runs the phone action `index` of `key`.
     pub fn invoke(self: &Rc<Self>, key: &str, index: u8) {
+        self.invoke_then(key, index, |_| {});
+    }
+
+    /// `done` gets why it did not work, or `None`. The same for the others that end in `_then`.
+    pub fn invoke_then(self: &Rc<Self>, key: &str, index: u8, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
-            return self
-                .ctx
-                .toast("Test alert: actions run on the phone for real alerts");
+            self.ctx.toast("Test alert: actions run on the phone for real alerts");
+            return done(None);
         }
         let key = key.to_owned();
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move { c.invoke_notification_action(key, index).await },
-            move |r| {
-                if let (Some(this), Err(e)) = (weak.upgrade(), r) {
-                    this.fail("Action failed", &e);
-                }
-            },
+            move |r| done(weak.upgrade().zip(r.err()).map(|(this, e)| this.fail("Action failed", &e))),
         );
     }
 
     /// Sends `text` as the inline reply to `key`. `done(true)` on success.
     pub fn reply(self: &Rc<Self>, key: &str, text: String, done: impl FnOnce(bool) + 'static) {
+        self.reply_then(key, text, |why| done(why.is_none()));
+    }
+
+    pub fn reply_then(self: &Rc<Self>, key: &str, text: String, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
             self.ctx
                 .toast("Test alert: replies go to the phone for real alerts");
-            return done(true);
+            return done(None);
         }
         let key = key.to_owned();
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move { c.reply_notification(key, text).await },
-            move |r| {
-                let ok = r.is_ok();
-                if let (Some(this), Err(e)) = (weak.upgrade(), r) {
-                    this.fail("Reply not sent", &e);
-                }
-                done(ok);
-            },
+            move |r| done(weak.upgrade().zip(r.err()).map(|(this, e)| this.fail("Reply not sent", &e))),
         );
     }
 
     /// Dismisses `key` on the phone (test alerts locally).
     pub fn dismiss(self: &Rc<Self>, key: &str) {
+        self.dismiss_then(key, |_| {});
+    }
+
+    pub fn dismiss_then(self: &Rc<Self>, key: &str, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
             self.active.borrow_mut().remove(key);
             self.ctx.toasts.retract(key);
-            return self.changed.notify();
+            self.changed.notify();
+            return done(None);
         }
         let key = key.to_owned();
         let weak = Rc::downgrade(self);
@@ -719,8 +731,9 @@ impl NotificationStore {
                         }
                         this.last_error.borrow_mut().take();
                         this.changed.notify();
+                        done(None);
                     }
-                    Err(e) => this.fail("Couldn't dismiss", &e),
+                    Err(e) => done(Some(this.fail("Couldn't dismiss", &e))),
                 }
             },
         );
@@ -728,6 +741,10 @@ impl NotificationStore {
 
     /// Dismisses every clearable (not ongoing) alert; test alerts are dropped locally.
     pub fn clear_all(self: &Rc<Self>) {
+        self.clear_all_then(|_| {});
+    }
+
+    pub fn clear_all_then(self: &Rc<Self>, done: impl FnOnce(Option<String>) + 'static) {
         let keys: Vec<String> = {
             let mut active = self.active.borrow_mut();
             active.retain(|k, _| !Self::is_test(k));
@@ -739,38 +756,36 @@ impl NotificationStore {
         };
         self.changed.notify();
         if keys.is_empty() {
-            return;
+            return done(None);
         }
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move {
-                let mut done = Vec::new();
+                let mut cleared = Vec::new();
                 let mut first_err = None;
                 for k in keys {
                     match c.dismiss_notification(k.clone()).await {
-                        Ok(()) => done.push(k),
+                        Ok(()) => cleared.push(k),
                         Err(e) => {
                             first_err.get_or_insert(e);
                         }
                     }
                 }
-                Ok::<_, ConduitError>((done, first_err))
+                Ok::<_, ConduitError>((cleared, first_err))
             },
             move |r| {
                 let Some(this) = weak.upgrade() else { return };
-                if let Ok((done, err)) = r {
-                    let gone: Vec<NotificationItem> = {
-                        let mut active = this.active.borrow_mut();
-                        done.iter().filter_map(|k| active.remove(k)).collect()
-                    };
-                    for item in gone {
-                        this.remember(item);
-                    }
-                    if let Some(e) = err {
-                        this.fail("Some alerts weren't cleared", &e);
-                    }
-                    this.changed.notify();
+                let (cleared, err) = r.unwrap_or_else(|e| (Vec::new(), Some(e)));
+                let gone: Vec<NotificationItem> = {
+                    let mut active = this.active.borrow_mut();
+                    cleared.iter().filter_map(|k| active.remove(k)).collect()
+                };
+                for item in gone {
+                    this.remember(item);
                 }
+                let why = err.map(|e| this.fail("Some alerts weren't cleared", &e));
+                this.changed.notify();
+                done(why);
             },
         );
     }

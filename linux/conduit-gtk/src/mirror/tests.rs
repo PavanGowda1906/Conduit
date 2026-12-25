@@ -876,6 +876,58 @@ fn a_recording_goes_on_in_a_new_file_with_a_new_codec() {
 
 #[cfg(feature = "wireless-video")]
 #[test]
+fn a_recording_from_outside_the_page_opens_the_screen_first() {
+    run(one(), |s| async move {
+        let taking = || s.c.take.borrow().is_some();
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        assert!(s.c.screen_running() && !s.c.records_screen() && !taking(), "asked for, with no picture yet");
+        s.live_over(RouteKind::Usb).await;
+        until("recording", taking).await;
+        assert!(s.c.records_screen());
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        assert!(!taking() && !s.c.records_screen() && s.c.screen_running(), "the mirror stays");
+        assert!(s.c.toggle_screen_recording().is_err(), "the file is still being written");
+        until("saved", || !s.c.take_busy.get()).await;
+        // It runs already: at once.
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        until("recording again", taking).await;
+        s.c.stop_screen();
+        until("saved with the mirror", || !taking() && !s.c.take_busy.get()).await;
+        assert!(!s.c.records_screen());
+
+        // Changed their mind before the picture came, or the mirror was closed.
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        s.live_over(RouteKind::Usb).await;
+        pause(100).await;
+        assert!(!taking() && !s.c.records_screen());
+        s.c.stop_screen();
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        s.c.stop_screen();
+        assert!(!s.c.record_first.get(), "closed before the picture came");
+        // scrcpy's own window can't be recorded by Conduit.
+        s.world.prefers_external.set(true);
+        assert!(s.c.toggle_screen_recording().is_err() && !s.c.screen_running());
+    });
+}
+
+#[test]
+fn nothing_waits_to_record_a_phone_that_is_not_there() {
+    run(vec![], |s| async move {
+        assert!(s.c.toggle_screen_recording().is_err());
+        assert!(!s.c.screen_running() && !s.c.record_first.get());
+        // The basic view: it waits for the phone's own question, and a no there ends the wait.
+        s.link(true);
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        assert_eq!(s.c.model().note.as_deref(), Some("Allow screen sharing on your phone"));
+        assert!(!s.c.records_screen() && s.c.record_first.get());
+        s.c.stop_screen();
+        assert!(!s.c.record_first.get());
+    });
+}
+
+#[cfg(feature = "wireless-video")]
+#[test]
 fn quitting_gets_the_recording_that_runs_or_is_being_finished() {
     run(one(), |s| async move {
         s.c.start(StageMode::Screen);

@@ -33,6 +33,7 @@ pub enum TrayCommand {
     Ring,
     StartRecording,
     StopRecording,
+    StopScreenRecording,
     AnswerCall,
     EndCall,
     /// The phone controls this computer, or sees its screen: end that.
@@ -94,6 +95,8 @@ pub struct TrayStatus {
     pub phone: String,
     /// Optional active camera recording line (e.g. `"Stop Camera Recording · 01:23 · 12.4 MB"`).
     pub recording_line: Option<String>,
+    /// The phone's screen is being recorded.
+    pub screen_recording: bool,
     /// The phone is ringing ("Ring phone"): the Ring entry reads "Stop Ringing Phone".
     pub ringing: bool,
     pub call: TrayCall,
@@ -199,6 +202,9 @@ pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
         rows.push(row(&format!("Controlled by {}", s.phone), None, false));
         rows.push(row("Stop Remote Control", Some(TrayCommand::StopRemoteControl), true));
     }
+    if s.screen_recording {
+        rows.push(row("Stop Screen Recording", Some(TrayCommand::StopScreenRecording), true));
+    }
     match s.call {
         TrayCall::None => {}
         TrayCall::Ringing { incoming, can_control } => {
@@ -273,7 +279,9 @@ pub fn row_icon(command: Option<TrayCommand>, connected: bool) -> &'static str {
         Some(TrayCommand::Camera) => "camera-web-symbolic",
         Some(TrayCommand::Wireless) => "network-wireless-symbolic",
         Some(TrayCommand::Ring) => "audio-volume-high-symbolic",
-        Some(TrayCommand::StartRecording) | Some(TrayCommand::StopRecording) => "media-record-symbolic",
+        Some(TrayCommand::StartRecording | TrayCommand::StopRecording | TrayCommand::StopScreenRecording) => {
+            "media-record-symbolic"
+        }
         Some(TrayCommand::AnswerCall) => "call-start-symbolic",
         Some(TrayCommand::EndCall) => "call-stop-symbolic",
         Some(TrayCommand::StopRemoteControl) => "process-stop-symbolic",
@@ -517,6 +525,16 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_recording_is_seen_and_ended_from_here() {
+        let s = TrayStatus { paired: true, controlled: true, screen_recording: true, ..Default::default() };
+        let rows = menu_rows(&s);
+        // Under the status line and what controls this computer, also while the phone is away.
+        assert_eq!((rows[3].label.as_str(), rows[3].command), ("Stop Screen Recording", Some(TrayCommand::StopScreenRecording)));
+        assert!(rows[3].enabled && rows[4].command == Some(TrayCommand::Open));
+        assert!(find(&menu_rows(&TrayStatus::default()), TrayCommand::StopScreenRecording).is_none());
+    }
+
+    #[test]
     fn pairing_waits_for_the_one_that_runs() {
         let s = TrayStatus { paired: true, pairing: true, ..Default::default() };
         let rows = menu_rows(&s);
@@ -637,6 +655,7 @@ mod tests {
             Some(TrayCommand::Ring),
             Some(TrayCommand::StartRecording),
             Some(TrayCommand::StopRecording),
+            Some(TrayCommand::StopScreenRecording),
             Some(TrayCommand::AnswerCall),
             Some(TrayCommand::EndCall),
             Some(TrayCommand::Switch(1)),

@@ -70,7 +70,7 @@ pub mod tiling;
 pub mod display;
 #[path = "desktop_model.rs"]
 pub mod desktop_model;
-use crate::pcmode::{AppsState, Controller, Panel};
+use crate::pcmode::{AppsState, Controller, Panel, Unread};
 use desktop_model::{DesktopIcon, DesktopPrefs, Wallpaper};
 
 /// H.264: every encoder and decoder takes it, and where it is decoded in software (scrcpy) it
@@ -244,6 +244,10 @@ pub struct PcMode {
     session_gen: Cell<u64>,
     queue: RefCell<Option<Rc<ActionQueue>>>,
     slides: [SlideState; 2],
+    /// Switches whose change is on its way, and what to set after it.
+    switching: RefCell<HashMap<SystemToggle, Option<bool>>>,
+    /// The notifications seen in PC Mode; it outlives the window.
+    unread: RefCell<Unread>,
     /// This session's brightness turned adaptive brightness off; its end turns it on again.
     adaptive_was_on: Cell<bool>,
     cadence: Cell<PollCadence>,
@@ -350,6 +354,8 @@ impl PcMode {
             session_gen: Cell::new(0),
             queue: RefCell::new(None),
             slides: Default::default(),
+            switching: RefCell::default(),
+            unread: RefCell::default(),
             adaptive_was_on: Cell::new(false),
             cadence: Cell::new(PollCadence::new(false)),
             wake: RefCell::new(None),
@@ -1765,13 +1771,22 @@ impl PcMode {
     }
 
     pub fn cycle_ringer(&self) {
-        let Some((q, serial)) = self.quick_target() else { return };
+        let Some((q, serial)) = self.quick_target() else { return self.asked_failed(None) };
         let me = self.me.clone();
         self.ctx.hub.spawn(async move { within(ANSWER, q.cycle_ringer(&serial)).await }, move |r| {
-            if let Some(p) = me.upgrade() {
-                p.show(r.map_err(|e| format!("Could not change the ringer: {}", error_text(&e))));
+            let Some(p) = me.upgrade() else { return };
+            if r.is_err() {
+                p.asked_failed(None);
             }
+            p.show(r.map_err(|e| format!("The ringer did not change: {}", error_text(&e))));
         });
+    }
+
+    /// PC Mode's window shows a switch (`None`: the ringer) as asked for; the change did not happen.
+    fn asked_failed(&self, what: Option<SystemToggle>) {
+        if let Some(c) = self.window.borrow().as_ref() {
+            c.asked_failed(what);
+        }
     }
 
     /// How this computer reaches the phone, for the Wi-Fi / airplane rule.
@@ -1797,33 +1812,19 @@ impl PcMode {
         }
     }
 
-    /// Flips a phone toggle. Turning Wi-Fi or airplane mode in the direction that cuts the link
+    /// Sets a phone switch. Turning Wi-Fi or airplane mode in the direction that cuts the link
     /// asks first over a Wi-Fi link and is refused on the phone's own hotspot.
-    pub fn toggle_system(&self, toggle: SystemToggle) {
-        let Some((q, serial)) = self.quick_target() else { return };
-        let me = self.me.clone();
-        let s2 = serial.clone();
-        self.ctx.hub.spawn(async move { within(ANSWER, q.system_state(&s2)).await }, move |r| {
-            let Some(p) = me.upgrade() else { return };
-            let state = match r {
-                Ok(s) => s,
-                Err(e) => return p.notify(&format!("Could not read the phone's settings: {}", error_text(&e))),
-            };
-            let Some(current) = state.get(toggle) else {
-                return p.notify(&format!("The phone did not report {}", toggle.title()));
-            };
-            let on = !current;
-            let link = p.link_context(&serial);
-            match link_decision(toggle, on, link) {
-                LinkDecision::Apply => p.apply_toggle(toggle, on, serial),
-                LinkDecision::Refuse => p.notify(&format!(
-                    "{} stays {}: this computer is on the phone's Mobile Hotspot, and the change would cut it off.",
-                    toggle.title(),
-                    if on { "off" } else { "on" }
-                )),
-                LinkDecision::Confirm => p.confirm_toggle(toggle, on, serial),
-            }
-        });
+    pub fn set_toggle(&self, toggle: SystemToggle, on: bool) {
+        let Some(serial) = self.session_serial() else { return };
+        match link_decision(toggle, on, self.link_context(&serial)) {
+            LinkDecision::Apply => self.apply_toggle(toggle, on, serial),
+            LinkDecision::Refuse => self.notify(&format!(
+                "{} stays {}: this computer is on the phone's Mobile Hotspot, and the change would cut it off.",
+                toggle.title(),
+                if on { "off" } else { "on" }
+            )),
+            LinkDecision::Confirm => self.confirm_toggle(toggle, on, serial),
+        }
     }
 
     fn confirm_toggle(&self, toggle: SystemToggle, on: bool, serial: Serial) {
@@ -1857,30 +1858,49 @@ impl PcMode {
         dialog.present(parent.as_ref());
     }
 
+    /// One change of a switch is on its way at a time; of those asked for meanwhile only the last counts.
     fn apply_toggle(&self, toggle: SystemToggle, on: bool, serial: Serial) {
         let Some(adb) = self.ctx.adb() else { return };
+        if let Some(c) = self.window.borrow().as_ref() {
+            c.asked(toggle, on);
+        }
+        if let Some(next) = self.switching.borrow_mut().get_mut(&toggle) {
+            *next = Some(on);
+            return;
+        }
+        self.switching.borrow_mut().insert(toggle, None);
         let me = self.me.clone();
+        let s2 = serial.clone();
         self.ctx.hub.spawn(
             async move {
                 // Bluetooth and airplane mode answer only once the radios have switched.
                 conduit_scrcpy::phone::run(
                     &adb,
-                    &serial,
+                    &s2,
                     &conduit_scrcpy::shell::system_set(toggle, on),
                     Duration::from_secs(10),
                     conduit_scrcpy::phone::RefusalCheck::On,
                 )
                 .await
             },
-            move |r| match r {
-                Ok(_) => {
-                    notify_weak(&me, &format!("{} {}", toggle.title(), if on { "on" } else { "off" }));
-                    if let Some(p) = me.upgrade() {
+            move |r| {
+                let Some(p) = me.upgrade() else { return };
+                let next = p.switching.borrow_mut().remove(&toggle).flatten().filter(|n| *n != on);
+                match r {
+                    Ok(_) => match next {
+                        Some(on) => p.apply_toggle(toggle, on, serial),
+                        None => {
+                            p.notify(&format!("{} {}", toggle.title(), if on { "on" } else { "off" }));
+                            p.quick_changed();
+                            p.emit();
+                        }
+                    },
+                    Err(e) => {
+                        p.asked_failed(Some(toggle));
+                        p.notify(&format!("{} did not change: {}", toggle.title(), error_text(&e)));
                         p.quick_changed();
-                        p.emit();
                     }
                 }
-                Err(e) => notify_weak(&me, &format!("Could not change {}: {}", toggle.title(), error_text(&e))),
             },
         );
     }
@@ -2016,6 +2036,34 @@ impl PcMode {
         }
     }
 
+    /// How many of the alerts shown in PC Mode are new, for its bell.
+    pub fn unread(&self) -> &RefCell<Unread> {
+        &self.unread
+    }
+
+    /// Reads the phone's switches alone; `None` when it did not answer.
+    pub fn system_state(&self, done: impl FnOnce(Option<conduit_scrcpy::system::SystemState>) + 'static) {
+        let Some((q, serial)) = self.quick_target() else { return done(None) };
+        self.ctx.hub.spawn(async move { within(ANSWER, q.system_state(&serial)).await.ok() }, done);
+    }
+
+    /// Reads one level of the phone; `None` when it did not tell it.
+    pub fn read_level(&self, volume: bool, done: impl FnOnce(QuickState) + 'static) {
+        let Some((q, serial)) = self.quick_target() else { return done(QuickState::default()) };
+        self.ctx.hub.spawn(
+            async move {
+                let mut s = QuickState::default();
+                if volume {
+                    s.volume = within(ANSWER, q.media_volume(&serial)).await.ok().flatten();
+                } else {
+                    s.brightness = within(ANSWER, q.brightness(&serial)).await.ok().flatten();
+                }
+                s
+            },
+            done,
+        );
+    }
+
     /// Reads the phone's toggles, media volume and brightness, then calls `done` on the main
     /// loop (each part `None` when it could not be read).
     pub fn quick_state(&self, done: impl FnOnce(QuickState) + 'static) {
@@ -2082,9 +2130,13 @@ impl PcMode {
                 match r {
                     Ok(took) => {
                         if let Some((level, max)) = next {
-                            p.slide(what, level, max);
-                        } else if let (Some(v), Some(c)) = (took, p.window.borrow().as_ref()) {
-                            c.volume_is(v);
+                            return p.slide(what, level, max);
+                        }
+                        let window = p.window.borrow().clone();
+                        match (window, what, took) {
+                            (Some(c), Slide::Volume, Some(v)) => c.volume_is(v),
+                            (Some(c), Slide::Brightness, _) => c.brightness_is(level),
+                            _ => {}
                         }
                     }
                     Err(e) => {
@@ -2093,7 +2145,12 @@ impl PcMode {
                             // Moved on meanwhile: the last position still counts.
                             Some((level, max)) => p.slide(what, level, max),
                             // The slider shows what was asked; the phone knows better.
-                            None => p.quick_changed(),
+                            None => {
+                                let window = p.window.borrow().clone();
+                                if let Some(c) = window {
+                                    c.level_failed(matches!(what, Slide::Volume));
+                                }
+                            }
                         }
                     }
                 }

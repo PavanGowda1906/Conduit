@@ -399,8 +399,16 @@ impl Scrcpy {
         }
     }
 
-    pub fn any_running(&self) -> bool {
-        !self.running.borrow().is_empty()
+    /// Anything streams from the phone: scrcpy's windows, Conduit's own Mirror, PC Mode and camera, and the
+    /// phone's sound.
+    pub fn anything_streams(&self) -> bool {
+        !self.running.borrow().is_empty() || crate::embed::activity().0 || phone_sound::activity().0
+    }
+
+    /// The virtual display of `key`'s running scrcpy window.
+    pub fn display_of(&self, key: &SessionKey) -> Option<u32> {
+        let manager = self.manager.borrow().as_ref().map(|(_, _, m)| m.clone())?;
+        manager.virtual_display(key).map(|d| d.display_id)
     }
 
     /// The last unexpected end of `key`'s session, until the next start.
@@ -546,8 +554,15 @@ impl Scrcpy {
                 }
             }
             SessionEvent::DisplayId { key, info } => {
-                if key == SessionKey::Desktop {
-                    self.pcmode.display_ready(info);
+                match &key {
+                    SessionKey::Desktop => self.pcmode.display_ready(info),
+                    SessionKey::App(package) => {
+                        let serial = self.running.borrow().get(&key).cloned();
+                        if let Some(serial) = serial {
+                            crate::features::start(&self.ctx).app_windows.display_ready(package, info.display_id, serial);
+                        }
+                    }
+                    _ => {}
                 }
             }
             SessionEvent::Exited { key, code, requested, summary } => {
@@ -559,6 +574,9 @@ impl Scrcpy {
                 }
                 let serial = self.running.borrow_mut().remove(&key);
                 self.sound_over(&key);
+                if let (SessionKey::App(package), false) = (&key, requested) {
+                    crate::features::start(&self.ctx).app_windows.ended(package, code, summary.as_deref());
+                }
                 if !requested {
                     let why = summary
                         .filter(|s| !s.trim().is_empty())
@@ -587,12 +605,9 @@ impl Scrcpy {
     pub(crate) fn sessions_changed(&self) {
         let embedded = crate::embed::activity();
         let sound = phone_sound::activity();
-        let (any, bridged) = {
-            let r = self.running.borrow();
-            (!r.is_empty() || embedded.0 || sound.0, r.values().any(Serial::is_bridge) || embedded.1 || sound.1)
-        };
+        let bridged = self.running.borrow().values().any(Serial::is_bridge) || embedded.1 || sound.1;
         self.ctx.hub.set_route_hold(bridged);
-        self.wireless.scrcpy_activity(any);
+        self.wireless.scrcpy_activity(self.anything_streams());
         self.changed.emit();
     }
 

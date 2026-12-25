@@ -337,6 +337,7 @@ pub fn commands(
         SearchCommand::new(Act::PairCode, "Pair with a code", "Paste the code the phone shows", "password", "add new phone")
             .enabled(!now.pairing),
         own(ToggleCameraRecording, "Records the camera window"),
+        own(ToggleScreenRecording, "Records the phone's screen"),
         own(ToggleWifi, "On the phone"),
         own(ToggleMobileData, "On the phone"),
         own(ToggleBluetooth, "On the phone"),

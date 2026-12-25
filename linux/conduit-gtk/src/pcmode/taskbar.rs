@@ -406,14 +406,13 @@ impl Taskbar {
             self.tray.set_tooltip_text(Some(&tip));
         }
 
-        let n = m.notifications.len();
-        let text = badge(n);
+        let text = badge(m.unread);
         self.count.set_visible(text.is_some());
         self.count.set_text(text.as_deref().unwrap_or_default());
-        let say = match n {
+        let say = match m.unread {
             0 => "Notifications".to_owned(),
-            1 => "1 notification".to_owned(),
-            n => format!("{n} notifications"),
+            1 => "1 unread notification".to_owned(),
+            n => format!("{n} unread notifications"),
         };
         if self.bell.tooltip_text().as_deref() != Some(say.as_str()) {
             style::name_for_a11y(&self.bell, &say);

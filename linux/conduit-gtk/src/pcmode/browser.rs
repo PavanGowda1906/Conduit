@@ -199,6 +199,7 @@ fn pc_keys() {
         b.key(false, K::AudioPlay, M::empty());
         until("play", || taps(&phone(), 85) == 2).await;
         log.borrow_mut().clear();
+        shell.level_answered(super::osd::Kind::Volume, super::model::Level { value: 5, min: 0, max: 15 }, false);
         b.key(true, K::AudioRaiseVolume, M::empty());
         b.key(true, K::AudioRaiseVolume, M::empty());
         b.key(false, K::AudioRaiseVolume, M::empty());

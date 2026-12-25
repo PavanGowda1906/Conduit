@@ -13,6 +13,8 @@ struct App {
     notices: RefCell<Vec<String>>,
     last: RefCell<Option<LastTake>>,
     dir: PathBuf,
+    mic: Cell<bool>,
+    took: Cell<u32>,
 }
 
 impl Around for App {
@@ -33,6 +35,12 @@ impl Around for App {
     }
     fn recording_place(&self) -> (PathBuf, RecordFormat) {
         (self.dir.clone(), RecordFormat::Mkv)
+    }
+    fn microphone(&self) -> bool {
+        self.mic.get()
+    }
+    fn took(&self) {
+        self.took.set(self.took.get() + 1);
     }
     fn notice(&self, text: &str) {
         self.notices.borrow_mut().push(text.to_owned());
@@ -60,6 +68,8 @@ impl App {
             notices: RefCell::default(),
             last: RefCell::default(),
             dir: std::env::temp_dir().join(format!("conduit-shaped-{name}-{}", std::process::id())),
+            mic: Cell::new(false),
+            took: Cell::new(0),
         })
     }
 
@@ -198,6 +208,81 @@ fn a_recording_keeps_its_picture() {
         until("the second start", || starts(&h).len() == 2).await;
         assert!(starts(&h)[1].contains("camera_facing=front"));
         c.stop().await;
+        let _ = std::fs::remove_dir_all(&app.dir);
+    });
+}
+
+#[test]
+fn a_recording_is_silent_only_with_a_reason() {
+    let good = Reach { adb: true, sdk: Some(36), ..Reach::default() };
+    assert_eq!(stays_silent(&good), None);
+    let why = |r: Reach| stays_silent(&r).unwrap_or_default();
+    assert!(why(Reach { adb: false, ..good.clone() }).contains("USB"));
+    assert!(why(Reach { sdk: Some(30), ..good.clone() }).contains("Android 12"));
+    assert!(why(Reach { webcam: true, ..good.clone() }).contains("webcam"));
+    assert!(why(Reach { refused: Some("In use.".into()), ..good }).ends_with("In use."));
+    // The picture keeps the shape it has.
+    let (wide, classic) = (CameraAspectRatio::SIXTEEN_BY_NINE, CameraAspectRatio::FOUR_BY_THREE);
+    assert_eq!(shape_with_sound(Some(CameraAspectRatio::Sensor), Some((4.0, 3.0))), CameraAspectRatio::Sensor);
+    assert_eq!(shape_with_sound(None, Some((1440.0, 1080.0))), classic);
+    assert_eq!(shape_with_sound(None, Some((1080.0, 1440.0))), classic);
+    for shown in [None, Some((1920.0, 1080.0)), Some((0.0, 0.0))] {
+        assert_eq!(shape_with_sound(None, shown), wide);
+    }
+}
+
+#[cfg(feature = "wireless-video")]
+#[test]
+fn the_microphone_is_open_only_for_a_recording() {
+    run(|rt| async move {
+        let h = host(&rt, vec![FakeConfig::default()]).await;
+        let app = App::new("mic");
+        app.mic.set(true);
+        let c = app.camera(&h);
+        c.start(Duration::ZERO);
+        live(&c).await;
+        assert!(starts(&h)[0].contains("audio=false"), "looking takes no microphone");
+        c.toggle_recording();
+        assert!(c.recording_busy() && !c.is_recording());
+        until("the recording", || c.is_recording()).await;
+        assert!(starts(&h).len() == 2 && starts(&h)[1].contains("audio_source=mic"));
+        assert_eq!(c.session.recording_format().and_then(|f| f.1), Some(crate::wireless_video::recorder::Sound::S16));
+        assert!(app.notices.borrow().is_empty(), "it has its sound");
+        glib::timeout_future(Duration::from_millis(200)).await;
+        assert!(h.sounds.lock().is_ok_and(|s| s.is_empty()), "it is not played here");
+        assert_eq!(c.session.sound_use(), crate::features::phone_sound::SoundUse::None);
+        c.toggle_recording();
+        until("closed again", || starts(&h).len() == 3).await;
+        assert!(starts(&h)[2].contains("audio=false"));
+        assert_eq!(app.took.get(), 1);
+        live(&c).await;
+        // From the first picture on, with one start.
+        c.stop().await;
+        c.start(Duration::ZERO);
+        c.record_when_live();
+        until("the second recording", || c.is_recording()).await;
+        assert!(starts(&h).len() == 4 && starts(&h)[3].contains("audio_source=mic"));
+        c.stop().await;
+        until("the end", || app.took.get() == 2).await;
+        let _ = std::fs::remove_dir_all(&app.dir);
+    });
+}
+
+#[cfg(feature = "wireless-video")]
+#[test]
+fn a_phone_that_keeps_its_microphone_is_recorded_without() {
+    run(|rt| async move {
+        let h = host(&rt, vec![FakeConfig { audio: false, ..FakeConfig::default() }]).await;
+        let app = App::new("no-mic");
+        app.mic.set(true);
+        let c = app.camera(&h);
+        c.start(Duration::ZERO);
+        live(&c).await;
+        c.toggle_recording();
+        until("the recording", || c.is_recording()).await;
+        assert!(app.notices.borrow().iter().any(|n| n.contains("without sound")));
+        c.stop().await;
+        until("the end", || app.took.get() == 1).await;
         let _ = std::fs::remove_dir_all(&app.dir);
     });
 }

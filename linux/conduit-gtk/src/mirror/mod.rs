@@ -150,10 +150,10 @@ fn get(ctx: &Ctx) -> Mirror {
     video.connect_changed(follow.clone());
     ctx.state.listen(move |_, _| follow());
     // The tray, Home and the shortcuts ask `Scrcpy::mirror_running`.
-    let running = Cell::new(false);
+    let running = Cell::new((false, false));
     let (weak, s) = (Rc::downgrade(&controller), Rc::clone(&scrcpy));
     controller.connect_changed(move || {
-        let on = weak.upgrade().is_some_and(|c| c.screen_running());
+        let on = weak.upgrade().map_or((false, false), |c| (c.screen_running(), c.records_screen()));
         if running.replace(on) != on {
             let s = Rc::clone(&s);
             glib::idle_add_local_once(move || s.changed.emit());
@@ -170,6 +170,35 @@ fn get(ctx: &Ctx) -> Mirror {
 /// The phone's screen is shown or on its way (in the app, or in a scrcpy window it opened).
 pub fn is_screen_running() -> bool {
     existing().is_some_and(|m| m.controller.screen_running())
+}
+
+/// The phone's screen is being recorded, on whatever page the user is.
+pub fn is_recording_screen() -> bool {
+    existing().is_some_and(|m| m.controller.records_screen())
+}
+
+/// Records the phone's screen, or ends that: the tray, the shortcut and the command search.
+pub fn toggle_screen_recording(ctx: &Ctx) {
+    let m = get(ctx);
+    let runs = m.controller.screen_running();
+    match m.controller.toggle_screen_recording() {
+        Ok(()) if !runs && m.controller.screen_running() => present(ctx),
+        Ok(()) => {}
+        Err(why) => ctx.toast(&why),
+    }
+}
+
+/// A shortcut for the button `c` beside the phone's picture. `None`: Conduit's own mirror does not run, or can't do
+/// that, so the phone's own screen is meant. Flex Display shows another display than that one.
+pub fn press_on_mirror(c: Control) -> Option<Result<(), String>> {
+    let m = existing().filter(|m| m.controller.screen_running() && m.controller.mode() == StageMode::Screen)?;
+    let other_display = m.controller.model().flexible;
+    if c == Control::Screenshot && !other_display {
+        // The phone's own is sharper than a picture of the stream.
+        return None;
+    }
+    let pressed = press(c);
+    (pressed.is_ok() || other_display).then_some(pressed)
 }
 
 // ---- The camera in a chosen shape ---------------------------------------------------------------------
@@ -195,6 +224,22 @@ pub fn camera_angle(front: bool) -> u16 {
 /// Why a shape can't be had in the app now.
 fn why_no_shape() -> Option<String> {
     existing()?.tunnel?.why_no_shape()
+}
+
+/// Why a recording of the camera in the app has no sound.
+fn why_silent() -> Option<String> {
+    existing()?.tunnel?.why_silent()
+}
+
+/// One camera makes room for the other: nothing can be recorded for a moment.
+pub fn camera_changes_over() -> bool {
+    existing().and_then(|m| m.tunnel).is_some_and(|t| t.is_handing())
+}
+
+/// Records the phone app's camera with the phone's microphone, which takes the one over adb. False: it can't be had,
+/// or isn't wanted.
+pub fn record_with_sound() -> bool {
+    existing().and_then(|m| m.tunnel).is_some_and(|t| t.record_with_sound())
 }
 
 /// The camera's saved settings changed. True: the shaped camera has them, no other one runs.
@@ -311,9 +356,16 @@ pub fn toggle_camera(ctx: &Ctx) {
 
 /// Starts the camera in the app and records as soon as it streams.
 pub fn record_camera(ctx: &Ctx) {
+    let tunnel = get(ctx).tunnel;
+    if let Some(t) = &tunnel {
+        t.want_sound();
+    }
     toggle_camera(ctx);
     if let Some(c) = shaped_camera() {
         return c.record_when_live();
+    }
+    if let Some(t) = &tunnel {
+        t.forget_sound();
     }
     let v = crate::wireless_video::get(ctx);
     if v.is_active(conduit_ffi::WirelessStreamKind::Camera) {

@@ -12,7 +12,7 @@ use super::desk::Desk;
 use super::display::DisplayArea;
 use super::keys::{self, Change};
 use super::launcher::{self, Launcher};
-use super::model::{switch_start, Combo, Message, MessageKind, Question, ShellAction, ShellActions, ShellModel};
+use super::model::{switch_start, Combo, Level, Message, MessageKind, Question, ShellAction, ShellActions, ShellModel};
 use super::notifications::{self, Notifications};
 use super::osd::{self, Osd};
 use super::quick::{self, Quick};
@@ -102,11 +102,23 @@ impl Cx {
         }
     }
 
-    /// A reply to a notification was sent.
+    /// The phone has a reply: the keyboard goes back to where it came from.
     pub fn replied(&self) {
         if let Some(s) = self.shell() {
-            s.replied();
+            match s.open.get() {
+                Some(Panel::Notifications) => s.notes.focus(),
+                _ => s.focus_display(),
+            }
         }
+    }
+
+    /// A slider of Quick Settings was moved to `value`: the keys go on from there.
+    pub fn slid(&self, k: osd::Kind, value: u32) {
+        let known = level_of(&self.model(), k);
+        if let (Some(s), Some(l)) = (self.shell(), known) {
+            s.osd.slid(k, Level { value, ..l });
+        }
+        self.send(set_level(k, value));
     }
 
     pub fn toggle_fullscreen(&self) {
@@ -129,6 +141,20 @@ impl Cx {
             s.gave_back.set(false);
         }
         self.send(ShellAction::SetCapture(on));
+    }
+}
+
+fn level_of(m: &ShellModel, k: osd::Kind) -> Option<Level> {
+    match k {
+        osd::Kind::Volume => m.quick.volume,
+        osd::Kind::Brightness => m.quick.brightness,
+    }
+}
+
+fn set_level(k: osd::Kind, value: u32) -> ShellAction {
+    match k {
+        osd::Kind::Volume => ShellAction::SetVolume(value),
+        osd::Kind::Brightness => ShellAction::SetBrightness(value),
     }
 }
 
@@ -185,9 +211,31 @@ struct Inner {
 pub struct Shell(Rc<Inner>);
 
 impl Shell {
-    /// The phone kept another volume than the keys asked for.
-    pub fn volume_is(&self, level: super::model::Level) {
-        self.0.osd.settled(osd::Kind::Volume, level);
+    /// The phone told its level (`settled`: after it was asked to change it). Gives the one to show: the keys' own
+    /// counts over an answer from before. Presses that waited for the answer go on from it.
+    pub fn level_answered(&self, k: osd::Kind, l: Level, settled: bool) -> Level {
+        if let Some(next) = self.0.osd.answered(k, l, settled) {
+            self.0.cx.send(set_level(k, next));
+        }
+        self.0.osd.level(k).unwrap_or(l)
+    }
+
+    /// The phone did not tell its level, or did not take the one it was sent.
+    pub fn level_failed(&self, k: osd::Kind) {
+        self.0.osd.failed(k);
+    }
+
+    /// The phone has the reply to the notification `key`.
+    pub fn reply_sent(&self, key: &str) {
+        self.0.notes.sent(key);
+        if self.0.has_popped(key) {
+            self.0.close_popup();
+        }
+    }
+
+    /// The user sees the notification `key` here, in the panel or popped up.
+    pub fn shows_note(&self, key: &str) -> bool {
+        self.0.has_popped(key) || (self.0.open.get() == Some(Panel::Notifications) && self.0.notes.has_card(key))
     }
 
     /// Builds the window, hidden. `actions` outlives the widgets: capture weak references in it.
@@ -258,7 +306,6 @@ impl Shell {
         self.0.pop_up(key);
     }
 
-    #[cfg(test)]
     pub fn open_panel(&self) -> Option<Panel> {
         self.0.open.get()
     }
@@ -692,14 +739,11 @@ impl Inner {
         if self.tasks.root.is_visible() || self.switching.get() {
             self.tasks.update(m);
         }
-        if let Some((k, level)) = self.osd.answered(&m.quick) {
-            self.set_level(k, level);
-        }
         self.desk.update(m);
         self.show_message(m.message.as_ref());
         let gone = self.popped.borrow().as_ref().is_some_and(|(key, card)| {
             notifications::update_popup(card, m, key);
-            !card.is_typing() && !m.notifications.iter().any(|n| n.key == *key)
+            !card.is_held() && !m.notifications.iter().any(|n| n.key == *key)
         });
         if gone {
             self.close_popup();
@@ -931,9 +975,9 @@ impl Inner {
                     Change::Down => osd::Step::By { up: false },
                     Change::Mute => osd::Step::Mute,
                 };
-                self.level(&m, osd::Kind::Volume, step);
+                self.level(osd::Kind::Volume, step);
             }
-            Combo::Brightness { up } => self.level(&m, osd::Kind::Brightness, osd::Step::By { up }),
+            Combo::Brightness { up } => self.level(osd::Kind::Brightness, osd::Step::By { up }),
             Combo::Release | Combo::Fullscreen => {}
         }
     }
@@ -943,17 +987,10 @@ impl Inner {
         self.cx.launch(package);
     }
 
-    fn level(&self, m: &ShellModel, k: osd::Kind, step: osd::Step) {
-        match self.osd.press(k, step, &m.quick) {
-            Some(level) => self.set_level(k, level),
-            None => self.cx.send(ShellAction::ReadQuick),
-        }
-    }
-
-    fn set_level(&self, k: osd::Kind, level: u32) {
-        self.cx.send(match k {
-            osd::Kind::Volume => ShellAction::SetVolume(level),
-            osd::Kind::Brightness => ShellAction::SetBrightness(level),
+    fn level(&self, k: osd::Kind, step: osd::Step) {
+        self.cx.send(match self.osd.press(k, step) {
+            Some(level) => set_level(k, level),
+            None => ShellAction::ReadLevel(k),
         });
     }
 
@@ -1107,8 +1144,8 @@ impl Inner {
         if self.open.get() == Some(Panel::Notifications) || m.splash.is_some() {
             return;
         }
-        let (same, typing) = self.popped.borrow().as_ref().map_or((false, false), |(k, c)| (k == key, c.is_typing()));
-        if typing {
+        let (same, held) = self.popped.borrow().as_ref().map_or((false, false), |(k, c)| (k == key, c.is_held()));
+        if held {
             // `show` brought this one up to date; another one waits.
             if !same {
                 self.popup_next.replace(Some(key.to_owned()));
@@ -1135,7 +1172,8 @@ impl Inner {
         let id = glib::timeout_add_local_once(POPUP, move || {
             let Some(s) = weak.upgrade() else { return };
             s.popup_timer.take();
-            if over.contains_pointer() || s.popup_has_focus() {
+            let held = s.popped.borrow().as_ref().is_some_and(|(_, c)| c.is_held());
+            if held || over.contains_pointer() || s.popup_has_focus() {
                 s.time_popup(over);
             } else {
                 s.close_popup();
@@ -1163,23 +1201,8 @@ impl Inner {
         gtk::prelude::RootExt::focus(&self.window).is_some_and(|f| f.is_ancestor(&self.popup))
     }
 
-    /// A reply was sent: the keyboard goes back to where it came from.
-    fn replied(&self) {
-        if self.open.get() == Some(Panel::Notifications) {
-            self.notes.focus();
-            return;
-        }
-        self.focus_display();
-        // Not inside the field's own signal.
-        let weak = self.cx.0.shell.borrow().clone();
-        let key = self.popped.borrow().as_ref().map(|(k, _)| k.clone());
-        glib::idle_add_local_once(move || {
-            if let Some(s) = weak.upgrade() {
-                if s.popped.borrow().as_ref().map(|(k, _)| k) == key.as_ref() {
-                    s.close_popup();
-                }
-            }
-        });
+    fn has_popped(&self, key: &str) -> bool {
+        self.popped.borrow().as_ref().is_some_and(|(k, _)| k == key)
     }
 
     fn build_hint(&self) {

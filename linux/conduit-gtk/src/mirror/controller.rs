@@ -277,6 +277,8 @@ pub struct Controller {
     finishing: RefCell<std::sync::Weak<Recorder>>,
     /// Goes on in a new file as soon as the changed stream is live.
     record_on: Cell<bool>,
+    /// The screen was opened to be recorded: the file begins with its first picture.
+    record_first: Cell<bool>,
     window: RefCell<Option<WindowControl>>,
     changed: Listeners,
 }
@@ -352,6 +354,7 @@ impl Controller {
             adapt: RefCell::default(),
             finishing: RefCell::default(),
             record_on: Cell::new(false),
+            record_first: Cell::new(false),
             window: RefCell::new(None),
             changed: Listeners::default(),
         });
@@ -869,6 +872,7 @@ impl Controller {
             }
         }
         self.busy.set(false);
+        self.begin_first();
         self.watch_take();
         self.tick();
         self.changed.emit();
@@ -1270,6 +1274,57 @@ impl Controller {
             self.tunnel.toggle_recording();
         } else {
             self.start_take();
+        }
+    }
+
+    /// The phone's screen is being recorded (or between two files of one recording).
+    pub fn records_screen(&self) -> bool {
+        self.mode() == StageMode::Screen && (self.record_on.get() || self.recording().is_some())
+    }
+
+    /// Records the phone's screen, opened first where it does not run; or ends that. For the places outside the
+    /// page. `Err`: why it can't be recorded now.
+    pub fn toggle_screen_recording(&self) -> Result<(), String> {
+        if self.record_first.replace(false) {
+            // Taken back before the first picture.
+            return Ok(());
+        }
+        if self.records_screen() {
+            self.toggle_recording();
+            return Ok(());
+        }
+        if self.take_busy.get() {
+            return Err("The last recording is just being saved. Try again in a moment.".into());
+        }
+        if self.env.external_running() || (!self.screen_running() && self.env.prefers_external() && self.env.blocker().is_none()) {
+            return Err("Conduit records the phone in its own window, not in scrcpy's.".into());
+        }
+        if self.mode() == StageMode::Camera && self.recording().is_some() {
+            return Err("The camera is being recorded. Stop that first.".into());
+        }
+        if !self.screen_running() && !self.direct_ok() && !(self.env.tunnel_up() && self.env.built_in()) {
+            return Err(self.env.blocker().unwrap_or_else(|| "The phone is not connected.".into()));
+        }
+        self.record_first.set(true);
+        self.start(StageMode::Screen);
+        // It may run already: then nothing else looks at the wish.
+        self.follow();
+        Ok(())
+    }
+
+    /// The first picture of a screen that was opened to be recorded.
+    fn begin_first(&self) {
+        if !self.record_first.get() {
+            return;
+        }
+        let failed = matches!(self.phase(), Phase::Ended(_) | Phase::Elsewhere(_));
+        if !self.screen_running() || failed {
+            self.record_first.set(false);
+        } else if self.phase() == Phase::Live && !self.take_busy.get() {
+            self.record_first.set(false);
+            if self.recording().is_none() {
+                self.toggle_recording();
+            }
         }
     }
 

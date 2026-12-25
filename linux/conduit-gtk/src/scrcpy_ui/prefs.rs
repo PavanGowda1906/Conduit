@@ -372,8 +372,8 @@ pub fn display_path(p: &Path) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CameraQuality {
     Saver,
-    #[default]
     Hd,
+    #[default]
     FullHd,
     Max,
 }
@@ -451,7 +451,7 @@ pub struct CameraView {
 
 impl Default for CameraView {
     fn default() -> Self {
-        CameraView { zoom: 1.0, torch: false, quality: CameraQuality::Hd, orientation: None }
+        CameraView { zoom: 1.0, torch: false, quality: CameraQuality::default(), orientation: None }
     }
 }
 
@@ -468,7 +468,7 @@ pub fn camera_view(extra: &Map<String, Value>) -> CameraView {
     CameraView {
         zoom,
         torch: o.get("torch").and_then(Value::as_bool).unwrap_or(false),
-        quality: CameraQuality::from_key(o.get("quality").and_then(Value::as_str).unwrap_or("hd")),
+        quality: o.get("quality").and_then(Value::as_str).map_or_else(CameraQuality::default, CameraQuality::from_key),
         orientation,
     }
 }
@@ -675,7 +675,7 @@ mod tests {
         assert_eq!(camera_view(&extra), v);
         extra.insert(KEY_CAMERA_VIEW.into(), serde_json::json!({"zoom": -4, "quality": "8k", "orientation": 45}));
         let bad = camera_view(&extra);
-        assert_eq!((bad.zoom, bad.quality, bad.orientation), (1.0, CameraQuality::Hd, None));
+        assert_eq!((bad.zoom, bad.quality, bad.orientation), (1.0, CameraQuality::FullHd, None));
         for q in CameraQuality::ALL {
             assert_eq!(CameraQuality::from_key(q.key()), q);
             assert!((320..=2560).contains(&q.max_edge()) && q.bitrate_bps() <= 20_000_000);

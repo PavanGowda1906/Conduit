@@ -75,7 +75,7 @@ pub(crate) struct TestHost {
     pub(crate) real_view: Cell<bool>,
     rules: Cell<ClipboardRules>,
     copied: RefCell<Vec<usize>>,
-    sounds: Arc<Mutex<Vec<String>>>,
+    pub sounds: Arc<Mutex<Vec<String>>>,
     /// The phone's sound plays from a stream of its own.
     sound_stream: Cell<bool>,
     pub(crate) game: GameHost,

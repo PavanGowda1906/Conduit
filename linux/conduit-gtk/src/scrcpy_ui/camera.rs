@@ -85,6 +85,14 @@ pub fn saved_warning(check: RecordingCheck, killed: bool, file: &str) -> Option<
     }
 }
 
+/// The microphone and the camera counted by two clocks of the phone, which only a patched scrcpy puts right: the
+/// file says it is hours long.
+pub fn broken_timeline(seconds: f64, watched: f64, file: &str) -> Option<String> {
+    (watched > 0.0 && seconds > watched + 60.0).then(|| {
+        format!("{file} has a broken timeline: this scrcpy mixes up two clocks of the phone. Record in Conduit's own view, or with the microphone off.")
+    })
+}
+
 pub struct Camera {
     ctx: Ctx,
     owner: Weak<Scrcpy>,
@@ -379,9 +387,15 @@ impl Camera {
         if let Some(c) = crate::mirror::shaped_camera() {
             return c.toggle_recording();
         }
-        // The in-app camera records itself (no relaunch, no scrcpy needed).
+        if crate::mirror::camera_changes_over() {
+            return;
+        }
+        // The in-app camera records itself (no relaunch, no scrcpy needed), but for the phone's microphone.
         if let Some(v) = self.in_app() {
-            return v.toggle_recording();
+            if v.is_recording() || !crate::mirror::record_with_sound() {
+                v.toggle_recording();
+            }
+            return;
         }
         let off = !self.is_running() && self.take.borrow().is_none();
         if off && self.owner.upgrade().is_some_and(|o| o.camera_in_app()) {
@@ -527,6 +541,7 @@ impl Camera {
             },
             move |(check, last)| {
                 let Some(c) = me.upgrade() else { return };
+                let length = last.as_ref().map_or(0.0, LastTake::seconds);
                 if last.is_some() {
                     *c.last_take.borrow_mut() = last;
                 }
@@ -540,7 +555,7 @@ impl Camera {
                         });
                     }
                     _ => {
-                        let line = saved_warning(check, killed, &file);
+                        let line = saved_warning(check, killed, &file).or_else(|| broken_timeline(length, watched, &file));
                         c.ctx.toast(&line.unwrap_or_else(|| recording::saved_line(&t.path, check)));
                     }
                 }
@@ -683,6 +698,8 @@ mod tests {
             .is_some_and(|w| w.contains("incomplete")));
         assert!(saved_warning(RecordingCheck::Complete { bytes: 9 }, true, "a.mp4").is_some());
         assert!(saved_warning(RecordingCheck::Complete { bytes: 9 }, false, "a.mp4").is_none());
+        assert!(broken_timeline(25_000.0, 12.0, "a.mp4").is_some_and(|w| w.starts_with("a.mp4")));
+        assert!(broken_timeline(13.0, 12.0, "a.mp4").is_none());
     }
 
     #[test]

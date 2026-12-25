@@ -23,6 +23,8 @@ pub struct Able {
     pub pc_mode_active: bool,
     /// Record or Stop Recording does something.
     pub recording: bool,
+    /// The phone's screen is being recorded.
+    pub screen_recording: bool,
     /// The phone's screen or camera can be shown: the encrypted link or an adb route.
     pub video: bool,
     /// Commands reach the phone over adb (the cable, or armed Wireless scrcpy).
@@ -40,6 +42,7 @@ pub fn can_perform(action: ShortcutAction, now: &Able) -> bool {
         ToggleMirror => now.mirroring || now.video,
         ToggleCamera => now.camera_running || now.video,
         ToggleCameraRecording => now.recording,
+        ToggleScreenRecording => now.screen_recording || now.mirroring || now.video,
         TogglePcMode => now.pc_mode_active || now.adb,
         ToggleMount => !now.mount_busy && (now.mounted || now.connected),
         TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth | ToggleDoNotDisturb
@@ -80,6 +83,7 @@ fn look(ctx: &Ctx) -> (Situation, Able) {
         camera_running: now.camera_running,
         pc_mode_active: now.pc_mode_active,
         recording: scrcpy.as_ref().is_some_and(|s| s.camera.is_recording() || (video && s.camera.can_record())),
+        screen_recording: crate::mirror::is_recording_screen(),
         video,
         adb: now.has_paired_phone && scrcpy.as_ref().is_some_and(|s| s.blocker().is_none()),
         connected: now.connected,
@@ -164,8 +168,8 @@ mod tests {
     fn nothing_that_needs_the_phone_runs_without_it() {
         let none = Able::default();
         for a in [
-            ToggleMirror, ToggleCamera, ToggleCameraRecording, TogglePcMode, ToggleMount, TakeScreenshot, TogglePhoneScreenOff,
-            ToggleWifi, ToggleMobileData, ToggleBluetooth, ToggleDoNotDisturb, CycleRinger, ToggleLocation, MirrorFullscreen,
+            ToggleMirror, ToggleCamera, ToggleCameraRecording, ToggleScreenRecording, TogglePcMode, ToggleMount, TakeScreenshot,
+            TogglePhoneScreenOff, ToggleWifi, ToggleMobileData, ToggleBluetooth, ToggleDoNotDisturb, CycleRinger, ToggleLocation, MirrorFullscreen,
             MirrorStats, MirrorKeyboardCapture,
         ] {
             assert!(!can_perform(a, &none), "{}", a.id());
@@ -178,6 +182,7 @@ mod tests {
     #[test]
     fn what_runs_can_always_be_stopped() {
         let on = Able { mirroring: true, camera_running: true, pc_mode_active: true, mounted: true, recording: true, ..Able::default() };
+        assert!(can_perform(ToggleScreenRecording, &Able { screen_recording: true, ..Able::default() }));
         for a in [ToggleMirror, ToggleCamera, ToggleCameraRecording, TogglePcMode, ToggleMount] {
             assert!(can_perform(a, &on), "{}", a.id());
         }

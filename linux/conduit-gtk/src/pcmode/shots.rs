@@ -6,6 +6,7 @@
 use super::keys::Change;
 use super::model::*;
 use super::quick_more::{Extras, Mount, Track};
+use super::osd::Kind;
 use super::shell::{Panel, Shell};
 use super::display::DisplayArea;
 use adw::prelude::*;
@@ -258,6 +259,7 @@ pub(super) fn sample() -> ShellModel {
         },
         capture_keys: true,
         true_mouse: false,
+        unread: 5,
         ..ShellModel::default()
     }
 }
@@ -391,6 +393,19 @@ fn pc_shell_shots() {
     walls.wallpaper = Some(Wallpaper::Clock);
     shoot("quick-all", (1536, 1100, false), walls, &|s| s.show_panel(Panel::Quick));
     shoot("notifications", FULL, sample(), &|s| s.show_panel(Panel::Notifications));
+    let mut trouble = sample();
+    trouble.week_start = WeekStart(7);
+    trouble.notes = Rc::new(NoteState {
+        busy: vec!["b".into()],
+        problems: [("c".to_owned(), "Couldn't dismiss: the phone is not connected".to_owned())].into(),
+        clear_problem: Some("Some alerts weren't cleared: the phone is not connected".into()),
+        note: Some("Phone notifications: not live (phone disconnected)".into()),
+        ..NoteState::default()
+    });
+    shoot("notifications-trouble", FULL, trouble, &|s| s.show_panel(Panel::Notifications));
+    let mut asked = sample();
+    (asked.quick.system.bluetooth, asked.quick.busy) = (Some(true), vec![SystemToggle::Bluetooth]);
+    shoot("quick-asked", FULL, asked, &|s| s.show_panel(Panel::Quick));
     shoot("tasks", FULL, sample(), &|s| s.show_panel(Panel::Tasks));
     let mut many = sample();
     many.windows = (0..9).map(|i| window(20 + i, APPS[i as usize * 2].0, (i % 3 != 0).then_some((0, 0, 500 + 90 * (i as i32 % 4), 620)))).collect();
@@ -525,6 +540,27 @@ fn typed_replies_stay(s: &Shell) {
     let now = s.popped().expect("popped up");
     assert!(now.0 == "a" && now.1 == field && field.text() == "Yes" && has_focus(s, &field));
     field.emit_activate();
+    let notes = |busy: bool, why: Option<&str>| {
+        s.edit(|m| {
+            m.notes = Rc::new(NoteState {
+                busy: busy.then(|| "a".to_owned()).into_iter().collect(),
+                problems: why.map(|w| ("a".to_owned(), w.to_owned())).into_iter().collect(),
+                ..NoteState::default()
+            });
+        });
+    };
+    // On its way, and it did not arrive: the text is still there, and what went wrong.
+    notes(true, None);
+    assert!(field.text() == "Yes" && !field.is_editable() && has_focus(s, &field));
+    s.pop_up("b");
+    notes(false, Some("Reply not sent: no connection"));
+    assert!(s.popped().is_some_and(|p| p.0 == "a") && field.text() == "Yes" && field.is_editable() && has_focus(s, &field));
+    assert!(s.shows_note("a") && !s.shows_note("b"));
+    field.emit_activate();
+    notes(true, None);
+    notes(false, None);
+    assert!(field.text() == "Yes", "only the phone's yes ends it");
+    s.reply_sent("a");
     assert!(has_focus(s, s.display()), "back to the phone");
     pump(60);
     assert_eq!(s.popped().map(|p| p.0).as_deref(), Some("b"), "the next one's turn");
@@ -533,6 +569,22 @@ fn typed_replies_stay(s: &Shell) {
     field.grab_focus();
     s.press(gdk::Key::Escape, gdk::ModifierType::empty());
     assert!(s.popped().is_none() && has_focus(s, s.display()));
+
+    // The same in the panel, where the notification may go before the answer comes.
+    s.show_panel(Panel::Notifications);
+    let field = s.notes().card("b").expect("a card").1;
+    field.set_visible(true);
+    field.grab_focus();
+    field.set_text("Later");
+    s.edit(|m| {
+        m.notifications = Rc::from([]);
+        m.notes = Rc::new(NoteState { busy: vec!["b".into()], ..NoteState::default() });
+    });
+    assert!(s.notes().card("b").is_some_and(|c| c.1.text() == "Later"));
+    s.reply_sent("b");
+    s.edit(|m| m.notes = Rc::default());
+    assert!(s.notes().card("b").is_none() && !has_focus(s, s.display()));
+    s.close_panels();
     s.edit(|m| m.notifications = before);
 }
 
@@ -698,13 +750,14 @@ fn pc_shell_shortcuts() {
 
     // Volume: from the phone's level, on from where the key left it; asked for when it is not known.
     s.press(K::AudioRaiseVolume, none);
+    assert!(took(&ShellAction::ReadLevel(Kind::Volume)) && !log.borrow().iter().any(|a| matches!(a, ShellAction::SetVolume(_))));
+    assert_eq!(s.level_answered(Kind::Volume, Level { value: 9, min: 0, max: 15 }, false).value, 10);
     s.press(K::AudioRaiseVolume, none);
     s.press(K::AudioMute, none);
     assert!(took(&ShellAction::SetVolume(10)) && took(&ShellAction::SetVolume(11)) && took(&ShellAction::SetVolume(0)));
-    s.edit(|m| m.quick.brightness = None);
     s.press(K::MonBrightnessUp, none);
     assert!(!log.borrow().iter().any(|a| matches!(a, ShellAction::SetBrightness(_))));
-    s.edit(|m| m.quick.brightness = Some(Level { value: 1, min: 1, max: 255 }));
+    s.level_answered(Kind::Brightness, Level { value: 1, min: 1, max: 255 }, false);
     assert!(took(&ShellAction::SetBrightness(18)), "goes on when the phone answered");
     s.forget_starting();
     s.destroy();

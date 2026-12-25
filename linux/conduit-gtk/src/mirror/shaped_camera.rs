@@ -1,6 +1,9 @@
 //! The camera in the shape the user chose, inside the app. The phone app's own stream has no field for a
 //! shape, scrcpy's server does (`camera_ar`), so this one runs over adb like the full view. No input goes to it,
 //! only the light; the lens, the quality and the zoom start it again with the last picture kept.
+//!
+//! It is also the camera that can be recorded with the phone's microphone, which the phone app's stream doesn't
+//! carry: the microphone is only open while a recording is wanted.
 
 use super::controller::{after, TunnelPhase};
 use super::last_take::LastTake;
@@ -10,7 +13,7 @@ use crate::embed::{Cause, Ended, Session, SessionOptions, State};
 use crate::scrcpy_ui::camera::pick_named;
 use crate::scrcpy_ui::recording::{check_file, saved_line, RecordingCheck};
 use crate::wireless_video::recorder::{Recorder, Spec};
-use conduit_scrcpy::config::{CameraFacing, CameraOptions, RecordFormat};
+use conduit_scrcpy::config::{CameraAspectRatio, CameraFacing, CameraOptions, RecordFormat};
 use conduit_scrcpy::pcmode_session::LocalFuture;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -52,6 +55,27 @@ pub fn keeps_its_shape(r: &Reach) -> Option<String> {
     r.refused.as_ref().map(|why| format!("The camera keeps its own shape, because this one did not start: {why}"))
 }
 
+/// Why a recording of the camera in the app has no sound; `None`: it can have the phone's microphone.
+pub fn stays_silent(r: &Reach) -> Option<String> {
+    if r.webcam {
+        return Some("Without sound while the camera is your webcam from here.".into());
+    }
+    if !r.adb {
+        return Some("The microphone needs USB or full Wi-Fi. Until then recordings have no sound.".into());
+    }
+    if r.sdk.is_some_and(|s| s < FIRST_SDK) {
+        return Some("The microphone needs Android 12 or newer on the phone.".into());
+    }
+    r.refused.as_ref().map(|why| format!("Without sound, because the camera did not start with it: {why}"))
+}
+
+/// The shape of a camera that only runs here for its microphone: the one on show, so the picture stays as it was.
+/// The phone app takes 16:9 where the lens has it, else 4:3.
+pub fn shape_with_sound(chosen: Option<CameraAspectRatio>, shown: Option<(f64, f64)>) -> CameraAspectRatio {
+    let classic = shown.is_some_and(|(w, h)| h.min(w) > 0.0 && (w.max(h) / w.min(h) - 4.0 / 3.0).abs() < 0.1);
+    chosen.unwrap_or(if classic { CameraAspectRatio::FOUR_BY_THREE } else { CameraAspectRatio::SIXTEEN_BY_NINE })
+}
+
 /// The saved settings of the camera. The angle in `options` is filled in here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wish {
@@ -82,8 +106,12 @@ pub trait Around {
     fn held(&self) -> u16;
     fn sensors(&self) -> Option<(u16, u16)>;
     fn recording_place(&self) -> (PathBuf, RecordFormat);
+    /// Recordings are to have the phone's microphone.
+    fn microphone(&self) -> bool;
     fn notice(&self, text: &str);
     fn keep_last(&self, take: LastTake);
+    /// Nothing is recorded any more, and nothing waits to be.
+    fn took(&self);
     /// It never showed a picture.
     fn refused(&self, why: String);
     fn changed(&self);
@@ -119,6 +147,10 @@ pub struct ShapedCamera {
     busy: Cell<bool>,
     /// Record from the first picture on.
     record_on: Cell<bool>,
+    /// The phone's microphone is open, or to be opened, for a recording; and whether it was asked for at the last
+    /// start.
+    mic: Cell<bool>,
+    mic_launched: Cell<bool>,
     finishing: RefCell<std::sync::Weak<Recorder>>,
 }
 
@@ -140,6 +172,8 @@ impl ShapedCamera {
             take: RefCell::default(),
             busy: Cell::new(false),
             record_on: Cell::new(false),
+            mic: Cell::new(false),
+            mic_launched: Cell::new(false),
             finishing: RefCell::default(),
         });
         let weak = Rc::downgrade(&c);
@@ -221,6 +255,7 @@ impl ShapedCamera {
         self.begun.set(false);
         self.seen.set(false);
         self.record_on.set(false);
+        self.mic.set(false);
         self.launched.take();
         self.ended.take();
         let gen = self.next_gen();
@@ -261,6 +296,8 @@ impl ShapedCamera {
         let held = a.at_launch();
         let mut o = wish.options.clone();
         o.capture_orientation = wish.orientation.unwrap_or_else(|| capture_angle(wish.front(), a.sensors(), held));
+        o.audio_enabled = self.mic.get();
+        self.mic_launched.set(o.audio_enabled);
         self.next.set((wish.front(), held));
         *self.launched.borrow_mut() = Some(wish);
         SessionOptions::camera(&o)
@@ -276,7 +313,7 @@ impl ShapedCamera {
         let same = {
             let mut l = self.launched.borrow_mut();
             let Some(l) = l.as_mut() else { return };
-            let same = l.same_picture(&wish);
+            let same = l.same_picture(&wish) && self.mic.get() == self.mic_launched.get();
             if same && std::mem::replace(&mut l.options.torch, wish.options.torch) != wish.options.torch {
                 self.light_due.set(!self.session.camera_torch(wish.options.torch));
             }
@@ -288,12 +325,17 @@ impl ShapedCamera {
         }
         let me = self.me.clone();
         after(REST, move || {
-            let Some(c) = me.upgrade().filter(|c| c.on.get() && c.gen.get() == gen && !c.is_recording()) else { return };
-            if let Some(a) = c.around.upgrade() {
-                let options = c.options(&*a);
-                c.session.change(|o| *o = options);
+            if let Some(c) = me.upgrade().filter(|c| c.on.get() && c.gen.get() == gen && !c.is_recording()) {
+                c.start_again();
             }
         });
+    }
+
+    fn start_again(&self) {
+        if let Some(a) = self.around.upgrade() {
+            let options = self.options(&*a);
+            self.session.change(|o| *o = options);
+        }
     }
 
     fn watch(&self) {
@@ -313,13 +355,16 @@ impl ShapedCamera {
                 }
             }
             State::Ended(why) => {
-                self.record_on.set(false);
+                let waited = self.record_on.replace(false);
                 self.stop_take();
                 self.on.set(false);
                 match (why, self.around.upgrade()) {
                     (Ended::Stopped | Ended::PhoneChanged, _) => {}
                     (why, Some(a)) if !self.seen.get() => a.refused(why.message()),
                     (why, _) => *self.ended.borrow_mut() = Some(why.message()),
+                }
+                if waited {
+                    self.took();
                 }
             }
             _ => {}
@@ -330,6 +375,14 @@ impl ShapedCamera {
     fn changed(&self) {
         if let Some(a) = self.around.upgrade() {
             a.changed();
+        }
+    }
+
+    /// The microphone is closed as soon as nothing is recorded.
+    fn took(&self) {
+        self.mic.set(false);
+        if let Some(a) = self.around.upgrade() {
+            a.took();
         }
     }
 
@@ -364,7 +417,14 @@ impl ShapedCamera {
         if !self.on.get() || self.is_recording() || self.busy.get() {
             return;
         }
-        if self.begun.get() && self.session.state() == State::Live {
+        self.mic.set(self.around.upgrade().is_some_and(|a| a.microphone()));
+        let begun = self.begun.get();
+        if begun && self.mic.get() != self.mic_launched.get() {
+            // The picture comes back with the sound; then `watch` begins the file.
+            self.record_on.set(true);
+            self.next_gen();
+            self.start_again();
+        } else if begun && self.session.state() == State::Live {
             self.start_take();
         } else {
             self.record_on.set(true);
@@ -372,18 +432,28 @@ impl ShapedCamera {
         self.changed();
     }
 
-    /// Writes the stream as it comes, without sound, into a new file.
+    /// Writes the stream as it comes into a new file.
     fn start_take(&self) {
-        let (Some((codec, _)), Some(a)) = (self.session.recording_format(), self.around.upgrade()) else { return };
+        let (Some(_), Some(a)) = (self.session.recording_format(), self.around.upgrade()) else { return };
         if self.take.borrow().is_some() || self.busy.replace(true) {
             return;
         }
         let (dir, format) = a.recording_place();
-        let me = self.me.clone();
+        let (me, session, mic) = (self.me.clone(), Rc::clone(&self.session), self.mic.get());
         glib::spawn_future_local(async move {
+            let Some((codec, sound)) = session.recording_format_with_sound().await else {
+                if let Some(c) = me.upgrade() {
+                    c.busy.set(false);
+                    c.took();
+                    c.changed();
+                }
+                return;
+            };
             let opened = gio::spawn_blocking(move || {
                 let path = pick_named(&dir, format, true)?;
-                Recorder::start(&path, Spec { format, codec, sound: None }).map(|r| (path, r))
+                let r = Recorder::start(&path, Spec { format, codec, sound })?;
+                r.expect_two_clocks();
+                Ok::<_, String>((path, r))
             })
             .await
             .unwrap_or_else(|_| Err("The recording could not start.".into()));
@@ -397,11 +467,18 @@ impl ShapedCamera {
                     if c.on.get() && c.session.state().is_active() {
                         c.session.set_recorder(Some(recorder));
                         c.tick();
+                        if mic && sound.is_none() {
+                            a.notice("Recording without sound: the phone did not give its microphone.");
+                        }
                     } else {
                         c.stop_take();
                     }
                 }
-                Err(why) => a.notice(&why),
+                Err(why) => {
+                    a.notice(&why);
+                    c.took();
+                    c.follow();
+                }
             }
             c.changed();
         });
@@ -449,7 +526,8 @@ impl ShapedCamera {
             }
             if let Some(c) = me.upgrade() {
                 c.busy.set(false);
-                // What was changed meanwhile.
+                c.took();
+                // What was changed meanwhile, and the microphone.
                 c.follow();
                 c.changed();
             }

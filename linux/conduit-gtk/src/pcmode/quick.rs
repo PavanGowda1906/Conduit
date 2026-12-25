@@ -1,8 +1,9 @@
 //! Quick Settings: the phone's switches, volume and brightness, its screen, ringer and a
 //! screenshot, and PC Mode's own few options. Unknown phone state shows as unavailable, a change
-//! the phone has not confirmed yet pulses.
+//! the phone has not confirmed yet shows as asked for, and pulses.
 
 use super::model::{Level, RingerMode, ShellAction, ShellModel, SystemToggle, Wallpaper};
+use super::osd::Kind;
 use super::quick_more::More;
 use super::shell::Cx;
 use super::style::{self, column, icon_button, line, row, set_class};
@@ -263,9 +264,9 @@ impl Quick {
         }
 
         let c1 = cx.clone();
-        let volume = Slider::new("volume_up", "Media volume", move |v| c1.send(ShellAction::SetVolume(v)));
+        let volume = Slider::new("volume_up", "Media volume", move |v| c1.slid(Kind::Volume, v));
         let c2 = cx.clone();
-        let brightness = Slider::new("brightness_6", "Phone brightness", move |v| c2.send(ShellAction::SetBrightness(v)));
+        let brightness = Slider::new("brightness_6", "Phone brightness", move |v| c2.slid(Kind::Brightness, v));
         volume.root.set_margin_top(6);
         for s in [&volume.root, &brightness.root] {
             s.set_margin_start(6);
@@ -421,8 +422,8 @@ impl Quick {
             set_class(&t.button, "pc-on", v == Some(true));
             set_class(&t.button, "pc-busy", busy);
             let say = match (busy, v) {
-                (true, Some(true)) => "Turning off",
-                (true, _) => "Turning on",
+                (true, Some(true)) => "Turning on",
+                (true, _) => "Turning off",
                 (_, Some(true)) => "On",
                 (_, Some(false)) => "Off",
                 _ => "Unavailable",

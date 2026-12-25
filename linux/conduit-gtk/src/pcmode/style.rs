@@ -249,6 +249,9 @@ button.pc-dock.pc-starting .pc-face { animation: pc-pulse 900ms ease-in-out infi
 .pc-panel .pc-note button.pc-icon { min-width: 24px; min-height: 24px; border-radius: 7px; color: $muted$; }
 .pc-note entry { min-height: 32px; border-radius: 8px; background-color: $w04$; color: $strong$; border: none; box-shadow: inset 0 0 0 1px $w12$; outline: none; padding: 0 10px; }
 .pc-note entry:focus-within { box-shadow: inset 0 0 0 2px $accent_line$; }
+.pc-note.pc-waiting button, .pc-note.pc-waiting entry { opacity: 0.55; }
+.pc-panel .pc-error { color: $error$; }
+.pc-old { background-color: $w08$; color: $muted$; border-radius: 10px; padding: 8px 12px; }
 .pc-popup { padding: 4px; }
 .pc-day { min-width: 34px; min-height: 30px; font-size: 12.5px; font-feature-settings: "tnum"; border-radius: 999px; }
 .pc-day.pc-out { color: $faint$; opacity: 0.55; }

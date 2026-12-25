@@ -20,7 +20,7 @@ Columns:
 | Encrypted tunnel, USB-first, Wi-Fi failover | yes | yes (shared core) | `crates/conduit-transport`, `conduit-gtk/src/{client,session}.rs` | core tests | not yet (L-2) | |
 | Transport modes Auto / USB Only / Wi-Fi Only | yes | yes | `conduit-platform::settings`, `ui/settings.rs` | yes | not yet (L-2) | |
 | QR pairing (desktop listens, phone scans) | yes | yes | `ui/pairing.rs` (`qrcode` -> `gdk::MemoryTexture`) | | not yet (L-1.1) | |
-| Code pairing over `adb -s` forward | yes | yes | `ui/pairing.rs` | | not yet (L-1.2) | |
+| Code pairing over `adb -s` forward | yes | yes, then the security code to compare | `ui/pairing.rs` | | not yet (L-1.2) | |
 | Pairing secret storage | Keychain | yes: Secret Service over D-Bus (`zbus`) or a 0600 file with a warning | `conduit-platform::secrets` (same `CNDT` payload) | yes (payload codec) | not yet (L-1.1, L-12.4) | |
 | Phone kill switches (paused / off) | yes | yes (core + state text) | `state.rs` | yes (problem text) | not yet (L-1.4, L-1.5) | |
 | LAN discovery (mDNS `_conduit._tcp`, `sys.lan` every 30 s, gateway) | yes | yes | `conduit-platform::lan` (`mdns-sd`), `session.rs` | yes (endpoint ordering, rotating tag) | Fedora 44, Android 11 phone, 2026-12-25: found in 1 s with no address remembered | |
@@ -28,6 +28,7 @@ Columns:
 | "Set up your phone": every permission checked over adb, granted with one click, read back | yes | yes | `conduit-scrcpy::shell::phone_setup`, `ui/settings/phone_setup.rs` | yes (all of the Mac's cases) | not yet | The older permission rows further down show four of them again |
 | Finding the phone over Bluetooth, also for a QR code it can't answer | yes | yes, through BlueZ, in short turns | `conduit-platform::bluetooth`, `by_bluetooth.rs` | yes (against a pretend BlueZ) | not yet: needs a computer with Bluetooth | |
 | Finding a phone behind the router | yes | yes (switch in Settings, off by default) | `conduit-platform::upstream`, `behind_router.rs` | yes | the sweep only, on a real network | Needs `net.ipv4.ping_group_range` to allow the user (the default on current distributions) |
+| Switching phones: asks before it ends PC Mode, a recording, windows or a transfer; the link named after what carries it (Wi-Fi, USB tether, Ethernet) | yes | yes | `ui/phones.rs`, `state.rs`, `conduit-platform::lan` | yes | not yet | |
 | Safe phone selection (`adb -s`, one USB phone with the companion) | yes (known `selector == []` gap) | yes; selector returns `None`, never an empty argv | `conduit-adb` | yes | resolver self-test passes (21/21, no device) | |
 
 ## 2. Everyday features
@@ -65,14 +66,14 @@ Columns:
 | Mirror options: largest size, Auto FPS, rotation lock, Flex Display, Always on Top, Borderless | yes | yes; Always on Top on Hyprland and X11 | `scrcpy_ui/mirror_prefs.rs`, `mirror/window_rows.rs` | yes | not yet | Other Wayland desktops let no app stay on top: the row says so |
 | The phone's panel dark while mirroring, and lit again at every end (also after a crash or a lost phone) | yes | yes | `conduit-scrcpy::{panel,screen_power}`, `mirror/panel.rs` | yes | not yet | |
 | Double-tap at home darkens only the panel (vivo) | yes | yes, in Conduit's own full view | `mirror/double_tap.rs`, `embed/double_click.rs`, `conduit-scrcpy::double_tap` | yes | not yet | A window of the distribution's scrcpy keeps the phone's own gesture |
-| Camera shape (aspect ratio) | yes | yes, also inside the app | `scrcpy_ui/camera_aspect.rs`, `mirror/shaped_camera.rs` | yes | not yet | With a shape chosen, scrcpy's server sends the picture instead of the phone app; recordings of it have no sound |
+| Camera shape (aspect ratio) | yes | yes, also inside the app | `scrcpy_ui/camera_aspect.rs`, `mirror/shaped_camera.rs` | yes | not yet | With a shape chosen, scrcpy's server sends the picture instead of the phone app |
 | Runtime rotation | patched bundled scrcpy | yes: Conduit's own mirror follows the phone's new size | `conduit-mirror::{queue,media}`, `embed/` | the input side | not yet (L-7.4) | Windows opened with the distribution's scrcpy only turn as that version does |
 | Stop: SIGINT -> TERM -> KILL, no orphans | yes | yes | `conduit-scrcpy::session` | yes | not yet (L-7.5) | |
 | App Windows (`--new-display`, `Conduit · <App>`) | yes | yes | `features/app_windows.rs`, `scrcpy_ui` | yes (argv) | not yet (L-8) | |
 | Camera preview, back / front | yes | yes | `scrcpy_ui/camera.rs`, `mirror/{page,physical}.rs` | yes | not yet (L-9.1) | The picture inside the app turns with the phone; a window of the distribution's scrcpy does not |
 | Phone as webcam (`--v4l2-sink`, v4l2loopback) | n/a | yes (Linux only) | `conduit-scrcpy::camera`, `scrcpy_ui/camera.rs` | yes (device discovery) | not yet (L-9.2) | |
-| Camera recording MP4 / MKV, mic or muted, file check | yes | yes (`$XDG_VIDEOS_DIR/Conduit`) | `scrcpy_ui/{camera,recording}.rs` | yes (file naming, box check) | not yet (L-9.3, 9.4) | |
-| Recording status "Stop Camera Recording · MM:SS · MB" | menu bar | yes, in the tray menu and on the camera page | `tray.rs`, `scrcpy_ui/camera.rs` | yes | not yet (L-9.5) | |
+| Camera recording MP4 / MKV, mic or muted, file check | yes | yes (`$XDG_VIDEOS_DIR/Conduit`) | `scrcpy_ui/{camera,recording}.rs`, `mirror/shaped_camera.rs` | yes (file naming, box check, the two clocks of camera and microphone) | not yet (L-9.3, 9.4) | The microphone needs adb (USB or Wireless scrcpy) and Android 12: the camera then runs through scrcpy's server for the recording. Without that the card says "Muted" and why |
+| Recording status "Stop Camera Recording · MM:SS · MB"; the screen recording from the tray, a shortcut and the search | menu bar | yes, in the tray menu and on the camera page | `tray.rs`, `scrcpy_ui/camera.rs`, `mirror/controller.rs` | yes | not yet (L-9.5) | |
 | Wireless scrcpy over the ADB bridge (arms itself on the cable and after a phone restart, verify `ro.serialno`, disarm, idle auto-disarm) | yes | yes (port 5555, shared with Shizuku) | `conduit-scrcpy::wireless`, `scrcpy_ui/wireless.rs` | yes (rules, port plan) | not yet (L-10) | |
 | Wireless H.264 fallback viewer | VideoToolbox | yes (`wireless-video` feature, on by default; needs a GStreamer H.264 decoder) | `conduit-gtk/src/wireless_video/` | yes (Annex B, geometry, policy) | not yet | Not in TESTING.md yet |
 | PC Mode: freeform guard journal, crash recovery, Restore Now | yes | yes | `conduit-scrcpy::{guard,pcmode}`, `scrcpy_ui/pcmode.rs` | yes (journal, planner) | not yet (L-11.1, 11.6, 11.7) | |

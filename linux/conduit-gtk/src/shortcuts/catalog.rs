@@ -92,6 +92,7 @@ pub enum ShortcutAction {
     ToggleMirror,
     ToggleCamera,
     ToggleCameraRecording,
+    ToggleScreenRecording,
     TogglePcMode,
     ToggleClipboardSync,
     ToggleMount,
@@ -157,11 +158,12 @@ pub enum ShortcutAction {
 pub const PC_LAYOUT_LABELS: [&str; 5] = ["50/50", "60/40", "Master+Stack", "2×2", "Monocle"];
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 70] = {
+    pub const ALL: [ShortcutAction; 71] = {
         use ShortcutAction::*;
         [
             ShowHome, ShowFiles, ShowApps, ShowAlerts, ShowMirror, ShowActivity, ShowSettings, OpenSettings, FocusSearch,
-            OpenCommands, ToggleWindow, RefreshView, ToggleMirror, ToggleCamera, ToggleCameraRecording, TogglePcMode,
+            OpenCommands, ToggleWindow, RefreshView, ToggleMirror, ToggleCamera, ToggleCameraRecording,
+            ToggleScreenRecording, TogglePcMode,
             ToggleClipboardSync, ToggleMount, TakeScreenshot, TogglePhoneScreenOff, ToggleWifi, ToggleMobileData,
             ToggleBluetooth, ToggleDoNotDisturb, CycleRinger, ToggleLocation, MirrorFullscreen, MirrorStats,
             MirrorKeyboardCapture, PhoneSwitcher, Phone1, Phone2, Phone3, Phone4, Phone5, Phone6, Phone7, Phone8,
@@ -192,6 +194,7 @@ impl ShortcutAction {
             ToggleMirror => "action.mirror",
             ToggleCamera => "action.camera",
             ToggleCameraRecording => "action.cameraRecording",
+            ToggleScreenRecording => "action.screenRecording",
             TogglePcMode => "action.pcMode",
             ToggleClipboardSync => "action.clipboardSync",
             ToggleMount => "action.mount",
@@ -259,7 +262,7 @@ impl ShortcutAction {
         match self {
             ShowHome | ShowFiles | ShowApps | ShowAlerts | ShowMirror | ShowActivity | ShowSettings | OpenSettings | FocusSearch
             | OpenCommands | ToggleWindow | RefreshView => ShortcutScope::AppNavigation,
-            ToggleMirror | ToggleCamera | ToggleCameraRecording | TogglePcMode | ToggleClipboardSync | ToggleMount
+            ToggleMirror | ToggleCamera | ToggleCameraRecording | ToggleScreenRecording | TogglePcMode | ToggleClipboardSync | ToggleMount
             | TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth
             | ToggleDoNotDisturb | CycleRinger | ToggleLocation | MirrorFullscreen | MirrorStats
             | MirrorKeyboardCapture => ShortcutScope::AppActions,
@@ -292,6 +295,7 @@ impl ShortcutAction {
             ToggleMirror => "Toggle Mirror",
             ToggleCamera => "Toggle Phone Camera",
             ToggleCameraRecording => "Toggle Camera Recording",
+            ToggleScreenRecording => "Toggle Screen Recording",
             TogglePcMode => "Toggle PC Mode",
             ToggleClipboardSync => "Toggle Clipboard Sync",
             ToggleMount => "Mount / Unmount Phone Files",
@@ -364,7 +368,7 @@ impl ShortcutAction {
             RefreshView => "refresh",
             ToggleMirror => "screen_share",
             ToggleCamera => "videocam",
-            ToggleCameraRecording => "fiber_manual_record",
+            ToggleCameraRecording | ToggleScreenRecording => "fiber_manual_record",
             TogglePcMode => "desktop_windows",
             ToggleClipboardSync => "content_paste",
             ToggleMount => "folder_shared",
@@ -413,6 +417,7 @@ impl ShortcutAction {
             ToggleWindow => &["window", "open", "workspace"],
             ToggleMirror => &["scrcpy", "screen"],
             ToggleCameraRecording => &["record", "video", "capture", "webcam"],
+            ToggleScreenRecording => &["record", "video", "capture"],
             ToggleMount => &["fuse", "mount", "storage", "file manager"],
             ToggleClipboardSync => &["copy", "paste"],
             MirrorRecents | PcOverview => &["app switch", "recent apps"],

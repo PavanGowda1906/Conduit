@@ -267,6 +267,8 @@ struct Feed {
     tap: Arc<Mutex<Tap>>,
     link: Arc<Mutex<LinkMonitor>>,
     sound: Arc<Sound>,
+    /// The sound is heard here. A camera's is only recorded: it would echo.
+    plays: bool,
     output: Mutex<Output>,
     slot: Mutex<Slot>,
 }
@@ -367,6 +369,9 @@ impl MirrorSink for EngineEnd {
             AudioCodec::Opus => RecordedSound::Opus,
             AudioCodec::RawS16Le => RecordedSound::S16,
         });
+        if !self.feed.plays {
+            return;
+        }
         let channels = u8::try_from(AudioCodec::CHANNELS).unwrap_or(2);
         self.feed.open_speaker(match codec {
             AudioCodec::Opus => video::audio::Format::Opus { channels },
@@ -707,10 +712,15 @@ impl Session {
         }
     }
 
-    /// What this session does with the phone's sound while it runs.
+    /// The camera runs with the phone's microphone.
+    fn hears(&self) -> bool {
+        self.options.borrow().as_ref().is_some_and(|o| o.is_camera() && o.audio != AudioChoice::Off)
+    }
+
+    /// What this session does with the phone's sound while it runs. A camera's microphone is not that.
     pub fn sound_use(&self) -> SoundUse {
         let asked = self.state.borrow().is_active()
-            && self.options.borrow().as_ref().is_some_and(|o| o.audio != AudioChoice::Off);
+            && self.options.borrow().as_ref().is_some_and(|o| o.audio != AudioChoice::Off && !o.is_camera());
         SoundUse::of(asked, asked && !self.left_sound.get())
     }
 
@@ -733,10 +743,11 @@ impl Session {
         Some((video_codec(codec), lock(&self.tap).sound))
     }
 
-    /// [`Session::recording_format`]; right after [`Session::take_sound_back`] it waits a moment for the sound.
+    /// [`Session::recording_format`]; right after [`Session::take_sound_back`], and for a camera with the microphone,
+    /// it waits a moment for the sound.
     pub async fn recording_format_with_sound(&self) -> Option<(video::Codec, Option<RecordedSound>)> {
         for _ in 0..30 {
-            let missing = self.own_sound.get() && !self.no_sound.get() && lock(&self.tap).sound.is_none();
+            let missing = (self.own_sound.get() || self.hears()) && !self.no_sound.get() && lock(&self.tap).sound.is_none();
             if !missing || !self.state.borrow().is_active() {
                 break;
             }
@@ -772,10 +783,10 @@ impl Session {
     pub fn start(&self, mut options: SessionOptions) {
         self.retire();
         self.fit_view(&mut options);
+        self.left_sound.set(!options.is_camera() && self.host.sound_has_a_stream());
         *self.options.borrow_mut() = Some(options);
         self.find_encoder.set(false);
         self.own_sound.set(false);
-        self.left_sound.set(self.host.sound_has_a_stream());
         self.restarts.set(0);
         self.fresh(None);
         if let Some(why) = self.host.blocker() {
@@ -1089,7 +1100,7 @@ impl Session {
         };
         let epoch = self.epoch.get();
         let mut options = self.host.prepare(options);
-        self.left_sound.set(!self.own_sound.get() && self.host.sound_has_a_stream());
+        self.left_sound.set(!self.own_sound.get() && !options.is_camera() && self.host.sound_has_a_stream());
         if self.left_sound.get() {
             options.audio = AudioChoice::Off;
         }
@@ -1138,6 +1149,7 @@ impl Session {
                 Arc::clone(&self.link)
             },
             sound: Arc::clone(&self.sound),
+            plays: !options.is_camera(),
             output: Mutex::default(),
             slot: Mutex::default(),
         });

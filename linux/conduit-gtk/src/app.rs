@@ -407,6 +407,7 @@ impl Controller {
             CallView::Ongoing { can_control, .. } => TrayCall::Ongoing { can_control },
         };
         status.controlled = f.remote_pc.is_controlling();
+        status.screen_recording = crate::mirror::is_recording_screen();
         t.update(status);
     }
 
@@ -455,6 +456,12 @@ impl Controller {
             }
             TrayCommand::StopRecording => {
                 crate::scrcpy_ui::get(&self.ctx).camera.stop_recording();
+            }
+            TrayCommand::StopScreenRecording => {
+                // It may have ended since the menu was drawn.
+                if crate::mirror::is_recording_screen() {
+                    crate::mirror::toggle_screen_recording(&self.ctx);
+                }
             }
             TrayCommand::AnswerCall => crate::features::start(&self.ctx).calls.answer(),
             TrayCommand::EndCall => crate::features::start(&self.ctx).calls.end(),

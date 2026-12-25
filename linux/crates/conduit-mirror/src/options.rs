@@ -196,8 +196,8 @@ impl SessionOptions {
         }
     }
 
-    /// The phone's camera with the options the scrcpy window would get, without sound. Window, webcam and
-    /// recording options don't apply here.
+    /// The phone's camera with the options the scrcpy window would get. Its sound is the phone's microphone, for a
+    /// recording. Window, webcam and recording options don't apply here.
     pub fn camera(o: &CameraOptions) -> SessionOptions {
         let zoom = o.zoom.filter(|z| z.is_finite()).unwrap_or(1.0) * 100.0;
         SessionOptions {
@@ -212,7 +212,7 @@ impl SessionOptions {
             max_size: o.max_size,
             max_fps: None,
             video_bit_rate: o.bit_rate,
-            audio: AudioChoice::Off,
+            audio: if o.audio_enabled { AudioChoice::Auto } else { AudioChoice::Off },
             power_on: false,
             clipboard_sync: false,
             ..SessionOptions::default()
@@ -346,7 +346,10 @@ impl SessionOptions {
             // Opus is the server's default.
             (AudioChoice::Codec(AudioCodec::Opus), _) | (AudioChoice::Auto, true) => {}
         }
-        if self.has_audio() && self.audio_on_phone_too {
+        if self.has_audio() && self.is_camera() {
+            // What the phone plays has nothing to do with the picture.
+            p.push("audio_source=mic".into());
+        } else if self.has_audio() && self.audio_on_phone_too {
             p.push("audio_source=playback".into());
             p.push("audio_dup=true".into());
         }
@@ -514,6 +517,14 @@ mod tests {
         let sensor = CameraOptions { aspect_ratio: Some(CameraAspectRatio::Sensor), ..front.clone() };
         assert_eq!(p(&sensor)[2], "camera_ar=sensor");
         assert_eq!(p(&CameraOptions { aspect_ratio: None, ..front }).len(), 2);
+        // With the microphone, for a recording; never what the phone plays.
+        let spoken = CameraOptions { audio_enabled: true, ..sensor.clone() };
+        let sound = |s: &Serial| {
+            let all = SessionOptions::camera(&spoken).server_params(s).unwrap();
+            all.into_iter().filter(|p| p.starts_with("audio")).collect::<Vec<_>>()
+        };
+        assert_eq!(sound(&usb()), ["audio_codec=raw", "audio_source=mic"]);
+        assert_eq!(sound(&bridge()), ["audio_source=mic"], "Opus is the default");
         // Over Wi-Fi the bit rate is capped like every other stream's.
         let fast = CameraOptions { bit_rate: Some(16_000_000), ..sensor };
         let wifi = SessionOptions::camera(&fast).tuned_for(&bridge()).server_params(&bridge()).unwrap();

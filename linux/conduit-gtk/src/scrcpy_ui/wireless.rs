@@ -1312,7 +1312,7 @@ impl Wireless {
         if idle == IdleAutoDisarm::Off || self.info.get().armed_port.is_none() || self.busy.get().is_some() {
             return;
         }
-        if self.owner.upgrade().is_some_and(|o| o.any_running()) {
+        if self.owner.upgrade().is_some_and(|o| o.anything_streams()) {
             self.last_activity.set(Instant::now());
             return;
         }

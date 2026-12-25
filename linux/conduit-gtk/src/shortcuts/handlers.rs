@@ -27,7 +27,7 @@ use super::catalog::{ShortcutAction, ShortcutScope};
 use super::coordinator::ShortcutCoordinator;
 use super::cycle;
 use crate::features::mount::MountStatus;
-use crate::mirror::Control;
+use crate::mirror::{Control, StageMode};
 use crate::pcmode::Panel;
 use crate::scrcpy_ui::{self, tasks::error_text, Scrcpy};
 use crate::ui::{Ctx, SurfaceCommand};
@@ -49,8 +49,8 @@ pub fn route(action: ShortcutAction) -> Route {
             Route::BuiltIn
         }
         FocusSearch | OpenCommands | RefreshView => Route::Feature,
-        ToggleMirror | ToggleCamera | ToggleCameraRecording | TogglePcMode | ToggleClipboardSync | ToggleMount
-        | TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth
+        ToggleMirror | ToggleCamera | ToggleCameraRecording | ToggleScreenRecording | TogglePcMode | ToggleClipboardSync
+        | ToggleMount | TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth
         | ToggleDoNotDisturb | CycleRinger | ToggleLocation => Route::Feature,
         // Run by whoever connected the surface (`Ctx::connect_surface`), else an honest message.
         MirrorFullscreen | MirrorStats | MirrorKeyboardCapture | PhoneSwitcher | Phone1 | Phone2 | Phone3
@@ -141,9 +141,11 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
         ToggleMirror => scrcpy_ui::get(ctx).toggle_mirror(),
         ToggleCamera => scrcpy_ui::get(ctx).camera.toggle(),
         ToggleCameraRecording => scrcpy_ui::get(ctx).camera.toggle_recording(),
+        ToggleScreenRecording => crate::mirror::toggle_screen_recording(ctx),
         TogglePcMode => toggle_pc_mode(ctx),
         ToggleClipboardSync => toggle_clipboard_sync(ctx),
         ToggleMount => toggle_mount(ctx),
+        MirrorScreenshot if mirror_button(ctx, Control::Screenshot) => {}
         TakeScreenshot | MirrorScreenshot => phone_screenshot(ctx),
         TogglePhoneScreenOff | MirrorScreenOff => phone_screen_off(ctx),
         ToggleWifi => system_toggle(ctx, SystemToggle::Wifi),
@@ -152,6 +154,11 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
         ToggleDoNotDisturb => system_toggle(ctx, SystemToggle::DoNotDisturb),
         ToggleLocation => system_toggle(ctx, SystemToggle::Location),
         CycleRinger => cycle_ringer(ctx),
+        MirrorBack if mirror_button(ctx, Control::Back) => {}
+        MirrorHome if mirror_button(ctx, Control::Home) => {}
+        MirrorRecents if mirror_button(ctx, Control::Recents) => {}
+        MirrorVolumeUp if mirror_button(ctx, Control::VolumeUp) => {}
+        MirrorVolumeDown if mirror_button(ctx, Control::VolumeDown) => {}
         MirrorBack => phone_key(ctx, NavigationKey::Back),
         MirrorHome => phone_key(ctx, NavigationKey::Home),
         MirrorRecents => phone_key(ctx, NavigationKey::AppSwitch),
@@ -285,6 +292,19 @@ pub fn toggle_mount(ctx: &Ctx) {
 }
 
 // ---- Mirror ------------------------------------------------------------------------------------
+
+/// Presses the button in Conduit's own mirror, which may show another display than the phone's own (Flex Display).
+/// False: it does not run, so the phone's own screen is meant.
+fn mirror_button(ctx: &Ctx, control: Control) -> bool {
+    match crate::mirror::press_on_mirror(control) {
+        Some(Ok(())) => true,
+        Some(Err(why)) => {
+            ctx.toasts.tell(&format!("{} is unavailable. {why}", control.title(StageMode::Screen, false)));
+            true
+        }
+        None => false,
+    }
+}
 
 /// What the button of the same name beside the phone's picture does, or why it can't.
 fn mirror_control(ctx: &Ctx, control: Control) {
@@ -451,7 +471,7 @@ mod tests {
         for a in [
             FocusSearch, RefreshView, ToggleMirror, MirrorBack, MirrorHome, MirrorRecents, MirrorStop, PcSnapLeft,
             PcSnapRight, PcMonocle, PcLayout1, PcLayout5, PcFocusNext, PcFocusPrevious, PcCloseWindow,
-            PcToggleAppDrawer, ToggleCamera, ToggleCameraRecording, ToggleMount, ToggleClipboardSync, CycleRinger,
+            PcToggleAppDrawer, ToggleCamera, ToggleCameraRecording, ToggleScreenRecording, ToggleMount, ToggleClipboardSync, CycleRinger,
             OpenCommands, MirrorRotate, MirrorGameMode, PcQuickSettings, PcNotifications,
         ] {
             assert_eq!(route(a), Route::Feature, "{}", a.id());
