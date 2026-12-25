@@ -1461,6 +1461,24 @@ New on the Mac:
 - **Stream numbers** (off by default): `StreamMeterController.swift`, `Helpers/{StreamMeter,LineTerminal}.swift`. Frames
   as scrcpy counts them (it gets a pseudo-terminal, or its output comes in blocks), bits from macOS `nettop`.
 
+- **Apps**: details with version, size and permissions, Force Stop, Clear Cache, pins, sorting, an app in landscape or in
+  PC Mode (`UI/AppsView.swift`, `UI/AppDetailsSheet.swift`). Clearing only the cache needs Android 14: older phones
+  ignore the option and would wipe the app's data, so both apps read `ro.build.version.sdk` from that phone first.
+- **Alerts**: search, filters, muting an app for a while, earlier alerts of this session (`UI/AlertsTools.swift`, memory only).
+- **Files**: several at once, tiles, small pictures, whole folders both ways, dragging out to Finder, Quick Look
+  (`Files/`, `UI/Files/`, `Helpers/PhoneFileCopier.swift`). A download cancelled at its first step leaves no file
+  (`conduit-vfs/src/transfer.rs`).
+- **Several phones**: rename, pair again, switch from Home, the menu bar or ⌘P, and an offer of another phone 8 s after
+  the one in use is gone; "Switch Automatically" is off by default (`Helpers/PhoneSwitching.swift`,
+  `PhoneSwitchController.swift`). `PhoneLinks` tells which paired phone a Bonjour tag belongs to; it holds derived tags
+  only and never reads the Keychain itself.
+- **Settings**: a search field, interface font, "This Mac" (what is installed and what is missing), own paths for adb and
+  scrcpy (`Helpers/{SettingsSearch,ToolPath,MacHealth}.swift`), call alerts.
+- **Recording the Mirror** and "Start When I Open Mirror" (`ScreenRecordingController.swift`,
+  `Helpers/ScreenRecording.swift`): scrcpy writes the file, so a running Mirror opens again when a recording begins and
+  ends. Not with Flex Display, whose apps end with it. Camera quality: `Scrcpy/CameraQuality.swift`.
+- `PixelPalette.accent` is for icons, dots and lines on a plain surface: the light theme's `primaryContainer` is a pale fill.
+
 New on Linux, all after the Mac's code: finding, pairing and arming by itself (`auto_pair.rs`, `by_bluetooth.rs`,
 `behind_router.rs`, `scrcpy_ui/wireless.rs`); the phone's sound without a mirror (`features/phone_sound`); transfers
 (`features/transfers`, `ui/transfers`); the panel lit again and the double-tap (`mirror/{panel,double_tap}.rs`); one-click
@@ -1471,6 +1489,11 @@ Its pointer and keyboard go through the desktop's own remote control on GNOME an
 `conduit-platform::remote_input::{portal,remote_desktop}`), only where Wayland virtual input, `/dev/uinput` and ydotool are
 all missing. One question covers pointer, keyboard and screen; the token is forgotten when the switch goes off. Whatever
 the phone holds down is let go when control ends.
+The search lists every command, every part of Settings and the other phones (`ui/commands/search.rs`, test
+`every_app_action_is_reachable`); every shortcut can be changed, also Search Everything and Game Mode, and the fixed keys,
+tooltips and lists follow. Focus Search and Refresh act on the page in front (`ui/page_keys.rs`): a page registers what
+they do and has no key of its own. A new screenshot is a card in the window while that is in front, else a notification;
+Save goes to the Desktop. One-time codes are drawn as they came, as on the Mac, and masked under Privacy Blur.
 
 ### 10.8 Considered and rejected (do not re-propose)
 
@@ -1489,7 +1512,7 @@ the phone holds down is let go when control ends.
 
 - Hybrid Split-Plane Mode
 - Phone Shell
-- Mirror / PC Mode Screen Recording (Camera Recording exists; screen recording does not)
+- PC Mode screen recording (the camera and the Mirror can be recorded, see 10.7o)
 
 ---
 
