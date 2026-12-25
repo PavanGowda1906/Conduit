@@ -109,6 +109,7 @@ fn child() {
         assert!(focus.is_some() && !d.p.root.is_visible());
         opens(&d).await;
         moves(&d, &ctx).await;
+        cancels(&d).await;
         results(&d, &dir).await;
         assert_eq!(gtk::prelude::GtkWindowExt::focus(&d.window), focus, "no click took the focus");
         d.window.destroy();
@@ -159,6 +160,36 @@ async fn moves(d: &Desk, ctx: &Ctx) {
     assert_eq!(small.2, SMALL_W);
     assert!((f64::from(small.0 + small.2 / 2) - saved.x).abs() <= 1.0, "small, on the same spot: {small:?} {saved:?}");
     assert_ne!((small.0, small.1), (x, y));
+}
+
+/// A copy this computer started has Cancel; the row then says so, and nothing is red.
+async fn cancels(d: &Desk) {
+    use crate::features::transfers::monitor::FileState::{Cancelled, Running};
+    let row = |state| Row { file: Snapshot { id: 1, name: "a.zip".into(), incoming: false, total: 100, done: 40 }, state };
+    let shows = |state| d.shows(|m| {
+        m.apply(vec![row(state)], 0.0, 0, &Last::default());
+    });
+    let r = &d.p.rows[0];
+    d.over(&d.p.dot).await;
+    shows(Running);
+    wait(100).await;
+    assert!(d.p.open.get() && !r.cancel.is_visible(), "a copy somebody else started");
+    let stopped = Rc::new(Cell::new(0));
+    let s = Rc::clone(&stopped);
+    d.p.transfers.copies.begin(true, || "a.zip".to_owned(), move || s.set(s.get() + 1));
+    shows(Running);
+    wait(100).await;
+    d.over(&r.cancel).await;
+    d.button(true).await;
+    d.button(false).await;
+    until("stopped", || stopped.get() == 1).await;
+    assert!(!r.cancel.is_visible());
+    shows(Cancelled);
+    wait(100).await;
+    assert!(r.bar.has_css_class("tp-stopped") && !r.bar.has_css_class("tp-failed"));
+    assert!(!d.p.dot.has_css_class("px-failed"));
+    d.point(20.0, 460.0).await;
+    wait(500).await;
 }
 
 async fn results(d: &Desk, dir: &std::path::Path) {

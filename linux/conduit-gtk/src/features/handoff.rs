@@ -525,16 +525,15 @@ impl Handoff {
             move |c| async move { c.vfs_read_file(path, policy::MAX_SCREENSHOT_BYTES).await },
             move |r: Result<Vec<u8>, ConduitError>| {
                 let Some(this) = weak.upgrade() else { return };
-                done(match r {
+                match r {
                     Ok(bytes) => {
-                        this.clipboard.copy_image(&mime, bytes);
-                        said::COPIED
+                        this.clipboard.copy_image_then(&mime, bytes, |there| done(if there { said::COPIED } else { said::NOT_COPIED }));
                     }
                     Err(e) => {
                         log::info!("handoff: screenshot not copied: {}", kind(&e));
-                        said::NOT_COPIED
+                        done(said::NOT_COPIED);
                     }
-                });
+                }
             },
         );
     }
@@ -643,7 +642,7 @@ impl Handoff {
                     Ok(r) => r,
                     Err(e) => {
                         let _ = c.handoff_release_shared(share_id).await;
-                        return Ok((Vec::new(), Some(error_text(&e))));
+                        return Ok((Vec::new(), Some(handoff_error(&e))));
                     }
                 };
                 let mut saved = Vec::new();
@@ -652,7 +651,7 @@ impl Handoff {
                     let dest = match prepare_destination(&root, name).await {
                         Ok(d) => d,
                         Err(e) => {
-                            failure = Some(error_text(&e));
+                            failure = Some(handoff_error(&e));
                             break;
                         }
                     };
@@ -660,7 +659,7 @@ impl Handoff {
                     match c.handoff_download_shared(share_id, index, dest.to_string_lossy().into_owned(), size).await {
                         Ok(_) => saved.push(dest),
                         Err(e) => {
-                            failure = Some(error_text(&e));
+                            failure = Some(handoff_error(&e));
                             break;
                         }
                     }
@@ -672,7 +671,7 @@ impl Handoff {
                 let Some(this) = weak.upgrade() else { return };
                 let (saved, failure) = match r {
                     Ok(v) => v,
-                    Err(e) => (Vec::new(), Some(error_text(&e))),
+                    Err(e) => (Vec::new(), Some(handoff_error(&e))),
                 };
                 log::info!("handoff: received {}/{} shared files", saved.len(), total);
                 match &failure {
@@ -794,7 +793,7 @@ impl Handoff {
                         this.set_status("Link sent. Tap the notification on your phone to open it");
                         sent_it();
                     }
-                    Err(e) => this.set_status(format!("Link not sent: {}", error_text(&e))),
+                    Err(e) => this.set_status(format!("Link not sent: {}", handoff_error(&e))),
                 }
             },
         );
@@ -815,40 +814,25 @@ impl Handoff {
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move {
-                let mut sent: Vec<String> = Vec::new();
-                let mut failure: Option<String> = None;
+                // Both fail harmlessly when the folders are there.
                 let _ = c.vfs_mkdir("/Download".into()).await;
                 let _ = c.vfs_mkdir(policy::PHONE_INBOX.into()).await;
-                for p in paths {
-                    match send_one(&c, &p).await {
-                        Ok(remote) => sent.push(remote),
-                        Err(e) => {
-                            failure = Some(e);
-                            break;
-                        }
-                    }
-                }
-                let mut opened = true;
+                let c = &c;
+                let (sent, failure) = send_each(paths, |p| async move { send_one(c, &p).await }).await;
+                let mut open_error = None;
                 if let [remote] = sent.as_slice() {
-                    opened = c.handoff_open_file(remote.clone()).await.is_ok();
+                    open_error = c.handoff_open_file(remote.clone()).await.err();
                 }
-                Ok::<_, ConduitError>((sent, failure, opened))
+                Ok::<_, ConduitError>((sent.len(), failure, open_error))
             },
             move |r| {
                 let Some(this) = weak.upgrade() else { return };
                 this.sending.set(false);
-                let (sent, failure, opened) = match r {
+                let (sent, failure, open_error) = match r {
                     Ok(v) => v,
-                    Err(e) => (Vec::new(), Some(error_text(&e)), false),
+                    Err(e) => (0, Some(handoff_error(&e)), None),
                 };
-                let msg = match (failure, sent.len()) {
-                    (Some(f), 0) => format!("Not sent: {f}"),
-                    (Some(f), k) => format!("Sent {k} of {n}: {f}"),
-                    (None, 1) if opened => "Sent. Tap the notification on your phone to open it".to_owned(),
-                    (None, 1) => "Saved to Download/Conduit on the phone".to_owned(),
-                    (None, k) => format!("Sent {k} files to Download/Conduit on the phone"),
-                };
-                this.set_status(msg);
+                this.set_status(sent_line(n, sent, failure, open_error.as_ref()));
             },
         );
     }
@@ -877,14 +861,82 @@ fn display_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".to_owned())
 }
 
+/// How sending `n` files went: `sent` of them are there, `failure` is the first thing that went wrong,
+/// and `open_error` is why the phone could not offer to open the one that was sent.
+fn sent_line(n: usize, sent: usize, failure: Option<String>, open_error: Option<&ConduitError>) -> String {
+    let there = "Saved to Download/Conduit on the phone";
+    match (failure, sent) {
+        (Some(f), 0) => format!("Not sent: {f}"),
+        (Some(f), k) => format!("Sent {k} of {n}: {f}"),
+        (None, 1) => match open_error {
+            None => "Sent. Tap the notification on your phone to open it".to_owned(),
+            Some(e) => format!("{there}. {}", handoff_error(e)),
+        },
+        (None, k) => format!("Sent {k} files to Download/Conduit on the phone"),
+    }
+}
+
+/// Why a link or file did not get across, as the Mac words it.
+fn handoff_error(e: &ConduitError) -> String {
+    match e {
+        ConduitError::Remote { status: 503 } => "Allow notifications for Conduit on the phone",
+        ConduitError::NotFound | ConduitError::Remote { status: 404 } => "The phone no longer has that file",
+        ConduitError::Remote { status: 403 } => "The phone refused that path",
+        ConduitError::Remote { status: 507 } => "The phone is out of storage",
+        ConduitError::Remote { status } => return format!("The phone answered with status {status}"),
+        ConduitError::PermissionDenied { .. } => "Allow All Files Access for Conduit on the phone",
+        ConduitError::Conflict => "A file with that name already exists",
+        ConduitError::InvalidArgument { .. } => "That item can't be sent",
+        other => return error_text(other),
+    }
+    .to_owned()
+}
+
+/// Why one file stayed here, and whether the next one can still get through.
+struct NotSent {
+    why: String,
+    link_gone: bool,
+}
+
+impl NotSent {
+    fn here(why: &str) -> NotSent {
+        NotSent { why: why.to_owned(), link_gone: false }
+    }
+
+    fn of(e: &ConduitError) -> NotSent {
+        NotSent { why: handoff_error(e), link_gone: matches!(e, ConduitError::NotConnected) }
+    }
+}
+
+/// Sends `paths` one after another: the ones that got there, and the first thing that went wrong. An item that can't
+/// be sent (a folder, say) does not hold up the rest; a lost link does.
+async fn send_each<F: std::future::Future<Output = Result<String, NotSent>>>(
+    paths: Vec<PathBuf>,
+    send: impl Fn(PathBuf) -> F,
+) -> (Vec<String>, Option<String>) {
+    let (mut sent, mut failure) = (Vec::new(), None);
+    for p in paths {
+        match send(p).await {
+            Ok(remote) => sent.push(remote),
+            Err(e) => {
+                failure.get_or_insert(e.why);
+                if e.link_gone {
+                    break;
+                }
+            }
+        }
+    }
+    (sent, failure)
+}
+
 /// Uploads one regular file to `/Download/Conduit`, retrying with a tagged name on conflict.
-async fn send_one(c: &conduit_ffi::ConduitClient, path: &Path) -> Result<String, String> {
-    let meta = tokio::fs::metadata(path).await.map_err(|_| "file not readable".to_owned())?;
+async fn send_one(c: &conduit_ffi::ConduitClient, path: &Path) -> Result<String, NotSent> {
+    let meta = tokio::fs::metadata(path).await.map_err(|_| NotSent::here("file not readable"))?;
     if !meta.is_file() {
-        return Err("only files can be sent, not folders".to_owned());
+        return Err(NotSent::here("only files can be sent, not folders"));
     }
     if meta.len() > policy::MAX_FILE_BYTES {
-        return Err("the file is larger than 4 GB".to_owned());
+        return Err(NotSent::here("the file is larger than 4 GB"));
     }
     let local = path.to_string_lossy().into_owned();
     let base = policy::sanitize_name(&display_name(path), "File");
@@ -897,10 +949,10 @@ async fn send_one(c: &conduit_ffi::ConduitClient, path: &Path) -> Result<String,
                 let tag = (policy::now_ms() as u32 ^ std::process::id().rotate_left(attempt)) & 0xFFFF;
                 candidate = policy::tagged_name(&base, tag);
             }
-            Err(e) => return Err(error_text(&e)),
+            Err(e) => return Err(NotSent::of(&e)),
         }
     }
-    Err("a file with that name already exists".to_owned())
+    Err(NotSent::here("a file with that name already exists"))
 }
 
 /// `Downloads/Conduit`, or an error to show when there is no home folder to put it in.
@@ -984,6 +1036,49 @@ mod tests {
         assert_eq!(to(Some(&desktop), Some(&downloads), false), Some((downloads.clone(), said::SAVED_ELSEWHERE)));
         assert_eq!(to(None, Some(&downloads), true), Some((downloads, said::SAVED_ELSEWHERE)));
         assert_eq!(to(Some(&desktop), None, false), None);
+    }
+
+    #[test]
+    fn what_the_phone_does_not_allow_is_said_by_its_name() {
+        let denied = ConduitError::PermissionDenied { reason: String::new() };
+        assert_eq!(sent_line(1, 0, Some(handoff_error(&denied)), None), "Not sent: Allow All Files Access for Conduit on the phone");
+        let quiet = ConduitError::Remote { status: 503 };
+        assert_eq!(
+            sent_line(1, 1, None, Some(&quiet)),
+            "Saved to Download/Conduit on the phone. Allow notifications for Conduit on the phone"
+        );
+        assert_eq!(handoff_error(&ConduitError::Remote { status: 507 }), "The phone is out of storage");
+        assert_eq!(handoff_error(&ConduitError::NotConnected), "Phone not connected");
+    }
+
+    #[test]
+    fn a_folder_dropped_first_does_not_stop_the_files() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let run = |names: &[&str]| {
+            rt.block_on(send_each(names.iter().map(PathBuf::from).collect(), |p| async move {
+                match p.to_str() {
+                    Some("folder") => Err(NotSent::here("only files can be sent, not folders")),
+                    Some("cut") => Err(NotSent::of(&ConduitError::NotConnected)),
+                    _ => Ok(p.display().to_string()),
+                }
+            }))
+        };
+        let (sent, failure) = run(&["folder", "a", "b"]);
+        assert_eq!(sent, ["a", "b"]);
+        assert_eq!(sent_line(3, sent.len(), failure, None), "Sent 2 of 3: only files can be sent, not folders");
+        let (sent, failure) = run(&["a", "cut", "b"]);
+        assert_eq!(sent, ["a"], "nothing more is tried without a phone");
+        assert!(failure.is_some());
+    }
+
+    #[test]
+    fn a_sentence_says_how_many_got_through() {
+        assert_eq!(sent_line(1, 1, None, None), "Sent. Tap the notification on your phone to open it");
+        assert_eq!(sent_line(3, 3, None, None), "Sent 3 files to Download/Conduit on the phone");
+        let folder = Some("only files can be sent, not folders".to_owned());
+        assert_eq!(sent_line(3, 2, folder.clone(), None), "Sent 2 of 3: only files can be sent, not folders");
+        assert_eq!(sent_line(1, 0, folder, None), "Not sent: only files can be sent, not folders");
+        assert!(NotSent::of(&ConduitError::NotConnected).link_gone && !NotSent::of(&ConduitError::Timeout).link_gone);
     }
 
     #[test]

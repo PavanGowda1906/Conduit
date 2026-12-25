@@ -39,7 +39,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+#[cfg(test)]
+mod click_tests;
 mod history;
+mod look;
 
 /// Page widths (px) below which the search takes its own row, and below which rows lose their button
 /// and the bar its words.
@@ -1087,9 +1090,27 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
                 p.show_history();
             }
         });
-        let ctx = ctx.clone();
+        let c = ctx.clone();
         design::snapshot::scene(crate::ui::Section::Files, "after-history", move || {
-            if let Some(d) = ctx.window().and_then(|w| w.visible_dialog()) {
+            if let Some(d) = c.window().and_then(|w| w.visible_dialog()) {
+                d.close();
+            }
+        });
+        for (name, file) in [("look", "photo"), ("look-text", "notes.txt"), ("look-facts", "archive")] {
+            let (weak, c) = (Rc::downgrade(&page), ctx.clone());
+            design::snapshot::scene(crate::ui::Section::Files, name, move || {
+                if let Some(d) = c.window().and_then(|w| w.visible_dialog()) {
+                    d.force_close();
+                }
+                let all = [demo::demo_dir("/"), demo::demo_dir("/Download")].concat();
+                if let (Some(p), Some(i)) = (weak.upgrade(), all.iter().find(|i| i.name.contains(file))) {
+                    look::present(&p, i);
+                }
+            });
+        }
+        let c = ctx.clone();
+        design::snapshot::scene(crate::ui::Section::Files, "after-look", move || {
+            if let Some(d) = c.window().and_then(|w| w.visible_dialog()) {
                 d.close();
             }
         });
@@ -1702,13 +1723,18 @@ impl Page {
 
     fn add_actions(self: &Rc<Self>, body: &gtk::Stack) {
         type Act = fn(&Rc<Page>);
-        let all: [(&str, Act); 15] = [
+        let all: [(&str, Act); 16] = [
             ("open", |p| {
                 let picked = p.selected();
                 match picked.as_slice() {
                     [one] => p.open(one),
                     many if many.iter().all(|i| !i.is_dir) && many.len() <= 10 => many.iter().for_each(|i| p.open(i)),
                     _ => p.ctx.toast("Open up to 10 files, or one folder, at a time"),
+                }
+            }),
+            ("look", |p| {
+                if let [one] = p.selected().as_slice() {
+                    look::present(p, one);
                 }
             }),
             ("save", |p| p.save(p.selected())),
@@ -1806,6 +1832,21 @@ impl Page {
             gtk::ShortcutScope::Local,
             &[("Delete", "delete"), ("F2", "rename"), ("BackSpace", "up"), ("<Control>s", "save")],
         );
+        // Space looks into the selected file, before the list takes it as a click: only from a row or a tile, so
+        // that a button in one, and everything else that can have the keyboard, keeps its own.
+        let c = gtk::EventControllerKey::new();
+        c.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let actions = self.actions.clone();
+        c.connect_key_pressed(move |c, key, _, state| {
+            let focus = c.widget().and_then(|w| w.root()).and_then(|r| r.focus());
+            let on_item = focus.is_some_and(|f| [Some(f.clone()), f.parent()].iter().flatten().any(|w| w.is::<gtk::ListView>() || w.is::<gtk::GridView>()));
+            if key != gdk::Key::space || !look::plain(state) || !on_item || !actions.is_action_enabled("look") {
+                return glib::Propagation::Proceed;
+            }
+            actions.activate_action("look", None);
+            glib::Propagation::Stop
+        });
+        body.add_controller(c);
         // The menu key opens the menu of the selection, or of the folder.
         let c = gtk::ShortcutController::new();
         for t in ["Menu", "<Shift>F10"] {
@@ -1830,6 +1871,7 @@ impl Page {
         let folder = self.folder();
         for (name, on) in [
             ("open", !picked.is_empty()),
+            ("look", matches!(picked.as_slice(), [i] if !i.is_dir)),
             ("download", !picked.is_empty()),
             ("save", !picked.is_empty()),
             ("rename", matches!(picked.as_slice(), [i] if free(i))),
@@ -1861,6 +1903,7 @@ impl Page {
         if !picked.is_empty() {
             let mut s = vec![("Open", "open"), ("Download", "save")];
             if matches!(picked.as_slice(), [i] if !i.is_dir) {
+                s.insert(1, ("Quick Look", "look"));
                 s.push(("Download to Downloads/Conduit", "download"));
             }
             if self.mixed() {
@@ -2042,6 +2085,7 @@ impl TransferRow {
 /// Page-local styles on top of the shared sheet (colours come from its `@cg_*` names).
 const CSS: &str = r#"
 .fl-free { font-size: 13px; font-weight: 500; }
+.fl-look-words { font-family: monospace; font-size: 12.5px; }
 menubutton.fl-free-btn > button { min-height: 0; padding: 2px 6px; margin: 0 -6px; border: none; border-radius: 8px; background: none; box-shadow: none; color: @cg_ink_muted; }
 menubutton.fl-free-btn > button:hover { background-color: @cg_card; color: @cg_ink; }
 .fl-storage { padding: 8px; min-width: 250px; }

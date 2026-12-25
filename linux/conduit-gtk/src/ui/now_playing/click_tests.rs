@@ -207,6 +207,8 @@ fn child_clicks() {
         until("a window", || d.c.seen().windows == 1 && d.card.scale.width() > 200).await;
         d.c.act(Do::Focus(true));
         wait(300).await;
+        // First: a seek of another test would still hold its place.
+        a_live_stream(&d, &features.player).await;
         clicks(&d).await;
         a_heart(&d, &features.player).await;
         time_line(&d).await;
@@ -312,6 +314,20 @@ async fn volume(d: &Desk) {
     assert_eq!(d.sent(), ["Volume 0"]);
     d.click(&d.card.mute, 0.5).await;
     assert_eq!(d.sent(), [format!("Volume {level}")]);
+}
+
+/// A live stream: the time runs, there is no end to show, and the line can't be dragged.
+async fn a_live_stream(d: &Desk, player: &Rc<PhonePlayer>) {
+    player.receive(PlayerInfo { duration_ms: -1, position_ms: 65_000, can_seek: true, ..info() });
+    wait(200).await;
+    let time = d.card.elapsed.text();
+    assert!(d.card.timeline.is_visible() && (65..=68).contains(&seconds(&time)), "{time}");
+    assert!(!d.card.total.is_visible() && !d.card.scale.is_sensitive());
+    d.click(&d.card.scale, 0.7).await;
+    assert!(d.sent().is_empty() && d.card.drag.borrow().is_none());
+    player.receive(info());
+    wait(200).await;
+    assert!(d.card.total.is_visible() && d.card.scale.is_sensitive());
 }
 
 /// A phone app without player controls: a title and three buttons, no empty time line or volume.

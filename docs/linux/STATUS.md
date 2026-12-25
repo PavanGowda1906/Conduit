@@ -37,15 +37,15 @@ Columns:
 |---|---|---|---|---|---|---|
 | Live phone alerts | NSPanel toasts | yes: freedesktop notifications with Copy code, Reply (a small window where the server has no reply field), up to two of the app's actions, Open on Phone and Dismiss; in-app `adw::Toast` without a daemon | `toasts.rs`, `conduit-platform::notify` | yes (notify model) | not yet (L-3.1-3.5) | Wayland gives no free positioning, so the notification server is the surface (by design). GNOME draws three buttons at most |
 | Alerts list, reply, actions, dismiss, Copy code, search, muting an app, earlier alerts | yes | yes | `ui/alerts.rs`, `features/notifications.rs` | yes | not yet (L-3) | |
-| Hide Sensitive Apps | yes | yes (redaction in the core) | `ui/settings.rs` | core tests | not yet (L-3.6) | |
+| Hide Sensitive Apps, also for the alerts already listed | yes | yes (redaction in the core) | `features/notifications/shelf.rs`, `ui/settings.rs` | yes | not yet (L-3.6) | |
 | Notification access missing: honest guidance | yes | yes (Restricted Settings text) | `ui/settings.rs`, `ui/alerts.rs` | | not yet (L-3.7) | |
 | Clipboard Auto-Sync both ways, echo guard | yes | yes: `wl-paste --watch` / `wl-copy` on Wayland, `xclip` poll on X11 | `features/clipboard.rs`, `conduit-platform::clipboard` | yes (echo guard, backend choice) | not yet (L-4) | |
 | Password-manager items skipped | concealed pasteboard types | yes (`x-kde-passwordManagerHint`) | `features/clipboard.rs` | | not yet (L-4.6) | Only managers that set that hint are detected |
 | Screenshot handoff (popup, auto-copy) | yes | yes: a card in the window while that is in front, else a notification, both with Copy and Save to Desktop | `features/handoff.rs`, `ui/screenshot_card.rs` | yes (times, places, words) | not yet | Not in TESTING.md yet |
 | Share handoff (phone -> desktop, desktop -> phone) | yes | yes (`~/Downloads/Conduit`, `/Download/Conduit`) | `features/handoff.rs`, `ui/send_sheet.rs`, `ui/alerts.rs` | yes (`features/policy.rs`) | not yet | Not in TESTING.md yet |
 | Recent Clips: what went over the clipboard in the last hour, in memory only | yes | yes (Home, command bar) | `features/clips.rs`, `ui/recent_clips.rs` | yes | not yet | |
-| Transfers: floating panel with rate and time left, live entries in Activity, copy received files | yes | yes | `features/transfers/`, `ui/transfers/`, `ui/activity.rs` | yes (rates, placement, words) | not yet | The panel lives inside Conduit's window, because Wayland has no floating window that never takes the focus; while the window is not in front a notification shows the progress |
-| Files: browse, categories, tiles, thumbnails, search, several at once, folders both ways, Transfer History | yes | yes | `ui/files.rs`, `ui/files/`, `ui/phonefs/` | yes | not yet (L-5.1-5.3) | |
+| Transfers: floating panel with rate, time left and Cancel, live entries in Activity, copy received files | yes | yes | `features/transfers/`, `ui/transfers/`, `ui/activity.rs` | yes (rates, placement, words) | not yet | The panel lives inside Conduit's window, because Wayland has no floating window that never takes the focus; while the window is not in front a notification shows the progress |
+| Files: browse, categories, tiles, thumbnails, search, several at once, folders both ways, Quick Look, Transfer History | yes | yes | `ui/files.rs`, `ui/files/`, `ui/phonefs/` | yes | not yet (L-5.1-5.3) | Quick Look shows pictures up to 16 MB and text up to 1 MB; for the rest it shows the facts and Open |
 | Files in the file manager | WebDAV + NetFS in Finder | yes: FUSE at `$XDG_RUNTIME_DIR/conduit/<device>` | `conduit-fuse`, `features/mount.rs` | yes (inode map, staging) | not yet (L-5.4-5.6) | |
 | No FUSE: loopback WebDAV fallback | n/a | **no** | | | n/a (L-5.7) | The packages depend on fuse3; without it the app says how to install it |
 | All Files Access missing: honest guidance | yes | yes | `ui/settings.rs` (phone permissions) | | not yet (L-5.8) | |
@@ -104,7 +104,7 @@ Columns:
 
 | Item | Status | Gap |
 |---|---|---|
-| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-26 on Fedora 44 (ARM): 1537 pass (`conduit-gtk` 998, `conduit-scrcpy` 222, `conduit-platform` 143, `conduit-mirror` 106, `conduit-adb` 40, `conduit-fuse` 25, `conduit-e2e` 3) | 34 need a display or a phone and are ignored |
+| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-26 on Fedora 44 (ARM): 1594 pass (`conduit-gtk` 1041, `conduit-scrcpy` 226, `conduit-platform` 144, `conduit-mirror` 106, `conduit-adb` 40, `conduit-fuse` 25, `conduit-e2e` 12) | 39 need a display or a phone and are ignored |
 | Phone-free end-to-end harness (`linux/crates/conduit-e2e`, mock v3 companion) | 3 pass | |
 | Packaging lint (`test-linux.sh --lint-only`) | passes (desktop files, AppStream, icons, `bash -n`; shellcheck skipped when not installed) | |
 | `phone-serial.sh --self-test` | 21/21 pass, no device | |

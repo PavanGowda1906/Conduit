@@ -50,16 +50,11 @@ pub fn group_by_app(items: &[NotificationItem]) -> Vec<(String, Vec<Notification
     groups
 }
 
-/// Case-insensitive search over the app name, title and text (redacted rows match by app only).
+/// Every word of the search is in the app's name, its package, the title or the text, whatever the
+/// case or accents. A hidden alert is found by its app only.
 pub fn matches_search(item: &NotificationItem, query: &str) -> bool {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let app = notifications::app_name(item).to_lowercase();
-    app.contains(&q)
-        || item.package.to_lowercase().contains(&q)
-        || (!item.redacted && (item.title.to_lowercase().contains(&q) || item.text.to_lowercase().contains(&q)))
+    let (title, text) = if item.redacted { ("", "") } else { (item.title.as_str(), item.text.as_str()) };
+    policy::search_matches(query, &[notifications::app_name(item), &item.package, title, text])
 }
 
 /// Distinct `(package, app name)` pairs in order of appearance.
@@ -203,6 +198,17 @@ fn menu_button(name: &str, menu: gio::Menu) -> gtk::MenuButton {
     });
     set_accessible_label(&b, name, true);
     b
+}
+
+/// One entry per muted app, which shows its floating alerts again.
+fn muted_menu(apps: &[(String, String)]) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for (package, name) in apps {
+        let i = gio::MenuItem::new(Some(&format!("Show Floating Alerts from {name}")), None);
+        i.set_action_and_target_value(Some("alerts.mute-app"), Some(&package.to_variant()));
+        menu.append_item(&i);
+    }
+    menu
 }
 
 /// Makes `parent`'s children exactly `want`, in order, touching only what differs (a child that
@@ -636,6 +642,9 @@ struct Page {
     blocks: RefCell<HashMap<String, gtk::Box>>,
     filter_apps: RefCell<Vec<(String, String)>>,
     by_app: gio::SimpleAction,
+    /// The part of the page's menu with "Muted Apps", and what that lists.
+    view_menu: gio::Menu,
+    muted_names: RefCell<Vec<(String, String)>>,
     // Widgets.
     head: PageHead,
     floating: gtk::ToggleButton,
@@ -675,9 +684,13 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     find_btn.add_css_class("px-head");
     head.actions.append(&find_btn);
     let menu = gio::Menu::new();
-    menu.append(Some("Group by app"), Some("alerts.by-app"));
-    menu.append(Some("Forget session history"), Some("alerts.forget"));
-    menu.append(Some("Notification settings…"), Some("alerts.settings"));
+    let view = gio::Menu::new();
+    view.append(Some("Group by app"), Some("alerts.by-app"));
+    menu.append_section(None, &view);
+    let rest = gio::Menu::new();
+    rest.append(Some("Forget session history"), Some("alerts.forget"));
+    rest.append(Some("Notification settings…"), Some("alerts.settings"));
+    menu.append_section(None, &rest);
     let more = menu_button("More", menu);
     more.add_css_class("nf-head-more");
     head.actions.append(&more);
@@ -828,6 +841,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         blocks: RefCell::new(HashMap::new()),
         filter_apps: RefCell::new(Vec::new()),
         by_app,
+        view_menu: view,
+        muted_names: RefCell::default(),
         head,
         floating,
         sensitive,
@@ -962,12 +977,12 @@ impl Page {
         };
         toggle(&self.floating, |p, on| p.ctx.update_settings(move |s| s.floating_alerts = on));
         toggle(&self.sensitive, |p, on| {
+            // The store covers what is listed and tells the client.
             p.ctx.update_settings(move |s| s.hide_sensitive_apps = on);
-            p.ctx.hub.set_hide_sensitive_apps(on);
             p.ctx.toast(if on {
-                "Sensitive apps are hidden from new alerts"
+                "Alerts of sensitive apps are hidden"
             } else {
-                "Sensitive apps are shown in new alerts"
+                "Alerts of sensitive apps are shown"
             });
         });
         toggle(&self.phone_dnd, |p, on| p.toggle_phone_dnd(on));
@@ -1130,6 +1145,7 @@ impl Page {
         let present: Vec<NotificationItem> =
             alerting.iter().chain(&quiet).cloned().chain(history.iter().map(|e| e.item.clone())).collect();
         self.render_filter(&present);
+        self.render_muted(&present);
         let access = self.render_notices(link);
 
         let n = alerting.len();
@@ -1242,6 +1258,31 @@ impl Page {
             self.filter.set_selected(at);
         }
         self.syncing.set(false);
+    }
+
+    /// "Muted Apps" in the page's menu: the way back for an app that has no alert just now.
+    fn render_muted(&self, items: &[NotificationItem]) {
+        let shown = apps_of(items);
+        let muted = self.store.muted();
+        let names: Vec<(String, String)> = muted
+            .into_iter()
+            .map(|pkg| {
+                let name = shown.iter().find(|(p, _)| *p == pkg).map(|(_, n)| n.clone());
+                let name = name.or_else(|| crate::ui::apps::catalog::shared(&self.ctx).app(&pkg).map(|a| a.label));
+                let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| pkg.clone());
+                (pkg, name)
+            })
+            .collect();
+        if *self.muted_names.borrow() == names {
+            return;
+        }
+        if self.view_menu.n_items() > 1 {
+            self.view_menu.remove(1);
+        }
+        if !names.is_empty() {
+            self.view_menu.append_submenu(Some("Muted Apps"), &muted_menu(&names));
+        }
+        self.muted_names.replace(names);
     }
 
     fn render_notices(self: &Rc<Self>, link: Link) -> Access {
@@ -1948,6 +1989,8 @@ pub(crate) fn install_css() {
 }
 
 #[cfg(test)]
+mod hide_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2015,11 +2058,23 @@ mod tests {
         assert!(matches_search(&i, "chat"));
         assert!(matches_search(&i, "ANA"));
         assert!(matches_search(&i, " noon "));
+        assert!(matches_search(&i, "noon aná chat"), "words from anywhere, in any order");
+        assert!(!matches_search(&i, "lunch dinner"));
         assert!(!matches_search(&i, "dinner"));
         let mut r = item("2", "com.bank", "Bank", "secret", "secret");
         r.redacted = true;
         assert!(!matches_search(&r, "secret"));
         assert!(matches_search(&r, "bank"));
+    }
+
+    #[test]
+    fn muted_apps_can_be_shown_again_one_by_one() {
+        let m = muted_menu(&[("com.example.chat".into(), "Chat".into()), ("com.example.mail".into(), "Mail".into())]);
+        assert_eq!(m.n_items(), 2);
+        let text = |i, name| m.item_attribute_value(i, name, None).and_then(|v| v.str().map(str::to_owned));
+        assert_eq!(text(1, "label").as_deref(), Some("Show Floating Alerts from Mail"));
+        assert_eq!(text(1, "action").as_deref(), Some("alerts.mute-app"));
+        assert_eq!(text(1, "target").as_deref(), Some("com.example.mail"));
     }
 
     #[test]

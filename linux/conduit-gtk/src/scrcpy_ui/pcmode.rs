@@ -1762,8 +1762,9 @@ impl PcMode {
                 }
                 // Through the clipboard sync so its echo guard records the write and Auto-Sync
                 // does not send the screenshot straight back to the phone.
-                crate::features::start(&ctx).clipboard.copy_image("image/png", png);
-                notify_weak(&me, "Screenshot copied");
+                crate::features::start(&ctx).clipboard.copy_image_then("image/png", png, move |there| {
+                    notify_weak(&me, if there { "Screenshot copied" } else { crate::shortcuts::handlers::NOT_COPIED });
+                });
             }
             Ok(None) => {}
             Err(e) => notify_weak(&me, &format!("Could not capture the PC Mode screen: {}", error_text(&e))),

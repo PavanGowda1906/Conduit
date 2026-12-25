@@ -21,8 +21,10 @@ use tokio::task::JoinHandle;
 
 /// Largest text sent through the clipboard (same as macOS: 256 KB).
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
-/// Largest image (same as macOS: 8 MB).
+/// Largest image that goes to the phone (same as macOS: 8 MB).
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Largest image put on this computer's clipboard: a phone screenshot may have 16 MB.
+pub const MAX_LOCAL_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// How long our own clipboard writes are recognised as echoes.
 pub const ECHO_TTL: Duration = Duration::from_secs(5);
 /// X11 poll interval.
@@ -308,8 +310,8 @@ impl ClipboardBackend {
 
     /// Replaces the clipboard with an image. Record `digest(bytes)` in the [`EchoGuard`] first.
     pub async fn write_image(&self, mime: &str, bytes: &[u8]) -> Result<(), ClipboardError> {
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(ClipboardError::TooLarge { limit: MAX_IMAGE_BYTES });
+        if bytes.len() > MAX_LOCAL_IMAGE_BYTES {
+            return Err(ClipboardError::TooLarge { limit: MAX_LOCAL_IMAGE_BYTES });
         }
         self.write(mime, bytes).await
     }

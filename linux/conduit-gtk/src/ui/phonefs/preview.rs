@@ -7,11 +7,11 @@ use gtk::{gdk, gdk_pixbuf, prelude::*};
 use std::sync::Arc;
 
 /// The core reads at most this much of a file into memory.
-const MAX_PICTURE: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_PICTURE: u64 = 16 * 1024 * 1024;
 /// A picture is decoded no larger than this (longest edge).
 const MAX_EDGE: i32 = 3072;
 /// Text files up to this size are shown, and this much of them.
-const MAX_TEXT: u64 = 1024 * 1024;
+pub(crate) const MAX_TEXT: u64 = 1024 * 1024;
 const TEXT_SHOWN: usize = 48 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,10 +22,21 @@ pub(crate) enum PreviewKind {
     Facts,
 }
 
-/// Decided from the type and size alone (pure).
+/// Endings of text files, whatever the phone makes of their type (the Mac's list). All of them are
+/// shown as plain text: nothing in them runs or loads anything.
+const TEXT_ENDINGS: [&str; 31] = [
+    "txt", "text", "log", "md", "csv", "tsv", "json", "xml", "yml", "yaml", "ini", "cfg", "conf", "srt", "vtt", "html", "htm",
+    "xhtml", "css", "js", "ts", "sh", "py", "java", "kt", "c", "h", "cpp", "rs", "swift", "sql",
+];
+
+/// Decided from the type, the name and the size alone (pure).
 pub(crate) fn preview_kind(i: &FileItem) -> PreviewKind {
     let m = i.mime.as_str();
-    let text = m.starts_with("text/") || matches!(m, "application/json" | "application/xml" | "application/javascript" | "application/x-sh");
+    let ending = split_name(&i.name).1.trim_start_matches('.').to_lowercase();
+    let media = ["image/", "video/", "audio/"].iter().any(|k| m.starts_with(k));
+    let text = m.starts_with("text/")
+        || matches!(m, "application/json" | "application/xml" | "application/javascript" | "application/x-sh")
+        || (!media && TEXT_ENDINGS.contains(&ending.as_str()));
     if i.is_dir || i.size == 0 {
         PreviewKind::Facts
     } else if m.starts_with("image/") && m != "image/svg+xml" && i.size <= MAX_PICTURE {
@@ -67,6 +78,18 @@ pub(crate) fn kind_text(i: &FileItem) -> String {
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// `JPG image · 3.4 MB · 18 Dec, 20:12 · DCIM › Camera` (pure).
+pub(crate) fn facts_of(i: &FileItem, now: i64) -> String {
+    let mut v = vec![kind_text(i)];
+    if !i.is_dir {
+        v.push(policy::format_bytes(i.size));
+    }
+    v.push(format_date(i.mtime_ms, now));
+    v.push(place_trail(&policy::parent_path(&i.path)));
+    v.retain(|s| !s.is_empty());
+    v.join(" · ")
 }
 
 pub(crate) enum Preview {
@@ -141,6 +164,11 @@ mod tests {
         assert_eq!(preview_kind(&file("a.txt", "text/plain", 900)), PreviewKind::Text);
         assert_eq!(preview_kind(&file("a.txt", "text/plain", 9_000_000)), PreviewKind::Facts);
         assert_eq!(preview_kind(&file("a.mp4", "video/mp4", 900)), PreviewKind::Facts);
+        for name in ["Main.kt", "notes.MD", "conf.yaml", "data.json"] {
+            assert_eq!(preview_kind(&file(name, "application/octet-stream", 900)), PreviewKind::Text, "{name}");
+        }
+        assert_eq!(preview_kind(&file("clip.ts", "video/mp2ts", 900)), PreviewKind::Facts, "a film, not a script");
+        assert_eq!(preview_kind(&file("kt", "application/octet-stream", 900)), PreviewKind::Facts, "no ending");
     }
 
     #[test]

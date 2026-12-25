@@ -69,11 +69,11 @@ impl Place {
         }
     }
 
-    /// Pictures read best as tiles; everything else as rows. The switch stays the user's.
+    /// Folders as rows, every kind of media as tiles, until the user chooses otherwise.
     pub(crate) fn default_view(&self) -> View {
         match self {
-            Place::Kind(i) if KINDS.get(*i).is_some_and(|k| k.tiles) => View::Grid,
-            _ => View::List,
+            Place::Folder(_) => View::List,
+            Place::Kind(_) => View::Grid,
         }
     }
 }
@@ -86,26 +86,44 @@ pub(crate) enum View {
     Columns,
 }
 
+/// The settings keys of the one choice for folders and the one for media.
+pub(crate) const KEY_FOLDER_VIEW: &str = "files_layout";
+pub(crate) const KEY_MEDIA_VIEW: &str = "files_media_layout";
+
+impl View {
+    pub(crate) fn id(self) -> Option<&'static str> {
+        match self {
+            View::List => Some("list"),
+            View::Grid => Some("tiles"),
+            View::Columns => None,
+        }
+    }
+
+    pub(crate) fn stored(extra: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<View> {
+        let id = extra.get(key)?.as_str()?;
+        [View::List, View::Grid].into_iter().find(|v| v.id() == Some(id))
+    }
+}
+
 pub(crate) struct Kind {
     pub(crate) symbol: &'static str,
     pub(crate) label: &'static str,
     pub(crate) cat: MediaCategory,
-    pub(crate) tiles: bool,
 }
 
-pub(crate) const fn kind(symbol: &'static str, label: &'static str, cat: MediaCategory, tiles: bool) -> Kind {
-    Kind { symbol, label, cat, tiles }
+pub(crate) const fn kind(symbol: &'static str, label: &'static str, cat: MediaCategory) -> Kind {
+    Kind { symbol, label, cat }
 }
 
 /// The browser's media types; 1..=4 are also the storage breakdown (see [`BREAKDOWN`]).
 pub(crate) const KINDS: [Kind; 7] = [
-    kind("schedule", "Recent", MediaCategory::Recent, false),
-    kind("photo", "Images", MediaCategory::Images, true),
-    kind("movie", "Videos", MediaCategory::Videos, true),
-    kind("graphic_eq", "Audio", MediaCategory::Audio, false),
-    kind("description", "Documents", MediaCategory::Documents, false),
-    kind(sym::CHAT, "WhatsApp", MediaCategory::WhatsApp, true),
-    kind(sym::DOWNLOAD, "Downloads", MediaCategory::Downloads, false),
+    kind("schedule", "Recent", MediaCategory::Recent),
+    kind("photo", "Images", MediaCategory::Images),
+    kind("movie", "Videos", MediaCategory::Videos),
+    kind("graphic_eq", "Audio", MediaCategory::Audio),
+    kind("description", "Documents", MediaCategory::Documents),
+    kind(sym::CHAT, "WhatsApp", MediaCategory::WhatsApp),
+    kind(sym::DOWNLOAD, "Downloads", MediaCategory::Downloads),
 ];
 
 /// The storage breakdown: indices into [`KINDS`], in a fixed order (tints are never cycled).
@@ -130,22 +148,27 @@ pub(crate) enum SortBy {
     Size,
 }
 
-/// Folders first, then by `by`; equal ones by name (pure). Lower-cased names are made once per
-/// item: folders with thousands of files sort on every keystroke of the filter.
+/// Orders names as a person would: `photo2` before `photo10`, whatever the case (pure).
+pub(crate) fn name_key(name: &str) -> (glib::FilenameCollationKey, String) {
+    (glib::FilenameCollationKey::from(name.to_lowercase()), name.to_owned())
+}
+
+/// Folders first, then by `by`; equal ones by name (pure). The keys are made once per item: folders
+/// with thousands of files sort on every keystroke of the filter.
 pub(crate) fn sort_items(items: &mut [FileItem], by: SortBy, down: bool) {
     match by {
         SortBy::Name => {
-            items.sort_by_cached_key(|i| i.name.to_lowercase());
+            items.sort_by_cached_key(|i| name_key(&i.name));
             if down {
                 items.reverse();
             }
         }
         SortBy::Date => {
-            items.sort_by_cached_key(|i| i.name.to_lowercase());
+            items.sort_by_cached_key(|i| name_key(&i.name));
             items.sort_by(|a, b| if down { b.mtime_ms.cmp(&a.mtime_ms) } else { a.mtime_ms.cmp(&b.mtime_ms) });
         }
         SortBy::Size => {
-            items.sort_by_cached_key(|i| i.name.to_lowercase());
+            items.sort_by_cached_key(|i| name_key(&i.name));
             items.sort_by(|a, b| if down { b.size.cmp(&a.size) } else { a.size.cmp(&b.size) });
         }
     }
@@ -180,7 +203,7 @@ pub(crate) fn match_rank(name: &str, query: &str) -> u8 {
 
 /// Best matches first, then those nearest the top of the storage, then by name (pure).
 pub(crate) fn rank_matches(items: &mut [FileItem], query: &str) {
-    items.sort_by_cached_key(|i| (match_rank(&i.name, query), i.path.matches('/').count(), i.name.to_lowercase()));
+    items.sort_by_cached_key(|i| (match_rank(&i.name, query), i.path.matches('/').count(), name_key(&i.name)));
 }
 
 /// `(position, removed, added)`: the one splice that turns `old` into `new`, leaving the common

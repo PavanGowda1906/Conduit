@@ -45,7 +45,7 @@ pub(crate) struct Transfer {
     pub(crate) detail: String,
     pub(crate) state: TransferState,
     /// Stops it, where that is possible.
-    pub(crate) abort: Option<tokio::task::AbortHandle>,
+    pub(crate) abort: Option<crate::features::transfers::copies::Stop>,
 }
 
 /// Shows (or takes away) the line that says what a drop will do.
@@ -149,6 +149,11 @@ impl Ops {
             });
         }
         for t in active.iter().filter(|t| !covered.contains(&t.id)) {
+            // The user stopped it: that is no failure to list.
+            let failed = t.state == TransferState::Failed;
+            if failed && self.f.transfers.copies.was_cancelled(&t.name, t.direction == TransferDirection::ToPhone) {
+                continue;
+            }
             let part = if t.total_bytes > 0 { t.done_bytes as f64 / t.total_bytes as f64 } else { 0.0 };
             let (part, rate) = match t.state {
                 TransferState::Running => (part, policy::transfer_rate(t.done_bytes, t.started_ms, now).unwrap_or_default()),
@@ -473,11 +478,14 @@ impl Ops {
         let task = self.ctx.hub.runtime().spawn(work(client, Arc::clone(&progress)));
         let id = self.next_job.get();
         self.next_job.set(id + 1);
-        self.jobs.borrow_mut().push(Job { id, title, up, progress, abort: task.abort_handle() });
+        let (now, handle) = (Arc::clone(&progress), task.abort_handle());
+        let abort = self.f.transfers.copies.begin(up, move || lock(&now).current.clone(), move || handle.abort());
+        self.jobs.borrow_mut().push(Job { id, title, up, progress, abort: abort.clone() });
         self.tell(OpsEvent::Jobs);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let r = task.await.ok();
+            abort.ended();
             let Some(p) = weak.upgrade() else { return };
             p.jobs.borrow_mut().retain(|j| j.id != id);
             p.tell(OpsEvent::Jobs);

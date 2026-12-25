@@ -504,6 +504,8 @@ struct Home {
     more: gtk::Button,
     more_tiles: gtk::FlowBox,
     dnd: Cell<Option<bool>>,
+    /// The phone could be asked over adb when this was last drawn.
+    had_adb: Cell<bool>,
     /// The ringer mode last read from the phone.
     ringer: RefCell<Option<String>>,
     shot_busy: Cell<bool>,
@@ -734,6 +736,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         more,
         more_tiles,
         dnd: Cell::new(None),
+        had_adb: Cell::new(false),
         ringer: RefCell::new(None),
         shot_busy: Cell::new(false),
         c_shots,
@@ -859,6 +862,9 @@ impl Home {
             h.more_tiles.set_visible(on);
             h.more.set_label(if on { "Less" } else { "More" });
             h.place.arrange();
+            if on {
+                h.read_dnd();
+            }
         });
 
         go(&self.clip_push, |h| h.f.clipboard.push_to_phone());
@@ -1038,8 +1044,10 @@ impl Home {
                         return;
                     }
                     // Through the clipboard sync so its echo guard keeps Auto-Sync from sending it back.
-                    h.f.clipboard.copy_image("image/png", png);
-                    h.ctx.toast("Phone screenshot copied to the clipboard");
+                    let ctx = h.ctx.clone();
+                    h.f.clipboard.copy_image_then("image/png", png, move |there| {
+                        ctx.toast(if there { "Phone screenshot copied to the clipboard" } else { "Could not copy the phone's screenshot" });
+                    });
                 }
                 Ok(None) => {}
                 Err(e) => h.ctx.toast(&format!(
@@ -1260,7 +1268,7 @@ impl Home {
         self.shown_notices.replace(next);
     }
 
-    fn render_controls(&self) {
+    fn render_controls(self: &Rc<Self>) {
         let live = self.live();
         let paired = self.demo || self.ctx.state.with(|d| d.is_paired());
         let adb = !self.demo && adb_available(&self.ctx);
@@ -1317,6 +1325,15 @@ impl Home {
         self.t_send.set(sending, can_send, &send, None);
         self.count.set_text(&controls_text([mounted, mirror_on, pc_on, camera_on, ringing].into_iter().filter(|on| *on).count()));
 
+        // A cable or bridge that just came: read what the tiles show. Without one nothing is known.
+        if self.had_adb.replace(adb) != adb && !self.demo {
+            if adb {
+                self.read_dnd();
+            } else {
+                self.dnd.set(None);
+                self.ringer.replace(None);
+            }
+        }
         let need_adb = (!adb).then_some(ADB_HINT);
         let shot = self.shot_busy.get();
         self.t_shot.set(shot, live && adb && !shot, if shot { "Capturing…" } else { "Copy the phone's screen" }, need_adb);

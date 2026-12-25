@@ -718,14 +718,22 @@ impl NowPlaying {
     fn show_time(self: &Rc<Self>) {
         self.stop_clock();
         let now = clock_ms();
-        let Some((p, fraction)) = self.playing().and_then(|p| p.fraction(now).map(|f| (p, f))) else {
+        // Only a phone app without player controls has no line at all.
+        let Some(p) = self.playing() else {
             return self.timeline.set_visible(false);
         };
+        // A live stream has no length: its time runs beside a line that stands still.
+        let fraction = p.fraction(now);
+        if fraction.is_none() {
+            self.drag.replace(None);
+        }
         self.timeline.set_visible(true);
+        self.total.set_visible(fraction.is_some());
         set_text(&self.total, &time_text(p.info.duration_ms));
-        self.scale.set_sensitive(p.info.can_seek);
+        self.scale.set_sensitive(p.info.can_seek && fraction.is_some());
+        toggle_class(&self.timeline, "np-endless", fraction.is_none());
         if self.drag.borrow().is_none() {
-            self.scale.set_value(fraction);
+            self.scale.set_value(fraction.unwrap_or(0.0));
             set_text(&self.elapsed, &time_text(p.position(now)));
         }
         // Test pictures: a display nobody watches draws once a second, and each tick would leave it unfinished.

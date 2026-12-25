@@ -6,6 +6,7 @@
 //!
 //! Privacy: file names are shown to the user only, never logged.
 
+pub mod copies;
 mod desktop;
 pub mod meter;
 pub mod monitor;
@@ -64,6 +65,8 @@ pub struct Transfers {
     held: Cell<bool>,
     since: Instant,
     desktop: desktop::Progress,
+    /// What can be stopped here.
+    pub copies: Rc<copies::Copies>,
     pub changed: Observers,
 }
 
@@ -80,6 +83,7 @@ impl Transfers {
             held: Cell::new(false),
             since: Instant::now(),
             desktop: desktop::Progress::default(),
+            copies: Rc::default(),
             changed: Observers::default(),
         });
         let weak = Rc::downgrade(&t);
@@ -166,7 +170,7 @@ impl Transfers {
                 drop(t);
                 let Ok(items) = look.await else { return };
                 let Some(t) = weak.upgrade().filter(|t| t.looping.get() == run) else { return };
-                t.take_in(items.iter().map(Row::of).collect());
+                t.take_in(t.copies.told_apart(items.iter().map(Row::of).collect()));
                 let busy = t.with(|m| !m.rows.is_empty());
                 if !busy && !t.connected.get() {
                     return;

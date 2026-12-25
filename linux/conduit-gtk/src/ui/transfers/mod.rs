@@ -35,6 +35,10 @@ struct OpenRow {
     line: FileLine,
     bar: gtk::ProgressBar,
     caption: gtk::Label,
+    /// Stops the copy, where this computer started it.
+    cancel: gtk::Button,
+    /// The file the row shows, and whether it goes to the phone.
+    shows: Rc<RefCell<(String, bool)>>,
 }
 
 struct Panel {
@@ -113,7 +117,7 @@ impl Panel {
         let graph = Graph::new(64);
         root.append(&graph.root);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        let rows: Vec<OpenRow> = (0..MAX_ROWS).map(|_| open_row()).collect();
+        let rows: Vec<OpenRow> = (0..MAX_ROWS).map(|_| open_row(&transfers)).collect();
         rows.iter().for_each(|r| list.append(&r.root));
         let more = text("", &["cg-caption", "cg-ink-muted"]);
         list.append(&more);
@@ -351,7 +355,11 @@ impl Panel {
                     r.line.set(row, &words::row_trailing(row));
                     r.bar.set_fraction(if row.state == FileState::Done { 1.0 } else { row.file.fraction() });
                     toggle_class(&r.bar, "tp-failed", row.state == FileState::Failed);
+                    toggle_class(&r.bar, "tp-stopped", row.state == FileState::Cancelled);
                     r.caption.set_text(&words::row_caption(row, &m.meter));
+                    let (name, up) = (&row.file.name, !row.file.incoming);
+                    r.shows.replace((name.clone(), up));
+                    r.cancel.set_visible(row.state == FileState::Running && self.transfers.copies.can_cancel(name, up));
                 }
                 self.more.set_visible(m.rows.len() > MAX_ROWS);
                 self.more.set_text(&format!("+{} more", m.rows.len().saturating_sub(MAX_ROWS)));
@@ -393,16 +401,33 @@ fn bar(height: i32) -> gtk::ProgressBar {
     b
 }
 
-fn open_row() -> OpenRow {
+fn open_row(transfers: &Rc<Transfers>) -> OpenRow {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 5);
     let line = FileLine::new();
     let bar = bar(6);
     let caption = text("", &["tp-detail", "cg-numeric"]);
     caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    caption.set_hexpand(true);
+    let cancel = gtk::Button::with_label("Cancel");
+    cancel.add_css_class("tp-cancel");
+    cancel.set_tooltip_text(Some("Stop this copy, with everything that belongs to it"));
+    cancel.set_focus_on_click(false);
+    cancel.set_valign(gtk::Align::Center);
+    cancel.set_visible(false);
+    let shows: Rc<RefCell<(String, bool)>> = Rc::default();
+    let (copies, s) = (Rc::clone(&transfers.copies), Rc::clone(&shows));
+    cancel.connect_clicked(move |b| {
+        let (name, up) = s.borrow().clone();
+        copies.cancel(&name, up);
+        b.set_visible(false);
+    });
+    let foot = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    foot.append(&caption);
+    foot.append(&cancel);
     root.append(&line.root);
     root.append(&bar);
-    root.append(&caption);
-    OpenRow { root, line, bar, caption }
+    root.append(&foot);
+    OpenRow { root, line, bar, caption, cancel, shows }
 }
 
 /// Labelled samples for design runs: small, open, and a result.
@@ -421,6 +446,20 @@ fn samples(p: &Rc<Panel>) {
     };
     state("transfer", false, |m| sample_run(m, true, &Last::default()));
     state("transfer-open", true, |m| sample_run(m, true, &Last::default()));
+    let copies = Rc::clone(&p.transfers.copies);
+    copies.begin(true, || "Sample album.zip".to_owned(), || ());
+    state("transfer-stopped", true, |m| {
+        use crate::features::transfers::meter::Snapshot;
+        use crate::features::transfers::monitor::Row;
+        let row = |id, name: &str, incoming, done, state| Row { file: Snapshot { id, name: name.into(), incoming, total: 61_000_000, done }, state };
+        for i in 0..20 {
+            let rows = vec![
+                row(1, "Sample album.zip", false, i * 2_000_000, FileState::Running),
+                row(2, "Sample clip 004.mp4", true, 21_000_000, FileState::Cancelled),
+            ];
+            m.apply(rows, i as f64 / 4.0, 1_000 + i as i64 * 250, &Last::default());
+        }
+    });
     state("transfer-saved", false, |m| sample_result(m, None));
     state("transfer-saved-open", true, |m| sample_result(m, Some("The link dropped")));
     // The pages after this one are without it.
@@ -503,6 +542,9 @@ button.tp-close:hover { background-color: alpha(@cg_ink, 0.08); }
 progressbar.tp-bar > trough { border: none; border-radius: 999px; background-color: alpha(@cg_ink, 0.12); }
 progressbar.tp-bar > trough > progress { border: none; border-radius: 999px; background-color: @cg_lens_accent; background-image: none; }
 progressbar.tp-bar.tp-failed > trough > progress { background-color: @cg_error; }
+progressbar.tp-bar.tp-stopped > trough > progress { background-color: @cg_ink_faint; }
+button.tp-cancel { min-height: 0; padding: 0 4px; border: none; border-radius: 6px; background: none; box-shadow: none; color: @cg_accent_ink; font-size: 11px; font-weight: 500; }
+button.tp-cancel:hover { background-color: alpha(@cg_ink, 0.08); }
 progressbar.tp-thin > trough, progressbar.tp-thin > trough > progress { min-height: 4px; }
 progressbar.tp-thick > trough, progressbar.tp-thick > trough > progress { min-height: 6px; }
 ";

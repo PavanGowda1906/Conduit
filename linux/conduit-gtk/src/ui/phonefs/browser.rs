@@ -7,7 +7,7 @@ use super::*;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -34,9 +34,9 @@ pub(crate) struct Browser {
     /// What the phone found, and whether there is more.
     pub(crate) results: RefCell<Option<(Vec<FileItem>, bool)>>,
     pub(crate) cache: RefCell<Vec<(String, Vec<FileItem>)>>,
-    pub(crate) views: RefCell<HashMap<Place, View>>,
-    /// How folders without a view of their own are shown.
+    /// The user's choice for all folders, and the one for all media.
     pub(crate) folder_view: Cell<Option<View>>,
+    pub(crate) media_view: Cell<Option<View>>,
     pub(crate) sort: Cell<(SortBy, bool)>,
     pub(crate) query: RefCell<String>,
     /// Search from the top of the storage, not from the folder on screen.
@@ -69,6 +69,7 @@ impl Deref for Browser {
 impl Browser {
     pub(crate) fn new(ops: &Rc<Ops>) -> Rc<Browser> {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let stored = |key| View::stored(&ops.ctx.settings.borrow().extra, key);
         Rc::new(Browser {
             ops: Rc::clone(ops),
             place: RefCell::new(Place::root()),
@@ -79,8 +80,8 @@ impl Browser {
             total: Cell::new(0),
             results: RefCell::new(None),
             cache: RefCell::default(),
-            views: RefCell::default(),
-            folder_view: Cell::new(None),
+            folder_view: Cell::new(stored(KEY_FOLDER_VIEW)),
+            media_view: Cell::new(stored(KEY_MEDIA_VIEW)),
             sort: Cell::new((SortBy::Name, false)),
             query: RefCell::default(),
             search_all: Cell::new(false),
@@ -136,11 +137,17 @@ impl Browser {
     }
 
     pub(crate) fn set_view(&self, v: View) {
-        if self.view() != v {
-            let place = self.place.borrow().clone();
-            self.views.borrow_mut().insert(place, v);
-            self.tell(BrowserEvent::Changed);
+        if self.view() == v {
+            return;
         }
+        let (choice, key) = if self.folder().is_some() { (&self.folder_view, KEY_FOLDER_VIEW) } else { (&self.media_view, KEY_MEDIA_VIEW) };
+        choice.set(Some(v));
+        if let Some(id) = v.id() {
+            self.ctx.update_settings(|s| {
+                s.extra.insert(key.to_owned(), id.into());
+            });
+        }
+        self.tell(BrowserEvent::Changed);
     }
 
     /// The listing (or what the phone found), filtered and sorted.
@@ -208,7 +215,6 @@ impl Browser {
         self.back.borrow_mut().clear();
         self.forward.borrow_mut().clear();
         self.cache.borrow_mut().clear();
-        self.views.borrow_mut().clear();
         self.loaded.replace(None);
         self.items.borrow_mut().clear();
         self.results.replace(None);
@@ -221,8 +227,8 @@ impl Browser {
 
     pub(crate) fn view(&self) -> View {
         let place = self.place.borrow();
-        let own = self.views.borrow().get(&place).copied();
-        own.or(self.folder_view.get().filter(|_| place.folder().is_some())).unwrap_or_else(|| place.default_view())
+        let choice = if place.folder().is_some() { &self.folder_view } else { &self.media_view };
+        choice.get().unwrap_or_else(|| place.default_view())
     }
 
     pub(crate) fn go(self: &Rc<Self>, place: Place) {

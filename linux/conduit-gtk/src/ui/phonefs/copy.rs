@@ -333,7 +333,7 @@ pub(crate) struct Job {
     pub(crate) title: String,
     pub(crate) up: bool,
     pub(crate) progress: Arc<Mutex<Progress>>,
-    pub(crate) abort: tokio::task::AbortHandle,
+    pub(crate) abort: crate::features::transfers::copies::Stop,
 }
 
 pub(crate) mod lazy {

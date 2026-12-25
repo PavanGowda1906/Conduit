@@ -302,6 +302,12 @@ pub fn run_app(ctx: &Ctx) {
                     for (_, name, f) in scenes {
                         f();
                         glib::timeout_future(SETTLE).await;
+                        // A dialog over a page that stands still needs a few frames more, and a display nobody
+                        // looks at draws about one a second.
+                        for _ in 0..if win.visible_dialog().is_some() { 3 } else { 0 } {
+                            win.queue_draw();
+                            glib::timeout_future(SETTLE).await;
+                        }
                         save_when_drawn(&win, &dir, &format!("app-{}-{}-{name}-{w}x{h}-{scheme}", s.index() + 1, slug(s.id()))).await;
                     }
                 }

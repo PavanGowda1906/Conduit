@@ -7,14 +7,18 @@
 //!
 //! Floating alerts are shown by the shell (`session::handle_event` -> `Toasts::alert`, which
 //! honours the Floating Alerts setting and routes daemon actions and inline replies back to the
-//! phone). Redaction for sensitive apps happens in the core (`set_hide_sensitive_apps`).
+//! phone). Redaction for sensitive apps happens in the core (`set_hide_sensitive_apps`); switching it
+//! covers what is listed already and reads the list again ([`shelf`]).
 //! One-time codes are registered with the clipboard as private so Auto-Sync never sends them.
 //!
 //! Privacy: content is never logged or persisted; logs carry counts only.
 
+mod shelf;
+
 use crate::client::{error_text, HubEvent};
 use crate::features::clipboard::ClipboardSync;
 use crate::features::{policy, Observers};
+use crate::state::Changes;
 use crate::ui::Ctx;
 use conduit_ffi::{
     ConduitError, NotificationActionItem, NotificationEvent, NotificationItem,
@@ -22,7 +26,8 @@ use conduit_ffi::{
 };
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
+use shelf::AlertShelf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -71,14 +76,34 @@ pub fn write_muted(extra: &mut serde_json::Map<String, serde_json::Value>, packa
 pub struct HistoryEntry {
     pub item: NotificationItem,
     pub removed_ms: i64,
+    /// It arrived while "Hide Sensitive Apps" was on, so its app is known not to be one of them or
+    /// its content is already hidden.
+    pub checked: bool,
 }
 
-/// Pushes `entry` to the front of `history`, replacing an older copy of the same key, and keeps at
-/// most [`MAX_HISTORY`] entries (pure, for tests).
-pub fn push_history(history: &mut VecDeque<HistoryEntry>, entry: HistoryEntry) {
-    history.retain(|h| h.item.key != entry.item.key);
-    history.push_front(entry);
-    history.truncate(MAX_HISTORY);
+/// How a sentence about several alerts starts.
+const NOT_CLEARED: &str = "Some alerts weren't cleared";
+
+/// What the answer to a dismissal comes to: an alert that is no longer on the phone is what was
+/// wanted (pure, for tests).
+pub fn settled(r: Result<(), ConduitError>) -> Result<(), ConduitError> {
+    match r {
+        Err(ConduitError::NotFound | ConduitError::Remote { status: 404 }) => Ok(()),
+        other => other,
+    }
+}
+
+/// Why something about one alert went wrong, as the Mac words it (pure, for tests).
+pub fn alert_error(e: &ConduitError) -> String {
+    match e {
+        ConduitError::NotFound | ConduitError::Remote { status: 404 } => "No longer on the phone",
+        ConduitError::PermissionDenied { .. } => "Not allowed on the phone",
+        ConduitError::Remote { status: 409 } => "This notification can't be dismissed",
+        ConduitError::Remote { status: 410 } => "The app cancelled this action",
+        ConduitError::Remote { status: 503 } => "Notification access is off on the phone",
+        other => return error_text(other),
+    }
+    .to_owned()
 }
 
 /// Why the list is not live.
@@ -328,13 +353,16 @@ pub fn sample_items(now_ms: i64) -> Vec<NotificationItem> {
 pub struct NotificationStore {
     ctx: Ctx,
     clipboard: Rc<ClipboardSync>,
-    active: RefCell<HashMap<String, NotificationItem>>,
+    /// What is on the phone now, and what left it during this session (memory only).
+    shelf: RefCell<AlertShelf>,
+    /// "Hide Sensitive Apps" as it was last seen.
+    hiding: Cell<bool>,
+    /// The newest reading of the list after that switch; older ones may not land.
+    reading: Cell<u64>,
     listener_bound: Cell<Option<bool>>,
     stale: Cell<Option<(Staleness, i64)>>,
     grace_timer: RefCell<Option<glib::SourceId>>,
     last_error: RefCell<Option<String>>,
-    /// Alerts removed during this session, newest first (memory only).
-    history: RefCell<VecDeque<HistoryEntry>>,
     /// App icons by package: `None` once known to be unavailable.
     icons: RefCell<HashMap<String, Option<gdk::Texture>>>,
     icon_queue: RefCell<HashSet<String>>,
@@ -349,12 +377,13 @@ impl NotificationStore {
         let this = Rc::new(Self {
             ctx: ctx.clone(),
             clipboard,
-            active: RefCell::new(HashMap::new()),
+            shelf: RefCell::default(),
+            hiding: Cell::new(ctx.settings.borrow().hide_sensitive_apps),
+            reading: Cell::new(0),
             listener_bound: Cell::new(None),
             stale: Cell::new(None),
             grace_timer: RefCell::new(None),
             last_error: RefCell::new(None),
-            history: RefCell::new(VecDeque::new()),
             icons: RefCell::new(HashMap::new()),
             icon_queue: RefCell::new(HashSet::new()),
             icon_timer: Cell::new(false),
@@ -367,7 +396,7 @@ impl NotificationStore {
             match ev {
                 HubEvent::Notification(e) => this.handle(e),
                 HubEvent::ClientChanged(false) => {
-                    if !this.active.borrow().is_empty() {
+                    if this.count() > 0 {
                         this.mark_stale(Staleness::Disconnected);
                     }
                     this.listener_bound.set(None);
@@ -377,14 +406,55 @@ impl NotificationStore {
                 _ => {}
             }
         });
+        // Whoever changed it: the page, Settings or the menu of the status icon.
+        let weak = Rc::downgrade(&this);
+        ctx.state.listen(move |_, ch| {
+            if let Some(this) = weak.upgrade().filter(|_| ch.contains(Changes::SETTINGS)) {
+                let now = this.ctx.settings.borrow().hide_sensitive_apps;
+                this.follow_hiding(now);
+            }
+        });
         this
+    }
+
+    /// "Hide Sensitive Apps" may have changed. Switched on, it also holds for what is listed: that is
+    /// covered at once and its bubbles close. Both ways the phone's list is read again, which opens
+    /// the rows that need not be hidden.
+    fn follow_hiding(self: &Rc<Self>, hiding: bool) {
+        if self.hiding.replace(hiding) == hiding {
+            return;
+        }
+        // The answer below has to be read with the new choice.
+        self.ctx.hub.set_hide_sensitive_apps(hiding);
+        if hiding {
+            let covered = self.shelf.borrow_mut().cover_unchecked();
+            for key in covered {
+                self.ctx.toasts.retract(&key);
+            }
+        }
+        let reading = self.reading.get() + 1;
+        self.reading.set(reading);
+        let weak = Rc::downgrade(self);
+        self.ctx.hub.call(
+            |c| async move { c.list_notifications().await },
+            move |r| {
+                let Some(this) = weak.upgrade().filter(|t| t.reading.get() == reading) else { return };
+                if let Ok(list) = r {
+                    if list.listener_bound {
+                        this.shelf.borrow_mut().show_again(list.items, hiding);
+                        this.changed.notify();
+                    }
+                }
+            },
+        );
+        self.changed.notify();
     }
 
     /// Another phone is the active one: this phone's alerts are not that phone's.
     fn forget_phone(&self) {
         self.ctx.toasts.retract_all();
-        self.active.borrow_mut().clear();
-        self.history.borrow_mut().clear();
+        self.shelf.take();
+        self.reading.set(self.reading.get() + 1);
         self.stale.set(None);
         if let Some(id) = self.grace_timer.borrow_mut().take() {
             id.remove();
@@ -399,40 +469,15 @@ impl NotificationStore {
                 self.upsert(item.clone())
             }
             NotificationEvent::Removed { key } => {
-                let gone = self.active.borrow_mut().remove(key);
-                if let Some(item) = gone {
-                    self.remember(item);
-                }
+                self.shelf.borrow_mut().retire(key, policy::now_ms());
             }
             NotificationEvent::Synced { list } => {
                 self.listener_bound.set(Some(list.listener_bound));
                 if list.listener_bound {
-                    // Alerts that vanished while the feed was away go to the session history.
-                    let fresh: HashSet<&str> = list.items.iter().map(|i| i.key.as_str()).collect();
-                    let gone: Vec<NotificationItem> = self
-                        .active
-                        .borrow()
-                        .values()
-                        .filter(|i| !is_local_key(&i.key) && !fresh.contains(i.key.as_str()))
-                        .cloned()
-                        .collect();
-                    for item in gone {
-                        self.remember(item);
+                    for code in list.items.iter().filter_map(otp_for) {
+                        self.clipboard.mark_private(&code);
                     }
-                    let mut map = HashMap::with_capacity(list.items.len());
-                    for item in &list.items {
-                        if let Some(code) = otp_for(item) {
-                            self.clipboard.mark_private(&code);
-                        }
-                        map.insert(item.key.clone(), item.clone());
-                    }
-                    // Keep local test alerts across a re-sync.
-                    for (k, v) in self.active.borrow().iter() {
-                        if k.starts_with(TEST_KEY_PREFIX) {
-                            map.insert(k.clone(), v.clone());
-                        }
-                    }
-                    *self.active.borrow_mut() = map;
+                    self.shelf.borrow_mut().sync(&list.items, self.hiding.get(), policy::now_ms());
                     self.stale.set(None);
                     if let Some(id) = self.grace_timer.borrow_mut().take() {
                         id.remove();
@@ -455,27 +500,25 @@ impl NotificationStore {
         self.changed.notify();
     }
 
-    /// Keeps a removed alert in the session history (never ongoing rows or local test alerts).
-    fn remember(&self, item: NotificationItem) {
-        if item.is_ongoing || is_local_key(&item.key) {
-            return;
-        }
-        push_history(&mut self.history.borrow_mut(), HistoryEntry { item, removed_ms: policy::now_ms() });
-    }
-
     /// Alerts removed this session, newest first (memory only).
     pub fn history(&self) -> Vec<HistoryEntry> {
-        self.history.borrow().iter().cloned().collect()
+        self.shelf.borrow().earlier().iter().cloned().collect()
     }
 
     /// Forgets the session history.
     pub fn clear_history(&self) {
-        self.history.borrow_mut().clear();
+        self.shelf.borrow_mut().forget_earlier();
         self.changed.notify();
     }
 
-    /// Mutes or unmutes floating alerts from `package` (the list still shows them).
+    /// Mutes or unmutes floating alerts from `package` (the list still shows them). Muting closes the
+    /// ones that are up.
     pub fn set_muted(&self, package: &str, muted: bool) {
+        if muted {
+            for key in self.keys(|i| i.package == package && !is_local_key(&i.key)) {
+                self.ctx.toasts.retract(&key);
+            }
+        }
         let package = package.to_owned();
         self.ctx.update_settings(move |s| write_muted(&mut s.extra, &package, muted));
         self.changed.notify();
@@ -579,7 +622,18 @@ impl NotificationStore {
         if let Some(code) = otp_for(&item) {
             self.clipboard.mark_private(&code);
         }
-        self.active.borrow_mut().insert(item.key.clone(), item);
+        self.shelf.borrow_mut().keep(item, self.hiding.get());
+    }
+
+    /// Keys of the listed alerts that `wanted` picks.
+    fn keys(&self, wanted: impl Fn(&NotificationItem) -> bool) -> Vec<String> {
+        self.shelf.borrow().active().values().filter(|i| wanted(i)).map(|i| i.key.clone()).collect()
+    }
+
+    /// It is no longer on the phone: its bubble closes and it moves to Earlier.
+    fn retire(&self, key: &str) {
+        self.ctx.toasts.retract(key);
+        self.shelf.borrow_mut().retire(key, policy::now_ms());
     }
 
     /// Starts (or keeps) the stale clock and re-renders once the grace period has passed.
@@ -607,7 +661,7 @@ impl NotificationStore {
 
     /// Alerting rows and quiet (ongoing / silent) rows, newest first.
     pub fn sections(&self) -> (Vec<NotificationItem>, Vec<NotificationItem>) {
-        let items: Vec<NotificationItem> = self.active.borrow().values().cloned().collect();
+        let items: Vec<NotificationItem> = self.shelf.borrow().active().values().cloned().collect();
         policy::split_sections(items, is_quiet, |i| i.post_time_ms, |i| i.key.clone())
     }
 
@@ -617,7 +671,7 @@ impl NotificationStore {
     }
 
     pub fn count(&self) -> usize {
-        self.active.borrow().len()
+        self.shelf.borrow().active().len()
     }
 
     pub fn status_line(&self) -> String {
@@ -654,7 +708,7 @@ impl NotificationStore {
 
     /// Keeps the reason, and gives it to whoever shows it next to the alert.
     fn fail(&self, what: &str, e: &ConduitError) -> String {
-        let why = format!("{what}: {}", error_text(e));
+        let why = format!("{what}: {}", alert_error(e));
         *self.last_error.borrow_mut() = Some(why.clone());
         self.changed.notify();
         why
@@ -709,34 +763,12 @@ impl NotificationStore {
 
     pub fn dismiss_then(self: &Rc<Self>, key: &str, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
-            self.active.borrow_mut().remove(key);
+            self.shelf.borrow_mut().remove(key);
             self.ctx.toasts.retract(key);
             self.changed.notify();
             return done(None);
         }
-        let key = key.to_owned();
-        let weak = Rc::downgrade(self);
-        self.ctx.hub.call(
-            {
-                let key = key.clone();
-                move |c| async move { c.dismiss_notification(key).await }
-            },
-            move |r| {
-                let Some(this) = weak.upgrade() else { return };
-                match r {
-                    Ok(()) => {
-                        let gone = this.active.borrow_mut().remove(&key);
-                        if let Some(item) = gone {
-                            this.remember(item);
-                        }
-                        this.last_error.borrow_mut().take();
-                        this.changed.notify();
-                        done(None);
-                    }
-                    Err(e) => done(Some(this.fail("Couldn't dismiss", &e))),
-                }
-            },
-        );
+        self.dismiss_all(vec![key.to_owned()], "Couldn't dismiss", done);
     }
 
     /// Dismisses every clearable (not ongoing) alert; test alerts are dropped locally.
@@ -745,16 +777,21 @@ impl NotificationStore {
     }
 
     pub fn clear_all_then(self: &Rc<Self>, done: impl FnOnce(Option<String>) + 'static) {
-        let keys: Vec<String> = {
-            let mut active = self.active.borrow_mut();
-            active.retain(|k, _| !Self::is_test(k));
-            active
-                .values()
-                .filter(|i| !i.is_ongoing)
-                .map(|i| i.key.clone())
-                .collect()
-        };
+        for key in self.keys(|i| is_local_key(&i.key)) {
+            self.ctx.toasts.retract(&key);
+        }
+        self.shelf.borrow_mut().drop_tests();
         self.changed.notify();
+        self.dismiss_all(self.keys(|i| !i.is_ongoing), NOT_CLEARED, done);
+    }
+
+    /// Dismisses every clearable alert of one app on the phone.
+    pub fn dismiss_app(self: &Rc<Self>, package: &str) {
+        self.dismiss_all(self.keys(|i| i.package == package && !i.is_ongoing && !is_local_key(&i.key)), NOT_CLEARED, |_| {});
+    }
+
+    /// Dismisses `keys` on the phone; `what` starts the sentence about the first thing that went wrong.
+    fn dismiss_all(self: &Rc<Self>, keys: Vec<String>, what: &'static str, done: impl FnOnce(Option<String>) + 'static) {
         if keys.is_empty() {
             return done(None);
         }
@@ -764,7 +801,7 @@ impl NotificationStore {
                 let mut cleared = Vec::new();
                 let mut first_err = None;
                 for k in keys {
-                    match c.dismiss_notification(k.clone()).await {
+                    match settled(c.dismiss_notification(k.clone()).await) {
                         Ok(()) => cleared.push(k),
                         Err(e) => {
                             first_err.get_or_insert(e);
@@ -776,32 +813,19 @@ impl NotificationStore {
             move |r| {
                 let Some(this) = weak.upgrade() else { return };
                 let (cleared, err) = r.unwrap_or_else(|e| (Vec::new(), Some(e)));
-                let gone: Vec<NotificationItem> = {
-                    let mut active = this.active.borrow_mut();
-                    cleared.iter().filter_map(|k| active.remove(k)).collect()
-                };
-                for item in gone {
-                    this.remember(item);
+                for key in &cleared {
+                    this.retire(key);
                 }
-                let why = err.map(|e| this.fail("Some alerts weren't cleared", &e));
-                this.changed.notify();
-                done(why);
+                done(match err {
+                    Some(e) => Some(this.fail(what, &e)),
+                    None => {
+                        this.last_error.borrow_mut().take();
+                        this.changed.notify();
+                        None
+                    }
+                });
             },
         );
-    }
-
-    /// Dismisses every clearable alert of one app on the phone.
-    pub fn dismiss_app(self: &Rc<Self>, package: &str) {
-        let keys: Vec<String> = self
-            .active
-            .borrow()
-            .values()
-            .filter(|i| i.package == package && !i.is_ongoing)
-            .map(|i| i.key.clone())
-            .collect();
-        for k in keys {
-            self.dismiss(&k);
-        }
     }
 
     /// Clears the last action error (the page's banner close button).
@@ -955,21 +979,19 @@ mod tests {
     }
 
     #[test]
-    fn history_is_capped_newest_first_and_unique() {
-        let mut h = VecDeque::new();
-        for n in 0..(MAX_HISTORY + 5) {
-            let mut i = item(None, false);
-            i.key = format!("k{n}");
-            push_history(&mut h, HistoryEntry { item: i, removed_ms: n as i64 });
-        }
-        assert_eq!(h.len(), MAX_HISTORY);
-        assert_eq!(h.front().map(|e| e.item.key.as_str()), Some("k104"));
-        let mut again = item(None, false);
-        again.key = "k50".into();
-        push_history(&mut h, HistoryEntry { item: again, removed_ms: 999 });
-        assert_eq!(h.len(), MAX_HISTORY);
-        assert_eq!(h.iter().filter(|e| e.item.key == "k50").count(), 1);
-        assert_eq!(h.front().map(|e| e.removed_ms), Some(999));
+    fn an_alert_that_is_already_gone_counts_as_dismissed() {
+        assert!(settled(Ok(())).is_ok());
+        assert!(settled(Err(ConduitError::NotFound)).is_ok());
+        assert!(settled(Err(ConduitError::Remote { status: 404 })).is_ok());
+        assert!(settled(Err(ConduitError::Remote { status: 409 })).is_err());
+        assert!(settled(Err(ConduitError::Timeout)).is_err());
+    }
+
+    #[test]
+    fn errors_about_an_alert_read_plainly() {
+        assert_eq!(alert_error(&ConduitError::Remote { status: 404 }), "No longer on the phone");
+        assert_eq!(alert_error(&ConduitError::Remote { status: 409 }), "This notification can't be dismissed");
+        assert_eq!(alert_error(&ConduitError::NotConnected), "Phone not connected");
     }
 
     #[test]

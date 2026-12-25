@@ -50,13 +50,21 @@ pub fn pill(m: &Monitor) -> Head {
         };
     }
     if running.is_empty() {
-        let failed = m.rows.iter().any(|r| r.state == FileState::Failed);
+        let any = |state| m.rows.iter().any(|r| r.state == state);
+        let failed = any(FileState::Failed);
+        let (symbol, title, trailing) = if failed {
+            ("error", "Transfer failed", "Failed")
+        } else if any(FileState::Cancelled) {
+            ("close", "Transfer cancelled", "Cancelled")
+        } else {
+            ("check_circle", "Transfer finished", "Done")
+        };
         return Head {
-            symbol: if failed { "error" } else { "check_circle" },
+            symbol,
             failed,
-            title: if failed { "Transfer failed" } else { "Transfer finished" }.to_owned(),
+            title: title.to_owned(),
             detail: files(m.rows.len()),
-            trailing: if failed { "Failed" } else { "Done" }.to_owned(),
+            trailing: trailing.to_owned(),
             fraction: 1.0,
             ..Head::default()
         };
@@ -87,6 +95,8 @@ pub fn open_head(m: &Monitor) -> Head {
     let receipt = m.receipt.as_ref().filter(|_| running.is_empty());
     let title = match (receipt, running.len()) {
         (Some(r), _) => r.title().to_owned(),
+        // As on the Mac, a file that failed says so itself; what the user stopped is not finished.
+        (None, 0) if !small.failed => small.title.clone(),
         (None, 0) => "Transfer finished".to_owned(),
         (None, n) => format!("Transferring {}", files(n)),
     };
@@ -101,7 +111,7 @@ pub fn open_head(m: &Monitor) -> Head {
     };
     // As on the Mac, only a share that brought nothing is an error here; each file says its own.
     let failed = receipt.is_some_and(|r| r.failed());
-    let symbol = if running.is_empty() && !failed { "check_circle" } else { small.symbol };
+    let symbol = if running.is_empty() && small.failed && !failed { "check_circle" } else { small.symbol };
     Head { symbol, failed, title, title_is_name: false, detail, detail_is_name: false, ..small }
 }
 
@@ -113,6 +123,7 @@ pub fn row_trailing(r: &Row) -> String {
     match r.state {
         FileState::Done => "Done".to_owned(),
         FileState::Failed => "Failed".to_owned(),
+        FileState::Cancelled => "Cancelled".to_owned(),
         FileState::Running => percent(r.file.fraction()),
     }
 }
@@ -138,7 +149,8 @@ pub struct Line {
 pub fn line(b: &Batch) -> Line {
     let n = b.files.len();
     let what = if n == 1 { "File".to_owned() } else { files(n) };
-    let failed = (n > 0 && b.failed_count() == n) || b.receipt.as_ref().is_some_and(|r| r.failed());
+    let cancelled = b.was_cancelled();
+    let failed = b.failed();
     let way = |a: &'static str, i: &'static str, both: &'static str| {
         if b.all_in() { a } else if b.all_out() { i } else { both }
     };
@@ -146,6 +158,8 @@ pub fn line(b: &Batch) -> Line {
         format!("{} {}", way("Receiving", "Sending", "Moving"), what.to_lowercase())
     } else if failed {
         "Transfer failed".to_owned()
+    } else if cancelled {
+        "Transfer cancelled".to_owned()
     } else {
         format!("{what} {}", way("to this computer", "to phone", "moved"))
     };
@@ -159,7 +173,7 @@ pub fn line(b: &Batch) -> Line {
     if b.total() > 0 {
         detail.push_str(&format!(" · {}", format_bytes(b.total())));
     }
-    let symbol = if failed { "error" } else { way("arrow_downward", "arrow_upward", "swap_vert") };
+    let symbol = if failed { "error" } else if cancelled { "close" } else { way("arrow_downward", "arrow_upward", "swap_vert") };
     Line { symbol, title, detail, failed }
 }
 
@@ -183,6 +197,7 @@ pub fn file_status(r: &Row) -> String {
     match r.state {
         FileState::Done => format_bytes(r.file.total),
         FileState::Failed => "Failed".to_owned(),
+        FileState::Cancelled => "Cancelled".to_owned(),
         FileState::Running => percent(r.file.fraction()),
     }
 }
@@ -195,14 +210,14 @@ pub fn batch_has_graph(b: &Batch) -> bool {
 /// Changes when an entry has to be built anew, not on every step of its progress.
 pub fn shape(b: &Batch) -> String {
     let files = b.receipt.as_ref().map(|r| (r.files.len(), r.failure.is_some()));
-    format!("{}-{}-{}-{}-{files:?}", b.files.len(), b.is_running(), batch_has_graph(b), b.failed_count())
+    format!("{}-{}-{}-{}-{}-{files:?}", b.files.len(), b.is_running(), batch_has_graph(b), b.failed_count(), b.was_cancelled())
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::monitor::tests::{receipt, row, List};
     use super::*;
-    use FileState::{Done, Failed, Running};
+    use FileState::{Cancelled, Done, Failed, Running};
 
     fn seen(looks: &[Vec<Row>]) -> Monitor {
         let mut m = Monitor::default();
@@ -235,6 +250,11 @@ mod tests {
         assert_eq!(done, ("Transfer finished".into(), "1 file".into(), "Done".into(), "check_circle", false));
         let bad = say(&seen(&[vec![row(1, 4, 4, Done), row(2, 1, 4, Failed)]]));
         assert_eq!(bad, ("Transfer failed".into(), "2 files".into(), "Failed".into(), "error", true));
+        let stopped = seen(&[vec![row(1, 4, 4, Done), row(2, 1, 4, Cancelled)]]);
+        assert_eq!(say(&stopped), ("Transfer cancelled".into(), "2 files".into(), "Cancelled".into(), "close", false));
+        assert_eq!((open_head(&stopped).title.as_str(), open_head(&stopped).symbol), ("Transfer cancelled", "close"));
+        let both = seen(&[vec![row(1, 1, 4, Failed), row(2, 1, 4, Cancelled)]]);
+        assert_eq!((pill(&both).title.as_str(), open_head(&both).title.as_str()), ("Transfer failed", "Transfer finished"));
         let mut m = seen(&[vec![row(1, 4, 4, Done)]]);
         m.show_receipt(receipt(&["/d/a.txt"], 1, None), &List::default());
         assert_eq!(say(&m), ("Saved to Downloads/Conduit".into(), "a.txt".into(), "".into(), "check_circle", false));
@@ -286,6 +306,11 @@ mod tests {
         assert_eq!(say(&batch(vec![out(a.clone()), out(b.clone())], true)).0, "2 files to phone");
         assert_eq!(say(&batch(vec![out(a.clone()), b.clone()], true)), ("2 files moved".into(), "f1.bin, f2.bin · 3.0 KB".into(), "swap_vert"));
         assert_eq!(say(&batch(vec![row(1, 0, 0, Failed)], true)), ("Transfer failed".into(), "f1.bin".into(), "error"));
+        let stopped = batch(vec![row(1, 1, 1_500, Cancelled)], true);
+        assert_eq!(say(&stopped), ("Transfer cancelled".into(), "f1.bin · 1.5 KB".into(), "close"));
+        assert!(!line(&stopped).failed);
+        assert!(line(&batch(vec![row(1, 1, 1_500, Cancelled), row(2, 0, 0, Failed)], true)).failed);
+        assert_eq!(say(&batch(vec![row(1, 1, 1_500, Cancelled), b.clone()], true)).0, "2 files to this computer");
         let mut none = batch(vec![], true);
         none.receipt = Some(receipt(&[], 2, Some("The link dropped")));
         assert_eq!(say(&none), ("Transfer failed".into(), "The link dropped".into(), "error"));
@@ -299,8 +324,8 @@ mod tests {
         b.ended_ms = Some(1_100);
         b.receipt = Some(receipt(&["/d/a"], 2, Some("x")));
         assert_eq!(summary(&b), "2.2 KB of 3.0 KB · peak 2.0 MB/s · 1 s · Downloads/Conduit");
-        let s: Vec<String> = [row(1, 0, 1_500, Done), row(2, 1, 3, Failed), row(3, 1, 3, Running)].iter().map(file_status).collect();
-        assert_eq!(s, ["1.5 KB", "Failed", "33%"]);
+        let s: Vec<String> = [row(1, 0, 1_500, Done), row(2, 1, 3, Failed), row(3, 1, 3, Running), row(4, 1, 3, Cancelled)].iter().map(file_status).collect();
+        assert_eq!(s, ["1.5 KB", "Failed", "33%", "Cancelled"]);
     }
 
     #[test]

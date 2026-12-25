@@ -1484,6 +1484,15 @@ New on the Mac:
   wallpaper and remembers one look for one display id, so a look for a display that does not exist brings its first
   picture back. The groups go by words in the app's name, the same list as in the Linux app (`desktop_model.rs`): change
   both. No icons on the desktop and no Game Mode there, see the plan's table for why.
+- **Calls**: a panel with Answer and Decline while the phone rings, also with the window closed. It stays until the ringing
+  ends or the user closes it (`CallToastController.swift`), and never says who calls: the phone does not share that.
+- **PC Mode's Quick Settings**: sliders for media volume and brightness (`PcModeLevelController.swift`, shared with the
+  level bars). Wi-Fi and Airplane mode are refused while the Mac is on the phone's hotspot.
+- **Files**: the media tabs load on while scrolling, and the phone comes back in Finder after a dropped connection
+  (`MountManager.swift`).
+- **Choices that stay**: size, rate and the other mirror and camera options (`Scrcpy/SavedChoices.swift`). The camera's
+  light is not one of them: it would come on by itself at the next start.
+- **Wireless scrcpy** says what it is doing and what is missing (`Helpers/WirelessScrcpyStatus.swift`).
 - **A question outlives the phone it was asked about.** Every open or save panel and every alert about a phone compares the
   phone in use before and after (`FileBrowserStore.phoneGeneration`, `pairedPeerId`). Modal alerts open with
   `RunLoop.main.perform`, not from a Task: `runModal` there stops all other main-actor work until it closes.
@@ -1504,6 +1513,13 @@ The search lists every command, every part of Settings and the other phones (`ui
 tooltips and lists follow. Focus Search and Refresh act on the page in front (`ui/page_keys.rs`): a page registers what
 they do and has no key of its own. A new screenshot is a card in the window while that is in front, else a notification;
 Save goes to the Desktop. One-time codes are drawn as they came, as on the Mac, and masked under Privacy Blur.
+"Hide Sensitive Apps" also holds for what is listed already: whatever came in while it was off is covered at once, and the
+phone's list, read again, opens what need not be hidden (`features/notifications/shelf.rs`). Only the phone knows which
+apps are meant, so earlier alerts that were never checked are forgotten.
+A camera recording has the phone's microphone where adb reaches the phone (`mirror/{shaped_camera,env}.rs`,
+`wireless_video/recorder.rs`): picture and sound come from two clocks, and the sound is moved to fit the picture.
+Switching phones first asks what it would end (`ui/phones.rs::what_ends`); an automatic switch happens only when nothing
+runs. Messages go through `Toasts::tell`: in the window while that is in front, else a desktop notification.
 The Mirror, Camera and PC Mode cards are the Mac's as well (`mirror/page.rs`, `mirror/window_rows.rs`): largest size, Auto
 FPS, rotation lock, Flex Display, Always on Top, Borderless, camera shape, quality and a camera that turns with the phone.
 

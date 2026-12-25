@@ -69,6 +69,8 @@ pub enum FileState {
     Running,
     Done,
     Failed,
+    /// Stopped by the user: not a failure.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +126,17 @@ impl Batch {
 
     pub fn failed_count(&self) -> usize {
         self.files.iter().filter(|f| f.state == FileState::Failed).count()
+    }
+
+    /// The user stopped everything in it.
+    pub fn was_cancelled(&self) -> bool {
+        !self.files.is_empty() && self.files.iter().all(|f| f.state == FileState::Cancelled)
+    }
+
+    /// Nothing of it arrived, and not only because the user stopped it.
+    pub fn failed(&self) -> bool {
+        let lost = |f: &Row| matches!(f.state, FileState::Failed | FileState::Cancelled);
+        (self.failed_count() > 0 && self.files.iter().all(lost)) || self.receipt.as_ref().is_some_and(Receipt::failed)
     }
 
     pub fn all_in(&self) -> bool {

@@ -32,6 +32,35 @@ fn folders_come_first_in_every_order() {
 }
 
 #[test]
+fn numbers_in_names_count() {
+    let mut v = ["IMG_10.jpg", "img_2.jpg", "IMG_1.jpg", "Notes 12", "notes 3"].map(|n| fi(n, false)).to_vec();
+    sort_items(&mut v, SortBy::Name, false);
+    assert_eq!(names(&v), ["IMG_1.jpg", "img_2.jpg", "IMG_10.jpg", "notes 3", "Notes 12"]);
+    sort_items(&mut v, SortBy::Name, true);
+    assert_eq!(names(&v), ["Notes 12", "notes 3", "IMG_10.jpg", "img_2.jpg", "IMG_1.jpg"]);
+    // Equal dates and sizes: by name, the same way.
+    sort_items(&mut v, SortBy::Date, true);
+    assert_eq!(names(&v)[..3], ["IMG_1.jpg", "img_2.jpg", "IMG_10.jpg"]);
+    let mut found = ["scan 10.pdf", "scan 9.pdf"].map(|n| fi(n, false)).to_vec();
+    rank_matches(&mut found, "scan");
+    assert_eq!(names(&found), ["scan 9.pdf", "scan 10.pdf"]);
+}
+
+#[test]
+fn folders_start_as_rows_and_all_media_as_tiles() {
+    assert_eq!(Place::root().default_view(), View::List);
+    assert!((0..KINDS.len()).all(|k| Place::Kind(k).default_view() == View::Grid));
+    let mut extra = serde_json::Map::new();
+    assert_eq!(View::stored(&extra, KEY_MEDIA_VIEW), None);
+    for v in [View::List, View::Grid] {
+        extra.insert(KEY_MEDIA_VIEW.to_owned(), v.id().into());
+        assert_eq!(View::stored(&extra, KEY_MEDIA_VIEW), Some(v));
+    }
+    extra.insert(KEY_MEDIA_VIEW.to_owned(), 7.into());
+    assert_eq!(View::stored(&extra, KEY_MEDIA_VIEW), None);
+}
+
+#[test]
 fn local_filter_is_case_insensitive() {
     let v = vec![fi("Photo.JPG", false), fi("notes.txt", false)];
     assert_eq!(filter_items(&v, "photo").len(), 1);

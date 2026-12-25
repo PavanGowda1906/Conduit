@@ -548,10 +548,13 @@ impl Env for AppEnv {
             })
             .await;
             let Ok((png, name)) = done else { return ctx.toast("The picture could not be saved") };
-            crate::features::start(&ctx).clipboard.copy_image("image/png", png);
-            ctx.toast(&match name {
-                Some(n) => format!("Copied, and saved to Downloads/Conduit as {n}"),
-                None => "Copied. It could not be saved to Downloads/Conduit.".to_owned(),
+            crate::features::start(&ctx).clipboard.copy_image_then("image/png", png, move |there| {
+                ctx.toast(&match (there, name) {
+                    (true, Some(n)) => format!("Copied, and saved to Downloads/Conduit as {n}"),
+                    (true, None) => "Copied. It could not be saved to Downloads/Conduit.".to_owned(),
+                    (false, Some(n)) => format!("Saved to Downloads/Conduit as {n}. It could not be copied."),
+                    (false, None) => "The picture could be neither copied nor saved".to_owned(),
+                });
             });
         });
     }

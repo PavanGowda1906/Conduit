@@ -380,6 +380,9 @@ pub(crate) fn switch_screen_by_command(ctx: &Ctx) {
     });
 }
 
+/// The picture arrived, but this computer's clipboard did not take it.
+pub const NOT_COPIED: &str = "The screenshot could not be copied";
+
 /// A PNG of the phone's own screen, copied to this computer's clipboard (memory only).
 fn phone_screenshot(ctx: &Ctx) {
     let Some((_, q, serial)) = quick_target(ctx) else { return };
@@ -392,8 +395,9 @@ fn phone_screenshot(ctx: &Ctx) {
                 return;
             }
             // Through the clipboard sync so its echo guard keeps Auto-Sync from sending it back.
-            crate::features::start(&c).clipboard.copy_image("image/png", png);
-            c.toasts.tell("Screenshot copied");
+            crate::features::start(&c).clipboard.copy_image_then("image/png", png, move |there| {
+                c.toasts.tell(if there { "Screenshot copied" } else { NOT_COPIED });
+            });
         }
         Ok(None) => {}
         Err(e) => c.toasts.tell(&format!("Could not capture the phone screen: {}", error_text(&e))),

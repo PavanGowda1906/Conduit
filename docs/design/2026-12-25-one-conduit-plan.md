@@ -48,6 +48,7 @@ pages per app, never two. The Mac app is the model for both the flow and the Pix
 | Wireless adb re-armed with no cable after a phone restart | ready | built 2026-12-25 (`scrcpy_ui/wireless.rs`) |
 | Flashlight, camera that turns with the phone | ready | flashlight and camera shape built 2026-12-25 (`features/flashlight.rs`, `scrcpy_ui/camera_aspect.rs`) |
 | Set up everything on the phone with one click, over USB or Wi-Fi | n/a | built 2026-12-25 (`conduit-scrcpy::shell::phone_setup`, `ui/settings/phone_setup.rs`) |
+| Files: Quick Look, Cancel on a running copy; alerts: hiding also covers what is listed | n/a | built 2026-12-26 (`ui/files/look.rs`, `features/transfers/copies.rs`, `features/notifications/shelf.rs`); not tried with a phone yet |
 | Flow: pill order, Activity, Settings window, page layouts, transfer panel, tray, alert buttons, theme files, the Mac's defaults | n/a | built 2026-12-25 |
 
 ## From Linux to the Mac
@@ -60,6 +61,7 @@ pages per app, never two. The Mac app is the model for both the flow and the Pix
 | PC Mode: icons on the desktop, Game Mode | n/a | not built. Icons need the phone app to draw them: above scrcpy's window they would lie on top of the phone's own windows. Game Mode is chosen when scrcpy starts, so it would close the apps on the desktop |
 | Files, Apps and Alerts pages: selecting several, folders, drag and drop, app details, search, mute | ready | built 2026-12-25 (`Files/`, `UI/AppDetailsSheet`, `UI/AlertsTools`); not tried with a phone yet |
 | Game mode (locked pointer) and game controllers | n/a | built 2026-12-25 with scrcpy's own input (`Scrcpy/ScrcpyInput`, `GameModeController`, `UI/GameModeViews`); not tried with a phone yet |
+| Call panel, volume and brightness sliders in PC Mode, mirror and camera choices that stay | ready | built 2026-12-26 (`CallToastController`, `PcModeLevelController`, `Scrcpy/SavedChoices`); not tried with a phone yet |
 | Search bar for every command (Ctrl+K; ⌘K on the Mac) | n/a | built 2026-12-25 (`Helpers/CommandSearch`, `CommandCenter`, `UI/CommandBarView`) |
 | Recent clips, in memory only | ready | built 2026-12-25 as a sheet from Home's Clipboard card in both apps (`Helpers/ClipHistory`, `RecentClips`; Linux `ui/recent_clips.rs`) |
 | Photos page (exists only in the switched-off Linux look) | ready | both apps show the phone's photos as a grid under Files › Photos; no page of its own |

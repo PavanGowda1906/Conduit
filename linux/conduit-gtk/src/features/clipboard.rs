@@ -260,7 +260,7 @@ impl ClipboardSync {
         self.watch_gen.set(gen);
         let (tx, rx) = async_channel::bounded::<WatchMsg>(4);
         let task = self.ctx.hub.runtime().spawn(async move {
-            let baseline = read_payload(&backend).await.map(|p| p.digest());
+            let baseline = read_payload(&backend).await.ok().map(|p| p.digest());
             if tx.send(WatchMsg::Baseline(baseline)).await.is_err() {
                 return;
             }
@@ -273,7 +273,7 @@ impl ClipboardSync {
                 }
             };
             while watch.recv().await.is_some() {
-                if let Some(p) = read_payload(&backend).await {
+                if let Ok(p) = read_payload(&backend).await {
                     if tx.send(WatchMsg::Changed(p)).await.is_err() {
                         return;
                     }
@@ -364,13 +364,13 @@ impl ClipboardSync {
         self.busy.set(true);
         self.changed.notify();
         let (weak, phone) = (Rc::downgrade(self), self.ctx.hub.for_this_phone());
-        self.ctx.hub.spawn(async move { read_payload(&backend).await }, move |p: Option<Payload>| {
+        self.ctx.hub.spawn(async move { read_payload(&backend).await }, move |p: Result<Payload, Unsent>| {
             let Some(this) = weak.upgrade() else { return };
             this.busy.set(false);
             match p {
-                Some(_) if !phone.is_current() => this.set_status(SWITCHED),
-                Some(p) => this.send(p, false),
-                None => this.set_status("Nothing to send (the clipboard is empty or holds a password)"),
+                Ok(_) if !phone.is_current() => this.set_status(SWITCHED),
+                Ok(p) => this.send(p, false),
+                Err(why) => this.set_status(why.words()),
             }
         });
     }
@@ -444,6 +444,11 @@ impl ClipboardSync {
 
     /// Writes `p` to the desktop clipboard, recording it first so it never bounces back.
     pub fn write_local(&self, p: Payload) {
+        self.write_local_then(p, |_| {});
+    }
+
+    /// The same; `done` hears whether it is there now.
+    fn write_local_then(&self, p: Payload, done: impl FnOnce(bool) + 'static) {
         self.guard.borrow_mut().record_write(p.digest());
         self.set_here(Here::Clip(self.clip(Side::Here, p.clone())));
         match self.backend.clone() {
@@ -457,13 +462,11 @@ impl ClipboardSync {
                         }
                     },
                     move |ok: bool| {
-                        if !ok {
-                            write_gdk(&fallback);
-                        }
+                        done(ok || write_gdk(&fallback));
                     },
                 );
             }
-            None => write_gdk(&p),
+            None => done(write_gdk(&p)),
         }
     }
 
@@ -534,7 +537,7 @@ impl ClipboardSync {
             async move {
                 match backend.list_types().await {
                     Ok(t) if conduit_platform::clipboard::is_concealed(&t) => None,
-                    Ok(_) => Some(read_payload(&backend).await),
+                    Ok(_) => Some(read_payload(&backend).await.ok()),
                     Err(_) => Some(None),
                 }
             },
@@ -648,9 +651,10 @@ impl ClipboardSync {
         self.next_clip.set(10);
     }
 
-    /// Copies an image (a screenshot) without sending it back to the phone.
-    pub fn copy_image(&self, mime: &str, bytes: Vec<u8>) {
-        self.write_local(Payload::Image { mime: mime.to_owned(), bytes });
+    /// Copies an image (a screenshot) without sending it back to the phone; `done` hears whether it is on the
+    /// clipboard now.
+    pub fn copy_image_then(&self, mime: &str, bytes: Vec<u8>, done: impl FnOnce(bool) + 'static) {
+        self.write_local_then(Payload::Image { mime: mime.to_owned(), bytes }, done);
     }
 
     /// Copies files for a file manager to paste. Their addresses never go to the phone: some tools offer the list as
@@ -680,17 +684,41 @@ impl ClipboardSync {
     }
 }
 
-/// Reads what to send: text when offered, else an image. `None` when empty, concealed or
-/// unreadable.
-async fn read_payload(backend: &ClipboardBackend) -> Option<Payload> {
+/// Why there is nothing to send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unsent {
+    /// Empty, concealed or unreadable.
+    Nothing,
+    TooLarge,
+}
+
+impl Unsent {
+    fn of(e: &conduit_platform::clipboard::ClipboardError) -> Unsent {
+        match e {
+            conduit_platform::clipboard::ClipboardError::TooLarge { .. } => Unsent::TooLarge,
+            _ => Unsent::Nothing,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Unsent::Nothing => "Nothing to send (the clipboard is empty or holds a password)",
+            Unsent::TooLarge => "Too large for the phone (text up to 256 KB, pictures up to 8 MB)",
+        }
+    }
+}
+
+/// Reads what to send: text when offered, else an image.
+async fn read_payload(backend: &ClipboardBackend) -> Result<Payload, Unsent> {
     match backend.read_text().await {
-        Ok(Some(t)) if !t.is_empty() => return Some(Payload::Text(t)),
+        Ok(Some(t)) if !t.is_empty() => return Ok(Payload::Text(t)),
         Ok(_) => {}
-        Err(_) => return None,
+        Err(e) => return Err(Unsent::of(&e)),
     }
     match backend.read_image().await {
-        Ok(Some((mime, bytes))) => Some(Payload::Image { mime, bytes }),
-        _ => None,
+        Ok(Some((mime, bytes))) => Ok(Payload::Image { mime, bytes }),
+        Ok(None) => Err(Unsent::Nothing),
+        Err(e) => Err(Unsent::of(&e)),
     }
 }
 
@@ -706,22 +734,32 @@ fn kind_of(e: &conduit_platform::clipboard::ClipboardError) -> &'static str {
     }
 }
 
-/// GDK fallback (works while the window has focus on Wayland).
-fn write_gdk(p: &Payload) {
-    let Some(display) = gdk::Display::default() else { return };
+/// GDK fallback. Wayland takes it only from a window that has the keyboard: `false` when none has.
+fn write_gdk(p: &Payload) -> bool {
+    let Some(display) = gdk::Display::default() else { return false };
     match p {
         Payload::Text(t) => display.clipboard().set_text(t),
         Payload::Image { bytes, .. } => {
-            if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from(bytes)) {
-                display.clipboard().set_texture(&tex);
-            }
+            let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from(bytes)) else { return false };
+            display.clipboard().set_texture(&tex);
         }
     }
+    !display.backend().is_wayland() || gtk::Window::list_toplevels().iter().any(|w| w.downcast_ref::<gtk::Window>().is_some_and(|w| w.is_active()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clipboard_over_the_limit_is_not_called_empty() {
+        use conduit_platform::clipboard::ClipboardError as E;
+        assert_eq!(Unsent::of(&E::TooLarge { limit: MAX_TEXT_BYTES }), Unsent::TooLarge);
+        assert_eq!(Unsent::of(&E::Timeout), Unsent::Nothing);
+        assert!(Unsent::TooLarge.words().starts_with("Too large for the phone"));
+        assert_eq!((MAX_TEXT_BYTES / 1024, MAX_IMAGE_BYTES / 1024 / 1024), (256, 8), "as the words say");
+        assert!(conduit_platform::clipboard::MAX_LOCAL_IMAGE_BYTES >= policy::MAX_SCREENSHOT_BYTES as usize, "any screenshot can be copied");
+    }
 
     #[test]
     fn payload_debug_is_redacted() {
