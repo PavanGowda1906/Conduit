@@ -16,6 +16,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -62,13 +64,15 @@ import kotlinx.coroutines.delay
 @Stable
 interface CompanionActions {
     fun toggleService()
-    /** Disconnects and keeps the Mac out until [resumeMac]. */
+    /** Disconnects; the paired computer may come back by itself after ten minutes, or on [resumeMac]. */
     fun disconnectMac()
+    /** Keeps the paired computer out until [resumeMac]. */
+    fun stayDisconnected()
     fun resumeMac()
     fun setWireless(enabled: Boolean)
     /** Phone-side kill switch for Wireless scrcpy: drops every bridge session at once and latches (F-18). */
     fun turnOffWirelessScrcpy()
-    /** Clears the kill switch's latch; the Mac then arms the bridge over USB as before. */
+    /** Clears the kill switch's latch; the computer then arms the bridge over USB as before. */
     fun allowWirelessScrcpy()
     fun scanQr()
     fun startCodePairing()
@@ -76,12 +80,16 @@ interface CompanionActions {
     fun unpair()
     fun copyText(label: String, text: String, sensitive: Boolean)
     fun sendClipboard()
-    /** Opens the system file picker and sends the picked files to the Mac. */
+    /** Opens the system file picker and sends the picked files to the paired computer. */
     fun sendFiles()
     fun setCallAwareness(enabled: Boolean)
     fun openAccess(id: AccessId)
     fun openAppInfo()
     fun openBatterySettings()
+    /** Stops the Find My Phone alarm. */
+    fun stopRinging()
+    /** Ends a wireless camera stream from this phone. */
+    fun stopCamera()
 }
 
 /** A destructive or disruptive action waiting for the user to confirm it. */
@@ -116,7 +124,7 @@ class CompanionFeedback {
 
 val LocalFeedback = staticCompositionLocalOf { CompanionFeedback() }
 
-/** Bottom inset that keeps content clear of the floating pill (matches the Mac's 88pt). */
+/** Bottom inset that keeps content clear of the floating pill. */
 val FloatingNavClearance = 96.dp
 
 @Composable
@@ -130,6 +138,9 @@ fun CompanionApp(
     val p = LocalPixelPalette.current
     val feedback = remember { CompanionFeedback() }
     var selected by rememberSaveable { mutableStateOf(Destination.Home) }
+    // A full-screen route over the tabs ([CompanionRoutes]); null when only the tabs show.
+    var route by rememberSaveable { mutableStateOf<String?>(null) }
+    val openRoute: (String) -> Unit = remember { { r -> route = r } }
     val built = remember { mutableStateListOf(selected) }
     // One scroll position per destination, kept across tab switches.
     val scrolls = remember { Destination.entries.associateWith { ScrollState(0) } }
@@ -147,7 +158,8 @@ fun CompanionApp(
     }
 
     // System back returns to Home before leaving the app.
-    BackHandler(enabled = selected != Destination.Home) { select(Destination.Home) }
+    BackHandler(enabled = selected != Destination.Home && route == null) { select(Destination.Home) }
+    BackHandler(enabled = route != null) { route = null }
 
     CompositionLocalProvider(LocalFeedback provides feedback) {
         // R-81: a plain Box; the window width comes from the configuration, so the whole app is
@@ -189,7 +201,7 @@ fun CompanionApp(
                             verticalArrangement = Arrangement.spacedBy(20.dp),
                         ) {
                             when (dest) {
-                                Destination.Home -> HomeScreen(tabStatus, actions, onOpen = select)
+                                Destination.Home -> HomeScreen(tabStatus, actions, onOpen = select, onRoute = openRoute)
                                 Destination.Connect -> ConnectScreen(tabStatus, actions)
                                 Destination.Access -> AccessScreen(tabStatus, actions)
                                 Destination.Settings -> SettingsScreen(tabStatus, theme, prefs, actions, maxRefreshRate)
@@ -224,6 +236,8 @@ fun CompanionApp(
                     })
                 }
             }
+
+            RouteSheet(route, onClose = { route = null })
 
             feedback.confirm?.let { req ->
                 PixelDialog(req.icon, req.title, req.message, req.action, onDismiss = { feedback.confirm = null })
@@ -296,7 +310,7 @@ private fun HintSnackbar(feedback: CompanionFeedback) {
     }
 }
 
-/** Screen title + supporting line, like the Mac's section headers. */
+/** Screen title + supporting line. */
 @Composable
 fun ScreenHeader(title: String, subtitle: String, trailing: (@Composable () -> Unit)? = null) {
     val p = LocalPixelPalette.current
@@ -310,6 +324,45 @@ fun ScreenHeader(title: String, subtitle: String, trailing: (@Composable () -> U
             Box(Modifier.padding(start = 12.dp)) { trailing() }
         }
     }
+}
+
+/**
+ * Full-screen sheet for a named [route], sliding up over the tabs on the default spatial spring
+ * like a macOS sheet. Back (gesture or the close button) returns to the tabs.
+ */
+@Composable
+private fun BoxScope.RouteSheet(route: String?, onClose: () -> Unit) {
+    val p = LocalPixelPalette.current
+    var last by remember { mutableStateOf(route) }
+    if (route != null) last = route
+    AnimatedVisibility(
+        visible = route != null,
+        modifier = Modifier.zIndex(3f).fillMaxSize(),
+        enter = slideInVertically(PixelMotion.defaultSpatial()) { it / 3 } + fadeIn(PixelMotion.defaultEffects()),
+        exit = slideOutVertically(PixelMotion.defaultSpatial()) { it / 3 } + fadeOut(PixelMotion.fastEffects()),
+    ) {
+        Column(Modifier.fillMaxSize().background(p.surface).statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PixelIconButton("close", "Close", onClick = onClose)
+                Spacer(Modifier.width(12.dp))
+                PixelText(routeTitle(last), PixelType.titleLarge, p.onSurface, maxLines = 1)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (last) {
+                    CompanionRoutes.REMOTE_PC -> com.conduit.companion.remotepc.RemotePcScreen()
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
+
+internal fun routeTitle(route: String?): String = when (route) {
+    CompanionRoutes.REMOTE_PC -> "Control PC"
+    else -> ""
 }
 
 /** Room for the nav pill plus a labelled status pill (R-81). */

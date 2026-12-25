@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Conduit
+Comment=Start Conduit in the background at login
+Exec=conduit --hidden
+Icon=io.conduit.Conduit
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

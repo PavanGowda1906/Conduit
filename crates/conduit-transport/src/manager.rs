@@ -9,6 +9,7 @@ use crate::io::{client_handshake_finish, client_handshake_start, read_encrypted_
 use crate::lanes::{spawn_writer, Lanes};
 use crate::media::MediaQueue;
 use crate::state::{Backoff, ConnectionState, SessionSnapshot};
+use crate::usb_gate::{UsbCable, UsbGate, UsbPolicy};
 use crate::usb_watch::UsbPresence;
 use conduit_protocol::{
     is_allowed_lan_ip, AdbBridgeStatus, ClientHandshake, Frame, FrameKind, HelloInfo,
@@ -67,6 +68,61 @@ fn is_refusal(e: &TransportError) -> bool {
             | TransportError::PhonePaused
             | TransportError::Protocol(ProtocolError::AuthFailed | ProtocolError::PeerPaused | ProtocolError::PeerRejected(_))
     )
+}
+
+/// The phone's user pressed "Disconnect" there. No key was checked, so asking again is no failed login.
+fn is_paused(e: &TransportError) -> bool {
+    matches!(e, TransportError::PhonePaused | TransportError::Protocol(ProtocolError::PeerPaused))
+}
+
+/// The phone answered, but this key is not its key: a phone paired again (or with another
+/// computer), or a different phone altogether. Unlike a paused phone this can depend on the route:
+/// the cable may carry another phone than the one on Wi-Fi, and a remembered address may have
+/// been handed to another device.
+fn is_wrong_key(e: &TransportError) -> bool {
+    matches!(
+        e,
+        TransportError::Protocol(ProtocolError::AuthFailed)
+            | TransportError::Protocol(ProtocolError::PeerRejected(BAD_PROOF))
+    )
+}
+
+const BAD_PROOF: u8 = conduit_protocol::AuthErrorCode::BadProof as u8;
+
+/// Addresses that rejected this key. Each is left alone for a while
+/// ([`TransportConfig::refused_lan_wait_min`], doubling up to
+/// [`TransportConfig::refused_lan_wait_max`]): the phone counts wrong keys per source address and
+/// locks the source out after five of them, which would also lock out the right key later.
+type LanRefusals = Arc<Mutex<HashMap<LanEndpoint, LanRefusal>>>;
+
+struct LanRefusal {
+    at: Instant,
+    /// How long this refusal counts; the next one counts twice as long.
+    wait: Duration,
+    /// `wait`, or less after [`recheck_refused`].
+    recheck_after: Duration,
+}
+
+impl LanRefusal {
+    fn is_over(&self) -> bool {
+        self.at.elapsed() >= self.recheck_after
+    }
+}
+
+/// An address says nothing about which phone is behind it now: after a network change the same
+/// one (a hotspot's gateway) can be this client's phone. The addresses `which` names get one more
+/// try as soon as the shortest wait since their last refusal is over; a new refusal goes on
+/// doubling where it was.
+fn recheck_refused(refused: &LanRefusals, shortest: Duration, which: impl Fn(&LanEndpoint) -> bool) {
+    for (ep, r) in crate::lock(refused).iter_mut() {
+        if which(ep) {
+            r.recheck_after = r.recheck_after.min(shortest);
+        }
+    }
+}
+
+fn wrong_key() -> TransportError {
+    TransportError::Protocol(ProtocolError::PeerRejected(BAD_PROOF))
 }
 
 fn no_phone_on_usb() -> TransportError {
@@ -161,6 +217,8 @@ pub struct TransportHandle {
     session: watch::Receiver<SessionSnapshot>,
     mode: watch::Sender<TransportMode>,
     route_settings: Arc<Mutex<RouteSettings>>,
+    lan_refused: LanRefusals,
+    refused_lan_wait_min: Duration,
     push: broadcast::Sender<Arc<Push>>,
     /// Desired state of the phone screenshot watcher; the feed re-arms it after a reconnect.
     screenshot_enabled: watch::Sender<bool>,
@@ -175,7 +233,10 @@ pub struct TransportHandle {
     /// Latest known phone bridge status: from `sys.hello`, `adb.bridge.state` pushes and
     /// `adb.bridge.*` replies. `None` until a phone that supports the bridge has said hello.
     pub(crate) adb_bridge: Arc<watch::Sender<Option<AdbBridgeStatus>>>,
+    /// The watcher's raw answer (whichever phone it is).
     presence: watch::Receiver<UsbPresence>,
+    /// Whose phone that is, and what may address it.
+    gate: Arc<UsbGate>,
     busy: Arc<AtomicUsize>,
     route_hold: Arc<AtomicBool>,
 }
@@ -226,14 +287,25 @@ impl TransportHandle {
                 (Some(tx), rx)
             }
         };
+        let gate = UsbGate::new(
+            presence.borrow().clone(),
+            config.usb_policy.clone(),
+            config.usb_pinned,
+            config.usb_feature_presence.clone(),
+        );
+        tokio::spawn(UsbGate::follow(Arc::downgrade(&gate), presence.clone()));
         let busy = Arc::new(AtomicUsize::new(0));
         let route_hold = Arc::new(AtomicBool::new(false));
+        let lan_refused = LanRefusals::default();
+        let refused_lan_wait_min = config.refused_lan_wait_min;
         let shared = Shared {
             route_hold: Arc::clone(&route_hold),
             ended_on_usb: AtomicBool::new(false),
             session_tx,
-            presence: presence.clone(),
+            presence: gate.tunnel(),
             _presence_keep: presence_keep,
+            gate: Arc::clone(&gate),
+            lan_refused: Arc::clone(&lan_refused),
             busy: Arc::clone(&busy),
             media: Arc::clone(&media),
             config,
@@ -252,7 +324,7 @@ impl TransportHandle {
                     autosync: clip.autosync.subscribe(),
                     route_aware: true,
                     bridge: Some(clip.bridge_serial.subscribe()),
-                    usb: Some(presence.clone()),
+                    usb: Some(gate.feature()),
                 },
                 watcher,
                 SupervisorConfig::default(),
@@ -263,6 +335,8 @@ impl TransportHandle {
             session: session_rx,
             mode: mode_tx,
             route_settings,
+            lan_refused,
+            refused_lan_wait_min,
             push: push_tx,
             screenshot_enabled: screenshot_tx,
             clip,
@@ -271,9 +345,20 @@ impl TransportHandle {
             rpc_timeout,
             adb_bridge,
             presence,
+            gate,
             busy,
             route_hold,
         }
+    }
+
+    /// Whose phone is on the cable: proven by sessions, never guessed (see `usb_gate`).
+    pub fn subscribe_usb_cable(&self) -> watch::Receiver<UsbCable> {
+        self.gate.cable()
+    }
+
+    /// Replaces what the host knows about USB serials (a phone was paired, unpaired or proven).
+    pub fn set_usb_policy(&self, policy: UsbPolicy) {
+        self.gate.set_policy(policy);
     }
 
     /// Counts up each time a new authenticated session goes live, including an Auto-mode move
@@ -348,8 +433,10 @@ impl TransportHandle {
 
     /// R-06: call after the Mac wakes. A live session must answer a ping within
     /// [`PROBE_TIMEOUT`] or it is treated as lost (the phone dropped it while the Mac slept);
-    /// a reconnect waiting out its backoff retries at once.
+    /// a reconnect waiting out its backoff retries at once. Also call it when the network changed:
+    /// an address that rejected this key may be this phone's now, so it is asked again soon.
     pub fn probe_now(&self) {
+        recheck_refused(&self.lan_refused, self.refused_lan_wait_min, |_| true);
         let _ = self.cmd.send(Command::Probe);
     }
 
@@ -370,16 +457,13 @@ impl TransportHandle {
     /// link-local / ULA / loopback allowlist). Wakes reconnecting/LAN-connect immediately on change.
     pub fn set_lan_endpoints(&self, endpoints: Vec<LanEndpoint>) -> Result<(), TransportError> {
         let normalized = normalize_endpoints(endpoints)?;
-        let changed = {
+        let before = {
             let mut guard = crate::lock(&self.route_settings);
-            if guard.endpoints == normalized {
-                false
-            } else {
-                guard.endpoints = normalized;
-                true
-            }
+            (guard.endpoints != normalized).then(|| std::mem::replace(&mut guard.endpoints, normalized))
         };
-        if changed {
+        if let Some(before) = before {
+            // Listed anew: somebody else may have the address since it was last tried.
+            recheck_refused(&self.lan_refused, self.refused_lan_wait_min, |ep| !before.contains(ep));
             let _ = self.cmd.send(Command::EndpointsChanged);
         }
         Ok(())
@@ -543,8 +627,11 @@ struct Shared {
     route_settings: Arc<Mutex<RouteSettings>>,
     push_tx: broadcast::Sender<Arc<Push>>,
     media: Arc<MediaQueue>,
+    /// The gated presence: `Present` only for a phone that is, or may be, this client's.
     presence: watch::Receiver<UsbPresence>,
     _presence_keep: Option<watch::Sender<UsbPresence>>,
+    gate: Arc<UsbGate>,
+    lan_refused: LanRefusals,
     busy: Arc<AtomicUsize>,
     route_hold: Arc<AtomicBool>,
     /// The last session that ended ran over USB (an unplug fails over without a wait).
@@ -611,6 +698,8 @@ impl Shared {
                 }
             }
             backoff.reset();
+            self.gate.forget_refusal();
+            crate::lock(&self.lan_refused).clear();
 
             // Maintain the tunnel until the user disconnects.
             loop {
@@ -621,7 +710,7 @@ impl Shared {
                 let unplugged = self.ended_on_usb.load(Ordering::SeqCst)
                     && *self.presence.borrow() == UsbPresence::Absent
                     && self.route_snapshot().0 == TransportMode::Auto;
-                match end {
+                let paused = match end {
                     CycleEnd::Interrupted(Interrupt::Shutdown) => {
                         self.end_session(ConnectionState::Disconnected, None);
                         return;
@@ -636,15 +725,21 @@ impl Shared {
                         continue;
                     }
                     CycleEnd::Failed(e) => {
+                        let paused = is_paused(&e);
                         self.end_session(ConnectionState::Reconnecting, Some(e));
+                        paused
                     }
                     // `cycle` keeps upgraded sessions itself; never seen here.
                     CycleEnd::Upgraded { .. } => continue,
-                }
+                };
                 self.set_state(ConnectionState::Reconnecting);
-                let delay = if unplugged { Duration::ZERO } else { backoff.next_delay() };
+                let delay = match (unplugged, paused) {
+                    (true, _) => Duration::ZERO,
+                    (false, true) => self.config.paused_retry,
+                    (false, false) => backoff.next_delay(),
+                };
                 // Plugging the phone in (or pulling it out) ends the wait at once instead of
-                // after up to `backoff_max`.
+                // after up to `backoff_max` (`paused_retry`).
                 let wake = self.presence_change();
                 let wait = async {
                     tokio::select! {
@@ -728,48 +823,6 @@ impl Shared {
         }
     }
 
-    /// Races the LAN candidates and authenticates the first that connects. A winner that fails
-    /// the handshake (another Conduit phone, a reused address, anything else listening on the
-    /// port) is dropped and the rest race again, up to `LAN_HANDSHAKE_TRIES`, so the fastest
-    /// impostor cannot hide the real phone cycle after cycle. An explicit "paused" / "off" is the
-    /// paired phone itself speaking: it ends the cycle at once.
-    async fn lan_session(
-        &self,
-        cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
-        endpoints: &[LanEndpoint],
-    ) -> Result<(TcpStream, SessionCipher, TransportRoute), CycleEnd> {
-        let mut remaining: Vec<LanEndpoint> = endpoints.to_vec();
-        let mut handshake_err: Option<TransportError> = None;
-        for _ in 0..LAN_HANDSHAKE_TRIES {
-            let (mut stream, route) = match self.try_lan(cmd_rx, &remaining).await {
-                Ok(won) => won,
-                // Nothing else connects: the handshake failure explains more than a timeout.
-                Err(CycleEnd::Failed(e)) => return Err(CycleEnd::Failed(handshake_err.unwrap_or(e))),
-                Err(other) => return Err(other),
-            };
-            match self.handshake(cmd_rx, &mut stream).await {
-                Ok(cipher) => return Ok((stream, cipher, route)),
-                Err(CycleEnd::Failed(e)) => {
-                    if matches!(e, TransportError::PhonePaused | TransportError::PhoneOff) {
-                        return Err(CycleEnd::Failed(e));
-                    }
-                    if let TransportRoute::LanTcp { host, port } = route {
-                        remaining.retain(|ep| !(ep.host == host && ep.port == port));
-                    }
-                    // Keep the first refusal (it names the cause), else the first error.
-                    if handshake_err.as_ref().is_none_or(|h| !is_refusal(h) && is_refusal(&e)) {
-                        handshake_err = Some(e);
-                    }
-                    if remaining.is_empty() {
-                        break;
-                    }
-                }
-                Err(other) => return Err(other),
-            }
-        }
-        Err(CycleEnd::Failed(handshake_err.unwrap_or(TransportError::Io(std::io::ErrorKind::AddrNotAvailable))))
-    }
-
     /// Resolves when the USB presence changes (only meaningful in modes that use USB).
     fn presence_change(&self) -> impl Future<Output = ()> + Send + 'static {
         let mut rx = self.presence.clone();
@@ -807,21 +860,25 @@ impl Shared {
         // The watcher knows the phone is not on USB: do not spend adb calls or seconds on it.
         let usb_absent = *self.presence.borrow() == UsbPresence::Absent;
 
-        let (mut stream, route) = match mode {
+        let usb_missing = || if self.gate.is_refused() { wrong_key() } else { no_phone_on_usb() };
+
+        match mode {
             TransportMode::UsbOnly => {
                 if usb_absent {
-                    return Err(CycleEnd::Failed(no_phone_on_usb()));
+                    return Err(CycleEnd::Failed(usb_missing()));
                 }
-                (self.try_usb(cmd_rx).await?, TransportRoute::UsbLoopback)
+                let mut usb = self.try_usb(cmd_rx).await?;
+                let cipher = self.usb_handshake(cmd_rx, &mut usb).await?;
+                self.sessions(cmd_rx, usb, cipher, TransportRoute::UsbLoopback, backoff).await
             }
             TransportMode::Auto => {
-                let mut usb_err = no_phone_on_usb();
+                let mut usb_err = usb_missing();
                 if !usb_absent {
                     match self.try_usb(cmd_rx).await {
-                        Ok(mut usb) => match self.handshake(cmd_rx, &mut usb).await {
+                        Ok(mut usb) => match self.usb_handshake(cmd_rx, &mut usb).await {
                             Ok(cipher) => return self.sessions(cmd_rx, usb, cipher, TransportRoute::UsbLoopback, backoff).await,
                             // A dead forward or a stalled phone over USB: Wi-Fi may still work.
-                            Err(CycleEnd::Failed(e)) if !is_refusal(&e) => usb_err = e,
+                            Err(CycleEnd::Failed(e)) => usb_err = e,
                             Err(other) => return Err(other),
                         },
                         Err(CycleEnd::Failed(e)) => usb_err = e,
@@ -829,12 +886,20 @@ impl Shared {
                     }
                 }
                 let (_, latest_eps) = self.route_snapshot();
-                // The phone said no over USB: Wi-Fi would only reach the same refusal.
-                if latest_eps.is_empty() || is_refusal(&usb_err) {
+                // This phone said no over USB: Wi-Fi would only reach the same refusal. Another
+                // phone (a rejected key says so, or nobody knows whose the cable is) speaks only
+                // for itself: being paused or turned off is answered before any key is checked.
+                let final_no = is_refusal(&usb_err) && !is_wrong_key(&usb_err) && !self.gate.may_be_another_phone();
+                if latest_eps.is_empty() || final_no {
                     return Err(CycleEnd::Failed(usb_err));
                 }
-                let (s, c, r) = self.lan_session(cmd_rx, &latest_eps).await?;
-                return self.sessions(cmd_rx, s, c, r, backoff).await;
+                match self.lan_sessions(cmd_rx, latest_eps, backoff).await {
+                    // Nobody on Wi-Fi either: the refusal is what the user can act on.
+                    Err(CycleEnd::Failed(e)) if is_refusal(&usb_err) && !is_refusal(&e) => {
+                        Err(CycleEnd::Failed(usb_err))
+                    }
+                    other => other,
+                }
             }
             TransportMode::WifiOnly => {
                 if initial_eps.is_empty() {
@@ -842,13 +907,91 @@ impl Shared {
                         std::io::ErrorKind::AddrNotAvailable,
                     )));
                 }
-                let (s, c, r) = self.lan_session(cmd_rx, &initial_eps).await?;
-                return self.sessions(cmd_rx, s, c, r, backoff).await;
+                self.lan_sessions(cmd_rx, initial_eps, backoff).await
             }
-        };
+        }
+    }
 
-        let cipher = self.handshake(cmd_rx, &mut stream).await?;
-        self.sessions(cmd_rx, stream, cipher, route, backoff).await
+    /// The handshake over the cable; a rejected key closes the cable to this client until it is
+    /// plugged in again.
+    async fn usb_handshake(
+        &self,
+        cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
+        stream: &mut TcpStream,
+    ) -> Result<SessionCipher, CycleEnd> {
+        let r = self.handshake(cmd_rx, stream).await;
+        if matches!(&r, Err(CycleEnd::Failed(e)) if is_wrong_key(e)) {
+            self.gate.key_refused();
+        }
+        r
+    }
+
+    /// Dials the LAN endpoints and runs the session. The first address to answer may belong to
+    /// another device (a reassigned address, another phone's hotspot, anything else listening on
+    /// the port): the remaining addresses still get their turn, so the fastest impostor cannot
+    /// hide the real phone. One that rejects the key is also left alone for a while. "Paused" and
+    /// "off" are the phone itself speaking and end the cycle at once.
+    async fn lan_sessions(
+        &self,
+        cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
+        mut endpoints: Vec<LanEndpoint>,
+        backoff: &mut Backoff,
+    ) -> Result<Infallible, CycleEnd> {
+        let mut failed = {
+            let known = crate::lock(&self.lan_refused);
+            let before = endpoints.len();
+            endpoints.retain(|ep| known.get(ep).is_none_or(LanRefusal::is_over));
+            (endpoints.len() < before).then(wrong_key)
+        };
+        let mut broken_handshakes = 0;
+        loop {
+            if endpoints.is_empty() || broken_handshakes >= LAN_HANDSHAKE_TRIES {
+                if let Some(e) = failed {
+                    return Err(CycleEnd::Failed(e));
+                }
+            }
+            let (mut stream, route) = match (self.try_lan(cmd_rx, &endpoints).await, &failed) {
+                (Ok(v), _) => v,
+                // Unreachable addresses explain less than the one that answered.
+                (Err(CycleEnd::Failed(_)), Some(first)) => return Err(CycleEnd::Failed(first.clone())),
+                (Err(e), _) => return Err(e),
+            };
+            let e = match self.handshake(cmd_rx, &mut stream).await {
+                Ok(cipher) => {
+                    if let TransportRoute::LanTcp { host, port } = &route {
+                        crate::lock(&self.lan_refused).remove(&LanEndpoint { host: *host, port: *port });
+                    }
+                    return self.sessions(cmd_rx, stream, cipher, route, backoff).await;
+                }
+                Err(CycleEnd::Failed(e)) => e,
+                Err(other) => return Err(other),
+            };
+            if is_paused(&e) || matches!(e, TransportError::PhoneOff) {
+                return Err(CycleEnd::Failed(e));
+            }
+            let wrong = is_wrong_key(&e);
+            if let TransportRoute::LanTcp { host, port } = route {
+                let ep = LanEndpoint { host, port };
+                endpoints.retain(|other| *other != ep);
+                if wrong {
+                    self.leave_alone(ep);
+                }
+            }
+            if !wrong {
+                broken_handshakes += 1;
+            }
+            // A refusal names the cause; otherwise the first error counts.
+            if failed.as_ref().is_none_or(|f| !is_refusal(f) && is_refusal(&e)) {
+                failed = Some(e);
+            }
+        }
+    }
+
+    fn leave_alone(&self, ep: LanEndpoint) {
+        let mut known = crate::lock(&self.lan_refused);
+        let cfg = &self.config;
+        let wait = known.get(&ep).map_or(cfg.refused_lan_wait_min, |r| (r.wait * 2).min(cfg.refused_lan_wait_max));
+        known.insert(ep, LanRefusal { at: Instant::now(), wait, recheck_after: wait });
     }
 
     /// Runs the session, and the USB session it may be upgraded to, until one really ends.
@@ -984,6 +1127,8 @@ impl Shared {
 
         let on_lan = matches!(route, TransportRoute::LanTcp { .. });
         let on_usb = route == TransportRoute::UsbLoopback;
+        // The key was accepted over the cable: that phone is this client's.
+        self.gate.set_session_on_usb(on_usb);
         // One step: whoever wakes on `Active` sees this session's route and number with it.
         self.publish(|s| {
             s.route = Some(route);
@@ -1152,7 +1297,11 @@ impl Shared {
                                 Ok(())
                             }
                             Err(_) if reader_done => Err(CycleEnd::Failed(TransportError::Closed)),
-                            Err(_) => {
+                            Err(e) => {
+                                // Another phone is on the cable: stop asking it.
+                                if is_wrong_key(&e) {
+                                    self.gate.key_refused();
+                                }
                                 next_upgrade = Instant::now() + upgrade_retry;
                                 upgrade_retry = (upgrade_retry * 2).min(cfg.upgrade_retry_max);
                                 Ok(())
@@ -1273,6 +1422,7 @@ impl Shared {
                 _ => {}
             }
         }
+        self.gate.set_session_on_usb(false);
         // Dropping the lanes and the writer task closes the write half (a FIN, as before).
         drop(lanes);
         self.media.reset();
@@ -1412,11 +1562,12 @@ fn upgrade_mode_allows_usb(mode: TransportMode) -> bool {
 /// but a stale address (an old USB-tether IP, a previous network) never holds up a reachable one.
 const LAN_DIAL_STAGGER: Duration = Duration::from_millis(250);
 
-/// Dials every endpoint, starting one every [`LAN_DIAL_STAGGER`] in preference order, and returns
-/// the first that connects. The others are dropped (closing their sockets).
-/// Handshake attempts per cycle across LAN candidates (`lan_session`).
+/// Handshakes per cycle that may break off (not a wrong key) across the LAN candidates
+/// (`lan_sessions`).
 const LAN_HANDSHAKE_TRIES: usize = 3;
 
+/// Dials every endpoint, starting one every [`LAN_DIAL_STAGGER`] in preference order, and returns
+/// the first that connects. The others are dropped (closing their sockets).
 async fn race_lan(
     endpoints: Vec<LanEndpoint>,
     timeout: Duration,

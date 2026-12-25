@@ -4,7 +4,7 @@ package com.conduit.companion
 enum class OngoingText { Ringing, Camera, Paused, BindFailing, Wireless, Usb }
 
 /** Actions on the ongoing notification, in display order (Android shows at most three). */
-enum class OngoingAction { StopRinging, StopCamera, SendClipboard }
+enum class OngoingAction { StopRinging, StopCamera, Reconnect, SendClipboard }
 
 data class OngoingNotificationContent(val ringingTitle: Boolean, val text: OngoingText, val actions: List<OngoingAction>)
 
@@ -33,7 +33,8 @@ object OngoingNotificationModel {
         val actions = buildList {
             if (ringing) add(OngoingAction.StopRinging)
             if (cameraActive) add(OngoingAction.StopCamera)
-            add(OngoingAction.SendClipboard)
+            // Nothing can be sent while the computer is kept out.
+            add(if (paused) OngoingAction.Reconnect else OngoingAction.SendClipboard)
         }
         return OngoingNotificationContent(ringingTitle = ringing, text = text, actions = actions)
     }

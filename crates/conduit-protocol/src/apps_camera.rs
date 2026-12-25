@@ -93,7 +93,13 @@ pub struct AppEntry {
     pub version_name: String,
     pub is_system: bool,
     pub last_update_ms: i64,
+    /// Android's `ApplicationInfo.category` (0 is a game). `None` when the app names none, or the
+    /// companion is older than this field.
+    pub category: Option<u8>,
 }
+
+/// Tag of the categories behind the list: a `u16` count, then a byte per app, its category plus one.
+const EXT_CATEGORIES: u8 = 1;
 
 impl AppEntry {
     fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), ProtocolError> {
@@ -115,6 +121,7 @@ impl AppEntry {
             version_name: r.string(MAX_VERSION_NAME_LEN)?,
             is_system: r.bool()?,
             last_update_ms: r.i64()?,
+            category: None,
         })
     }
 }
@@ -141,6 +148,12 @@ pub fn decode_app_list(buf: &[u8]) -> Result<Vec<AppEntry>, ProtocolError> {
     let mut apps = Vec::with_capacity(n);
     for _ in 0..n {
         apps.push(AppEntry::decode_from(&mut r)?);
+    }
+    // Older companions end here; a newer one may append something unknown.
+    if matches!(r.u8(), Ok(EXT_CATEGORIES)) && r.u16().is_ok_and(|c| usize::from(c) == n) {
+        for a in &mut apps {
+            a.category = r.u8().ok().and_then(|c| c.checked_sub(1));
+        }
     }
     r.finish_lenient();
     Ok(apps)
@@ -407,6 +420,7 @@ mod tests {
                 version_name: "14.0".into(),
                 is_system: true,
                 last_update_ms: 1_230_768_000_000,
+                category: None,
             },
             AppEntry {
                 package: "com.meteo.app".into(),
@@ -414,6 +428,7 @@ mod tests {
                 version_name: "2.3.1-beta".into(),
                 is_system: false,
                 last_update_ms: 1_700_000_000_123,
+                category: None,
             },
         ]
     }
@@ -442,6 +457,21 @@ mod tests {
         bad[0].package = "com.evil;rm -rf".into();
         assert!(encode_app_list(&bad).is_err());
         assert_eq!(decode_app_list(&[0, 0]).unwrap(), vec![]);
+    }
+
+    /// The bytes Android's `AppsCameraCodec.encodeAppList` appends.
+    #[test]
+    fn app_categories_behind_the_list() {
+        let list = encode_app_list(&sample_apps()).unwrap();
+        let with = |tail: &[u8]| {
+            let apps = decode_app_list(&[&list[..], tail].concat()).unwrap();
+            apps.iter().map(|a| a.category).collect::<Vec<_>>()
+        };
+        assert_eq!(with(&[1, 2, 0, 1, 0]), [Some(0), None], "a game and one without");
+        assert_eq!(with(&[1, 2, 0, 8, 255]), [Some(7), Some(254)]);
+        assert_eq!(with(&[1, 3, 0, 1, 1, 1]), [None, None], "not this list's");
+        assert_eq!(with(&[2, 2, 0, 1, 1]), [None, None], "unknown extension");
+        assert_eq!(with(&[1, 2, 0, 1]), [Some(0), None], "cut off");
     }
 
     #[test]

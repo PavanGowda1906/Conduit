@@ -1,0 +1,403 @@
+//! What to mirror and how, and the server parameters for it. Pure.
+
+use std::time::Duration;
+
+use conduit_adb::Serial;
+use conduit_scrcpy::config::route::{BRIDGE_MAX_BIT_RATE, MIRROR_BRIDGE_MAX_SIZE};
+use conduit_scrcpy::config::{ImePolicy, Preset, RotationLock};
+use conduit_scrcpy::{names, DesktopOptions, MirrorOptions};
+
+use crate::demux::{AudioCodec, VideoCodec};
+use crate::error::MirrorError;
+
+const BIT_RATE: std::ops::RangeInclusive<u32> = 100_000..=200_000_000;
+const FPS: std::ops::RangeInclusive<u32> = 1..=120;
+const MAX_SIZE: std::ops::RangeInclusive<u32> = 64..=8192;
+const DISPLAY_SIDE: std::ops::RangeInclusive<u32> = 320..=7680;
+const DPI: std::ops::RangeInclusive<u32> = 72..=640;
+
+/// The picture's source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VideoSource {
+    /// The phone's own screen.
+    MainDisplay { rotation: RotationLock },
+    /// A new virtual display that exists as long as the session (PC Mode, app windows).
+    NewDisplay(NewDisplay),
+}
+
+/// A virtual display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewDisplay {
+    /// `None` takes the phone's size, or 1280x960 for a flexible display.
+    pub size: Option<(u32, u32)>,
+    /// `None` takes the phone's density scaled to the size, or 160 for a flexible display.
+    pub dpi: Option<u32>,
+    /// The display can be resized while it runs with [`crate::MirrorControl::resize_display`].
+    pub flexible: bool,
+    /// Android's own system bars and home screen on the display.
+    pub system_decorations: bool,
+    /// Close the display's apps with it; `false` moves them to the phone's screen.
+    pub destroy_content: bool,
+    /// Where the on-screen keyboard shows. `None` keeps Android's default (the phone's screen).
+    pub ime: Option<ImePolicy>,
+    /// Package to open once the display exists.
+    pub start_app: Option<String>,
+}
+
+impl Default for NewDisplay {
+    fn default() -> NewDisplay {
+        NewDisplay {
+            size: None,
+            dpi: None,
+            flexible: false,
+            system_decorations: true,
+            destroy_content: true,
+            ime: None,
+            start_app: None,
+        }
+    }
+}
+
+/// Sound from the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AudioChoice {
+    Off,
+    /// Uncompressed over the cable (1.5 Mbit/s, least delay), Opus over Wi-Fi.
+    #[default]
+    Auto,
+    Codec(AudioCodec),
+}
+
+/// Everything about one session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionOptions {
+    pub source: VideoSource,
+    /// Longest side of the picture in pixels; `None` keeps the display's size.
+    pub max_size: Option<u32>,
+    /// 1 to 120. The phone sends fewer frames when less changes.
+    pub max_fps: Option<u32>,
+    /// Bits per second.
+    pub video_bit_rate: Option<u32>,
+    pub video_codec: VideoCodec,
+    pub audio: AudioChoice,
+    /// Keep the sound on the phone's speaker too. Needs Android 13.
+    pub audio_on_phone_too: bool,
+    /// Keep the phone awake while it is plugged in. The old setting comes back when the session ends.
+    pub stay_awake: bool,
+    /// Count as user activity, so the display doesn't dim or lock.
+    pub keep_active: bool,
+    /// Turn the phone's panel off right after connecting; it keeps running. Restored at the end.
+    pub screen_off: bool,
+    /// Wake the phone if its screen is off when the session starts.
+    pub power_on: bool,
+    /// Report every change of the phone's clipboard to [`crate::MirrorSink::clipboard`].
+    pub clipboard_sync: bool,
+    /// Send the mouse as a true one through Conduit's helper on the phone ([`crate::true_mouse`]).
+    pub true_mouse: bool,
+    /// Longest wait from the start until the phone's picture stream is connected.
+    pub connect_timeout: Duration,
+}
+
+impl Default for SessionOptions {
+    fn default() -> SessionOptions {
+        SessionOptions {
+            source: VideoSource::MainDisplay { rotation: RotationLock::Unlocked },
+            max_size: None,
+            max_fps: Some(60),
+            video_bit_rate: Some(8_000_000),
+            video_codec: VideoCodec::H264,
+            audio: AudioChoice::Auto,
+            audio_on_phone_too: false,
+            stay_awake: false,
+            keep_active: false,
+            screen_off: false,
+            power_on: true,
+            clipboard_sync: true,
+            true_mouse: false,
+            connect_timeout: Duration::from_secs(15),
+        }
+    }
+}
+
+fn codec(c: conduit_scrcpy::config::VideoCodec) -> VideoCodec {
+    match c {
+        conduit_scrcpy::config::VideoCodec::H264 => VideoCodec::H264,
+        conduit_scrcpy::config::VideoCodec::H265 => VideoCodec::H265,
+    }
+}
+
+impl SessionOptions {
+    /// Mirror with the user's saved options. Window and recording options don't apply here.
+    pub fn mirror(o: &MirrorOptions) -> SessionOptions {
+        SessionOptions {
+            source: if o.flex_display {
+                VideoSource::NewDisplay(NewDisplay { flexible: true, ..NewDisplay::default() })
+            } else {
+                VideoSource::MainDisplay { rotation: o.rotation_lock }
+            },
+            max_size: o.max_size,
+            max_fps: o.max_fps,
+            video_bit_rate: o.bit_rate,
+            video_codec: codec(o.codec),
+            audio: if o.audio_enabled { AudioChoice::Auto } else { AudioChoice::Off },
+            stay_awake: o.stay_awake,
+            screen_off: o.screen_off,
+            ..SessionOptions::default()
+        }
+    }
+
+    /// PC Mode with the plan and settings the scrcpy window would get. `flexible` lets the display follow the
+    /// window's size.
+    pub fn desktop(o: &DesktopOptions, flexible: bool) -> SessionOptions {
+        SessionOptions {
+            source: VideoSource::NewDisplay(NewDisplay {
+                size: Some((o.width, o.height)),
+                dpi: Some(o.dpi),
+                flexible,
+                system_decorations: o.system_decorations,
+                destroy_content: !o.move_apps_to_phone_on_close,
+                ime: o.ime_policy,
+                start_app: o.start_app.clone(),
+            }),
+            max_fps: o.max_fps,
+            video_bit_rate: o.bit_rate,
+            video_codec: o.codec.map_or(VideoCodec::H264, codec),
+            audio: if o.audio_enabled { AudioChoice::Auto } else { AudioChoice::Off },
+            keep_active: true,
+            ..SessionOptions::default()
+        }
+    }
+
+    /// The limits Conduit puts on every stream over its Wi-Fi bridge: at most 8 Mbit/s, and at most 1600 px
+    /// for the phone's screen (a virtual display keeps its size). Unchanged for a USB serial.
+    pub fn tuned_for(mut self, serial: &Serial) -> SessionOptions {
+        if !serial.is_bridge() {
+            return self;
+        }
+        let main = matches!(self.source, VideoSource::MainDisplay { .. });
+        let balanced = SessionOptions::mirror(&MirrorOptions::preset(Preset::Balanced));
+        let quality = |o: &SessionOptions| (o.max_size, o.max_fps, o.video_bit_rate, o.video_codec);
+        if main && quality(&self) == quality(&SessionOptions::mirror(&MirrorOptions::preset(Preset::Game))) {
+            // Twice the pictures would halve what each one gets of the bridge's bit rate.
+            self.max_fps = Some(60);
+        }
+        if main && quality(&self) == quality(&balanced) {
+            let wifi = SessionOptions::mirror(&MirrorOptions::preset(Preset::Wifi));
+            (self.max_size, self.max_fps, self.video_bit_rate, self.video_codec) = quality(&wifi);
+        }
+        self.video_bit_rate = Some(self.video_bit_rate.unwrap_or(BRIDGE_MAX_BIT_RATE).min(BRIDGE_MAX_BIT_RATE));
+        if main {
+            self.max_size = Some(self.max_size.unwrap_or(MIRROR_BRIDGE_MAX_SIZE).min(MIRROR_BRIDGE_MAX_SIZE));
+        }
+        self
+    }
+
+    pub(crate) fn is_flexible(&self) -> bool {
+        matches!(&self.source, VideoSource::NewDisplay(d) if d.flexible)
+    }
+
+    pub(crate) fn has_audio(&self) -> bool {
+        self.audio != AudioChoice::Off
+    }
+
+    /// Parameters after the version and `scid`. Names and values are the ones `Options.java` parses; only
+    /// what differs from the server's default is sent.
+    pub(crate) fn server_params(&self, serial: &Serial) -> Result<Vec<String>, MirrorError> {
+        let in_range = |v: Option<u32>, range: std::ops::RangeInclusive<u32>, name| match v {
+            Some(v) if !range.contains(&v) => Err(MirrorError::InvalidOption(name)),
+            v => Ok(v),
+        };
+        let mut p = vec!["tunnel_forward=true".to_owned(), "log_level=info".to_owned()];
+        if let Some(v) = in_range(self.max_size, MAX_SIZE, "picture size")? {
+            p.push(format!("max_size={v}"));
+        }
+        if let Some(v) = in_range(self.max_fps, FPS, "frame rate")? {
+            p.push(format!("max_fps={v}"));
+        }
+        if let Some(v) = in_range(self.video_bit_rate, BIT_RATE, "bit rate")? {
+            p.push(format!("video_bit_rate={v}"));
+        }
+        if self.video_codec == VideoCodec::H265 {
+            p.push("video_codec=h265".into());
+        }
+        match (self.audio, serial.is_bridge()) {
+            (AudioChoice::Off, _) => p.push("audio=false".into()),
+            (AudioChoice::Codec(AudioCodec::RawS16Le), _) | (AudioChoice::Auto, false) => {
+                p.push("audio_codec=raw".into());
+            }
+            // Opus is the server's default.
+            (AudioChoice::Codec(AudioCodec::Opus), _) | (AudioChoice::Auto, true) => {}
+        }
+        if self.has_audio() && self.audio_on_phone_too {
+            p.push("audio_source=playback".into());
+            p.push("audio_dup=true".into());
+        }
+        if self.stay_awake {
+            p.push("stay_awake=true".into());
+        }
+        if self.keep_active {
+            p.push("keep_active=true".into());
+        }
+        if !self.power_on {
+            p.push("power_on=false".into());
+        }
+        if !self.clipboard_sync {
+            p.push("clipboard_autosync=false".into());
+        }
+        match &self.source {
+            VideoSource::MainDisplay { rotation } => match rotation {
+                RotationLock::Unlocked => {}
+                RotationLock::Initial => p.push("capture_orientation=@".into()),
+                RotationLock::Locked(deg @ (0 | 90 | 180 | 270)) => p.push(format!("capture_orientation=@{deg}")),
+                RotationLock::Locked(_) => return Err(MirrorError::InvalidOption("rotation")),
+            },
+            VideoSource::NewDisplay(d) => d.push_params(&mut p)?,
+        }
+        Ok(p)
+    }
+}
+
+impl NewDisplay {
+    fn push_params(&self, p: &mut Vec<String>) -> Result<(), MirrorError> {
+        if let Some((w, h)) = self.size {
+            if !DISPLAY_SIDE.contains(&w) || !DISPLAY_SIDE.contains(&h) {
+                return Err(MirrorError::InvalidOption("display size"));
+            }
+        }
+        if self.dpi.is_some_and(|d| !DPI.contains(&d)) {
+            return Err(MirrorError::InvalidOption("display density"));
+        }
+        if self.start_app.as_deref().is_some_and(|a| !names::is_valid_package(a)) {
+            return Err(MirrorError::InvalidOption("package name"));
+        }
+        let size = self.size.map(|(w, h)| format!("{w}x{h}")).unwrap_or_default();
+        let dpi = self.dpi.map(|d| format!("/{d}")).unwrap_or_default();
+        p.push(format!("new_display={size}{dpi}"));
+        if self.flexible {
+            p.push("flex_display=true".into());
+        }
+        if !self.system_decorations {
+            p.push("vd_system_decorations=false".into());
+        }
+        if !self.destroy_content {
+            p.push("vd_destroy_content=false".into());
+        }
+        if let Some(ime) = self.ime {
+            p.push(format!("display_ime_policy={}", ime.as_str()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usb() -> Serial {
+        Serial::parse("10AD0B1C2D").unwrap()
+    }
+
+    fn bridge() -> Serial {
+        Serial::bridge(51234).unwrap()
+    }
+
+    #[test]
+    fn default_mirror_on_the_cable() {
+        assert_eq!(
+            SessionOptions::default().server_params(&usb()).unwrap(),
+            ["tunnel_forward=true", "log_level=info", "max_fps=60", "video_bit_rate=8000000", "audio_codec=raw"]
+        );
+    }
+
+    #[test]
+    fn saved_mirror_options() {
+        let o = MirrorOptions {
+            audio_enabled: false,
+            stay_awake: true,
+            screen_off: true,
+            rotation_lock: RotationLock::Locked(90),
+            ..MirrorOptions::preset(Preset::Max)
+        };
+        let s = SessionOptions::mirror(&o);
+        assert!(s.screen_off);
+        assert_eq!(
+            s.server_params(&usb()).unwrap()[2..],
+            [
+                "max_fps=120",
+                "video_bit_rate=32000000",
+                "video_codec=h265",
+                "audio=false",
+                "stay_awake=true",
+                "capture_orientation=@90"
+            ]
+        );
+    }
+
+    #[test]
+    fn pc_mode_matches_the_window_version() {
+        // What scrcpy_ui/pcmode.rs asks for today.
+        let o = DesktopOptions {
+            width: 2560,
+            height: 1440,
+            dpi: 213,
+            codec: Some(conduit_scrcpy::config::VideoCodec::H264),
+            bit_rate: Some(16_000_000),
+            max_fps: Some(60),
+            ime_policy: Some(ImePolicy::Local),
+            move_apps_to_phone_on_close: true,
+            system_decorations: false,
+            ..DesktopOptions::default()
+        };
+        assert_eq!(
+            SessionOptions::desktop(&o, true).server_params(&usb()).unwrap(),
+            [
+                "tunnel_forward=true",
+                "log_level=info",
+                "max_fps=60",
+                "video_bit_rate=16000000",
+                "audio_codec=raw",
+                "keep_active=true",
+                "new_display=2560x1440/213",
+                "flex_display=true",
+                "vd_system_decorations=false",
+                "vd_destroy_content=false",
+                "display_ime_policy=local"
+            ]
+        );
+        assert!(!SessionOptions::desktop(&o, false).server_params(&usb()).unwrap().iter().any(|p| p.contains("flex")));
+    }
+
+    #[test]
+    fn bridge_limits() {
+        let params = |o: SessionOptions| o.tuned_for(&bridge()).server_params(&bridge()).unwrap();
+        let sharp = params(SessionOptions::mirror(&MirrorOptions::preset(Preset::Sharp)));
+        assert!(sharp.contains(&"max_size=1600".to_owned()) && sharp.contains(&"video_bit_rate=8000000".to_owned()));
+        assert!(!sharp.iter().any(|p| p.starts_with("audio")), "Opus is the default");
+        let balanced = params(SessionOptions::mirror(&MirrorOptions::preset(Preset::Balanced)));
+        assert!(balanced.contains(&"video_bit_rate=6000000".to_owned()));
+        let game = params(SessionOptions::mirror(&MirrorOptions::preset(Preset::Game)));
+        assert!(game.contains(&"max_size=1280".to_owned()) && game.contains(&"max_fps=60".to_owned()));
+        let desktop = params(SessionOptions::desktop(&DesktopOptions::default(), false));
+        assert!(!desktop.iter().any(|p| p.starts_with("max_size")));
+        let same = SessionOptions::mirror(&MirrorOptions::preset(Preset::Sharp));
+        assert_eq!(same.clone().tuned_for(&usb()), same);
+    }
+
+    #[test]
+    fn bad_values_never_reach_the_phone() {
+        let base = SessionOptions::default;
+        let display = |d: NewDisplay| SessionOptions { source: VideoSource::NewDisplay(d), ..base() };
+        for o in [
+            SessionOptions { max_fps: Some(0), ..base() },
+            SessionOptions { max_fps: Some(121), ..base() },
+            SessionOptions { max_size: Some(10), ..base() },
+            SessionOptions { video_bit_rate: Some(1), ..base() },
+            SessionOptions { source: VideoSource::MainDisplay { rotation: RotationLock::Locked(45) }, ..base() },
+            display(NewDisplay { size: Some((10, 10)), ..NewDisplay::default() }),
+            display(NewDisplay { dpi: Some(1), ..NewDisplay::default() }),
+            display(NewDisplay { start_app: Some("x; reboot".into()), ..NewDisplay::default() }),
+        ] {
+            assert!(matches!(o.server_params(&usb()), Err(MirrorError::InvalidOption(_))), "{o:?}");
+        }
+    }
+}

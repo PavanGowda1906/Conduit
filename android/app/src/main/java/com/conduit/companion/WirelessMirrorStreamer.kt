@@ -23,6 +23,11 @@ import android.view.Display
  *     (status-bar stop chip, screen lock, another capture) releases everything and tells the
  *     Mac the phone ended the stream.
  * Rotation and single-app capture resizes swap in a new encoder without a new consent.
+ *
+ * A connection that drops (USB unplugged, Wi-Fi changed) does not end the consent at once:
+ * [suspendForReconnect] stops all capture (no surface, no encoder) but keeps the projection for
+ * [RESUME_WINDOW_MS], and a [start] in that time goes on with it. The token itself is still used
+ * once. The system's capture chip stays up meanwhile and its Stop button ends everything.
  */
 class WirelessMirrorStreamer(
     context: Context,
@@ -43,7 +48,9 @@ class WirelessMirrorStreamer(
     @Volatile
     private var callbacks: StreamCallbacks? = null
     private var config: MirrorConfig? = null
+    @Volatile
     private var awaitingConsent = false
+    @Volatile
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     @Volatile
@@ -54,17 +61,76 @@ class WirelessMirrorStreamer(
     private var generation = 0
     private var promoted = false
 
+    /** What the encoder runs at: the computer's request, or less while the link is behind. */
+    private var bitrate = 0
+
+    /** Size of the captured content (the screen, or the one app the user chose to share). */
+    private var content: EncoderSettings.Size? = null
+
+    /** A live projection waits for the computer to come back ([suspendForReconnect]). */
+    @Volatile
+    private var suspended = false
+    private val suspendExpired = Runnable { if (suspended) teardown() }
+
     override fun start(config: MirrorConfig, callbacks: StreamCallbacks): MediaPhase {
+        val resuming = suspended
         handler.post {
+            if (resume(config, callbacks)) return@post
             teardown()
             this.callbacks = callbacks
             this.config = config
+            bitrate = config.bitrateBps
             awaitingConsent = true
+            // The reply said "starting"; the consent ran out between then and now.
+            if (resuming) callbacks.phase(MediaPhase.AwaitingConsent)
             val shown = requestConsent(callbacks.streamId)
             consentWait.begin(shown) { if (awaitingConsent) finish(StopReason.ConsentDenied) }
                 ?.let { reason -> finish(reason) }
         }
-        return MediaPhase.AwaitingConsent
+        return if (resuming) MediaPhase.Starting else MediaPhase.AwaitingConsent
+    }
+
+    /** Mirror thread: goes on with the suspended projection; false when there is none. */
+    private fun resume(config: MirrorConfig, callbacks: StreamCallbacks): Boolean {
+        val vd = display
+        if (!suspended || projection == null || vd == null) return false
+        suspended = false
+        handler.removeCallbacks(suspendExpired)
+        this.callbacks = callbacks
+        this.config = config
+        bitrate = config.bitrateBps
+        val enc = newEncoder(content ?: screenSize(), config) ?: return true // finish() reported it
+        encoder = enc
+        vd.resize(enc.size.width, enc.size.height, densityDpi)
+        vd.surface = enc.inputSurface
+        callbacks.phase(MediaPhase.Streaming)
+        return true
+    }
+
+    override fun suspendForReconnect(streamId: Int) {
+        // Set here as well as below, so a start() right behind this call already knows.
+        if (isCurrent(streamId)) suspended = projection != null && !awaitingConsent
+        handler.post {
+            if (!isCurrent(streamId)) return@post
+            val vd = display
+            if (projection == null || vd == null || awaitingConsent) {
+                stopNow()
+                return@post
+            }
+            suspended = true
+            generation++
+            callbacks = null
+            config = null
+            vd.surface = null
+            encoder?.release()
+            encoder = null
+            handler.removeCallbacks(suspendExpired)
+            handler.postDelayed(suspendExpired, RESUME_WINDOW_MS)
+        }
+    }
+
+    override fun forgetSuspended() {
+        handler.post { if (suspended) teardown() }
     }
 
     /**
@@ -130,6 +196,7 @@ class WirelessMirrorStreamer(
 
     private fun startCapture(mp: MediaProjection, screen: EncoderSettings.Size): Boolean {
         val cfg = config ?: return false
+        content = screen
         val enc = newEncoder(screen, cfg) ?: return false
         encoder = enc
         display = try {
@@ -153,10 +220,10 @@ class WirelessMirrorStreamer(
         val gen = ++generation
         return try {
             H264SurfaceEncoder.create(
-                EncoderSettings.fit(screen, cfg.maxEdge), cfg.fps, cfg.bitrateBps,
-                sink = { flags, pts, data ->
-                    val e = encoder
-                    if (gen == generation && e != null) callbacks?.frame(flags, pts, e.size.width, e.size.height, 0, data)
+                EncoderSettings.fit(screen, cfg.maxEdge), cfg.fps, bitrate,
+                // The size comes with the frame: during a rotation `encoder` is still the old one.
+                sink = { flags, pts, size, data ->
+                    if (gen == generation) callbacks?.frame(flags, pts, size.width, size.height, 0, data)
                 },
                 onError = { handler.post { if (gen == generation) finish(StopReason.EncoderFailed) } },
             )
@@ -168,10 +235,11 @@ class WirelessMirrorStreamer(
 
     /** Swaps the encoder when the captured content changes shape (rotation, single-app resize). */
     private fun resize(screen: EncoderSettings.Size) {
+        if (screen.width <= 0 || screen.height <= 0) return
+        content = screen
         val vd = display ?: return
         val cfg = config ?: return
         val old = encoder ?: return
-        if (screen.width <= 0 || screen.height <= 0) return
         val target = EncoderSettings.fit(screen, cfg.maxEdge)
         if (target == old.size) return
         val next = newEncoder(screen, cfg) ?: return
@@ -203,27 +271,40 @@ class WirelessMirrorStreamer(
         handler.post { encoder?.requestKeyframe() }
     }
 
-    override fun stop() {
+    override fun setBitrate(bps: Int) {
         handler.post {
-            if (awaitingConsent) clearConsentPrompt()
-            teardown()
-            callbacks = null
-            config = null
+            if (callbacks == null || bps == bitrate) return@post
+            bitrate = bps
+            encoder?.setBitrate(bps)
         }
     }
 
-    private fun finish(reason: StopReason) {
-        val cb = callbacks
+    override fun stop(streamId: Int) {
+        handler.post { if (isCurrent(streamId)) stopNow() }
+    }
+
+    /** A late stop or suspend for a replaced stream must not touch its successor. */
+    private fun isCurrent(streamId: Int): Boolean = callbacks?.streamId == streamId
+
+    private fun stopNow() {
         if (awaitingConsent) clearConsentPrompt()
         teardown()
         callbacks = null
         config = null
+    }
+
+    private fun finish(reason: StopReason) {
+        val cb = callbacks
+        stopNow()
         cb?.phase(MediaPhase.Stopped, reason)
     }
 
     private fun teardown() {
         generation++
         awaitingConsent = false
+        suspended = false
+        handler.removeCallbacks(suspendExpired)
+        content = null
         consentWait.done()
         displayListener?.let { l -> app.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(l) }
         displayListener = null
@@ -244,7 +325,14 @@ class WirelessMirrorStreamer(
     }
 
     fun release() {
-        stop()
-        handler.post { thread.quitSafely() }
+        handler.post {
+            stopNow()
+            thread.quitSafely()
+        }
+    }
+
+    private companion object {
+        /** Long enough for a USB <-> Wi-Fi change or a computer finding the phone again. */
+        const val RESUME_WINDOW_MS = 15_000L
     }
 }

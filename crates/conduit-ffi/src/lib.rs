@@ -3,6 +3,7 @@
 use conduit_protocol::is_allowed_lan_ip;
 use conduit_protocol::notif::{MAX_KEY_LEN, MAX_REPLY_LEN};
 use conduit_transport::notifications::{self, FeedEvent, NotificationTracker, StaleReason};
+pub use conduit_transport::{UsbCable, UsbPolicy};
 use conduit_transport::{
     AdbAgentLauncher, AdbCliHooks, AdbHooks, AgentLauncher, ConnectionState, NoopHooks,
     NotificationRecord, NotificationSnapshot, TransportConfig, TransportError, TransportHandle,
@@ -25,6 +26,8 @@ mod files;
 mod handoff;
 mod media;
 mod pairing;
+/// Remote PC (phone controls this computer); Rust-only, not exported to Swift.
+pub mod remote_pc;
 mod share;
 mod usb_pair;
 pub use adb_bridge::*;
@@ -37,6 +40,9 @@ pub use usb_pair::*;
 // Rust consumers (the Windows app bridge) name these types directly; UniFFI exports are unchanged.
 pub use media::*;
 pub use share::*;
+/// The core VFS crate, for Rust hosts that serve the phone's files themselves (the Linux FUSE mount
+/// uses [`ConduitClient::vfs_backend`]). Not part of the UniFFI surface.
+pub use conduit_vfs;
 
 /// Port the Android companion listens on (device side) and the default host-side forward.
 pub const COMPANION_PORT: u16 = 27777;
@@ -424,7 +430,7 @@ impl From<&conduit_transport::UsbPresence> for UsbPhonePresence {
         use conduit_transport::UsbPresence as P;
         match p {
             P::Unknown => Self { state: UsbPhoneState::Unknown, serial: None },
-            P::Absent => Self { state: UsbPhoneState::Absent, serial: None },
+            P::Absent | P::Several(_) => Self { state: UsbPhoneState::Absent, serial: None },
             P::Present(s) => Self { state: UsbPhoneState::Present, serial: Some(s.clone()) },
         }
     }
@@ -479,57 +485,7 @@ impl ConduitClient {
     ) -> Result<Arc<Self>, ConduitError> {
         // Owned as a wiping buffer from the first line, so even the early returns below drop it
         // zeroized (F-21). The transport keeps it in this form for the client's whole life.
-        let secret = zeroize::Zeroizing::new(secret);
-        if secret.len() < 16 {
-            return Err(ConduitError::InvalidArgument { reason: "secret must be at least 16 bytes".into() });
-        }
-        // The phone clipboard watcher needs adb too; without it Auto-Sync stays inert.
-        let launcher: Option<Arc<dyn AgentLauncher>> = match (&adb_path, &adb_serial) {
-            (Some(path), serial) => Some(Arc::new(
-                AdbAgentLauncher::new(path.clone(), serial.clone(), AdbCliHooks::DEFAULT_PACKAGE)
-                    .map_err(|e| ConduitError::InvalidArgument { reason: e.to_string() })?,
-            )),
-            (None, _) => None,
-        };
-        // One watcher decides whether the paired phone is on USB; the hooks use its serial and
-        // the tunnel uses it to upgrade to USB, fail over to Wi-Fi and skip dead USB attempts.
-        let (presence_tx, presence_rx) = conduit_transport::presence_channel();
-        let hooks: Arc<dyn AdbHooks> = match &adb_path {
-            Some(path) => Arc::new(
-                AdbCliHooks::new(path.clone(), adb_serial, AdbCliHooks::DEFAULT_PACKAGE, COMPANION_PORT)
-                    .map_err(|e| ConduitError::InvalidArgument { reason: e.to_string() })?
-                    .with_presence(presence_rx.clone()),
-            ),
-            None => Arc::new(NoopHooks),
-        };
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("conduit-net")
-            .enable_all()
-            .build()
-            .map_err(|e| ConduitError::Transport { message: e.to_string() })?;
-        let (handle, usb_watch) = {
-            let _guard = runtime.enter();
-            let mut config = TransportConfig::new(port, secret);
-            // Presence only exists with a watcher; without adb the tunnel behaves as before.
-            let watch = adb_path.map(|path| {
-                config.usb_presence = Some(presence_rx);
-                conduit_transport::spawn_adb_usb_watch(path, AdbCliHooks::DEFAULT_PACKAGE.to_owned(), presence_tx)
-            });
-            (TransportHandle::spawn_with_clipboard(config, hooks, launcher), watch)
-        };
-        let vfs = Arc::new(CachingVfs::new(Arc::new(TunnelVfsBackend::new(handle.clone()))));
-        Ok(Arc::new(Self {
-            runtime: Some(runtime),
-            handle,
-            hide_sensitive_apps: Arc::new(AtomicBool::new(true)),
-            vfs,
-            transfers: Arc::new(TransferHistory::default()),
-            webdav: Mutex::new(None),
-            adb_bridge: Mutex::new(None),
-            usb_watch,
-            shut_down: AtomicBool::new(false),
-        }))
+        Self::build(zeroize::Zeroizing::new(secret), port, adb_path, adb_serial, UsbPolicy::default())
     }
 
     /// Starts maintaining the tunnel (auto-reconnect). Returns immediately.
@@ -728,6 +684,105 @@ impl ConduitClient {
             hosts: s.hosts.iter().map(|h| h.to_string()).collect(),
         })
     }
+}
+
+/// Rust-only: hosts with several paired phones (Conduit for Linux). One client serves one phone;
+/// `policy` says which USB serials are its own and which belong to the others.
+impl ConduitClient {
+    pub fn for_phone(
+        secret: zeroize::Zeroizing<Vec<u8>>,
+        port: u16,
+        adb_path: Option<String>,
+        policy: UsbPolicy,
+    ) -> Result<Arc<Self>, ConduitError> {
+        Self::build(secret, port, adb_path, None, policy)
+    }
+
+    /// Calls `on_change` with whose phone is on the cable: now, then on every change.
+    pub fn subscribe_usb_cable(&self, on_change: impl Fn(UsbCable) + Send + Sync + 'static) -> Arc<StateSubscription> {
+        let mut rx = self.handle.subscribe_usb_cable();
+        let task = self.spawn_feed(async move {
+            loop {
+                let now = rx.borrow_and_update().clone();
+                on_change(now);
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+        Arc::new(StateSubscription { task })
+    }
+
+    pub fn set_usb_policy(&self, policy: UsbPolicy) {
+        self.handle.set_usb_policy(policy);
+    }
+
+    fn build(
+        secret: zeroize::Zeroizing<Vec<u8>>,
+        port: u16,
+        adb_path: Option<String>,
+        adb_serial: Option<String>,
+        policy: UsbPolicy,
+    ) -> Result<Arc<Self>, ConduitError> {
+        if secret.len() < 16 {
+            return Err(ConduitError::InvalidArgument { reason: "secret must be at least 16 bytes".into() });
+        }
+        // The clipboard agent only ever addresses this phone, never another one on the cable.
+        let (feature_tx, feature_rx) = conduit_transport::presence_channel();
+        let pinned = adb_serial.is_some();
+        // The phone clipboard watcher needs adb too; without it Auto-Sync stays inert.
+        let launcher: Option<Arc<dyn AgentLauncher>> = match (&adb_path, &adb_serial) {
+            (Some(path), serial) => Some(Arc::new(
+                AdbAgentLauncher::new(path.clone(), serial.clone(), AdbCliHooks::DEFAULT_PACKAGE)
+                    .map_err(|e| ConduitError::InvalidArgument { reason: e.to_string() })?
+                    .with_presence(feature_rx),
+            )),
+            (None, _) => None,
+        };
+        // One watcher decides whether the paired phone is on USB; the hooks use its serial and
+        // the tunnel uses it to upgrade to USB, fail over to Wi-Fi and skip dead USB attempts.
+        let (presence_tx, presence_rx) = conduit_transport::presence_channel();
+        let hooks: Arc<dyn AdbHooks> = match &adb_path {
+            Some(path) => Arc::new(
+                AdbCliHooks::new(path.clone(), adb_serial, AdbCliHooks::DEFAULT_PACKAGE, COMPANION_PORT)
+                    .map_err(|e| ConduitError::InvalidArgument { reason: e.to_string() })?
+                    .with_presence(presence_rx.clone()),
+            ),
+            None => Arc::new(NoopHooks),
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("conduit-net")
+            .enable_all()
+            .build()
+            .map_err(|e| ConduitError::Transport { message: e.to_string() })?;
+        let (handle, usb_watch) = {
+            let _guard = runtime.enter();
+            let mut config = TransportConfig::new(port, secret);
+            config.usb_policy = policy;
+            config.usb_pinned = pinned;
+            config.usb_feature_presence = Some(feature_tx);
+            // Presence only exists with a watcher; without adb the tunnel behaves as before.
+            let watch = adb_path.map(|path| {
+                config.usb_presence = Some(presence_rx);
+                conduit_transport::spawn_adb_usb_watch(path, AdbCliHooks::DEFAULT_PACKAGE.to_owned(), presence_tx)
+            });
+            (TransportHandle::spawn_with_clipboard(config, hooks, launcher), watch)
+        };
+        let vfs = Arc::new(CachingVfs::new(Arc::new(TunnelVfsBackend::new(handle.clone()))));
+        Ok(Arc::new(Self {
+            runtime: Some(runtime),
+            handle,
+            hide_sensitive_apps: Arc::new(AtomicBool::new(true)),
+            vfs,
+            transfers: Arc::new(TransferHistory::default()),
+            webdav: Mutex::new(None),
+            adb_bridge: Mutex::new(None),
+            usb_watch,
+            shut_down: AtomicBool::new(false),
+        }))
+    }
+
 }
 
 /// Rust-only reads (tests and `examples/rtt_probe.rs`); Swift uses `subscribe_session`.

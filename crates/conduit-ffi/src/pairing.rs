@@ -174,13 +174,28 @@ pub async fn start_pairing_session(
     bind_host: String,
     device_name: String,
 ) -> Result<Arc<PairingSessionHandle>, ConduitError> {
+    start_pairing_session_on_port(bind_host, device_name, 0).await
+}
+
+/// Fixed pairing port the Linux app prefers, so one firewall rule (`ufw allow 27778/tcp`) can
+/// admit the phone. The control tunnel stays on 27777.
+pub const PREFERRED_PAIRING_PORT: u16 = 27778;
+
+/// Like [`start_pairing_session`], but listens on `preferred_port` when it is free (falls back to
+/// an ephemeral port otherwise; `0` means ephemeral).
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn start_pairing_session_on_port(
+    bind_host: String,
+    device_name: String,
+    preferred_port: u16,
+) -> Result<Arc<PairingSessionHandle>, ConduitError> {
     let bind_ip = bind_host
         .trim()
         .parse::<IpAddr>()
         .map_err(|_| ConduitError::InvalidArgument {
             reason: "bind_host must be a private, link-local, or loopback IP address".into(),
         })?;
-    let mut listener = PairingListener::bind_ip(bind_ip, &device_name)
+    let mut listener = PairingListener::bind_ip_preferring(bind_ip, &device_name, Some(preferred_port))
         .await
         .map_err(map_pairing_err)?;
     let dialer = listener.reverse_dialer().map_err(map_pairing_err)?;
@@ -243,6 +258,29 @@ mod tests {
             assert_eq!(creds.sas_code, server_creds.sas_code);
             let dbg = format!("{:?}", creds);
             assert!(dbg.contains("<redacted>"));
+        });
+    }
+
+    #[test]
+    fn pairing_session_prefers_fixed_port_and_falls_back() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async {
+            // Hold a free port, then ask for it: the session must fall back to another port.
+            let held = std::net::TcpListener::bind("127.0.0.1:0").expect("hold");
+            let taken = held.local_addr().expect("addr").port();
+            let s = start_pairing_session_on_port("127.0.0.1".into(), "Linux".into(), taken)
+                .await
+                .expect("fallback session");
+            let port = parse_pairing_uri(s.uri()).expect("parse").port;
+            assert_ne!(port, taken);
+            s.cancel();
+            // Release it: now the preferred port is used.
+            drop(held);
+            let s = start_pairing_session_on_port("127.0.0.1".into(), "Linux".into(), taken)
+                .await
+                .expect("preferred session");
+            assert_eq!(parse_pairing_uri(s.uri()).expect("parse").port, taken);
+            s.cancel();
         });
     }
 

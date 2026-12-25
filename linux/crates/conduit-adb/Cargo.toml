@@ -1,0 +1,10 @@
+[package]
+name = "conduit-adb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "adb discovery, paired-phone serial selection and an argv-only runner with timeouts for Conduit on Linux"
+
+[dependencies]
+thiserror.workspace = true
+tokio.workspace = true

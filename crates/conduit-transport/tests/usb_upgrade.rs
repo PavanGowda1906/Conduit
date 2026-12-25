@@ -9,7 +9,7 @@ use conduit_protocol::{
 };
 use conduit_transport::{
     presence_channel, AdbHooks, ConnectionState, HookFuture, LanEndpoint, TransportConfig, TransportHandle,
-    TransportMode, TransportRoute, UsbPresence,
+    TransportMode, TransportRoute, UsbCable, UsbPolicy, UsbPresence,
 };
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -613,5 +613,251 @@ async fn a_wake_probe_keeps_a_live_session() {
     tokio::time::sleep(conduit_transport::PROBE_TIMEOUT + Duration::from_millis(500)).await;
     assert_eq!(r.h.state(), ConnectionState::Active);
     assert_eq!(r.h.session_epoch(), epoch, "same session");
+    r.h.disconnect();
+}
+
+fn phone_serial(s: &str) -> UsbPresence {
+    UsbPresence::Present(s.into())
+}
+
+/// Another paired phone is on the cable: this phone is still reached over Wi-Fi, in the same
+/// attempt, and the cable is not tried again until it is re-plugged.
+#[tokio::test]
+async fn another_phone_on_the_cable_does_not_block_wifi() {
+    let r = rig_with(phone_serial("PHONEB"), true, Behavior::WrongKey, |c| {
+        c.usb_policy = UsbPolicy { strict: true, ..Default::default() };
+    })
+    .await;
+    let cable = r.h.subscribe_usb_cable();
+    assert_eq!(*cable.borrow(), UsbCable::Unproven("PHONEB".into()));
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    assert_eq!(*cable.borrow(), UsbCable::Refused("PHONEB".into()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(r.hooks.calls.load(Ordering::SeqCst), 2, "one attempt (forward, service), one refusal, then silence");
+    assert_eq!(r.h.active_route(), Some(lan(r.lan_port)));
+    r.h.disconnect();
+}
+
+/// A serial known to belong to another phone never even gets a forward.
+#[tokio::test]
+async fn a_foreign_serial_is_never_addressed() {
+    let r = rig_with(UsbPresence::Unknown, true, Behavior::Normal, |c| {
+        c.usb_policy = UsbPolicy { known: None, foreign: ["PHONEB".to_owned()].into(), strict: true };
+    })
+    .await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    r.presence.send_replace(phone_serial("PHONEB"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(r.hooks.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*r.h.subscribe_usb_cable().borrow(), UsbCable::Other("PHONEB".into()));
+    // This phone's own cable still upgrades, and the session proves the serial.
+    r.presence.send_replace(UsbPresence::Absent);
+    r.presence.send_replace(phone_serial("PHONEA"));
+    wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(3)).await;
+    let mut cable = r.h.subscribe_usb_cable();
+    tokio::time::timeout(Duration::from_secs(1), cable.wait_for(|c| *c == UsbCable::Mine("PHONEA".into())))
+        .await
+        .expect("proven")
+        .expect("watch");
+    r.h.disconnect();
+}
+
+/// The first address to answer is another phone's (a reassigned address): the right one is
+/// reached in the same attempt.
+#[tokio::test]
+async fn a_wrong_phone_on_the_first_address_does_not_block_the_right_one() {
+    let other = Arc::new(Phone::default());
+    let wrong = listen("Other", Arc::clone(&other), Arc::new(AtomicBool::new(true)), Behavior::WrongKey).await;
+    let r = rig(UsbPresence::Absent, true, |c| {
+        c.lan_endpoints.insert(0, LanEndpoint::new(LOCAL, wrong).expect("ep"));
+    })
+    .await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    assert_eq!(other.sessions.load(Ordering::SeqCst), 0);
+    r.h.disconnect();
+}
+
+/// Only a wrong phone answers: the refusal is reported and it is asked once, not on every retry
+/// (five wrong keys would lock this computer out of that phone).
+#[tokio::test]
+async fn a_refusing_address_is_asked_once() {
+    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = l.local_addr().expect("addr").port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(serve(s, "Other", Arc::new(Phone::default()), Behavior::WrongKey));
+        }
+    });
+    let r = rig(UsbPresence::Absent, false, |c| {
+        c.lan_endpoints = vec![LanEndpoint::new(LOCAL, port).expect("ep")];
+        c.backoff_min = Duration::from_millis(20);
+        c.backoff_max = Duration::from_millis(40);
+    })
+    .await;
+    r.h.connect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        r.h.last_error(),
+        Some(conduit_transport::TransportError::Protocol(conduit_protocol::ProtocolError::PeerRejected(2)))
+    ));
+    r.h.disconnect();
+}
+
+/// Hooks of a phone whose user paused Conduit or turned it off (asked before any key is).
+struct SaysNo(conduit_transport::HookError);
+
+impl AdbHooks for SaysNo {
+    fn ensure_forward(&self, _port: u16) -> HookFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+    fn start_service(&self) -> HookFuture<'_> {
+        Box::pin(async { Err(self.0.clone()) })
+    }
+}
+
+/// With several paired phones, a paused or turned off phone on the cable that nobody has proven to
+/// be this one does not keep this one off Wi-Fi. Its answer is only reported when Wi-Fi fails too.
+#[tokio::test]
+async fn an_unproven_phone_that_is_paused_or_off_does_not_block_wifi() {
+    use conduit_transport::{HookError, TransportError};
+    for (no, reported) in [(HookError::PhonePaused, TransportError::PhonePaused), (HookError::PhoneOff, TransportError::PhoneOff)] {
+        let phone = Arc::new(Phone::default());
+        let lan_port = listen("LAN-Node", Arc::clone(&phone), Arc::new(AtomicBool::new(true)), Behavior::Normal).await;
+        let closed = TcpListener::bind("127.0.0.1:0").await.expect("bind").local_addr().expect("addr").port();
+        for (known, port, reaches_wifi) in [(None, lan_port, true), (None, closed, false), (Some("PHONEB"), lan_port, false)] {
+            let (presence, rx) = presence_channel();
+            presence.send_replace(phone_serial("PHONEB"));
+            let mut cfg = TransportConfig::new(1, SECRET.to_vec());
+            cfg.lan_endpoints = vec![LanEndpoint::new(LOCAL, port).expect("ep")];
+            cfg.usb_presence = Some(rx);
+            cfg.usb_policy = UsbPolicy { known: known.map(str::to_owned), strict: true, ..Default::default() };
+            let h = TransportHandle::spawn(cfg, Arc::new(SaysNo(no.clone())));
+            h.connect();
+            if reaches_wifi {
+                wait_route(&h, lan(port), Duration::from_secs(3)).await;
+            } else {
+                let mut s = h.subscribe_session();
+                let failed = s.wait_for(|s| s.state == ConnectionState::Reconnecting && s.problem.is_some());
+                let problem = tokio::time::timeout(Duration::from_secs(3), failed).await.expect("failed").expect("watch").problem.clone();
+                assert_eq!(problem, Some(reported.clone()));
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                assert_eq!(h.active_route(), None);
+            }
+            h.disconnect();
+        }
+    }
+}
+
+/// "Disconnect" on the phone ends by itself: this computer keeps asking, at a gentle pace that never
+/// doubles and never counts as a wrong key, and connects once the phone takes it. A nudge (the
+/// phone announced itself again, the user asked) ends the wait at once.
+#[tokio::test]
+async fn a_paused_phone_is_asked_gently_until_the_pause_ends() {
+    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = l.local_addr().expect("addr").port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let paused = Arc::new(AtomicBool::new(true));
+    let (count, still) = (Arc::clone(&asked), Arc::clone(&paused));
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            if still.load(Ordering::SeqCst) {
+                let _ = read_plain(&mut s).await;
+                let no = conduit_protocol::auth::auth_err_frame(conduit_protocol::auth::AuthErrorCode::Paused);
+                let _ = s.write_all(&no.encode().expect("e")).await;
+            } else {
+                tokio::spawn(serve(s, "LAN-Node", Arc::new(Phone::default()), Behavior::Normal));
+            }
+        }
+    });
+    let r = rig(UsbPresence::Absent, false, |c| {
+        assert!((15..=30).contains(&c.paused_retry.as_secs()), "the default");
+        c.lan_endpoints = vec![LanEndpoint::new(LOCAL, port).expect("ep")];
+        c.backoff_min = Duration::from_millis(5);
+        c.backoff_max = Duration::from_millis(10);
+        c.paused_retry = Duration::from_millis(500);
+    })
+    .await;
+    r.h.connect();
+    tokio::time::sleep(Duration::from_millis(1250)).await;
+    let asks = asked.load(Ordering::SeqCst);
+    assert!((2..=3).contains(&asks), "every 500 ms, not every 10: {asks}");
+    assert_eq!(
+        r.h.last_error(),
+        Some(conduit_transport::TransportError::Protocol(conduit_protocol::ProtocolError::PeerPaused))
+    );
+    paused.store(false, Ordering::SeqCst);
+    r.h.probe_now();
+    wait_route(&r.h, lan(port), Duration::from_millis(400)).await;
+    r.h.disconnect();
+}
+
+/// An address that rejected the key can be the right phone after a network change (every hotspot
+/// uses the same gateway) or when it is listed again. It is asked again then, but never sooner
+/// than the shortest wait: the phone locks this computer out after a few wrong keys.
+#[tokio::test]
+async fn a_refusing_address_is_asked_again_after_a_network_change() {
+    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = l.local_addr().expect("addr").port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let right = Arc::new(AtomicBool::new(false));
+    let (count, now_right) = (Arc::clone(&asked), Arc::clone(&right));
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            let who = if now_right.load(Ordering::SeqCst) { Behavior::Normal } else { Behavior::WrongKey };
+            tokio::spawn(serve(s, "LAN-Node", Arc::new(Phone::default()), who));
+        }
+    });
+    let ep = LanEndpoint::new(LOCAL, port).expect("ep");
+    let r = rig(UsbPresence::Absent, false, |c| {
+        c.lan_endpoints = vec![ep.clone()];
+        c.backoff_min = Duration::from_millis(20);
+        c.backoff_max = Duration::from_millis(40);
+        c.refused_lan_wait_min = Duration::from_millis(400);
+        c.refused_lan_wait_max = Duration::from_secs(60);
+    })
+    .await;
+    let asks = |n: usize| {
+        let asked = Arc::clone(&asked);
+        async move {
+            for _ in 0..150 {
+                if asked.load(Ordering::SeqCst) >= n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("never asked {n} times");
+        }
+    };
+    r.h.connect();
+    asks(1).await;
+    // Not before the shortest wait, however often the network changes.
+    for _ in 0..5 {
+        r.h.probe_now();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    // 400 ms, 800 ms: refused three times, so the fourth wait is 1.6 s.
+    asks(3).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    // Listed again.
+    r.h.set_lan_endpoints(Vec::new()).expect("none");
+    r.h.set_lan_endpoints(vec![ep]).expect("again");
+    asks(4).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(asked.load(Ordering::SeqCst), 4, "the waits did not start over");
+    // Another network, the same address, the right phone.
+    right.store(true, Ordering::SeqCst);
+    r.h.probe_now();
+    wait_route(&r.h, lan(port), Duration::from_millis(500)).await;
     r.h.disconnect();
 }

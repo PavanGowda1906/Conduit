@@ -1,0 +1,66 @@
+Source: conduit
+Section: utils
+Priority: optional
+Maintainer: Conduit contributors <conduit@localhost>
+Rules-Requires-Root: no
+# Rust: the newest rust-version in linux/Cargo.lock is 1.89 (uuid, through zbus). Debian 13 (rustc 1.85) and
+# Ubuntu 24.04 (rustc 1.75 plus versioned rustc-1.8x backports) are older: install a versioned rustc-1.89+/
+# cargo-1.89+ pair when the release has one (debian/rules picks the newest /usr/lib/rust-1.*/bin), or use rustup
+# and build with "dpkg-buildpackage -d" (see linux/README.md).
+# No libfuse or libdbus headers: fuser mounts through fusermount3 in pure Rust and zbus speaks D-Bus itself.
+# fontconfig and pangoft2 are linked directly by the bundled-font loader.
+# gstreamer1.0-gtk4 draws GPU pictures without copying them. It is only recommended because older releases
+# (Ubuntu 24.04) do not have it: video then goes through main memory.
+Build-Depends:
+ debhelper-compat (= 13),
+ cargo (>= 1.89) | cargo-1.89,
+ rustc (>= 1.89) | rustc-1.89,
+ pkgconf | pkg-config,
+ libgtk-4-dev (>= 4.14),
+ libadwaita-1-dev (>= 1.5),
+ libfontconfig-dev,
+ libpango1.0-dev,
+ libgstreamer1.0-dev (>= 1.20),
+ libgstreamer-plugins-base1.0-dev (>= 1.20),
+ gstreamer1.0-plugins-base <!nocheck>,
+ gstreamer1.0-plugins-good <!nocheck>,
+ gstreamer1.0-plugins-bad <!nocheck>,
+ gstreamer1.0-libav <!nocheck>,
+ desktop-file-utils,
+ appstream,
+Standards-Version: 4.7.0
+Homepage: https://github.com/PavanGowda1906/Conduit
+Vcs-Browser: https://github.com/PavanGowda1906/Conduit
+Vcs-Git: https://github.com/PavanGowda1906/Conduit.git
+
+Package: conduit
+Architecture: amd64 arm64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ adb | android-tools-adb,
+ wl-clipboard,
+ fuse3,
+ gstreamer1.0-plugins-base,
+ gstreamer1.0-plugins-good,
+ gstreamer1.0-plugins-bad,
+ gstreamer1.0-libav,
+ default-dbus-session-bus | dbus-session-bus,
+Recommends:
+ scrcpy,
+ gstreamer1.0-gtk4,
+ gstreamer1.0-gl,
+ gstreamer1.0-pulseaudio,
+ android-sdk-platform-tools-common,
+Suggests:
+ xclip,
+ v4l2loopback-dkms,
+ gnome-keyring | kwalletmanager | keepassxc,
+Description: local-first Android phone companion for the desktop
+ Conduit connects the desktop to the user's own Android phone over USB or an
+ encrypted, paired Wi-Fi link: notifications with quick replies, clipboard
+ sync, phone files through a FUSE mount, screen mirroring, app windows, a
+ desktop-style PC Mode and the phone camera as a webcam.
+ .
+ No account, no server and no telemetry. An Android companion app is required
+ on the phone. App Windows and PC Mode need scrcpy 3.0 or newer.

@@ -1,0 +1,145 @@
+# EXPERIMENTAL Flatpak manifest for Conduit for Linux. Not a supported channel; read EVALUATION.md first.
+#
+# Local build only (flatpak-builder 1.4+), from the repository root:
+#   bash linux/scripts/vendor-crates.sh                       # linux/target/dist/conduit-vendor-<version>.tar.xz
+#   flatpak install --user flathub org.gnome.Sdk//49 org.gnome.Platform//49 \
+#       org.freedesktop.Sdk.Extension.rust-stable//25.08
+#   flatpak-builder --user --install --force-clean linux/target/flatpak-build linux/packaging/flatpak/io.conduit.Conduit.yml
+#   flatpak run io.conduit.Conduit
+#
+# The Conduit module builds offline from the vendored crate tarball. The helper modules (wl-clipboard, adb,
+# scrcpy) are pinned by tag; pin them by commit (and add sha256 to every archive) before publishing anything.
+#
+# Sandbox holes and why (see EVALUATION.md):
+#   --device=all        adb needs raw USB (/dev/bus/usb); v4l2loopback (/dev/videoN) and /dev/fuse need it too.
+#                       This is the hole that makes the sandbox close to meaningless for this app.
+#   --share=network     the encrypted Wi-Fi link to the phone (port 27777), mDNS, and the adb server on
+#                       127.0.0.1:5037 (shared with a host adb server when one runs, same network namespace).
+#   notifications, Secret Service and the StatusNotifierItem tray are D-Bus names, listed below.
+app-id: io.conduit.Conduit
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: conduit
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=all
+  - --share=network
+  # Live phone alerts with actions and inline reply.
+  - --talk-name=org.freedesktop.Notifications
+  # Pairing secret (falls back to a 0600 file under the app's private XDG_DATA_HOME when absent).
+  - --talk-name=org.freedesktop.secrets
+  # StatusNotifierItem tray (ksni).
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --own-name=org.kde.StatusNotifierItem-*
+  # Hyprland IPC for PC Mode window placement (only used on Hyprland).
+  - --filesystem=xdg-run/hypr
+  # Downloads from the phone land in ~/Downloads, as in the native packages.
+  - --filesystem=xdg-download
+  # design/fonts.rs reads $CONDUIT_FONT_DIR first; /app/share is not one of its built-in paths.
+  - --env=CONDUIT_FONT_DIR=/app/share/conduit/fonts
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/man
+  - '*.a'
+
+modules:
+  # wl-paste --watch / wl-copy for clipboard sync on Wayland (X11 sessions would need xclip as well).
+  - name: wl-clipboard
+    buildsystem: meson
+    config-opts:
+      - -Dzshcompletiondir=no
+      - -Dfishcompletiondir=no
+    sources:
+      - type: git
+        url: https://github.com/bugaevc/wl-clipboard.git
+        tag: v2.2.1
+
+  # adb from the standalone CMake build of the Android platform tools. Needs protobuf, which the GNOME SDK does
+  # not ship. This is the heaviest and least tested part of the manifest.
+  - name: protobuf
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -Dprotobuf_BUILD_TESTS=OFF
+      - -Dprotobuf_ABSL_PROVIDER=module
+      - -DBUILD_SHARED_LIBS=ON
+    cleanup:
+      - /bin
+    sources:
+      - type: git
+        url: https://github.com/protocolbuffers/protobuf.git
+        tag: v29.3
+
+  - name: android-tools
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DANDROID_TOOLS_USE_BUNDLED_FMT=ON
+      - -DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON
+    # Only adb is needed; fastboot, mke2fs and friends are dropped.
+    post-install:
+      - find /app/bin -mindepth 1 ! -name adb -delete
+    sources:
+      - type: archive
+        url: https://github.com/nmeum/android-tools/releases/download/35.0.2/android-tools-35.0.2.tar.xz
+        # sha256: fill in after the first download (flatpak-builder refuses archives without a checksum)
+
+  # scrcpy client with the prebuilt, upstream-signed server. Uses the runtime's ffmpeg, SDL2 and libusb.
+  - name: scrcpy
+    buildsystem: meson
+    config-opts:
+      - -Dprebuilt_server=/run/build/scrcpy/scrcpy-server
+      - -Dcompile_server=false
+    sources:
+      - type: git
+        url: https://github.com/Genymobile/scrcpy.git
+        tag: v5.0.1
+      - type: file
+        url: https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1
+        dest-filename: scrcpy-server
+        # sha256: fill in after the first download
+
+  - name: conduit
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_HOME: /run/build/conduit/cargo-home
+        CARGO_PROFILE_RELEASE_DEBUG: '1'
+        CARGO_PROFILE_RELEASE_STRIP: none
+    build-commands:
+      - mkdir -p cargo-home
+      - printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "%s/vendor"\n[net]\noffline = true\n' "$PWD" > cargo-home/config.toml
+      - cargo build --release --locked --offline --manifest-path linux/Cargo.toml -p conduit-gtk
+      - install -Dm755 linux/target/release/conduit /app/bin/conduit
+      - install -Dm644 linux/packaging/io.conduit.Conduit.desktop /app/share/applications/io.conduit.Conduit.desktop
+      - install -Dm644 linux/packaging/io.conduit.Conduit.metainfo.xml /app/share/metainfo/io.conduit.Conduit.metainfo.xml
+      - mkdir -p /app/share/icons && cp -a linux/packaging/icons/hicolor /app/share/icons/
+      # Found through CONDUIT_FONT_DIR (finish-args).
+      - install -Dm644 -t /app/share/conduit/fonts macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf macos/Conduit/Resources/Fonts/PlusJakartaSans.ttf
+      - install -Dm644 -t /app/share/conduit/fonts linux/conduit-gtk/data/fonts/GoogleSansFlex.ttf linux/conduit-gtk/data/fonts/GoogleSansCode.ttf
+      - install -Dm644 -t /app/share/licenses/io.conduit.Conduit LICENSE LICENSE.dependencies
+      - install -Dm644 -t /app/share/licenses/io.conduit.Conduit linux/conduit-gtk/data/fonts/LICENSE-MaterialSymbols-Apache-2.0.txt linux/conduit-gtk/data/fonts/OFL-PlusJakartaSans.txt
+      - install -Dm644 -t /app/share/licenses/io.conduit.Conduit linux/conduit-gtk/data/fonts/OFL-GoogleSansFlex.txt linux/conduit-gtk/data/fonts/OFL-GoogleSansCode.txt linux/conduit-gtk/data/fonts/TRADEMARKS-GoogleSans.md
+    sources:
+      # The working tree; the vendored crates are unpacked over it (vendor/, LICENSE.dependencies).
+      - type: dir
+        path: ../../..
+        skip:
+          - target
+          - linux/target
+          - android
+          - .git
+      - type: archive
+        path: ../../target/dist/conduit-vendor-0.1.0.tar.xz
+        strip-components: 0

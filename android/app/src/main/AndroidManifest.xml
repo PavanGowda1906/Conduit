@@ -105,6 +105,12 @@
                 <category android:name="android.intent.category.SECONDARY_HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- Tells the computer that this version draws a plain desktop (DesktopStyleReceiver).
+                 Asked with `cmd package resolve-activity`; nobody starts it this way. -->
+            <intent-filter>
+                <action android:name="com.conduit.companion.action.DESKTOP_STYLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- PC Mode launch-with-bounds trampoline: opens an app on the PC Mode display as a
@@ -225,6 +231,21 @@
             android:authorities="${applicationId}.clip"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <!-- "Reconnect" on the ongoing notification; only Conduit's own PendingIntent reaches it. -->
+        <receiver
+            android:name=".ReconnectReceiver"
+            android:exported="false" />
+
+        <!-- The look of the PC Mode desktop, from the computer over adb (DUMP: not from other apps). -->
+        <receiver
+            android:name=".DesktopStyleReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.conduit.companion.action.DESKTOP_STYLE" />
+            </intent-filter>
+        </receiver>
 
         <!-- Exported but guarded by DUMP (adb shell, system, or an app granted it over adb), so the
              Mac can run `am start-foreground-service` while other apps cannot start it. -->

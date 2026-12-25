@@ -30,7 +30,7 @@ class CompanionStateProvider : ContentProvider() {
         if (uri.lastPathSegment == UsbPairing.PATH) return usbPair(ctx)
         val state = when {
             CompanionPrefs.isUserDisabled(ctx) -> "off"
-            CompanionPrefs.loadPaused(ctx) -> "paused"
+            CompanionPrefs.isPaused(ctx) -> "paused"
             else -> "on"
         }
         return MatrixCursor(arrayOf(COLUMN)).apply { addRow(arrayOf(state)) }
@@ -41,7 +41,7 @@ class CompanionStateProvider : ContentProvider() {
         val decision = UsbPairing.decide(
             callingUid = Binder.getCallingUid(),
             userDisabled = CompanionPrefs.isUserDisabled(ctx),
-            paused = CompanionPrefs.loadPaused(ctx),
+            paused = CompanionPrefs.isPaused(ctx),
         )
         if (decision is UsbPairing.Decision.Refuse) return errorRow(decision.reason)
         // The window binds a socket and starts its thread: no Keystore work, safe on this thread.

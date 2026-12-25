@@ -47,7 +47,7 @@ import com.conduit.companion.ui.PixelMotion
 import com.conduit.companion.ui.ThemePrefs
 
 /**
- * Companion home: the PixelOS twin of the Mac workspace (floating pill navigation, Quick
+ * Companion home (floating pill navigation, quick actions, Quick
  * Settings tiles, grouped rows). Every state shown is read from Android as it actually is.
  */
 class MainActivity : ComponentActivity(), CompanionActions {
@@ -193,6 +193,8 @@ class MainActivity : ComponentActivity(), CompanionActions {
         NotificationRelayService.requestRebindIfNeeded(this)
         // Publishes through CompanionLiveState when the stored pairing differs.
         PairingSessionManager.refreshAsync(this)
+        // Android may have ended the service since; "turned off by you" is respected.
+        CompanionService.revive(this)
         // Permissions can only change while we were away; the ticker re-reads them.
         handler.post(ticker)
     }
@@ -294,12 +296,17 @@ class MainActivity : ComponentActivity(), CompanionActions {
     }
 
     override fun disconnectMac() {
-        CompanionService.setPaused(this, true)
+        CompanionService.pauseConnections(this, untilResumed = false)
+        refresh()
+    }
+
+    override fun stayDisconnected() {
+        CompanionService.pauseConnections(this, untilResumed = true)
         refresh()
     }
 
     override fun resumeMac() {
-        CompanionService.setPaused(this, false)
+        CompanionService.resumeConnections(this)
         if (!CompanionService.isRunning) CompanionService.startByUser(this)
         refresh()
     }
@@ -373,6 +380,16 @@ class MainActivity : ComponentActivity(), CompanionActions {
 
     override fun openAppInfo() {
         tryStart(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+
+    override fun stopRinging() {
+        CompanionService.stopRinging(this)
+        handler.postDelayed({ refresh() }, 300)
+    }
+
+    override fun stopCamera() {
+        CompanionService.stopCameraFromApp(this)
+        handler.postDelayed({ refresh() }, 300)
     }
 
     override fun openBatterySettings() {

@@ -4,6 +4,7 @@
 //! with Protocol v3 PFS + ChaCha20-Poly1305 encryption when USB is unavailable.
 
 pub mod apps_camera;
+mod adb_pace;
 pub mod bridge;
 mod clipboard;
 pub mod handoff;
@@ -21,6 +22,7 @@ pub mod session_feed;
 mod state;
 pub mod telemetry;
 pub mod usb_pair;
+mod usb_gate;
 pub mod usb_watch;
 
 /// The one mutex-poisoning policy (R-23): a panic under a lock never makes later work silently
@@ -44,6 +46,7 @@ pub use pairing::{pair_with_uri, PairingListener, PairingOutcome, ReverseDialer,
 pub use session_feed::{run_session_feed, SessionDown, SessionFeed};
 pub use state::{ConnectionState, SessionSnapshot};
 pub use usb_pair::{pair_over_usb, parse_usb_pair_output, UsbPairOffer};
+pub use usb_gate::{UsbCable, UsbPolicy};
 pub use usb_watch::{presence_channel, spawn_adb_usb_watch, UsbPresence, UsbWatch};
 pub use conduit_protocol::{is_allowed_lan_ip, PairedCredentials, PairingUri};
 

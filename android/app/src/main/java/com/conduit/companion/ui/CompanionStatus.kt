@@ -18,8 +18,13 @@ import com.conduit.companion.NetworkAddressHelper
 import com.conduit.companion.NotificationRelayService
 import com.conduit.companion.PairingServerState
 import com.conduit.companion.PairingSessionManager
+import com.conduit.companion.MediaKind
+import com.conduit.companion.PauseClock
+import com.conduit.companion.PauseState
+import com.conduit.companion.PhoneSetup
+import android.app.AppOpsManager
 
-/** How the Mac is reaching this phone right now. */
+/** How the paired computer is reaching this phone right now. */
 enum class LinkState { ServiceStopped, Paused, Waiting, ConnectedUsb, ConnectedWifi }
 
 /** R-79: the permissions and settings Conduit depends on; every `when` over it is exhaustive. */
@@ -55,7 +60,7 @@ enum class PairState {
 
         /**
          * The UI shows a status only once its pairing is known, so a cold start never renders a
-         * paired phone as "No Mac yet" (whose status pill would open the QR scanner).
+         * paired phone as "No computer yet" (whose status pill would open the QR scanner).
          */
         fun shouldShow(next: CompanionStatus?, current: CompanionStatus?): Boolean =
             next != null && next.pairState != Loading && next != current
@@ -70,22 +75,38 @@ data class CompanionStatus(
     /** R-76: Loading until the stored pairing has been read; never shown as "not paired". */
     val pairState: PairState,
     val peerId: String?,
-    val macName: String?,
+    /** The paired computer's own name (hostname), as it sent it while pairing. */
+    val computerName: String?,
     val pairing: PairingServerState?,
     val pairingError: String?,
     val localIps: List<String>,
     val callAwareness: Boolean,
     val hasTelephony: Boolean,
     val access: List<AccessItem>,
-    /** `wireless_scrcpy_enabled`: the Mac may run scrcpy here through the encrypted bridge. */
+    /** `wireless_scrcpy_enabled`: the computer may run scrcpy here through the encrypted bridge. */
     val bridgeEnabled: Boolean = false,
     /** adbd's `adb tcpip` port the bridge forwards to; null when not armed this boot. */
     val bridgeArmedPort: Int? = null,
-    /** Live bridge sessions from the Mac. */
+    /** Live bridge sessions from the computer. */
     val bridgeSessions: Int = 0,
-    /** F-18: turned off on this phone; the Mac cannot turn it on until the user allows it here. */
+    /** F-18: turned off on this phone; the computer cannot turn it on until the user allows it here. */
     val bridgeUserRevoked: Boolean = false,
+    /** The Find My Phone alarm is playing right now. */
+    val ringing: Boolean = false,
+    /** Live wireless camera or screen stream, if any. */
+    val media: MediaKind? = null,
+    /** How this APK was installed; decides whether Restricted settings applies. */
+    val installSource: PhoneSetup.InstallSource = PhoneSetup.InstallSource.Unknown,
+    /** Installer package as Android reports it (null for adb installs). */
+    val installer: String? = null,
+    /** Android's `access_restricted_settings` app-op for this app. */
+    val restricted: PhoneSetup.RestrictedState = PhoneSetup.RestrictedState.Unknown,
+    /** While [link] is Paused: minutes until the computer may connect by itself; null when it stays out. */
+    val pauseMinutes: Int? = null,
 ) {
+    /** "MyLaptop", or a generic name when the computer sent none. */
+    val computerLabel get() = computerName ?: if (paired) "Your computer" else "No computer yet"
+    val readyCount get() = access.count { it.granted }
     val paired get() = pairState == PairState.Paired
     val connected get() = link == LinkState.ConnectedUsb || link == LinkState.ConnectedWifi
     val attentionCount get() = access.count { it.required && !it.granted }
@@ -110,26 +131,49 @@ data class CompanionStatus(
          */
         fun filesAccessItem(sdkInt: Int, granted: Boolean): AccessItem = when {
             granted -> AccessItem(
-                AccessId.Files, "All files access", "Your Mac can browse and copy files",
+                AccessId.Files, "All files access", "Your computer can browse and copy files",
                 "folder_shared", true, required = true, actionLabel = "Allow",
             )
             sdkInt < Build.VERSION_CODES.R -> AccessItem(
-                AccessId.Files, "All files access", "Needs Android 11 or later; your Mac can't browse files on this phone",
+                AccessId.Files, "All files access", "Needs Android 11 or later; your computer can't browse files on this phone",
                 "folder_shared", false, required = false, actionLabel = "Info",
             )
             else -> AccessItem(
-                AccessId.Files, "All files access", "Your Mac can't see any files yet",
+                AccessId.Files, "All files access", "Your computer can't see any files yet",
                 "folder_shared", false, required = true, actionLabel = "Allow",
             )
         }
 
+        /** Installer as Android reports it; Android 10 cannot say. */
+        private fun installInfo(context: Context): Pair<PhoneSetup.InstallSource, String?> {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return PhoneSetup.InstallSource.Unknown to null
+            val info = runCatching { context.packageManager.getInstallSourceInfo(context.packageName) }.getOrNull()
+                ?: return PhoneSetup.InstallSource.Unknown to null
+            val installer = info.installingPackageName
+            return PhoneSetup.classifyInstaller(installer) to installer
+        }
+
+        /** Reads the `access_restricted_settings` app-op (Android 13+); unknown when Android won't say. */
+        private fun restrictedState(context: Context, source: PhoneSetup.InstallSource): PhoneSetup.RestrictedState {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return PhoneSetup.RestrictedState.Allowed
+            val ops = context.getSystemService(AppOpsManager::class.java) ?: return PhoneSetup.RestrictedState.Unknown
+            val mode = runCatching {
+                ops.unsafeCheckOpNoThrow(OP_RESTRICTED_SETTINGS, context.applicationInfo.uid, context.packageName)
+            }.getOrNull()
+            return PhoneSetup.restrictedFromMode(mode, source)
+        }
+
+        private const val OP_RESTRICTED_SETTINGS = "android:access_restricted_settings"
+
         fun read(context: Context): CompanionStatus {
             val running = CompanionService.isRunning
+            val shownRouteIsLan = CompanionService.shownRouteIsLan
+            val pause = CompanionPrefs.pause(context).current()
             val link = when {
                 !running -> LinkState.ServiceStopped
-                CompanionPrefs.loadPaused(context) -> LinkState.Paused
-                CompanionService.isClientConnected && CompanionService.currentSessionRouteIsLan -> LinkState.ConnectedWifi
-                CompanionService.isClientConnected -> LinkState.ConnectedUsb
+                pause != PauseState.None -> LinkState.Paused
+                shownRouteIsLan == true -> LinkState.ConnectedWifi
+                shownRouteIsLan == false -> LinkState.ConnectedUsb
                 else -> LinkState.Waiting
             }
             val snap = PairingSessionManager.currentSnapshot()
@@ -149,9 +193,9 @@ data class CompanionStatus(
                 AccessItem(
                     AccessId.Notifications, "Notification access",
                     when {
-                        notifGranted && NotificationRelayService.bound -> "Relaying notifications to your Mac"
+                        notifGranted && NotificationRelayService.bound -> "Relaying notifications to your computer"
                         notifGranted -> "Granted, waiting for Android to connect the listener"
-                        else -> "Your Mac won't receive notifications"
+                        else -> "Your computer won't receive notifications"
                     },
                     "notifications_active", notifGranted, required = true, actionLabel = "Open",
                 ),
@@ -173,7 +217,7 @@ data class CompanionStatus(
                 ),
                 AccessItem(
                     AccessId.Input, "Conduit Input",
-                    if (input) "Your Mac can tap and swipe while mirroring" else "Optional: lets your Mac control the phone while mirroring",
+                    if (input) "Your computer can tap and swipe while mirroring" else "Optional: lets your computer control the phone while mirroring",
                     "touch_app", input, required = false, actionLabel = "Settings",
                 ),
             ) + listOfNotNull(
@@ -187,13 +231,14 @@ data class CompanionStatus(
             )
 
             val bridge = CompanionService.adbBridgeStatus(context)
+            val install = installInfo(context)
             return CompanionStatus(
                 link = link,
                 lanListening = CompanionService.isLanListening,
                 wirelessEnabled = CompanionPrefs.isWirelessEnabled(context),
                 pairState = PairState.of(loaded = snap.loaded, isPaired = snap.isPaired),
                 peerId = snap.peerId,
-                macName = snap.deviceName?.takeIf { it.isNotBlank() },
+                computerName = snap.deviceName?.takeIf { it.isNotBlank() },
                 pairing = snap.serverState,
                 pairingError = snap.lastError,
                 localIps = NetworkAddressHelper.localCandidateIps(),
@@ -204,6 +249,12 @@ data class CompanionStatus(
                 bridgeArmedPort = bridge.armedPort,
                 bridgeSessions = CompanionService.adbBridgeSessionCount(),
                 bridgeUserRevoked = CompanionService.adbBridgeUserRevoked(context),
+                ringing = CompanionService.isRinging,
+                media = CompanionService.activeMediaKind,
+                installSource = install.first,
+                installer = install.second,
+                restricted = restrictedState(context, install.first),
+                pauseMinutes = (pause as? PauseState.Timed)?.let { PauseClock.minutesLeft(it.anchor.leftMs) },
             )
         }
     }

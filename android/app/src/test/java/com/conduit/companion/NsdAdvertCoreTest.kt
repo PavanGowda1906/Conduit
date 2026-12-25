@@ -78,6 +78,52 @@ class NsdAdvertCoreTest {
     }
 
     @Test
+    fun reannounceFollowsWhatSyncAskedFor() {
+        val port = FakePort()
+        val core = NsdAdvertCore(port)
+        core.reannounce()
+        assertEquals(emptyList<String>(), port.log)
+        core.sync(a)
+        core.reannounce()
+        core.unregistered("h0")
+        assertEquals(listOf("register:peer-a:h0", "unregister:h0", "register:peer-a:h1"), port.log)
+        core.stop()
+        core.unregistered("h1")
+        core.reannounce()
+        assertEquals("unregister:h1", port.log.last())
+        assertNull(core.current)
+    }
+
+    @Test
+    fun reannounceRevivesARecordThatCouldNotBeRegistered() {
+        val port = FakePort()
+        val core = NsdAdvertCore(port)
+        core.sync(a)
+        core.failed("h0")
+        core.failed("h1") // no network yet
+        core.reannounce()
+        assertEquals("register:peer-a:h2", port.log.last())
+        assertEquals(a, core.current)
+    }
+
+    @Test
+    fun aWithdrawalThatNeverEndsDoesNotSilenceThePhone() {
+        var now = 0L
+        val port = FakePort()
+        val core = NsdAdvertCore(port) { now }
+        core.sync(a)
+        core.reannounce() // the "unregistered" callback never comes
+        now = NsdAdvertCore.WITHDRAW_TIMEOUT_MS - 1
+        core.reannounce()
+        assertEquals("unregister:h0", port.log.last())
+        now += 1
+        core.reannounce()
+        assertEquals("register:peer-a:h1", port.log.last())
+        core.unregistered("h0") // late: ignored
+        assertEquals(a, core.current)
+    }
+
+    @Test
     fun syncWithTheSameAdvertIsANoOp() {
         val port = FakePort()
         val core = NsdAdvertCore(port)

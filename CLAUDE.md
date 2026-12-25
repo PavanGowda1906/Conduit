@@ -127,3 +127,22 @@ The `optimized` build type is signed with the debug key so it installs over a de
 - Verify on the real V2437 for OEM behaviour; record new findings in `scripts/probes/results/V2437-OriginOS6.md`.
 - Performance claims need numbers from the probes (`docs/perf/`), measured on Release builds.
 - Current top priority and ordered next steps: `docs/HANDOFF.md` section 12.
+
+## Linux
+
+The Linux port (GTK4 + libadwaita app `conduit`, plan: `docs/linux/PLAN.md`, user docs: `linux/README.md`) lives
+in `linux/`, a **separate Cargo workspace** (`linux/Cargo.toml`) that path-depends on `crates/`. Never add Linux
+crates to the root workspace: GTK must stay out of the root `cargo test --workspace` the macOS gate runs. Build
+and test the Linux workspace with `--manifest-path linux/Cargo.toml` (target dir `linux/target`). Arch Linux is
+the first-class target; Fedora and Debian/Ubuntu packaging under `linux/packaging/` are drafts. libadwaita
+features stay at `v1_5` or lower (Ubuntu 24.04). Every hard rule above applies on Linux unchanged.
+
+```sh
+bash linux/scripts/test-linux.sh [--clippy] [--locked]   # core + linux workspace tests + packaging lint
+cargo test --manifest-path linux/Cargo.toml --workspace
+bash linux/scripts/run-linux.sh [--release] [-- --hidden] # build and run the app
+(cd linux/packaging/arch && makepkg -si)                   # Arch package conduit-git
+bash linux/packaging/icons/generate-icons.sh               # re-render hicolor icons from branding/icon
+```
+
+CI: `.github/workflows/linux.yml` (Ubuntu 24.04 + Arch container, tests only).

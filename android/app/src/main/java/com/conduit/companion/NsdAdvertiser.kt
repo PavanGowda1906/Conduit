@@ -32,9 +32,12 @@ class NsdAdvertiser(
         core?.sync(advertOf(enabled, peerId, port))
     }
 
-    /** Withdraws and re-registers the record so mDNS announces on interfaces that just came up. */
-    fun refresh(enabled: Boolean, peerId: String?, port: Int = CompanionService.PORT) {
-        core?.refresh(advertOf(enabled, peerId, port))
+    /**
+     * After a network change: withdraws and re-registers the record in force, so mDNS announces it
+     * on interfaces that just came up. Nothing happens while Conduit should not be advertised.
+     */
+    fun reannounce() {
+        core?.reannounce()
     }
 
     /** The rotation timer does not run while the CPU sleeps: re-sync on screen-on (no-op if current). */
@@ -136,8 +139,14 @@ interface NsdPort {
  * R-62: the advert state machine. Unregistering is asynchronous, so a re-register (refresh or a
  * changed advert) waits for `onServiceUnregistered` of the old record instead of colliding with
  * it; a failed registration is retried once. Thread-safe; callbacks may arrive on any thread.
+ *
+ * A withdrawal whose callback never comes (Android's mDNS service restarted) is given up after
+ * [WITHDRAW_TIMEOUT_MS], at the next sync or network change, instead of ending the advert for good.
  */
-class NsdAdvertCore(private val port: NsdPort) : NsdPort.Events {
+class NsdAdvertCore(
+    private val port: NsdPort,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
+) : NsdPort.Events {
     private val lock = Any()
     private var handle: Any? = null
     private var advert: NsdAdvert? = null
@@ -146,9 +155,15 @@ class NsdAdvertCore(private val port: NsdPort) : NsdPort.Events {
     private var withdrawing: Any? = null
     private var pending: NsdAdvert? = null
     private var retried = false
+    private var withdrawnAtMs = 0L
+
+    /** What should be advertised, also while no record is up (a registration failed). */
+    private var wanted: NsdAdvert? = null
 
     fun sync(next: NsdAdvert?) = synchronized(lock) {
         if (next == null) return@synchronized stopLocked()
+        wanted = next
+        dropStuckWithdrawalLocked()
         if (withdrawing != null) {
             pending = next
             return@synchronized
@@ -165,12 +180,20 @@ class NsdAdvertCore(private val port: NsdPort) : NsdPort.Events {
 
     fun refresh(next: NsdAdvert?) = synchronized(lock) {
         if (next == null) return@synchronized stopLocked()
+        wanted = next
+        dropStuckWithdrawalLocked()
         if (handle == null && withdrawing == null) {
             retried = false
             return@synchronized registerLocked(next)
         }
         pending = next
         if (handle != null) withdrawLocked()
+    }
+
+    /** [refresh] of whatever [sync] last asked for; nothing after [stop]. */
+    fun reannounce() = synchronized(lock) {
+        wanted?.let { refresh(it) }
+        Unit
     }
 
     fun stop() = synchronized(lock) { stopLocked() }
@@ -195,7 +218,12 @@ class NsdAdvertCore(private val port: NsdPort) : NsdPort.Events {
 
     override fun unregistered(handle: Any) = synchronized(lock) { unregisteredLocked(handle) }
 
+    private fun dropStuckWithdrawalLocked() {
+        if (withdrawing != null && clockMs() - withdrawnAtMs >= WITHDRAW_TIMEOUT_MS) withdrawing = null
+    }
+
     private fun stopLocked() {
+        wanted = null
         pending = null
         if (handle != null) withdrawLocked()
     }
@@ -205,6 +233,7 @@ class NsdAdvertCore(private val port: NsdPort) : NsdPort.Events {
         handle = null
         advert = null
         withdrawing = h
+        withdrawnAtMs = clockMs()
         if (!port.unregister(h)) unregisteredLocked(h)
     }
 
@@ -223,5 +252,9 @@ class NsdAdvertCore(private val port: NsdPort) : NsdPort.Events {
             handle = h
             advert = next
         }
+    }
+
+    companion object {
+        const val WITHDRAW_TIMEOUT_MS = 5_000L
     }
 }

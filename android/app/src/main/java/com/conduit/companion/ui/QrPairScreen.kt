@@ -108,7 +108,7 @@ fun QrPairScreen(ui: QrPairUi, textureView: TextureView) {
                 PixelIcon("close", tint = p.onSurface, size = 20.dp)
             }
             Column {
-                PixelText("Pair with your Mac", PixelType.titleLarge, p.onSurface)
+                PixelText("Pair with your computer", PixelType.titleLarge, p.onSurface)
                 PixelText("Encrypted Wi-Fi · Protocol v3 PFS", PixelType.labelMedium, p.onSurfaceVariant)
             }
         }
@@ -126,7 +126,7 @@ fun QrPairScreen(ui: QrPairUi, textureView: TextureView) {
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     PixelText(
-                        "In Conduit on your Mac, choose Pair via QR and point this camera at the code. Both devices need the same Wi-Fi, or this phone's hotspot.",
+                        "In Conduit on your computer, choose Pair via QR and point this camera at the code. Both devices need the same Wi-Fi, or this phone's hotspot.",
                         PixelType.bodyMedium, p.onSurfaceVariant,
                     )
                     if (ui.confirmReplace) ReplaceCard(ui)
@@ -304,10 +304,10 @@ private fun PairedCard(ui: QrPairUi) {
                 Box(Modifier.size(64.dp).clip(CircleShape).background(p.primaryContainer), contentAlignment = Alignment.Center) {
                     PixelIcon("check", tint = p.onPrimaryContainer, size = 32.dp, weight = 700)
                 }
-                PixelText("Paired with ${ui.pairedName ?: "your Mac"}", PixelType.titleLarge, p.onSurface, maxLines = 2)
-                PixelText("Confirm this security code matches your Mac", PixelType.labelMedium, p.onSurfaceVariant)
+                PixelText("Paired with ${ui.pairedName ?: "your computer"}", PixelType.titleLarge, p.onSurface, maxLines = 2)
+                PixelText("Confirm this security code matches your computer", PixelType.labelMedium, p.onSurfaceVariant)
                 SasCode(ui.pairedSas ?: "")
-                PixelText("Encrypted Wi-Fi is now on. Your Mac connects automatically.", PixelType.bodySmall, p.onSurfaceVariant)
+                PixelText("Encrypted Wi-Fi is now on. Your computer connects automatically.", PixelType.bodySmall, p.onSurfaceVariant)
             }
         }
         PixelPillButton("Done", icon = "check", role = PillRole.Primary, height = 48.dp, fillWidth = true, onClick = ui::done)

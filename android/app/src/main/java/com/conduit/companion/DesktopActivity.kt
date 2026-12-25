@@ -3,6 +3,7 @@ package com.conduit.companion
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -18,12 +19,16 @@ import androidx.appcompat.app.AppCompatActivity
  * because delivering an intent to this singleTask home task would bring it to the front and hide
  * every freeform window.
  *
+ * A computer whose PC Mode has its own bar asks for a plain desktop instead: only a picture, in the
+ * colours it sends ([DesktopStyle]).
+ *
  * Back never closes it. A finished desktop leaves the display without a home task, and the next
  * plain relaunch came back as a standard task, which OriginOS 6 draws with a full-width maximized
  * caption bar (`←  –  ❐  ✕`, tinted with the theme's primary color) over the clock and pill.
  */
 class DesktopActivity : AppCompatActivity() {
     private var densityDpi = 0
+    private val restyle = ::showStyle
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +42,18 @@ class DesktopActivity : AppCompatActivity() {
             }
         })
         bindContent()
+        DesktopStyles.listen(restyle)
+    }
+
+    override fun onDestroy() {
+        DesktopStyles.unlisten(restyle)
+        super.onDestroy()
+    }
+
+    /** The display is known for sure only now; also after a move to another one. */
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        showStyle()
     }
 
     /**
@@ -46,7 +63,7 @@ class DesktopActivity : AppCompatActivity() {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (newConfig.densityDpi != densityDpi) bindContent()
+        if (newConfig.densityDpi != densityDpi) bindContent() else showStyle()
     }
 
     @Suppress("DEPRECATION") // Activity.getDisplay() is API 30; minSdk is 29.
@@ -63,6 +80,15 @@ class DesktopActivity : AppCompatActivity() {
         val pill = findViewById<TextView>(R.id.desktop_status_pill)
         pill.setFontVariationSettings(WEIGHT_PILL)
         pill.text = getString(R.string.desktop_status_pill, Build.MODEL)
+        showStyle()
+    }
+
+    private fun showStyle() {
+        val style = DesktopStyles.of(currentDisplayId())
+        findViewById<DesktopWallpaperView>(R.id.desktop_wallpaper).colors = style?.colors
+        val label = if (style == null) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.desktop_now).visibility = label
+        findViewById<View>(R.id.desktop_status).visibility = label
     }
 
     private companion object {

@@ -40,7 +40,7 @@ fun SettingsScreen(
             CircleBadge("palette", highlighted = true, size = 44.dp, tint = p.primaryContainer)
             Column(Modifier.weight(1f)) {
                 PixelText("Wallpaper & Style", PixelType.titleLarge, p.onSurface)
-                PixelText("Match your Mac, or use this phone's colors", PixelType.bodySmall, p.onSurfaceVariant)
+                PixelText("Match your computer, or use this phone's colors", PixelType.bodySmall, p.onSurfaceVariant)
             }
         }
         Spacer(Modifier.size(18.dp))
@@ -53,7 +53,7 @@ fun SettingsScreen(
         )
         Spacer(Modifier.size(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PixelIcon(if (prefs.source == ThemeSource.MatchMac) "laptop_mac" else "smartphone", tint = p.primary, size = 16.dp)
+            PixelIcon(if (prefs.source == ThemeSource.MatchMac) "desktop_windows" else "smartphone", tint = p.primary, size = 16.dp)
             PixelText(theme.description, PixelType.bodySmall, p.onSurfaceVariant)
         }
         Spacer(Modifier.size(14.dp))
@@ -70,7 +70,7 @@ fun SettingsScreen(
         )
         if (macDecides) {
             Spacer(Modifier.size(8.dp))
-            PixelText("Your Mac's theme decides light or dark.", PixelType.labelSmall, p.onSurfaceVariant)
+            PixelText("Your computer's theme decides light or dark.", PixelType.labelSmall, p.onSurfaceVariant)
         }
     }
 
@@ -82,7 +82,7 @@ fun SettingsScreen(
                 SegmentPosition.First, "phone_in_talk", "Call awareness",
                 when {
                     !status.hasTelephony -> stringResource(R.string.call_unsupported)
-                    status.callAwareness -> "Your Mac can see call state and answer or end calls."
+                    status.callAwareness -> "Your computer can see call state and answer or end calls."
                     else -> stringResource(R.string.call_off)
                 },
                 checked = status.callAwareness,
@@ -144,7 +144,7 @@ fun SettingsScreen(
         val rows = listOf(
             "Conduit companion" to "Version $version",
             "Display" to "Animations follow the screen, up to ${maxRefreshRate.roundToInt()} Hz",
-            "Privacy" to "Links only to your paired Mac over USB or encrypted local Wi-Fi. Nothing leaves your devices.",
+            "Privacy" to "Links only to your paired computer over USB or encrypted local Wi-Fi. Nothing leaves your devices.",
         )
         PixelSegmentedGroup {
             rows.forEachIndexed { i, (title, value) ->

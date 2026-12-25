@@ -36,7 +36,8 @@ class AppsBridge(context: Context) : AppsBackend {
             if (isSystem && !includeSystem) continue
             val info = packageInfo(pkg) ?: continue
             val label = runCatching { ai.loadLabel(pm).toString() }.getOrNull()?.takeIf { it.isNotBlank() } ?: pkg
-            out += AppEntry(pkg, label, info.versionName.orEmpty(), isSystem, info.lastUpdateTime)
+            val category = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ai.category else AppEntry.CATEGORY_UNDEFINED
+            out += AppEntry(pkg, label, info.versionName.orEmpty(), isSystem, info.lastUpdateTime, category)
         }
         return AppCatalog.sortAndCap(out)
     }

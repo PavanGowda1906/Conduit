@@ -313,6 +313,26 @@ object MediaWire {
     fun encodeClock(us: Long): ByteArray =
         java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(us).array()
 
+
+    /**
+     * True if the access unit [data] starts with an SPS (after an optional AUD, SEI or PPS). Stops at
+     * the first picture slice, so it costs a few bytes per frame instead of a scan of all of it.
+     */
+    fun leadsWithSps(data: ByteArray): Boolean {
+        var i = 0
+        while (i + 3 < data.size) {
+            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 1) {
+                val type = data[i + 3].toInt() and 0x1F
+                if (type == 7) return true
+                if (type in 1..5) return false
+                i += 4
+            } else {
+                i++
+            }
+        }
+        return false
+    }
+
     /** True if [data] (Annex-B) contains a NAL unit of [type] (7 = SPS, 8 = PPS, 5 = IDR). */
     fun containsNal(data: ByteArray, type: Int): Boolean {
         var i = 0

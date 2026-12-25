@@ -12,7 +12,13 @@ data class AppEntry(
     val versionName: String,
     val isSystem: Boolean,
     val lastUpdateMs: Long,
-)
+    /** `ApplicationInfo.category` (-1 = undefined); sent in the list's trailing extension. */
+    val category: Int = CATEGORY_UNDEFINED,
+) {
+    companion object {
+        const val CATEGORY_UNDEFINED = -1
+    }
+}
 
 class AppIcon(val packageName: String, val png: ByteArray) {
     override fun equals(other: Any?) = other is AppIcon && packageName == other.packageName && png.contentEquals(other.png)
@@ -234,6 +240,9 @@ object AppsCameraCodec {
 
     // ---- apps.list ----
 
+    /** Trailing extension tag of `apps.list`: per-app categories. */
+    const val EXT_CATEGORIES = 1
+
     fun decodeListRequest(body: ByteArray): Boolean = DeviceCodec.decodeBoolBody(body)
 
     /** Labels and version names are clamped to the wire limits; entries with invalid package names are dropped. */
@@ -248,6 +257,11 @@ object AppsCameraCodec {
                 .bool(a.isSystem)
                 .i64(a.lastUpdateMs)
         }
+        // Extension 1 (after every entry; older readers ignore trailing bytes): tag u8 = 1, u16 count
+        // (equal to the entry count), then one u8 per entry in the same order: category + 1, where 0
+        // is CATEGORY_UNDEFINED and 1..255 are ApplicationInfo.CATEGORY_* 0..254.
+        w.u8(EXT_CATEGORIES).u16(valid.size)
+        for (a in valid) w.u8(if (a.category in 0..254) a.category + 1 else 0)
         return w.bytes()
     }
 
@@ -264,8 +278,10 @@ object AppsCameraCodec {
                 lastUpdateMs = r.u64(),
             )
         }
-        r.finish()
-        return out
+        if (!r.hasRemaining()) return out
+        if (r.u8() != EXT_CATEGORIES) return out // a newer, unknown extension
+        if (r.u16() != n) throw ProtocolException("category count mismatch")
+        return out.map { it.copy(category = r.u8() - 1) }
     }
 
     // ---- apps.icons ----

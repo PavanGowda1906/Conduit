@@ -173,13 +173,32 @@ impl PairingListener {
     /// Binds to `bind_ip:0` (must be loopback, RFC 1918 private, IPv4 link-local, or IPv6 ULA/link-local)
     /// and generates an ephemeral P-256 keypair + 32-byte token advertised in the pairing URI.
     pub async fn bind_ip(bind_ip: IpAddr, device_name: &str) -> Result<Self, TransportError> {
+        Self::bind_ip_preferring(bind_ip, device_name, None).await
+    }
+
+    /// Like [`bind_ip`](Self::bind_ip), but first tries `preferred_port` so a host firewall can
+    /// allow one fixed port (Linux desktops often ship ufw/firewalld with inbound DROP, which
+    /// silently swallows the phone's connection to a random port). Falls back to an ephemeral
+    /// port when the preferred one is taken or `None`/`Some(0)` is given.
+    pub async fn bind_ip_preferring(
+        bind_ip: IpAddr,
+        device_name: &str,
+        preferred_port: Option<u16>,
+    ) -> Result<Self, TransportError> {
         let bind_ip = canonical_ip(bind_ip);
         if !is_allowed_lan_ip(bind_ip) {
             return Err(TransportError::Protocol(ProtocolError::InvalidPairingUri(
                 "bind IP must be loopback, private, or link-local",
             )));
         }
-        let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).await?;
+        let preferred = match preferred_port.filter(|p| *p != 0) {
+            Some(p) => TcpListener::bind(SocketAddr::new(bind_ip, p)).await.ok(),
+            None => None,
+        };
+        let listener = match preferred {
+            Some(l) => l,
+            None => TcpListener::bind(SocketAddr::new(bind_ip, 0)).await?,
+        };
         let port = listener.local_addr()?.port();
         let token = new_pairing_token()?;
         let responder = PairingResponder::new(bind_ip, port, device_name, token)?;

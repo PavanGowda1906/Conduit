@@ -261,6 +261,7 @@ class CompanionSession(
             Reply(backend.action(key, index))
         }
         NotificationCodec.METHOD_DISMISS -> Reply(backend.dismiss(NotificationCodec.decodeKeyRequest(req.body)))
+        NotificationCodec.METHOD_OPEN -> Reply(backend.open(NotificationCodec.decodeKeyRequest(req.body)))
         NotificationCodec.METHOD_CLEAR -> {
             if (req.body.isNotEmpty()) throw ProtocolException("unexpected body")
             Reply(backend.clearAll())
@@ -270,6 +271,10 @@ class CompanionSession(
             if (req.body.isNotEmpty()) throw ProtocolException("unexpected body")
             lanStatus()?.let { Reply(Rpc.STATUS_OK, it) } ?: Reply(Rpc.STATUS_NOT_FOUND)
         }
+        // Remote PC: the computer's status and shared-screen frames (remotepc/RemotePcLink.kt).
+        com.conduit.companion.remotepc.RemotePcWire.METHOD_STATUS,
+        com.conduit.companion.remotepc.RemotePcWire.METHOD_FRAME ->
+            Reply(com.conduit.companion.remotepc.RemotePcLink.onRpc(req.method, req.body))
         else -> dispatchDevice(req)
     }
 

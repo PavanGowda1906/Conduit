@@ -91,7 +91,7 @@ object PairingClient {
         }
         if (!routeBinder.bind(socket, null)) {
             throw ProtocolException(
-                "phone is not on the same Wi-Fi or hotspot as the Mac (${host.hostAddress}); join that network and retry",
+                "phone is not on the same Wi-Fi or hotspot as the computer (${host.hostAddress}); join that network and retry",
             )
         }
     }

@@ -206,7 +206,7 @@ impl AdbCliHooks {
         let serial = match (&self.serial, watched) {
             (Some(s), _) => s.clone(),
             (None, Some(UsbPresence::Present(s))) => s,
-            (None, Some(UsbPresence::Absent)) => return Err(HookError::NoPhone),
+            (None, Some(UsbPresence::Absent | UsbPresence::Several(_))) => return Err(HookError::NoPhone),
             (None, _) => resolve_phone_serial(&self.adb_path, &self.package).await.ok_or(HookError::NoPhone)?,
         };
         Ok(vec!["-s".into(), serial])

@@ -20,7 +20,7 @@ class OngoingNotificationModelTest {
     fun activeCameraIsShownWithAStopCameraAction() {
         val c = OngoingNotificationModel.select(ringing = false, cameraActive = true, paused = true, lanListening = true)
         assertEquals(OngoingText.Camera, c.text)
-        assertEquals(listOf(OngoingAction.StopCamera, OngoingAction.SendClipboard), c.actions)
+        assertEquals(listOf(OngoingAction.StopCamera, OngoingAction.Reconnect), c.actions)
     }
 
     @Test
@@ -37,6 +37,12 @@ class OngoingNotificationModelTest {
         val c = OngoingNotificationModel.select(ringing = false, cameraActive = false, paused = false, lanListening = true)
         assertFalse(OngoingAction.StopCamera in c.actions)
         assertFalse(c.text == OngoingText.Camera)
+    }
+
+    @Test
+    fun aPausedRowOffersReconnectInsteadOfTheClipboard() {
+        val c = OngoingNotificationModel.select(ringing = false, cameraActive = false, paused = true, lanListening = true)
+        assertEquals(listOf(OngoingAction.Reconnect), c.actions)
     }
 
     @Test
