@@ -85,6 +85,8 @@ struct Glass {
     shared: Cell<bool>,
     /// Powered off by command.
     by_command: Cell<bool>,
+    /// "Turn Screen Off" as it is saved.
+    saved: Cell<bool>,
 }
 
 impl Host for World {
@@ -183,6 +185,12 @@ impl Env for World {
         true
     }
     fn set_stay_awake(&self, _: bool) {}
+    fn starts_dark(&self) -> bool {
+        self.panel.saved.get()
+    }
+    fn set_starts_dark(&self, on: bool) {
+        self.panel.saved.set(on);
+    }
     fn edit_quality(&self, e: QualityEdit) {
         if let QualityEdit::Fps(f) = e {
             self.fps.set(f);
@@ -535,6 +543,34 @@ fn a_cable_under_the_basic_view_takes_over_without_a_gap() {
         s.live_over(RouteKind::Usb).await;
         assert_eq!(gaps.get(), 0, "one source is always up");
         assert_eq!(s.tunnel.did("stop"), 1);
+    });
+}
+
+#[test]
+fn the_basic_view_started_by_hand_stays_until_the_full_one_is_asked_for() {
+    run(one(), |s| async move {
+        // Without the link there is nothing to try.
+        s.c.start_basic();
+        assert_eq!(s.c.phase(), Phase::Idle);
+        s.link(true);
+        s.world.prefers_external.set(true);
+        s.c.start_basic();
+        s.live_over(RouteKind::Companion).await;
+        s.world.prefers_external.set(false);
+        s.c.follow();
+        pause(100).await;
+        assert!(s.servers(0).is_empty() && !s.world.external.get(), "adb is there, and not used");
+        s.c.start_basic();
+        assert_eq!(s.tunnel.did("start"), 1, "it runs already");
+        assert_eq!(s.c.model().route.and_then(|r| r.step).as_deref(), Some("Use the full view"));
+        assert!(s.c.improve_route());
+        s.live_over(RouteKind::Usb).await;
+        // From a running full view, and gone with the next ordinary start.
+        s.c.start_basic();
+        s.live_over(RouteKind::Companion).await;
+        s.c.stop();
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
     });
 }
 
@@ -920,6 +956,31 @@ fn off_counts_when_the_phone_confirms_it_and_on_when_it_is_lit() {
         assert_eq!(s.panel_orders(0), [false, true]);
         assert!(!glass.dark.get() && !glass.shared.get());
         assert_eq!(*glass.lights.borrow(), [("FAKE0001".to_owned(), true)]);
+    });
+}
+
+#[test]
+fn turn_screen_off_acts_on_a_running_mirror_and_is_saved() {
+    run(one(), |s| async move {
+        // Nothing runs: only the next start hears of it.
+        s.c.set_screen_off(true);
+        assert!(s.c.screen_off() && s.world.panel.saved.get());
+        s.c.set_screen_off(false);
+        assert!(!s.c.screen_off() && !s.world.panel.saved.get());
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        assert!(s.panel_orders(0).is_empty());
+        s.c.set_screen_off(true);
+        assert!(s.c.screen_off() && s.world.panel.saved.get());
+        until("dark", || s.outcomes() == [Outcome::TurnedOff]).await;
+        assert_eq!(s.panel_orders(0), [false]);
+        assert_eq!(s.servers(0).len(), 1, "the same view goes on");
+        // The switch shows the real panel, whatever switched it, and a repeat changes nothing.
+        s.c.set_screen_off(true);
+        s.c.press(Control::ScreenOff);
+        assert!(!s.c.screen_off() && s.world.panel.saved.get());
+        until("lit", || s.outcomes() == [Outcome::TurnedOff, Outcome::TurnedOn]).await;
+        assert_eq!(s.panel_orders(0), [false, true]);
     });
 }
 

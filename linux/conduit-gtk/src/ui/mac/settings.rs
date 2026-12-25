@@ -123,7 +123,7 @@ impl Group {
             "font" => Group::Look,
             "keyboard" => Group::Shortcuts,
             "alerts" => Group::Notifications,
-            "mirroring" => Group::Mirror,
+            "mirroring" | "mirror" | "game_controllers" => Group::Mirror,
             "pcmode" => Group::PcMode,
             "startup" => Group::General,
             _ => return None,
@@ -532,8 +532,8 @@ mod tests {
             assert!(Group::of(id).is_some(), "{id}");
         }
         // The interface font is gone (the new look has one); Idle Auto-Disarm is on the Mirror page only, and
-        // that look has no "Set up your phone".
-        for e in OLD.iter().filter(|e| !["font", "idle_disarm", "phone_setup"].contains(&e.id)) {
+        // that look has no "Set up your phone" and no "Game Controllers".
+        for e in OLD.iter().filter(|e| !["font", "idle_disarm", "phone_setup", "game_controllers"].contains(&e.id)) {
             assert!(INDEX.iter().any(|n| n.id == e.id), "{} is missing", e.id);
         }
         assert_eq!(Group::of("nothing"), None);

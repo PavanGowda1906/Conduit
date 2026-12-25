@@ -1592,6 +1592,7 @@ pub fn mirror_on() -> bool {
 /// The same for the phone's camera.
 pub fn camera_on() -> bool {
     scrcpy_ui::existing().is_some_and(|s| s.camera.is_running())
+        || crate::mirror::shaped_camera_on()
         || crate::wireless_video::existing().is_some_and(|v| v.is_active(WirelessStreamKind::Camera))
 }
 

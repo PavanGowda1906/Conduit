@@ -52,7 +52,7 @@ pub use error::{EndReason, MirrorError};
 pub use hid::{gamepad, GamepadState, MAX_GAMEPADS};
 pub use install::{is_supported_version, ServerInstall};
 pub use media::ConfigMerger;
-pub use options::{AudioChoice, NewDisplay, SessionOptions, VideoSource};
+pub use options::{AudioChoice, CameraSource, NewDisplay, SessionOptions, VideoSource};
 pub use queue::MirrorControl;
 pub use session::{MirrorSession, MirrorStats};
 pub use sink::MirrorSink;

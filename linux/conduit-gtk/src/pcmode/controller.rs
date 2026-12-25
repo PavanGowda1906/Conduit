@@ -285,7 +285,8 @@ fn read_quick(old: &QuickState, new: pcmode::QuickState) -> QuickState {
 fn link(serial: Option<&Serial>, live: bool, latency: Option<u64>) -> Link {
     let Some(s) = serial.filter(|_| live) else { return Link::default() };
     let (kind, name) = if s.is_bridge() { (LinkKind::Wifi, "Wi-Fi, encrypted") } else { (LinkKind::Usb, "USB") };
-    Link { kind, detail: latency.map_or_else(|| name.to_owned(), |ms| format!("{name}, {ms} ms")) }
+    let detail = latency.map_or_else(|| name.to_owned(), |ms| format!("{name}, {ms} ms"));
+    Link { kind, detail, latency_ms: latency }
 }
 
 /// The next rate sample from the running totals of a connection.
@@ -571,6 +572,11 @@ impl Controller {
 
     fn session(&self) -> Option<Rc<Session>> {
         self.screen.borrow().as_ref().map(|s| Rc::clone(&s.session))
+    }
+
+    /// The numbers of the running picture.
+    pub fn reading(&self) -> Option<embed::meter::Reading> {
+        embed::meter::Reading::of(&*self.session()?)
     }
 
     /// The route the display is on now.
@@ -1317,7 +1323,7 @@ mod tests {
     fn the_link_is_named_only_while_it_works() {
         let usb = Serial::parse("PHONE1").expect("usb");
         let bridge = Serial::bridge(40_001).expect("bridge");
-        assert_eq!(link(Some(&usb), true, Some(4)), Link { kind: LinkKind::Usb, detail: "USB, 4 ms".into() });
+        assert_eq!(link(Some(&usb), true, Some(4)), Link { kind: LinkKind::Usb, detail: "USB, 4 ms".into(), latency_ms: Some(4) });
         assert_eq!(link(Some(&bridge), true, None).kind, LinkKind::Wifi);
         assert_eq!(link(Some(&usb), false, Some(4)), Link::default());
         assert_eq!(link(None, true, None), Link::default());

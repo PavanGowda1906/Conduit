@@ -2,7 +2,8 @@
 //! and its camera, each with its settings.
 
 use super::controller::{Controller, Env};
-use super::env::AppEnv;
+use super::env::{AppEnv, ZOOM};
+use super::last_take::LastTakeStrip;
 use super::model::*;
 use super::parts::{caption, card, hint, row_line, section, well, ChipList, Head, SwitchRow};
 use super::popovers::{Choices, Panel, Slider, WebcamPanel};
@@ -100,9 +101,6 @@ fn record_words(r: Option<Recording>) -> String {
 /// The phone's camera can be turned by hand; the first choice follows how the phone is held.
 const TURNS: [(Option<u16>, &str); 5] =
     [(None, "Auto"), (Some(0), "0°"), (Some(90), "90°"), (Some(180), "180°"), (Some(270), "270°")];
-
-/// The zoom offered before the phone told what the lens can do.
-const ZOOM: f64 = 8.0;
 
 fn zoom_words(z: f64) -> String {
     format!("{z:.1}×")
@@ -208,11 +206,15 @@ fn go_button(mode: StageMode, links: &Links) -> PillButton {
 
 // ---- The screen ---------------------------------------------------------------------------------------
 
+/// The first of the presets are the Mac's, in a strip as there; what Linux has beyond them follows as chips.
+const MAC_PRESETS: usize = 3;
+
 pub(super) struct ScreenCard {
     pub root: GlassSurface,
     links: Links,
     head: Head,
     preset: Choices,
+    more_presets: Choices,
     preset_line: gtk::Label,
     rate: Slider,
     size: ChipList,
@@ -231,15 +233,22 @@ impl ScreenCard {
     pub fn new(links: &Links, q: &Quality) -> ScreenCard {
         let (root, col) = card();
         let head = Head::new(sym::SCREEN, "Screen Mirror");
+        let weak = Rc::downgrade(&links.controller);
+        head.append(&crate::embed::meter::on_card(links.env.ctx(), move || weak.upgrade()?.screen_reading()));
         let edit = Rc::clone(&links.actions.quality);
 
-        let f = Rc::clone(&edit);
-        let preset = Choices::new(&Preset::USER_CHOICES.map(|p| p.title().to_owned()), "Streaming preset", move |i| {
-            if let Some(p) = Preset::USER_CHOICES.get(i) {
-                f(QualityEdit::Preset(*p));
+        let titles = Preset::USER_CHOICES.map(|p| p.title().to_owned());
+        let pick = |from: usize| {
+            let f = Rc::clone(&edit);
+            move |i: usize| {
+                if let Some(p) = Preset::USER_CHOICES.get(from + i) {
+                    f(QualityEdit::Preset(*p));
+                }
             }
-        });
-        // Five words of different lengths: each gets what it needs, and a share of the rest.
+        };
+        let preset = Choices::new(&titles[..MAC_PRESETS], "Streaming preset", pick(0));
+        let more_presets = Choices::chips(&titles[MAC_PRESETS..], "More streaming presets", pick(MAC_PRESETS));
+        // Words of different lengths: each gets what it needs, and a share of the rest.
         if let Some(row) = preset.root.downcast_ref::<gtk::Box>() {
             row.set_homogeneous(false);
             let mut b = row.first_child();
@@ -249,6 +258,7 @@ impl ScreenCard {
             }
         }
         let presets = section("Streaming preset", &preset.root);
+        presets.append(&more_presets.root);
         let preset_line = hint("");
         presets.append(&preset_line);
 
@@ -322,11 +332,12 @@ impl ScreenCard {
         }
         let links = links.clone();
         ScreenCard {
-            root, links, head, preset, preset_line, rate, size, fps, codec, codec_box, note, sound, awake, window, options, go,
+            root, links, head, preset, more_presets, preset_line, rate, size, fps, codec, codec_box, note, sound, awake,
+            window, options, go,
         }
     }
 
-    /// The check marks of the presets: five words and a mark don't fit a very narrow window.
+    /// The check marks of the presets: the words and a mark don't fit a very narrow window.
     pub fn preset_checks(&self) -> &[gtk::Widget] {
         &self.preset.checks
     }
@@ -334,7 +345,9 @@ impl ScreenCard {
     pub fn update(&self, m: &StageModel, phase: &Phase) {
         let (mode, q, env) = (StageMode::Screen, &m.quality, &self.links.env);
         self.head.set(&line_of(mode, phase, m), badge_of(mode, phase, false), matches!(phase, Phase::Ended(_)));
-        self.preset.set(q.preset.and_then(|p| Preset::USER_CHOICES.iter().position(|c| *c == p)));
+        let at = q.preset.and_then(|p| Preset::USER_CHOICES.iter().position(|c| *c == p));
+        self.preset.set(at.filter(|i| *i < MAC_PRESETS));
+        self.more_presets.set(at.and_then(|i| i.checked_sub(MAC_PRESETS)));
         self.preset_line.set_text(&preset_line(q));
         self.rate.set(f64::from(q.mbps));
         self.size.set(&MAX_SIZES.map(|s| s.1), MAX_SIZES.iter().position(|s| s.0 == q.max_size));
@@ -358,9 +371,9 @@ impl ScreenCard {
     }
 }
 
-/// The options that are about recordings, or the others.
+/// The options that are about recordings, or the others. The phone's dark screen has a switch of its own here.
 fn kept(options: Vec<Opt>, recording: bool) -> Vec<Opt> {
-    options.into_iter().filter(|o| about_recording(o.id) == recording).collect()
+    options.into_iter().filter(|o| about_recording(o.id) == recording && o.id != OptId::ScreenOffAtStart).collect()
 }
 
 /// A short word under the end of a slider.
@@ -378,6 +391,7 @@ pub(super) struct CameraCard {
     held: [gtk::Widget; 3],
     lens: Choices,
     turn: ChipList,
+    physical: gtk::Label,
     aspect: ChipList,
     aspect_note: gtk::Label,
     quality: ChipList,
@@ -391,6 +405,7 @@ pub(super) struct CameraCard {
     record: PillButton,
     recording: OptRows,
     held_note: gtk::Label,
+    last: LastTakeStrip,
     go: PillButton,
 }
 
@@ -410,7 +425,13 @@ impl CameraCard {
                 env.edit_camera(|v| v.orientation = *to);
             }
         });
-        let turn_box = section("Orientation", &turn.root);
+        let turn_head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        turn_head.append(&caption("Orientation"));
+        let physical = crate::design::widgets::text("", &["cg-caption", "cg-accent-ink", "cm-tnum"]);
+        turn_head.append(&physical);
+        let turn_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        turn_box.append(&turn_head);
+        turn_box.append(&turn.root);
         turn_box.append(&hint("Auto follows how the phone is held; pick an angle to lock it."));
 
         let env = Rc::clone(&links.env);
@@ -420,7 +441,7 @@ impl CameraCard {
             }
         });
         let aspect_box = section("Aspect ratio", &aspect.root);
-        let aspect_note = hint("Only the scrcpy camera can change its shape (Always use a scrcpy window).");
+        let aspect_note = hint("");
         aspect_box.append(&aspect_note);
 
         let f = Rc::clone(&links.actions.quality);
@@ -463,8 +484,9 @@ impl CameraCard {
         let kept = pixel::group();
         let recording = OptRows::new(&kept, links, StageMode::Camera);
         let held_note = hint("Lens, orientation, aspect ratio, zoom and light stay as they are until the recording stops.");
+        let last = LastTakeStrip::new(links.env.ctx());
         let record_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        for w in [title.upcast_ref::<gtk::Widget>(), record.button.upcast_ref(), held_note.upcast_ref(), kept.upcast_ref()] {
+        for w in [title.upcast_ref::<gtk::Widget>(), record.button.upcast_ref(), held_note.upcast_ref(), kept.upcast_ref(), last.root.upcast_ref()] {
             record_box.append(w);
         }
 
@@ -487,8 +509,8 @@ impl CameraCard {
         let held = [lens_box.upcast(), turn_box.upcast(), zoom_box.upcast()];
         let links = links.clone();
         CameraCard {
-            root, links, head, held, lens, turn, aspect, aspect_note, quality, quality_line, zoom, reset, light, webcam, options, take, record,
-            recording, held_note, go,
+            root, links, head, held, lens, turn, physical, aspect, aspect_note, quality, quality_line, zoom, reset, light, webcam, options, take, record,
+            recording, held_note, last, go,
         }
     }
 
@@ -499,6 +521,7 @@ impl CameraCard {
         self.head.set(&line_of(mode, phase, m), badge_of(mode, phase, taking), matches!(phase, Phase::Ended(_)));
         self.lens.set(Some(usize::from(s.front)));
         self.turn.set(&TURNS.map(|t| t.1), TURNS.iter().position(|t| t.0 == s.view.orientation));
+        self.physical.set_text(&s.physical.map(|d| format!("Physical: {d}°")).unwrap_or_default());
         self.quality.set(&CameraQuality::ALL.map(CameraQuality::title), Some(s.view.quality.index()));
         let note = m.quality.note.clone().filter(|_| m.mode == mode);
         self.quality_line.set_text(&note.unwrap_or_else(|| camera_detail(s.view.quality)));
@@ -509,8 +532,9 @@ impl CameraCard {
             w.set_sensitive(!taking);
         }
         self.aspect.set(&ASPECTS.map(|a| a.1), ASPECTS.iter().position(|a| a.0 == s.aspect));
-        self.aspect.root.set_sensitive(!taking && !s.in_app);
-        self.aspect_note.set_visible(s.in_app);
+        self.aspect.root.set_sensitive(!taking);
+        self.aspect_note.set_text(s.shape_note.as_deref().unwrap_or(""));
+        self.aspect_note.set_visible(s.shape_note.is_some());
         self.light.set(s.light.on, s.light.can, &s.light.words, Some(s.light.help()));
         self.webcam.update(m);
         let options = self.links.env.options_of(mode);
@@ -523,6 +547,7 @@ impl CameraCard {
         self.record.set(if taking { "stop_circle" } else { "radio_button_checked" }, &record_words(s.recording), role);
         self.record.button.set_sensitive(taking || *phase != Phase::NoPhone);
         self.held_note.set_visible(taking);
+        self.last.set(self.links.env.last_take());
         let (symbol, words, role) = go_words(mode, phase, false, taking);
         self.go.set(symbol, words, role);
         self.go.button.set_sensitive(*phase != Phase::NoPhone);
@@ -594,6 +619,6 @@ mod tests {
         assert_eq!(ids(kept(camera(), false)), [CameraWindow, PreferExternal]);
         // The screen's list has the recording choices too; they are with the camera's.
         let screen = [StartOnOpen, ScreenOffAtStart, PreferExternal, TrueMouse, RecordMkv, RecordFolder, OpenFolder].map(opt);
-        assert_eq!(ids(kept(screen.to_vec(), false)), [StartOnOpen, ScreenOffAtStart, PreferExternal, TrueMouse]);
+        assert_eq!(ids(kept(screen.to_vec(), false)), [StartOnOpen, PreferExternal, TrueMouse]);
     }
 }

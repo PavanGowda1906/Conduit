@@ -163,6 +163,7 @@ pub(super) fn install(ctx: &Ctx, mirror: &Mirror) {
             p.controller().set_game(p.input.game().is_on());
         }
     });
+    page.input.game().keep_for_next();
     mirror.env.scan_webcams();
     PANE.with(|p| *p.borrow_mut() = Some(Rc::clone(&page)));
     page.refresh();
@@ -181,6 +182,10 @@ impl Pane {
                 f(&p, v);
             }
         })
+    }
+
+    pub(super) fn game(&self) -> &Rc<crate::embed::game::Game> {
+        self.input.game()
     }
 
     pub(super) fn stage(&self) -> &Rc<Stage> {

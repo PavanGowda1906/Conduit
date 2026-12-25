@@ -112,6 +112,10 @@ pub struct Game {
     on: Cell<bool>,
     /// A click into the picture goes on with this.
     waiting: Cell<bool>,
+    /// It stays switched on from one mirror to the next, until the user ends it or closes the app.
+    wish: Cell<bool>,
+    /// The mirror's view: the user's own switching on is such a wish. Not in PC Mode.
+    keeps: Cell<bool>,
     lock: RefCell<Option<PointerLock>>,
     /// Counts locks: news of an earlier one means nothing.
     round: Cell<u64>,
@@ -136,6 +140,8 @@ impl Game {
             session: Rc::downgrade(session),
             on: Cell::new(false),
             waiting: Cell::new(false),
+            wish: Cell::new(false),
+            keeps: Cell::new(false),
             lock: RefCell::new(None),
             round: Cell::new(0),
             taken: RefCell::new(None),
@@ -212,11 +218,59 @@ impl Game {
         self.entered_for.take();
         self.waiting.set(false);
         if !on {
+            self.wish.set(false);
             return self.leave();
         }
-        if let Err(why) = self.enter() {
-            self.say(&why);
+        match self.enter() {
+            Ok(()) => self.wish.set(self.keeps.get()),
+            Err(why) => self.say(&why),
         }
+    }
+
+    /// Like on the Mac, a mirror that starts later has game mode too while it is switched on.
+    pub fn keep_for_next(&self) {
+        self.keeps.set(true);
+    }
+
+    /// The switch on the Mirror card. Without a picture it counts from the next start.
+    pub fn switch(&self, on: bool) {
+        if on {
+            self.wish.set(true);
+            self.picture_here();
+        } else {
+            self.set(false);
+        }
+        self.emit();
+    }
+
+    /// Switched on, also while the pointer is free or no picture is there.
+    pub fn is_wished(&self) -> bool {
+        self.wish.get() || self.waiting.get() || self.is_on()
+    }
+
+    /// Why this desktop can't lock the pointer.
+    pub fn missing(&self) -> Option<String> {
+        self.widget.upgrade().and_then(|w| pointer_lock::missing(&w.display())).map(str::to_owned)
+    }
+
+    pub fn phone_sdk(&self) -> Option<u32> {
+        self.host().and_then(|h| h.phone_sdk())
+    }
+
+    /// A picture came, or the switch was turned on.
+    pub(super) fn picture_here(&self) {
+        if !self.wish.get() || self.is_on() || self.waiting.get() || self.available().is_err() {
+            return;
+        }
+        if self.enter().is_err() {
+            // The picture has not got the keyboard.
+            self.wait_for_click();
+        }
+    }
+
+    fn wait_for_click(&self) {
+        self.waiting.set(true);
+        self.say("Click the picture to lock the mouse");
     }
 
     /// What the shortcut does: gives the pointer back, or starts game mode.
@@ -277,6 +331,10 @@ impl Game {
 
     fn news(&self, e: Event) {
         let why = match e {
+            Event::Ended(End::Refused) if self.wish.get() => {
+                self.leave();
+                return self.wait_for_click();
+            }
             Event::Locked => {
                 return self.show(&format!("Press {} to release the mouse", shortcut_text()), Vec::new(), HINT);
             }
@@ -415,6 +473,10 @@ impl Game {
             *pads = None;
             return;
         };
+        if self.host().is_some_and(|h| !h.passes_gamepads()) {
+            *pads = None;
+            return;
+        }
         if pads.is_none() && focused {
             *pads = self.host().map(|h| Gamepads::start(&h.runtime(), c));
         }
@@ -483,6 +545,8 @@ impl Game {
                 }
                 *self.entered_for.borrow_mut() = Some(a.package);
             }
+            // The app only had what the user wants anyway.
+            (Step::Leave, _) if self.wish.get() => drop(self.entered_for.take()),
             (Step::Leave, _) => self.set(false),
             (Step::Suggest, Some(a)) => {
                 self.asked.borrow_mut().insert(a.package.clone());

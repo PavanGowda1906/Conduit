@@ -42,6 +42,8 @@ pub fn preset_key(p: Preset) -> &'static str {
         Preset::Max => "max",
         Preset::Balanced => "balanced",
         Preset::Sharp => "sharp",
+        // `low_latency` in older files means Data saver, see below.
+        Preset::LowLatency => "low_latency_60",
         Preset::Game => "game",
         Preset::Wifi => "wifi",
     }
@@ -52,9 +54,10 @@ pub fn preset_from_key(key: &str) -> Preset {
     match key.trim() {
         "sharp" | "high" => Preset::Sharp,
         "data_saver" | "dataSaver" => Preset::DataSaver,
+        "low_latency_60" => Preset::LowLatency,
         "max" => Preset::Max,
         "game" => Preset::Game,
-        // The old Low Latency preset (1280 px, 4 Mbit/s) is closest to Data saver now.
+        // Older files; it has read as Data saver since that preset came, and a saved choice stays.
         "low_latency" | "lowLatency" => Preset::DataSaver,
         _ => Preset::Balanced,
     }
@@ -548,7 +551,11 @@ mod tests {
         }
         assert_eq!(preset_from_key("wifi"), Preset::Balanced);
         assert_eq!(preset_from_key("nonsense"), Preset::Balanced);
-        assert_eq!(preset_from_key("low_latency"), Preset::DataSaver);
+        // Files of today keep their meaning.
+        for (key, p) in [("data_saver", Preset::DataSaver), ("sharp", Preset::Sharp), ("max", Preset::Max), ("game", Preset::Game), ("low_latency", Preset::DataSaver)] {
+            assert_eq!(preset_from_key(key), p);
+        }
+        assert_eq!(preset_values(Preset::LowLatency), (4, 60));
         assert_eq!(preset_values(Preset::Balanced), (8, 60));
         assert_eq!(preset_values(Preset::Sharp), (16, 60));
         assert_eq!(preset_values(Preset::DataSaver), (2, 30));

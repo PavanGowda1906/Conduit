@@ -797,6 +797,7 @@ pub async fn read_control_message<R: AsyncRead + Unpin>(r: &mut R) -> io::Result
             ControlMessage::StartApp(String::from_utf8(read_bytes(r, usize::from(len)).await?).map_err(|_| bad())?)
         }
         17 => ControlMessage::ResetVideo,
+        18 => ControlMessage::CameraTorch(r.read_u8().await? != 0),
         21 => ControlMessage::ResizeDisplay { width: r.read_u16().await?, height: r.read_u16().await? },
         _ => return Err(bad()),
     })
@@ -951,6 +952,7 @@ mod tests {
             ControlMessage::GetClipboard(CopyKey::Cut),
             ControlMessage::SetClipboard { sequence: 7, text: Zeroizing::new("x".into()), paste: true },
             ControlMessage::DisplayPower(true),
+            ControlMessage::CameraTorch(false),
             ControlMessage::Rotate,
             crate::hid::keyboard_create(),
             crate::hid::mouse_create(),

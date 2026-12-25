@@ -146,6 +146,9 @@ button.pc-b:disabled { opacity: 0.4; }
 .pc-bar button.pc-icon { min-width: 38px; min-height: 38px; }
 .pc-bar button.pc-start { color: $accent$; }
 .pc-bar button.pc-tray { padding: 0 9px; min-height: 38px; }
+.pc-bar .pc-layouts { background-color: $w08$; border-radius: 999px; padding: 4px; }
+.pc-bar .pc-layouts button { min-width: 28px; min-height: 24px; border-radius: 999px; color: $muted$; }
+.pc-bar .pc-layouts button.pc-on { background-color: $accent$; color: $on_accent$; }
 .pc-bar .pc-num { font-weight: 600; font-size: 13px; color: $strong$; font-feature-settings: "tnum"; }
 .pc-bar .pc-date { font-size: 11px; color: $muted$; font-feature-settings: "tnum"; }
 .pc-bar .pc-lost { color: $error$; }

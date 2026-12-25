@@ -3,8 +3,12 @@
 
 use super::controller::{Env, ExternalCamera, Tunnel, TunnelPhase};
 use super::input_map::{Frac, Scroll, Touch, TouchPhase};
+use super::last_take::LastTake;
 use super::model::*;
-use crate::embed::SessionOptions;
+use super::physical::Physical;
+use super::shaped_camera::{keeps_its_shape, Around, Reach as ShapeReach, ShapedCamera, Wish};
+use crate::client::HubEvent;
+use crate::embed::{Session, SessionOptions};
 use crate::features::flashlight::{CameraLight, TorchRoute, TorchTile};
 use crate::scrcpy_ui::prefs::{self, MirrorSwitch};
 use crate::scrcpy_ui::{mirror_prefs, Scrcpy, StreamRoute};
@@ -51,8 +55,10 @@ pub(super) struct CameraSettings {
     /// The lens's largest zoom, once the phone told it.
     pub most_zoom: Option<f64>,
     pub aspect: Option<CameraAspectRatio>,
-    /// The camera shows in this window, where its shape is the phone app's.
-    pub in_app: bool,
+    /// Why the camera in this window keeps its own shape for now.
+    pub shape_note: Option<String>,
+    /// How the phone is held, while the orientation is Auto.
+    pub physical: Option<u16>,
     pub light: TorchTile,
     pub recording: Option<Recording>,
 }
@@ -61,11 +67,26 @@ pub struct AppEnv {
     ctx: Ctx,
     scrcpy: Rc<Scrcpy>,
     webcams: RefCell<Option<Vec<VideoDevice>>>,
+    physical: Rc<Physical>,
 }
 
 impl AppEnv {
     pub fn new(ctx: &Ctx, scrcpy: &Rc<Scrcpy>) -> Rc<AppEnv> {
-        Rc::new(AppEnv { ctx: ctx.clone(), scrcpy: Rc::clone(scrcpy), webcams: RefCell::new(None) })
+        let physical = Physical::new(ctx);
+        Rc::new(AppEnv { ctx: ctx.clone(), scrcpy: Rc::clone(scrcpy), webcams: RefCell::new(None), physical })
+    }
+
+    pub(super) fn physical(&self) -> &Rc<Physical> {
+        &self.physical
+    }
+
+    /// The phone tells how it is held while the camera runs and its orientation is Auto.
+    pub(super) fn follow_phone(&self) {
+        self.physical.follow(crate::ui::home::camera_on() && self.scrcpy.camera.view().orientation.is_none());
+    }
+
+    pub(super) fn ctx(&self) -> &Ctx {
+        &self.ctx
     }
 
     fn extra(&self, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
@@ -193,10 +214,11 @@ impl AppEnv {
         let live = wireless_video::existing().filter(|v| v.is_active(WirelessStreamKind::Camera));
         let limits = live.map(|v| v.camera_limits());
         let recording = c.take_progress().map(|(seconds, bytes)| Recording { seconds, bytes });
+        let shaped = super::shaped_camera_on();
         let light = CameraLight {
             front: c.facing() == CameraFacing::Front,
             on: c.view().torch,
-            has_flash: limits.is_some_and(|l| l.0),
+            has_flash: shaped || limits.is_some_and(|l| l.0),
             recording: recording.is_some(),
         };
         CameraSettings {
@@ -204,10 +226,18 @@ impl AppEnv {
             view: c.view(),
             most_zoom: limits.map(|l| l.1).filter(|z| *z > 1.0),
             aspect: c.aspect(),
-            in_app: self.scrcpy.camera_in_app(),
+            shape_note: (c.aspect().is_some() && !shaped && self.scrcpy.camera_in_app())
+                .then(|| super::why_no_shape().or_else(|| limits.map(|_| SHAPE_LATER.to_owned())))
+                .flatten(),
+            physical: c.view().orientation.is_none().then(|| self.physical.degrees()),
             light: crate::features::start(&self.ctx).flashlight.tile(c.is_running() || c.is_busy(), light),
             recording,
         }
+    }
+
+    pub(super) fn last_take(&self) -> Option<LastTake> {
+        let sample = || crate::design::demo::enabled().then(LastTake::sample);
+        self.scrcpy.camera.last_take().or_else(sample)
     }
 
     pub(super) fn rotation_lock(&self) -> RotationLock {
@@ -446,6 +476,14 @@ impl Env for AppEnv {
         self.ctx.update_settings(|s| s.stay_awake = on);
     }
 
+    fn starts_dark(&self) -> bool {
+        self.ctx.settings.borrow().turn_screen_off
+    }
+
+    fn set_starts_dark(&self, on: bool) {
+        self.ctx.update_settings(|s| s.turn_screen_off = on);
+    }
+
     fn edit_quality(&self, e: QualityEdit) {
         if let QualityEdit::Camera(q) = e {
             let mut v = self.scrcpy.camera.view();
@@ -577,6 +615,12 @@ pub(super) fn write_panel_dark(extra: &mut serde_json::Map<String, serde_json::V
 
 // ---- The basic view --------------------------------------------------------------------------------
 
+const SHAPE_LATER: &str = "The shape shows from the camera's next start.";
+const LOCKED: &str = "Locked while recording";
+/// The most a lens is asked for before the phone told its own limit.
+pub(super) const ZOOM: f64 = 8.0;
+/// The phone app's camera is closed by then, so another program can have it.
+const CAMERA_FREE: Duration = Duration::from_millis(700);
 const NEEDS_FULL: &str = "Needs the full view (USB, or full Wi-Fi)";
 /// Typed characters go out together after this pause.
 const TYPE_PAUSE: Duration = Duration::from_millis(60);
@@ -587,6 +631,15 @@ pub struct AppTunnel {
     me: Weak<AppTunnel>,
     ctx: Ctx,
     video: Rc<WirelessVideo>,
+    /// The camera in a chosen shape, which the phone app's stream can't have.
+    shaped: Rc<ShapedCamera>,
+    physical: Rc<Physical>,
+    /// The shape that did not start, over which client, and why.
+    refused: RefCell<Option<(Option<CameraAspectRatio>, u64, String)>>,
+    /// The shaped camera makes room for the phone app's.
+    handing: Cell<bool>,
+    /// The last camera was the shaped one.
+    was_shaped: Cell<bool>,
     /// Where and when a finger went down that is sent as one gesture on release.
     press: Cell<Option<(Frac, Instant)>>,
     typed: RefCell<Zeroizing<String>>,
@@ -596,17 +649,33 @@ pub struct AppTunnel {
 }
 
 impl AppTunnel {
-    pub fn new(ctx: &Ctx, video: Rc<WirelessVideo>) -> Rc<AppTunnel> {
-        Rc::new_cyclic(|me| AppTunnel {
+    pub fn new(ctx: &Ctx, video: Rc<WirelessVideo>, physical: Rc<Physical>) -> Rc<AppTunnel> {
+        let t = Rc::new_cyclic(|me: &Weak<AppTunnel>| AppTunnel {
             me: me.clone(),
             ctx: ctx.clone(),
             video,
+            shaped: ShapedCamera::new(me.clone(), Session::new(ctx)),
+            physical,
+            refused: RefCell::default(),
+            handing: Cell::new(false),
+            was_shaped: Cell::new(false),
             press: Cell::new(None),
             typed: RefCell::default(),
             typed_gen: Cell::new(0),
             scrolled: Cell::new((0.0, 0.0)),
             scroll_gen: Cell::new(0),
-        })
+        });
+        let weak = Rc::downgrade(&t);
+        ctx.hub.subscribe(move |ev| {
+            // One that is only about to start must not start on the next phone.
+            if let (HubEvent::PhoneChanged, Some(t)) = (ev, weak.upgrade()) {
+                t.handing.set(false);
+                if t.shaped.is_on() {
+                    drop(t.shaped.stop());
+                }
+            }
+        });
+        t
     }
 
     fn later(&self, delay: Duration, f: impl FnOnce(&AppTunnel) + 'static) {
@@ -644,6 +713,126 @@ impl AppTunnel {
     fn navigate(&self, kind: GestureKind) {
         self.video.send(Gesture::navigation(kind));
     }
+
+    // ---- The camera's shape ------------------------------------------------------------------------
+
+    pub(super) fn shaped(&self) -> &Rc<ShapedCamera> {
+        &self.shaped
+    }
+
+    /// The shaped camera runs, or is being swapped for the plain one.
+    fn is_shaped(&self) -> bool {
+        self.shaped.is_on() || self.handing.get()
+    }
+
+    /// How the lenses are built in, when the phone told, and the last angle it told.
+    pub(super) fn how_it_is_held(&self) -> (Option<(u16, u16)>, u16) {
+        (self.physical.sensors(), self.physical.degrees())
+    }
+
+    /// Why a shape can't be had in the app now.
+    pub(super) fn why_no_shape(&self) -> Option<String> {
+        let s = crate::scrcpy_ui::existing()?;
+        let refused = self.refused.borrow().clone();
+        keeps_its_shape(&ShapeReach {
+            adb: s.blocker().is_none() && s.stream_target().is_some(),
+            sdk: self.ctx.state.with(|d| d.session.peer.as_ref().map(|p| p.sdk_int)),
+            webcam: prefs::webcam_sink(&self.ctx.settings.borrow()).is_some(),
+            refused: refused.filter(|r| r.0 == s.camera.aspect() && r.1 == self.ctx.hub.generation()).map(|r| r.2),
+        })
+    }
+
+    fn wants_shape(&self) -> bool {
+        let chosen = crate::scrcpy_ui::existing().is_some_and(|s| s.camera.aspect().is_some());
+        chosen && self.why_no_shape().is_none()
+    }
+
+    /// The camera's saved settings changed. True: the shaped camera has them.
+    pub(super) fn camera_settings_changed(&self) -> bool {
+        self.shaped.follow();
+        self.is_shaped()
+    }
+
+    /// Another shape, or another place for the picture: a running camera changes over if it has to.
+    pub(super) fn camera_shape_changed(&self) {
+        self.refused.take();
+        if self.shaped.is_on() {
+            if self.wants_shape() {
+                self.shaped.follow();
+            } else if !self.shaped.is_recording() {
+                self.back_to_plain();
+            }
+        } else if self.video.is_active(WirelessStreamKind::Camera) && !self.video.is_recording() && self.wants_shape() {
+            self.video.stop();
+            self.was_shaped.set(true);
+            self.shaped.start(CAMERA_FREE);
+        }
+    }
+
+    /// The phone app's own camera, as soon as the lens is free.
+    fn back_to_plain(&self) {
+        self.handing.set(true);
+        let (done, me) = (self.shaped.stop(), self.me.clone());
+        glib::spawn_future_local(async move {
+            done.await;
+            if let Some(t) = me.upgrade().filter(|t| t.handing.replace(false)) {
+                t.was_shaped.set(false);
+                t.video.start_camera();
+            }
+        });
+    }
+}
+
+impl Around for AppTunnel {
+    fn wish(&self) -> Wish {
+        let s = crate::scrcpy_ui::get(&self.ctx);
+        Wish { options: s.camera.shaped_options(), orientation: s.camera.view().orientation }
+    }
+
+    fn prepare(&self, auto: bool) -> LocalFuture<'static, ()> {
+        Box::pin(Rc::clone(&self.physical).prepare(auto))
+    }
+
+    fn at_launch(&self) -> u16 {
+        self.physical.at_launch()
+    }
+
+    fn held(&self) -> u16 {
+        self.physical.settled()
+    }
+
+    fn sensors(&self) -> Option<(u16, u16)> {
+        self.physical.sensors()
+    }
+
+    fn recording_place(&self) -> (PathBuf, RecordFormat) {
+        let s = crate::scrcpy_ui::get(&self.ctx);
+        (s.camera.recording_dir(), s.camera.recording_settings().format)
+    }
+
+    fn notice(&self, text: &str) {
+        self.ctx.toast(text);
+    }
+
+    fn keep_last(&self, take: LastTake) {
+        crate::scrcpy_ui::get(&self.ctx).camera.keep_last(take);
+    }
+
+    fn refused(&self, why: String) {
+        let aspect = crate::scrcpy_ui::get(&self.ctx).camera.aspect();
+        *self.refused.borrow_mut() = Some((aspect, self.ctx.hub.generation(), why));
+        // The camera itself was asked for: it shows as it is.
+        self.back_to_plain();
+    }
+
+    fn changed(&self) {
+        // Later: the caller may be in the middle of something.
+        glib::idle_add_local_once(|| {
+            if let Some(s) = crate::scrcpy_ui::existing() {
+                s.changed.emit();
+            }
+        });
+    }
 }
 
 /// The Android key of a desktop key that is not text.
@@ -668,8 +857,15 @@ fn special_key(k: gdk::Key, ctrl: bool) -> Option<u32> {
     })
 }
 
+/// `is_shaped` picks the camera in most of these: the shaped one, or the phone app's.
 impl Tunnel for AppTunnel {
     fn phase(&self) -> TunnelPhase {
+        if self.shaped.is_on() {
+            return self.shaped.phase();
+        }
+        if self.handing.get() {
+            return TunnelPhase::Starting;
+        }
         match self.video.phase() {
             wv::Phase::Idle => TunnelPhase::Off,
             wv::Phase::Starting | wv::Phase::AwaitingConsent => TunnelPhase::Starting,
@@ -679,6 +875,9 @@ impl Tunnel for AppTunnel {
     }
 
     fn mode(&self) -> Option<StageMode> {
+        if self.is_shaped() || self.was_shaped.get() {
+            return Some(StageMode::Camera);
+        }
         self.video.kind().map(|k| match k {
             WirelessStreamKind::Mirror => StageMode::Screen,
             WirelessStreamKind::Camera => StageMode::Camera,
@@ -690,28 +889,51 @@ impl Tunnel for AppTunnel {
     }
 
     fn ended(&self) -> Option<String> {
+        if self.was_shaped.get() {
+            return self.shaped.ended();
+        }
         self.video.ended()
     }
 
     fn picture(&self) -> Option<gdk::Paintable> {
+        if self.is_shaped() {
+            return self.shaped.picture();
+        }
         self.video.paintable()
     }
 
     fn snapshot(&self) -> Option<gdk::Texture> {
+        if self.is_shaped() {
+            return self.shaped.snapshot();
+        }
         self.video.picture()
     }
 
     fn stats(&self) -> Stats {
+        if self.is_shaped() {
+            let s = self.shaped.session().stats();
+            return measured(&s.video, s.live_for.is_some_and(|t| t >= Duration::from_millis(1500)));
+        }
         let v = self.video.video_stats();
         measured(&v, v.received_fps > 0.0)
     }
 
     fn start(&self, mode: StageMode) {
         match mode {
-            StageMode::Screen => self.video.start_mirror(),
+            StageMode::Screen => {
+                self.was_shaped.set(false);
+                self.video.start_mirror();
+            }
+            StageMode::Camera if self.is_shaped() => {}
             StageMode::Camera => {
                 crate::features::start(&self.ctx).flashlight.hand_to_camera();
-                self.video.start_camera();
+                let shaped = self.video.phase() == wv::Phase::Idle && self.wants_shape();
+                self.was_shaped.set(shaped);
+                if shaped {
+                    self.shaped.start(Duration::ZERO);
+                } else {
+                    self.video.start_camera();
+                }
             }
         }
     }
@@ -722,6 +944,10 @@ impl Tunnel for AppTunnel {
     }
 
     fn stop(&self) {
+        self.handing.set(false);
+        if self.shaped.is_on() {
+            drop(self.shaped.stop());
+        }
         if self.video.phase() != wv::Phase::Idle {
             self.video.stop();
         }
@@ -733,6 +959,15 @@ impl Tunnel for AppTunnel {
 
     fn blocked(&self, c: Control) -> Option<String> {
         let camera = self.mode() == Some(StageMode::Camera);
+        if self.is_shaped() {
+            let busy = self.shaped.recording_busy();
+            return match c {
+                Control::Torch if self.camera().lens != 0 => Some("This lens has no light".into()),
+                Control::Lens | Control::Torch | Control::Rotate if busy || self.shaped.is_recording() => Some(LOCKED.into()),
+                Control::Record if busy => Some("One moment".into()),
+                _ => None,
+            };
+        }
         let adb = self.video.can_type();
         match c {
             Control::Torch => {
@@ -753,6 +988,17 @@ impl Tunnel for AppTunnel {
     }
 
     fn press(&self, c: Control) {
+        if self.is_shaped() {
+            let Some(s) = crate::scrcpy_ui::existing() else { return };
+            let mut v = s.camera.view();
+            match c {
+                Control::Lens => return self.lens(1 - self.camera().lens.min(1)),
+                Control::Torch => v.torch = !v.torch,
+                Control::Rotate => v.orientation = Some(self.shaped.quarter_further()),
+                _ => return,
+            }
+            return s.camera.set_view(v);
+        }
         match c {
             Control::Back => self.navigate(GestureKind::Back),
             Control::Home => self.navigate(GestureKind::Home),
@@ -837,10 +1083,24 @@ impl Tunnel for AppTunnel {
     }
 
     fn torch(&self) -> bool {
+        if self.is_shaped() {
+            let s = crate::scrcpy_ui::existing();
+            return s.is_some_and(|s| s.camera.view().torch && s.camera.facing() == CameraFacing::Back);
+        }
         self.video.camera_state().2
     }
 
     fn camera(&self) -> Camera {
+        if self.is_shaped() {
+            let s = crate::scrcpy_ui::get(&self.ctx);
+            let zoom = s.camera.view().zoom;
+            return Camera {
+                lens: usize::from(s.camera.facing() == CameraFacing::Front),
+                zoom,
+                zoom_range: (1.0, ZOOM.max(zoom)),
+                ..Camera::default()
+            };
+        }
         let (lens, zoom, _) = self.video.camera_state();
         let live = self.phase() == TunnelPhase::Live;
         Camera {
@@ -852,7 +1112,19 @@ impl Tunnel for AppTunnel {
     }
 
     fn zoom(&self, z: f64) {
+        if self.is_shaped() {
+            let s = crate::scrcpy_ui::get(&self.ctx);
+            return s.camera.set_view(prefs::CameraView { zoom: z, ..s.camera.view() });
+        }
         self.video.set_zoom(z);
+    }
+
+    fn turn(&self) -> u16 {
+        self.shaped.turn()
+    }
+
+    fn way(&self) -> StreamRoute {
+        self.shaped.session().route().filter(|_| self.is_shaped()).unwrap_or(StreamRoute::Tunnel)
     }
 
     fn lens(&self, i: usize) {
@@ -867,10 +1139,16 @@ impl Tunnel for AppTunnel {
     }
 
     fn recording(&self) -> Option<Recording> {
+        if self.is_shaped() {
+            return self.shaped.recording();
+        }
         self.video.recording_progress().map(|(seconds, bytes)| Recording { seconds, bytes })
     }
 
     fn toggle_recording(&self) {
+        if self.is_shaped() {
+            return self.shaped.toggle_recording();
+        }
         self.video.toggle_recording();
     }
 }

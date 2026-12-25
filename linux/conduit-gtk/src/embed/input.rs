@@ -802,6 +802,7 @@ impl Input {
             self.lights.set(None);
         }
         self.sync_gamepads();
+        self.game.picture_here();
     }
 
     /// Controllers act on the phone while the view has the keyboard.

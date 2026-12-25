@@ -140,6 +140,10 @@ pub trait Host {
         o.clipboard_sync = self.clipboard().engine_sync();
         o.true_mouse = self.true_mouse(matches!(o.source, conduit_mirror::VideoSource::NewDisplay(_)));
         o.software_encoder = self.software_encoder();
+        if o.is_camera() {
+            // The server ends a camera's session on anything meant for a screen.
+            (o.clipboard_sync, o.true_mouse) = (false, false);
+        }
         o
     }
 
@@ -163,6 +167,10 @@ pub trait Host {
     fn set_game_choice(&self, _package: &str, _choice: Option<bool>) {}
     /// Game mode uses the mouse's own movement, without the desktop's acceleration.
     fn game_raw(&self) -> bool {
+        true
+    }
+    /// Controllers of this computer also work on the phone.
+    fn passes_gamepads(&self) -> bool {
         true
     }
     /// Android's own encoder, when the video chip of the phone in use is known not to work.
@@ -203,6 +211,22 @@ fn unix_seconds() -> u64 {
 
 /// `Settings.extra` key of game mode: `{"apps": {"<package>": bool}, "raw": bool}`.
 const GAME_KEY: &str = "gameMode";
+/// `Settings.extra` key of "Game Controllers".
+const GAMEPADS_KEY: &str = "conduit.mirror.gamepads";
+
+/// On before the user said anything, as on the Mac.
+pub(crate) fn passes_gamepads(settings: &Json) -> bool {
+    settings.get(GAMEPADS_KEY).and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// On leaves nothing behind: the row in Settings takes itself for on when switching it on changes nothing.
+pub(crate) fn set_passes_gamepads(settings: &mut Json, on: bool) {
+    if on {
+        settings.remove(GAMEPADS_KEY);
+    } else {
+        settings.insert(GAMEPADS_KEY.into(), false.into());
+    }
+}
 
 /// Whether PC Mode uses the mouse helper before the user said anything. The phone's own screen never does.
 const TRUE_MOUSE_IN_PC_MODE: bool = false;
@@ -322,6 +346,10 @@ impl Host for AppHost {
         }
     }
 
+    fn passes_gamepads(&self) -> bool {
+        passes_gamepads(&self.0.settings.borrow().extra)
+    }
+
     fn game_raw(&self) -> bool {
         let s = self.0.settings.borrow();
         s.extra.get(GAME_KEY).and_then(|g| g.get("raw")).and_then(|v| v.as_bool()).unwrap_or(true)
@@ -367,6 +395,16 @@ mod tests {
         assert_eq!(known_encoder(&extra, "j6", 2_000), None);
         remember_encoder(&mut extra, "j6", None, 1_000);
         assert_eq!(serde_json::Value::from(extra), serde_json::json!({"softwareEncoder": {}}));
+    }
+
+    #[test]
+    fn controllers_are_passed_on_until_switched_off() {
+        let mut extra = serde_json::Map::new();
+        assert!(passes_gamepads(&extra));
+        set_passes_gamepads(&mut extra, false);
+        assert!(!passes_gamepads(&extra));
+        set_passes_gamepads(&mut extra, true);
+        assert!(passes_gamepads(&extra) && extra.is_empty(), "the same as never touched");
     }
 
     #[test]

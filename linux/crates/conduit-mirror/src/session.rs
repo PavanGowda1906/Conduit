@@ -114,7 +114,7 @@ impl MirrorSession {
         let (display_tx, display) = watch::channel(None);
         let phone = PhoneSide::new(adb.clone(), serial.clone(), Scid::from_random(random_bits()));
         let shared = Shared {
-            control: MirrorControl::new(options.is_flexible()),
+            control: MirrorControl::of(options.is_flexible(), options.is_camera()),
             counters: Arc::default(),
             video: Arc::new(VideoQueue::new(Limits::VIDEO)),
             sink,
@@ -342,10 +342,10 @@ async fn supervise(
             shared.control.send(ControlMessage::StartApp(package.clone()));
         }
     }
-    let mouse = (options.true_mouse && options.has_picture()).then(|| {
+    let mouse = (options.true_mouse && options.has_picture() && !options.is_camera()).then(|| {
         let target = match options.source {
             VideoSource::NewDisplay(_) => Target::Virtual(display),
-            VideoSource::MainDisplay { .. } | VideoSource::Off => Target::PhoneScreen,
+            VideoSource::MainDisplay { .. } | VideoSource::Camera(_) | VideoSource::Off => Target::PhoneScreen,
         };
         let (adb, serial) = (phone.adb.clone(), phone.serial.clone());
         tokio::spawn(true_mouse::run(adb, serial, phone.scid, target, shared.control.clone()))

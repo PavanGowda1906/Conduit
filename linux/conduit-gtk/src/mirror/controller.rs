@@ -104,6 +104,14 @@ pub trait Tunnel {
     fn feeds_webcam(&self) -> bool {
         false
     }
+    /// The clockwise turn of the camera's picture.
+    fn turn(&self) -> u16 {
+        0
+    }
+    /// How the pictures come.
+    fn way(&self) -> StreamRoute {
+        StreamRoute::Tunnel
+    }
 }
 
 /// The scrcpy camera (its own window, or a webcam device).
@@ -152,6 +160,11 @@ pub trait Env {
     fn set_switch(&self, s: MirrorSwitch, on: bool);
     fn stay_awake(&self) -> bool;
     fn set_stay_awake(&self, on: bool);
+    /// The next full view starts with the phone's panel off.
+    fn starts_dark(&self) -> bool {
+        false
+    }
+    fn set_starts_dark(&self, _on: bool) {}
     fn edit_quality(&self, e: QualityEdit);
     /// Folder and container of a new recording.
     fn recording_place(&self) -> (PathBuf, RecordFormat);
@@ -211,6 +224,8 @@ struct Inner {
     held: Option<gdk::Paintable>,
     /// The full view did not work, on this route.
     failed: Option<(String, Option<StreamRoute>)>,
+    /// The user asked for the basic view: the full one doesn't take over.
+    by_hand: bool,
     /// Why there is a scrcpy window instead of the page.
     external_why: Option<String>,
     external_seen: bool,
@@ -306,6 +321,7 @@ impl Controller {
                 warming: false,
                 held: None,
                 failed: None,
+                by_hand: false,
                 external_why: None,
                 external_seen: false,
                 ended: None,
@@ -426,6 +442,21 @@ impl Controller {
             }
         }
         self.follow();
+    }
+
+    /// The basic view shows the phone's screen.
+    pub fn is_basic(&self) -> bool {
+        self.screen_tunnel_on()
+    }
+
+    /// "Try the no-adb mirror": the basic view, also where the full one works.
+    pub fn start_basic(&self) {
+        if self.screen_tunnel_on() || !self.env.tunnel_up() || !self.env.built_in() {
+            return;
+        }
+        self.end_screen(None);
+        self.inner.borrow_mut().by_hand = true;
+        self.start(StageMode::Screen);
     }
 
     /// Stops what the page shows.
@@ -612,13 +643,29 @@ impl Controller {
         direct
     }
 
+    /// "Turn Screen Off": how the panel really is while the full view runs, else what the next start does.
+    pub fn screen_off(&self) -> bool {
+        if self.takes_input() { self.panel.is_off() } else { self.env.starts_dark() }
+    }
+
+    /// It counts from the next start, and at once for a view that runs.
+    pub fn set_screen_off(&self, off: bool) {
+        self.env.set_starts_dark(off);
+        if self.takes_input() && self.panel.is_off() != off {
+            self.panel.request(off);
+        }
+        self.follow();
+    }
+
     /// The step the route line offers. False: it is in the connection settings.
     pub fn improve_route(&self) -> bool {
         if self.on(Source::Direct) && self.session.better_route() {
             self.session.restart();
             return true;
         }
-        if self.inner.borrow_mut().failed.take().is_some() {
+        // The full view takes over without a gap.
+        let by_hand = self.env.direct().is_some() && std::mem::take(&mut self.inner.borrow_mut().by_hand);
+        if self.inner.borrow_mut().failed.take().is_some() || by_hand {
             self.follow();
             return true;
         }
@@ -699,10 +746,9 @@ impl Controller {
 
     /// The view entered or left game mode.
     pub fn set_game(&self, on: bool) {
-        let was = std::mem::replace(&mut self.inner.borrow_mut().game, on);
-        if was != on {
-            self.changed.emit();
-        }
+        self.inner.borrow_mut().game = on;
+        // Also without a change of this: the card shows whether it goes on with a click.
+        self.changed.emit();
     }
 
     pub fn set_full_screen(&self, on: bool) {
@@ -882,6 +928,7 @@ impl Controller {
         let (wanted, source) = {
             let mut i = self.inner.borrow_mut();
             i.failed = None;
+            i.by_hand = false;
             i.ended = None;
             i.held = None;
             // Hidden, nothing starts: the new phone's view waits until somebody can see it.
@@ -907,18 +954,21 @@ impl Controller {
 
     fn direct_ok(&self) -> bool {
         let route = self.env.direct();
-        let failed_here = self.inner.borrow().failed.as_ref().is_some_and(|(_, r)| *r == route);
-        route.is_some() && !failed_here && self.env.built_in() && self.env.blocker().is_none()
+        let (by_hand, failed_here) = {
+            let i = self.inner.borrow();
+            (i.by_hand, i.failed.as_ref().is_some_and(|(_, r)| *r == route))
+        };
+        route.is_some() && !by_hand && !failed_here && self.env.built_in() && self.env.blocker().is_none()
     }
 
     /// Nothing carries the picture yet, or any more.
     fn pick(&self) {
-        let (leaving, until, failed) = {
+        let (leaving, until, failed, by_hand) = {
             let i = self.inner.borrow();
-            (i.leaving.is_some(), i.wait_until, i.failed.clone())
+            (i.leaving.is_some(), i.wait_until, i.failed.clone(), i.by_hand)
         };
         if !leaving {
-            if self.env.prefers_external() && self.env.blocker().is_none() {
+            if !by_hand && self.env.prefers_external() && self.env.blocker().is_none() {
                 return self.go_external(None);
             }
             if self.direct_ok() {
@@ -1119,6 +1169,7 @@ impl Controller {
             i.lost_since = None;
             i.capture = false;
             i.external_why = None;
+            i.by_hand = false;
             i.turn = 0;
             if was {
                 i.ended = why.filter(|w| !w.is_empty());
@@ -1467,9 +1518,9 @@ impl Controller {
     }
 
     fn route(&self) -> Option<Route> {
-        let (source, mode, failed) = {
+        let (source, mode, failed, by_hand) = {
             let i = self.inner.borrow();
-            (i.source, i.mode, i.failed.clone())
+            (i.source, i.mode, i.failed.clone(), i.by_hand)
         };
         let full = |r: StreamRoute| match r {
             StreamRoute::Usb => Route::usb(),
@@ -1487,6 +1538,9 @@ impl Controller {
             } else if source == Source::Tunnel {
                 if let Some(why) = self.tunnel.blocked(Control::Back) {
                     r.limit = Some(format!("Basic view, up to 60 fps, no sound. {why}"));
+                }
+                if by_hand && self.env.direct().is_some() {
+                    r.step = Some("Use the full view".into());
                 }
             }
             r
@@ -1516,13 +1570,18 @@ impl Controller {
         super::env::measured(&s.video, s.live_for.is_some_and(|t| t >= Duration::from_millis(1500)))
     }
 
+    /// The screen's numbers, for its card; the camera's card has none.
+    pub fn screen_reading(&self) -> Option<Reading> {
+        (self.mode() == StageMode::Screen).then(|| self.reading()).flatten()
+    }
+
     /// For the line of numbers over the picture.
     pub fn reading(&self) -> Option<Reading> {
         if self.phase() != Phase::Live {
             None
         } else if self.mode() == StageMode::Camera || self.on(Source::Tunnel) {
             let s = self.tunnel.stats();
-            Some(Reading { fps: s.fps, mbps: s.mbps, delay_ms: None, route: Some(StreamRoute::Tunnel) })
+            Some(Reading { fps: s.fps, mbps: s.mbps, delay_ms: None, route: Some(self.tunnel.way()) })
         } else {
             Reading::of(&self.session)
         }
@@ -1573,7 +1632,7 @@ impl Controller {
                 stats: i.stats,
                 capture: i.capture,
             },
-            turn: i.turn,
+            turn: if i.mode == StageMode::Camera { self.tunnel.turn() } else { i.turn },
             camera: self.tunnel.camera(),
             ..StageModel::default()
         };

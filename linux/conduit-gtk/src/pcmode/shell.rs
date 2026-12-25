@@ -484,7 +484,7 @@ impl Inner {
 
     fn wire(self: &Rc<Self>) {
         // Breakpoints: a narrow window keeps what matters on the taskbar.
-        for (width, level) in [(980.0, 1u8), (700.0, 2)] {
+        for (width, level) in [(1080.0, 1u8), (980.0, 2), (700.0, 3)] {
             let c = adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, width, adw::LengthUnit::Px);
             let b = adw::Breakpoint::new(c);
             let (up, down) = (Rc::downgrade(self), Rc::downgrade(self));

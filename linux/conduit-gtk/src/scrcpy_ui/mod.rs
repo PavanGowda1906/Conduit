@@ -20,6 +20,7 @@ pub mod camera;
 pub mod camera_aspect;
 pub mod floating;
 pub mod mirror_prefs;
+pub mod pc_sizes;
 pub mod pcmode;
 pub mod prefs;
 pub mod quit;
@@ -653,7 +654,8 @@ impl Scrcpy {
 
     /// The camera shows in the app: it does already, or its route is the encrypted link.
     pub fn camera_in_app(&self) -> bool {
-        crate::wireless_video::existing().is_some_and(|v| v.is_active(conduit_ffi::WirelessStreamKind::Camera))
+        crate::mirror::shaped_camera_on()
+            || crate::wireless_video::existing().is_some_and(|v| v.is_active(conduit_ffi::WirelessStreamKind::Camera))
             || crate::wireless_video::camera_pick(&self.route_inputs()) == crate::wireless_video::Pick::InApp
     }
 

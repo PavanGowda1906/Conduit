@@ -215,7 +215,7 @@ pub(super) fn sample() -> ShellModel {
             .map(DesktopIcon::new)
             .to_vec(),
         layout: None,
-        link: Link { kind: LinkKind::Usb, detail: "USB, 4 ms".into() },
+        link: Link { kind: LinkKind::Usb, detail: "USB, 4 ms".into(), latency_ms: Some(4) },
         battery: Some(BatteryLevel { percent: 78, charging: true }),
         clock: Clock::Fixed { time: "21:47".into(), date: "Fri 18 Dec".into() },
         notifications: vec![
@@ -444,7 +444,7 @@ fn pc_shell_shots() {
     shoot("window-640", (640, 480, true), sample(), &none);
     shoot("window-640-launcher", (640, 480, true), sample(), &|s| s.show_panel(Panel::Launcher));
     if want("menu") {
-        let (s, _) = open(&app, sample(), 1100, 700, true);
+        let (s, _) = open(&app, sample(), 1000, 700, true);
         let b = s.taskbar().layouts_button().clone();
         b.emit_clicked();
         pump(500);

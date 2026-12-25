@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use conduit_adb::Serial;
 use conduit_scrcpy::config::route::{BRIDGE_MAX_BIT_RATE, MIRROR_BRIDGE_MAX_SIZE};
-use conduit_scrcpy::config::{ImePolicy, Preset, RotationLock};
+use conduit_scrcpy::config::{CameraAspectRatio, CameraFacing, CameraOptions, ImePolicy, Preset, RotationLock};
 use conduit_scrcpy::{names, DesktopOptions, MirrorOptions};
 
 use crate::encoder;
@@ -16,6 +16,10 @@ const FPS: std::ops::RangeInclusive<u32> = 1..=120;
 const MAX_SIZE: std::ops::RangeInclusive<u32> = 64..=8192;
 const DISPLAY_SIDE: std::ops::RangeInclusive<u32> = 320..=7680;
 const DPI: std::ops::RangeInclusive<u32> = 72..=640;
+/// Either side of a camera shape such as 16:9.
+const RATIO: std::ops::RangeInclusive<u32> = 1..=100;
+/// In hundredths; the phone keeps it within what the lens can do.
+const ZOOM: std::ops::RangeInclusive<u32> = 10..=10_000;
 
 /// The picture's source.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +28,9 @@ pub enum VideoSource {
     MainDisplay { rotation: RotationLock },
     /// A new virtual display that exists as long as the session (PC Mode, app windows).
     NewDisplay(NewDisplay),
+    /// A lens of the phone. There is no input, only its light ([`crate::MirrorControl::camera_torch`]). Needs
+    /// Android 12.
+    Camera(CameraSource),
     /// No picture and no input, only sound ([`SessionOptions::sound_alone`]). The session ends with the sound.
     Off,
 }
@@ -59,6 +66,20 @@ impl Default for NewDisplay {
             start_app: None,
         }
     }
+}
+
+/// A lens and its picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraSource {
+    pub facing: CameraFacing,
+    /// `None` leaves the shape to the phone.
+    pub aspect: Option<CameraAspectRatio>,
+    /// 250 is 2.5x.
+    pub zoom_percent: u32,
+    /// Only the back lens has a light.
+    pub torch: bool,
+    /// Clockwise turn of the picture: 0, 90, 180 or 270.
+    pub orientation: u16,
 }
 
 /// Sound from the phone.
@@ -175,6 +196,29 @@ impl SessionOptions {
         }
     }
 
+    /// The phone's camera with the options the scrcpy window would get, without sound. Window, webcam and
+    /// recording options don't apply here.
+    pub fn camera(o: &CameraOptions) -> SessionOptions {
+        let zoom = o.zoom.filter(|z| z.is_finite()).unwrap_or(1.0) * 100.0;
+        SessionOptions {
+            source: VideoSource::Camera(CameraSource {
+                facing: o.facing,
+                aspect: o.aspect_ratio,
+                // Far outside every lens at both ends; `server_params` refuses what is left.
+                zoom_percent: zoom.round().clamp(0.0, 1e6) as u32,
+                torch: o.torch && o.facing == CameraFacing::Back,
+                orientation: o.capture_orientation,
+            }),
+            max_size: o.max_size,
+            max_fps: None,
+            video_bit_rate: o.bit_rate,
+            audio: AudioChoice::Off,
+            power_on: false,
+            clipboard_sync: false,
+            ..SessionOptions::default()
+        }
+    }
+
     /// Nothing but the phone's sound, uncompressed on every route. The phone's own speaker is silent
     /// meanwhile and its screen stays as it is.
     pub fn sound_alone() -> SessionOptions {
@@ -213,6 +257,10 @@ impl SessionOptions {
 
     pub(crate) fn is_flexible(&self) -> bool {
         matches!(&self.source, VideoSource::NewDisplay(d) if d.flexible)
+    }
+
+    pub fn is_camera(&self) -> bool {
+        matches!(self.source, VideoSource::Camera(_))
     }
 
     pub(crate) fn has_audio(&self) -> bool {
@@ -283,6 +331,7 @@ impl SessionOptions {
                 RotationLock::Locked(_) => return Err(MirrorError::InvalidOption("rotation")),
             },
             VideoSource::NewDisplay(d) => d.push_params(&mut p)?,
+            VideoSource::Camera(c) => c.push_params(&mut p)?,
             VideoSource::Off => {}
         }
         Ok(p)
@@ -301,6 +350,38 @@ impl SessionOptions {
             p.push("audio_source=playback".into());
             p.push("audio_dup=true".into());
         }
+    }
+}
+
+impl CameraSource {
+    fn push_params(&self, p: &mut Vec<String>) -> Result<(), MirrorError> {
+        p.push("video_source=camera".into());
+        p.push(format!("camera_facing={}", self.facing.as_str()));
+        match self.aspect {
+            None => {}
+            Some(CameraAspectRatio::Sensor) => p.push("camera_ar=sensor".into()),
+            Some(CameraAspectRatio::Ratio { width, height }) => {
+                if !RATIO.contains(&width) || !RATIO.contains(&height) {
+                    return Err(MirrorError::InvalidOption("camera shape"));
+                }
+                p.push(format!("camera_ar={width}:{height}"));
+            }
+        }
+        if !ZOOM.contains(&self.zoom_percent) {
+            return Err(MirrorError::InvalidOption("camera zoom"));
+        }
+        if self.zoom_percent != 100 {
+            p.push(format!("camera_zoom={}.{:02}", self.zoom_percent / 100, self.zoom_percent % 100));
+        }
+        if self.torch && self.facing == CameraFacing::Back {
+            p.push("camera_torch=true".into());
+        }
+        match self.orientation {
+            0 => {}
+            deg @ (90 | 180 | 270) => p.push(format!("capture_orientation={deg}")),
+            _ => return Err(MirrorError::InvalidOption("rotation")),
+        }
+        Ok(())
     }
 }
 
@@ -393,6 +474,66 @@ mod tests {
         }
         let nothing = SessionOptions { audio: AudioChoice::Off, ..o };
         assert!(matches!(nothing.server_params(&usb()), Err(MirrorError::InvalidOption(_))));
+    }
+
+    // The same camera the scrcpy window shows (`append_camera` of conduit-scrcpy).
+    #[test]
+    fn a_camera_in_a_shape() {
+        let camera = CameraOptions {
+            facing: CameraFacing::Back,
+            aspect_ratio: Some(CameraAspectRatio::SIXTEEN_BY_NINE),
+            max_size: Some(1280),
+            zoom: Some(2.5),
+            bit_rate: Some(6_000_000),
+            torch: true,
+            capture_orientation: 90,
+            ..CameraOptions::default()
+        };
+        assert_eq!(
+            SessionOptions::camera(&camera).server_params(&usb()).unwrap(),
+            [
+                "tunnel_forward=true",
+                "log_level=info",
+                "max_size=1280",
+                "video_bit_rate=6000000",
+                "audio=false",
+                "power_on=false",
+                "clipboard_autosync=false",
+                "video_source=camera",
+                "camera_facing=back",
+                "camera_ar=16:9",
+                "camera_zoom=2.50",
+                "camera_torch=true",
+                "capture_orientation=90"
+            ]
+        );
+        // The front lens has no light; what is the server's default is not sent.
+        let front = CameraOptions { facing: CameraFacing::Front, zoom: None, capture_orientation: 0, ..camera };
+        let p = |o: &CameraOptions| SessionOptions::camera(o).server_params(&usb()).unwrap()[7..].to_vec();
+        assert_eq!(p(&front), ["video_source=camera", "camera_facing=front", "camera_ar=16:9"]);
+        let sensor = CameraOptions { aspect_ratio: Some(CameraAspectRatio::Sensor), ..front.clone() };
+        assert_eq!(p(&sensor)[2], "camera_ar=sensor");
+        assert_eq!(p(&CameraOptions { aspect_ratio: None, ..front }).len(), 2);
+        // Over Wi-Fi the bit rate is capped like every other stream's.
+        let fast = CameraOptions { bit_rate: Some(16_000_000), ..sensor };
+        let wifi = SessionOptions::camera(&fast).tuned_for(&bridge()).server_params(&bridge()).unwrap();
+        assert!(wifi.contains(&"video_bit_rate=8000000".to_owned()) && wifi.contains(&"max_size=1280".to_owned()));
+    }
+
+    #[test]
+    fn a_camera_the_phone_would_refuse_is_not_asked_for() {
+        let good = CameraOptions::default();
+        assert!(SessionOptions::camera(&good).server_params(&usb()).is_ok());
+        for bad in [
+            CameraOptions { aspect_ratio: Some(CameraAspectRatio::Ratio { width: 0, height: 9 }), ..good.clone() },
+            CameraOptions { aspect_ratio: Some(CameraAspectRatio::Ratio { width: 16, height: 101 }), ..good.clone() },
+            CameraOptions { zoom: Some(0.01), ..good.clone() },
+            CameraOptions { zoom: Some(1e9), ..good.clone() },
+            CameraOptions { capture_orientation: 45, ..good.clone() },
+        ] {
+            assert!(SessionOptions::camera(&bad).server_params(&usb()).is_err(), "{bad:?}");
+        }
+        assert!(SessionOptions::camera(&CameraOptions { zoom: Some(f64::NAN), ..good }).server_params(&usb()).is_ok());
     }
 
     #[test]

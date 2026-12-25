@@ -384,6 +384,53 @@ fn child_follows_apps() {
 }
 
 #[test]
+fn the_switch_lasts_from_one_mirror_to_the_next() {
+    in_child("embed::game_tests::child_switch", &[]);
+}
+
+#[test]
+#[ignore = "run by the_switch_lasts_from_one_mirror_to_the_next"]
+fn child_switch() {
+    room(SessionOptions::default(), 36, |r| async move {
+        let g = r.input.game();
+        g.keep_for_next();
+        // The keyboard is elsewhere, as after a click on the card's switch: the picture takes it.
+        r.other.grab_focus();
+        g.switch(true);
+        r.locked().await;
+        assert!(g.is_wished());
+        // Super frees the pointer; it stays switched on.
+        r.c.act(Do::Key(125, true, 0));
+        r.c.act(Do::Key(125, false, 0));
+        r.free("Super").await;
+        assert!(g.is_wished());
+        // The next mirror has it without another click on the switch.
+        let o = r.s.options().expect("options");
+        r.s.stop().await;
+        until("over", || r.s.control().is_none()).await;
+        assert!(!g.is_on() && g.is_wished());
+        r.s.start(o.clone());
+        until("on again", || g.is_on()).await;
+        r.locked().await;
+        // The shortcut ends it for good.
+        r.shortcut();
+        r.free("the shortcut").await;
+        assert!(!g.is_wished());
+        r.s.stop().await;
+        r.s.start(o);
+        until("live", || r.s.control().is_some_and(|c| c.video_size().is_some())).await;
+        wait(200).await;
+        assert!(!g.is_on() && !g.is_wished());
+        // Switched on while nothing runs, and off again.
+        r.s.stop().await;
+        g.switch(true);
+        assert!(g.is_wished() && !g.is_on());
+        g.switch(false);
+        assert!(!g.is_wished());
+    });
+}
+
+#[test]
 fn without_the_protocols_it_says_so() {
     in_child("embed::game_tests::child_without_locking", &[("TEST_NO_LOCKING", "1")]);
 }

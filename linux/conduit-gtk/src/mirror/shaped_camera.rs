@@ -1,0 +1,506 @@
+//! The camera in the shape the user chose, inside the app. The phone app's own stream has no field for a
+//! shape, scrcpy's server does (`camera_ar`), so this one runs over adb like the full view. No input goes to it,
+//! only the light; the lens, the quality and the zoom start it again with the last picture kept.
+
+use super::controller::{after, TunnelPhase};
+use super::last_take::LastTake;
+use super::model::Recording;
+use super::physical::{capture_angle, upright_turn};
+use crate::embed::{Cause, Ended, Session, SessionOptions, State};
+use crate::scrcpy_ui::camera::pick_named;
+use crate::scrcpy_ui::recording::{check_file, saved_line, RecordingCheck};
+use crate::wireless_video::recorder::{Recorder, Spec};
+use conduit_scrcpy::config::{CameraFacing, CameraOptions, RecordFormat};
+use conduit_scrcpy::pcmode_session::LocalFuture;
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Android's first version that gives a camera to scrcpy's server.
+const FIRST_SDK: u32 = 31;
+/// A dragged zoom starts the camera once, not at every step.
+const REST: Duration = Duration::from_millis(300);
+const TICK: Duration = Duration::from_secs(1);
+
+/// What decides whether the chosen shape can be had.
+#[derive(Debug, Clone, Default)]
+pub struct Reach {
+    pub adb: bool,
+    /// The phone's Android API level, when it is known.
+    pub sdk: Option<u32>,
+    pub webcam: bool,
+    /// Why this shape did not start before.
+    pub refused: Option<String>,
+}
+
+/// Why the camera in the app keeps its own shape; `None`: it can take the chosen one.
+pub fn keeps_its_shape(r: &Reach) -> Option<String> {
+    if r.webcam {
+        return Some("The camera keeps its own shape while it is your webcam from here.".into());
+    }
+    if !r.adb {
+        return Some("A shape needs USB or full Wi-Fi. Until then the camera keeps its own.".into());
+    }
+    if r.sdk.is_some_and(|s| s < FIRST_SDK) {
+        return Some("A shape needs Android 12 or newer on the phone. The camera keeps its own.".into());
+    }
+    r.refused.as_ref().map(|why| format!("The camera keeps its own shape, because this one did not start: {why}"))
+}
+
+/// The saved settings of the camera. The angle in `options` is filled in here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wish {
+    pub options: CameraOptions,
+    /// `None` is Auto.
+    pub orientation: Option<u16>,
+}
+
+impl Wish {
+    fn front(&self) -> bool {
+        self.options.facing == CameraFacing::Front
+    }
+
+    /// The same but for the light, which needs no new start.
+    fn same_picture(&self, other: &Wish) -> bool {
+        let light = CameraOptions { torch: other.options.torch, ..self.options.clone() };
+        light == other.options && self.orientation == other.orientation
+    }
+}
+
+/// The app around it.
+pub trait Around {
+    fn wish(&self) -> Wish;
+    /// Asks the phone how its lenses are built in and how it is held; ends soon either way.
+    fn prepare(&self, auto: bool) -> LocalFuture<'static, ()>;
+    /// How the phone is held, for a picture that begins now.
+    fn at_launch(&self) -> u16;
+    fn held(&self) -> u16;
+    fn sensors(&self) -> Option<(u16, u16)>;
+    fn recording_place(&self) -> (PathBuf, RecordFormat);
+    fn notice(&self, text: &str);
+    fn keep_last(&self, take: LastTake);
+    /// It never showed a picture.
+    fn refused(&self, why: String);
+    fn changed(&self);
+}
+
+struct Take {
+    path: PathBuf,
+    format: RecordFormat,
+    started: Instant,
+    recorder: Arc<Recorder>,
+}
+
+pub struct ShapedCamera {
+    me: Weak<ShapedCamera>,
+    around: Weak<dyn Around>,
+    session: Rc<Session>,
+    /// From the start to the stop, also while the phone is still being asked.
+    on: Cell<bool>,
+    begun: Cell<bool>,
+    /// There was a picture since the start.
+    seen: Cell<bool>,
+    /// The light was switched while there was no connection to say so.
+    light_due: Cell<bool>,
+    gen: Cell<u64>,
+    /// What the session was started with.
+    launched: RefCell<Option<Wish>>,
+    /// The lens and the phone's angle of the picture on show, and of the one being started.
+    shown: Cell<(bool, u16)>,
+    next: Cell<(bool, u16)>,
+    ended: RefCell<Option<String>>,
+    take: RefCell<Option<Take>>,
+    /// A file is being opened or finished.
+    busy: Cell<bool>,
+    /// Record from the first picture on.
+    record_on: Cell<bool>,
+    finishing: RefCell<std::sync::Weak<Recorder>>,
+}
+
+impl ShapedCamera {
+    pub fn new(around: Weak<dyn Around>, session: Rc<Session>) -> Rc<ShapedCamera> {
+        let c = Rc::new_cyclic(|me| ShapedCamera {
+            me: me.clone(),
+            around,
+            session,
+            on: Cell::new(false),
+            begun: Cell::new(false),
+            seen: Cell::new(false),
+            light_due: Cell::new(false),
+            gen: Cell::new(0),
+            launched: RefCell::default(),
+            shown: Cell::new((false, 0)),
+            next: Cell::new((false, 0)),
+            ended: RefCell::default(),
+            take: RefCell::default(),
+            busy: Cell::new(false),
+            record_on: Cell::new(false),
+            finishing: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&c);
+        c.session.connect_changed(move || {
+            if let Some(c) = weak.upgrade() {
+                c.watch();
+            }
+        });
+        c
+    }
+
+    // ---- Reading ------------------------------------------------------------------------------------
+
+    pub fn is_on(&self) -> bool {
+        self.on.get()
+    }
+
+    pub fn session(&self) -> &Rc<Session> {
+        &self.session
+    }
+
+    pub fn phase(&self) -> TunnelPhase {
+        if !self.on.get() {
+            return TunnelPhase::Off;
+        }
+        if !self.begun.get() {
+            return TunnelPhase::Starting;
+        }
+        match self.session.state() {
+            State::Live => TunnelPhase::Live,
+            // The last picture is up.
+            State::Reconnecting(Cause::Restart) => TunnelPhase::Live,
+            State::Reconnecting(Cause::Lost) => TunnelPhase::Lost,
+            State::Idle | State::Starting => TunnelPhase::Starting,
+            State::Ended(_) => TunnelPhase::Off,
+        }
+    }
+
+    pub fn ended(&self) -> Option<String> {
+        self.ended.borrow().clone()
+    }
+
+    pub fn picture(&self) -> Option<gdk::Paintable> {
+        self.session.format().and_then(|_| self.session.paintable())
+    }
+
+    /// The clockwise turn that keeps the picture upright. A locked angle is the phone's to draw.
+    pub fn turn(&self) -> u16 {
+        let auto = self.launched.borrow().as_ref().is_some_and(|w| w.orientation.is_none());
+        let (front, launch) = self.shown.get();
+        match self.around.upgrade() {
+            Some(a) if auto && self.on.get() => upright_turn(front, launch, a.held()),
+            _ => 0,
+        }
+    }
+
+    /// The picture as it is shown, turn and all.
+    pub fn snapshot(&self) -> Option<gdk::Texture> {
+        self.session.snapshot().map(|t| turned(&t, self.turn()))
+    }
+
+    /// The angle that locks the picture a quarter further than it is now.
+    pub fn quarter_further(&self) -> u16 {
+        let now = match (&*self.launched.borrow(), self.around.upgrade()) {
+            (Some(Wish { orientation: Some(to), .. }), _) => *to,
+            (Some(w), Some(a)) => capture_angle(w.front(), a.sensors(), a.held()),
+            _ => 0,
+        };
+        (now + 90) % 360
+    }
+
+    // ---- Starting and stopping ------------------------------------------------------------------------
+
+    /// Starts in `delay`: the phone lends its camera to one program at a time.
+    pub fn start(&self, delay: Duration) {
+        if self.on.replace(true) {
+            return;
+        }
+        self.begun.set(false);
+        self.seen.set(false);
+        self.record_on.set(false);
+        self.launched.take();
+        self.ended.take();
+        let gen = self.next_gen();
+        let (me, around) = (self.me.clone(), self.around.clone());
+        glib::spawn_future_local(async move {
+            glib::timeout_future(delay).await;
+            let Some(a) = around.upgrade() else { return };
+            let auto = a.wish().orientation.is_none();
+            a.prepare(auto).await;
+            let Some(c) = me.upgrade().filter(|c| c.on.get() && c.gen.get() == gen) else { return };
+            let options = c.options(&*a);
+            c.shown.set(c.next.get());
+            c.begun.set(true);
+            c.session.start(options);
+        });
+        self.changed();
+    }
+
+    /// The future resolves once the phone's camera is free again.
+    pub fn stop(&self) -> impl Future<Output = ()> + 'static {
+        self.next_gen();
+        self.record_on.set(false);
+        self.stop_take();
+        self.on.set(false);
+        let done = self.session.stop();
+        self.changed();
+        done
+    }
+
+    fn next_gen(&self) -> u64 {
+        self.gen.set(self.gen.get() + 1);
+        self.gen.get()
+    }
+
+    /// The options for a start now, with the picture upright.
+    fn options(&self, a: &dyn Around) -> SessionOptions {
+        let wish = a.wish();
+        let held = a.at_launch();
+        let mut o = wish.options.clone();
+        o.capture_orientation = wish.orientation.unwrap_or_else(|| capture_angle(wish.front(), a.sensors(), held));
+        self.next.set((wish.front(), held));
+        *self.launched.borrow_mut() = Some(wish);
+        SessionOptions::camera(&o)
+    }
+
+    /// The saved settings changed. A recording keeps the picture it began with.
+    pub fn follow(&self) {
+        let Some(a) = self.around.upgrade().filter(|_| self.on.get() && self.begun.get()) else { return };
+        if self.is_recording() || self.busy.get() {
+            return;
+        }
+        let wish = a.wish();
+        let same = {
+            let mut l = self.launched.borrow_mut();
+            let Some(l) = l.as_mut() else { return };
+            let same = l.same_picture(&wish);
+            if same && std::mem::replace(&mut l.options.torch, wish.options.torch) != wish.options.torch {
+                self.light_due.set(!self.session.camera_torch(wish.options.torch));
+            }
+            same
+        };
+        let gen = self.next_gen();
+        if same {
+            return;
+        }
+        let me = self.me.clone();
+        after(REST, move || {
+            let Some(c) = me.upgrade().filter(|c| c.on.get() && c.gen.get() == gen && !c.is_recording()) else { return };
+            if let Some(a) = c.around.upgrade() {
+                let options = c.options(&*a);
+                c.session.change(|o| *o = options);
+            }
+        });
+    }
+
+    fn watch(&self) {
+        if !self.on.get() || !self.begun.get() {
+            return self.changed();
+        }
+        match self.session.state() {
+            State::Live => {
+                self.seen.set(true);
+                self.shown.set(self.next.get());
+                let light = self.launched.borrow().as_ref().map(|w| w.options.torch);
+                if let (true, Some(on)) = (self.light_due.replace(false), light) {
+                    self.session.camera_torch(on);
+                }
+                if self.record_on.replace(false) {
+                    self.start_take();
+                }
+            }
+            State::Ended(why) => {
+                self.record_on.set(false);
+                self.stop_take();
+                self.on.set(false);
+                match (why, self.around.upgrade()) {
+                    (Ended::Stopped | Ended::PhoneChanged, _) => {}
+                    (why, Some(a)) if !self.seen.get() => a.refused(why.message()),
+                    (why, _) => *self.ended.borrow_mut() = Some(why.message()),
+                }
+            }
+            _ => {}
+        }
+        self.changed();
+    }
+
+    fn changed(&self) {
+        if let Some(a) = self.around.upgrade() {
+            a.changed();
+        }
+    }
+
+    // ---- Recording ------------------------------------------------------------------------------------
+
+    pub fn is_recording(&self) -> bool {
+        self.take.borrow().is_some()
+    }
+
+    /// A recording is being started or finished.
+    pub fn recording_busy(&self) -> bool {
+        self.busy.get() || self.record_on.get()
+    }
+
+    pub fn recording(&self) -> Option<Recording> {
+        let t = self.take.borrow();
+        let t = t.as_ref()?;
+        let bytes = std::fs::metadata(&t.path).map(|m| m.len()).unwrap_or(0);
+        Some(Recording { seconds: t.started.elapsed().as_secs_f64(), bytes })
+    }
+
+    pub fn toggle_recording(&self) {
+        if self.is_recording() {
+            self.stop_take();
+            self.changed();
+        } else {
+            self.record_when_live();
+        }
+    }
+
+    pub fn record_when_live(&self) {
+        if !self.on.get() || self.is_recording() || self.busy.get() {
+            return;
+        }
+        if self.begun.get() && self.session.state() == State::Live {
+            self.start_take();
+        } else {
+            self.record_on.set(true);
+        }
+        self.changed();
+    }
+
+    /// Writes the stream as it comes, without sound, into a new file.
+    fn start_take(&self) {
+        let (Some((codec, _)), Some(a)) = (self.session.recording_format(), self.around.upgrade()) else { return };
+        if self.take.borrow().is_some() || self.busy.replace(true) {
+            return;
+        }
+        let (dir, format) = a.recording_place();
+        let me = self.me.clone();
+        glib::spawn_future_local(async move {
+            let opened = gio::spawn_blocking(move || {
+                let path = pick_named(&dir, format, true)?;
+                Recorder::start(&path, Spec { format, codec, sound: None }).map(|r| (path, r))
+            })
+            .await
+            .unwrap_or_else(|_| Err("The recording could not start.".into()));
+            let Some(c) = me.upgrade() else { return };
+            c.busy.set(false);
+            match opened {
+                Ok((path, r)) => {
+                    let recorder = Arc::new(r);
+                    let take = Take { path, format, started: Instant::now(), recorder: Arc::clone(&recorder) };
+                    *c.take.borrow_mut() = Some(take);
+                    if c.on.get() && c.session.state().is_active() {
+                        c.session.set_recorder(Some(recorder));
+                        c.tick();
+                    } else {
+                        c.stop_take();
+                    }
+                }
+                Err(why) => a.notice(&why),
+            }
+            c.changed();
+        });
+    }
+
+    /// The length on the button moves on.
+    fn tick(&self) {
+        let me = self.me.clone();
+        glib::spawn_future_local(async move {
+            loop {
+                glib::timeout_future(TICK).await;
+                match me.upgrade().filter(|c| c.is_recording()) {
+                    Some(c) => c.changed(),
+                    None => break,
+                }
+            }
+        });
+    }
+
+    /// Finishes the file and says where it is.
+    fn stop_take(&self) {
+        let Some(t) = self.take.borrow_mut().take() else { return };
+        self.finishing.replace(Arc::downgrade(&t.recorder));
+        self.session.set_recorder(None);
+        self.busy.set(true);
+        let (me, around) = (self.me.clone(), self.around.clone());
+        glib::spawn_future_local(async move {
+            let path = t.path.clone();
+            let watched = t.started.elapsed().as_secs_f64();
+            let done = gio::spawn_blocking(move || {
+                t.recorder.finish();
+                let check = check_file(&t.path, t.format);
+                if check == RecordingCheck::Empty {
+                    let _ = std::fs::remove_file(&t.path);
+                }
+                (check, LastTake::of(&t.path, check, watched))
+            })
+            .await;
+            let (check, last) = done.unwrap_or((RecordingCheck::Missing, None));
+            if let Some(a) = around.upgrade() {
+                if let Some(last) = last {
+                    a.keep_last(last);
+                }
+                a.notice(&saved_line(&path, check));
+            }
+            if let Some(c) = me.upgrade() {
+                c.busy.set(false);
+                // What was changed meanwhile.
+                c.follow();
+                c.changed();
+            }
+        });
+    }
+
+    /// What still records or is being written, for the app's last moments ([`Recorder::finish`]).
+    pub fn recording_for_quit(&self) -> Option<Arc<Recorder>> {
+        let running = self.take.borrow_mut().take().map(|t| t.recorder);
+        if running.is_some() {
+            self.session.set_recorder(None);
+        }
+        running.or_else(|| self.finishing.borrow().upgrade())
+    }
+}
+
+/// `t` turned clockwise by a multiple of 90 degrees.
+fn turned(t: &gdk::Texture, degrees: u16) -> gdk::Texture {
+    let side = |v: i32| usize::try_from(v).unwrap_or(0);
+    let (w, h) = (side(t.width()), side(t.height()));
+    if degrees == 0 || w == 0 || h == 0 {
+        return t.clone();
+    }
+    let mut dl = gdk::TextureDownloader::new(t);
+    dl.set_format(gdk::MemoryFormat::R8g8b8a8);
+    let (bytes, stride) = dl.download_bytes();
+    let (out, nw, nh) = turn_pixels(&bytes, w, h, stride, degrees);
+    let size = |v: usize| i32::try_from(v).unwrap_or(0);
+    let bytes = glib::Bytes::from_owned(out);
+    gdk::MemoryTexture::new(size(nw), size(nh), gdk::MemoryFormat::R8g8b8a8, &bytes, nw * 4).upcast()
+}
+
+/// (pixels, width, height), four bytes a pixel and no gap between rows.
+fn turn_pixels(src: &[u8], w: usize, h: usize, stride: usize, degrees: u16) -> (Vec<u8>, usize, usize) {
+    let (nw, nh) = if degrees % 180 == 90 { (h, w) } else { (w, h) };
+    let mut out = Vec::with_capacity(nw * nh * 4);
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match degrees {
+                90 => (y, h - 1 - x),
+                180 => (w - 1 - x, h - 1 - y),
+                270 => (w - 1 - y, x),
+                _ => (x, y),
+            };
+            let at = sy * stride + sx * 4;
+            out.extend_from_slice(src.get(at..at + 4).unwrap_or(&[0; 4]));
+        }
+    }
+    (out, nw, nh)
+}
+
+#[cfg(test)]
+#[path = "shaped_camera_tests.rs"]
+mod tests;

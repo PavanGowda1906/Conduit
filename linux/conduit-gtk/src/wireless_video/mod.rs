@@ -189,7 +189,7 @@ pub fn mirror_quality(
 
 /// The wireless mirror's encoder settings from the Mirror quality preferences, inside the
 /// protocol limits (320..=2560 px, 60 fps, 20 Mbit/s). The preset picks the picture size (Data
-/// saver 1024 px, Balanced 1600 px over Wi-Fi / 1920 over USB, High 2048 / 2400, Max 2560); the
+/// saver 1024 px, Balanced 1600 px over Wi-Fi / 1920 over USB, Sharp 2048 / 2400, Max 2560); the
 /// sliders pick the frame rate and bit rate.
 pub fn mirror_config(
     preset: conduit_scrcpy::config::Preset,
@@ -200,7 +200,7 @@ pub fn mirror_config(
     use conduit_scrcpy::config::Preset;
     let max_edge = match preset {
         Preset::DataSaver => 1024,
-        Preset::Game => 1280,
+        Preset::Game | Preset::LowLatency => 1280,
         Preset::Sharp => {
             if usb {
                 2400

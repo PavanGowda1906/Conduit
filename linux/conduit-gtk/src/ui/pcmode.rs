@@ -14,7 +14,7 @@ use crate::design::{self, GlassSurface};
 use crate::mirror::popovers::wrapped;
 use crate::mirror::parts::{self, section, ChipList, Head, SwitchRow};
 use crate::scrcpy_ui::wireless::StatusInputs;
-use crate::scrcpy_ui::{self, pcmode, Scrcpy};
+use crate::scrcpy_ui::{self, pc_sizes, pcmode, Scrcpy};
 use crate::state::{Changes, StateData};
 use crate::ui::Ctx;
 use adw::prelude::*;
@@ -33,29 +33,10 @@ use std::rc::{Rc, Weak};
 
 // MARK: Choices
 
-/// Fixed sizes offered next to "Match screen", with the density of a desktop on a typical monitor.
-const FIXED: [(u32, u32, u32); 4] = [(1280, 800, 120), (1920, 1080, 140), (2560, 1440, 180), (3840, 2160, 240)];
 const STYLES: [DesktopWindowStyle; 2] = [DesktopWindowStyle::FullScreen, DesktopWindowStyle::Windowed];
 const DENSITIES: [DesktopDensity; 3] = [DesktopDensity::Compact, DesktopDensity::Standard, DesktopDensity::Large];
 const QUALITIES: [PictureQuality; 4] =
     [PictureQuality::Light, PictureQuality::Standard, PictureQuality::Sharp, PictureQuality::Game];
-
-/// The sizes to choose from; one set by hand in the settings file is listed too.
-fn sizes(current: Resolution) -> Vec<Resolution> {
-    let mut v = vec![Resolution::MatchScreen];
-    v.extend(FIXED.iter().map(|&(width, height, dpi)| Resolution::Fixed { width, height, dpi }));
-    if !v.contains(&current) {
-        v.push(current);
-    }
-    v
-}
-
-fn size_name(r: Resolution) -> String {
-    match r {
-        Resolution::MatchScreen => "Match screen".to_owned(),
-        Resolution::Fixed { width, height, .. } => format!("{width} × {height}"),
-    }
-}
 
 /// How many sample windows a layout preview shows when there are no live windows.
 fn sample_count(l: Option<TileLayout>) -> usize {
@@ -94,6 +75,13 @@ pub fn preview_frames(layout: Option<TileLayout>, count: usize, w: i32, h: i32, 
 
 // MARK: Model
 
+/// An open window's app: its name, and its icon once that is loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenWindow {
+    pub name: String,
+    pub icon: Option<gdk::Texture>,
+}
+
 /// Everything the card shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
@@ -118,9 +106,13 @@ pub struct Model {
     pub oversize: Option<Oversize>,
     /// The running plan, else the plan for the current settings.
     pub plan: Option<DesktopDisplayPlan>,
+    /// What "Match Screen" gives here: width, height, dpi.
+    pub matched: Option<(u32, u32, u32)>,
     pub layout: Option<TileLayout>,
     /// Names of the open windows that are not minimized, the front one first.
     pub windows: Vec<String>,
+    /// Every open window, for the chips.
+    pub open: Vec<OpenWindow>,
     /// Wireless scrcpy's state, to say what a start without a cable still needs.
     pub wireless: StatusInputs,
 }
@@ -148,8 +140,14 @@ impl Model {
             monitors: pcmode::monitors().into_iter().filter_map(|m| Some((m.connector?, m.label))).collect(),
             oversize: p.oversize(),
             plan: p.plan().or_else(|| p.preview_plan()),
+            matched: p.match_plan().map(|p| (p.width, p.height, p.dpi)),
             layout: p.layout(),
             windows: p.windows().iter().filter(|w| w.is_visible).map(|w| p.label_for(w.package())).collect(),
+            open: p
+                .windows()
+                .iter()
+                .map(|w| OpenWindow { name: p.label_for(w.package()), icon: p.icon_for(w.package()) })
+                .collect(),
             wireless: s.wireless.status(),
         }
     }
@@ -182,8 +180,10 @@ impl Model {
                 borderless: true,
                 taskbar_frame: conduit_scrcpy::pcmode::LogicalRect { x: 0.0, y: 1024.0, width: 1920.0, height: 56.0 },
             }),
+            matched: Some((1920, 1024, 120)),
             layout: None,
             windows: Vec::new(),
+            open: Vec::new(),
             wireless: StatusInputs::default(),
         }
     }
@@ -363,6 +363,8 @@ pub fn card(ctx: &Ctx) -> GlassSurface {
     let s = scrcpy_ui::get(ctx);
     let card = Card::new(Rc::new(Live(Rc::downgrade(&s), ctx.clone())));
     let root = card.root.clone();
+    let weak = Rc::downgrade(&s);
+    card.head.append(&crate::embed::meter::on_card(ctx, move || weak.upgrade()?.pcmode.reading()));
     if design::demo::enabled() {
         // Labelled sample content for screenshots; the controller is left alone.
         card.render(&Model::sample());
@@ -438,6 +440,7 @@ struct Card {
     sound: SwitchRow,
     back: SwitchRow,
     move_apps: SwitchRow,
+    open: WindowChips,
     later: gtk::Label,
 }
 
@@ -577,6 +580,7 @@ impl Card {
         }
         pixel::mark_ends(&rows);
 
+        let open = WindowChips::new();
         let later = parts::hint("Resolution and window changes apply the next time PC Mode starts.");
         let buttons = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let (main, second) = (Action::new(&actions), Action::new(&actions));
@@ -595,6 +599,7 @@ impl Card {
             monitor_box.upcast_ref(),
             section("Picture quality", &quality.root).upcast_ref(),
             rows.upcast_ref(),
+            open.root.upcast_ref(),
             later.upcast_ref(),
             buttons.upcast_ref(),
         ] {
@@ -603,7 +608,7 @@ impl Card {
         Card {
             root, head, main, second, note, note_icon, note_title, note_body, note_button, stage, stage_line, size, sizes,
             match_row, match_text, density, density_box, window, monitor, monitor_box, monitor_ids, quality, sound, back,
-            move_apps, later,
+            move_apps, open, later,
         }
     }
 
@@ -652,8 +657,8 @@ impl Card {
         });
 
         let v = &m.settings;
-        let sizes = sizes(v.resolution);
-        let names: Vec<String> = sizes.iter().map(|r| size_name(*r)).collect();
+        let sizes = pc_sizes::choices(v.resolution);
+        let names: Vec<String> = sizes.iter().map(|r| pc_sizes::label(*r, m.matched)).collect();
         self.sizes.replace(sizes.clone());
         self.size.set(&names, sizes.iter().position(|r| *r == v.resolution));
         self.match_row.set_visible(m.oversize.is_some());
@@ -678,8 +683,72 @@ impl Card {
         self.sound.set(v.audio_enabled);
         self.back.set(v.right_click == PcModeRightClick::Back);
         self.move_apps.set(v.move_apps_to_phone_on_close);
+        self.open.set(&m.open);
         self.later.set_visible(m.running());
     }
+}
+
+/// The apps with a window on the desktop, as chips that only show them, like the Mac's.
+struct WindowChips {
+    root: gtk::Box,
+    flow: gtk::FlowBox,
+    shown: RefCell<Vec<OpenWindow>>,
+}
+
+impl WindowChips {
+    fn new() -> WindowChips {
+        let flow = gtk::FlowBox::new();
+        flow.add_css_class("px-tiles");
+        flow.set_selection_mode(gtk::SelectionMode::None);
+        flow.set_max_children_per_line(12);
+        flow.set_row_spacing(8);
+        flow.set_column_spacing(8);
+        flow.set_halign(gtk::Align::Start);
+        let root = section("Open windows", &flow);
+        root.set_visible(false);
+        WindowChips { root, flow, shown: RefCell::default() }
+    }
+
+    fn set(&self, open: &[OpenWindow]) {
+        self.root.set_visible(!open.is_empty());
+        if *self.shown.borrow() == open {
+            return;
+        }
+        self.shown.replace(open.to_vec());
+        while let Some(c) = self.flow.first_child() {
+            self.flow.remove(&c);
+        }
+        for w in open {
+            self.flow.append(&window_chip(w));
+        }
+        // Nothing to press here.
+        let mut cell = self.flow.first_child();
+        while let Some(c) = cell {
+            c.set_focusable(false);
+            cell = c.next_sibling();
+        }
+    }
+}
+
+fn window_chip(w: &OpenWindow) -> gtk::Box {
+    let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    chip.add_css_class("pcm-open");
+    let icon: gtk::Widget = match &w.icon {
+        Some(t) => {
+            let i = gtk::Image::from_paintable(Some(t));
+            i.set_pixel_size(18);
+            i.set_overflow(gtk::Overflow::Hidden);
+            i.add_css_class("pcm-app");
+            i.upcast()
+        }
+        None => glyph("apps", 16),
+    };
+    let name = text(&w.name, &["cg-label", "cg-ink"]);
+    name.set_ellipsize(pango::EllipsizeMode::End);
+    name.set_max_width_chars(28);
+    chip.append(&icon);
+    chip.append(&name);
+    chip
 }
 
 // MARK: Symbols and styles
@@ -730,7 +799,11 @@ fn local_fallback(name: &str) -> Option<&'static str> {
     })
 }
 
-const CSS: &str = ".pcm-num { font-feature-settings: \"tnum\"; }";
+const CSS: &str = "
+.pcm-num { font-feature-settings: \"tnum\"; }
+.pcm-open { padding: 6px 10px; border-radius: 999px; background-color: @cg_tile; }
+.pcm-app { border-radius: 5px; }
+";
 
 /// Installs the page-local stylesheet once per process.
 fn install_css() {
@@ -1114,6 +1187,7 @@ mod tests {
         Model {
             phase: PcModePhase::Running(d),
             windows: vec!["Sample Browser".into(), "Sample Notes".into(), "Sample Chat".into()],
+            open: ["Sample Browser", "Sample Notes", "Sample Chat"].map(|n| OpenWindow { name: n.into(), icon: None }).to_vec(),
             layout: Some(TileLayout::MasterStack),
             ..Model::sample()
         }
@@ -1158,14 +1232,6 @@ mod tests {
         m.phase = PcModePhase::Idle;
         m.starting = true;
         assert_eq!(symbol(&m), sym::CLOSE);
-    }
-
-    #[test]
-    fn a_size_set_by_hand_stays_selectable() {
-        assert_eq!(sizes(Resolution::MatchScreen).len(), FIXED.len() + 1);
-        let own = Resolution::Fixed { width: 1000, height: 1000, dpi: 160 };
-        assert_eq!(sizes(own).last(), Some(&own));
-        assert_eq!(size_name(own), "1000 × 1000");
     }
 
     #[test]

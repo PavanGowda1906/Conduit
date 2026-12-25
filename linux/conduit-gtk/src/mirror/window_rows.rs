@@ -1,9 +1,10 @@
-//! Rotation lock, Always on Top, Borderless Window and Flex Display on the screen's card, with what each
-//! can do on this desktop.
+//! Rotation lock, Turn Screen Off, Always on Top, Borderless Window, Game Mode and Flex Display on the
+//! screen's card, with what each can do on this desktop.
 
 use super::cards::Links;
 use super::controller::Env;
 use super::env::AppEnv;
+use super::game_row::GameRow;
 use super::parts::{hint, section, ChipList, SwitchRow};
 use crate::scrcpy_ui::floating;
 use crate::scrcpy_ui::mirror_prefs::ROTATIONS;
@@ -11,7 +12,7 @@ use crate::scrcpy_ui::prefs::MirrorSwitch;
 use gtk::prelude::*;
 use std::rc::Rc;
 
-const NEEDS_FULL: &str = "Needs the full view (USB, or full Wi-Fi)";
+pub(super) const NEEDS_FULL: &str = "Needs the full view (USB, or full Wi-Fi)";
 
 /// Who can keep a window above the others here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,11 +46,18 @@ impl OnTop {
     }
 }
 
+const SCREEN_OFF: &str = "Phone screen dark while mirroring; it stays unlocked. Applies now if a mirror runs";
+/// Conduit cannot reach the panel through scrcpy's own window.
+const SCREEN_OFF_LATER: &str = "Phone screen dark while mirroring; it stays unlocked. A scrcpy window takes it from its next start";
+
 pub(super) struct WindowRows {
     pub rotation_box: gtk::Box,
     rotation: ChipList,
     rotation_note: gtk::Label,
+    screen_off: SwitchRow,
     rows: [(MirrorSwitch, SwitchRow, &'static str); 3],
+    game: GameRow,
+    links: Links,
     can_float: bool,
 }
 
@@ -86,15 +94,35 @@ impl WindowRows {
             ),
             row(MirrorSwitch::FlexDisplay, "fullscreen", "Flex Display", "Resizable virtual display mirror"),
         ];
-        WindowRows { rotation_box, rotation, rotation_note, rows, can_float: on_top != OnTop::Nobody }
+        let c = Rc::clone(&links.controller);
+        let screen_off = SwitchRow::new("mobile_off", "Turn Screen Off", SCREEN_OFF, move |off| c.set_screen_off(off));
+        let (game, links) = (GameRow::new(links), links.clone());
+        WindowRows {
+            rotation_box, rotation, rotation_note, screen_off, rows, game, links, can_float: on_top != OnTop::Nobody,
+        }
     }
 
+    /// In the Mac's order.
     pub fn append_to(&self, group: &gtk::Box) {
-        self.rows.iter().for_each(|r| group.append(&r.1.root));
+        let [top, borderless, flex] = &self.rows;
+        for r in [&self.screen_off, &top.1, &borderless.1, &self.game.row, &flex.1] {
+            group.append(&r.root);
+        }
     }
 
     /// `basic`: the view through the paired link, which shows the phone's own screen as it is.
     pub fn update(&self, env: &Rc<AppEnv>, basic: bool) {
+        let external = env.external_running() || env.prefers_external();
+        self.screen_off.set(self.links.controller.screen_off());
+        self.screen_off.root.set_sensitive(!basic);
+        self.screen_off.set_detail(if basic {
+            NEEDS_FULL
+        } else if external {
+            SCREEN_OFF_LATER
+        } else {
+            SCREEN_OFF
+        });
+        self.game.update(&self.links, basic, external);
         let lock = env.rotation_lock();
         self.rotation.set(&ROTATIONS.map(|r| r.1), ROTATIONS.iter().position(|r| r.0 == lock));
         self.rotation.root.set_sensitive(!basic);

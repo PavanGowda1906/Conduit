@@ -4,7 +4,7 @@
 use crate::shortcuts::ShortcutAction;
 use crate::ui::Section;
 
-/// The parts of the Settings window the search jumps to. The last four are not on the Mac.
+/// The parts of the Settings window the search jumps to. The last five are not on the Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPart {
     Phones,
@@ -20,17 +20,18 @@ pub enum SettingsPart {
     Tools,
     About,
     Connection,
+    Picture,
     Font,
     Computer,
     Firewall,
 }
 
 impl SettingsPart {
-    pub const ALL: [SettingsPart; 16] = {
+    pub const ALL: [SettingsPart; 17] = {
         use SettingsPart::*;
         [
             Phones, PhoneSetup, ControlPc, WirelessMirroring, Look, Permissions, Preferences, Mirror, PcMode, Shortcuts, Tools,
-            About, Connection, Font, Computer, Firewall,
+            About, Connection, Picture, Font, Computer, Firewall,
         ]
     };
 
@@ -44,7 +45,8 @@ impl SettingsPart {
             SettingsPart::Look => "appearance",
             SettingsPart::Permissions => "permissions",
             SettingsPart::Preferences => "alerts",
-            SettingsPart::Mirror => "mirroring",
+            SettingsPart::Mirror => "mirror",
+            SettingsPart::Picture => "mirroring",
             SettingsPart::PcMode => "pcmode",
             SettingsPart::Shortcuts => "keyboard",
             SettingsPart::Tools => "tools",
@@ -66,6 +68,7 @@ impl SettingsPart {
             SettingsPart::Permissions => "Phone permissions",
             SettingsPart::Preferences => "Preferences",
             SettingsPart::Mirror => "Mirror settings",
+            SettingsPart::Picture => "Mirror and camera quality",
             SettingsPart::PcMode => "PC Mode settings",
             SettingsPart::Shortcuts => "Keyboard shortcuts",
             SettingsPart::Tools => "Local tools",
@@ -86,7 +89,8 @@ impl SettingsPart {
             SettingsPart::Look => "Pixel or Liquid Glass, colours, light and dark",
             SettingsPart::Permissions => "What Conduit may do on the phone",
             SettingsPart::Preferences => "Clipboard, alerts, screenshots, Open at Login",
-            SettingsPart::Mirror => "Quality, frame rate and data rate",
+            SettingsPart::Mirror => "Game controllers and stream numbers",
+            SettingsPart::Picture => "Size, frame rate, data rate, the phone's screen while mirroring",
             SettingsPart::PcMode => "Desktop size, mouse buttons, what happens at the end",
             SettingsPart::Shortcuts => "See and change every shortcut",
             SettingsPart::Tools => "adb and scrcpy on this computer",
@@ -108,6 +112,7 @@ impl SettingsPart {
             SettingsPart::Permissions => "verified_user",
             SettingsPart::Preferences => "tune",
             SettingsPart::Mirror => "sports_esports",
+            SettingsPart::Picture => "photo_camera",
             SettingsPart::PcMode => "desktop_windows",
             SettingsPart::Shortcuts => "keyboard",
             SettingsPart::Tools => "terminal",
@@ -128,7 +133,8 @@ impl SettingsPart {
             SettingsPart::Look => "theme appearance dark light accent monet wallpaper now playing glass transparency tint seed dynamic",
             SettingsPart::Permissions => "notification access all files access battery restricted settings",
             SettingsPart::Preferences => "auto sync clipboard toast sensitive privacy screenshot handoff login startup double tap",
-            SettingsPart::Mirror => "fps frame rate bit rate stream numbers camera webcam",
+            SettingsPart::Mirror => "game mode controller gamepad joystick stream numbers latency delay",
+            SettingsPart::Picture => "fps frame rate bit rate preset resolution camera webcam stay awake screen off",
             SettingsPart::PcMode => "desktop dex resolution density right click keep apps running",
             SettingsPart::Shortcuts => "hotkey keys rebind",
             SettingsPart::Tools => "path version",

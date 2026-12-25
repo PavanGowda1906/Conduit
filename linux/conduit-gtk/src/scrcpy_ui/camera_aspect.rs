@@ -1,5 +1,5 @@
-//! The shape of the camera's picture (`UI/MirrorCameraView.swift` on the Mac). Only scrcpy's camera can be
-//! asked for one: the phone app's own stream has no such field.
+//! The shape of the camera's picture (`UI/MirrorCameraView.swift` on the Mac). Only scrcpy's server can be
+//! asked for one (its window, or `mirror/shaped_camera.rs`): the phone app's own stream has no such field.
 
 use conduit_scrcpy::config::CameraAspectRatio;
 use serde_json::{Map, Value};

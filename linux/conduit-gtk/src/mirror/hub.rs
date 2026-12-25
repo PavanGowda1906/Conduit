@@ -4,6 +4,7 @@
 
 use super::cards::{CameraCard, Links, ScreenCard};
 use super::model::*;
+use super::no_adb::NoAdbRow;
 use super::page;
 use super::parts;
 use super::popovers::{ConnectionPanel, Panel};
@@ -91,6 +92,7 @@ struct Hub {
     status: gtk::Label,
     advice_box: gtk::Box,
     advice: RefCell<Option<Advice>>,
+    no_adb: NoAdbRow,
     screen: ScreenCard,
     pcmode: GlassSurface,
     camera: CameraCard,
@@ -170,6 +172,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     page.set_margin_bottom(PAGE_BOTTOM);
     page.append(&head.root);
     page.append(&advice_box);
+    let no_adb = NoAdbRow::new(&links.controller);
+    page.append(&no_adb.root);
     page.append(&columns);
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -192,6 +196,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             b.add_setter(&page, "margin-start", Some(&NARROW_MARGIN.to_value()));
             b.add_setter(&page, "margin-end", Some(&NARROW_MARGIN.to_value()));
             b.add_setter(&head.root, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
+            b.add_setter(&no_adb.root, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
         }
         for check in screen.preset_checks().iter().filter(|_| tiny) {
             b.add_setter(check, "visible", Some(&false.to_value()));
@@ -207,6 +212,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         status,
         advice_box,
         advice: RefCell::default(),
+        no_adb,
         screen,
         pcmode,
         camera,
@@ -318,6 +324,7 @@ impl Hub {
             set_class(&self.dot, class, tone == t);
         }
         self.advise(advice(&m));
+        self.links.env.ctx().state.with(|d| self.no_adb.update(d, c));
         self.screen.update(&m, &phases[0]);
         self.camera.update(&m, &phases[1]);
         self.wifi.update(&m);

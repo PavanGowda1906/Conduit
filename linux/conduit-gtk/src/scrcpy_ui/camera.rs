@@ -14,6 +14,7 @@ use super::prefs;
 use super::recording::{self, RecordingCheck};
 use super::Scrcpy;
 use crate::client::ForPhone;
+use crate::mirror::last_take::LastTake;
 use crate::ui::Ctx;
 use conduit_scrcpy::camera::{self as cam, CameraRecordingSettings, CivilTime};
 use conduit_scrcpy::config::{window_title, CameraAspectRatio, CameraFacing, CameraOptions, RecordFormat, RecordOptions};
@@ -44,6 +45,8 @@ pub struct CameraPlan {
     /// Zoom, torch and quality remembered from the camera view (shared with the in-app view).
     pub view: prefs::CameraView,
     pub aspect: Option<CameraAspectRatio>,
+    /// The turn for Orientation "Auto". A scrcpy window keeps it until its next start.
+    pub upright: u16,
 }
 
 /// Camera options for a plan. Without a sink or a recording the window is always shown (scrcpy
@@ -59,7 +62,7 @@ pub fn camera_options(plan: &CameraPlan) -> CameraOptions {
         fps: None,
         bit_rate: Some(plan.view.quality.bitrate_bps()),
         torch: plan.view.torch,
-        capture_orientation: 0,
+        capture_orientation: plan.view.orientation.unwrap_or(plan.upright),
         render_driver: None,
         audio_enabled: false,
         record: plan.record.clone(),
@@ -88,6 +91,8 @@ pub struct Camera {
     me: Weak<Camera>,
     take: RefCell<Option<Take>>,
     last_error: RefCell<Option<String>>,
+    /// The last finished recording of either camera, to open it.
+    last_take: RefCell<Option<LastTake>>,
     /// A relaunch (record start/stop, lens change) is in progress.
     switching: Cell<bool>,
     /// The preview was running before the recording; it comes back afterwards.
@@ -105,6 +110,7 @@ impl Camera {
             me: me.clone(),
             take: RefCell::new(None),
             last_error: RefCell::new(None),
+            last_take: RefCell::new(None),
             switching: Cell::new(false),
             preview_after: RefCell::new(None),
             ticker: RefCell::new(None),
@@ -132,6 +138,15 @@ impl Camera {
         self.last_error.borrow().clone()
     }
 
+    pub fn last_take(&self) -> Option<LastTake> {
+        self.last_take.borrow().clone()
+    }
+
+    pub fn keep_last(&self, take: LastTake) {
+        *self.last_take.borrow_mut() = Some(take);
+        self.emit();
+    }
+
     pub fn facing(&self) -> CameraFacing {
         prefs::camera_facing(&self.ctx.settings.borrow().extra)
     }
@@ -146,9 +161,12 @@ impl Camera {
 
     fn plan(&self, record: Option<RecordOptions>) -> CameraPlan {
         let s = self.ctx.settings.borrow();
+        let (facing, sink) = (prefs::camera_facing(&s.extra), prefs::webcam_sink(&s));
         CameraPlan {
-            facing: prefs::camera_facing(&s.extra),
-            sink: prefs::webcam_sink(&s),
+            // A webcam's picture is wide, as the lens gives it.
+            upright: if sink.is_some() { 0 } else { crate::mirror::camera_angle(facing == CameraFacing::Front) },
+            facing,
+            sink,
             show_window: prefs::camera_show_window(&s.extra),
             record,
             view: prefs::camera_view(&s.extra),
@@ -164,7 +182,9 @@ impl Camera {
             return;
         }
         self.ctx.update_settings(move |s| prefs::write_camera_facing(&mut s.extra, f));
-        if let Some(w) = self.in_app() {
+        if crate::mirror::camera_settings_changed() {
+            // It starts again with the other lens.
+        } else if let Some(w) = self.in_app() {
             // flip_lens saves the same key; the setting above already holds the new lens.
             w.flip_lens();
         } else if self.is_running() && self.take.borrow().is_none() {
@@ -183,10 +203,17 @@ impl Camera {
             return;
         }
         self.ctx.update_settings(move |s| camera_aspect::write(&mut s.extra, aspect));
+        crate::mirror::camera_shape_changed();
         if self.in_app().is_none() && self.is_running() && self.take.borrow().is_none() {
             self.relaunch(None);
         }
         self.emit();
+    }
+
+    /// The saved settings for the camera in the app, whose output is the page. It fills in the angle itself.
+    pub fn shaped_options(&self) -> CameraOptions {
+        let o = camera_options(&CameraPlan { sink: None, show_window: false, ..self.plan(None) });
+        CameraOptions { capture_orientation: 0, ..o }
     }
 
     pub fn view(&self) -> prefs::CameraView {
@@ -201,7 +228,9 @@ impl Camera {
             return;
         }
         self.ctx.update_settings(move |s| prefs::write_camera_view(&mut s.extra, &v));
-        if let Some(w) = self.in_app() {
+        if crate::mirror::camera_settings_changed() {
+            // The light at once, the rest with a new start.
+        } else if let Some(w) = self.in_app() {
             w.set_zoom(v.zoom);
             w.set_torch(v.torch);
             w.set_camera_quality(v.quality);
@@ -229,6 +258,7 @@ impl Camera {
         if let Some(v) = self.in_app() {
             v.follow_webcam();
         }
+        crate::mirror::camera_shape_changed();
         if self.is_running() && self.take.borrow().is_none() {
             self.relaunch(None);
         }
@@ -332,7 +362,9 @@ impl Camera {
     // ---- Recording --------------------------------------------------------------------------
 
     pub fn is_recording(&self) -> bool {
-        self.take.borrow().is_some() || self.in_app().is_some_and(|v| v.is_recording())
+        self.take.borrow().is_some()
+            || self.in_app().is_some_and(|v| v.is_recording())
+            || crate::mirror::shaped_camera().is_some_and(|c| c.is_recording())
     }
 
     /// Whether [`Self::toggle_recording`] can start one, given that a camera can be shown at all.
@@ -344,6 +376,9 @@ impl Camera {
     }
 
     pub fn toggle_recording(&self) {
+        if let Some(c) = crate::mirror::shaped_camera() {
+            return c.toggle_recording();
+        }
         // The in-app camera records itself (no relaunch, no scrcpy needed).
         if let Some(v) = self.in_app() {
             return v.toggle_recording();
@@ -478,6 +513,7 @@ impl Camera {
         self.stop_ticking();
         let Some(t) = self.take.borrow_mut().take() else { return };
         let killed = self.killed.get();
+        let watched = t.started.elapsed().as_secs_f64();
         let me = self.me.clone();
         let path = t.path.clone();
         let format = t.format;
@@ -487,10 +523,13 @@ impl Camera {
                 if check == RecordingCheck::Empty {
                     let _ = std::fs::remove_file(&path);
                 }
-                check
+                (check, LastTake::of(&path, check, watched))
             },
-            move |check: RecordingCheck| {
+            move |(check, last)| {
                 let Some(c) = me.upgrade() else { return };
+                if last.is_some() {
+                    *c.last_take.borrow_mut() = last;
+                }
                 let file = t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 match check {
                     RecordingCheck::Missing | RecordingCheck::Empty => {
@@ -547,6 +586,9 @@ impl Camera {
         if let Some(t) = self.take.borrow().as_ref() {
             return Some((t.started.elapsed().as_secs_f64(), t.bytes));
         }
+        if let Some(r) = crate::mirror::shaped_camera().and_then(|c| c.recording()) {
+            return Some((r.seconds, r.bytes));
+        }
         self.in_app().and_then(|v| v.recording_progress())
     }
 }
@@ -583,7 +625,7 @@ mod tests {
 
     #[test]
     fn camera_needs_an_output() {
-        let plan = CameraPlan { facing: CameraFacing::Front, sink: None, show_window: false, record: None, view: prefs::CameraView::default(), aspect: None };
+        let plan = CameraPlan { facing: CameraFacing::Front, sink: None, show_window: false, record: None, view: prefs::CameraView::default(), aspect: None, upright: 0 };
         let o = camera_options(&plan);
         assert!(o.show_window, "no sink and no recording: the window stays");
         let plan = CameraPlan { sink: Some(PathBuf::from("/dev/video9")), ..plan };
@@ -591,6 +633,22 @@ mod tests {
         assert!(!o.show_window);
         assert_eq!(o.v4l2_sink.as_deref(), Some(Path::new("/dev/video9")));
         assert_eq!(o.facing, CameraFacing::Front);
+    }
+
+    #[test]
+    fn a_locked_angle_wins_over_the_way_the_phone_is_held() {
+        let mut plan = CameraPlan {
+            facing: CameraFacing::Back,
+            sink: None,
+            show_window: true,
+            record: None,
+            view: prefs::CameraView::default(),
+            aspect: None,
+            upright: 90,
+        };
+        assert_eq!(camera_options(&plan).capture_orientation, 90);
+        plan.view.orientation = Some(180);
+        assert_eq!(camera_options(&plan).capture_orientation, 180);
     }
 
     #[test]
@@ -606,6 +664,7 @@ mod tests {
             }),
             view: prefs::CameraView { zoom: 2.0, torch: true, quality: prefs::CameraQuality::FullHd, orientation: None },
             aspect: Some(CameraAspectRatio::SIXTEEN_BY_NINE),
+            upright: 0,
         };
         let cfg = ScrcpyConfig::new(ScrcpyMode::Camera(camera_options(&plan))).with_serial("10AD5F1E2B");
         let argv = conduit_scrcpy::arguments(&cfg).expect("argv");

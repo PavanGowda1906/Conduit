@@ -350,7 +350,8 @@ pub fn follow_camera(scrcpy: &Rc<Scrcpy>) {
 }
 
 fn app_camera() -> bool {
-    crate::wireless_video::existing().is_some_and(|v| v.is_active(WirelessStreamKind::Camera))
+    crate::mirror::shaped_camera_on()
+        || crate::wireless_video::existing().is_some_and(|v| v.is_active(WirelessStreamKind::Camera))
 }
 
 /// The page looks again. Later: the caller may be one of its listeners.

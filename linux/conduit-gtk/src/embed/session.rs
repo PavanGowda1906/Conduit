@@ -1371,6 +1371,15 @@ impl Session {
         }
     }
 
+    /// Switches the light of a camera without a new start. False: there is no connection that could tell it.
+    pub fn camera_torch(&self, on: bool) -> bool {
+        match self.options.borrow_mut().as_mut() {
+            Some(SessionOptions { source: VideoSource::Camera(c), .. }) => c.torch = on,
+            _ => return false,
+        }
+        self.control().is_some_and(|c| c.camera_torch(on))
+    }
+
     fn end(&self, why: Ended) {
         self.next_epoch();
         self.retry.borrow_mut().waiting = false;

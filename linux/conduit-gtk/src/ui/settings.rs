@@ -22,7 +22,7 @@ use crate::design::widgets::controls::pixel_switch;
 use crate::design::widgets::lens::SegmentedControl;
 use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
-use crate::scrcpy_ui::{mirror_prefs, pcmode, prefs};
+use crate::scrcpy_ui::{mirror_prefs, pc_sizes, pcmode, prefs};
 use crate::session;
 use crate::state::{route_badge, state_label, Changes, PairingActivity, SecretLocation, StateData};
 use crate::ui::{pairing, Ctx};
@@ -40,6 +40,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+pub(crate) mod mirror_part;
 pub(crate) mod phone_setup;
 
 pub(crate) const MODES: [TransportMode; 3] = [TransportMode::Auto, TransportMode::UsbOnly, TransportMode::WifiOnly];
@@ -81,6 +82,8 @@ pub const INDEX: &[Entry] = &[
     entry("Preferences", "hide_sensitive_apps", "Hide Sensitive Apps", "bank wallet authenticator privacy redact"),
     entry("Preferences", "screenshot_popups", "Screenshot Handoff", "preview picture popup"),
     entry("Preferences", "auto_copy_screenshots", "Auto-Copy Screenshots", "clipboard picture image"),
+    entry("Mirror", "game_controllers", "Game Controllers", "gamepad joystick controller play"),
+    entry("Mirror", "stream_meter", "Show Stream Numbers", "meter latency delay lag statistics"),
     entry("PC Mode", "pc_move_apps", "Move Apps to Phone When PC Mode Closes", "keep apps end"),
     entry("PC Mode", "pc_right_click", "Right-Click", "right click mouse context menu back"),
     entry("PC Mode", "pc_resolution", "Resolution", "desktop display size match screen 4k 1080p"),
@@ -96,7 +99,6 @@ pub const INDEX: &[Entry] = &[
     entry("Mirror & camera", "mirror_view", "Show the Mirror In", "scrcpy window app"),
     entry("Mirror & camera", "stay_awake", "Stay Awake", "sleep screen timeout"),
     entry("Mirror & camera", "turn_screen_off", "Turn Phone Screen Off", "dark display"),
-    entry("Mirror & camera", "stream_meter", "Show Stream Numbers", "meter latency delay lag statistics"),
     entry("Mirror & camera", "camera_view", "Show the Camera In", "scrcpy window app"),
     entry("Mirror & camera", "webcam", "Webcam Device", "v4l2loopback video call camera"),
     entry("Interface font", "font", "Interface Font", "typeface text inter"),
@@ -106,9 +108,9 @@ pub const INDEX: &[Entry] = &[
 ];
 
 /// Ids that stand for more than one row ([`show_category`] also takes any row's id).
-pub const PANELS: [&str; 16] = [
+pub const PANELS: [&str; 17] = [
     "phone", "phone_setup", "connection", "wireless", "firewall", "permissions", "computer", "remote", "alerts", "appearance", "font", "keyboard",
-    "mirroring", "pcmode", "tools", "about",
+    "mirroring", "mirror", "pcmode", "tools", "about",
 ];
 
 /// The settings that match every word of `query`, those whose title starts with it first.
@@ -375,6 +377,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         ("appearance", crate::theme::studio::card(ctx, &crate::theme::install(ctx))),
         ("permissions", permissions_group(ctx)),
         ("alerts", preferences_group(ctx)),
+        ("mirror", mirror_part::group(ctx)),
         ("pcmode", pc_mode_group(ctx)),
         ("keyboard", shortcuts),
         ("tools", tools_group(ctx)),
@@ -1939,7 +1942,7 @@ pub(crate) fn mirror_rows(ctx: &Ctx, list: &gtk::ListBox, note: gtk::Label) {
         }
         let s = ctx2.settings.borrow().clone();
         let picked = prefs::preset_from_key(&s.mirror_preset);
-        preset.set(Preset::USER_CHOICES.iter().position(|p| *p == picked).unwrap_or(1));
+        preset.set(Preset::USER_CHOICES.iter().position(|p| *p == picked).unwrap_or(0));
         let f = prefs::nearest_fps(s.mirror_fps);
         let at = prefs::FPS_CHOICES.iter().position(|x| *x == f).unwrap_or(1) + 1;
         fps.set(if mirror_prefs::auto_fps(&s.extra) { 0 } else { at });
@@ -1969,8 +1972,6 @@ const WEBCAM_NOTE: &str = "The phone's camera as a webcam for any app";
 
 /// The camera's rows, at the end of the mirror's, after what belongs to both.
 pub(crate) fn camera_rows(ctx: &Ctx, list: &gtk::ListBox) {
-    let on = meter::wanted(&ctx.settings.borrow().extra);
-    list.append(&switch_row(ctx, "stream_meter", sym::SPEED, "Show Stream Numbers", "Frame rate, delay, bit rate and route over the picture, also in PC Mode", on, |s, v| meter::set_wanted(&mut s.extra, v), |_, _| {}));
     let view = segment_row("camera_view", sym::CAMERA, "Show the Camera In", "", &VIEWS);
     list.append(&view.row.row);
     let sink = choice_row("webcam", sym::VIDEOCAM, "Webcam Device", WEBCAM_NOTE, &["None"]);
@@ -2026,29 +2027,16 @@ pub fn webcam_choices(mut found: Vec<String>, chosen: Option<&str>) -> (Vec<Stri
 
 // ---- PC Mode -----------------------------------------------------------------------------------------
 
-/// Fixed resolutions next to "Match screen": width, height and the density that suits them (the
-/// same as on the PC Mode page).
-const FIXED: [(u32, u32, u32); 4] = [(1280, 800, 120), (1920, 1080, 140), (2560, 1440, 180), (3840, 2160, 240)];
 const DENSITIES: [DesktopDensity; 3] = [DesktopDensity::Compact, DesktopDensity::Standard, DesktopDensity::Large];
 const STYLES: [DesktopWindowStyle; 2] = [DesktopWindowStyle::FullScreen, DesktopWindowStyle::Windowed];
 const CLICKS: [PcModeRightClick; 2] = [PcModeRightClick::ContextMenu, PcModeRightClick::Back];
 
-/// Labels for the resolution menu and the chosen entry. A size that is not one of [`FIXED`]
-/// (set by hand) gets its own entry at the end.
+/// Labels for the resolution menu and the chosen entry, the same as on the PC Mode card. A size set by hand
+/// gets its own entry at the end.
 pub fn resolution_choices(r: Resolution) -> (Vec<String>, usize) {
-    let mut labels = vec!["Match screen".to_owned()];
-    labels.extend(FIXED.iter().map(|(w, h, _)| format!("{w} × {h}")));
-    match r {
-        Resolution::MatchScreen => (labels, 0),
-        Resolution::Fixed { width, height, .. } => match FIXED.iter().position(|(w, h, _)| (*w, *h) == (width, height)) {
-            Some(i) => (labels, i + 1),
-            None => {
-                labels.push(format!("{width} × {height}"));
-                let at = labels.len() - 1;
-                (labels, at)
-            }
-        },
-    }
+    let all = pc_sizes::choices(r);
+    let at = all.iter().position(|c| *c == r).unwrap_or(0);
+    (all.into_iter().map(|c| pc_sizes::label(c, None)).collect(), at)
 }
 
 /// Why "Match screen" would be better than the chosen size.
@@ -2129,12 +2117,10 @@ pub(crate) fn pc_mode_rows(ctx: &Ctx, list: &gtk::ListBox, more: &gtk::ListBox, 
     let connectors: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
     res.on_change(ctx, {
         let edit = edit.clone();
-        move |_, i| match i.checked_sub(1) {
-            None => edit(&|v| v.resolution = Resolution::MatchScreen),
-            Some(i) => {
-                if let Some((width, height, dpi)) = FIXED.get(i).copied() {
-                    edit(&|v| v.resolution = Resolution::Fixed { width, height, dpi });
-                }
+        // The entry after those is the size in use already.
+        move |_, i| {
+            if let Some(r) = pc_sizes::choices(Resolution::MatchScreen).get(i).copied() {
+                edit(&|v| v.resolution = r);
             }
         }
     });
@@ -3228,9 +3214,12 @@ mod tests {
         assert_eq!(bit_rate_choices(9).iter().position(|m| *m == 9), Some(4));
         assert_eq!(bit_rate_choices(900), BIT_RATES);
         assert_eq!(resolution_choices(Resolution::MatchScreen).1, 0);
-        assert_eq!(resolution_choices(Resolution::Fixed { width: 1920, height: 1080, dpi: 140 }).1, 2);
+        // One size, several densities: the saved one is the one that shows.
+        for (i, (width, height, dpi)) in pc_sizes::FIXED.into_iter().enumerate() {
+            assert_eq!(resolution_choices(Resolution::Fixed { width, height, dpi }).1, i + 1);
+        }
         let (labels, at) = resolution_choices(Resolution::Fixed { width: 1600, height: 900, dpi: 130 });
-        assert_eq!(labels[at], "1600 × 900");
+        assert_eq!(labels[at], "1600 × 900 · 130 dpi");
     }
 
     #[test]

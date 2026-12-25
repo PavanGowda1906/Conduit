@@ -20,6 +20,11 @@
 //! hub.rs         the Mirror & Camera page: its cards, what to know first, where to scroll
 //! cards.rs       the screen's and the camera's card: start and settings
 //! parts.rs       what the cards are made of (PC Mode's too)
+//! no_adb.rs      the button that starts the basic view by hand
+//! game_row.rs    Game Mode among the screen's switches
+//! last_take.rs   the last camera recording: Open, Reveal
+//! shaped_camera.rs  the camera in a chosen shape, over adb
+//! physical.rs    how the phone is held while the camera runs
 //! panel.rs       the phone's own panel: off, confirmed, lit again
 //! double_tap.rs  a double-tap on the phone's home switches only that (vivo)
 //! controller.rs  what runs: picks the source, follows every change, builds the model
@@ -44,17 +49,21 @@ mod double_tap;
 pub mod demo;
 pub mod dock;
 mod env;
+mod game_row;
 mod hub;
 mod info;
+pub(crate) mod last_take;
 mod mac;
 pub mod input_map;
 pub mod layout;
 pub mod model;
+mod no_adb;
 mod page;
 mod panel;
 pub(crate) mod parts;
 // The shell and the Settings page of the new look call these; the old look has no caller.
 #[allow(dead_code)]
+mod physical;
 pub mod place;
 pub mod popovers;
 pub mod quality;
@@ -62,6 +71,7 @@ pub mod rail;
 mod room;
 pub use room::keep_on_top;
 pub mod screen;
+mod shaped_camera;
 pub mod stage;
 mod window_rows;
 
@@ -87,6 +97,8 @@ struct Mirror {
     scrcpy: Rc<Scrcpy>,
     controller: Rc<Controller>,
     double_tap: Rc<DoubleTap>,
+    /// `None` in a demo.
+    tunnel: Option<Rc<AppTunnel>>,
 }
 
 thread_local!(static MIRROR: RefCell<Option<Mirror>> = const { RefCell::new(None) });
@@ -106,22 +118,28 @@ fn get(ctx: &Ctx) -> Mirror {
     let sample = demo::parts(&env, ctx);
     #[cfg(not(feature = "demo"))]
     let sample = None;
-    let controller = match sample {
-        Some((e, t, s)) => Controller::new(e, t, s),
-        None => Controller::new(env.clone(), AppTunnel::new(ctx, Rc::clone(&video)), crate::embed::Session::new(ctx)),
+    let (controller, tunnel) = match sample {
+        Some((e, t, s)) => (Controller::new(e, t, s), None),
+        None => {
+            let t = AppTunnel::new(ctx, Rc::clone(&video), Rc::clone(env.physical()));
+            (Controller::new(env.clone(), t.clone(), crate::embed::Session::new(ctx)), Some(t))
+        }
     };
     // Whatever changed, the controller looks again once the main loop is idle: the caller may be in
     // the middle of its change.
     let pending = Rc::new(Cell::new(false));
     let follow = {
-        let weak = Rc::downgrade(&controller);
+        let (weak, env) = (Rc::downgrade(&controller), Rc::downgrade(&env));
         move || {
             if pending.replace(true) {
                 return;
             }
-            let (weak, pending) = (weak.clone(), Rc::clone(&pending));
+            let (weak, env, pending) = (weak.clone(), env.clone(), Rc::clone(&pending));
             glib::idle_add_local_once(move || {
                 pending.set(false);
+                if let Some(e) = env.upgrade() {
+                    e.follow_phone();
+                }
                 if let Some(c) = weak.upgrade() {
                     c.follow();
                 }
@@ -143,7 +161,7 @@ fn get(ctx: &Ctx) -> Mirror {
     });
     let double_tap =
         DoubleTap::new(Rc::clone(controller.panel()), Rc::clone(controller.session()), AdbPhone::new(ctx, &scrcpy));
-    let m = Mirror { env, scrcpy, controller, double_tap };
+    let m = Mirror { env, scrcpy, controller, double_tap, tunnel };
     MIRROR.with(|slot| *slot.borrow_mut() = Some(m.clone()));
     page::install(ctx, &m);
     m
@@ -152,6 +170,43 @@ fn get(ctx: &Ctx) -> Mirror {
 /// The phone's screen is shown or on its way (in the app, or in a scrcpy window it opened).
 pub fn is_screen_running() -> bool {
     existing().is_some_and(|m| m.controller.screen_running())
+}
+
+// ---- The camera in a chosen shape ---------------------------------------------------------------------
+
+/// The camera in the app that runs in a chosen shape.
+pub fn shaped_camera() -> Option<Rc<shaped_camera::ShapedCamera>> {
+    let t = existing()?.tunnel?;
+    let on = t.shaped().is_on();
+    on.then(|| Rc::clone(t.shaped()))
+}
+
+pub fn shaped_camera_on() -> bool {
+    shaped_camera().is_some()
+}
+
+/// The angle for a camera that starts now, so its picture is upright the way the phone is held as far as that is
+/// known, else held upright.
+pub fn camera_angle(front: bool) -> u16 {
+    let (sensors, held) = existing().and_then(|m| m.tunnel).map_or((None, 0), |t| t.how_it_is_held());
+    physical::capture_angle(front, sensors, held)
+}
+
+/// Why a shape can't be had in the app now.
+fn why_no_shape() -> Option<String> {
+    existing()?.tunnel?.why_no_shape()
+}
+
+/// The camera's saved settings changed. True: the shaped camera has them, no other one runs.
+pub fn camera_settings_changed() -> bool {
+    existing().and_then(|m| m.tunnel).is_some_and(|t| t.camera_settings_changed())
+}
+
+/// The shape changed, or whether the camera is a webcam.
+pub fn camera_shape_changed() {
+    if let Some(t) = existing().and_then(|m| m.tunnel) {
+        t.camera_shape_changed();
+    }
 }
 
 /// The page Phone of the new look.
@@ -207,8 +262,9 @@ pub fn page_shown(ctx: &Ctx, page_key: &str) {
 pub fn finish_recordings() -> impl std::future::Future<Output = ()> + Send + 'static {
     let screen = MIRROR.with(|m| m.borrow().as_ref().and_then(|m| m.controller.recording_for_quit()));
     let basic = crate::wireless_video::existing().and_then(|v| v.recording_for_quit());
+    let shaped = existing().and_then(|m| m.tunnel).and_then(|t| t.shaped().recording_for_quit());
     async move {
-        let files = [screen, basic].into_iter().flatten().map(|r| tokio::task::spawn_blocking(move || r.finish()));
+        let files = [screen, basic, shaped].into_iter().flatten().map(|r| tokio::task::spawn_blocking(move || r.finish()));
         for f in files.collect::<Vec<_>>() {
             if f.await.is_err() {
                 log::warn!("a recording could not be finished");
@@ -256,6 +312,9 @@ pub fn toggle_camera(ctx: &Ctx) {
 /// Starts the camera in the app and records as soon as it streams.
 pub fn record_camera(ctx: &Ctx) {
     toggle_camera(ctx);
+    if let Some(c) = shaped_camera() {
+        return c.record_when_live();
+    }
     let v = crate::wireless_video::get(ctx);
     if v.is_active(conduit_ffi::WirelessStreamKind::Camera) {
         v.record_when_live();

@@ -34,6 +34,7 @@ pub(super) fn tile(symbol: &str) -> (gtk::CenterBox, gtk::Widget) {
 pub(crate) struct Head {
     pub root: gtk::Box,
     icon: gtk::Widget,
+    words: gtk::Box,
     line: gtk::Label,
     badge: gtk::Label,
 }
@@ -55,7 +56,12 @@ impl Head {
         root.append(&tile);
         root.append(&words);
         root.append(&badge);
-        Head { root, icon, line, badge }
+        Head { root, icon, words, line, badge }
+    }
+
+    /// One more line under the others.
+    pub fn append(&self, line: &impl IsA<gtk::Widget>) {
+        self.words.append(line);
     }
 
     /// `badge`: what it is doing, while it runs. `problem`: the line says what went wrong.
@@ -201,7 +207,7 @@ const CSS: &str = r#"
 .mp-caption { text-transform: uppercase; color: @cg_ink_muted; }
 .mp-well { padding: 14px; border-radius: 18px; background-color: @cg_tile; }
 .mp-card .px-row { padding: 10px 14px; background-color: @cg_tile; }
-.mp-card .px-row .px-circle { background-color: @cg_card; }
+.mp-card .px-row .px-circle, .mp-well .px-circle { background-color: @cg_card; }
 .mp-card button.px-row:hover { background-color: @cg_raised; }
 .mp-card .px-banner.px-note { background-color: @cg_tile; }
 .mp-card button.cg-chip:not(:checked) { background-color: @cg_tile; }

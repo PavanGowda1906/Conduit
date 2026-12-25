@@ -316,6 +316,7 @@ fn mirror(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
 
     let p = part(col, "", "Camera");
     let list = shared::switch_list();
+    list.append(&shared::mirror_part::stream_numbers_row(ctx));
     shared::camera_rows(ctx, &list);
     flex(&list, room);
     p.add(&list);

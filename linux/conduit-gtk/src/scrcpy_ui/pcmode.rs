@@ -719,7 +719,15 @@ impl PcMode {
 
     /// The plan for the current settings: on the chosen monitor, or in PC Mode's window as it is.
     pub fn preview_plan(&self) -> Option<DesktopDisplayPlan> {
-        let s = self.settings.borrow().clone();
+        self.plan_with(self.settings())
+    }
+
+    /// The plan "Match Screen" gives with the other settings as they are.
+    pub fn match_plan(&self) -> Option<DesktopDisplayPlan> {
+        self.plan_with(PcModeSettings { resolution: Resolution::MatchScreen, ..self.settings() })
+    }
+
+    fn plan_with(&self, s: PcModeSettings) -> Option<DesktopDisplayPlan> {
         let screen = self.screen()?;
         let plan = planner::plan(s.resolution, s.density, s.style, &screen, planner::ENCODER_LIMIT)?;
         if self.fallback.borrow().is_some() || s.resolution != Resolution::MatchScreen {
@@ -743,6 +751,11 @@ impl PcMode {
     pub fn match_screen(&self) {
         let s = PcModeSettings { resolution: Resolution::MatchScreen, ..self.settings() };
         self.set_settings(s);
+    }
+
+    /// For the line of numbers on the card. Nothing for a desktop in a scrcpy window.
+    pub fn reading(&self) -> Option<crate::embed::meter::Reading> {
+        self.window.borrow().as_ref().and_then(|c| c.reading())
     }
 
     pub fn plan(&self) -> Option<DesktopDisplayPlan> {
