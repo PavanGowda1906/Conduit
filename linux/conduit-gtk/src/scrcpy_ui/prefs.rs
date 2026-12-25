@@ -151,6 +151,12 @@ pub struct WirelessPrefs {
     /// `127.0.0.1:<port>` this app last connected; removed at the next start after a crash.
     pub last_bridge_serial: Option<String>,
     pub idle: IdleAutoDisarm,
+    /// The user turned Wireless scrcpy off: nothing arms by itself.
+    pub switched_off: bool,
+    /// The user pressed Disarm and has not armed since.
+    pub user_disarmed: bool,
+    /// adbd listens on the shared port again after the phone restarts (read back from the phone).
+    pub port_persistent: bool,
 }
 
 pub fn idle_key(i: IdleAutoDisarm) -> &'static str {
@@ -177,6 +183,7 @@ impl WirelessPrefs {
         let Some(o) = extra.get(KEY_WIRELESS).and_then(Value::as_object) else {
             return WirelessPrefs::default();
         };
+        let flag = |key: &str| o.get(key).and_then(Value::as_bool).unwrap_or(false);
         WirelessPrefs {
             armed_serial_no: o
                 .get("armedSerialNo")
@@ -194,6 +201,9 @@ impl WirelessPrefs {
                 .filter(|s| is_bridge_serial(s))
                 .map(str::to_owned),
             idle: idle_from_key(o.get("idleAutoDisarm").and_then(Value::as_str).unwrap_or("off")),
+            switched_off: flag("switchedOff"),
+            user_disarmed: flag("userDisarmed"),
+            port_persistent: flag("portPersistent"),
         }
     }
 
@@ -209,6 +219,15 @@ impl WirelessPrefs {
             o.insert("lastBridgeSerial".into(), Value::from(s.as_str()));
         }
         o.insert("idleAutoDisarm".into(), Value::from(idle_key(self.idle)));
+        for (key, on) in [
+            ("switchedOff", self.switched_off),
+            ("userDisarmed", self.user_disarmed),
+            ("portPersistent", self.port_persistent),
+        ] {
+            if on {
+                o.insert(key.into(), Value::from(true));
+            }
+        }
         extra.insert(KEY_WIRELESS.into(), Value::Object(o));
     }
 }
@@ -218,7 +237,7 @@ impl WirelessPrefs {
 pub fn take_armed(extra: &mut Map<String, Value>) -> Option<Value> {
     let o = extra.get_mut(KEY_WIRELESS)?.as_object_mut()?;
     let armed: Map<String, Value> =
-        ["armedSerialNo", "armedPort"].iter().filter_map(|k| Some(((*k).to_owned(), o.remove(*k)?))).collect();
+        ["armedSerialNo", "armedPort", "userDisarmed", "portPersistent"].iter().filter_map(|k| Some(((*k).to_owned(), o.remove(*k)?))).collect();
     (!armed.is_empty()).then_some(Value::Object(armed))
 }
 
@@ -559,6 +578,9 @@ mod tests {
             armed_port: Some(50123),
             last_bridge_serial: Some("127.0.0.1:40001".into()),
             idle: IdleAutoDisarm::TwoHours,
+            switched_off: true,
+            user_disarmed: true,
+            port_persistent: true,
         };
         p.write(&mut extra);
         assert_eq!(WirelessPrefs::read(&extra), p);
@@ -585,6 +607,8 @@ mod tests {
             armed_port: Some(50123),
             last_bridge_serial: None,
             idle: IdleAutoDisarm::TwoHours,
+            port_persistent: true,
+            ..WirelessPrefs::default()
         };
         p.write(&mut extra);
         let armed = take_armed(&mut extra).expect("armed");

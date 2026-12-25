@@ -372,6 +372,15 @@ impl Toasts {
         show_in(&self.overlay(), text);
     }
 
+    /// Something Conduit did by itself: a desktop notification, as no window may be open (never phone content).
+    pub fn note(&self, title: &str, text: &str) {
+        let Some(n) = self.notifier.borrow().clone() else {
+            return self.info(&format!("{title}. {text}"));
+        };
+        let alert = Alert { app_name: "Conduit".into(), summary: title.into(), body: text.into(), ..Default::default() };
+        self.hub.spawn(async move { n.show(&alert).await.is_ok() }, |_| {});
+    }
+
     /// A window toast with one button, e.g. "Phone is ringing" with Stop (never phone content).
     /// `timeout_s` 0 keeps it until the button is pressed or the caller dismisses the returned
     /// toast. `None` when the window has no overlay yet.

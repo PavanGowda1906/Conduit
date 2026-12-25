@@ -2,7 +2,8 @@
 //! and a few guards refuse what CLAUDE.md forbids before anything is spawned:
 //!
 //! - without a serial only host-level commands run (`devices`, `version`, `start-server`, and `connect` /
-//!   `disconnect` of Conduit's own `127.0.0.1:<port>` bridge);
+//!   `disconnect` of Conduit's own `127.0.0.1:<port>` bridge). The phone's own encrypted Wireless debugging port has
+//!   its own door, [`Adb::wireless_debugging`];
 //! - the arguments can't carry their own selector or global option (`-s`, `-t`, `-H`, …);
 //! - `tcpip` only arms the shared port 5555 (Shizuku uses it too), and nothing else addresses that port;
 //! - `shell` / `exec-out` arguments passed through [`Adb::run`] or [`Adb::spawn`] must be plain words (no
@@ -10,6 +11,7 @@
 //!   the vetted builders.
 
 use std::fmt;
+use std::net::Ipv4Addr;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -114,6 +116,18 @@ impl Adb {
     pub async fn run(&self, serial: Option<&Serial>, args: &[&str], timeout: Duration) -> Result<AdbOutput, AdbError> {
         let argv = build_argv(serial, args)?;
         run_captured(self.path.as_ref(), &argv, timeout).await
+    }
+
+    /// `adb connect` (or `disconnect`) to the phone's paired, TLS Wireless debugging at a private `<ipv4>:<port>`:
+    /// the one direct network connection the rules allow, only to arm the shared port with no cable. The caller
+    /// found it by the phone's serial number, checks `ro.serialno` and disconnects right after.
+    pub async fn wireless_debugging(&self, target: &Serial, connect: bool) -> Result<AdbOutput, AdbError> {
+        let private = target.wifi_adb_host().and_then(|h| h.parse::<Ipv4Addr>().ok()).is_some_and(|ip| ip.is_private());
+        if !private {
+            return Err(AdbError::InvalidSerial);
+        }
+        let argv = [if connect { "connect" } else { "disconnect" }.to_owned(), target.as_str().to_owned()];
+        run_captured(self.path.as_ref(), &argv, Duration::from_secs(10)).await
     }
 
     /// `adb devices -l`, parsed. Host-level, so no serial.
@@ -441,6 +455,24 @@ printf '%s' "$*""#,
         let out = child.wait_with_output().await.unwrap();
         assert_eq!(out.stdout, b"-s 10AD0B1C2D logcat -v brief");
         assert!(matches!(adb.spawn(&usb(), &["shell", "a;b"]), Err(AdbError::Refused(_))));
+    }
+
+    #[tokio::test]
+    async fn only_a_private_wireless_debugging_port_is_dialled_directly() {
+        let t = TempDir::new("wireless-debugging");
+        let adb = fake_adb(&t, "", "");
+        let phone = Serial::wifi_adb("192.168.1.20:41235").unwrap();
+        for connect in [true, false] {
+            assert!(adb.wireless_debugging(&phone, connect).await.is_ok());
+        }
+        assert_eq!(log_lines(&t), ["connect 192.168.1.20:41235", "disconnect 192.168.1.20:41235"]);
+        // 5555 never even becomes such a serial; a public address, a name, the cable and the bridge are refused.
+        assert!(Serial::wifi_adb("192.168.1.20:5555").is_err());
+        let name = Serial::wifi_adb("adb-A1-x._adb-tls-connect._tcp").unwrap();
+        for bad in [Serial::wifi_adb("8.8.8.8:41235").unwrap(), name, usb(), Serial::bridge(50123).unwrap()] {
+            assert_eq!(adb.wireless_debugging(&bad, true).await, Err(AdbError::InvalidSerial), "{bad:?}");
+        }
+        assert_eq!(log_lines(&t).len(), 2);
     }
 
     #[tokio::test]

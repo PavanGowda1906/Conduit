@@ -32,6 +32,8 @@ use crate::error::PhoneError;
 use crate::phone;
 use crate::shell;
 
+pub mod auto;
+
 /// adbd's usual TCP port, shared with Shizuku. The only one Conduit arms.
 pub const SHARED_PORT: u16 = 5555;
 /// The range older builds armed in; still recognised, so such a port is found and closed.
@@ -367,6 +369,47 @@ async fn restore_usb_mode(adb: &Adb, target: &Serial) -> bool {
     }
 }
 
+/// Asks adbd to listen on the shared port again after every restart of the phone, or not to. Best
+/// effort: some phones refuse the property, so the answer is what the phone says afterwards.
+pub async fn keep_port(adb: &Adb, target: &Serial, keep: bool) -> bool {
+    let _ = phone::exec(adb, target, &shell::set_kept_tcp_port(keep)).await;
+    if !keep {
+        return false;
+    }
+    let answer = phone::exec(adb, target, &shell::kept_tcp_port()).await;
+    answer.ok().and_then(|o| parse_tcp_port(&o)) == Some(SHARED_PORT)
+}
+
+/// Connects adb to the phone's Wireless debugging at `<ipv4>:<port>`, for arming only. The caller
+/// checks `ro.serialno` and disconnects again ([`disconnect_wireless_debugging`]).
+pub async fn connect_wireless_debugging(adb: &Adb, target: &Serial) -> Result<(), PhoneError> {
+    let out = adb.wireless_debugging(target, true).await?;
+    if let ConnectResult::Failed(why) = parse_connect(&String::from_utf8_lossy(&out.stdout)) {
+        return Err(PhoneError::Failed(format!(
+            "Couldn't reach the phone's Wireless debugging: {why}"
+        )));
+    }
+    for _ in 0..15 {
+        let state = adb
+            .run(Some(target), &["get-state"], Duration::from_secs(3))
+            .await
+            .ok()
+            .and_then(|o| parse_state(&String::from_utf8_lossy(&o.stdout)));
+        if state.as_deref() == Some("device") {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    Err(PhoneError::Failed(
+        "The phone doesn't know this computer for Wireless debugging yet. Plug it in once and allow it."
+            .into(),
+    ))
+}
+
+pub async fn disconnect_wireless_debugging(adb: &Adb, target: &Serial) {
+    let _ = adb.wireless_debugging(target, false).await;
+}
+
 /// `adb connect 127.0.0.1:<local_port>` through the bridge proxy, then checks that the phone
 /// answering is the armed one (`ro.serialno`); a different device is disconnected at once.
 pub async fn connect_bridge(
@@ -461,13 +504,15 @@ mod tests {
                 r#"#!/bin/sh
 D='{}'
 printf '%s\n' "$*" >> "$D/log"
+case "$1" in connect) echo "connected to $2"; exit 0;; esac
 case "$3 $4" in
   "get-state "*) echo device;;
+  "shell setprop"*) [ -e "$D/keeps" ] && printf '%s' "${{4##* }}" > "$D/kept";;
   "tcpip "*) printf '%s' "$4" > "$D/port"; echo "restarting in TCP mode port: $4";;
   "usb "*) : > "$D/port"; echo "restarting in USB mode";;
   "shell getprop"*)
     [ -e "$D/unreadable" ] && {{ echo "error: closed" >&2; exit 1; }}
-    case "$*" in *service.adb.tcp.port*) cat "$D/port"; echo;; *ro.serialno*) echo 10AD0B1C2D;; esac;;
+    case "$*" in *persist.adb.tcp.port*) cat "$D/kept" 2>/dev/null; echo;; *service.adb.tcp.port*) cat "$D/port"; echo;; *ro.serialno*) echo 10AD0B1C2D;; esac;;
 esac
 "#,
                 dir.display()
@@ -530,6 +575,29 @@ esac
         std::fs::write(phone.0.join("unreadable"), "").unwrap();
         assert_eq!(release_port(&adb, &usb).await, PortAfterDisarm::StillOpen);
         assert_eq!(phone.ran("usb"), 1, "it may be Shizuku's");
+    }
+
+    #[tokio::test]
+    async fn the_port_is_kept_only_when_the_phone_says_so() {
+        let phone = FakePhone::new("kept", "5555");
+        let (adb, usb) = (phone.adb(), Serial::parse("10AD0B1C2D").unwrap());
+        assert!(!keep_port(&adb, &usb, true).await, "the phone refused the property");
+        std::fs::write(phone.0.join("keeps"), "").unwrap();
+        assert!(keep_port(&adb, &usb, true).await);
+        assert!(!keep_port(&adb, &usb, false).await);
+        assert_eq!(std::fs::read_to_string(phone.0.join("kept")).unwrap(), "0");
+    }
+
+    #[tokio::test]
+    async fn wireless_debugging_is_connected_until_the_phone_answers() {
+        let phone = FakePhone::new("tls", "");
+        let target = Serial::wifi_adb("192.168.1.20:41235").unwrap();
+        assert!(connect_wireless_debugging(&phone.adb(), &target).await.is_ok());
+        disconnect_wireless_debugging(&phone.adb(), &target).await;
+        let log = std::fs::read_to_string(phone.0.join("log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.first(), Some(&"connect 192.168.1.20:41235"));
+        assert_eq!(lines.last(), Some(&"disconnect 192.168.1.20:41235"));
     }
 
     #[test]

@@ -479,6 +479,8 @@ final class WirelessScrcpyController: ObservableObject {
         guard busy == nil, client != nil else { return }
         // Pressed Disarm: stays disarmed until Arm or the switch. Turned off: the switch says so.
         userDisarmed = !turnOff
+        // Still on the cable: that is no new plug-in, so it must not arm again by itself.
+        autoArmTriedSerial = usbSerial
         perform(.disarming) { [self] client in
             var closed = false
             let shared = !WirelessScrcpy.disarmClosesPort(info.armedPort ?? armedPort)

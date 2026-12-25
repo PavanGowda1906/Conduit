@@ -605,6 +605,16 @@ pub fn tcp_port() -> ShellCommand {
     ShellCommand::words(["getprop", "service.adb.tcp.port"])
 }
 
+/// The port adbd listens on by itself after a restart of the phone.
+pub fn kept_tcp_port() -> ShellCommand {
+    ShellCommand::words(["getprop", "persist.adb.tcp.port"])
+}
+
+/// The shared port, or none.
+pub fn set_kept_tcp_port(keep: bool) -> ShellCommand {
+    ShellCommand::words(["setprop", "persist.adb.tcp.port", if keep { "5555" } else { "0" }])
+}
+
 pub fn media_volume_get() -> ShellCommand {
     ShellCommand::words(["cmd", "media_session", "volume", "--stream", "3", "--get"])
 }

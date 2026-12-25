@@ -1738,10 +1738,8 @@ impl PcMode {
                 conduit_ffi::ActiveRoute::Wifi { host, .. } => Some(host.clone()),
                 _ => None,
             };
-            let mut hosts = d.lan_hosts.clone();
-            if let Some(lan) = &d.phone_lan {
-                hosts.extend(lan.hosts.iter().cloned());
-            }
+            // Not the dial list: that always has the gateway in it.
+            let hosts = d.phone_lan.as_ref().map(|l| l.hosts.clone()).unwrap_or_default();
             (route, hosts, d.paired_summary().and_then(|p| p.last_lan_host.clone()))
         });
         let gateway = conduit_platform::lan::default_gateway().map(|g| g.to_string());

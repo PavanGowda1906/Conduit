@@ -154,6 +154,8 @@ const INDEX: &[Entry] = &[
     entry(LOOK, "reduce_motion", "Reduce motion", "animation effects accessibility"),
     entry(CONNECTION, "phone", "Your phones", "paired device rename unpair forget switch add pair qr code"),
     entry(CONNECTION, "auto_switch_phone", "Switch automatically", "nearby other phone"),
+    entry(CONNECTION, "auto_pair_over_usb", "Pair automatically over USB", "cable plug in zero click trust"),
+    entry(CONNECTION, "find_phone_behind_router", "Find phone behind a router", "tether ethernet network extender hop"),
     entry(CONNECTION, "connection", "Connection mode", "usb cable wi-fi wifi wireless automatic transport route"),
     entry(CONNECTION, "link_facts", "Link and encryption", "keys pairing keyring latency address wi-fi wifi android version model"),
     entry(CONNECTION, "wireless", "Wireless scrcpy", "adb arm disarm bridge wi-fi wifi"),

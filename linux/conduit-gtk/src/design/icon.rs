@@ -128,6 +128,7 @@ pub fn fallback_name(symbol: &str) -> &'static str {
         "cast" | "screen_share" | "videocam" => "camera-video-symbolic",
         "settings" => "emblem-system-symbolic",
         "usb" => "drive-harddisk-usb-symbolic",
+        "router" => "network-wired-symbolic",
         "wifi" => "network-wireless-symbolic",
         "wifi_off" => "network-wireless-offline-symbolic",
         "play_arrow" => "media-playback-start-symbolic",

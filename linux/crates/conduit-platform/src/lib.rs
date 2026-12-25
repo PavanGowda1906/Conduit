@@ -20,6 +20,7 @@
 //! - [`remote_input`]: Remote PC input injection (Wayland virtual input, uinput, ydotool), media
 //!   keys, screen lock and `grim` capture.
 
+pub mod bluetooth;
 pub mod caps;
 pub mod clipboard;
 pub mod firewall;
@@ -34,6 +35,7 @@ pub mod remote_input;
 pub mod screen_lock;
 pub mod secrets;
 pub mod settings;
+pub mod upstream;
 
 pub use caps::Capabilities;
 pub use clipboard::{ClipboardBackend, ClipboardChange, EchoGuard};

@@ -31,17 +31,20 @@ use conduit_ffi::{
     ActiveRoute, ConnState, ConnectionProblem, LanEndpoint, NotificationEvent, TelemetryUpdate, TransportMode, UsbCable,
     UsbPhoneState, UsbPolicy, COMPANION_PORT,
 };
+use conduit_protocol::ble::BleKeys;
 use conduit_platform::lan::{self, EndpointCandidate, EndpointSources};
 use conduit_platform::network::{self, LinkEvent};
 use conduit_platform::secrets::{
     self, KeyringTrouble, PairedDevice, SecretBackend, SecretError, SecretStore, StoredPhone, StoredPhones,
 };
 use conduit_platform::settings::{Settings, TransportModeSetting};
+use conduit_platform::upstream;
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 const LATENCY_INTERVAL: Duration = Duration::from_secs(15);
@@ -76,6 +79,8 @@ struct Roster {
     rejected: HashSet<String>,
     /// Phones whose key can't be read right now.
     no_key: HashSet<String>,
+    /// Recognise each phone's rotating mDNS tag. Made from its key, which is not kept here.
+    links: HashMap<String, Arc<BleKeys>>,
     /// Phones an automatic switch already tried without reaching them.
     auto_tried: HashSet<String>,
 }
@@ -139,6 +144,17 @@ pub fn start(ctx: &Ctx) {
         }
     });
     watch_links(ctx);
+    crate::behind_router::start(ctx);
+    crate::auto_pair::start(ctx);
+    crate::by_bluetooth::start(ctx);
+    let c = ctx.clone();
+    glib::timeout_add_seconds_local(30, move || {
+        // Wireless Mode switched, or the phone on another network: failover needs its addresses of now.
+        if c.state.with(StateData::is_active) {
+            ask_phone_lan(&c);
+        }
+        glib::ControlFlow::Continue
+    });
     locate_adb(ctx, {
         let ctx = ctx.clone();
         move || load_phones(&ctx, Load::Start)
@@ -424,6 +440,7 @@ fn adopt_phones(ctx: &Ctx, phones: Vec<StoredPhone>) {
         r.phones.sort_by_key(|p| order.iter().position(|o| *o == p.peer_id));
     });
     ensure_discovery(ctx);
+    refresh_links(ctx);
     publish_phones(ctx);
 }
 
@@ -523,6 +540,9 @@ fn connect_phone(ctx: &Ctx, peer: &str) {
             }
         }
         let PairedDevice { secret, .. } = dev;
+        if let Some(link) = link_of(&secret) {
+            note_link(&peer, link);
+        }
         let s = ctx.settings.borrow().clone();
         let cfg = ClientConfig {
             secret,
@@ -879,6 +899,60 @@ pub fn after_pairing(ctx: &Ctx, new: PairedSummary, usb_serial: Option<String>, 
     same
 }
 
+/// A phone was paired by plugging it in. The phone in use stays in use, unless there is none or the new pairing
+/// certainly is that same phone. Returns whether the new one is in use now.
+pub fn after_auto_pairing(ctx: &Ctx, new: PairedSummary, serial: String) -> (bool, SamePhone) {
+    let same = same_phone(&known_phones(ctx), &new.name, Some(&serial), None);
+    let active = active_peer(ctx);
+    if takes_over(active.as_deref(), &new.peer_id, &same) {
+        return (true, after_pairing(ctx, new, Some(serial), None));
+    }
+    let id = new.peer_id.clone();
+    let old = match &same {
+        SamePhone::Replaces(old) => Some(old.clone()),
+        _ => None,
+    };
+    let (gone, name) = (old.clone(), new.name.clone());
+    ctx.update_settings(move |s| {
+        s.phone_entry(&id).name = name;
+        if let Some(old) = gone {
+            s.replace_phone(&old, &id);
+        }
+        s.record_usb_serial(&id, &serial);
+    });
+    let mut phones = ROSTER.with(|r| r.borrow().phones.clone());
+    phones.retain(|p| p.peer_id != new.peer_id && Some(&p.peer_id) != old.as_ref());
+    phones.push(StoredPhone { peer_id: new.peer_id, name: new.name, last_lan_host: None });
+    adopt_phones(ctx, phones);
+    if let Some(old) = old {
+        remove_replaced_key(ctx, old);
+    }
+    refresh_usb_policy(ctx);
+    ctx.state.update(Changes::PAIRING, |d| d.pairing = PairingActivity::Idle);
+    (false, same)
+}
+
+fn takes_over(active: Option<&str>, new: &str, same: &SamePhone) -> bool {
+    match (active, same) {
+        (None, _) => true,
+        (Some(a), SamePhone::Replaces(old)) => a == old || a == new,
+        (Some(a), _) => a == new,
+    }
+}
+
+/// The phone plugged in as `new` is the one in use, listed as `old`: the new pairing takes over.
+pub fn same_phone_takes_over(ctx: &Ctx, old: &str, new: &str) {
+    let in_use = active_peer(ctx).as_deref() == Some(old);
+    if in_use {
+        leave_active(ctx);
+    }
+    same_phone_confirmed(ctx, old, new);
+    if in_use {
+        show_phone(ctx, new);
+        connect_phone(ctx, new);
+    }
+}
+
 /// The user says the phone just paired as `new` is the one listed as `old`.
 pub fn same_phone_confirmed(ctx: &Ctx, old: &str, new: &str) {
     let ids = stored_ids();
@@ -949,8 +1023,12 @@ pub fn unpair(ctx: &Ctx, peer: &str) {
         return;
     }
     let was_active = active_peer(ctx).as_deref() == Some(peer);
+    crate::auto_pair::will_unpair(ctx, peer);
     ctx.state.update(Changes::PAIRING, |d| d.pairing = PairingActivity::Unpairing);
     if was_active {
+        if let Some(s) = crate::scrcpy_ui::existing() {
+            s.wireless.unpairing();
+        }
         leave_active(ctx);
     }
     let (ctx2, peer) = (ctx.clone(), peer.to_owned());
@@ -999,6 +1077,7 @@ fn forgotten(ctx: &Ctx, peer: &str, was_active: bool) {
         r.phones.retain(|p| p.peer_id != peer);
         r.battery.remove(peer);
         r.no_key.remove(peer);
+        r.links.remove(peer);
         if r.phones.is_empty() {
             r.discovery = None;
         }
@@ -1282,6 +1361,9 @@ pub fn handle_event(ctx: &Ctx, ev: &HubEvent) {
                 recompute_endpoints(ctx);
             }
             if let Some(host) = wifi_host {
+                if let Some(peer) = active_peer(ctx) {
+                    crate::behind_router::phone_is_at(ctx, &peer, std::slice::from_ref(&host), true);
+                }
                 remember_lan_host(ctx, &host);
             }
         }
@@ -1357,24 +1439,31 @@ fn mark_seen(ctx: &Ctx) {
 
 /// `sys.lan` and permissions once per session; the phone's own hosts join the dial list.
 pub fn refresh_phone_info(ctx: &Ctx) {
-    let ctx2 = ctx.clone();
-    ctx.hub.call(
-        |c| async move { c.get_lan_status().await },
-        move |r| {
-            if let Ok(lan) = r {
-                ctx2.state.update(Changes::PHONE_INFO, move |d| d.phone_lan = Some(lan));
-                // `update` applies before the next idle; recompute after it.
-                let ctx3 = ctx2.clone();
-                glib::idle_add_local_once(move || recompute_endpoints(&ctx3));
-            }
-        },
-    );
+    ask_phone_lan(ctx);
     let ctx3 = ctx.clone();
     ctx.hub.call(
         |c| async move { c.get_permissions().await },
         move |r| {
             if let Ok(p) = r {
                 ctx3.state.update(Changes::PHONE_INFO, move |d| d.permissions = Some(p));
+            }
+        },
+    );
+}
+
+fn ask_phone_lan(ctx: &Ctx) {
+    let ctx2 = ctx.clone();
+    ctx.hub.call(
+        |c| async move { c.get_lan_status().await },
+        move |r| {
+            if let Some(lan) = r.ok().filter(|lan| ctx2.state.with(|d| d.phone_lan.as_ref() != Some(lan))) {
+                if let Some(peer) = active_peer(&ctx2) {
+                    crate::behind_router::phone_is_at(&ctx2, &peer, &lan.hosts, false);
+                }
+                ctx2.state.update(Changes::PHONE_INFO, move |d| d.phone_lan = Some(lan));
+                // `update` applies before the next idle; recompute after it.
+                let ctx3 = ctx2.clone();
+                glib::idle_add_local_once(move || recompute_endpoints(&ctx3));
             }
         },
     );
@@ -1414,6 +1503,7 @@ fn ensure_discovery(ctx: &Ctx) {
             if !kept {
                 return;
             }
+            share_links();
             // tokio's watch receiver is executor-agnostic: awaited on the GLib loop. Dropping
             // the browse closes the channel, which ends this loop.
             glib::spawn_future_local(async move {
@@ -1433,6 +1523,75 @@ fn ensure_discovery(ctx: &Ctx) {
             });
         },
     );
+}
+
+/// Reads the keys the tags of the phones in the list are recognised with, and hands them to the browse.
+/// Never asks for the keyring: a phone whose key is out of reach gets its link when it is connected to.
+fn refresh_links(ctx: &Ctx) {
+    let missing: Vec<String> = ROSTER.with(|r| {
+        let mut r = r.borrow_mut();
+        let ids: HashSet<String> = r.phones.iter().map(|p| p.peer_id.clone()).collect();
+        r.links.retain(|id, _| ids.contains(id));
+        ids.into_iter().filter(|id| !r.links.contains_key(id)).collect()
+    });
+    share_links();
+    if missing.is_empty() {
+        return;
+    }
+    ctx.hub.spawn(
+        async move {
+            let store = SecretStore::open().await.quiet();
+            let mut links = Vec::new();
+            for id in missing {
+                if let Ok(Some(dev)) = store.load_phone(&id).await {
+                    links.extend(link_of(&dev.secret).map(|l| (id, l)));
+                }
+            }
+            links
+        },
+        |links| {
+            for (id, link) in links {
+                note_link(&id, link);
+            }
+        },
+    );
+}
+
+fn link_of(secret: &[u8]) -> Option<Arc<BleKeys>> {
+    BleKeys::derive(secret).ok().map(Arc::new)
+}
+
+/// What recognises `peer` by its rotating names, once its key was read.
+pub fn phone_link(peer: &str) -> Option<Arc<BleKeys>> {
+    ROSTER.with(|r| r.borrow().links.get(peer).cloned())
+}
+
+fn note_link(peer: &str, link: Arc<BleKeys>) {
+    let added = ROSTER.with(|r| {
+        let mut r = r.borrow_mut();
+        // Unpaired while its key was being read.
+        let known = r.phones.iter().any(|p| p.peer_id == peer);
+        known && r.links.insert(peer.to_owned(), link).is_none()
+    });
+    if added {
+        share_links();
+    }
+}
+
+fn share_links() {
+    ROSTER.with(|r| {
+        let r = r.borrow();
+        if let Some(d) = &r.discovery {
+            d.set_owner(tag_owner(r.links.clone()));
+        }
+    });
+}
+
+fn tag_owner(links: HashMap<String, Arc<BleKeys>>) -> lan::TagOwner {
+    Arc::new(move |tag| {
+        let now = u64::try_from(crate::toasts::now_ms() / 1000).unwrap_or(0);
+        links.iter().find(|(_, l)| l.matches_mdns_tag(tag, now)).map(|(id, _)| id.clone())
+    })
 }
 
 /// Where the active phone says it is: `(peer, host)`.
@@ -1479,6 +1638,7 @@ fn watch_links(ctx: &Ctx) {
                 log::info!("{}: checking the connection now", if ev == LinkEvent::Resumed { "resumed" } else { "network changed" });
                 recheck_phones();
                 recompute_endpoints(&ctx);
+                crate::behind_router::sweep(&ctx);
                 ctx.hub.probe_now();
             }
         }
@@ -1542,6 +1702,10 @@ struct EndpointInputs {
     last_known: Option<String>,
     /// Where the other paired phones are: never offered this phone's key.
     others: Vec<String>,
+    /// Addresses behind this computer's router(s), found on the network it is on now.
+    hops: Vec<String>,
+    /// What the phone said over Bluetooth.
+    said: crate::by_bluetooth::Answer,
 }
 
 /// `order_endpoints` over mDNS answers, `sys.lan` hosts, the last known host and the gateway,
@@ -1556,7 +1720,13 @@ fn order_dial_list(inp: &EndpointInputs, subnets: &[lan::LocalSubnet], gateway: 
         default_port: COMPANION_PORT,
         other_phones: &inp.others,
     };
-    lan::order_endpoints(&src, subnets)
+    let list = lan::order_endpoints(&src, subnets);
+    // Found behind the router this computer still uses, so not remembered addresses of another network (F-19).
+    let hops: &[String] = if inp.paired { &inp.hops } else { &[] };
+    let list = upstream::append_hops(list, hops);
+    // The phone's own word, but about the network this computer was on when it said so.
+    let said = inp.said.endpoints.iter().filter(|_| inp.paired && inp.said.gateway.as_deref() == gateway).cloned();
+    upstream::append_private(list, said)
         .into_iter()
         .filter(|e| e.host.parse::<std::net::IpAddr>().is_ok())
         .take(8)
@@ -1600,7 +1770,9 @@ fn endpoint_inputs(ctx: &Ctx) -> EndpointInputs {
     let there = stored_ids().iter().filter_map(|id| advertised.remove(id)).flatten().map(|e| e.host).collect();
     let others = other_phones(&ctx.settings.borrow(), &peer, there);
     let last_known = ctx.settings.borrow().lan_host_for_peer(&peer).map(str::to_owned);
-    EndpointInputs { paired: true, mdns, reported, last_known, others }
+    let hops = crate::behind_router::hops(ctx, &peer, stored_ids().len() > 1);
+    let said = crate::by_bluetooth::answer(&peer);
+    EndpointInputs { paired: true, mdns, reported, last_known, others, hops, said }
 }
 
 /// Rebuilds the dial list off the main thread (interfaces, `/proc/net/route`) and pushes it when
@@ -1694,6 +1866,8 @@ mod tests {
             reported: vec![EndpointCandidate::new("10.0.0.9", 27777)],
             last_known: Some("192.168.43.1".into()),
             others: Vec::new(),
+            hops: Vec::new(),
+            said: Default::default(),
         };
         let got = order_dial_list(&inp, &subnets, Some("192.168.43.1"));
         assert_eq!(got.first(), Some(&LanEndpoint { host: "192.168.43.1".into(), port: 27778 }));
@@ -1845,6 +2019,54 @@ mod tests {
         s.phone_entry("b").nickname = Some("Work".into());
         let l = phone_list(&stored, &s, &nearby, None, &battery, &HashSet::new());
         assert_eq!((l[1].name.as_str(), l[1].model.as_deref(), l[1].on_cable), ("Work", Some("V2437"), false));
+    }
+
+    /// `BleKeys::mdns_tag` of the key `[7; 32]` for the current quarter of an hour, as the phone sends it.
+    fn tag_now(key: u8) -> String {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        BleKeys::derive(&[key; 32]).unwrap().mdns_tag(conduit_protocol::ble::ble_slot(now))
+    }
+
+    #[test]
+    fn a_tag_belongs_to_the_phone_whose_key_made_it() {
+        let links = [("a", 7u8), ("b", 8)].map(|(id, k)| (id.to_owned(), link_of(&[k; 32]).unwrap()));
+        let owner = tag_owner(links.into());
+        assert_eq!(owner(&tag_now(7)).as_deref(), Some("a"));
+        assert_eq!(owner(&tag_now(8)).as_deref(), Some("b"));
+        assert_eq!(owner(&tag_now(9)), None, "a stranger's phone");
+        assert!(link_of(&[1; 5]).is_none());
+    }
+
+    #[test]
+    fn a_phone_that_is_plugged_in_only_takes_over_when_none_else_is_in_use() {
+        let replaces = |p: &str| SamePhone::Replaces(p.into());
+        assert!(takes_over(None, "new", &SamePhone::New));
+        assert!(!takes_over(Some("a"), "new", &SamePhone::New));
+        assert!(takes_over(Some("a"), "new", &replaces("a")), "the phone in use was paired again");
+        assert!(!takes_over(Some("a"), "new", &replaces("b")));
+        assert!(!takes_over(Some("a"), "new", &SamePhone::Ask { peer: "a".into(), name: "V2437".into() }));
+    }
+
+    #[test]
+    fn what_the_phone_said_over_bluetooth_counts_on_that_network_only() {
+        let subnets = [lan::LocalSubnet { name: "wlan0".into(), ip: "192.168.0.5".parse().unwrap(), netmask: "255.255.255.0".parse().unwrap() }];
+        let at = |h: &str| EndpointCandidate::new(h, 27777);
+        let said = crate::by_bluetooth::Answer { endpoints: vec![at("10.20.30.40"), at("8.8.8.8")], gateway: Some("192.168.0.1".into()) };
+        let inp = EndpointInputs { paired: true, said, ..Default::default() };
+        let hosts = |i: &EndpointInputs, gw: &str| order_dial_list(i, &subnets, Some(gw)).into_iter().map(|e| e.host).collect::<Vec<_>>();
+        assert_eq!(hosts(&inp, "192.168.0.1").last().map(String::as_str), Some("10.20.30.40"), "another subnet is fine, the internet isn't");
+        assert!(!hosts(&inp, "192.168.7.1").contains(&"10.20.30.40".to_owned()));
+        assert!(!hosts(&EndpointInputs { paired: false, ..inp }, "192.168.0.1").contains(&"10.20.30.40".to_owned()));
+    }
+
+    #[test]
+    fn hops_behind_the_router_come_last_and_only_while_paired() {
+        let subnets = [lan::LocalSubnet { name: "wlan0".into(), ip: "192.168.0.7".parse().unwrap(), netmask: "255.255.255.0".parse().unwrap() }];
+        let mut inp = EndpointInputs { paired: true, last_known: Some("10.20.40.50".into()), hops: vec!["10.20.30.40".into()], ..Default::default() };
+        let hosts = |i: &EndpointInputs| order_dial_list(i, &subnets, Some("192.168.0.1")).into_iter().map(|e| e.host).collect::<Vec<_>>();
+        assert_eq!(hosts(&inp), ["192.168.0.1", "10.20.30.40"]);
+        inp.paired = false;
+        assert!(hosts(&inp).is_empty());
     }
 
     #[test]

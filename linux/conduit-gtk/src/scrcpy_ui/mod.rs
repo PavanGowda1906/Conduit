@@ -359,7 +359,7 @@ impl Scrcpy {
             return Some("adb is not installed (android-tools on Arch and Fedora, adb on Ubuntu).".into());
         }
         if self.stream_target().is_none() {
-            return Some("Plug the phone in over USB, or arm Wireless scrcpy, to stream.".into());
+            return Some(format!("{}.", self.wireless.status().route_hint().trim_end_matches('…')));
         }
         None
     }

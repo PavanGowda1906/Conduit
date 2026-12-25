@@ -429,6 +429,8 @@ struct QrFlow {
     generation: Cell<u64>,
     cancelled: Cell<bool>,
     session: RefCell<Option<Arc<PairingSessionHandle>>>,
+    /// Looks for a phone that can't reach this computer, while the code is shown.
+    finder: RefCell<Option<conduit_platform::bluetooth::Finder>>,
     /// The pairing URI while the code is shown (wiped on replace and when the dialog closes).
     uri: RefCell<Option<Zeroizing<String>>>,
     interfaces: RefCell<Vec<LocalInterfaceEndpoint>>,
@@ -449,6 +451,7 @@ fn open_qr(ctx: &Ctx, again: Option<String>) {
         generation: Cell::new(0),
         cancelled: Cell::new(false),
         session: RefCell::new(None),
+        finder: RefCell::new(None),
         uri: RefCell::new(None),
         interfaces: RefCell::new(Vec::new()),
         host_name: RefCell::new(String::new()),
@@ -980,6 +983,7 @@ impl QrFlow {
     fn bump(&self) -> u64 {
         let g = self.generation.get().wrapping_add(1);
         self.generation.set(g);
+        self.finder.replace(None);
         if let Some(s) = self.session.borrow_mut().take() {
             s.cancel();
         }
@@ -1024,6 +1028,7 @@ impl QrFlow {
             self.show_error(Problem::Failed, "Couldn't draw the QR code. Use Copy code or Pair via Code instead.");
             return;
         };
+        self.finder.replace(crate::by_bluetooth::find_for_pairing(&self.ctx, &uri, Arc::clone(&handle)));
         *self.uri.borrow_mut() = Some(uri);
         *self.session.borrow_mut() = Some(Arc::clone(&handle));
         self.view.show_code(&texture);
@@ -1057,6 +1062,7 @@ impl QrFlow {
             return;
         }
         *self.session.borrow_mut() = None;
+        self.finder.replace(None);
         let (dev, sas, remote_host) = match r {
             Ok(v) => v,
             Err(e) => {
@@ -1743,7 +1749,7 @@ pub fn confirm_unpair(ctx: &Ctx, peer: &str) {
 }
 
 /// After pairing with a code: is it the phone that is already in the list?
-fn ask_same_phone(ctx: &Ctx, old: String, old_name: &str, new: String) {
+pub fn ask_same_phone(ctx: &Ctx, old: String, old_name: &str, new: String) {
     let alert = adw::AlertDialog::new(Some(&same_phone_question(old_name)), Some(SAME_PHONE_BODY));
     alert.add_response("other", "Another Phone");
     alert.add_response("same", "Same Phone");
@@ -1752,7 +1758,7 @@ fn ask_same_phone(ctx: &Ctx, old: String, old_name: &str, new: String) {
     let ctx2 = ctx.clone();
     alert.connect_response(None, move |_, r| {
         if r == "same" {
-            session::same_phone_confirmed(&ctx2, &old, &new);
+            session::same_phone_takes_over(&ctx2, &old, &new);
         }
     });
     alert.present(ctx.front_window().as_ref());

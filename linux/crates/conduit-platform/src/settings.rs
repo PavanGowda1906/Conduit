@@ -100,6 +100,13 @@ pub struct Settings {
     /// Switch to another paired phone by itself when the active one is gone and that one is
     /// nearby.
     pub auto_switch_phone: bool,
+    /// Plugging in a phone pairs it, with no code (its USB debugging must allow this computer).
+    pub auto_pair_over_usb: bool,
+    /// Look for a phone that tethers this computer's router.
+    pub find_phone_behind_router: bool,
+    /// The peer id of the phone last found there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_behind_router: Option<String>,
     /// Older builds: the only phone's last LAN address, moved to `phones` on load.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_lan_host: Option<String>,
@@ -137,6 +144,9 @@ impl Default for Settings {
             active_phone: None,
             unpair_pending: Vec::new(),
             auto_switch_phone: false,
+            auto_pair_over_usb: true,
+            find_phone_behind_router: false,
+            phone_behind_router: None,
             last_lan_host: None,
             last_lan_host_peer: None,
             adb_path: None,

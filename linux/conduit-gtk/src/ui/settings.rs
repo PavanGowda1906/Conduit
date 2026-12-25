@@ -70,6 +70,8 @@ pub const INDEX: &[Entry] = &[
     entry("Preferences", "home_player", "Now Playing on Home", "music player media tall side top artwork horizontal vertical"),
     entry("Preferences", "autostart", "Open at Login", "autostart start boot"),
     entry("Preferences", "start_hidden", "Start in the Background", "tray hidden"),
+    entry("Preferences", "auto_pair_over_usb", "Pair Automatically over USB", "cable plug in zero click trust"),
+    entry("Preferences", "find_phone_behind_router", "Find Phone Behind a Router", "tether ethernet network extender hop"),
     entry("Preferences", "clipboard_autosync", "Auto-Sync Clipboard", "copy paste"),
     entry("Preferences", "floating_alerts", "Floating Alerts", "notifications desktop toast popup"),
     entry("Preferences", "hide_sensitive_apps", "Hide Sensitive Apps", "bank wallet authenticator privacy redact"),
@@ -1281,6 +1283,8 @@ fn preferences_group(ctx: &Ctx) -> gtk::Widget {
     list.append(&home_player_row(ctx).row);
     startup_rows(ctx, &list);
     for r in [
+        auto_pair_row(ctx),
+        behind_router_row(ctx),
         autosync_row(ctx, s.clipboard_autosync),
         floating_row(ctx, s.floating_alerts),
         sensitive_row(ctx, s.hide_sensitive_apps),
@@ -1291,6 +1295,16 @@ fn preferences_group(ctx: &Ctx) -> gtk::Widget {
     }
     root.append(&list);
     root.upcast()
+}
+
+fn auto_pair_row(ctx: &Ctx) -> gtk::ListBoxRow {
+    let on = ctx.settings.borrow().auto_pair_over_usb;
+    live_switch_row(ctx, "auto_pair_over_usb", "usb", "Pair Automatically over USB", |_| crate::auto_pair::status(), on, |s, v| s.auto_pair_over_usb = v)
+}
+
+fn behind_router_row(ctx: &Ctx) -> gtk::ListBoxRow {
+    let on = ctx.settings.borrow().find_phone_behind_router;
+    live_switch_row(ctx, "find_phone_behind_router", "router", "Find Phone Behind a Router", crate::behind_router::status, on, |s, v| s.find_phone_behind_router = v)
 }
 
 pub(crate) fn autosync_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
@@ -1393,6 +1407,31 @@ pub(crate) fn switch_row(
         let v = s.is_active();
         ctx.update_settings(|s| set(s, v));
         apply(&ctx, v);
+    });
+    r.row
+}
+
+/// A switch whose second line says what is going on.
+fn live_switch_row(ctx: &Ctx, id: &str, symbol: &str, title: &str, line: fn(&Ctx) -> String, value: bool, set: fn(&mut Settings, bool)) -> gtk::ListBoxRow {
+    let (r, sw) = plain_switch_row(id, symbol, title, &line(ctx), value);
+    let c = ctx.clone();
+    sw.connect_active_notify(move |s| {
+        let v = s.is_active();
+        c.update_settings(|s| set(s, v));
+    });
+    let (c, label) = (ctx.clone(), r.subtitle.downgrade());
+    let id = ctx.state.listen(move |_, ch| {
+        if ch.contains(Changes::SETTINGS | Changes::SESSION | Changes::PAIRING) {
+            if let Some(l) = label.upgrade() {
+                l.set_label(&line(&c));
+            }
+        }
+    });
+    let (state, id) = (Rc::clone(&ctx.state), Cell::new(Some(id)));
+    r.row.connect_destroy(move |_| {
+        if let Some(id) = id.take() {
+            state.unlisten(id);
+        }
     });
     r.row
 }
