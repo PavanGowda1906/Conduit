@@ -56,6 +56,7 @@
 		2A0822358128EDE0731C59F5 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E95765411723F95EDC1D486A /* WorkspaceView.swift */; };
 		2B06CD0F664074E0B6767BE0 /* SettingsSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5760F819DA3C057A9DCD851B /* SettingsSearch.swift */; };
 		2CA27E27CC3BC8E1E9597C73 /* ThemeLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FEE4F825DF219778D3A488D /* ThemeLibrary.swift */; };
+		2CF53A815B324EDB001126A8 /* LinkQuality.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CB4158908A1279BA6F6764 /* LinkQuality.swift */; };
 		2D354E48C34E2DBE026E007A /* ScrcpyWindowLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C691D9A2AC628F2DF69873A /* ScrcpyWindowLocator.swift */; };
 		2F587E7EBF4D537DBB55DF66 /* KeychainItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = D53C6C15E2528B268C63D262 /* KeychainItems.swift */; };
 		2F897B2B5060CAC8FA2BCEF2 /* PhoneSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC47A396047EFC4EEE140EE7 /* PhoneSetup.swift */; };
@@ -189,6 +190,7 @@
 		B3D8964B4B53684598EABB09 /* StateKeeping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76383154F97084A5908CD14A /* StateKeeping.swift */; };
 		B49EC3FC194E6CA2A75270AC /* PcModeTrayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAF330625E0504384732C306 /* PcModeTrayController.swift */; };
 		B6529BC43435B0DE8AEC7443 /* RemotePcController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48FF6322171B9167BB3AD923 /* RemotePcController.swift */; };
+		B6C8D070C3B5913E83C55A2C /* LinkQualityController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 279C64CABBFD3250D0311C11 /* LinkQualityController.swift */; };
 		B8206289AA32532691AABD98 /* FileBrowserCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C57453A8AF2D59E0054BACE3 /* FileBrowserCore.swift */; };
 		B8BEF3F4F969C9CEA82AF61D /* ScrcpyInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63ED5405494A30A1BC2C0807 /* ScrcpyInput.swift */; };
 		B938C11FF5F0FA2FBE763A26 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = F5D50CDFF1A44573B6B132AD /* THIRD_PARTY_NOTICES.md */; };
@@ -322,6 +324,7 @@
 		26A213B8EA839E27CC2F6348 /* TaskbarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskbarView.swift; sourceTree = "<group>"; };
 		26CA0254D308EF38F80562D1 /* AlertsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertsView.swift; sourceTree = "<group>"; };
 		26F71F561179167F96E3EE55 /* FileJobs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileJobs.swift; sourceTree = "<group>"; };
+		279C64CABBFD3250D0311C11 /* LinkQualityController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkQualityController.swift; sourceTree = "<group>"; };
 		29AEB4FCA584FE9071C1EA2A /* PhoneListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneListView.swift; sourceTree = "<group>"; };
 		29D201033475F7285172AA16 /* PhoneLevels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLevels.swift; sourceTree = "<group>"; };
 		2C14038018BF6F2A3308F8F5 /* PcModeTaskbarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PcModeTaskbarController.swift; sourceTree = "<group>"; };
@@ -335,6 +338,7 @@
 		2EFF9A4EC17C512CA76A2530 /* CameraDisplayRotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraDisplayRotation.swift; sourceTree = "<group>"; };
 		2FDAF1D64F7862CF840E3F76 /* FileLook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileLook.swift; sourceTree = "<group>"; };
 		3332E4F3319A96BCF11AC4C3 /* ConduitToastPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConduitToastPanel.swift; sourceTree = "<group>"; };
+		33CB4158908A1279BA6F6764 /* LinkQuality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkQuality.swift; sourceTree = "<group>"; };
 		35FF26CC2AF65C56E596BE90 /* SessionSecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionSecretStore.swift; sourceTree = "<group>"; };
 		36508A9C75B00FED62672C5C /* PairingQRPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingQRPanel.swift; sourceTree = "<group>"; };
 		37C5511D38FF85AA3555B43D /* StreamMeterController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamMeterController.swift; sourceTree = "<group>"; };
@@ -600,6 +604,7 @@
 			children = (
 				2EFF9A4EC17C512CA76A2530 /* CameraDisplayRotation.swift */,
 				55F3D7322B1119156A113F4F /* CameraQuality.swift */,
+				33CB4158908A1279BA6F6764 /* LinkQuality.swift */,
 				E900A480096F1166F02EF680 /* RuntimeRotation.swift */,
 				7BD924844F92C4792EF52435 /* SavedChoices.swift */,
 				EACE55CC24E5C3DA4DDF2A36 /* ScrcpyCommandBuilder.swift */,
@@ -870,6 +875,7 @@
 				A083EA15F2DFDE4E29F9E326 /* HandoffToastPanel.swift */,
 				1E36D3D3B4E59CD5C376D9C4 /* HotkeyCenter.swift */,
 				9F27382FE8464A3AFBE3D057 /* LanDiscoveryController.swift */,
+				279C64CABBFD3250D0311C11 /* LinkQualityController.swift */,
 				5CBB12AC11898A0F7347FBB9 /* main.swift */,
 				44EC7DEB6EADD94429AE55C2 /* MirrorDoubleTap.swift */,
 				9B6A982A204D0773FF74E6F1 /* MirrorPanelController.swift */,
@@ -1135,6 +1141,7 @@
 				EE3812F670F0CC71230A33B9 /* KeyboardShortcutsSection.swift in Sources */,
 				D3CED0DDAEF285D3C993C962 /* LanDiscoveryController.swift in Sources */,
 				F21505646FD75517C1674901 /* LevelBarView.swift in Sources */,
+				B6C8D070C3B5913E83C55A2C /* LinkQualityController.swift in Sources */,
 				B13A5CDABA0A36B230AE220A /* LiveValueViews.swift in Sources */,
 				96BC5588E368BC01D81AB38D /* LookStore.swift in Sources */,
 				AEA75A07D0336D21FDEB6704 /* MirrorCameraView.swift in Sources */,
@@ -1339,6 +1346,7 @@
 			files = (
 				3AA046F546F4D5635670F649 /* CameraDisplayRotation.swift in Sources */,
 				B3CFA4965FE3D22794E04DC2 /* CameraQuality.swift in Sources */,
+				2CF53A815B324EDB001126A8 /* LinkQuality.swift in Sources */,
 				4C5E29EFCCB7F225EE08349B /* RuntimeRotation.swift in Sources */,
 				1A97C8D6CAA6ACF41036F933 /* SavedChoices.swift in Sources */,
 				C8AD8A0B8E26C07F4CA692A2 /* ScrcpyCommandBuilder.swift in Sources */,

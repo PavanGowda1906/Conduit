@@ -24,6 +24,7 @@ final class AppEnvironment: ObservableObject {
     /// Neither is forwarded into `objectWillChange`: their rows and lines observe them.
     let gameMode: GameModeController
     let streamMeter: StreamMeterController
+    let linkQuality: LinkQualityController
     let screenRecording: ScreenRecordingController
     /// Turns the phone's panel off / on during a running Mirror (scrcpy's own display power).
     /// Set by AppDelegate; false when no patched mirror runs.
@@ -110,6 +111,7 @@ final class AppEnvironment: ObservableObject {
         phones = PhoneSwitchController(tunnel: tunnel, pairing: pairing, lanDiscovery: lanDiscovery)
         gameMode = GameModeController(scrcpy: scrcpy)
         streamMeter = StreamMeterController(scrcpy: scrcpy)
+        linkQuality = LinkQualityController(scrcpy: scrcpy, gameMode: gameMode)
         screenRecording = ScreenRecordingController(scrcpy: scrcpy, gameMode: gameMode, camera: cameraRecording)
         gameMode.phoneSdk = { [weak tunnel] in tunnel?.peer.map { Int($0.sdkInt) } }
         self.pcMode = pcMode

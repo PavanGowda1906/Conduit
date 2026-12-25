@@ -177,6 +177,51 @@ class Scripts(unittest.TestCase):
         script = read("scripts", "probes", "perf-baseline.sh")
         self.assertNotIn("-raw.txt", script)
 
+    def test_picture_delay_patch_measures_like_the_linux_app(self):
+        """The C code of the patch, run against the cases of `LinkMonitor` in the Linux app."""
+        patch = read("scripts", "scrcpy-picture-delay.patch")
+        self.assertIn('"$ROOT/scripts/scrcpy-picture-delay.patch"', read("scripts", "build-scrcpy.sh"))
+        added = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
+        self.assertRegex(added, r'LOGI\("Conduit: pictures %" PRIi64 " ms late", late\);\s+fflush\(stdout\);')
+        self.assertIn('getenv("CONDUIT_PICTURE_DELAY")', added)
+        meter = added.split("struct sc_picture_delay {", 1)[1].split("// Conduit: end of the picture delay", 1)[0]
+        program = ("#include <stdbool.h>\n#include <stdint.h>\n#include <stdio.h>\n"
+                   "struct sc_picture_delay {" + meter + r"""
+static int64_t clock_us = 7000000;
+// 60 pictures a second; the device's clock is 5 s behind
+static int64_t second(struct sc_picture_delay *d, int64_t late_us) {
+    int64_t out = -1;
+    for (int i = 0; i < 61; ++i) {
+        int64_t r = sc_picture_delay_add(d, clock_us + late_us, clock_us - 5000000);
+        if (r >= 0) out = r;
+        clock_us += 16667;
+    }
+    return out;
+}
+int main(void) {
+    struct sc_picture_delay d = {0};
+    printf("%d ", (int) second(&d, 0));
+    second(&d, 200000);
+    printf("%d ", (int) second(&d, 200000));
+    second(&d, 0);
+    printf("%d ", (int) second(&d, 0));
+    clock_us += 60000000; // nothing moved for a minute
+    printf("%d ", (int) second(&d, 0));
+    d.last += 10000000; // another capture clock
+    printf("%d ", (int) second(&d, 50000));
+    // Slower for good is the new normal after half a minute
+    for (int i = 0; i < 40; ++i) second(&d, 90000);
+    printf("%d\n", (int) second(&d, 90000));
+}
+""")
+        with tempfile.TemporaryDirectory() as tmp:
+            source, binary = os.path.join(tmp, "delay.c"), os.path.join(tmp, "delay")
+            with open(source, "w") as f:
+                f.write(program)
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-o", binary, source], check=True, timeout=60)
+            out = subprocess.run([binary], capture_output=True, text=True, timeout=10).stdout.split()
+        self.assertEqual(out, ["0", "200", "0", "0", "0", "0"])
+
     def test_perf_baseline_sizes_survives_an_empty_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
             probes = os.path.join(tmp, "scripts", "probes")

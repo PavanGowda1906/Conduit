@@ -362,5 +362,9 @@ import Testing
         #expect(ScrcpyNotice.parse(line: "[server] INFO: Device display turned off") == .panel(on: false))
         #expect(ScrcpyNotice.parse(line: "[server] INFO: Device display turned on") == .panel(on: true))
         #expect(ScrcpyNotice.parse(line: "INFO: Texture: 716x1600") == nil)
+        #expect(ScrcpyNotice.parse(line: "INFO: Conduit: pictures 214 ms late") == .picturesLate(214))
+        #expect(ScrcpyNotice.parse(line: "INFO: Conduit: pictures 0 ms late") == .picturesLate(0))
+        #expect(ScrcpyNotice.parse(line: "INFO: Conduit: pictures -3 ms late") == nil)
+        #expect(ScrcpyNotice.parse(line: "INFO: Conduit: pictures x ms late") == nil)
     }
 }

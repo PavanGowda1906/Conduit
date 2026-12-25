@@ -318,9 +318,14 @@ public enum ScrcpyNotice: Equatable, Sendable {
     case devicesRefused
     /// Pictures shown in the last second (`--print-fps`).
     case frames(Int)
+    /// How much later than the best ones pictures came in the last second, in milliseconds
+    /// (`scripts/scrcpy-picture-delay.patch`).
+    case picturesLate(Int)
 
     /// Also found in the client binary, to tell a client that reports double-clicks.
     public static let doubleClickMarker = "Conduit: double click"
+    /// The same for a client that reports `picturesLate`: what asks it to, in its environment.
+    public static let pictureDelayVariable = "CONDUIT_PICTURE_DELAY"
 
     public static func parse(line: String) -> ScrcpyNotice? {
         if line == "INFO: " + doubleClickMarker { return .doubleClick }
@@ -329,6 +334,9 @@ public enum ScrcpyNotice: Equatable, Sendable {
             || line.hasPrefix("[server] ERROR: Could not create video encoder") { return .encoderMissing }
         if line.hasPrefix("java.io.IOException: android.system.ErrnoException: open failed: ") { return .devicesRefused }
         if let frames = FrameLine.parse(line) { return .frames(frames) }
+        if line.hasPrefix("INFO: Conduit: pictures "), line.hasSuffix(" ms late") {
+            return Int(line.dropFirst(24).dropLast(8)).flatMap { $0 >= 0 ? .picturesLate($0) : nil }
+        }
         return PanelPowerLog.parse(line: line).map { .panel(on: $0) }
     }
 }

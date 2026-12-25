@@ -105,6 +105,14 @@ final class GameModeController: ObservableObject {
         }
     }
 
+    /// The same for a change that comes by itself: Game Mode waits for it.
+    func reopenAsSwitch(_ change: (inout ScrcpyConfig) -> Void) async -> Bool {
+        guard !isSwitching else { return false }
+        isSwitching = true
+        defer { isSwitching = false }
+        return await reopen(change)
+    }
+
     private static func isBorderless(_ config: ScrcpyConfig?) -> Bool {
         if case .screen(let o) = config?.mode { return o.borderless }
         return false

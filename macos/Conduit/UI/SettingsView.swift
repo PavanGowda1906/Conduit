@@ -37,7 +37,7 @@ struct SettingsView: View {
                     ThemeStudioCard().id(SettingsPart.look)
                     permissionsSection.id(SettingsPart.permissions)
                     preferencesSection.id(SettingsPart.preferences)
-                    MirrorPreferencesSection(gameMode: env.gameMode, meter: env.streamMeter).id(SettingsPart.mirror)
+                    MirrorPreferencesSection(gameMode: env.gameMode, meter: env.streamMeter, link: env.linkQuality).id(SettingsPart.mirror)
                     pcModeSection.id(SettingsPart.pcMode)
                     KeyboardShortcutsSection().id(SettingsPart.shortcuts)
                     ThisMacSection().id(SettingsPart.tools)

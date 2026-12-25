@@ -64,6 +64,7 @@ struct StreamNumbersLine: View {
 struct MirrorPreferencesSection: View {
     @ObservedObject var gameMode: GameModeController
     @ObservedObject var meter: StreamMeterController
+    @ObservedObject var link: LinkQualityController
     @AppStorage(DefaultsKey.mirrorStartOnOpen.rawValue) private var startsOnOpen = false
     @Environment(\.pixelPalette) private var palette
 
@@ -77,6 +78,10 @@ struct MirrorPreferencesSection: View {
                     icon: "screen_share", position: .first, isOn: $startsOnOpen)
                 row("Game Controllers", subtitle: "A controller connected to this Mac also works on the phone while a window of the phone is in front. App Windows, PC Mode and Flex Display need Android 15. Counts from a window's next start",
                     icon: "sports_esports", position: .middle, isOn: $gameMode.passesControllers)
+                if link.isAvailable {
+                    row("Follow the Connection", subtitle: "Over Wi-Fi the Mirror gets a lighter picture while the connection can't keep up, and the better one later. Each time its window closes and opens again. Counts from the next start",
+                        icon: "wifi", position: .middle, isOn: $link.isWanted)
+                }
                 row("Show Stream Numbers", subtitle: "Frame rate, bit rate and route of a running Mirror or PC Mode, on Mirror & Camera. The frame rate counts from the next start",
                     icon: "speed", position: .last, isOn: $meter.isWanted)
             }

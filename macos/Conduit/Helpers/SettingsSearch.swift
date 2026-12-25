@@ -43,6 +43,7 @@ public enum SettingsSearch {
         entry(.preferences, "Auto-Copy Screenshots", "photos clipboard captures"),
         entry(.mirror, "Start When I Open Mirror", "automatic begin page screen"),
         entry(.mirror, "Game Controllers", "gamepad joystick sports"),
+        entry(.mirror, "Follow the Connection", "quality wifi wi-fi slow lag lighter picture automatic bit rate resolution"),
         entry(.mirror, "Show Stream Numbers", "fps frame rate bit rate speed route"),
         entry(.pcMode, "Move Apps to Phone When PC Mode Closes", "desktop keep apps running end"),
         entry(.pcMode, "Right-Click", "mouse button back context menu desktop"),

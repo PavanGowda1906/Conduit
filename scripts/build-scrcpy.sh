@@ -24,6 +24,9 @@
 # Picture and sound start together as two sessions; with the shared scrcpy-server.jar one deleted
 # the file while the other was still loading it, and that one failed with "Server connection failed".
 #
+# A seventh patch (scrcpy-picture-delay.patch) logs once a second how late pictures arrive, when the app
+# asks for it, so the Mirror can take a lighter picture while the link cannot keep up.
+#
 # Supply chain (F-30): the source is pinned to a commit, checked after every clone and on
 # reuse, and the scrcpy-server jar must match a pinned SHA-256 (the upstream release asset for
 # the same version). A Homebrew jar is used only when its hash matches; otherwise the release
@@ -45,6 +48,7 @@ PATCHES=(
   "$ROOT/scripts/scrcpy-tunnel-backlog.patch"
   "$ROOT/scripts/scrcpy-double-click.patch"
   "$ROOT/scripts/scrcpy-session-server.patch"
+  "$ROOT/scripts/scrcpy-picture-delay.patch"
 )
 # Label only; the commit below is what is built. Peeled commit of the annotated tag, from
 # `git ls-remote https://github.com/Genymobile/scrcpy 'refs/tags/v5.0.1^{}'`.

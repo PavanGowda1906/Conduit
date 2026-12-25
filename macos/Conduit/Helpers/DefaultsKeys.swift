@@ -44,6 +44,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     /// Controllers at this Mac also reach the phone. Stored only once switched off.
     case mirrorGamepads = "conduit.mirror.gamepads"
     case streamMeter = "conduit.stream.meter"
+    /// Bool, off by default (`LinkQualityController`).
+    case mirrorFollowsLink = "conduit.mirror.followsLink"
     /// Calls as a panel, on Home and in the menu bar menu. On until switched off.
     case callAlerts = "conduit.calls.alerts"
     /// The Mirror starts when its page opens.

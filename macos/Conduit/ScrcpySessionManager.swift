@@ -188,6 +188,11 @@ final class ScrcpySessionManager {
     /// Whether a Mirror or PC Mode that starts counts its pictures, and the count of each second (`StreamMeterController`).
     var reportsFrames: () -> Bool = { false }
     var onFrames: ((ScrcpySessionKey, Int) -> Void)?
+    /// Whether a Mirror that starts says once a second how late its pictures come, and what it says
+    /// (`LinkQualityController`).
+    var wantsPictureDelay: () -> Bool = { false }
+    var onPictureDelay: ((ScrcpySessionKey, _ ms: Int) -> Void)?
+    var reportsPictureDelay: Bool { scrcpyExecutable?.reportsPictureDelay ?? false }
     private static let log = Logger(subsystem: "com.conduit.mac", category: "scrcpy")
     /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
     /// report their own failures in the Apps tab (`AppWindowController`), the sound on Home.
@@ -271,6 +276,8 @@ final class ScrcpySessionManager {
         var reportsDoubleClick: Bool = false
         /// True when it also has `scrcpy-session-server.patch`.
         var hasServerFilePerSession: Bool = false
+        /// True when it also has `scrcpy-picture-delay.patch`.
+        var reportsPictureDelay: Bool = false
     }
 
     private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
@@ -293,7 +300,8 @@ final class ScrcpySessionManager {
             return ScrcpyExecutable(path: bundled.path, supportsRuntimeRotation: true,
                                     supportsScreenPower: has("Screen power request ignored"),
                                     reportsDoubleClick: has(ScrcpyNotice.doubleClickMarker),
-                                    hasServerFilePerSession: has("/data/local/tmp/conduit-scrcpy-"))
+                                    hasServerFilePerSession: has("/data/local/tmp/conduit-scrcpy-"),
+                                    reportsPictureDelay: has(ScrcpyNotice.pictureDelayVariable))
         }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
@@ -492,7 +500,8 @@ final class ScrcpySessionManager {
             onChange?()
             return
         }
-        let env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
+        var env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
+        if key == .screen, overBridge, reportsPictureDelay, wantsPictureDelay() { env[ScrcpyNotice.pictureDelayVariable] = "1" }
         let proc: ScrcpyProcess
         do {
             proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, linesAtOnce: config.reportsFrames, onDisplay: { [weak self] p, info in
@@ -509,6 +518,7 @@ final class ScrcpySessionManager {
                         case .encoderMissing: if s.usesSoftwareEncoder { Self.forgetSoftwareEncoder() }
                         case .devicesRefused: self.devicesRefused(key, s)
                         case .frames(let count): self.onFrames?(key, count)
+                        case .picturesLate(let ms): self.onPictureDelay?(key, ms)
                         }
                     }
                 }
