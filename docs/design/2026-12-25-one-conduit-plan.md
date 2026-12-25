@@ -54,9 +54,11 @@ pages per app, never two. The Mac app is the model for both the flow and the Pix
 
 | Feature | Core and phone | Mac work |
 |---|---|---|
-| Several paired phones with a switcher | `for_phone`, `UsbPolicy` exist in Rust only | export to Swift, one Keychain item per phone, switcher |
+| Several paired phones with a switcher | ready | built 2026-12-25 (`Helpers/PhoneSwitching`, `PhoneSwitchController`, one Keychain item per phone); switching tried with two phones |
 | Remote PC: the phone controls the computer | ready | built 2026-12-25 (Settings › Control this Mac, off by default, per phone); not tried with a phone yet: needs the user's Accessibility and Screen Recording permission |
-| PC Mode extras: window previews, calendar panel, shortcut list, level bars, touchpad gestures | n/a | extend the existing PC Mode |
+| PC Mode extras: window switcher and previews, calendar, shortcut list, level bars, touchpad gestures, wallpapers, app groups and recent apps, a notification's own buttons | n/a | built 2026-12-26 (`PcModeExtras`, `PcMode{Switcher,Level}Controller`, `PcModeWindowPictures`, `Helpers/PcModeDesktop`); not tried with a phone yet |
+| PC Mode: icons on the desktop, Game Mode | n/a | not built. Icons need the phone app to draw them: above scrcpy's window they would lie on top of the phone's own windows. Game Mode is chosen when scrcpy starts, so it would close the apps on the desktop |
+| Files, Apps and Alerts pages: selecting several, folders, drag and drop, app details, search, mute | ready | built 2026-12-25 (`Files/`, `UI/AppDetailsSheet`, `UI/AlertsTools`); not tried with a phone yet |
 | Game mode (locked pointer) and game controllers | n/a | built 2026-12-25 with scrcpy's own input (`Scrcpy/ScrcpyInput`, `GameModeController`, `UI/GameModeViews`); not tried with a phone yet |
 | Search bar for every command (Ctrl+K; ⌘K on the Mac) | n/a | built 2026-12-25 (`Helpers/CommandSearch`, `CommandCenter`, `UI/CommandBarView`) |
 | Recent clips, in memory only | ready | built 2026-12-25 as a sheet from Home's Clipboard card in both apps (`Helpers/ClipHistory`, `RecentClips`; Linux `ui/recent_clips.rs`) |

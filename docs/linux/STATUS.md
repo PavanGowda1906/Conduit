@@ -65,11 +65,11 @@ Columns:
 | Mirror options: largest size, Auto FPS, rotation lock, Flex Display, Always on Top, Borderless | yes | yes; Always on Top on Hyprland and X11 | `scrcpy_ui/mirror_prefs.rs`, `mirror/window_rows.rs` | yes | not yet | Other Wayland desktops let no app stay on top: the row says so |
 | The phone's panel dark while mirroring, and lit again at every end (also after a crash or a lost phone) | yes | yes | `conduit-scrcpy::{panel,screen_power}`, `mirror/panel.rs` | yes | not yet | |
 | Double-tap at home darkens only the panel (vivo) | yes | yes, in Conduit's own full view | `mirror/double_tap.rs`, `embed/double_click.rs`, `conduit-scrcpy::double_tap` | yes | not yet | A window of the distribution's scrcpy keeps the phone's own gesture |
-| Camera shape (aspect ratio) | yes | yes, with scrcpy's camera | `scrcpy_ui/camera_aspect.rs` | yes | not yet | The camera shown inside the app has no such field |
+| Camera shape (aspect ratio) | yes | yes, also inside the app | `scrcpy_ui/camera_aspect.rs`, `mirror/shaped_camera.rs` | yes | not yet | With a shape chosen, scrcpy's server sends the picture instead of the phone app; recordings of it have no sound |
 | Runtime rotation | patched bundled scrcpy | yes: Conduit's own mirror follows the phone's new size | `conduit-mirror::{queue,media}`, `embed/` | the input side | not yet (L-7.4) | Windows opened with the distribution's scrcpy only turn as that version does |
 | Stop: SIGINT -> TERM -> KILL, no orphans | yes | yes | `conduit-scrcpy::session` | yes | not yet (L-7.5) | |
 | App Windows (`--new-display`, `Conduit · <App>`) | yes | yes | `features/app_windows.rs`, `scrcpy_ui` | yes (argv) | not yet (L-8) | |
-| Camera preview, back / front | yes | yes | `scrcpy_ui/camera.rs`, `ui/mirror.rs` | yes (argv) | not yet (L-9.1) | Auto orientation (SIGUSR rotation) is not ported: `capture_orientation` is fixed at 0 |
+| Camera preview, back / front | yes | yes | `scrcpy_ui/camera.rs`, `mirror/{page,physical}.rs` | yes | not yet (L-9.1) | The picture inside the app turns with the phone; a window of the distribution's scrcpy does not |
 | Phone as webcam (`--v4l2-sink`, v4l2loopback) | n/a | yes (Linux only) | `conduit-scrcpy::camera`, `scrcpy_ui/camera.rs` | yes (device discovery) | not yet (L-9.2) | |
 | Camera recording MP4 / MKV, mic or muted, file check | yes | yes (`$XDG_VIDEOS_DIR/Conduit`) | `scrcpy_ui/{camera,recording}.rs` | yes (file naming, box check) | not yet (L-9.3, 9.4) | |
 | Recording status "Stop Camera Recording · MM:SS · MB" | menu bar | yes, in the tray menu and on the camera page | `tray.rs`, `scrcpy_ui/camera.rs` | yes | not yet (L-9.5) | |
@@ -103,8 +103,8 @@ Columns:
 
 | Item | Status | Gap |
 |---|---|---|
-| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-19: `conduit-adb` 29, `conduit-fuse` 25, `conduit-platform` 44, `conduit-scrcpy` 58 unit tests pass | `conduit-gtk` did not build during this snapshot because of in-progress edits by other workflows; re-run before quoting counts |
-| Phone-free end-to-end harness (`linux/crates/conduit-e2e`, mock v3 companion) | being added (workspace member) | Count its tests once it lands |
+| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-26 on Fedora 44 (ARM): 1537 pass (`conduit-gtk` 998, `conduit-scrcpy` 222, `conduit-platform` 143, `conduit-mirror` 106, `conduit-adb` 40, `conduit-fuse` 25, `conduit-e2e` 3) | 34 need a display or a phone and are ignored |
+| Phone-free end-to-end harness (`linux/crates/conduit-e2e`, mock v3 companion) | 3 pass | |
 | Packaging lint (`test-linux.sh --lint-only`) | passes (desktop files, AppStream, icons, `bash -n`; shellcheck skipped when not installed) | |
 | `phone-serial.sh --self-test` | 21/21 pass, no device | |
 | Arch `PKGBUILD` (`conduit-git`, builds `main`) | first-class | |

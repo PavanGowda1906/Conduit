@@ -1464,7 +1464,7 @@ New on the Mac:
 - **Apps**: details with version, size and permissions, Force Stop, Clear Cache, pins, sorting, an app in landscape or in
   PC Mode (`UI/AppsView.swift`, `UI/AppDetailsSheet.swift`). Clearing only the cache needs Android 14: older phones
   ignore the option and would wipe the app's data, so both apps read `ro.build.version.sdk` from that phone first.
-- **Alerts**: search, filters, muting an app for a while, earlier alerts of this session (`UI/AlertsTools.swift`, memory only).
+- **Alerts**: search, filters, muting an app, clearing one app's, earlier alerts of this session (`UI/AlertsTools.swift`, memory only).
 - **Files**: several at once, tiles, small pictures, whole folders both ways, dragging out to Finder, Quick Look
   (`Files/`, `UI/Files/`, `Helpers/PhoneFileCopier.swift`). A download cancelled at its first step leaves no file
   (`conduit-vfs/src/transfer.rs`).
@@ -1477,6 +1477,16 @@ New on the Mac:
 - **Recording the Mirror** and "Start When I Open Mirror" (`ScreenRecordingController.swift`,
   `Helpers/ScreenRecording.swift`): scrcpy writes the file, so a running Mirror opens again when a recording begins and
   ends. Not with Flex Display, whose apps end with it. Camera quality: `Scrcpy/CameraQuality.swift`.
+- **PC Mode** (`PcModeExtras.swift` owns what has no button on the taskbar): window switcher with pictures
+  (`PcModeSwitcherController`, `PcModeWindowPictures`; the pictures need Screen Recording, without it there are icons),
+  calendar, list of shortcuts, volume and brightness bars (`PcModeLevelController`), swipes on the taskbar
+  (`Helpers/TrackpadSwipe`). Wallpapers, app groups and recent apps: `Helpers/PcModeDesktop.swift`. The phone app draws the
+  wallpaper and remembers one look for one display id, so a look for a display that does not exist brings its first
+  picture back. The groups go by words in the app's name, the same list as in the Linux app (`desktop_model.rs`): change
+  both. No icons on the desktop and no Game Mode there, see the plan's table for why.
+- **A question outlives the phone it was asked about.** Every open or save panel and every alert about a phone compares the
+  phone in use before and after (`FileBrowserStore.phoneGeneration`, `pairedPeerId`). Modal alerts open with
+  `RunLoop.main.perform`, not from a Task: `runModal` there stops all other main-actor work until it closes.
 - `PixelPalette.accent` is for icons, dots and lines on a plain surface: the light theme's `primaryContainer` is a pale fill.
 
 New on Linux, all after the Mac's code: finding, pairing and arming by itself (`auto_pair.rs`, `by_bluetooth.rs`,
@@ -1494,6 +1504,12 @@ The search lists every command, every part of Settings and the other phones (`ui
 tooltips and lists follow. Focus Search and Refresh act on the page in front (`ui/page_keys.rs`): a page registers what
 they do and has no key of its own. A new screenshot is a card in the window while that is in front, else a notification;
 Save goes to the Desktop. One-time codes are drawn as they came, as on the Mac, and masked under Privacy Blur.
+The Mirror, Camera and PC Mode cards are the Mac's as well (`mirror/page.rs`, `mirror/window_rows.rs`): largest size, Auto
+FPS, rotation lock, Flex Display, Always on Top, Borderless, camera shape, quality and a camera that turns with the phone.
+
+A desktop's yes for screen or control (the portal's restore token) is good for one use: asking uses it up, and the answer
+brings the next. So a session that is stopped while it asks still waits up to 2 s for that answer
+(`control.rs::answered`, `view.rs::until_restored`).
 
 ### 10.8 Considered and rejected (do not re-propose)
 
