@@ -568,7 +568,7 @@ mod tests {
             KEY_WIRELESS.into(),
             serde_json::json!({
                 "armedSerialNo": "a b; rm",
-                "armedPort": 5555,
+                "armedPort": 5556,
                 "lastBridgeSerial": "192.168.1.5:5555",
                 "idleAutoDisarm": "forever"
             }),

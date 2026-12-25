@@ -42,7 +42,7 @@ pill, buttons, panels. Colours, text, order and behaviour stay. One set of pages
 | Phone's sound on the computer without mirroring | n/a | port; own stream, starts 2 s apart |
 | Screen off while mirroring, always lit afterwards | n/a | port of the panel rules |
 | Finding the phone over Bluetooth and behind a router | ready | native Bluetooth part |
-| Wireless adb on the shared port 5555, re-armed with no cable | ready | **conflict today**: Linux moves adb to a random port, which stops Shizuku |
+| Wireless adb re-armed with no cable after a phone restart | ready | port; the shared port 5555 itself is done (step 2) |
 | Flashlight, camera that turns with the phone | ready | page and trigger |
 | Flow: pill order, Activity, Settings window, ambient background | n/a | rearrange the existing pages |
 

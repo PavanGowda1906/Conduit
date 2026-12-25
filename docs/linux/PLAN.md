@@ -16,7 +16,7 @@ Every hard rule in `CLAUDE.md` applies on Linux too:
   `pm path com.conduit.companion` succeeds. `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL` override. Zero or several
   matches means "no phone". There's never a fallback to plain `adb`. The Linux selector returns `None`, never
   an empty argument list, so the macOS "known gap" (`AdbTarget.selector == []`) can't exist here.
-- **Shizuku**: never touch port 5555. Wireless arming uses a random port in 49152-65535.
+- **Shizuku**: wireless arming shares port 5555 with it: reused when open, never moved, never closed.
 - **No `panic = "abort"`** and no `.unwrap()` / `.expect()` outside tests.
 - **Argv only**: `std::process::Command` / `tokio::process::Command` with argument vectors, and no `sh -c` with
   interpolated strings. Phone shell strings come only from the vetted `PhoneShellCommand` builders.

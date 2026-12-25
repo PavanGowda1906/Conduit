@@ -8,7 +8,8 @@ use crate::AdbError;
 /// The Android package whose presence (`pm path`) marks the Conduit phone.
 pub const COMPANION_PACKAGE: &str = "com.conduit.companion";
 
-/// The port Shizuku uses for wireless adb. Conduit never touches it (CLAUDE.md rule 3).
+/// adbd's TCP port, shared with Shizuku (CLAUDE.md rule 3). Conduit arms it with `adb tcpip` and reaches it
+/// only through its own bridge, never directly.
 pub(crate) const SHIZUKU_PORT: u16 = 5555;
 
 /// A validated adb serial: either a USB serial (letters, digits, `.`, `_`, `-`, at most 64 characters, no

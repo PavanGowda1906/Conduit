@@ -29,13 +29,13 @@
 //! | [`keyboard_layout`] | the layout the phone uses for the attached keyboard |
 //! | [`system`] | Quick Settings toggles model and parser |
 //! | [`quick`] | Back / Home / Recents, volume, screenshot, screen off, toggles |
-//! | [`wireless`] | Wireless scrcpy arm / disarm helpers (random port 49152-65535, never 5555) |
+//! | [`wireless`] | Wireless scrcpy arm / disarm helpers (port 5555, shared with Shizuku) |
 //! | [`camera`] | v4l2loopback discovery and recording file naming |
 //!
 //! Hard rules honoured here (CLAUDE.md): every process is spawned with an argument vector; phone
 //! shell strings come only from [`shell`]; every device command carries `-s <serial>` through
 //! [`conduit_adb::Adb`]; nothing logs phone content (only lengths, counts, statuses); port 5555
-//! is never armed; no `unwrap`/`expect` outside tests.
+//! is shared with Shizuku and never closed; no `unwrap`/`expect` outside tests.
 
 pub mod camera;
 pub mod command;

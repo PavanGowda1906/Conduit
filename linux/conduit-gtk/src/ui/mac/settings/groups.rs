@@ -252,8 +252,8 @@ fn connection(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
     words.set_hexpand(true);
     words.append(&error);
     words.append(&mac::wrapped(mac::small(
-        "Mirror, PC Mode, App windows and Camera over encrypted Wi-Fi through Conduit's own bridge. adb listens on a random \
-         high port, never 5555.",
+        "Mirror, PC Mode, App windows and Camera over encrypted Wi-Fi through Conduit's own bridge. adb listens on port \
+         5555, shared with Shizuku.",
     )));
     foot.append(&words);
     foot.append(&arm);

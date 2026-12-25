@@ -17,7 +17,8 @@ Status: **preview**. Arch Linux is the first-class target. Fedora and Ubuntu/Deb
 - The pairing secret goes into the Secret Service (GNOME Keyring, KWallet or KeePassXC). If none is running, it
   goes into a file that only you can read (`0600`) under `$XDG_DATA_HOME/conduit`, and the app tells you so.
 - Every ADB command addresses one validated phone (`adb -s <serial>`). Other ADB devices, such as development
-  boards, are never touched. TCP port 5555 (Shizuku) is never touched either.
+  boards, are never touched. Wireless scrcpy shares TCP port 5555 with Shizuku
+  and leaves it open.
 
 ## Install
 

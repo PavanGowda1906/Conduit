@@ -4,10 +4,11 @@
 //! Android 11+ Wireless debugging entry when it is in `adb devices` and proves to be the paired
 //! phone (same LAN address as the authenticated tunnel, or an mDNS name with the armed
 //! `ro.serialno`). The phone's switch goes on, `ro.serialno` is read, adbd moves to
-//! a random port in 49152-65535 with `adb tcpip` (skipped when it already listens on one; never
-//! 5555, which Shizuku owns) and the phone is told that port. Off the cable, on Wi-Fi, the core's
+//! port 5555 with `adb tcpip` (skipped when it already listens there, for Shizuku or an earlier
+//! arm) and the phone is told that port. Off the cable, on Wi-Fi, the core's
 //! loopback proxy starts, `adb connect 127.0.0.1:<port>` runs, and the device is used only once
-//! `ro.serialno` matches the armed phone. Disarming runs `adb usb` over USB or through the bridge.
+//! `ro.serialno` matches the armed phone. Disarming stops the phone's forwarding and leaves 5555
+//! open; only a port that an older build armed is closed (`adb usb`).
 //!
 //! Every `adb connect` made here is `adb disconnect`-ed on stop, mismatch, disarm and quit; a
 //! serial left behind by a crash is removed at the next start. The verified serial is published to
@@ -23,7 +24,7 @@ use super::Scrcpy;
 use crate::ui::Ctx;
 use conduit_adb::{Adb, Serial};
 use conduit_ffi::{AdbBridgeInfo, AdbBridgeListener, AdbBridgeSubscription, ConduitClient, ConduitError};
-use conduit_scrcpy::wireless::{self as wl, ArmPlan, ConnectResult, IdleAutoDisarm};
+use conduit_scrcpy::wireless::{self as wl, ArmPlan, ConnectResult, IdleAutoDisarm, PortAfterDisarm};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -67,6 +68,8 @@ pub struct StatusInputs {
     pub usb_attached: bool,
     /// This computer armed a port before (saved).
     pub remembered_port: bool,
+    /// That port is an older build's own, not the shared 5555: disarming closes it.
+    pub port_is_ours: bool,
     /// The paired phone's Wireless debugging entry is in `adb devices`: arming works without the cable.
     pub wifi_adb: bool,
 }
@@ -83,7 +86,7 @@ impl StatusInputs {
 
     /// The phone forwards nothing, but adbd may still listen on the port this computer armed.
     pub fn port_may_be_open(&self) -> bool {
-        !self.is_armed() && !self.enabled && self.remembered_port
+        !self.is_armed() && !self.enabled && self.remembered_port && self.port_is_ours
     }
 
     pub fn can_toggle(&self) -> bool {
@@ -361,6 +364,7 @@ impl Wireless {
             bridge_ready: self.bridge.borrow().is_some(),
             usb_attached: self.usb.borrow().is_some(),
             remembered_port: self.prefs.borrow().armed_port.is_some(),
+            port_is_ours: self.prefs.borrow().armed_port.is_some_and(wl::disarm_closes_port),
             wifi_adb: self.wifi_adb.borrow().is_some(),
         }
     }
@@ -629,7 +633,8 @@ impl Wireless {
         Err(format!("Armed on port {port}, but the bridge didn't answer yet ({last}). Conduit keeps retrying."))
     }
 
-    /// `adb usb` over USB, or cable-free through the bridge, then the phone forgets the port.
+    /// The phone stops forwarding and forgets the port. The shared 5555 stays open for Shizuku; an
+    /// older build's port is closed over USB or cable-free through the bridge.
     /// `turn_off` also turns the phone's switch off.
     pub fn disarm(&self, turn_off: bool) {
         let Some(me) = self.rc() else { return };
@@ -646,21 +651,28 @@ impl Wireless {
             .clone()
             .or_else(|| self.bridge.borrow().clone())
             .or_else(|| self.wifi_adb.borrow().clone());
-        let mut closed = false;
+        // What this computer knows, for a phone that adb can't ask right now.
+        let armed = self.info.get().armed_port.or(self.prefs.borrow().armed_port);
+        let mut port = match armed {
+            Some(p) if wl::disarm_closes_port(p) => PortAfterDisarm::StillOpen,
+            _ => PortAfterDisarm::Shared,
+        };
         if let (Some(t), Some(adb)) = (target, self.ctx.adb()) {
             let via_usb = usb.as_ref() == Some(&t);
-            closed = self
+            let answer = self
                 .ctx
                 .hub
                 .run(async move {
-                    let closed = wl::restore_usb_mode(&adb, &t).await;
-                    if closed && via_usb {
+                    let port = wl::release_port(&adb, &t).await;
+                    if port == PortAfterDisarm::Closed && via_usb {
                         let _ = wl::wait_for_usb_device(&adb, &t).await;
                     }
-                    closed
+                    port
                 })
-                .await
-                .unwrap_or(false);
+                .await;
+            if let Some(known @ (PortAfterDisarm::Shared | PortAfterDisarm::Closed)) = answer {
+                port = known;
+            }
         }
         if !self.is_current(&c) {
             return Err(OTHER_PHONE.into());
@@ -680,11 +692,15 @@ impl Wireless {
         }
         self.prefs.borrow_mut().armed_port = None;
         self.save_prefs();
-        if !closed {
-            *self.notice.borrow_mut() = Some(
-                "The phone stopped forwarding, but its adb port stays open until the phone restarts or you disarm with the cable plugged in."
-                    .into(),
-            );
+        let notice = match port {
+            PortAfterDisarm::Closed => None,
+            PortAfterDisarm::Shared => Some("The phone stopped forwarding. adb stays on port 5555 for Shizuku."),
+            PortAfterDisarm::StillOpen => Some(
+                "The phone stopped forwarding, but its adb port stays open until the phone restarts or you disarm with the cable plugged in.",
+            ),
+        };
+        if let Some(text) = notice {
+            *self.notice.borrow_mut() = Some(text.into());
         }
         Ok(())
     }
@@ -1206,6 +1222,7 @@ mod tests {
         let mut s = base();
         assert_eq!(s.label(), "Off");
         s.remembered_port = true;
+        s.port_is_ours = true;
         assert_eq!(s.label(), "Off on phone");
         s.enabled = true;
         assert_eq!(s.label(), "Re-arm needed");
@@ -1233,6 +1250,7 @@ mod tests {
         // Switch off on the phone, port maybe still open: disarm only with the cable.
         let mut s = base();
         s.remembered_port = true;
+        s.port_is_ours = true;
         assert!(s.port_may_be_open());
         assert!(!s.can_disarm());
         s.usb_attached = true;
@@ -1275,8 +1293,21 @@ mod tests {
         // Switch off on the phone with the port maybe open: Wireless debugging can disarm too.
         let mut s = base();
         s.remembered_port = true;
+        s.port_is_ours = true;
         s.wifi_adb = true;
         assert!(s.can_disarm());
+    }
+
+    #[test]
+    fn the_shared_port_is_nothing_to_close() {
+        // Switched off on the phone after an arm on 5555: Shizuku keeps it, so no Disarm is offered.
+        let s = StatusInputs { remembered_port: true, usb_attached: true, ..base() };
+        assert_eq!(s.label(), "Off");
+        assert!(!s.port_may_be_open() && !s.can_disarm());
+        assert!(!s.detail().contains("stays open"));
+        // After a phone restart it is armed again like any other.
+        let s = StatusInputs { enabled: true, ..s };
+        assert_eq!(s.label(), "Ready to re-arm");
     }
 
     #[test]

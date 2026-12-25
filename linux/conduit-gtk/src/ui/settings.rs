@@ -1275,7 +1275,7 @@ pub(crate) fn permission_rows(ctx: &Ctx, list: &gtk::ListBox, meta: &gtk::Label,
 fn wireless_panel(ctx: &Ctx) -> gtk::Widget {
     let p = panel(
         "Wireless scrcpy",
-        Some("Mirror, PC Mode, App windows and Camera over encrypted Wi-Fi through Conduit's own bridge. adb listens on a random high port, never 5555."),
+        Some("Mirror, PC Mode, App windows and Camera over encrypted Wi-Fi through Conduit's own bridge. adb listens on port 5555, shared with Shizuku."),
     );
     let list = switch_list();
     list.set_margin_top(space::XS);
