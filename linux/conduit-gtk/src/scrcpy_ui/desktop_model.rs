@@ -16,10 +16,13 @@ pub const MAX_PINNED: usize = 16;
 /// Recently opened apps kept (the launcher shows the first row of them).
 pub const MAX_RECENTS: usize = 12;
 
-/// The colours of PC Mode's desktop picture, which Conduit's app on the phone draws.
+/// PC Mode's desktop picture, which Conduit's app on the phone draws. The Mac app offers the same ones
+/// (`Helpers/PcModeDesktop.swift`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Wallpaper {
+    /// Dark waves with a clock: what the phone shows until it is told otherwise.
     #[default]
+    Clock,
     Blue,
     Tide,
     Graphite,
@@ -28,10 +31,12 @@ pub enum Wallpaper {
 }
 
 impl Wallpaper {
-    pub const ALL: [Wallpaper; 5] = [Wallpaper::Blue, Wallpaper::Tide, Wallpaper::Graphite, Wallpaper::Meadow, Wallpaper::Ember];
+    pub const ALL: [Wallpaper; 6] =
+        [Wallpaper::Clock, Wallpaper::Blue, Wallpaper::Tide, Wallpaper::Graphite, Wallpaper::Meadow, Wallpaper::Ember];
 
     pub fn key(self) -> &'static str {
         match self {
+            Wallpaper::Clock => "clock",
             Wallpaper::Blue => "blue",
             Wallpaper::Tide => "tide",
             Wallpaper::Graphite => "graphite",
@@ -42,6 +47,7 @@ impl Wallpaper {
 
     pub fn title(self) -> &'static str {
         match self {
+            Wallpaper::Clock => "Dark with clock",
             Wallpaper::Blue => "Blue",
             Wallpaper::Tide => "Tide",
             Wallpaper::Graphite => "Graphite",
@@ -51,14 +57,16 @@ impl Wallpaper {
     }
 
     /// Sky at the top left and bottom right, the back wave, the front wave, the light on the back wave.
-    pub fn colors(self) -> [u32; 5] {
-        match self {
+    /// `None`: the phone's own.
+    pub fn colors(self) -> Option<[u32; 5]> {
+        Some(match self {
+            Wallpaper::Clock => return None,
             Wallpaper::Blue => [0x0E2238, 0x2C6C9E, 0x154A78, 0x081626, 0xE9B98F],
             Wallpaper::Tide => [0x08262A, 0x2A7D7C, 0x135154, 0x051719, 0xBFE0CF],
             Wallpaper::Graphite => [0x17171A, 0x505157, 0x2F3035, 0x0D0D0F, 0xA9A9AF],
             Wallpaper::Meadow => [0x12261A, 0x3F7F56, 0x1F5637, 0x0A1710, 0xE3D9A0],
             Wallpaper::Ember => [0x2B1420, 0x9A4A46, 0x5E2536, 0x160A11, 0xF0B98A],
-        }
+        })
     }
 
     pub fn from_key(k: &str) -> Option<Wallpaper> {
@@ -414,7 +422,7 @@ mod tests {
         junk.insert(KEY_DESKTOP.into(), json!({"pinned": ["ok.app", 5, "x y"], "wallpaper": "nope"}));
         let r = DesktopPrefs::read(&junk);
         assert_eq!(r.pinned, vec!["ok.app".to_string()]);
-        assert_eq!(r.wallpaper, Wallpaper::Blue);
+        assert_eq!(r.wallpaper, Wallpaper::Clock);
         assert!(r.capture_keys && r.auto_tile, "on until the user turns them off");
         assert!(p.toggle_pin("com.example.mail"), "unpins");
         assert!(!p.is_pinned("com.example.mail"));

@@ -9,14 +9,14 @@ use gtk::subclass::prelude::*;
 use gtk::{cairo, gdk, gio, glib, graphene, gsk};
 use std::cell::{Cell, RefCell};
 
-/// What is painted: the colours (`None`: the picture of the first app versions) and the size in pixels.
+/// What is painted: the picture (`None`: the app on the phone can draw only its first) and the size in pixels.
 type Wanted = (Option<Wallpaper>, i32, i32);
 
 pub(super) fn paint(w: Option<Wallpaper>, width: i32, height: i32) -> Option<Pixels> {
     let mut s = cairo::ImageSurface::create(cairo::Format::Rgb24, width, height).ok()?;
     let cr = cairo::Context::new(&s).ok()?;
-    match w {
-        Some(w) => phone_desktop::draw(&cr, f64::from(width), f64::from(height), w.colors()),
+    match w.and_then(Wallpaper::colors) {
+        Some(colors) => phone_desktop::draw(&cr, f64::from(width), f64::from(height), colors),
         None => phone_desktop::draw_first(&cr, f64::from(width), f64::from(height)),
     }
     .ok()?;

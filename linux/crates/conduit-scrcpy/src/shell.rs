@@ -373,11 +373,16 @@ pub fn find_desktop_style() -> ShellCommand {
 /// On this display only the picture in these colours, without clock and label. A desktop that is there
 /// redraws itself, and no window moves; one that starts later has it from the beginning. Only the shell
 /// may send it (`android.permission.DUMP`).
-pub fn style_desktop(display: u32, colors: [u32; 5]) -> Result<ShellCommand, ShellError> {
-    let colors = colors.map(|c| format!("{:06x}", c & 0xFF_FFFF)).join(",");
+///
+/// The phone remembers one look for one display, so `None` sends one for a display that does not exist:
+/// this one then has the phone's own picture, with its clock.
+pub fn style_desktop(display: u32, colors: Option<[u32; 5]>) -> Result<ShellCommand, ShellError> {
+    let own = display_arg(display)?;
+    let display = if colors.is_some() { own } else { i32::MAX.to_string() };
+    let colors = colors.unwrap_or_default().map(|c| format!("{:06x}", c & 0xFF_FFFF)).join(",");
     let words = ["cmd", "activity", "broadcast", "-a", DESKTOP_STYLE_ACTION, "-p", COMPANION_PACKAGE, "--ei", "display"];
     let mut c = ShellCommand::words(words);
-    c.push(display_arg(display)?);
+    c.push(display);
     c.push("--es");
     c.push("colors");
     c.push(colors);
@@ -940,11 +945,14 @@ mod tests {
     #[test]
     fn the_desktop_takes_colours() {
         assert_eq!(
-            style_desktop(9, [0x0E2238, 1, 0xFF00_0002, 3, 4]).map(|c| c.render()),
+            style_desktop(9, Some([0x0E2238, 1, 0xFF00_0002, 3, 4])).map(|c| c.render()),
             Ok("cmd activity broadcast -a com.conduit.companion.action.DESKTOP_STYLE -p com.conduit.companion \
                 --ei display 9 --es colors 0e2238,000001,000002,000003,000004"
                 .into())
         );
+        // Back to the phone's own: a look for a display nobody has.
+        assert!(style_desktop(9, None).is_ok_and(|c| c.render().contains("--ei display 2147483647 --es colors 000000,")));
+        assert!(style_desktop(u32::MAX, None).is_err());
         assert_eq!(
             find_desktop_style().render(),
             "cmd package resolve-activity --brief -a com.conduit.companion.action.DESKTOP_STYLE -p com.conduit.companion"

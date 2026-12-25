@@ -54,7 +54,7 @@ impl TaskClient {
 
     /// Display setup right after scrcpy reports it: locked-orientation apps letterbox, the display
     /// defaults to freeform, and Conduit's desktop starts as its home, in `colors` if it can.
-    pub async fn prepare_desktop(&self, display: u32, colors: [u32; 5]) -> Result<DesktopSetup, PhoneError> {
+    pub async fn prepare_desktop(&self, display: u32, colors: Option<[u32; 5]>) -> Result<DesktopSetup, PhoneError> {
         match self.run(&shell::ignore_orientation_requests(display)?, phone::DEFAULT_TIMEOUT).await {
             Ok(_) => {}
             // Older than Android 12: such an app turns the display, and the desktop still works.
@@ -75,9 +75,9 @@ impl TaskClient {
         Ok(DesktopSetup { freeform, styled })
     }
 
-    /// Tells the desktop to draw only its picture, in these colours. `Ok(false)`: the app on the phone is
+    /// Tells the desktop to draw only its picture, in these colours, or its own one with the clock. `Ok(false)`: the app on the phone is
     /// older and draws its first picture, with a clock.
-    pub async fn style_desktop(&self, display: u32, colors: [u32; 5]) -> Result<bool, PhoneError> {
+    pub async fn style_desktop(&self, display: u32, colors: Option<[u32; 5]>) -> Result<bool, PhoneError> {
         let find = shell::find_desktop_style();
         let found = phone::run(&self.adb, &self.serial, &find, phone::DEFAULT_TIMEOUT, RefusalCheck::Off).await?;
         if !found.lines().any(|l| l.trim() == shell::DESKTOP_STYLE_FOUND) {

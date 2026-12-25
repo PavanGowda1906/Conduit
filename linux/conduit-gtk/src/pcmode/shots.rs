@@ -387,6 +387,9 @@ fn pc_shell_shots() {
         s.launcher().type_query("ma");
     });
     shoot("quick", FULL, sample(), &|s| s.show_panel(Panel::Quick));
+    let mut walls = sample();
+    walls.wallpaper = Some(Wallpaper::Clock);
+    shoot("quick-all", (1536, 1100, false), walls, &|s| s.show_panel(Panel::Quick));
     shoot("notifications", FULL, sample(), &|s| s.show_panel(Panel::Notifications));
     shoot("tasks", FULL, sample(), &|s| s.show_panel(Panel::Tasks));
     let mut many = sample();
@@ -399,7 +402,9 @@ fn pc_shell_shots() {
     no.windows.clear();
     shoot("tasks-empty", FULL, no.clone(), &|s| s.show_panel(Panel::Tasks));
     if want("desk-menu") {
-        let (s, _) = open(&app, no.clone(), 1536, 864, false);
+        let mut m = no.clone();
+        m.wallpaper = Some(Wallpaper::Clock);
+        let (s, _) = open(&app, m, 1536, 864, false);
         s.desk().menu((700.0, 300.0));
         pump(500);
         if let Some(p) = s.display().first_child().and_downcast::<gtk::Popover>() {
