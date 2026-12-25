@@ -173,6 +173,8 @@ fn a_stream_that_keeps_failing_says_so_and_goes_back_to_the_phone() {
         s.choose(Output::Computer);
         assert_eq!(s.problem(), None);
         assert_eq!(problem_text(Some(" ")), "The phone's sound could not play on this computer");
+        let locked = "On Android 11, audio capture must be started in the foreground, make sure that the device is unlocked when starting scrcpy.";
+        assert!(problem_text(Some(locked)).starts_with("Android 11 gives out its sound only while the phone is unlocked."));
     });
 }
 

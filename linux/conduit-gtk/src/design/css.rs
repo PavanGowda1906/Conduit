@@ -846,6 +846,7 @@ const PIXEL: &str = r#"
 .px-circle.px-small { min-width: 36px; min-height: 36px; }
 .px-circle.px-tiny { min-width: 28px; min-height: 28px; }
 .px-circle.px-lit { color: @cg_accent_ink; }
+.px-circle.px-soft { background-color: @cg_accent_soft; color: @cg_accent_soft_ink; }
 
 .cg-on-glass, .px-card.cg-on-glass { background-color: transparent; box-shadow: none; }
 .px-circle.px-big { background-color: @cg_card; }

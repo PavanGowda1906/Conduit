@@ -604,8 +604,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let notices = vbox(8);
     notices.set_visible(false);
     // Ongoing or ringing call (opt-in Call alerts); hidden otherwise.
-    let call = f.calls.indicator();
-    call.set_halign(gtk::Align::Start);
+    let call = f.calls.home_card();
 
     let media = NowPlaying::new(ctx, &f);
 

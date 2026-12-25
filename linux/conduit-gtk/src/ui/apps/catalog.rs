@@ -815,8 +815,9 @@ impl Catalog {
         if self.demo {
             return self.ctx.toast(&format!("Sample app: {name} stopped"));
         }
-        let Ok(cmd) = shell::apps::force_stop(package) else {
-            return self.ctx.toast("Invalid app identifier");
+        let cmd = match shell::apps::force_stop(package) {
+            Ok(cmd) => cmd,
+            Err(shell::ShellError::InvalidArgument(why)) => return self.ctx.toast(why),
         };
         let (adb, serial) = match self.phone_target() {
             Ok(t) => t,

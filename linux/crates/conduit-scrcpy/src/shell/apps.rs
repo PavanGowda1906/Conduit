@@ -31,13 +31,14 @@ pub fn disk_stats() -> ShellCommand {
     ShellCommand::words(["dumpsys", "diskstats"])
 }
 
-/// `am force-stop <pkg>`: stops every process of the app (its data stays).
+/// `am force-stop <pkg>`: stops every process of the app (its data stays). Refuses Conduit's own
+/// app, which keeps this computer connected.
 pub fn force_stop(package: &str) -> Result<ShellCommand, ShellError> {
-    Ok(ShellCommand::words([
-        "am".to_string(),
-        "force-stop".into(),
-        package_arg(package)?,
-    ]))
+    let package = package_arg(package)?;
+    if package == super::COMPANION_PACKAGE {
+        return Err(ShellError::InvalidArgument("Conduit on the phone keeps this computer connected"));
+    }
+    Ok(ShellCommand::words(["am".to_string(), "force-stop".into(), package]))
 }
 
 /// The first Android version whose `pm clear` knows `--cache-only` (Android 14). An older one skips
@@ -414,6 +415,7 @@ mod tests {
             force_stop("com.example.app").map(|c| c.render()),
             Ok("am force-stop com.example.app".to_string())
         );
+        assert!(force_stop(crate::shell::COMPANION_PACKAGE).is_err(), "it would end the connection");
         assert_eq!(sdk_level().render(), "getprop ro.build.version.sdk");
         assert_eq!(disk_stats().render(), "dumpsys diskstats");
         assert_eq!(display_size().render(), "wm size");

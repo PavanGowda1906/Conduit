@@ -316,9 +316,15 @@ fn after(delay: Duration, f: impl FnOnce() + 'static) {
     });
 }
 
+/// What scrcpy's server says on Android 11 when it can't record because the phone is locked.
+const NEEDS_UNLOCKING: &str = "audio capture must be started in the foreground";
+
 fn problem_text(why: Option<&str>) -> String {
     let text = "The phone's sound could not play on this computer";
     match why.map(str::trim).filter(|w| !w.is_empty()) {
+        Some(w) if w.contains(NEEDS_UNLOCKING) => {
+            "Android 11 gives out its sound only while the phone is unlocked. Unlock it, then choose this computer again.".to_owned()
+        }
         Some(w) => format!("{text}: {w}"),
         None => text.to_owned(),
     }

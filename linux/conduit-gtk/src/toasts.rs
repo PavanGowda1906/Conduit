@@ -1164,7 +1164,7 @@ impl Drop for CallPresenter {
 }
 
 /// The drawn content of a call banner: call tile, phone and headline (and a live timer once the
-/// call is up), then Decline / Answer or End when the phone allows control. Returns the timer
+/// call is up), then Answer / Decline or End when the phone allows control. Returns the timer
 /// label for ongoing calls.
 fn call_banner(card: &CallCard, send: impl Fn(CallCommand) + Clone + 'static) -> (gtk::Box, Option<gtk::Label>) {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -1229,7 +1229,6 @@ fn call_banner(card: &CallCard, send: impl Fn(CallCommand) + Clone + 'static) ->
             b.set_sensitive(false);
             s(CallCommand::End);
         });
-        buttons.append(&end);
         if card.kind == CallKind::Incoming {
             let answer = call_pill("call", "Answer", "cg-call-answer");
             answer.connect_clicked(move |b| {
@@ -1238,12 +1237,13 @@ fn call_banner(card: &CallCard, send: impl Fn(CallCommand) + Clone + 'static) ->
             });
             buttons.append(&answer);
         }
+        buttons.append(&end);
         row.append(&buttons);
     }
     (row, timer)
 }
 
-/// A 40 px call pill (symbol and label); the class picks the answer or end colour.
+/// A call button (symbol and label); the class picks the answer or end colour.
 fn call_pill(symbol: &str, label: &str, class: &str) -> gtk::Button {
     let b = gtk::Button::new();
     b.add_css_class(class);
@@ -1261,28 +1261,23 @@ fn call_pill(symbol: &str, label: &str, class: &str) -> gtk::Button {
     b
 }
 
-/// Call pills inside the Lens toast (more specific than the generic toast button rule).
+/// Call buttons inside the toast (more specific than the generic toast button rule).
 const CALL_CSS: &str = r#"
 toastoverlay.cg-toasts > toast .cg-call-actions button {
-  min-height: 40px;
+  min-height: 36px;
   padding: 0 16px;
-  border-radius: 14px;
+  border-radius: 999px;
   border: none;
   background-image: none;
+  background-color: alpha(@cg_ink, 0.08);
+  color: @cg_ink;
+  box-shadow: none;
   font-weight: 600;
 }
-toastoverlay.cg-toasts > toast .cg-call-actions button.cg-call-answer {
-  background-color: @cg_lens_accent;
-  color: @cg_on_accent;
-  box-shadow: inset 0 1px alpha(white, 0.45), 0 6px 18px alpha(@cg_lens_accent, 0.28);
-}
+toastoverlay.cg-toasts > toast .cg-call-actions button:hover { background-color: alpha(@cg_ink, 0.14); }
+toastoverlay.cg-toasts > toast .cg-call-actions button.cg-call-answer { background-color: @cg_lens_accent; color: @cg_on_accent; }
 toastoverlay.cg-toasts > toast .cg-call-actions button.cg-call-answer:hover { background-color: @cg_accent_hover; }
-toastoverlay.cg-toasts > toast .cg-call-actions button.cg-call-end {
-  background-color: alpha(@cg_error, 0.16);
-  color: @cg_error;
-  box-shadow: inset 0 0 0 1px alpha(@cg_error, 0.28), inset 0 1px @cg_rim_soft;
-}
-toastoverlay.cg-toasts > toast .cg-call-actions button.cg-call-end:hover { background-color: alpha(@cg_error, 0.26); }
+toastoverlay.cg-toasts > toast .cg-call-actions button.cg-call-end { color: @cg_error; }
 toastoverlay.cg-toasts > toast .cg-call-actions button:disabled { opacity: 0.38; }
 toastoverlay.cg-toasts > toast .cg-call-banner { margin-right: 4px; }
 "#;
