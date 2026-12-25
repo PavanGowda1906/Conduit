@@ -550,7 +550,6 @@ final class LanDiscoveryController: ObservableObject {
     private var tunnelActive = false
 
     var onChange: (() -> Void)?
-
     private let tunnel: TunnelModel
     /// Bluetooth LE finder (anywhere-link Phase 1): only while paired and not connected.
     private let ble = BleLocator()
@@ -836,6 +835,7 @@ final class LanDiscoveryController: ObservableObject {
     private func applyLanStatus(_ status: PhoneLanStatus) {
         guard status != phoneLan else { return }
         phoneLan = status
+        rememberBehindRouter(at: status.hosts)
         pushCurrentCandidates()
     }
 
@@ -845,7 +845,14 @@ final class LanDiscoveryController: ObservableObject {
         return lan.hosts.map { .init(host: $0, port: lan.port) }
     }
 
+    /// The phone in use has one of the addresses found behind the router.
+    private func rememberBehindRouter(at hosts: [String]) {
+        guard let pairedPeerId, hosts.contains(where: upstreamHopHosts.contains) else { return }
+        UserDefaults.standard.set(pairedPeerId, forKey: DefaultsKey.phoneBehindRouter.rawValue)
+    }
+
     func updateLastKnownHost(_ host: String?) {
+        if let host { rememberBehindRouter(at: [host]) }
         // A session over one of the hops behind the router: nothing past it is probed again.
         if let host, upstreamHops.phoneConnected(at: host) {
             upstreamHopHosts = upstreamHops.dialHops
@@ -1044,6 +1051,8 @@ final class LanDiscoveryController: ObservableObject {
 
     private func pushCurrentCandidates() {
         let bonjourList = resolvedByService.values.flatMap { $0 }
+        // Read from the store: at the start of the app nothing else knows the other phones yet.
+        let otherPhones = SessionSecretStore.roster.phones.filter { $0.peerId != pairedPeerId }
         resolvedBonjourCount = bonjourList.count
         let candidates = LanEndpointHelpers.buildCandidates(
             isPaired: pairedPeerId != nil,
@@ -1051,6 +1060,7 @@ final class LanDiscoveryController: ObservableObject {
             reportedEndpoints: reportedEndpoints,
             lastKnownHost: lastKnownHost,
             wifiGatewayHost: wifiGatewayHost,
+            otherPhoneHosts: Set(otherPhones.compactMap(\.lastLanHost)),
             defaultPort: 27777
         )
         // Only addresses on a network this Mac is connected to are dialled (F-19): a stale one (an
@@ -1059,7 +1069,12 @@ final class LanDiscoveryController: ObservableObject {
         let routable = LanEndpointHelpers.dialableCandidates(candidates, subnets: LanHostInspector.localSubnets())
         // The hops behind this Mac's router (opt-in): found on this network now, behind the
         // router the Mac still uses, so they are not remembered off-subnet addresses (F-19).
-        let hops = (pairedPeerId != nil && findPhoneBehindRouter) ? upstreamHopHosts : []
+        let hops = findPhoneBehindRouter ? pairedPeerId.map {
+            LanEndpointHelpers.hopsForPhone(
+                upstreamHopHosts, peerId: $0, ownHosts: [lastKnownHost].compactMap { $0 } + (phoneLan?.hosts ?? []),
+                phoneBehindRouter: UserDefaults.standard.string(forKey: DefaultsKey.phoneBehindRouter.rawValue),
+                otherPhones: !otherPhones.isEmpty)
+        } ?? [] : []
         let withHops = LanEndpointHelpers.appendingUpstreamHops(routable, hops: hops)
         let freshBle = Date().timeIntervalSince(bleEndpointsAt) < Self.bleEndpointsTTL ? bleEndpoints : []
         let dialList = LanEndpointHelpers.appendingBleEndpoints(withHops, ble: pairedPeerId != nil ? freshBle : [])

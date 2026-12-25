@@ -1,12 +1,12 @@
 //! Home: a working dashboard for the linked phone.
 //!
 //! Top to bottom: the connection card (route, latency, encryption, Connect / Disconnect, the
-//! transport mode, the honest reason when the link is down, or pairing actions), three stat
-//! tiles (battery with a session-measured time estimate, storage, notifications), then two
-//! columns: Now Playing (artwork, title / artist, previous / play-pause / next, phone volume when an
-//! adb route exists) and Quick actions on the left; recent notifications, recent handoffs and the
-//! device facts on the right. The columns stack on narrow windows through an `adw::Breakpoint`
-//! (applied outside allocation, so the layout never jumps mid-frame).
+//! transport mode, the honest reason when the link is down, or pairing actions), then Now Playing
+//! ([`crate::ui::now_playing`]) across the top or as a tall card beside the three stat tiles
+//! (battery with a session-measured time estimate, storage, notifications) and the quick actions;
+//! below them two columns with the device facts, recent notifications and recent handoffs. The
+//! columns stack on narrow windows through an `adw::Breakpoint` (applied outside allocation, so the
+//! layout never jumps mid-frame).
 //!
 //! Every control is bound to live state and does what it says: Mirror and Camera reflect their
 //! running sessions, Ring shows ringing, media buttons update at once (optimistically) and settle
@@ -23,14 +23,14 @@ use crate::features::handoff::{Activity, ActivityEntry, Handoff};
 use crate::features::{self, notifications, policy, Features};
 use crate::scrcpy_ui::{self, Scrcpy};
 use crate::session;
-use crate::state::{ago, apply_telemetry, battery_line, state_label, Changes, NextStep, StateData};
+use crate::state::{ago, battery_line, state_label, Changes, NextStep, StateData};
 use crate::ui::alerts::{app_avatar, files_of};
+use crate::ui::now_playing::{self, NowPlaying, Shape};
 use crate::ui::{pairing, Ctx, Section};
 use adw::prelude::*;
 use conduit_adb::Serial;
 use conduit_ffi::{
-    ActiveRoute, ConnState, MediaAction, NotificationItem, StorageInfo, TelemetryUpdate, TransportMode,
-    UsbPhoneState, WirelessStreamKind,
+    ActiveRoute, ConnState, NotificationItem, StorageInfo, TransportMode, UsbPhoneState, WirelessStreamKind,
 };
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::system::SystemToggle;
@@ -197,7 +197,7 @@ pub fn adb_target(ctx: &Ctx, create: bool) -> Option<(Rc<Scrcpy>, Arc<PhoneQuick
     Some((s, q, serial))
 }
 
-const ADB_HINT: &str = "Needs USB, or the wireless adb bridge (start Mirror over Wi-Fi once)";
+pub const ADB_HINT: &str = "Needs USB, or the wireless adb bridge (start Mirror over Wi-Fi once)";
 
 /// The Alerts badge for a design run: the same count the Alerts page shows.
 pub fn demo_unread() -> u32 {
@@ -486,19 +486,6 @@ fn link_button(text: &str) -> gtk::Button {
     b
 }
 
-fn round_button(symbol: &str, a11y: &str, px: i32, classes: &[&str]) -> (gtk::Button, gtk::Widget) {
-    let b = gtk::Button::new();
-    let ic = icon::icon(symbol, px, true);
-    b.set_child(Some(&ic));
-    b.add_css_class("circular");
-    for c in classes {
-        b.add_css_class(c);
-    }
-    b.set_valign(gtk::Align::Center);
-    set_accessible_label(&b, a11y, true);
-    (b, ic)
-}
-
 fn glyph(symbol: &str, px: i32) -> (gtk::Box, gtk::Widget) {
     let tile = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     tile.add_css_class("hm-glyph");
@@ -558,16 +545,6 @@ impl Tile {
 // MARK: View model
 
 #[derive(Debug, Clone, PartialEq)]
-struct MediaView {
-    title: String,
-    artist: String,
-    app: String,
-    playing: bool,
-    can_prev: bool,
-    can_next: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 struct AlertLine {
     package: String,
     app: String,
@@ -613,23 +590,8 @@ struct Home {
     storage_loading: Cell<bool>,
     alerts_value: gtk::Label,
     alerts_caption: gtk::Label,
-    // Media.
-    media_stack: gtk::Stack,
-    media_empty: gtk::Label,
-    art_stack: gtk::Stack,
-    art: gtk::Picture,
-    art_key: Cell<u64>,
-    m_title: gtk::Label,
-    m_artist: gtk::Label,
-    m_app: gtk::Label,
-    prev: gtk::Button,
-    play: gtk::Button,
-    play_icon: gtk::Widget,
-    next: gtk::Button,
-    vol_row: gtk::Box,
-    vol_label: gtk::Label,
-    /// The play state the user asked for, until the phone confirms it (`(playing, at_ms)`).
-    pending_play: Cell<Option<(bool, i64)>>,
+    media: Rc<NowPlaying>,
+    place: Rc<Placement>,
     // Quick actions.
     t_mirror: Tile,
     t_camera: Tile,
@@ -791,77 +753,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     set_accessible_label(&alerts_btn, "Open Alerts", false);
 
     // ---- Now Playing ----
-    let media = card();
-    let (media_head, _) = card_head("Now Playing", None);
-    media.append(&media_head);
-    let media_stack = gtk::Stack::new();
-    media_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    media_stack.set_transition_duration(160);
-    media_stack.set_vhomogeneous(true);
-    media_stack.set_interpolate_size(false);
-    let empty = gtk::Box::new(gtk::Orientation::Horizontal, 14);
-    empty.set_valign(gtk::Align::Center);
-    let (empty_glyph, _) = glyph(sym::MUSIC, 64);
-    empty.append(&empty_glyph);
-    let media_empty = label("", &["dim-label"]);
-    media_empty.set_wrap(true);
-    media_empty.set_hexpand(true);
-    empty.append(&media_empty);
-    let playing = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    let art_stack = gtk::Stack::new();
-    art_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    art_stack.set_transition_duration(200);
-    art_stack.set_size_request(104, 104);
-    art_stack.set_valign(gtk::Align::Center);
-    art_stack.set_hexpand(false);
-    art_stack.set_halign(gtk::Align::Start);
-    let art = gtk::Picture::new();
-    art.set_content_fit(gtk::ContentFit::Cover);
-    art.set_size_request(104, 104);
-    art.add_css_class("hm-art");
-    art.set_overflow(gtk::Overflow::Hidden);
-    let (art_ph, _) = glyph(sym::MUSIC, 104);
-    art_ph.add_css_class("hm-art");
-    art_stack.add_named(&art_ph, Some("none"));
-    art_stack.add_named(&art, Some("art"));
-    playing.append(&art_stack);
-    let mcol = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    mcol.set_hexpand(true);
-    mcol.set_valign(gtk::Align::Center);
-    let m_app = label("", &["hm-meta", "dim-label"]);
-    m_app.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let m_title = label("", &["hm-media-title"]);
-    m_title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let m_artist = label("", &["dim-label"]);
-    m_artist.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    mcol.append(&m_app);
-    mcol.append(&m_title);
-    mcol.append(&m_artist);
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    controls.set_margin_top(10);
-    let (prev, _) = round_button(sym::PREVIOUS, "Previous track", 22, &["flat", "hm-ctl"]);
-    let (play, play_icon) = round_button(sym::PLAY, "Play", 26, &["hm-play"]);
-    let (next, _) = round_button(sym::NEXT, "Next track", 22, &["flat", "hm-ctl"]);
-    controls.append(&prev);
-    controls.append(&play);
-    controls.append(&next);
-    let vol_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    vol_row.set_margin_start(12);
-    let (vol_down, _) = round_button("volume_down", "Phone volume down", 18, &["flat", "hm-ctl-small"]);
-    let vol_label = label("", &["hm-caption", "dim-label", "numeric"]);
-    vol_label.set_width_chars(5);
-    vol_label.set_xalign(0.5);
-    let (vol_up, _) = round_button("volume_up", "Phone volume up", 18, &["flat", "hm-ctl-small"]);
-    vol_row.append(&vol_down);
-    vol_row.append(&vol_label);
-    vol_row.append(&vol_up);
-    vol_row.set_valign(gtk::Align::Center);
-    controls.append(&vol_row);
-    mcol.append(&controls);
-    playing.append(&mcol);
-    media_stack.add_named(&empty, Some("empty"));
-    media_stack.add_named(&playing, Some("playing"));
-    media.append(&media_stack);
+    let media = NowPlaying::new(ctx, &f);
 
     // ---- Quick actions ----
     let actions = card();
@@ -933,11 +825,9 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     // ---- Layout ----
     let left = gtk::Box::new(gtk::Orientation::Vertical, 16);
     left.set_hexpand(true);
-    left.append(&media);
     left.append(&device_card);
     let right = gtk::Box::new(gtk::Orientation::Vertical, 16);
     right.set_hexpand(true);
-    right.append(&alerts_card);
     right.append(&handoff_card);
     let columns = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     columns.set_homogeneous(true);
@@ -952,9 +842,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     body.set_margin_start(28);
     body.set_margin_end(28);
     body.append(&header.root);
-    body.append(&conn);
-    body.append(&stats);
-    body.append(&actions);
+    let place = Placement::new(ctx, &media, [&conn, &stats, &actions, &alerts_card], &right, &grid);
+    body.append(&place.grid);
     body.append(&columns);
     // Lens glass for the cards and stat tiles (one ambient layer: the window's).
     let lens = crate::design::tokens::shape::XL;
@@ -972,6 +861,13 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let bin = adw::BreakpointBin::new();
     bin.set_size_request(360, 320);
     bin.set_child(Some(&scroll));
+    // Changes nothing by itself: `Placement` gives the tiles more room below it.
+    let wide = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        1080.0,
+        adw::LengthUnit::Px,
+    ));
+    bin.add_breakpoint(wide.clone());
     let medium = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
         940.0,
@@ -981,7 +877,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     medium.add_setter(&columns, "homogeneous", Some(&false.to_value()));
     medium.add_setter(&grid, "min-children-per-line", Some(&4u32.to_value()));
     medium.add_setter(&grid, "max-children-per-line", Some(&4u32.to_value()));
-    bin.add_breakpoint(medium);
+    bin.add_breakpoint(medium.clone());
     // Only the last matching breakpoint applies, so each narrower one repeats the wider setters.
     let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
@@ -996,7 +892,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     narrow.add_setter(&body, "margin-end", Some(&16.to_value()));
     narrow.add_setter(&grid, "min-children-per-line", Some(&3u32.to_value()));
     narrow.add_setter(&grid, "max-children-per-line", Some(&3u32.to_value()));
-    bin.add_breakpoint(narrow);
+    bin.add_breakpoint(narrow.clone());
     let tiny = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
         560.0,
@@ -1011,7 +907,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     tiny.add_setter(&body, "margin-end", Some(&12.to_value()));
     tiny.add_setter(&grid, "min-children-per-line", Some(&2u32.to_value()));
     tiny.add_setter(&grid, "max-children-per-line", Some(&2u32.to_value()));
-    bin.add_breakpoint(tiny);
+    bin.add_breakpoint(tiny.clone());
+    place.follow(&bin, [wide, medium, narrow, tiny]);
 
     let home = Rc::new(Home {
         root: bin.upcast_ref::<gtk::Widget>().downgrade(),
@@ -1045,21 +942,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         storage_loading: Cell::new(false),
         alerts_value,
         alerts_caption,
-        media_stack,
-        media_empty,
-        art_stack,
-        art,
-        art_key: Cell::new(0),
-        m_title,
-        m_artist,
-        m_app,
-        prev,
-        play,
-        play_icon,
-        next,
-        vol_row,
-        vol_label,
-        pending_play: Cell::new(None),
+        media,
+        place,
         t_mirror,
         t_camera,
         t_pc,
@@ -1086,7 +970,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         pending: Cell::new(false),
         hooked_scrcpy: Cell::new(false),
     });
-    home.wire(&batt_btn, &store_btn, &alerts_btn, &see_all, &send_btn, &vol_down, &vol_up);
+    home.wire(&batt_btn, &store_btn, &alerts_btn, &see_all, &send_btn);
     {
         let handoff = Rc::clone(&f.handoff);
         clear_handoff.connect_clicked(move |_| handoff.clear_activity());
@@ -1120,8 +1004,6 @@ impl Home {
         alerts_btn: &gtk::Button,
         see_all: &gtk::Button,
         send_btn: &gtk::Button,
-        vol_down: &gtk::Button,
-        vol_up: &gtk::Button,
     ) {
         let ctx = &self.ctx;
         // Connection.
@@ -1177,32 +1059,6 @@ impl Home {
             let ctx = ctx.clone();
             let handoff = Rc::clone(&self.f.handoff);
             send_btn.connect_clicked(move |_| choose_and_send(&ctx, &handoff));
-        }
-
-        // Media.
-        {
-            let weak = Rc::downgrade(self);
-            self.play.connect_clicked(move |_| {
-                if let Some(h) = weak.upgrade() {
-                    h.toggle_play();
-                }
-            });
-        }
-        for (b, action) in [(&self.prev, MediaAction::Prev), (&self.next, MediaAction::Next)] {
-            let weak = Rc::downgrade(self);
-            b.connect_clicked(move |_| {
-                if let Some(h) = weak.upgrade() {
-                    h.media(action);
-                }
-            });
-        }
-        for (b, up) in [(vol_down, false), (vol_up, true)] {
-            let weak = Rc::downgrade(self);
-            b.connect_clicked(move |_| {
-                if let Some(h) = weak.upgrade() {
-                    h.volume(up);
-                }
-            });
         }
 
         // Quick actions.
@@ -1278,6 +1134,13 @@ impl Home {
 
         // Live sources.
         if self.demo {
+            // Where the player stands is a setting, with sample data too.
+            let weak = Rc::downgrade(self);
+            ctx.state.listen(move |_, ch| {
+                if let Some(h) = weak.upgrade().filter(|_| ch.contains(Changes::SETTINGS)) {
+                    h.schedule();
+                }
+            });
             return;
         }
         let weak = Rc::downgrade(self);
@@ -1290,8 +1153,7 @@ impl Home {
                 h.storage_at.set(0);
                 h.dnd.set(None);
                 h.ringer.replace(None);
-                h.vol_label.set_text("");
-                h.pending_play.set(None);
+                h.media.forget();
             }
         });
         let weak = Rc::downgrade(self);
@@ -1303,15 +1165,11 @@ impl Home {
                 h.dnd.set(None);
                 h.ringer.replace(None);
                 if !active {
-                    h.pending_play.set(None);
+                    h.media.forget();
                 }
             }
             if ch.contains(Changes::TELEMETRY) {
                 if let Some(t) = d.telemetry.as_ref().filter(|_| active && !d.telemetry_stale) {
-                    // The phone answered: a pending play state is settled once it matches.
-                    if h.pending_play.get().is_some_and(|(want, _)| want == t.media.is_playing) {
-                        h.pending_play.set(None);
-                    }
                     let b = &t.battery;
                     h.batt_trend.set(Some(BatteryTrend::observe(
                         h.batt_trend.get(),
@@ -1409,98 +1267,6 @@ impl Home {
     }
 
     // MARK: Actions
-
-    fn toggle_play(self: &Rc<Self>) {
-        let playing = self.shown_playing();
-        let want = !playing;
-        self.pending_play.set(Some((want, policy::now_ms())));
-        self.render_media();
-        if self.demo {
-            return;
-        }
-        self.media(if want { MediaAction::Play } else { MediaAction::Pause });
-    }
-
-    /// Whether the play button currently shows "playing" (the pending request wins for 4 s).
-    fn shown_playing(&self) -> bool {
-        if let Some((want, at)) = self.pending_play.get() {
-            if policy::now_ms() - at < 4000 {
-                return want;
-            }
-        }
-        self.ctx.state.with(|d| d.telemetry.as_ref().is_some_and(|t| t.media.is_playing))
-    }
-
-    fn media(self: &Rc<Self>, action: MediaAction) {
-        if self.demo {
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        self.ctx.hub.call(
-            move |c| async move { c.media_control(action).await },
-            move |r| {
-                let Some(h) = weak.upgrade() else { return };
-                match r {
-                    Ok(()) => h.resync_media(matches!(action, MediaAction::Next | MediaAction::Prev)),
-                    Err(e) => {
-                        h.pending_play.set(None);
-                        h.ctx.toast(&format!("Media control didn't reach the phone: {}", error_text(&e)));
-                        h.schedule();
-                    }
-                }
-            },
-        );
-    }
-
-    /// Asks the phone for its media state shortly after a command, in case no push follows
-    /// (some players report late). Artwork is fetched after a track change.
-    fn resync_media(self: &Rc<Self>, artwork: bool) {
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(900), move || {
-            let Some(h) = weak.upgrade() else { return };
-            let weak = Rc::downgrade(&h);
-            h.ctx.hub.call(
-                move |c| async move { c.get_telemetry(artwork).await },
-                move |r| {
-                    let Some(h) = weak.upgrade() else { return };
-                    if let Ok(t) = r {
-                        let media = t.media;
-                        if h.pending_play.get().is_some_and(|(want, _)| want == media.is_playing) {
-                            h.pending_play.set(None);
-                        }
-                        h.ctx.state.update(Changes::TELEMETRY, move |d| {
-                            apply_telemetry(&mut d.telemetry, &mut d.telemetry_stale, TelemetryUpdate::Media { media });
-                        });
-                    }
-                },
-            );
-        });
-    }
-
-    fn volume(self: &Rc<Self>, up: bool) {
-        let Some((_, q, serial)) = adb_target(&self.ctx, true) else {
-            self.ctx.toast(ADB_HINT);
-            return;
-        };
-        let weak = Rc::downgrade(self);
-        self.ctx.hub.spawn(
-            async move {
-                q.volume(&serial, up).await?;
-                q.media_volume(&serial).await
-            },
-            move |r| {
-                let Some(h) = weak.upgrade() else { return };
-                match r {
-                    Ok(Some(v)) => h.vol_label.set_text(&format!("{}/{}", v.level, v.max)),
-                    Ok(None) => {}
-                    Err(e) => h.ctx.toast(&format!(
-                        "Volume didn't reach the phone: {}",
-                        crate::scrcpy_ui::tasks::error_text(&e)
-                    )),
-                }
-            },
-        );
-    }
 
     fn screenshot(self: &Rc<Self>) {
         let Some((_, q, serial)) = adb_target(&self.ctx, true) else {
@@ -2001,98 +1767,8 @@ impl Home {
     }
 
     fn render_media(&self) {
-        let live = self.live();
-        let view = if self.demo {
-            Some(MediaView {
-                title: "Night Drive".into(),
-                artist: "Sample Artist".into(),
-                app: "Playing on Music · sample".into(),
-                playing: true,
-                can_prev: true,
-                can_next: true,
-            })
-        } else {
-            let (alerting, quiet) = self.alert_items();
-            let all: Vec<NotificationItem> = alerting.into_iter().chain(quiet).collect();
-            self.ctx.state.with(|d| {
-                let t = d.telemetry.as_ref().filter(|_| d.is_active())?;
-                let m = &t.media;
-                (m.available && !m.title.trim().is_empty()).then(|| MediaView {
-                    title: m.title.clone(),
-                    artist: match (m.artist.trim().is_empty(), m.album.trim().is_empty()) {
-                        (false, false) => format!("{} — {}", m.artist, m.album),
-                        (false, true) => m.artist.clone(),
-                        (true, false) => m.album.clone(),
-                        (true, true) => String::new(),
-                    },
-                    app: format!("Playing on {}", media_app_name(&m.package, &all)),
-                    playing: m.is_playing,
-                    can_prev: m.can_prev,
-                    can_next: m.can_next,
-                })
-            })
-        };
-        match view {
-            Some(v) => {
-                if self.m_title.text() != v.title {
-                    self.m_title.set_text(&v.title);
-                }
-                self.m_title.set_tooltip_text(Some(&v.title));
-                self.m_artist.set_text(&v.artist);
-                self.m_artist.set_visible(!v.artist.is_empty());
-                let playing = if self.demo { v.playing } else { self.shown_playing() };
-                let app = if playing { v.app.clone() } else { v.app.replacen("Playing on", "Paused on", 1) };
-                self.m_app.set_text(&app);
-                icon::set_symbol(&self.play_icon, if playing { sym::PAUSE } else { sym::PLAY });
-                set_accessible_label(&self.play, if playing { "Pause" } else { "Play" }, true);
-                self.prev.set_sensitive(v.can_prev);
-                self.next.set_sensitive(v.can_next);
-                self.vol_row.set_visible(!self.demo && adb_available(&self.ctx));
-                self.show_artwork();
-                if self.media_stack.visible_child_name().as_deref() != Some("playing") {
-                    self.media_stack.set_visible_child_name("playing");
-                }
-            }
-            None => {
-                self.media_empty.set_text(if live {
-                    "Nothing playing on the phone. Start music or a podcast there and the controls appear here."
-                } else {
-                    "Connect your phone to see and control what it plays."
-                });
-                if self.media_stack.visible_child_name().as_deref() != Some("empty") {
-                    self.media_stack.set_visible_child_name("empty");
-                }
-            }
-        }
-    }
-
-    fn show_artwork(&self) {
-        if self.demo {
-            self.art_stack.set_visible_child_name("none");
-            return;
-        }
-        let jpeg = self.ctx.state.with(|d| d.telemetry.as_ref().and_then(|t| t.media.artwork_jpeg.clone()));
-        match jpeg {
-            Some(jpeg) => {
-                let k = art_fingerprint(&jpeg);
-                if k != self.art_key.get() {
-                    self.art_key.set(k);
-                    match gdk::Texture::from_bytes(&glib::Bytes::from_owned(jpeg)) {
-                        Ok(t) => {
-                            self.art.set_paintable(Some(&t));
-                            self.art_stack.set_visible_child_name("art");
-                        }
-                        Err(_) => self.art_stack.set_visible_child_name("none"),
-                    }
-                }
-            }
-            None => {
-                if self.art_key.replace(0) != 0 {
-                    self.art_stack.set_visible_child_name("none");
-                    self.art.set_paintable(gdk::Paintable::NONE);
-                }
-            }
-        }
+        self.media.render();
+        self.place.arrange();
     }
 
     fn render_actions(&self) {
@@ -2592,14 +2268,159 @@ fn add_send_drop(widget: &impl IsA<gtk::Widget>, handoff: &Rc<Handoff>) {
     widget.add_controller(target);
 }
 
-/// A cheap fingerprint of artwork bytes so an unchanged image is not decoded again.
-fn art_fingerprint(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ bytes.len() as u64;
-    for b in bytes.iter().take(4096) {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+/// How the upper cards stand, for the chosen player style and one of the window's width steps
+/// (0: wider than every breakpoint, 4: the narrowest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Arrangement {
+    /// The player beside the stat tiles and quick actions instead of above them.
+    side: bool,
+    shape: Shape,
+    /// Quick actions in a row; None: the breakpoint has set it.
+    tiles: Option<u32>,
+}
+
+impl Arrangement {
+    /// Beside the tiles only while something plays: an empty tall card would waste half the page.
+    fn new(style: now_playing::Style, step: usize, has_media: bool) -> Arrangement {
+        let side = style == now_playing::Style::Side && has_media && step <= 1;
+        Arrangement {
+            side,
+            shape: Shape { tall: side || step >= 3, roomy: !side && step <= 1 },
+            tiles: match (step, side) {
+                (0 | 1, false) => Some(6),
+                (0, true) => Some(4),
+                (1, true) => Some(3),
+                _ => None,
+            },
+        }
     }
-    h | 1
+}
+
+/// Puts the upper cards in their places: one under the other, or a tall player beside the others, high enough
+/// up that its buttons are in view without scrolling.
+struct Placement {
+    ctx: Ctx,
+    media: Rc<NowPlaying>,
+    grid: gtk::Grid,
+    /// Now Playing, and the notifications under it while it stands at the side.
+    player: gtk::Box,
+    /// Each card in a box of its own, which `glassify` needs.
+    conn: gtk::Box,
+    stats: gtk::Box,
+    actions: gtk::Box,
+    alerts: gtk::Box,
+    /// Where the notifications are otherwise, as the first card.
+    column: gtk::Box,
+    tiles: gtk::FlowBox,
+    /// The page and its width steps, widest first.
+    steps: RefCell<Option<(glib::WeakRef<adw::BreakpointBin>, [adw::Breakpoint; 4])>>,
+    shown: Cell<Option<Arrangement>>,
+}
+
+impl Placement {
+    fn new(ctx: &Ctx, media: &Rc<NowPlaying>, cards: [&gtk::Box; 4], column: &gtk::Box, tiles: &gtk::FlowBox) -> Rc<Placement> {
+        let [conn, stats, actions, alerts] = cards;
+        let hold = |w: &gtk::Box| {
+            let b = gtk::Box::new(gtk::Orientation::Vertical, 16);
+            b.set_hexpand(true);
+            b.append(w);
+            b
+        };
+        // Beside a tall column the last card takes the height that is left.
+        actions.set_vexpand(true);
+        let grid = gtk::Grid::new();
+        grid.set_row_spacing(16);
+        grid.set_column_spacing(16);
+        grid.set_vexpand(false);
+        let p = Rc::new(Placement {
+            ctx: ctx.clone(),
+            media: Rc::clone(media),
+            grid,
+            player: hold(&media.root),
+            conn: hold(conn),
+            stats: hold(stats),
+            actions: hold(actions),
+            alerts: hold(alerts),
+            column: column.clone(),
+            tiles: tiles.clone(),
+            steps: RefCell::default(),
+            shown: Cell::new(None),
+        });
+        p.grid.attach(&p.conn, 0, 0, 2, 1);
+        p.grid.attach(&p.player, 0, 1, 2, 1);
+        p.grid.attach(&p.stats, 0, 2, 2, 1);
+        p.grid.attach(&p.actions, 0, 3, 2, 1);
+        p.column.prepend(&p.alerts);
+        p
+    }
+
+    /// Follows the page's width, after the layout pass that noticed the change.
+    fn follow(self: &Rc<Self>, bin: &adw::BreakpointBin, steps: [adw::Breakpoint; 4]) {
+        self.steps.replace(Some((bin.downgrade(), steps)));
+        let weak = Rc::downgrade(self);
+        bin.connect_current_breakpoint_notify(move |_| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(p) = weak.upgrade() {
+                    p.arrange();
+                }
+            });
+        });
+    }
+
+    /// Asked each time: a stale one would undo what the breakpoint has just set.
+    fn step(&self) -> usize {
+        let steps = self.steps.borrow();
+        let Some((bin, steps)) = &*steps else { return 0 };
+        let now = bin.upgrade().and_then(|b| b.current_breakpoint());
+        steps.iter().position(|b| Some(b) == now.as_ref()).map_or(0, |i| i + 1)
+    }
+
+    fn arrange(&self) {
+        let a = Arrangement::new(now_playing::Style::get(&self.ctx), self.step(), self.media.has_media());
+        // A breakpoint changes the tiles on its own, so the same arrangement is set again.
+        if let Some(n) = a.tiles {
+            self.tiles.set_min_children_per_line(n);
+            self.tiles.set_max_children_per_line(n);
+        }
+        if self.shown.replace(Some(a)) == Some(a) {
+            return;
+        }
+        self.media.set_shape(a.shape);
+        let home = if a.side { &self.player } else { &self.column };
+        if self.alerts.parent().as_ref() != Some(home.upcast_ref()) {
+            if let Some(b) = self.alerts.parent().and_downcast::<gtk::Box>() {
+                b.remove(&self.alerts);
+            }
+            if a.side {
+                home.append(&self.alerts);
+            } else {
+                home.prepend(&self.alerts);
+            }
+        }
+        self.player.set_hexpand(!a.side);
+        self.player.set_size_request(if a.side { 380 } else { -1 }, -1);
+        let Some(layout) = self.grid.layout_manager() else { return };
+        let put = |w: &gtk::Box, column: i32, row: i32, columns: i32, rows: i32| {
+            if let Ok(c) = layout.layout_child(w).downcast::<gtk::GridLayoutChild>() {
+                c.set_column(column);
+                c.set_row(row);
+                c.set_column_span(columns);
+                c.set_row_span(rows);
+            }
+        };
+        if a.side {
+            put(&self.conn, 0, 0, 1, 1);
+            put(&self.stats, 0, 1, 1, 1);
+            put(&self.actions, 0, 2, 1, 1);
+            put(&self.player, 1, 0, 1, 3);
+        } else {
+            put(&self.conn, 0, 0, 2, 1);
+            put(&self.player, 0, 1, 2, 1);
+            put(&self.stats, 0, 2, 2, 1);
+            put(&self.actions, 0, 3, 2, 1);
+        }
+    }
 }
 
 /// Page-local styles. Colours are libadwaita's named colours, so they follow the theme. No
@@ -2658,17 +2479,6 @@ levelbar.hm-bar block.hm-mid { background-color: @warning_color; }
 levelbar.hm-bar block.hm-full { background-color: @success_color; }
 levelbar.hm-bar block.hm-st { background-color: @cg_lens_accent; }
 levelbar.hm-bar block.empty { background-color: transparent; }
-.hm-art { border-radius: 14px; }
-.hm-media-title { font-size: 17px; font-weight: 700; }
-button.hm-play {
-  min-width: 48px; min-height: 48px; padding: 0;
-  background-color: @cg_lens_accent; color: @cg_on_accent; box-shadow: inset 0 1px alpha(white, 0.55);
-  transition: background-color 150ms ease-out;
-}
-button.hm-play:hover { background-color: mix(@accent_bg_color, white, 0.1); }
-button.hm-play:active { background-color: mix(@accent_bg_color, black, 0.1); }
-button.hm-ctl { min-width: 40px; min-height: 40px; padding: 0; }
-button.hm-ctl-small { min-width: 32px; min-height: 32px; padding: 0; }
 button.hm-tile {
   border-radius: 16px; padding: 12px 14px;
   background-color: @cg_card_inner; background-image: none; border: none;
@@ -2838,6 +2648,24 @@ mod tests {
     }
 
     #[test]
+    fn the_player_stands_beside_the_tiles_only_with_room_and_music() {
+        use now_playing::Style::{Across, Side};
+        for step in 0..=4 {
+            assert!(!Arrangement::new(Across, step, true).side);
+            assert!(!Arrangement::new(Side, step, false).side);
+            assert_eq!(Arrangement::new(Side, step, true).side, step <= 1, "{step}");
+            // A phone-wide page uses the tall form on top.
+            assert_eq!(Arrangement::new(Across, step, true).shape.tall, step >= 3, "{step}");
+        }
+        assert_eq!(Arrangement::new(Side, 0, true).tiles, Some(4));
+        assert_eq!(Arrangement::new(Side, 1, true).tiles, Some(3));
+        // Silence puts the row of six back; narrower pages have their own count.
+        assert_eq!(Arrangement::new(Side, 1, false).tiles, Some(6));
+        assert_eq!(Arrangement::new(Side, 2, true).tiles, None);
+        assert!(Arrangement::new(Across, 1, true).shape.roomy && !Arrangement::new(Across, 2, true).shape.roomy);
+    }
+
+    #[test]
     fn media_app_names() {
         assert_eq!(media_app_name("com.spotify.music", &[]), "Spotify");
         assert_eq!(media_app_name("com.google.android.youtube", &[]), "Youtube");
@@ -2971,11 +2799,5 @@ mod tests {
     #[test]
     fn local_css_has_balanced_braces() {
         assert_eq!(CSS.matches('{').count(), CSS.matches('}').count());
-    }
-
-    #[test]
-    fn fingerprint_differs_and_is_nonzero() {
-        assert_ne!(art_fingerprint(&[1, 2, 3]), art_fingerprint(&[1, 2, 4]));
-        assert_ne!(art_fingerprint(&[]), 0);
     }
 }

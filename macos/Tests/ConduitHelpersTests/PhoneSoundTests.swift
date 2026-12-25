@@ -135,6 +135,28 @@ import Testing
     }
 }
 
+@Suite struct SessionStartsTests {
+    /// Closing the mirror while its sound is still starting: "stopped" is told, the sound asks to stop the
+    /// starting stream, which told again, and so on until the app ran out of stack (2026-12-25).
+    @Test func aStartIsCalledOffOnce() {
+        var starts = ["sound": false]
+        let told = [starts.callOff("sound"), starts.callOff("sound"), starts.callOff("screen")]
+        #expect(told == [true, false, false])
+        #expect(starts == ["sound": true])
+    }
+
+    @Test func callingOffFromTheChangeItCausesEnds() {
+        var starts = ["sound": false]
+        var told = 0
+        func changed() {
+            told += 1
+            if told < 100, starts.callOff("sound") { changed() }
+        }
+        changed()
+        #expect(told == 2)
+    }
+}
+
 @Suite struct PlayerQuirkTests {
     // SimpMusic 2.9.0 hands the click to its inner player, which then loops the song while the app still says "off".
     @Test func simpMusicDoesNotFollowRepeatFromOutside() {

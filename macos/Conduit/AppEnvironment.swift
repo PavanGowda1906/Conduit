@@ -32,6 +32,8 @@ final class AppEnvironment: ObservableObject {
     let fileBrowser: FileBrowserStore
     /// The phone's flashlight while no camera preview holds the lens (Mirror tab Torch tile).
     let flashlight: PhoneFlashlightController
+    /// The phone controls this Mac (Settings, off by default).
+    let remotePc: RemotePcController
     /// Not forwarded into `objectWillChange`: the output button observes it.
     let phoneSound: PhoneSoundController
     let theme: PixelThemeStore
@@ -47,6 +49,7 @@ final class AppEnvironment: ObservableObject {
 
     private var fileBrowserCancellable: AnyCancellable?
     private var flashlightCancellable: AnyCancellable?
+    private var remotePcCancellable: AnyCancellable?
     private var themeCancellable: AnyCancellable?
     private var themeSourceCancellable: AnyCancellable?
     private var themeSeedCancellable: AnyCancellable?
@@ -76,6 +79,7 @@ final class AppEnvironment: ObservableObject {
          appCatalog: AppCatalogStore,
          fileBrowser: FileBrowserStore,
          flashlight: PhoneFlashlightController,
+         remotePc: RemotePcController,
          phoneSound: PhoneSoundController,
          theme: PixelThemeStore,
          activity: ActivityStore,
@@ -99,6 +103,7 @@ final class AppEnvironment: ObservableObject {
         self.appCatalog = appCatalog
         self.fileBrowser = fileBrowser
         self.flashlight = flashlight
+        self.remotePc = remotePc
         self.phoneSound = phoneSound
         self.theme = theme
         self.activity = activity
@@ -108,6 +113,9 @@ final class AppEnvironment: ObservableObject {
             self?.objectWillChange.send()
         }
         flashlightCancellable = flashlight.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        remotePcCancellable = remotePc.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         themeCancellable = theme.objectWillChange.sink { [weak self] _ in

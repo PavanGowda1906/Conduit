@@ -167,6 +167,9 @@ pub fn pick_target(usb: Option<Serial>, bridge: Option<Serial>) -> Option<Serial
     usb.or(bridge.filter(Serial::is_bridge))
 }
 
+const NO_SCRCPY: &str =
+    "scrcpy is not installed. Arch: pacman -S scrcpy; Fedora: see Conduit's Linux README; Ubuntu: apt install scrcpy.";
+
 pub struct Scrcpy {
     pub ctx: Ctx,
     me: Weak<Scrcpy>,
@@ -338,10 +341,19 @@ impl Scrcpy {
         pick_target(self.ctx.phone_serial(), self.wireless.bridge_serial())
     }
 
-    /// Why no session can start right now, for the UI; `None` when one can.
-    pub fn blocker(&self) -> Option<String> {
+    /// Why no window of scrcpy's own (App windows, the camera) can start right now, for the UI.
+    pub fn scrcpy_blocker(&self) -> Option<String> {
         if self.ctx.scrcpy_program().is_none() {
-            return Some("scrcpy is not installed. Arch: pacman -S scrcpy; Fedora: dnf install scrcpy (COPR); Ubuntu: apt install scrcpy.".into());
+            return Some(NO_SCRCPY.into());
+        }
+        self.blocker()
+    }
+
+    /// Why no session can start right now, for the UI; `None` when one can. The mirror and PC Mode do
+    /// without an installed scrcpy.
+    pub fn blocker(&self) -> Option<String> {
+        if self.ctx.scrcpy_program().is_none() && !conduit_mirror::ServerInstall::has_own() {
+            return Some(NO_SCRCPY.into());
         }
         if self.ctx.adb().is_none() {
             return Some("adb is not installed (android-tools on Arch and Fedora, adb on Ubuntu).".into());
@@ -549,7 +561,7 @@ impl Scrcpy {
         crate::wireless_video::RouteInputs {
             tunnel_active,
             built_in: crate::wireless_video::BUILT_IN,
-            scrcpy_blocker: self.blocker(),
+            scrcpy_blocker: self.scrcpy_blocker(),
             camera_prefer_scrcpy: prefs::camera_prefers_scrcpy(&st.extra),
         }
     }
@@ -594,7 +606,7 @@ impl Scrcpy {
 
     /// The mirror in scrcpy's own window.
     pub fn start_mirror(&self) {
-        if let Some(why) = self.blocker() {
+        if let Some(why) = self.scrcpy_blocker() {
             self.ctx.toast(&why);
             return;
         }

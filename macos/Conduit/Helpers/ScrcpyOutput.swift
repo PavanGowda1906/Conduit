@@ -40,11 +40,18 @@ public enum ScrcpyLog {
         line.contains("Could not open icon image") || (line.contains("Could not load") && line.hasSuffix("icon"))
     }
 
+    private static let soundNeedsUnlocking = "audio capture must be started in the foreground"
+    public static let lockedPhoneKeepsSound = "Android 11 gives out its sound only while the phone is unlocked. Unlock it, then choose this Mac again."
+
     /// Last `ERROR` line if any, otherwise the last non-empty line; icon noise ignored; <= 200 chars.
     public static func summary(of text: String) -> String? {
         let lines = text.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !isNoise($0) }
-        return (lines.last { $0.hasPrefix("ERROR") } ?? lines.last).map { String($0.prefix(200)) }
+        guard let line = lines.last(where: { $0.hasPrefix("ERROR") }) ?? lines.last else { return nil }
+        // A window goes on without the sound and may end much later, for a reason of its own.
+        let isAboutSound = line.contains("Demuxer error") || line.contains(soundNeedsUnlocking)
+        if isAboutSound, text.contains(soundNeedsUnlocking) { return lockedPhoneKeepsSound }
+        return String(line.prefix(200))
     }
 }

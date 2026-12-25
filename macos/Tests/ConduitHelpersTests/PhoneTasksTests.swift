@@ -4,9 +4,9 @@ import Testing
 
 /// Real Android 16 / OriginOS 6 output captured on the V2437 (scripts/probes/results).
 enum Fixture {
-    static func text(_ name: String) throws -> String {
+    static func text(_ name: String, from phone: String = "V2437-OriginOS6") throws -> String {
         let base = try #require(Bundle.module.resourceURL)
-        let url = base.appendingPathComponent("Fixtures/V2437-OriginOS6/\(name)")
+        let url = base.appendingPathComponent("Fixtures/\(phone)/\(name)")
         return try String(contentsOf: url, encoding: .utf8)
     }
 }
@@ -104,6 +104,19 @@ enum Fixture {
         #expect(tasks.map(\.taskId) == [44])
         #expect(PcModeTasks.windows(in: tasks, display: 5).map(\.package) == ["com.android.settings"])
         #expect(PhoneShellCommand.taskSnapshot[0].contains("^(RootTask|Stack) "))
+    }
+
+    /// PC Mode on a Galaxy J6 (ArrowOS 11) with two windows side by side. The Linux app reads the same file.
+    @Test func android11DesktopWithTwoWindows() throws {
+        let tasks = try PhoneTaskSnapshot.parseChecked(try Fixture.text("pcmode-tasks.txt", from: "Android11"))
+        let windows = PcModeTasks.windows(in: tasks, display: 6)
+        #expect(windows.map(\.taskId) == [252, 251])
+        #expect(windows.map(\.package) == ["com.android.deskclock", "com.android.settings"])
+        #expect(windows.map(\.bounds.width) == [1146, 765])
+        #expect(windows.allSatisfy { $0.windowingMode == .freeform && $0.rootActivityType == .standard })
+        // The empty halves of Android 11's split screen are no windows, and neither is the home screen.
+        #expect(PcModeTasks.windows(in: tasks, display: 0).allSatisfy { $0.package == "com.conduit.companion" })
+        #expect(tasks.first { $0.taskId == 249 }?.rootActivityType == .home)
     }
 
     @Test func malformedLinesAreSkipped() {
@@ -209,6 +222,16 @@ enum Fixture {
         #expect(ScrcpyLog.summary(of: text) == "INFO: Renderer: metal")
         #expect(ScrcpyLog.summary(of: text + "\nERROR: Device disconnected\nINFO: bye") == "ERROR: Device disconnected")
         #expect(ScrcpyLog.summary(of: "ERROR: Could not load icon\n") == nil)
+        // Its last line alone ("Demuxer error") helps nobody. The lines come in any order.
+        let locked = """
+        ERROR: Demuxer error
+        [server] ERROR: On Android 11, audio capture must be started in the foreground, make sure that the device is unlocked when starting scrcpy.
+        """
+        #expect(ScrcpyLog.summary(of: locked) == ScrcpyLog.lockedPhoneKeepsSound)
+        // A mirror goes on without the sound; when it ends later, that has its own reason.
+        #expect(ScrcpyLog.summary(of: locked + "\nERROR: Device disconnected") == "ERROR: Device disconnected")
+        let window = "[server] ERROR: On Android 11, audio capture must be started in the foreground, make sure…\nWARN: Device disconnected"
+        #expect(ScrcpyLog.summary(of: window) == "WARN: Device disconnected")
         // Unplugged (or the phone-side server killed): the "disconnected" icon fails to load too.
         let unplugged = text + """
 

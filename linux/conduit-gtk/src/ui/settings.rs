@@ -77,6 +77,7 @@ pub const INDEX: &[Entry] = &[
     entry("Alerts and clipboard", "auto_copy_screenshots", "Auto-copy screenshots", "clipboard picture image"),
     entry("This computer", "remote", "Control this computer from the phone", "remote touchpad keyboard mouse input allow"),
     entry("Appearance", "appearance", "Theme and glass", "dark light colour color accent wallpaper transparency blur opacity terminal"),
+    entry("Appearance", "home_player", "Now Playing on Home", "music player media tall side top artwork"),
     entry("Appearance", "font", "Interface font", "typeface text inter"),
     entry("Shortcuts", "keyboard", "Keyboard shortcuts", "keys bindings hotkey global hyprland"),
     entry("Mirror and camera", "mirror_quality", "Mirror quality", "preset resolution sharp data saver balanced"),
@@ -874,7 +875,7 @@ pub fn capabilities(c: &Capabilities) -> Vec<Capability> {
             ok: c.scrcpy.is_some(),
             detail: match &c.scrcpy {
                 Some(v) => format!("Version {v}"),
-                None => "Not found: install scrcpy for Mirror, App windows, Camera and PC Mode.".to_owned(),
+                None => "Not found: install scrcpy for App windows and the camera.".to_owned(),
             },
         },
         Capability {
@@ -2562,7 +2563,7 @@ pub(crate) fn tool_fields(ctx: &Ctx, fields: &gtk::Box) {
         });
         scrcpy_in_use.set_text(&match scrcpy {
             Some(p) => format!("In use: {p}"),
-            None => "Not found. Install scrcpy.".to_owned(),
+            None => "Not found. App windows and the camera need it.".to_owned(),
         });
     });
 }
@@ -2987,6 +2988,19 @@ pub(crate) struct ChoiceRow {
     pub row: SettingRow,
     dropdown: gtk::DropDown,
     syncing: Rc<Cell<bool>>,
+}
+
+/// How Home shows Now Playing.
+pub(crate) fn home_player_row(ctx: &Ctx) -> SettingRow {
+    use crate::ui::now_playing::Style;
+    let r = choice_row("home_player", sym::MUSIC, "Now Playing on Home", "The tall card needs a wide window.", &Style::ALL.map(Style::title));
+    r.set(Style::ALL.iter().position(|s| *s == Style::get(ctx)).unwrap_or(0));
+    r.on_change(ctx, |ctx, i| {
+        if let Some(s) = Style::ALL.get(i) {
+            s.set(ctx);
+        }
+    });
+    r.row
 }
 
 pub(crate) fn choice_row(id: &str, symbol: &str, title: &str, subtitle: &str, choices: &[&str]) -> ChoiceRow {

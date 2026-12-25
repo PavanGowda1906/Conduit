@@ -226,9 +226,10 @@ final class ScrcpySessionManager {
     private var launchingOverBridge: Set<ScrcpySessionKey> = []
     private var launchingWithSound: Set<ScrcpySessionKey> = []
     private var launchingBesideStream: Set<ScrcpySessionKey> = []
-    /// Starts less than a second apart failed 3 times in 6, one or both of them; none did with 2 s between.
-    /// Likely because each copies its server to the same file on the phone, which is removed up to 1.4 s later.
-    private var spacing = LaunchSpacing(gap: 2)
+    /// A client from elsewhere copies its server to the same file on the phone for every session, and removes it
+    /// up to 1.4 s later: two that start together fail 3 times in 6. Ours has a file for each.
+    private var sweeping: Task<Void, Never>?
+    private lazy var spacing = LaunchSpacing(gap: scrcpyExecutable?.hasServerFilePerSession == true ? 0 : 2)
     /// The phone's sound has, or is about to get, a stream of its own: windows then open without it.
     var soundHasItsOwnStream: () -> Bool = { false }
     /// Called once per launch when scrcpy reports its virtual display (`--new-display` sessions).
@@ -243,6 +244,8 @@ final class ScrcpySessionManager {
         var supportsScreenPower: Bool = false
         /// True when it also has `scrcpy-double-click.patch`, checked the same way.
         var reportsDoubleClick: Bool = false
+        /// True when it also has `scrcpy-session-server.patch`.
+        var hasServerFilePerSession: Bool = false
     }
 
     private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
@@ -259,9 +262,11 @@ final class ScrcpySessionManager {
         if let bundled = Bundle.main.url(forResource: "scrcpy-conduit", withExtension: nil),
            FileManager.default.isExecutableFile(atPath: bundled.path) {
             let binary = try? Data(contentsOf: bundled, options: .mappedIfSafe)
+            func has(_ text: String) -> Bool { binary?.range(of: Data(text.utf8)) != nil }
             return ScrcpyExecutable(path: bundled.path, supportsRuntimeRotation: true,
-                                    supportsScreenPower: binary?.range(of: Data("Screen power request ignored".utf8)) != nil,
-                                    reportsDoubleClick: binary?.range(of: Data(ScrcpyNotice.doubleClickMarker.utf8)) != nil)
+                                    supportsScreenPower: has("Screen power request ignored"),
+                                    reportsDoubleClick: has(ScrcpyNotice.doubleClickMarker),
+                                    hasServerFilePerSession: has("/data/local/tmp/conduit-scrcpy-"))
         }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
@@ -465,6 +470,7 @@ final class ScrcpySessionManager {
                         case .panel(let on): self.onPanelReport?(key, on)
                         case .doubleClick: self.onDoubleClick?(key)
                         case .encoderFailed: self.encoderFailed(key, p)
+                        case .encoderMissing: if s.usesSoftwareEncoder { Self.forgetSoftwareEncoder() }
                         }
                     }
                 }
@@ -478,6 +484,7 @@ final class ScrcpySessionManager {
             onChange?()
             throw error
         }
+        sweepLeftovers(serial: config.serial)
         let cancelled = launching.removeValue(forKey: key) ?? false
         let recording = config.recordPath != nil
         sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge,
@@ -511,11 +518,26 @@ final class ScrcpySessionManager {
         onChange?()
     }
 
+    /// Some seconds after a start, so that it never takes time from one.
+    private func sweepLeftovers(serial: String?) {
+        guard let adbPath, let serial, ScrcpyCommandBuilder.isValidSerial(serial) else { return }
+        sweeping?.cancel()
+        sweeping = Task.detached(priority: .background) {
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            _ = await ProcessRunner.run(adbPath, ["-s", serial, "shell", LeftoverServerFiles.sweep], options: .init(timeout: 10))
+        }
+    }
+
     // MARK: A phone whose video chip does not work
 
     private static var encoderMemory: SoftwareEncoderMemory {
         get { SoftwareEncoderMemory(data: UserDefaults.standard.data(forKey: DefaultsKey.mirrorSoftwareEncoder.rawValue)) }
         set { UserDefaults.standard.set(newValue.data, forKey: DefaultsKey.mirrorSoftwareEncoder.rawValue) }
+    }
+
+    private static func forgetSoftwareEncoder() {
+        if let phone = SessionSecretStore.roster.inUse?.peerId { encoderMemory.forget(phone) }
     }
 
     private func encoderFailed(_ key: ScrcpySessionKey, _ proc: ScrcpyProcess) {
@@ -577,8 +599,7 @@ final class ScrcpySessionManager {
     func stop(_ key: ScrcpySessionKey) {
         displayHandlers[key] = nil
         if launching[key] != nil {
-            launching[key] = true
-            onChange?()
+            if launching.callOff(key) { onChange?() }
             return
         }
         guard var s = sessions[key], !s.stopping else { return }
@@ -599,7 +620,7 @@ final class ScrcpySessionManager {
     func stopAndWait(sessionKey key: ScrcpySessionKey, timeout: Duration = .seconds(2)) async -> StopOutcome {
         displayHandlers[key] = nil
         if launching[key] != nil {
-            launching[key] = true
+            _ = launching.callOff(key)
             // Let the in-flight spawn register its process, then wait for that one.
             for _ in 0..<40 where launching[key] != nil {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -674,10 +695,9 @@ final class ScrcpySessionManager {
         let status = proc.exit.exitStatus ?? -1
         let summary = proc.stderrTail.summary
         if status != 0 {
-            // A session that never got going may name an encoder a system update took away.
-            if s.usesSoftwareEncoder, ProcessInfo.processInfo.systemUptime - s.startedAt < SoftwareEncoder.startWindow,
-               let phone = SessionSecretStore.roster.inUse?.peerId {
-                Self.encoderMemory.forget(phone)
+            if s.usesSoftwareEncoder, s.encoderFailures > 0,
+               ProcessInfo.processInfo.systemUptime - s.startedAt < SoftwareEncoder.startWindow {
+                Self.forgetSoftwareEncoder()
             }
             Self.log.notice("a session ended by itself: status \(status, privacy: .public), encoder failures \(s.encoderFailures, privacy: .public)")
             if Self.reportsGlobally(key) { lastError = summary ?? "scrcpy exited with status \(status)" }

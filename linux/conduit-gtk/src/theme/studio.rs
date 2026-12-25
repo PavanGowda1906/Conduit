@@ -191,6 +191,7 @@ pub fn panel_widget(ctx: &Ctx, store: &Rc<ThemeStore>) -> (gtk::Widget, gtk::Box
     mine.set_trailing(&open);
     mine.append_trailing(&reload);
     rows.append(&mine.row);
+    rows.append(&crate::ui::settings::home_player_row(ctx).row);
     themes.append(&rows);
 
     // Two columns side by side; the Settings page flips `columns` to vertical when narrow.

@@ -27,6 +27,7 @@ struct SettingsView: View {
                     headerBar
                     pairingSection
                     phoneSetupSection
+                    remotePcSection
                     wirelessScrcpySection
                     ThemeStudioCard()
                     permissionsSection
@@ -309,6 +310,7 @@ struct SettingsView: View {
             }
         }
         .onAppear { phoneSetup.refresh() }
+        .onChange(of: AdbTarget.shared.streamingSerial) { _ in phoneSetup.refresh() }
     }
 
     private func phoneSetupDetail(_ s: PhoneSetupController) -> String {
@@ -317,6 +319,63 @@ struct SettingsView: View {
         }
         if s.missing.isEmpty { return "Everything Conduit needs is allowed. Nothing to do in the phone's settings." }
         return "No digging through the phone's settings: Conduit can allow these for you, then checks each one."
+    }
+
+    // MARK: - Remote PC
+
+    /// The phone as this Mac's touchpad and keyboard. Off until the user allows the phone in use.
+    @ViewBuilder
+    private var remotePcSection: some View {
+        let r = env.remotePc
+        let on = r.isAllowed
+        VStack(alignment: .leading, spacing: 10) {
+            Text("CONTROL THIS MAC")
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
+
+            PixelSegmentedGroup {
+                preferenceRow(
+                    "Allow this phone to control this Mac",
+                    subtitle: "Touchpad, keyboard, media keys and a view of this screen on the phone, under Control PC in its Conduit app",
+                    icon: "touch_app",
+                    position: on ? .first : .single,
+                    isOn: Binding(get: { on }, set: { r.setAllowed($0) })
+                )
+                .disabled(env.pairing.pairedPeerId == nil)
+                if on {
+                    macPermissionRow("Pointer and keyboard", granted: r.canControl, icon: "keyboard", position: .middle,
+                                     missing: "macOS asks once: switch Conduit on under Accessibility") { r.requestControl() }
+                    macPermissionRow("This Mac's screen", granted: r.canShow, icon: "screen_share", position: .last,
+                                     missing: r.askedToShow
+                                         ? "Switched on already? Quit Conduit and open it again"
+                                         : "macOS asks once: switch Conduit on under Screen Recording") { r.requestShow() }
+                }
+            }
+        }
+        .onAppear { r.refreshPermissions() }
+    }
+
+    private func macPermissionRow(_ title: String, granted: Bool, icon: String, position: PixelSegmentPosition,
+                                  missing: String, allow: @escaping () -> Void) -> some View {
+        PixelGroupRow(position: position) {
+            HStack(spacing: 14) {
+                circularBadge(icon, highlighted: granted)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(PixelTypography.titleMedium)
+                        .foregroundStyle(palette.onSurface)
+                    Text(granted ? "Allowed on this Mac" : missing)
+                        .font(PixelTypography.bodyMedium)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
+                Spacer()
+                if granted {
+                    statusChip("Allowed", positive: true, isError: false)
+                } else {
+                    PixelPillButton("Allow…", icon: "shield", role: .primary, height: 38, action: allow)
+                }
+            }
+        }
     }
 
     // MARK: - Wireless scrcpy

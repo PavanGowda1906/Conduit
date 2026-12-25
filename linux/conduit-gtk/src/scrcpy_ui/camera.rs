@@ -254,7 +254,7 @@ impl Camera {
 
     fn launch(&self, record: Option<RecordOptions>, done: impl FnOnce(bool) + 'static) {
         let Some(o) = self.owner.upgrade() else { return done(false) };
-        if let Some(why) = o.blocker() {
+        if let Some(why) = o.scrcpy_blocker() {
             *self.last_error.borrow_mut() = Some(why);
             self.emit();
             return done(false);
@@ -336,7 +336,7 @@ impl Camera {
         if self.is_recording() || self.switching.get() {
             return;
         }
-        if let Some(why) = self.owner.upgrade().and_then(|o| o.blocker()) {
+        if let Some(why) = self.owner.upgrade().and_then(|o| o.scrcpy_blocker()) {
             // Recording goes through scrcpy; the in-app camera over the tunnel can only snapshot.
             let tunnel = self.ctx.state.with(|d| d.is_active());
             *self.last_error.borrow_mut() = Some(if tunnel {

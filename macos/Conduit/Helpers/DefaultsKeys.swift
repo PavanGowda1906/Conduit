@@ -17,6 +17,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case loginItemDecided = "conduit.loginItem.decided"
     /// Look for the phone one hop past this Mac's router, when the phone tethers it (default off).
     case findPhoneBehindRouter = "conduit.lan.findPhoneBehindRouter"
+    /// Peer id of the phone last found there (`LanEndpointHelpers.hopsForPhone`).
+    case phoneBehindRouter = "conduit.lan.phoneBehindRouter"
     // Wireless scrcpy
     case wirelessArmedSerialNo = "conduit.wirelessScrcpy.armedSerialNo"
     case wirelessArmedPort = "conduit.wirelessScrcpy.armedPort"
@@ -41,6 +43,9 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case pcModePinnedPackages = "conduit.pcMode.pinnedPackages"
     /// Legacy location of the restore journal; read once and moved to `RecoveryJournalFile`.
     case pcModeLegacySettingsJournal = "conduit.pcMode.settingsJournal"
+    // Remote PC
+    /// Peer ids of the phones that may control this Mac (`RemotePcAllowed`; none by default).
+    case remotePcAllowed = "conduit.remotePc.allowed"
     // Features (older bare keys kept as they are)
     case clipboardAutoSync = "clipboardAutoSync"
     case floatingAlerts = "floatingAlertsEnabled"

@@ -20,6 +20,10 @@
 # A fifth patch (scrcpy-double-click.patch) logs one line for a double click on the picture, so
 # the app can switch the phone's panel where vivo's launcher would lock the phone.
 #
+# A sixth patch (scrcpy-session-server.patch) gives every session its own server file on the phone.
+# Picture and sound start together as two sessions; with the shared scrcpy-server.jar one deleted
+# the file while the other was still loading it, and that one failed with "Server connection failed".
+#
 # Supply chain (F-30): the source is pinned to a commit, checked after every clone and on
 # reuse, and the scrcpy-server jar must match a pinned SHA-256 (the upstream release asset for
 # the same version). A Homebrew jar is used only when its hash matches; otherwise the release
@@ -40,6 +44,7 @@ PATCHES=(
   "$ROOT/scripts/scrcpy-camera-record-clock.patch"
   "$ROOT/scripts/scrcpy-tunnel-backlog.patch"
   "$ROOT/scripts/scrcpy-double-click.patch"
+  "$ROOT/scripts/scrcpy-session-server.patch"
 )
 # Label only; the commit below is what is built. Peeled commit of the annotated tag, from
 # `git ls-remote https://github.com/Genymobile/scrcpy 'refs/tags/v5.0.1^{}'`.

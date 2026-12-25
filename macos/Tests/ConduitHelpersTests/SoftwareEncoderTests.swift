@@ -32,6 +32,20 @@ import Testing
         #expect(ScrcpyNotice.parse(line: "[server] INFO: Retrying with -m1600...") == nil)
     }
 
+    /// Only these say that a remembered encoder is no good. Any other failed start keeps it: trying the
+    /// broken one again costs seconds and restarts the phone's media service. Linux: `blames_the_encoder`.
+    @Test func aMissingEncoderIsToldFromOtherFailures() {
+        for line in ["Video encoder 'OMX.google.h264.encoder' for h264 not found",
+                     "Video encoder type for \"c2.android.avc.encoder\" (video/avc) does not match codec type (video/hevc)",
+                     "Could not create video encoder 'OMX.google.h264.encoder' for h264"] {
+            #expect(ScrcpyNotice.parse(line: "[server] ERROR: " + line) == .encoderMissing)
+        }
+        for line in ["ERROR: Server connection failed", "Aborted ", "[server] ERROR: Audio encoder 'x' for opus not found",
+                     "[server] INFO: Video encoder 'x' for h264 not found"] {
+            #expect(ScrcpyNotice.parse(line: line) == nil)
+        }
+    }
+
     /// One failure is normal: scrcpy then asks for a size the encoder can do. Twice right after the
     /// start means the encoder itself is broken.
     @Test func onlyRepeatedFailuresRightAfterTheStartCount() {

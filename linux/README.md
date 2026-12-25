@@ -77,15 +77,18 @@ The newest `rust-version` in `linux/Cargo.lock` is **1.89**. Older distro compil
 ```sh
 sudo dnf install rpm-build cargo rust cargo-rpm-macros gcc gtk4-devel libadwaita-devel fontconfig-devel \
     pango-devel gstreamer1-devel gstreamer1-plugins-base-devel desktop-file-utils libappstream-glib
-sudo dnf install android-tools wl-clipboard fuse3 gstreamer1-plugins-{base,good,bad-free} gstreamer1-plugin-{libav,gtk4}
-sudo dnf copr enable zeno/scrcpy && sudo dnf install scrcpy     # scrcpy isn't in the Fedora repositories
+sudo dnf install android-tools wl-clipboard fuse3 gstreamer1-plugins-{base,good,bad-free} gstreamer1-plugin-{libav,gtk4,openh264}
 commit=$(git rev-parse HEAD)
 mkdir -p ~/rpmbuild/SOURCES
 git archive --prefix="Conduit-$commit/" -o ~/rpmbuild/SOURCES/"Conduit-$commit.tar.gz" HEAD
 bash linux/scripts/vendor-crates.sh --out ~/rpmbuild/SOURCES
+bash linux/scripts/fetch-scrcpy-server.sh ~/rpmbuild/SOURCES
 rpmbuild -ba --define "commit $commit" linux/packaging/fedora/conduit.spec
 sudo dnf install ~/rpmbuild/RPMS/*/conduit-0.1.0-*.rpm
 ```
+
+Fedora doesn't package scrcpy. Mirror and PC Mode don't need it: Conduit brings the one file they use. App Windows
+and the camera do.
 
 The spec needs no network access, so it also builds in mock, or in COPR with networking off. `%check` validates
 the desktop entry and the AppStream metadata, and runs the Linux workspace tests. None of them needs a phone or a
@@ -102,6 +105,7 @@ sudo apt install gstreamer1.0-{plugins-base,plugins-good,plugins-bad,libav,gl,pu
 sudo apt install gstreamer1.0-gtk4     # Debian 13; not in Ubuntu 24.04, where video takes a slower path
 sudo apt install adb wl-clipboard fuse3 scrcpy android-sdk-platform-tools-common
 bash linux/scripts/vendor-crates.sh --extract       # unpacks vendor/ and LICENSE.dependencies at the repo root
+bash linux/scripts/fetch-scrcpy-server.sh linux/target/dist
 cp -r linux/packaging/debian debian
 dpkg-buildpackage -us -uc -b
 sudo apt install ../conduit_0.1.0_*.deb
@@ -118,7 +122,7 @@ Ubuntu 24.04's `rustc` (1.75) and Debian 13's (1.85) are older than 1.89. Use on
 non-archive build you can set `CONDUIT_ALLOW_NETWORK=1` to let cargo download crates. `debian/copyright` has one
 stanza per vendored crate.
 
-Ubuntu 24.04 ships scrcpy 1.25, which is too old for Mirror, Camera, App Windows and PC Mode: use the AppImage, or
+Ubuntu 24.04 ships scrcpy 1.25, which is too old for App Windows and the camera: use the AppImage, or
 install a newer scrcpy from upstream and set its path in Settings. libadwaita 1.5 (Ubuntu 24.04) is the oldest supported version.
 
 ### Flatpak (experimental, not supported)

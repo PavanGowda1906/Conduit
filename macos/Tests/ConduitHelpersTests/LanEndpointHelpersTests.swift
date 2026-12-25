@@ -88,6 +88,36 @@ struct LanEndpointHelpersTests {
         #expect(filtered == [.init(host: "192.168.43.1", port: 27777)])
     }
 
+    /// The phone in use is away and this Mac is on another paired phone's hotspot: each wrong key counts towards
+    /// that phone's lockout of this Mac (up to 15 minutes). The Linux app has the same rule.
+    @Test func anotherPhonesHotspotIsNeverOfferedThisPhonesKey() {
+        func hosts(_ bonjour: [String] = [], last: String?, others: Set<String>) -> [String] {
+            LanEndpointHelpers.buildCandidates(
+                isPaired: true, bonjourEndpoints: bonjour.map { .init(host: $0, port: 27777) },
+                lastKnownHost: last, wifiGatewayHost: "192.168.43.1", otherPhoneHosts: others).map(\.host)
+        }
+        #expect(hosts(last: "192.168.43.7", others: ["192.168.43.1"]) == ["192.168.43.7"])
+        #expect(hosts(last: "192.168.43.7", others: []) == ["192.168.43.7", "192.168.43.1"])
+        // It announces itself there, or it was the hotspot itself the last time.
+        #expect(hosts(["192.168.43.1"], last: nil, others: ["192.168.43.1"]) == ["192.168.43.1"])
+        #expect(hosts(last: "192.168.43.1", others: ["192.168.43.1"]) == ["192.168.43.1"])
+    }
+
+    /// The way out behind the router can be another paired phone that shares its internet. It counts
+    /// a wrong key and locks this Mac out after a few.
+    @Test func thePhoneBehindTheRouterGetsOnlyItsOwnKey() {
+        func hops(own: [String] = [], behind: String? = nil, others: Bool = true) -> [String] {
+            LanEndpointHelpers.hopsForPhone(["10.7.0.1", "10.8.0.1"], peerId: "poco", ownHosts: own,
+                                            phoneBehindRouter: behind, otherPhones: others)
+        }
+        #expect(hops() == [])
+        #expect(hops(own: ["192.168.1.7"], behind: "vivo") == [])
+        // The only phone there is, the one that was there before, or one that says so itself.
+        #expect(hops(others: false) == ["10.7.0.1", "10.8.0.1"])
+        #expect(hops(behind: "poco") == ["10.7.0.1", "10.8.0.1"])
+        #expect(hops(own: ["192.168.1.7", "10.8.0.1"], behind: "vivo") == ["10.8.0.1"])
+    }
+
     /// `sys.lan` addresses learned over USB come right after Bonjour and before the last host and
     /// the gateway, validated like every other source.
     @Test func reportedEndpointsFromThePhoneAreCandidates() {

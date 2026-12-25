@@ -217,11 +217,12 @@ impl SessionOptions {
         if software.is_some_and(|n| !encoder::is_valid_encoder(n)) {
             return Err(MirrorError::InvalidOption("video encoder"));
         }
+        let (side, rate) = encoder::limits(matches!(self.source, VideoSource::NewDisplay(_)));
         let capped = |v: Option<u32>, limit: u32| if software.is_some() { Some(v.unwrap_or(limit).min(limit)) } else { v };
-        if let Some(v) = capped(in_range(self.max_size, MAX_SIZE, "picture size")?, encoder::MAX_SIDE) {
+        if let Some(v) = capped(in_range(self.max_size, MAX_SIZE, "picture size")?, side) {
             p.push(format!("max_size={v}"));
         }
-        if let Some(v) = capped(in_range(self.max_fps, FPS, "frame rate")?, encoder::MAX_RATE) {
+        if let Some(v) = capped(in_range(self.max_fps, FPS, "frame rate")?, rate) {
             p.push(format!("max_fps={v}"));
         }
         if let Some(v) = in_range(self.video_bit_rate, BIT_RATE, "bit rate")? {
@@ -314,13 +315,18 @@ mod tests {
             ..SessionOptions::default()
         };
         let p = o.server_params(&usb()).unwrap();
-        for wanted in ["max_size=1280", "max_fps=30", "video_encoder=OMX.google.h264.encoder"] {
+        for wanted in ["max_size=1024", "max_fps=60", "video_encoder=OMX.google.h264.encoder"] {
             assert!(p.iter().any(|w| w == wanted), "{wanted} in {p:?}");
         }
         assert!(!p.iter().any(|w| w.starts_with("video_codec=")));
         (o.max_size, o.max_fps) = (Some(800), Some(24));
         let p = o.server_params(&usb()).unwrap();
         assert!(p.contains(&"max_size=800".to_owned()) && p.contains(&"max_fps=24".to_owned()));
+        // PC Mode's small text needs the size more than the rate.
+        (o.max_size, o.max_fps) = (Some(1920), Some(60));
+        o.source = VideoSource::NewDisplay(NewDisplay::default());
+        let p = o.server_params(&usb()).unwrap();
+        assert!(p.contains(&"max_size=1280".to_owned()) && p.contains(&"max_fps=30".to_owned()));
         o.software_encoder = Some("x y=1".into());
         assert!(matches!(o.server_params(&usb()), Err(MirrorError::InvalidOption(_))));
     }

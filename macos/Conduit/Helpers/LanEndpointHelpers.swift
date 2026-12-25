@@ -99,12 +99,16 @@ public enum LanEndpointHelpers {
     /// (`sys.lan`), then the last host that worked, then always the Wi-Fi
     /// gateway. Every entry is validated and deduplicated; each is only a dial candidate that
     /// still has to pass the paired handshake.
+    ///
+    /// The gateway is a guess. Not taken where another paired phone was seen last (`otherPhoneHosts`): that phone
+    /// counts each wrong key and locks this Mac out.
     public static func buildCandidates(
         isPaired: Bool,
         bonjourEndpoints: [EndpointCandidate],
         reportedEndpoints: [EndpointCandidate] = [],
         lastKnownHost: String?,
         wifiGatewayHost: String?,
+        otherPhoneHosts: Set<String> = [],
         defaultPort: UInt16 = 27777,
     ) -> [EndpointCandidate] {
         guard isPaired else { return [] }
@@ -143,7 +147,7 @@ public enum LanEndpointHelpers {
         // The Wi-Fi gateway (the phone when this Mac is on its hotspot) is always a candidate,
         // even when Bonjour answered: mDNS often goes quiet on Android hotspots (HANDOFF 5.1).
         // It is on a connected subnet by definition, so `dialableCandidates` keeps it (F-19).
-        if let wifiGatewayHost {
+        if let wifiGatewayHost, !otherPhoneHosts.contains(wifiGatewayHost) {
             appendIfValid(wifiGatewayHost, defaultPort)
         }
 

@@ -120,6 +120,31 @@ class ScrcpyBuild(unittest.TestCase):
         self.assertIn('doubleClickMarker = "Conduit: double click"',
                       read("macos", "Conduit", "Helpers", "DoubleTap.swift"))
 
+    def test_each_session_has_its_own_server_file(self):
+        """Two streams starting together (picture and sound) shared one file on the phone: the first
+        deletes it once it runs, so the second could not load it ("Server connection failed")."""
+        patch = read("scripts", "scrcpy-session-server.patch")
+        added = "\n".join(l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
+        self.assertIn('"/data/local/tmp/conduit-scrcpy-%08x.jar"', added)
+        self.assertNotIn("/data/local/tmp/scrcpy-server.jar", added)
+        # The same number names the file that is copied and the one that is started.
+        self.assertEqual(added.count("params->scid"), 2)
+        self.assertIn('"$ROOT/scripts/scrcpy-session-server.patch"', read("scripts", "build-scrcpy.sh"))
+        # A session closed before its server ran leaves its file; the Mac app sweeps those by the same name.
+        self.assertIn("find /data/local/tmp -maxdepth 1 -name 'conduit-scrcpy-*.jar' -cmin +5 -delete",
+                      read("macos", "Conduit", "Helpers", "LaunchSpacing.swift"))
+        # The Linux app names it the same way.
+        self.assertIn('format!("/data/local/tmp/conduit-scrcpy-{}.jar", self.hex())',
+                      read("linux", "crates", "conduit-adb", "src", "mirror_server.rs"))
+
+    def test_two_sessions_never_draw_the_same_number(self):
+        """scrcpy seeds its number with the clock alone. Picture and sound start within microseconds, drew the
+        same one in 3 of 7 starts, and then each took the other's connection."""
+        patch = read("scripts", "scrcpy-session-server.patch")
+        body = patch.split("+++ b/app/src/scrcpy.c", 1)[-1]
+        self.assertIn("+#include <sys/random.h>", body)
+        self.assertIn("getentropy(&scid, sizeof(scid))", body)
+
     def test_missing_build_tools_remove_a_stale_helper(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "scripts"))

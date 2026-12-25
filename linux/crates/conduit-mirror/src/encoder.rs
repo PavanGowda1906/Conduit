@@ -14,12 +14,27 @@ use crate::install::ServerInstall;
 /// start means the encoder does not work at all, and each try restarts the phone's media service.
 pub(crate) const FAILURES_NEEDED: u32 = 2;
 pub(crate) const START_WINDOW: Duration = Duration::from_secs(15);
-/// What an encoder on the processor is asked for at most.
-pub(crate) const MAX_SIDE: u32 = 1280;
-pub(crate) const MAX_RATE: u32 = 30;
+
+/// What an encoder on the processor is asked for at most: longest side and frame rate. Measured on a Galaxy
+/// J6 (2026-12-25) while the picture moves: 1280 px at 30 gives 16-20 fps, 1024 px at 60 gives 28-30. A
+/// desktop or an app window has small text, so there the size counts more.
+pub(crate) fn limits(own_display: bool) -> (u32, u32) {
+    if own_display { (1280, 30) } else { (1024, 60) }
+}
+
+/// How the server reports an encoder that gave up.
+pub(crate) const ENCODING_ERROR: &str = "Capture/encoding error";
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const LIST_BYTES: u64 = 64 * 1024;
+
+/// Whether the server's last error line says that the encoder it was asked for is no good. Any other failed start
+/// keeps a remembered one: trying the broken chip again costs seconds and restarts the phone's media service.
+pub fn blames_the_encoder(error: &str) -> bool {
+    ["Video encoder '", "Video encoder type for ", "Could not create video encoder", ENCODING_ERROR]
+        .iter()
+        .any(|start| error.starts_with(start))
+}
 
 /// Whether `name` can be an Android encoder's name. Anything else never reaches the phone.
 pub fn is_valid_encoder(name: &str) -> bool {
@@ -67,6 +82,22 @@ fn pick(listing: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Mac's `aMissingEncoderIsToldFromOtherFailures`.
+    #[test]
+    fn a_missing_encoder_is_told_from_other_failures() {
+        for line in [
+            "Video encoder 'OMX.google.h264.encoder' for h264 not found",
+            "Video encoder type for \"c2.android.avc.encoder\" (video/avc) does not match codec type (video/hevc)",
+            "Could not create video encoder 'OMX.google.h264.encoder' for h264",
+            "Capture/encoding error: java.lang.IllegalStateException: null",
+        ] {
+            assert!(blames_the_encoder(line), "{line}");
+        }
+        for line in ["Aborted", "Audio encoder 'x' for opus not found", "Could not invoke method", ""] {
+            assert!(!blames_the_encoder(line), "{line}");
+        }
+    }
 
     #[test]
     fn androids_own_h264_encoder() {

@@ -16,6 +16,7 @@ pub mod clips;
 pub mod handoff;
 pub mod mount;
 pub mod notifications;
+pub mod player;
 pub mod policy;
 pub mod remote_pc;
 
@@ -35,6 +36,7 @@ pub struct Features {
     // Remote PC (phone controls this computer): Settings row `remote_pc::remote_pc_row`,
     // indicator `remote_pc::RemotePc::indicator`.
     pub remote_pc: Rc<remote_pc::RemotePc>,
+    pub player: Rc<player::PhonePlayer>,
 }
 
 thread_local! {
@@ -53,7 +55,8 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
     let app_windows = app_windows::AppWindows::new(ctx);
     let calls = calls::CallAwareness::start(ctx);
     let remote_pc = remote_pc::RemotePc::start(ctx);
-    let f = Rc::new(Features { notifications, clipboard, handoff, mount, app_windows, calls, remote_pc });
+    let player = player::PhonePlayer::start(ctx);
+    let f = Rc::new(Features { notifications, clipboard, handoff, mount, app_windows, calls, remote_pc, player });
     FEATURES.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&f)));
     f
 }

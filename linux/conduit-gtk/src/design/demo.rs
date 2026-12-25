@@ -72,3 +72,25 @@ pub const LENS_THROUGHPUT_SERIES: [f64; 16] = [12.0, 18.0, 31.0, 36.0, 38.0, 37.
 pub const MAC_PHONE: &str = "My phone";
 pub const MAC_BATTERY: u8 = 82;
 pub const MAC_UNREAD: usize = 2;
+
+/// A music app with all its controls.
+pub fn player() -> conduit_ffi::PlayerInfo {
+    use conduit_ffi::{PlayerButtonInfo, PlayerInfo, PlayerRating, PlayerRatingKind};
+    let own = |id: &str, label: &str| PlayerButtonInfo { id: id.into(), label: label.into(), icon: 0 };
+    PlayerInfo {
+        available: true,
+        package: PLAYER_PACKAGE.into(),
+        is_advancing: true,
+        position_ms: TRACK_POSITION_MS as i64,
+        duration_ms: TRACK_LENGTH_MS as i64,
+        speed_milli: 1000,
+        can_seek: true,
+        can_set_speed: true,
+        rating_kind: PlayerRatingKind::None,
+        rating: PlayerRating::None,
+        volume: 9,
+        volume_max: 15,
+        buttons: vec![own("like", "Like"), own("shuffle", "Shuffle"), own("repeat", "Repeat"), own("queue", "Queue")],
+    }
+}
+pub const PLAYER_PACKAGE: &str = "com.example.music";

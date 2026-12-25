@@ -943,11 +943,11 @@ impl Session {
         }
     }
 
-    /// The phone's side gave up before the first picture. With a remembered encoder that may be the reason: a
-    /// system update can take it away. If the chip still fails, it is found again.
-    fn forget_encoder(&self) {
+    /// The phone's side gave up before the first picture, and `error` says why. A system update can take the
+    /// remembered encoder away. If the chip still fails, it is found again.
+    fn forget_encoder(&self, error: Option<&str>) {
         let started = self.attempt.borrow().as_ref().is_some_and(|a| a.live_since.is_none());
-        if started && !self.find_encoder.get() {
+        if started && !self.find_encoder.get() && error.is_some_and(conduit_mirror::blames_the_encoder) {
             self.host.set_software_encoder(None);
         }
     }
@@ -997,7 +997,8 @@ impl Session {
     }
 
     fn attempt(&self, route: Route) {
-        let (Some(options), Some(scrcpy)) = (self.options.borrow().clone(), self.host.scrcpy()) else {
+        let scrcpy = self.host.scrcpy();
+        let Some(options) = self.options.borrow().clone() else {
             return self.end(Ended::Failed(MirrorError::ScrcpyMissing.to_string()));
         };
         let epoch = self.epoch.get();
@@ -1059,7 +1060,7 @@ impl Session {
             async move {
                 let _ = tokio::time::timeout(CLEANUP_WAIT, wait_all(before)).await;
                 let connected = async {
-                    let install = ServerInstall::discover(&scrcpy).await?;
+                    let install = ServerInstall::find(scrcpy.as_deref()).await?;
                     if find_encoder {
                         let name = conduit_mirror::find_software_encoder(&route.adb, &route.serial, &install)
                             .await?
@@ -1137,8 +1138,8 @@ impl Session {
                 self.emit();
             }
             Msg::Failed(e) => {
-                if matches!(e, MirrorError::ServerExited { .. }) {
-                    self.forget_encoder();
+                if let MirrorError::ServerExited { summary } = &e {
+                    self.forget_encoder(summary.as_deref());
                 }
                 let (why, may_retry) = start_failure(&e);
                 self.broken(why, may_retry);
@@ -1157,8 +1158,8 @@ impl Session {
                 self.emit();
             }
             Msg::Ended(reason) => {
-                if matches!(reason, EndReason::ServerFailed(_)) {
-                    self.forget_encoder();
+                if let EndReason::ServerFailed(error) = &reason {
+                    self.forget_encoder(error.as_deref());
                 }
                 let (why, may_retry) = match reason {
                     EndReason::Stopped => return,

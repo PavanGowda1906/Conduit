@@ -55,6 +55,59 @@ import Testing
         #expect(!PhoneSetup.isGranted(.conduitInput, checkOutput: "null\n"))
     }
 
+    /// Android 11 (Galaxy J6): one question it does not know made the whole phone "offline".
+    @Test func anUnknownPermissionIsNothingToDo() {
+        let refusal = "Error: Unknown operation string: TURN_SCREEN_ON\n"
+        #expect(PhoneSetup.state(.screenWake, succeeded: false, output: "", error: refusal) == true)
+        #expect(PhoneSetup.state(.screenWake, succeeded: false, output: refusal, error: "") == true)
+        #expect(PhoneSetup.state(.screenWake, succeeded: false, output: "", error: "error: device offline") == nil)
+        #expect(PhoneSetup.state(.screenCaptureNoPrompt, succeeded: true, output: "No operations.\nDefault mode: ignore", error: "") == false)
+        #expect(PhoneSetup.state(.screenWake, succeeded: true, output: "TURN_SCREEN_ON: allow", error: "") == true)
+    }
+
+    /// MIUI keeps an app that may not start itself dead after an update or a restart of the phone,
+    /// until someone opens it. Lines from a POCO M3 (MIUI 14).
+    @Test func xiaomiPhonesMayStartConduitThemselves() {
+        #expect(PhoneSetup.needed(sdk: 31, xiaomi: true).contains(.autostart))
+        #expect(!PhoneSetup.needed(sdk: 31, xiaomi: false).contains(.autostart))
+        #expect(PhoneSetup.Grant.automatic.contains(.autostart))
+        #expect(PhoneSetup.isGranted(.autostart, checkOutput: "MIUIOP(10008): allow; time=+6h46m34s148ms ago\n"))
+        #expect(!PhoneSetup.isGranted(.autostart, checkOutput: "MIUIOP(10008): ignore; rejectTime=+1m59s481ms ago\n"))
+        #expect(!PhoneSetup.isGranted(.autostart, checkOutput: "No operations.\n"))
+        #expect(PhoneSetup.checkArguments(.autostart, serial: "S1")
+            == ["-s", "S1", "shell", "appops", "get", PhoneSetup.package, "10008"])
+        #expect(PhoneSetup.grantArguments(.autostart, serial: "S1")
+            == ["-s", "S1", "shell", "appops", "set", PhoneSetup.package, "10008", "allow"])
+        // MIUI, HyperOS, neither, no answer.
+        #expect(PhoneSetup.system("31\nV140\n\n").map { "\($0)" } == "\((sdk: 31, xiaomi: true))")
+        #expect(PhoneSetup.system("35\n\nOS2.0\n").map { "\($0)" } == "\((sdk: 35, xiaomi: true))")
+        #expect(PhoneSetup.system("36\n\n\n").map { "\($0)" } == "\((sdk: 36, xiaomi: false))")
+        #expect(PhoneSetup.system("") == nil && PhoneSetup.system("x\nV140\n") == nil)
+    }
+
+    /// The phone app asks for these on every Android; an old one lists them and can never grant them.
+    @Test func asksOnlyForWhatThisAndroidKnows() {
+        let new: Set<PhoneSetup.Grant> = [.postNotifications, .nearbyDevices]
+        let any = PhoneSetup.Grant.allCases.filter { $0 != .autostart }
+        #expect(PhoneSetup.needed(sdk: 36) == any)
+        #expect(PhoneSetup.needed(sdk: 30) == any.filter { !new.contains($0) })
+        #expect(PhoneSetup.needed(sdk: 31).contains(.nearbyDevices) && !PhoneSetup.needed(sdk: 31).contains(.postNotifications))
+        #expect(PhoneSetup.needed(sdk: 33).contains(.postNotifications))
+        #expect(!PhoneSetup.needed(sdk: 29).contains(.allFilesAccess))
+        #expect(PhoneSetup.systemArguments(serial: "S1") == ["-s", "S1", "shell",
+            "getprop ro.build.version.sdk; getprop ro.miui.ui.version.name; getprop ro.mi.os.version.name"])
+        #expect(PhoneSetup.systemArguments(serial: "192.168.1.5:5555", allowBridge: true) == nil)
+    }
+
+    /// Every question gets an answer, or the phone is gone.
+    @Test func oneSilentQuestionDoesNotHideTheOthers() {
+        let asked: [PhoneSetup.Grant] = [.notificationAccess, .allFilesAccess, .screenWake]
+        let answers: [PhoneSetup.Grant: Bool] = [.notificationAccess: true, .screenWake: true]
+        #expect(PhoneSetup.result(asked: asked, answers: answers, stillThere: true)
+                == [.notificationAccess: true, .allFilesAccess: false, .screenWake: true])
+        #expect(PhoneSetup.result(asked: asked, answers: answers, stillThere: false).isEmpty)
+    }
+
     @Test func conduitInputKeepsOtherServicesAndRefusesOddLists() {
         let args = PhoneSetup.grantArguments(.conduitInput, serial: "S1", current: "com.x/com.x.Svc\n")
         #expect(args?.last?.contains("'com.x/com.x.Svc:\(PhoneSetup.inputService)'") == true)

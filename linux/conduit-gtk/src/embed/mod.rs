@@ -56,9 +56,11 @@ mod surface;
 pub mod touchpad;
 
 #[cfg(test)]
-mod compositor;
+pub(crate) mod compositor;
 #[cfg(test)]
 mod game_tests;
+#[cfg(test)]
+pub(crate) use game_tests::in_child;
 #[cfg(test)]
 pub(crate) use session::flows as testing;
 

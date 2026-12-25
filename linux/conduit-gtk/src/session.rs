@@ -1540,7 +1540,7 @@ struct EndpointInputs {
     mdns: Vec<EndpointCandidate>,
     reported: Vec<EndpointCandidate>,
     last_known: Option<String>,
-    /// Where the other paired phones are right now: never offered this phone's key.
+    /// Where the other paired phones are: never offered this phone's key.
     others: Vec<String>,
 }
 
@@ -1571,6 +1571,19 @@ fn dial_list_now(inputs: &EndpointInputs) -> Vec<LanEndpoint> {
     order_dial_list(inputs, &subnets, gateway.as_deref())
 }
 
+/// Where the other paired phones are: those that advertise themselves (`there`), and where each was seen last,
+/// unless this phone was there last as well.
+fn other_phones(s: &Settings, peer: &str, there: Vec<String>) -> Vec<String> {
+    let own = s.lan_host_for_peer(peer);
+    let mut out = there;
+    for h in s.phones.iter().filter(|p| p.peer_id != peer).filter_map(|p| p.last_lan_host.as_deref()) {
+        if Some(h) != own && !out.iter().any(|o| o == h) {
+            out.push(h.to_owned());
+        }
+    }
+    out
+}
+
 fn endpoint_inputs(ctx: &Ctx) -> EndpointInputs {
     let (peer, reported) = ctx.state.with(|d| {
         let reported = d
@@ -1584,7 +1597,8 @@ fn endpoint_inputs(ctx: &Ctx) -> EndpointInputs {
     let Some(peer) = peer else { return EndpointInputs::default() };
     let mut advertised = ROSTER.with(|r| r.borrow().discovery.as_ref().map(lan::Discovery::phones).unwrap_or_default());
     let mdns = advertised.remove(&peer).unwrap_or_default();
-    let others = stored_ids().iter().filter_map(|id| advertised.remove(id)).flatten().map(|e| e.host).collect();
+    let there = stored_ids().iter().filter_map(|id| advertised.remove(id)).flatten().map(|e| e.host).collect();
+    let others = other_phones(&ctx.settings.borrow(), &peer, there);
     let last_known = ctx.settings.borrow().lan_host_for_peer(&peer).map(str::to_owned);
     EndpointInputs { paired: true, mdns, reported, last_known, others }
 }
@@ -1689,6 +1703,20 @@ mod tests {
         assert!(order_dial_list(&moved, &subnets, Some("192.168.43.1")).is_empty());
         let unpaired = EndpointInputs { paired: false, ..inp };
         assert!(order_dial_list(&unpaired, &subnets, None).is_empty());
+    }
+
+    #[test]
+    fn other_phones_are_where_they_say_or_were_seen_last() {
+        let mut s = settings_with(&["a", "b", "c"]);
+        s.phone_entry("a").last_lan_host = Some("192.168.43.7".into());
+        s.phone_entry("b").last_lan_host = Some("192.168.43.1".into());
+        // mDNS often goes quiet on a hotspot: what was seen last counts as well.
+        assert_eq!(other_phones(&s, "a", vec!["192.168.43.9".into()]), ["192.168.43.9", "192.168.43.1"]);
+        // This phone was the hotspot itself the last time.
+        s.phone_entry("a").last_lan_host = Some("192.168.43.1".into());
+        assert!(other_phones(&s, "a", Vec::new()).is_empty());
+        // One that says so now is there now.
+        assert_eq!(other_phones(&s, "a", vec!["192.168.43.1".into()]), ["192.168.43.1"]);
     }
 
     fn settings_with(ids: &[&str]) -> Settings {

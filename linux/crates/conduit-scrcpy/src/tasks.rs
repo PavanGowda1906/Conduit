@@ -607,6 +607,23 @@ Resumed activities in task display areas (from top to bottom):
         assert!(format!("{line:?}").contains("^(RootTask|Stack) "));
     }
 
+    /// PC Mode on a Galaxy J6 (ArrowOS 11) with two windows side by side. The Mac app reads the same file.
+    #[test]
+    fn android_11_desktop_with_two_windows() {
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../macos/Tests/ConduitHelpersTests/Fixtures/Android11/pcmode-tasks.txt"
+        ));
+        let tasks = snapshot::parse_checked(text).unwrap_or_default();
+        let windows = pc_mode_tasks::windows(&tasks, 6);
+        assert_eq!(windows.iter().map(|t| t.task_id).collect::<Vec<_>>(), [252, 251]);
+        assert_eq!(windows.iter().map(|t| t.bounds.width()).collect::<Vec<_>>(), [1146, 765]);
+        assert!(windows.iter().all(|t| t.windowing_mode == Some(TaskWindowingMode::Freeform)
+            && t.root_activity_type == Some(TaskActivityType::Standard)));
+        let home = tasks.iter().find(|t| t.task_id == 249).and_then(|t| t.root_activity_type);
+        assert_eq!(home, Some(TaskActivityType::Home));
+    }
+
     #[test]
     fn snapshot_and_windows() {
         let out = format!("{STACK}{}\n{DUMPSYS}", snapshot::MARKER);

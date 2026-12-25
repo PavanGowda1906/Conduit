@@ -184,7 +184,7 @@ impl AppWindows {
         if self.is_launching(package) {
             return;
         }
-        if let Some(why) = scrcpy.blocker() {
+        if let Some(why) = scrcpy.scrcpy_blocker() {
             return self.ctx.toast(&why);
         }
         let Some(serial) = scrcpy.stream_target() else { return };

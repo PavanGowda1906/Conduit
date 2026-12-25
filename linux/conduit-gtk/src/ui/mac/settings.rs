@@ -150,6 +150,7 @@ const INDEX: &[Entry] = &[
     entry(LOOK, "pane_buttons", "Phone buttons", "back home recents hover always toolbar"),
     entry(LOOK, "pane_on_top", "Keep its own window on top", "phone above others"),
     entry(LOOK, "appearance", "Appearance", "dark light automatic theme colour color night"),
+    entry(LOOK, "home_player", "Now Playing on Home", "music player media tall side top artwork"),
     entry(LOOK, "reduce_motion", "Reduce motion", "animation effects accessibility"),
     entry(CONNECTION, "phone", "Your phones", "paired device rename unpair forget switch add pair qr code"),
     entry(CONNECTION, "auto_switch_phone", "Switch automatically", "nearby other phone"),

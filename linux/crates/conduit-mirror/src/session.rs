@@ -729,7 +729,7 @@ impl LogState {
         let mut f = self.facts();
         if let Some((_, message)) = line.split_once("[server] ERROR: ") {
             f.version_mismatch |= message.contains("does not match the client");
-            if message.starts_with("Capture/encoding error") {
+            if message.starts_with(encoder::ENCODING_ERROR) {
                 f.encoder_failures += 1;
                 if f.encoder_failures >= encoder::FAILURES_NEEDED {
                     self.encoder.notify_one();

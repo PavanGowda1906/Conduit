@@ -67,14 +67,24 @@ pub mod sym {
     pub const DEVELOPER: &str = "developer_mode";
     pub const DARK_MODE: &str = "dark_mode";
     pub const HUB: &str = "hub";
+    pub const REPLAY_10: &str = "replay_10";
+    pub const FORWARD_10: &str = "forward_10";
+    pub const FAVORITE: &str = "favorite";
+    pub const THUMB_UP: &str = "thumb_up";
+    pub const THUMB_DOWN: &str = "thumb_down";
+    pub const MORE_ACROSS: &str = "more_horiz";
+    pub const VOLUME_DOWN: &str = "volume_down";
+    pub const VOLUME_UP: &str = "volume_up";
+    pub const VOLUME_OFF: &str = "volume_off";
 
     /// Every name above (the gallery shows them all).
-    pub const ALL: [&str; 53] = [
+    pub const ALL: [&str; 62] = [
         HOME, FILES, APPS, ALERTS, ALERTS_OFF, MIRROR, SCREEN, SETTINGS, USB, WIFI, WIFI_OFF, PLAY,
         PAUSE, NEXT, PREVIOUS, MUSIC, CHECK, CLOSE, ADD, COPY, CLIPBOARD, SEND, SEARCH, DESKTOP,
         CAMERA, VIDEOCAM, PHONE, INFO, BATTERY, RING, LOCK, KEYBOARD, LINK, UPLOAD, DOWNLOAD,
         DELETE, MORE, PALETTE, DEVICES, LINK_OFF, FLASHLIGHT, BANK, CHAT, CALENDAR, BOLT, SPEED,
-        SHIELD, STORAGE, COMMAND, ARROW_FORWARD, DEVELOPER, DARK_MODE, HUB,
+        SHIELD, STORAGE, COMMAND, ARROW_FORWARD, DEVELOPER, DARK_MODE, HUB, REPLAY_10, FORWARD_10,
+        FAVORITE, THUMB_UP, THUMB_DOWN, MORE_ACROSS, VOLUME_DOWN, VOLUME_UP, VOLUME_OFF,
     ];
 }
 
@@ -135,6 +145,15 @@ pub fn fallback_name(symbol: &str) -> &'static str {
         "arrow_forward" => "go-next-symbolic",
         "developer_mode" => "utilities-terminal-symbolic",
         "dark_mode" => "weather-clear-night-symbolic",
+        "replay_10" => "media-seek-backward-symbolic",
+        "forward_10" => "media-seek-forward-symbolic",
+        "favorite" => "emblem-favorite-symbolic",
+        "thumb_up" => "go-up-symbolic",
+        "thumb_down" => "go-down-symbolic",
+        "more_horiz" => "view-more-horizontal-symbolic",
+        "volume_down" => "audio-volume-low-symbolic",
+        "volume_up" => "audio-volume-high-symbolic",
+        "volume_off" => "audio-volume-muted-symbolic",
         _ => "image-missing-symbolic",
     }
 }
@@ -236,7 +255,7 @@ mod tests {
         for s in sym::ALL {
             assert_ne!(fallback_name(s), "image-missing-symbolic", "{s}");
             assert!(fallback_name(s).ends_with("-symbolic"));
-            assert!(s.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{s}");
+            assert!(s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'), "{s}");
         }
     }
 }

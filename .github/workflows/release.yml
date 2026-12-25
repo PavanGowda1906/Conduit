@@ -295,6 +295,7 @@ jobs:
         run: |
           set -euo pipefail
           bash linux/scripts/vendor-crates.sh --extract
+          bash linux/scripts/fetch-scrcpy-server.sh linux/target/dist
           cp -r linux/packaging/debian debian
           # A newer release has to be a newer version for apt.
           sed -i "1s/(\([^)]*\))/(\1+r$CODE)/" debian/changelog
@@ -345,6 +346,7 @@ jobs:
           mkdir -p "$top/SOURCES" dist
           git archive --prefix="Conduit-$GITHUB_SHA/" -o "$top/SOURCES/Conduit-$GITHUB_SHA.tar.gz" HEAD
           bash linux/scripts/vendor-crates.sh --out "$top/SOURCES"
+          bash linux/scripts/fetch-scrcpy-server.sh "$top/SOURCES"
           rpmbuild -bb --define "_topdir $top" --define "commit $GITHUB_SHA" \
             --define "release_code $CODE" linux/packaging/fedora/conduit.spec
           rpm="$(find "$top/RPMS" -name 'conduit-0*.rpm' ! -name '*debug*')"
@@ -466,10 +468,11 @@ jobs:
           - **Conduit-Linux-Arch-*.pkg.tar.zst**: Arch, CachyOS and other Arch-based systems (preview, x86_64).
             Install with `sudo pacman -U <file>`.
           - **Conduit-Linux-Ubuntu-Debian-*.deb**: Ubuntu 24.04+ and Debian 13+ (preview, x86_64). Install with
-            `sudo apt install ./<file>`. Ubuntu 24.04's scrcpy (1.25) is too old for Mirror, Camera, App Windows and
-            PC Mode: use the AppImage there.
+            `sudo apt install ./<file>`. Ubuntu 24.04's scrcpy (1.25) is too old for App Windows and the camera: use
+            the AppImage there.
           - **Conduit-Linux-Fedora-*.rpm**: the current Fedora (preview, x86_64). Install with
-            `sudo dnf install ./<file>`. scrcpy comes from the COPR `zeno/scrcpy`, H.264 decoding from RPM Fusion.
+            `sudo dnf install ./<file>`. H.264 decoding: `sudo dnf install gstreamer1-plugin-openh264`.
+            App Windows and the camera also need scrcpy, which Fedora doesn't package.
           - **SHA256SUMS.txt**: checksums.
 
           Known limit on Linux: on GNOME with Wayland, text copied on the computer isn't sent to the phone by itself

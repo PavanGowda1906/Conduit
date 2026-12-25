@@ -63,4 +63,4 @@ Description: local-first Android phone companion for the desktop
  desktop-style PC Mode and the phone camera as a webcam.
  .
  No account, no server and no telemetry. An Android companion app is required
- on the phone. App Windows and PC Mode need scrcpy 3.0 or newer.
+ on the phone. App Windows and the camera need scrcpy 3.0 or newer.

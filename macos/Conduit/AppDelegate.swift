@@ -27,6 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var transferPanel = TransferProgressPanel(monitor: transferMonitor)
     private var transferBlurCancellable: AnyCancellable?
     private let flashlight = PhoneFlashlightController()
+    private lazy var remotePc = RemotePcController(
+        peer: { [weak self] in self?.pairing.pairedPeerId },
+        paired: { [weak self] in self?.pairing.phones.map(\.peerId) ?? [] },
+        phoneName: { [weak self] in self?.model.deviceModel ?? self?.pairing.pairedDeviceName ?? "your phone" })
     private lazy var phoneSound = PhoneSoundController(scrcpy: scrcpy)
     private lazy var pairing: PairingController = PairingController(tunnel: model) { [weak self] in
         // Before the client goes: the phone on the cable is not auto-paired again until replugged.
@@ -62,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         appCatalog: appCatalog,
         fileBrowser: fileBrowser,
         flashlight: flashlight,
+        remotePc: remotePc,
         phoneSound: phoneSound,
         theme: PixelThemeStore.shared,
         activity: activity,
@@ -228,6 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.fileBrowser.connectionChanged(active: active)
             self.transferMonitor.connectionChanged(active: active)
             self.flashlight.connectionChanged(active: active)
+            self.remotePc.connectionChanged(active: active)
             self.lanDiscovery.connectionChanged(active: active)
             self.pairing.tunnelDidChange()
             self.autoConnect.evaluate()
@@ -426,6 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         a.register(attach: { [unowned self] in self.fileBrowser.attach($0) }, detach: { [unowned self] in self.fileBrowser.detach() })
         a.register(attach: { [unowned self] in self.transferMonitor.attach($0) }, detach: { [unowned self] in self.transferMonitor.detach() })
         a.register(attach: { [unowned self] in self.flashlight.attach($0) }, detach: { [unowned self] in self.flashlight.detach() })
+        a.register(attach: { [unowned self] in self.remotePc.attach($0) }, detach: { [unowned self] in self.remotePc.detach() })
     }
 
     /// A paired Mac reconnects on launch (USB or encrypted Wi-Fi) without a click.
@@ -460,6 +467,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationWillTerminate(_ notification: Notification) {
         // The `adb track-devices` children would otherwise outlive the app.
         model.stopUsbWatch()
+        // Nothing the phone holds down may outlive the app.
+        remotePc.shutdown()
         autoConnect.stop()
         lanDiscovery.stop()
         mounts.unmountAll()
@@ -563,6 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         wireless.connectionChanged(active: false)
         wireless.connectionChanged(active: true)
         flashlight.sessionReplaced()
+        remotePc.sessionReplaced()
         fileBrowser.refresh()
     }
 

@@ -17,6 +17,8 @@ public enum PhoneSetup {
         case allFilesAccess = "All Files Access"
         case postNotifications = "Notifications"
         case batteryUnrestricted = "Unrestricted battery"
+        /// Xiaomi, Redmi and POCO: without it Conduit stays closed after an update or a restart.
+        case autostart = "Start by itself"
         case screenWake = "Wake the phone for a mirror"
         case nearbyDevices = "Nearby devices (Bluetooth finder)"
         case wirelessDebuggingKeeper = "Keep Wireless debugging on"
@@ -31,6 +33,55 @@ public enum PhoneSetup {
 
         /// What the automatic post-pairing setup grants.
         public static var automatic: [Grant] { allCases.filter { !$0.needsExplicitConsent } }
+
+        /// The Android version that brought it. Older ones list it for the app and never grant it.
+        var firstSdk: Int {
+            switch self {
+            case .postNotifications: return 33
+            case .nearbyDevices: return 31
+            case .allFilesAccess: return 30
+            default: return 0
+            }
+        }
+    }
+
+    // MARK: Which Android
+
+    public static func needed(sdk: Int, xiaomi: Bool = false) -> [Grant] {
+        Grant.allCases.filter { $0.firstSdk <= sdk && (xiaomi || $0 != .autostart) }
+    }
+
+    public static func systemArguments(serial: String, allowBridge: Bool = false) -> [String]? {
+        guard usable(serial, allowBridge: allowBridge) else { return nil }
+        // Constants only; `adb shell` hands the phone's sh one line.
+        return ["-s", serial, "shell",
+                "getprop ro.build.version.sdk; getprop ro.miui.ui.version.name; getprop ro.mi.os.version.name"]
+    }
+
+    /// The Android version, and whether it is Xiaomi's (MIUI or HyperOS).
+    public static func system(_ output: String) -> (sdk: Int, xiaomi: Bool)? {
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let first = lines.first, let sdk = Int(first) else { return nil }
+        return (sdk, lines.dropFirst().contains { !$0.isEmpty })
+    }
+
+    /// MIUI's own app-op for "Autostart"; it has a number but no name.
+    static let autostartOp = "10008"
+
+    // MARK: Reading the answers
+
+    /// Whether it is in place; nil when the phone gave no answer to go by.
+    public static func state(_ grant: Grant, succeeded: Bool, output: String, error: String) -> Bool? {
+        // An app-op this Android does not have: nothing to grant there. It says so as an error.
+        if !succeeded { return (output + error).contains("Unknown operation") ? true : nil }
+        return isGranted(grant, checkOutput: output)
+    }
+
+    /// One question without an answer is something left to do; only a phone that is gone ends it all.
+    public static func result(asked: [Grant], answers: [Grant: Bool], stillThere: Bool) -> [Grant: Bool] {
+        if answers.count < asked.count, !stillThere { return [:] }
+        return Dictionary(uniqueKeysWithValues: asked.map { ($0, answers[$0] ?? false) })
     }
 
     /// A USB serial, or (only when the user asked, `allowBridge`) Conduit's verified encrypted
@@ -50,6 +101,7 @@ public enum PhoneSetup {
         guard usable(serial, allowBridge: allowBridge) else { return nil }
         switch grant {
         case .batteryUnrestricted: return ["-s", serial, "shell", "dumpsys", "deviceidle", "whitelist"]
+        case .autostart: return ["-s", serial, "shell", "appops", "get", package, autostartOp]
         case .screenWake: return ["-s", serial, "shell", "appops", "get", package, "TURN_SCREEN_ON"]
         case .screenCaptureNoPrompt: return ["-s", serial, "shell", "appops", "get", package, "PROJECT_MEDIA"]
         case .nearbyDevices, .wirelessDebuggingKeeper: return ["-s", serial, "shell", "dumpsys", "package", package]
@@ -68,6 +120,7 @@ public enum PhoneSetup {
         guard usable(serial, allowBridge: allowBridge) else { return nil }
         switch grant {
         case .batteryUnrestricted: return ["-s", serial, "shell", "cmd", "deviceidle", "whitelist", "+\(package)"]
+        case .autostart: return ["-s", serial, "shell", "appops", "set", package, autostartOp, "allow"]
         case .screenWake: return ["-s", serial, "shell", "appops", "set", package, "TURN_SCREEN_ON", "allow"]
         case .screenCaptureNoPrompt: return ["-s", serial, "shell", "appops", "set", package, "PROJECT_MEDIA", "allow"]
         case .wirelessDebuggingKeeper:
@@ -97,6 +150,8 @@ public enum PhoneSetup {
         switch grant {
         case .batteryUnrestricted:
             return checkOutput.contains(",\(package),")
+        case .autostart:
+            return checkOutput.contains("(\(autostartOp)): allow")
         case .screenWake:
             // Before Android 14 there is no such app-op: nothing to grant.
             return checkOutput.contains("TURN_SCREEN_ON: allow") || checkOutput.contains("Unknown operation")

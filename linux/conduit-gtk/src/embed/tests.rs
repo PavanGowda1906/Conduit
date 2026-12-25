@@ -376,15 +376,19 @@ fn a_broken_encoder_is_replaced() {
     });
 }
 
-/// A remembered encoder goes when the phone's side gives up with it, not when the phone can't be reached.
+/// A remembered encoder goes when the phone's side has no use for it, not with any failed start: trying the
+/// broken one again costs seconds and restarts the phone's media service.
 #[test]
 fn a_remembered_encoder_outlives_a_bad_connection() {
     run(|rt| async move {
-        let gone = FakeConfig {
-            behaviour: Behaviour::ExitsAtStart { status: 1, stderr: "[server] ERROR: no such encoder".into() },
+        let exits = |stderr: &str| FakeConfig {
+            behaviour: Behaviour::ExitsAtStart { status: 1, stderr: stderr.into() },
             ..FakeConfig::default()
         };
-        for (phone, reachable) in [(FakeConfig::default(), false), (gone, true)] {
+        let gone = exits("[server] ERROR: Video encoder 'OMX.google.h264.encoder' for h264 not found");
+        for (phone, reachable, kept) in
+            [(FakeConfig::default(), false, true), (gone, true, false), (exits("Aborted"), true, true)]
+        {
             let h = host(&rt, vec![phone]).await;
             h.set_software_encoder(Some("OMX.google.h264.encoder"));
             if !reachable {
@@ -394,7 +398,7 @@ fn a_remembered_encoder_outlives_a_bad_connection() {
             s.start(quiet());
             until("over", || !s.state().is_active()).await;
             assert!(matches!(s.state(), State::Ended(Ended::Failed(_))));
-            assert_eq!(h.encoder.borrow().is_some(), !reachable);
+            assert_eq!(h.encoder.borrow().is_some(), kept);
         }
     });
 }

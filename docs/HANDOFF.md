@@ -1361,15 +1361,64 @@ One client is still one phone: the **phone in use**. The others stay paired and 
 - **Broken video chip** (Galaxy J6, ArrowOS 11: the codec service may not open `/dev/m2m1shot_scaler1`, so both
   hardware encoders fail on the first frame). Found by the failure, never by the model: the second
   `Capture/encoding error` within 15 s of the start ends that try, the phone is asked for its encoders and the next try
-  uses Android's own H.264 encoder, at most 1280 pixels and 30 fps. Remembered per phone for 30 days. Mac:
+  uses Android's own H.264 encoder: at most 1024 pixels and 60 fps for the phone's screen and the camera, 1280 and 30
+  for PC Mode and app windows (measured while swiping: 1024 at 60 gives mostly 28-30 fps, 1280 at 30 gives 16-20).
+  Remembered per phone for 30 days, and forgotten only when that encoder is missing or fails itself. Mac:
   `Helpers/SoftwareEncoder.swift`, `ScrcpySessionManager`. Linux: `conduit-mirror/src/encoder.rs`,
   `EndReason::EncoderFailed`, `embed/session.rs`.
 - **Developer options by themselves**: PC Mode also sets `force_resizable_activities` for its duration and puts it back
   with the other two. Phones older than Android 12 do not know `set-ignore-orientation-request`; that is no error.
 - **Android 11**: `Ranking.isConversation` (Android 12) crashed the companion on every start. Lint `NewApi` is fatal in
   release builds since then, and a call a phone does not have fails that one request instead of the app.
-- Below Android 13 there are no free windows on a virtual display: PC Mode shows full-screen apps, and the phone must
-  stay unlocked. Still to be tried on the phone itself: `cmd activity stack list` prints another format there.
+- **PC Mode on Android 11** (tried on the J6): the three developer settings count at once, without a restart. Free
+  windows, tiling and the taskbar work, and all three are back to their old values afterwards. Its window list says
+  `Stack id=` where newer ones say `RootTask id=`; the real output is a fixture both apps test with
+  (`Fixtures/Android11/pcmode-tasks.txt`). Until the first click on the desktop, keys go to the phone's own screen.
+- **Picture and sound starting together** (any phone over Wi-Fi; `scripts/scrcpy-session-server.patch`) had two faults.
+  scrcpy copies its server to one fixed file and the server deletes it once it runs: now each session has its own. And
+  scrcpy seeds its session number with the clock alone, in microseconds: the two start 1 to 70 microseconds apart, drew
+  the same number in 3 of 7 starts, and then each took the other's connection ("Server connection failed", "stream
+  disabled due to connection error"). It comes from `getentropy` now; 14 of 14 pairs and 6 of 6 starts from the app since.
+  The Linux engine draws its number at random already. A session closed before its server ran leaves its file: the Mac app sweeps
+  files that arrived more than five minutes ago (`LeftoverServerFiles`), the Linux engine removes its own.
+- **Closing the mirror while its sound starts** crashed the Mac app on any phone over Wi-Fi: `stop()` told of a change
+  each time, and the sound asked for a stop on each change. A start is now called off once (`callOff`).
+- **"Set up everything" was dead below Android 14**: `appops get ... TURN_SCREEN_ON` ends with an error there (on stderr),
+  one failed check emptied the whole list, and Settings said "Phone offline" beside a connected phone. Now each check
+  counts for itself, and only what that Android version knows is asked for (`PhoneSetup.needed(sdk:)`): notifications
+  need 33, nearby devices 31, all files 30. The automatic set-up after a USB pairing uses the same code.
+- **The phone behind the router** (2026-12-25): with "find the phone behind a router" on, the hops behind the Mac's
+  router were offered the key of whatever phone was in use. When that way out is another paired phone sharing its
+  internet, it counts a wrong key each time the phone in use drops, and locks the Mac out after five. With several
+  phones only the one known to be there is now looked for there (`LanEndpointHelpers.hopsForPhone`,
+  `conduit.lan.phoneBehindRouter`). A phone never reached there before is still found over USB, Bonjour and Bluetooth.
+- **Xiaomi, Redmi, POCO: autostart** (POCO M3, MIUI 14): without MIUI's "Autostart" the phone app stays closed after an
+  update (`AutoStartManagerService: Reject service`, `MY_PACKAGE_REPLACED` not delivered), and the same goes for a
+  restart, until someone opens it. The set-up list has "Start by itself" on those phones: app-op 10008, readable and
+  settable over adb, read back as allowed on the POCO.
+- **Linux: its own scrcpy-server** (`conduit-mirror/src/install.rs`, `linux/scripts/fetch-scrcpy-server.sh`): the mirror
+  and PC Mode no longer need scrcpy installed. An installed one the engine knows (4.0 to 5.1) still comes first; scrcpy
+  5.2 is out and not checked yet. App Windows and the camera need the program itself. The COPR named in the README
+  before (`zeno/scrcpy`) does not exist.
+- **Remote PC on the Mac** (`RemotePcController`, `RemotePcInput`, `RemotePcScreen`, `RemotePcPanel`; rules in
+  `Helpers/RemotePc.swift`): the phone's "Control PC" page now works with a Mac. The wire is unchanged. The Mac reads the
+  phone's Ctrl as Command, Alt as Option and Super as Control, so older phone apps' shortcuts work too; the new caps bit
+  `MAC_KEYS` (128) only makes a newer phone app label its keys for a Mac. Off by default and allowed per phone (peer id).
+  Input never visits the main thread and is never logged. Buttons and keys the phone holds are released on Stop, on
+  close, when the session ends or is replaced, when a message was dropped, and when Conduit quits. Shortcuts name places on a US
+  keyboard: on another layout a letter can differ; typed text does not.
+- **Another paired phone's hotspot**: with the phone in use away, the Mac tried the gateway with its key. The phone
+  that is the gateway counts each wrong key and doubles its lockout up to 15 minutes, so after switching back it refused
+  the right key too. The gateway is no longer tried where another paired phone was seen last, unless this phone
+  advertises itself there or was there itself (`buildCandidates(otherPhoneHosts:)`; Linux `other_phones`, which knew
+  only phones that advertise themselves). Tried on the Mac with an away phone in use, after a switch and at app start:
+  nothing is sent to the hotspot, and switching back connects at once. Linux: unit tests only. Known limit: the rule
+  goes by the address the other phone had last. Hotspots get a new one now and then; until that phone has connected
+  once under it, one wrong key per try can still reach it (`leave_alone` spaces them out).
+- **The phone set-up list** in Settings showed the previous phone's answers after a switch; it now clears and checks again
+  whenever the phone changes.
+- **Sound on Android 11** works, but starts only while the phone is unlocked (scrcpy has to open a shell window for a
+  moment). The Mac says so after three tries; that message has only been seen in tests.
 
 ### 10.8 Considered and rejected (do not re-propose)
 

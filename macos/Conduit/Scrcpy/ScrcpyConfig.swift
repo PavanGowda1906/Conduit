@@ -502,9 +502,15 @@ public struct ScrcpyConfig: Equatable, Sendable {
     /// Android's own H.264 encoder, for a phone whose video chip does not work; `nil`: the phone's choice.
     public var videoEncoder: String?
 
-    /// What an encoder on the processor is asked for at most.
-    public static let softwareMaxSize = 1280
-    public static let softwareMaxFPS = 30
+    /// What an encoder on the processor is asked for at most. Measured on a Galaxy J6 (2026-12-25) while
+    /// the picture moves: 1280 px at 30 gives 16-20 fps, 1024 px at 60 gives 28-30. A desktop or an app
+    /// window has small text, so there the size counts more.
+    public var softwareLimits: (size: Int, fps: Int) {
+        switch mode {
+        case .screen, .camera, .sound: return (1024, 60)
+        case .desktop, .appWindow: return (1280, 30)
+        }
+    }
 
     public init(mode: ScrcpyMode, serial: String? = nil, windowTitle: String? = nil,
                 wifiTuning: ScrcpyWifiTuning? = nil) {

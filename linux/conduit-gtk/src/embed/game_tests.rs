@@ -21,12 +21,13 @@ const LEFT_SHIFT: u32 = 42;
 const SPACE: u32 = 57;
 const BTN_LEFT: u32 = 0x110;
 
-/// Runs `test` of this module again, in a process whose only display is the compositor it starts.
-fn in_child(test: &str, env: &[(&str, &str)]) {
+/// Runs the test `path` again, in a process whose only display is the compositor it starts.
+pub(crate) fn in_child(path: &str, env: &[(&str, &str)]) {
+    let test = path.rsplit("::").next().unwrap_or(path);
     let dir = std::env::temp_dir().join(format!("conduit-{test}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let out = std::process::Command::new(std::env::current_exe().expect("exe"))
-        .args(["--exact", &format!("embed::game_tests::{test}"), "--ignored", "--nocapture", "--test-threads=1"])
+        .args(["--exact", path, "--ignored", "--nocapture", "--test-threads=1"])
         .env(CHILD, &dir)
         .env("GDK_BACKEND", "wayland")
         .env("WAYLAND_DISPLAY", dir.join("wayland"))
@@ -54,7 +55,7 @@ fn in_child(test: &str, env: &[(&str, &str)]) {
 
 #[test]
 fn the_free_pointer_is_a_true_mouse() {
-    in_child("child_true_mouse", &[("TEST_TRUE_MOUSE", "1")]);
+    in_child("embed::game_tests::child_true_mouse", &[("TEST_TRUE_MOUSE", "1")]);
 }
 
 #[test]
@@ -198,7 +199,7 @@ async fn wait(ms: u64) {
 
 #[test]
 fn a_game_gets_a_real_mouse_and_keyboard() {
-    in_child("child_plays", &[]);
+    in_child("embed::game_tests::child_plays", &[]);
 }
 
 #[test]
@@ -271,7 +272,7 @@ fn child_plays() {
 
 #[test]
 fn the_pointer_always_gets_free() {
-    in_child("child_lets_go", &[]);
+    in_child("embed::game_tests::child_lets_go", &[]);
 }
 
 #[test]
@@ -345,7 +346,7 @@ fn child_lets_go() {
 
 #[test]
 fn apps_start_it_by_themselves() {
-    in_child("child_follows_apps", &[]);
+    in_child("embed::game_tests::child_follows_apps", &[]);
 }
 
 #[test]
@@ -384,7 +385,7 @@ fn child_follows_apps() {
 
 #[test]
 fn without_the_protocols_it_says_so() {
-    in_child("child_without_locking", &[("TEST_NO_LOCKING", "1")]);
+    in_child("embed::game_tests::child_without_locking", &[("TEST_NO_LOCKING", "1")]);
 }
 
 #[test]
@@ -404,7 +405,7 @@ fn child_without_locking() {
 
 #[test]
 fn latency_from_the_mouse_to_the_socket() {
-    in_child("child_latency", &[]);
+    in_child("embed::game_tests::child_latency", &[]);
 }
 
 #[test]

@@ -10,6 +10,7 @@ pub mod files;
 pub mod home;
 pub mod mac;
 pub mod mirror;
+pub mod now_playing;
 pub mod pairing;
 pub mod pcmode;
 pub(crate) mod phonefs;

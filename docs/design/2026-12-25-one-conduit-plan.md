@@ -36,7 +36,7 @@ pill, buttons, panels. Colours, text, order and behaviour stay. One set of pages
 
 | Feature | Core and phone | Linux work |
 |---|---|---|
-| Now Playing: artwork, both layouts, the app's own buttons | ready | page only |
+| Now Playing: artwork, both layouts, the app's own buttons | ready | built (`ui/now_playing`, `features/player`); tried with a real mouse against a recorded phone (`click_tests.rs`), a real phone is next |
 | Pairing over USB with no click | ready | page and trigger |
 | Mirror without adb: touch, scroll, typing | ready | viewer is off by default |
 | Phone's sound on the computer without mirroring | n/a | port; own stream, starts 2 s apart |
@@ -44,6 +44,7 @@ pill, buttons, panels. Colours, text, order and behaviour stay. One set of pages
 | Finding the phone over Bluetooth and behind a router | ready | native Bluetooth part |
 | Wireless adb re-armed with no cable after a phone restart | ready | port; the shared port 5555 itself is done (step 2) |
 | Flashlight, camera that turns with the phone | ready | page and trigger |
+| Set up everything on the phone with one click, over USB or Wi-Fi | n/a | port (`PhoneSetup`); Linux has one button per permission |
 | Flow: pill order, Activity, Settings window, ambient background | n/a | rearrange the existing pages |
 
 ## From Linux to the Mac
@@ -51,7 +52,7 @@ pill, buttons, panels. Colours, text, order and behaviour stay. One set of pages
 | Feature | Core and phone | Mac work |
 |---|---|---|
 | Several paired phones with a switcher | `for_phone`, `UsbPolicy` exist in Rust only | export to Swift, one Keychain item per phone, switcher |
-| Remote PC: the phone controls the computer | ready | input and screen sharing (two macOS permissions), off by default |
+| Remote PC: the phone controls the computer | ready | built 2026-12-25 (Settings › Control this Mac, off by default, per phone); not tried with a phone yet: needs the user's Accessibility and Screen Recording permission |
 | PC Mode extras: window previews, calendar panel, shortcut list, level bars, touchpad gestures | n/a | extend the existing PC Mode |
 | Game mode (locked pointer) and game controllers | n/a | port |
 | Search bar for every command (Ctrl+K; ⌘K on the Mac) | n/a | port |
@@ -76,7 +77,8 @@ Checked by name in the source, not yet by using both apps side by side. Each row
 4. **Other phones:** double-tap and home-screen detection beyond vivo, Android version checks (scrcpy sound needs 11,
    camera 12), then live tests on the Samsung and the POCO. Built so far, on both apps (HANDOFF 10.7m): a phone whose
    video chip fails uses Android's own encoder, PC Mode sets the developer options it needs by itself, the window list
-   of Android 11 is understood. Not yet tried on the Samsung with these builds.
+   of Android 11 is understood. Mirroring, its sound and PC Mode tried on the Samsung from the Mac. Open: the
+   POCO, and the Linux app with any of them.
 5. **Look setting on the Mac:** Home first, shown to the user before the other pages follow.
 6. **Flow and look setting on Linux.**
 7. **The two tables**, one feature at a time, test first, on both apps before the next one starts.

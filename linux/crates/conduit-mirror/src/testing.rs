@@ -320,7 +320,7 @@ fn write_script(path: &Path, body: &str) -> io::Result<()> {
 fn adb_script(dir: &Path, port: u16, serial: &str, config: &FakeConfig) -> String {
     let start = match &config.behaviour {
         Behaviour::ExitsAtStart { status, stderr } => {
-            format!("printf '%s\\n' '{}' >&2; rm -f server; exit {status}", stderr.replace('\'', ""))
+            format!("printf '%s\\n' '{}' >&2; rm -f server; exit {status}", stderr.replace('\'', r"'\''"))
         }
         _ => format!(
             "{broken}sleep {delay}; exec 3<>exit; echo \"$*\" > params; echo x >> starts; read -r status <&3; rm -f server; exit \"$status\"",

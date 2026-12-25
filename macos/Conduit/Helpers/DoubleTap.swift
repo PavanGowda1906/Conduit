@@ -312,6 +312,8 @@ public enum ScrcpyNotice: Equatable, Sendable {
     case doubleClick
     /// The phone's video encoder gave up (`SoftwareEncoder`).
     case encoderFailed
+    /// The phone does not have the encoder it was asked for, as after a system update.
+    case encoderMissing
 
     /// Also found in the client binary, to tell a client that reports double-clicks.
     public static let doubleClickMarker = "Conduit: double click"
@@ -319,6 +321,8 @@ public enum ScrcpyNotice: Equatable, Sendable {
     public static func parse(line: String) -> ScrcpyNotice? {
         if line == "INFO: " + doubleClickMarker { return .doubleClick }
         if line.hasPrefix("[server] ERROR: Capture/encoding error") { return .encoderFailed }
+        if ["encoder '", "encoder type for "].contains(where: { line.hasPrefix("[server] ERROR: Video " + $0) })
+            || line.hasPrefix("[server] ERROR: Could not create video encoder") { return .encoderMissing }
         return PanelPowerLog.parse(line: line).map { .panel(on: $0) }
     }
 }

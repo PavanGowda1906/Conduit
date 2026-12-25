@@ -126,32 +126,19 @@ final class AutoConnectController: ObservableObject {
     private func setUpPhone(serial: String, name: String) {
         guard let adb = TunnelModel.locateADB() else { return }
         Task { [weak self] in
-            let missing: [PhoneSetup.Grant] = await Task.detached(priority: .utility) {
-                var stillMissing: [PhoneSetup.Grant] = []
-                for grant in PhoneSetup.Grant.automatic {
-                    if Self.check(grant, adb: adb, serial: serial) { continue }
-                    if let args = PhoneSetup.grantArguments(grant, serial: serial) {
-                        _ = await ProcessRunner.run(adb, args, options: .init(timeout: 10))
-                    }
-                    if !Self.check(grant, adb: adb, serial: serial) { stillMissing.append(grant) }
-                }
-                return stillMissing
+            let after = await Task.detached(priority: .utility) {
+                await PhoneSetupController.grant(PhoneSetup.Grant.automatic, adb: adb, serial: serial, allowBridge: false)
             }.value
             guard let self else { return }
-            Self.log.info("phone setup: \(PhoneSetup.Grant.automatic.count - missing.count, privacy: .public) of \(PhoneSetup.Grant.automatic.count, privacy: .public) granted")
+            let missing = PhoneSetup.Grant.automatic.filter { after[$0] == false }
+            Self.log.info("phone setup: \(after.count - missing.count, privacy: .public) of \(after.count, privacy: .public) granted")
+            // Unplugged meanwhile: paired all the same, and nothing is known about the rest.
+            guard !after.isEmpty else { return }
             let phone = name.isEmpty ? "your phone" : name
             self.lastAutoPairSummary = missing.isEmpty
                 ? "Paired with \(phone) over USB and set it up"
                 : "Paired with \(phone). Still needs on the phone: \(missing.map(\.rawValue).joined(separator: ", "))"
         }
-    }
-
-    nonisolated private static func check(_ grant: PhoneSetup.Grant, adb: String, serial: String) -> Bool {
-        guard let args = PhoneSetup.checkArguments(grant, serial: serial),
-              let out = ProcessRunner.runBlocking(adb, args, options: .init(timeout: 10, outputLimit: 512 * 1024)),
-              out.succeeded
-        else { return false }
-        return PhoneSetup.isGranted(grant, checkOutput: out.outputString)
     }
 
     private static func reason(_ error: Error) -> String? {

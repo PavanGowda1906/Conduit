@@ -835,10 +835,8 @@ impl PcMode {
         if let Some(why) = self.no_viewer.borrow().clone() {
             return Viewer::Scrcpy(why);
         }
-        let Some(program) = self.ctx.scrcpy_program() else {
-            return Viewer::Nothing("scrcpy is not installed.".into());
-        };
-        let found = self.ctx.hub.run(async move { conduit_mirror::ServerInstall::discover(&program).await }).await;
+        let program = self.ctx.scrcpy_program();
+        let found = self.ctx.hub.run(async move { conduit_mirror::ServerInstall::find(program.as_deref()).await }).await;
         match found {
             Some(Ok(_)) => Viewer::Window,
             Some(Err(e)) if e.should_use_external_window() => Viewer::Scrcpy(crate::embed::sentence(&e.to_string())),

@@ -282,7 +282,7 @@ impl Env for AppEnv {
     }
 
     fn prefers_external(&self) -> bool {
-        wireless_video::prefers_scrcpy(&self.ctx.settings.borrow().extra)
+        wireless_video::prefers_scrcpy(&self.ctx.settings.borrow().extra) && self.ctx.scrcpy_program().is_some()
     }
 
     fn external_running(&self) -> bool {

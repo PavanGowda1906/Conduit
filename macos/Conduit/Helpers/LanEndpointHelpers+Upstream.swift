@@ -119,6 +119,16 @@ extension LanEndpointHelpers {
         return UInt16(icmp[quoted + 6]) << 8 | UInt16(icmp[quoted + 7])
     }
 
+    /// The hops the phone in use may be at. The way out behind the router can be another paired phone
+    /// that shares its internet: it would count this phone's key as a wrong one and lock this Mac out
+    /// after a few. So with several phones only the one known to be there (it was reached there, or
+    /// its own addresses say so) is looked for there.
+    public static func hopsForPhone(_ hops: [String], peerId: String, ownHosts: [String],
+                                    phoneBehindRouter: String?, otherPhones: Bool) -> [String] {
+        if !otherPhones || phoneBehindRouter == peerId { return hops }
+        return hops.filter(ownHosts.contains)
+    }
+
     /// The dial list with the hops found behind the router(s) appended, nearest first, after the
     /// on-subnet candidates. The transport starts one dial every 250 ms in this order and stops at
     /// the first that connects, so a router in front of the phone refuses at once and a farther

@@ -125,8 +125,14 @@ enum SessionSecretStore {
 
     /// Records the phone's LAN address after a Wi-Fi route came up. Touches only UserDefaults,
     /// never the Keychain, and only while `expectedPeerId` (when given) is still the paired peer.
+    /// The phone list gets it as well: whatever phone comes into use next must know where this one is.
     static func updateLastLanHost(_ host: String?, expectedPeerId: String?) {
-        locked { _ = lanHosts.update(host: host, expectedPeerId: expectedPeerId) }
+        locked {
+            lanHosts.update(host: host, expectedPeerId: expectedPeerId)
+            guard let peerId = lanHosts.recordedPeerId, (expectedPeerId ?? peerId) == peerId else { return }
+            let now = lanHosts.host(forPeer: peerId)
+            updateRoster { $0.setLanHost(now, for: peerId) }
+        }
     }
 
     static func load(
