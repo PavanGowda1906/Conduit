@@ -129,8 +129,10 @@ final class ShortcutCoordinator {
         let env = environment
         switch action {
         case .toggleMirror: return env.isMirroring || Self.routeUsable(env.streamRoute)
+        case .showPhones: return env.pairing.isPaired
         case .toggleCamera: return env.isCameraRunning || Self.routeUsable(env.streamRoute)
         case .toggleCameraRecording: return env.cameraRecording.canToggle
+        case .toggleScreenRecording: return env.screenRecording.canToggle
         case .togglePcMode: return env.pcMode.isActive || env.streamRoute.isScrcpy
         case .toggleMount: return !env.mounts.isBusy && (env.mounts.mountedURL != nil || env.tunnel.state == .active)
         case .takeScreenshot, .togglePhoneScreenOff, .toggleWifi, .toggleMobileData, .toggleBluetooth,
@@ -160,6 +162,9 @@ final class ShortcutCoordinator {
         case .openCommands:
             workspace.show()
             env.commands.isSearchOpen.toggle()
+        case .showPhones:
+            workspace.show()
+            env.commands.sheet = env.commands.sheet == .phones ? nil : .phones
         case .toggleWorkspace:
             if let window = workspace.window, window.isVisible, window.isKeyWindow, NSApp.isActive {
                 window.performClose(nil)
@@ -174,6 +179,8 @@ final class ShortcutCoordinator {
             env.toggleCamera()
         case .toggleCameraRecording:
             env.cameraRecording.toggle()
+        case .toggleScreenRecording:
+            env.screenRecording.toggle()
         case .togglePcMode:
             env.pcMode.toggle()
         case .toggleClipboardSync:

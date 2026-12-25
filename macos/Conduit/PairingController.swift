@@ -28,7 +28,8 @@ final class PairingController: ObservableObject {
 
     struct Handover {
         /// Nil: the user stays, or something on the phone will not end.
-        let leave: @MainActor () async -> WirelessArm?
+        /// `quietly`: without a question or a message; nil when either would be needed.
+        let leave: @MainActor (_ quietly: Bool) async -> WirelessArm?
         let enter: @MainActor (WirelessArm?) -> Void
     }
 
@@ -58,6 +59,8 @@ final class PairingController: ObservableObject {
     private var postPairTimeout: Task<Void, Never>?
     /// True from QR pairing success until the tunnel goes active (drives the panel status row).
     private var awaitingPostPairConnect = false
+    /// The paired phone "Pair Again" was pressed on: a phone with its name is asked about first.
+    private var pairingAgain: String?
     /// The phone that was just paired by QR.
     private var awaitedPeerId: String?
 
@@ -93,6 +96,17 @@ final class PairingController: ObservableObject {
     private func reloadPhones() {
         let now = SessionSecretStore.roster.phones
         if now != phones { phones = now }
+        if let label = SessionSecretStore.roster.label(pairedPeerId), label != pairedDeviceName { pairedDeviceName = label }
+    }
+
+    /// What the app calls a paired phone (the user's own name first).
+    func name(of peerId: String) -> String { SessionSecretStore.roster.label(peerId) ?? "Phone" }
+
+    /// The user's own name for a phone. UserDefaults only: the Keychain is not touched.
+    func rename(_ peerId: String, to name: String) {
+        guard SessionSecretStore.updateRoster({ $0.rename(peerId, to: name) }) else { return }
+        reloadPhones()
+        onChange?()
     }
 
     // MARK: Several phones
@@ -120,8 +134,9 @@ final class PairingController: ObservableObject {
     }
 
     /// Takes another paired phone into use. The one in use stays paired.
+    /// `quietly`: not when something on the phone in use would have to be ended first.
     @discardableResult
-    func switchPhone(to peerId: String) async -> Bool {
+    func switchPhone(to peerId: String, quietly: Bool = false) async -> Bool {
         guard peerId != pairedPeerId, !isSwitching, !isUnpairing, !isPairing,
               let handover, phones.contains(where: { $0.peerId == peerId }) else { return false }
         isSwitching = true
@@ -131,7 +146,7 @@ final class PairingController: ObservableObject {
             onChange?()
         }
         let old = pairedPeerId
-        guard let arm = await handover.leave() else { return false }
+        guard let arm = await handover.leave(quietly) else { return false }
         let loaded: Result<PairedPhone, Error> = await Task.detached(priority: .userInitiated) {
             Result {
                 if let old { SessionSecretStore.updateRoster { $0.setWireless(arm, for: old) } }
@@ -155,7 +170,7 @@ final class PairingController: ObservableObject {
     /// `phone` is the one in use now (its key is loaded): connects to it.
     private func enter(_ phone: PairedPhone) {
         pairedPeerId = phone.peerId
-        pairedDeviceName = phone.name
+        pairedDeviceName = name(of: phone.peerId)
         lastLanHost = phone.lastLanHost
         reloadPhones()
         // First the old phone's client: what is known about the new phone must not act on it.
@@ -168,10 +183,13 @@ final class PairingController: ObservableObject {
     /// identity (its app was reinstalled). Only the user knows. True when it was the phone in use:
     /// this one took its place and connects.
     private func askWhetherSame(_ peerId: String) async -> Bool {
-        guard let old = SessionSecretStore.roster.likelySame(as: peerId) else { return false }
+        let again = pairingAgain
+        pairingAgain = nil
+        guard let old = SessionSecretStore.roster.likelySame(as: peerId, again: again) else { return false }
+        let oldName = name(of: old.peerId)
         activateForDialog()
         let alert = NSAlert()
-        alert.messageText = "Is This the Same \"\(old.name)\"?"
+        alert.messageText = "Is This the Same \"\(oldName)\"?"
         alert.informativeText = "A phone with that name is already paired. If this is the same phone, its old entry is removed."
         alert.addButton(withTitle: "Same Phone")
         alert.addButton(withTitle: "Another Phone")
@@ -188,7 +206,7 @@ final class PairingController: ObservableObject {
         case .success(let phone?):
             // The same phone: its Wi-Fi arm state stays as it is.
             pairedPeerId = phone.peerId
-            pairedDeviceName = phone.name
+            pairedDeviceName = name(of: phone.peerId)
             finishPairing(peerId: phone.peerId, remoteHost: phone.lastLanHost)
             onChange?()
             return true
@@ -215,7 +233,7 @@ final class PairingController: ObservableObject {
         reloadPhones()
         guard !nowInUse else {
             pairedPeerId = peerId
-            pairedDeviceName = name
+            pairedDeviceName = self.name(of: peerId)
             lastLanHost = lanHost
             finishPairing(peerId: peerId, remoteHost: lanHost)
             tunnel.updateUsbRule()
@@ -339,7 +357,7 @@ final class PairingController: ObservableObject {
             reloadPhones()
             if nowInUse {
                 pairedPeerId = creds.peerId
-                pairedDeviceName = creds.deviceName
+                pairedDeviceName = name(of: creds.peerId)
                 lastLanHost = nil
                 finishPairing(peerId: creds.peerId, remoteHost: nil)
             }
@@ -355,7 +373,9 @@ final class PairingController: ObservableObject {
 
     /// Opens the QR panel, or focuses it if a pairing window is already showing. A phone that is
     /// already paired stays paired: the new one is added and taken into use.
-    func presentQrPairing() {
+    /// `again`: the entry "Pair Again" was pressed on.
+    func presentQrPairing(again: String? = nil) {
+        pairingAgain = again
         if qrPanel.isVisible {
             qrPanel.bringToFront()
             return
@@ -569,6 +589,7 @@ final class PairingController: ObservableObject {
     }
 
     func cancelQrPairing() {
+        pairingAgain = nil
         qrCancelledByUser = true
         qrGeneration &+= 1
         activeQrSession?.cancel()

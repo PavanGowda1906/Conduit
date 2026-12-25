@@ -59,11 +59,16 @@ public struct PairedPhone: Codable, Equatable, Identifiable, Sendable {
     public var lastLanHost: String?
     public var lastSeen: Date?
     public var wireless: WirelessArm?
+    /// The user's own name for it; nil: the phone's.
+    public var nickname: String?
 
     public var id: String { peerId }
+    /// What the app calls it (two phones of one model: `PhoneRoster.label`).
+    public var displayName: String { nickname ?? name }
 
     public init(peerId: String, name: String, usbSerial: String? = nil, serialNo: String? = nil,
-                lastLanHost: String? = nil, lastSeen: Date? = nil, wireless: WirelessArm? = nil) {
+                lastLanHost: String? = nil, lastSeen: Date? = nil, wireless: WirelessArm? = nil,
+                nickname: String? = nil) {
         self.peerId = peerId
         self.name = name
         self.usbSerial = usbSerial
@@ -71,6 +76,7 @@ public struct PairedPhone: Codable, Equatable, Identifiable, Sendable {
         self.lastLanHost = lastLanHost
         self.lastSeen = lastSeen
         self.wireless = wireless
+        self.nickname = nickname
     }
 
     func has(serial: String) -> Bool { usbSerial == serial || serialNo == serial }
@@ -133,6 +139,7 @@ public struct PhoneRoster: Codable, Equatable, Sendable {
         kept.lastLanHost = kept.lastLanHost ?? phones[o].lastLanHost
         kept.lastSeen = kept.lastSeen ?? phones[o].lastSeen
         kept.wireless = kept.wireless ?? phones[o].wireless
+        kept.nickname = kept.nickname ?? phones[o].nickname
         phones[o] = kept
         phones.remove(at: n)
         if inUseId == old { inUseId = new }
@@ -140,14 +147,44 @@ public struct PhoneRoster: Codable, Equatable, Sendable {
     }
 
     /// Another entry that may be the same phone: same name, and no two serials that say otherwise.
-    /// Only good enough to ask the user.
-    public func likelySame(as peerId: String) -> PairedPhone? {
+    /// Only good enough to ask the user. `again`: the entry "Pair Again" was pressed on; it is asked about first.
+    public func likelySame(as peerId: String, again: String? = nil) -> PairedPhone? {
         guard let p = phone(peerId) else { return nil }
         func key(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        return phones.first {
+        let likely = phones.filter {
             $0.peerId != peerId && key($0.name) == key(p.name) && ($0.usbSerial == nil || p.usbSerial == nil)
         }
+        return likely.first { $0.peerId == again } ?? likely.first
     }
+
+    // MARK: Names
+
+    public static let maxNickname = 40
+
+    /// The user's own name for a phone; an empty one, or the phone's own, goes back to the phone's.
+    @discardableResult
+    public mutating func rename(_ peerId: String, to name: String) -> Bool {
+        guard let i = index(peerId) else { return false }
+        let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxNickname))
+        let next = clean.isEmpty || clean == phones[i].name ? nil : clean
+        guard next != phones[i].nickname else { return false }
+        phones[i].nickname = next
+        return true
+    }
+
+    /// What the app calls each phone, in list order: the second of two with one name gets a "(2)".
+    public var labels: [String: String] {
+        var used: [String: Int] = [:]
+        var out: [String: String] = [:]
+        for p in phones {
+            let n = (used[p.displayName] ?? 0) + 1
+            used[p.displayName] = n
+            out[p.peerId] = n > 1 ? "\(p.displayName) (\(n))" : p.displayName
+        }
+        return out
+    }
+
+    public func label(_ peerId: String?) -> String? { peerId.flatMap { labels[$0] } }
 
     /// The phone whose key the Keychain hands out first is the one in use, whatever this list says:
     /// it is new on the first start of this build, and after an older build paired another phone.

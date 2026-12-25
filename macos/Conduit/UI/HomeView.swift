@@ -16,6 +16,8 @@ struct HomeView: View {
     @State private var copiedAlertKeys: Set<String> = []
     @State private var showingSendSheet = false
     @State private var dropTargeted = false
+    @State private var showsMoreControls = false
+    @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
     @AppStorage(DefaultsKey.homePlayerStyle.rawValue) private var savedPlayerStyle: String?
 
     var body: some View {
@@ -27,7 +29,12 @@ struct HomeView: View {
                     statusBanner(err)
                 }
 
-                if let call = env.telemetry.call, call.enabled, call.phase != .idle {
+                ForEach(HomeNotice.all(isConnected: env.tunnel.state == .active, alertsBlocked: env.notifications.accessIsOff,
+                                       allFilesAccess: env.notifications.permissions?.allFilesAccess)) { notice in
+                    HomeNoticeRow(notice: notice) { env.commands.showSettings(.permissions) }
+                }
+
+                if showsCalls, let call = env.telemetry.call, call.enabled, call.phase != .idle {
                     callCard(call)
                 }
 
@@ -174,7 +181,7 @@ struct HomeView: View {
         )
     }
 
-    private var phoneName: String { env.tunnel.deviceModel ?? "Phone" }
+    private var phoneName: String { env.phoneName ?? "Phone" }
 
     // MARK: - Header
 
@@ -221,10 +228,7 @@ struct HomeView: View {
     private var deviceTitle: some View {
         let active = env.tunnel.state == .active
         VStack(alignment: .leading, spacing: 2) {
-            Text(env.tunnel.deviceModel ?? "No Device Connected")
-                .font(PixelTypography.displaySmall)
-                .foregroundStyle(palette.onSurface)
-                .lineLimit(1)
+            HomePhoneTitle()
 
             HStack(spacing: 10) {
                 Circle()
@@ -308,6 +312,14 @@ struct HomeView: View {
                     .font(PixelTypography.numeric(12, weight: .medium))
                     .foregroundStyle(palette.onSurfaceVariant)
                     .pixelNumericTransition(value: activeCount)
+                Text("·")
+                    .foregroundStyle(palette.outline)
+                Button(showsMoreControls ? "Less" : "More") {
+                    withAnimation(PixelMotion.defaultSpatial) { showsMoreControls.toggle() }
+                }
+                .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(4)))
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.primary)
             }
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: HomeArrangement.tileSpacing), count: columns),
@@ -372,6 +384,8 @@ struct HomeView: View {
                 }
                 .disabled(!env.handoff.canSend)
             }
+
+            if showsMoreControls { MoreQuickControls(columns: columns) }
         }
     }
 
@@ -530,7 +544,7 @@ struct HomeView: View {
                     .frame(width: 36, height: 36)
                 PixelIcon(item.redacted ? "lock" : (item.otp != nil ? "sms" : "notifications_active"),
                           size: 18, isFilled: true)
-                    .foregroundStyle(item.otp != nil ? palette.primaryContainer : palette.onSurfaceVariant)
+                    .foregroundStyle(item.otp != nil ? palette.accent : palette.onSurfaceVariant)
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -657,6 +671,14 @@ struct HomeView: View {
                let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
                 PixelPillButton("Open Settings", icon: "open_in_new", role: .surface, height: 32) {
                     NSWorkspace.shared.open(url)
+                }
+            } else if message == env.tunnel.lastError, let title = HomeStep(env).button {
+                PixelPillButton(title, role: .surface, height: 32) {
+                    if HomeStep(env) == .pairAgain, let phone = env.pairing.pairedPeerId {
+                        env.phones.pairAgain(phone)
+                    } else {
+                        env.tunnel.probeNow()
+                    }
                 }
             }
         }
@@ -821,7 +843,7 @@ private struct HomeCard<Control: View>: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(palette.surfaceContainerLow)
                 Capsule()
-                    .fill(progress > 0.9 ? palette.error : palette.primaryContainer)
+                    .fill(progress > 0.9 ? palette.error : palette.accent)
                     .frame(width: max(geo.size.width * progress, 6))
             }
             .animation(PixelMotion.defaultSpatial, value: progress)

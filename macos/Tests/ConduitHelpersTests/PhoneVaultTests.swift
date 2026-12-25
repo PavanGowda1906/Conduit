@@ -54,6 +54,25 @@ private final class FakeItems: SecretItems {
         #expect(k.secretReads.count == before + 1, "later launches read one secret, like before")
     }
 
+    /// The other phones' keys come along with the one read for the phone in use: never a read of their own.
+    @Test func everyKeyIsHandedOverWithoutAnotherRead() throws {
+        let k = FakeItems()
+        var seen: [[String]] = []
+        let v = PhoneVault(items: k, onKeys: { seen.append($0.keys.sorted()) })
+        try v.save(try payload("vivo", 1), peerId: "vivo", inUse: true)
+        try v.save(try payload("poco", 2), peerId: "poco", inUse: false)
+        #expect(seen.last == ["poco", "vivo"])
+        seen = []
+        let before = k.secretReads.count
+        #expect(try key(v.current(expected: "vivo")) == 1)
+        #expect(k.secretReads.count == before + 1)
+        #expect(seen == [["poco", "vivo"]])
+        try v.remove("poco")
+        #expect(seen.last == ["vivo"])
+        try v.remove("vivo")
+        #expect(seen.last == [])
+    }
+
     /// macOS asks once per item a new build reads, and never for one that build wrote itself.
     @Test func anUpdateReadsOneForeignSecretHoweverManyPhones() throws {
         let k = FakeItems()

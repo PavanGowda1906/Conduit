@@ -351,31 +351,32 @@ final class CameraRecordingController: ObservableObject {
         timer.cancel()
     }
 
-    private static func seconds(_ d: Duration) -> TimeInterval {
+    static func seconds(_ d: Duration) -> TimeInterval {
         let c = d.components
         return TimeInterval(c.seconds) + TimeInterval(c.attoseconds) / 1e18
     }
 
     // MARK: File system (off the main thread)
 
-    private enum PickedFile: Sendable {
+    enum PickedFile: Sendable {
         case success(URL)
         case failure(String)
     }
 
-    private struct FileCheck: Sendable {
+    struct FileCheck: Sendable {
         let bytes: UInt64
         /// From the file itself (MP4); nil for MKV, which AVFoundation can't read, or an
         /// unreadable MP4.
         let duration: TimeInterval?
     }
 
-    nonisolated private static func prepareFile(in directory: URL, format: CameraRecordingFormat) -> PickedFile {
+    nonisolated static func prepareFile(in directory: URL, format: CameraRecordingFormat,
+                                        prefix: String = CameraRecordingPlanner.filePrefix) -> PickedFile {
         if let message = ensureDirectory(directory) { return .failure(message) }
         guard FileManager.default.isWritableFile(atPath: directory.path) else {
             return .failure("Conduit can't write to \(directory.lastPathComponent). Choose another folder.")
         }
-        let name = CameraRecordingPlanner.fileName(for: Date(), format: format) { candidate in
+        let name = CameraRecordingPlanner.fileName(for: Date(), format: format, prefix: prefix) { candidate in
             FileManager.default.fileExists(atPath: directory.appendingPathComponent(candidate).path)
         }
         guard let name else { return .failure("Could not pick a new file name in \(directory.lastPathComponent).") }
@@ -400,18 +401,18 @@ final class CameraRecordingController: ObservableObject {
         }
     }
 
-    nonisolated private static func fileSize(_ url: URL) -> UInt64 {
+    nonisolated static func fileSize(_ url: URL) -> UInt64 {
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         return (attributes?[.size] as? NSNumber)?.uint64Value ?? 0
     }
 
-    nonisolated private static func removeIfEmpty(_ url: URL) {
+    nonisolated static func removeIfEmpty(_ url: URL) {
         if FileManager.default.fileExists(atPath: url.path), fileSize(url) == 0 {
             try? FileManager.default.removeItem(at: url)
         }
     }
 
-    nonisolated private static func inspect(_ url: URL, format: ScrcpyRecordFormat) async -> FileCheck {
+    nonisolated static func inspect(_ url: URL, format: ScrcpyRecordFormat) async -> FileCheck {
         let bytes = await Task.detached(priority: .utility) { fileSize(url) }.value
         guard bytes > 0, format == .mp4 else { return FileCheck(bytes: bytes, duration: nil) }
         let asset = AVURLAsset(url: url)

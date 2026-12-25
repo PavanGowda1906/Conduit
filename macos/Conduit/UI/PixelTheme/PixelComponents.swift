@@ -984,7 +984,8 @@ public struct PixelFAB: View {
 
     private var bgColor: Color {
         if tonal {
-            return hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerHigh
+            // It floats over a list whose rows have the usual tone.
+            return hovering && isEnabled ? palette.surfaceContainerLow : palette.surfaceContainerHighest
         }
         return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
     }
@@ -1041,7 +1042,7 @@ public struct PixelEmptyState: View {
                     .fill(palette.surfaceContainerHigh)
                     .frame(width: 64, height: 64)
                 PixelIcon(icon, size: 28, isFilled: false, weight: .regular)
-                    .foregroundStyle(palette.primaryContainer)
+                    .foregroundStyle(palette.accent)
             }
             Text(title)
                 .font(PixelTypography.titleMedium)

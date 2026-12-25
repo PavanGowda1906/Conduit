@@ -78,7 +78,8 @@ public enum ScrcpyCommandBuilder {
         switch mode {
         case .screen(let o): return o.bitRate != nil
         case .desktop(let o): return o.bitRate != nil
-        case .camera, .appWindow, .sound: return false
+        case .camera(let o): return o.bitRate != nil
+        case .appWindow, .sound: return false
         }
     }
 
@@ -133,10 +134,9 @@ public enum ScrcpyCommandBuilder {
         if o.screenOff { args.append("--turn-screen-off") }
         if o.alwaysOnTop { args.append("--always-on-top") }
         if o.borderless { args.append("--window-borderless") }
-        if let path = o.recordPath {
-            guard isValidRecordPath(path) else { throw ScrcpyConfigError.invalidValue("recordPath") }
-            args.append("--record=\(path)")
-        }
+        let format = try appendRecording(path: o.recordPath, format: nil, to: &args)
+        // As for the camera: AAC plays everywhere an MP4 does.
+        if format == .mp4, o.audioEnabled { args.append("--audio-codec=aac") }
     }
 
     private static func appendDesktop(_ o: ScrcpyDesktopOptions, tuning: ScrcpyWifiTuning?, to args: inout [String]) throws {
@@ -203,6 +203,10 @@ public enum ScrcpyCommandBuilder {
         if let m = o.maxSize {
             guard (64...8192).contains(m) else { throw ScrcpyConfigError.invalidValue("maxSize") }
             args.append("--max-size=\(m)")
+        }
+        if let b = o.bitRate {
+            guard (100_000...200_000_000).contains(b) else { throw ScrcpyConfigError.invalidValue("bitRate") }
+            args.append("--video-bit-rate=\(b)")
         }
         if let zoom = o.zoom {
             guard zoom.isFinite, (0.1...100).contains(zoom) else { throw ScrcpyConfigError.invalidValue("zoom") }

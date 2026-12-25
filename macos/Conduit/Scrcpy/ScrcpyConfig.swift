@@ -238,6 +238,8 @@ public struct ScrcpyCameraOptions: Equatable, Sendable {
     public var aspectRatio: ScrcpyCameraAspectRatio?
     /// Longest side cap (`--max-size`); keeps high-MP phone cameras within hardware encoder limits.
     public var maxSize: Int?
+    /// Bits per second; nil: scrcpy's default, or the Wi-Fi cap.
+    public var bitRate: Int?
     /// Initial zoom (1.0 = no zoom); `nil` leaves the camera default.
     public var zoom: Double?
     /// Back lens only; ignored for the front camera.
@@ -255,13 +257,14 @@ public struct ScrcpyCameraOptions: Equatable, Sendable {
     /// recording; a recording without it is video only.
     public var recordAudio: Bool
 
-    public init(facing: ScrcpyCameraFacing = .back, aspectRatio: ScrcpyCameraAspectRatio? = nil, maxSize: Int? = nil,
+    public init(facing: ScrcpyCameraFacing = .back, aspectRatio: ScrcpyCameraAspectRatio? = nil, maxSize: Int? = nil, bitRate: Int? = nil,
                 zoom: Double? = nil, torch: Bool = false, captureOrientation: String = "0",
                 renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = false,
                 recordPath: String? = nil, recordFormat: ScrcpyRecordFormat? = nil, recordAudio: Bool = false) {
         self.facing = facing
         self.aspectRatio = aspectRatio
         self.maxSize = maxSize
+        self.bitRate = bitRate
         self.zoom = zoom
         self.torch = torch
         self.captureOrientation = captureOrientation
@@ -485,6 +488,9 @@ public enum ScrcpyRouteTuning {
             // Bit rate only: the virtual display's size and density are PC Mode's layout.
             o.bitRate = capped(o.bitRate)
             c.mode = .desktop(o)
+        case .camera(var o) where o.bitRate != nil:
+            o.bitRate = capped(o.bitRate)
+            c.mode = .camera(o)
         case .camera, .appWindow:
             // Capped through `tuning.maxBitRate`; their resolution is left alone.
             break

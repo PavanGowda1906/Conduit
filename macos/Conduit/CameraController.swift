@@ -92,9 +92,15 @@ final class CameraController {
     private var orientationDebounceTask: Task<Void, Never>?
 
     private static let orientationDebounce: Duration = .milliseconds(500)
-    /// Caps high-MP camera sensors (e.g. 4080×3060 / 3264×2448) to 1920px so MediaCodec/VideoToolbox
-    /// stays on 16/32-aligned frames without encoder retries or torn first frames.
-    private static let defaultMaxSize = 1920
+    /// Caps high-MP camera sensors (e.g. 4080×3060 / 3264×2448), to 1920px unless the user picks another, so
+    /// MediaCodec/VideoToolbox stays on 16/32-aligned frames without encoder retries or torn first frames.
+    var quality = CameraQuality(saved: UserDefaults.standard.string(forKey: DefaultsKey.cameraQuality.rawValue)) {
+        didSet {
+            guard quality != oldValue else { return }
+            UserDefaults.standard.set(quality.rawValue, forKey: DefaultsKey.cameraQuality.rawValue)
+            optionsChanged()
+        }
+    }
 
     /// Typical phone mounting, used until (or if) the phone answers `camera.sensors`.
     private static let fallbackSensors = CameraSensors(backOrientation: 90, frontOrientation: 270, hasBack: true, hasFront: true)
@@ -349,7 +355,7 @@ final class CameraController {
                 physicalDeg: physical
             )
         }
-        return ScrcpyCameraOptions(facing: facing, aspectRatio: aspectRatio, maxSize: Self.defaultMaxSize,
+        return ScrcpyCameraOptions(facing: facing, aspectRatio: aspectRatio, maxSize: quality.maxSize, bitRate: quality.bitRate,
                                    zoom: zoom, torch: torch && facing == .back, captureOrientation: orientation)
     }
 

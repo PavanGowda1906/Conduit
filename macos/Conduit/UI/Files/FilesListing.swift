@@ -255,7 +255,7 @@ private struct FilePicture: View {
         let image = key.flatMap { key in loaded?.key == key ? loaded?.image : thumbs.ready(key) }
         ZStack {
             Rectangle()
-                .fill(item.isDir ? palette.primaryContainer.opacity(0.20) : palette.surfaceContainerLow)
+                .fill(item.isDir ? palette.accent.opacity(0.20) : palette.surfaceContainerLow)
             if let image {
                 Color.clear
                     .overlay {
@@ -267,7 +267,7 @@ private struct FilePicture: View {
                     .transition(.opacity)
             } else {
                 PixelIcon(item.isDir ? "folder" : Self.icon(for: item.mime), size: iconSize, isFilled: item.isDir)
-                    .foregroundStyle(item.isDir ? palette.primaryContainer : palette.onSurfaceVariant)
+                    .foregroundStyle(item.isDir ? palette.accent : palette.onSurfaceVariant)
             }
         }
         // Cancelled when the cell scrolls away.

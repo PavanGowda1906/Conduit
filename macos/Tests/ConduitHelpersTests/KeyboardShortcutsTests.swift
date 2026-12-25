@@ -76,6 +76,7 @@ import Testing
             (.showHome, "⌘1"), (.showFiles, "⌘2"), (.showApps, "⌘3"), (.showAlerts, "⌘4"),
             (.showMirror, "⌘5"), (.showActivity, "⌘6"), (.openSettings, "⌘,"), (.focusSearch, "⌘F"),
             (.refreshView, "⌘R"), (.toggleMirror, "⌘M"), (.openCommands, "⌘K"),
+            (.showPhones, "⌘P"),
         ]
         for (action, display) in expected {
             #expect(ShortcutDefaults.combo(for: action)?.displayString == display, "\(action)")

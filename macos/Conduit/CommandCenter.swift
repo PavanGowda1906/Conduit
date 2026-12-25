@@ -35,7 +35,7 @@ final class CommandCenter {
         now.isRinging = env.telemetry.isRinging
         now.hasPairedPhone = env.pairing.isPaired
         now.isPairing = env.pairing.isPairing
-        now.otherPhones = env.pairing.otherPhones.map { .init(peerId: $0.peerId, name: $0.name) }
+        now.otherPhones = env.pairing.otherPhones.map { .init(peerId: $0.peerId, name: env.pairing.name(of: $0.peerId)) }
         return CommandSearch.commands(now, canPerform: shortcuts.canPerform,
                                       keys: { self.shortcuts.store.combo(for: $0)?.displayString })
     }

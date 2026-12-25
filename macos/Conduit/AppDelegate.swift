@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var remotePc = RemotePcController(
         peer: { [weak self] in self?.pairing.pairedPeerId },
         paired: { [weak self] in self?.pairing.phones.map(\.peerId) ?? [] },
-        phoneName: { [weak self] in self?.model.deviceModel ?? self?.pairing.pairedDeviceName ?? "your phone" })
+        phoneName: { [weak self] in self?.environment.phoneName ?? self?.pairing.pairedDeviceName ?? "your phone" })
     private lazy var phoneSound = PhoneSoundController(scrcpy: scrcpy)
     private lazy var pairing: PairingController = PairingController(tunnel: model) { [weak self] in
         // Before the client goes: the phone on the cable is not auto-paired again until replugged.
@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Open at Login and zero-click USB pairing: the "no setup" layer.
     private lazy var autoConnect: AutoConnectController = AutoConnectController(tunnel: model, pairing: pairing)
 
-    private lazy var environment = AppEnvironment(
+    private lazy var environment: AppEnvironment = AppEnvironment(
         tunnel: model,
         pairing: pairing,
         lanDiscovery: lanDiscovery,
@@ -129,6 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         item.submenu = sub
         return item
     }()
+    /// A call, remote control and the other phones.
+    private lazy var menuExtras = StatusMenuExtras(environment: environment)
     private lazy var pairQrItem = makeItem("Pair Phone via QR…", #selector(pairViaQR))
     private lazy var pairItem = makeItem("Pair via Code…", #selector(pairViaCode))
     private lazy var unpairItem = makeItem("Unpair Device", #selector(unpairDevice))
@@ -181,9 +183,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         wirelessOffHintItem.isHidden = true
         wirelessOffHintItem.toolTip = "Turn on Wireless in the Conduit app on the phone, so this Mac can switch to Wi-Fi (or the phone's hotspot) when you unplug the cable."
         menu.addItem(wirelessOffHintItem)
+        menuExtras.liveItems.forEach(menu.addItem)
         menu.addItem(openWorkspaceItem)
         menu.addItem(connectToggleItem)
         menu.addItem(modeMenuItem)
+        menuExtras.phoneItems.forEach(menu.addItem)
         menu.addItem(pairQrItem)
         menu.addItem(pairItem)
         menu.addItem(unpairItem)
@@ -332,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self?.lanDiscovery.restartAfterPairing(peerId: peerId, remoteHost: remoteHost)
         }
         pairing.handover = PairingController.Handover(
-            leave: { [weak self] in await self?.leavePhone() },
+            leave: { [weak self] quietly in await self?.leavePhone(quietly: quietly) },
             enter: { [weak self] arm in
                 // The other phone's clips stay with it.
                 self?.clipboard.recent.clear()
@@ -370,6 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         mounts.deviceName = { [weak self] in self?.model.deviceModel }
         camera.onChange = { [weak self] in self?.storeDidChange() }
         cameraRecording.onChange = { [weak self] in self?.storeDidChange() }
+        environment.screenRecording.onChange = { [weak self] in self?.storeDidChange() }
         // Only the menu item follows the 1 s tick; the card observes the controller itself.
         cameraRecording.onTick = { [weak self] in
             guard let self, self.statusMenuOpen else { return }
@@ -485,9 +490,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// A camera recording is finalized (SIGINT, then checked) before Conduit quits: scrcpy logs to
     /// Conduit's pipes, so it must not outlive them mid-recording.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard cameraRecording.isActive else { return .terminateNow }
+        let screen = environment.screenRecording
+        guard cameraRecording.isActive || screen.isActive else { return .terminateNow }
         Task { @MainActor in
+            async let screenSaved: Void = screen.finishForTermination()
             await self.cameraRecording.finishForTermination()
+            await screenSaved
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -552,7 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         mainMenu.addItem(shortcutMenu("Go", [
             WorkspaceSection.allCases.map(\.shortcutAction),
             [.openCommands, .focusSearch, .refreshView],
-            [.toggleWorkspace],
+            [.showPhones, .toggleWorkspace],
         ]))
         mainMenu.addItem(shortcutMenu("Phone", [
             [.toggleMirror, .toggleCamera, .toggleCameraRecording, .togglePcMode],
@@ -606,6 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func storeDidChange() {
+        environment.phones.stateChanged()
         flashlight.cameraRunningChanged(environment.isCameraRunning)
         phoneSound.update()
         // Never move the tunnel from Wi-Fi to USB under a live stream: scrcpy over the Wi-Fi
@@ -685,7 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         updateStatusTitle()
 
         if model.state == .active {
-            var parts: [String] = [model.deviceModel ?? "Phone"]
+            var parts: [String] = [environment.phoneName ?? "Phone"]
             if let route = model.routeBadge { parts.append(route) }
             if let bat = telemetry.battery { parts.append("\(bat.levelPct)%") }
             statusHeaderItem.title = parts.joined(separator: " · ")
@@ -699,6 +708,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         modeUsbItem.state = model.transportMode == .usbOnly ? .on : .off
         modeWifiItem.state = model.transportMode == .wifiOnly ? .on : .off
 
+        menuExtras.refresh()
         connectToggleItem.title = model.state == .disconnected ? "Connect" : "Disconnect"
         pairQrItem.title = pairing.isPairing ? "QR Pairing Open…" : "Pair Phone via QR…"
         pairItem.title = pairing.isPairing ? "Pairing…" : "Pair via Code…"
@@ -873,13 +883,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Ends everything that runs on the phone in use, so another one can take its place: windows
     /// and PC Mode close the normal way (the phone gets its settings and its screen back), the
     /// Finder volume is ejected, the bridge goes. Nil: the user stays, or something did not end.
-    private func leavePhone() async -> WirelessArm? {
+    /// `quietly`: Conduit switches by itself, so nothing is asked or shown and nothing that runs is ended.
+    private func leavePhone(quietly: Bool) async -> WirelessArm? {
         var running: [String] = []
         if pcMode.isActive { running.append("PC Mode") }
-        if cameraRecording.isActive { running.append("the recording") }
+        if cameraRecording.isActive || environment.screenRecording.isActive { running.append("the recording") }
         if scrcpy.hasOpenWindows { running.append("the phone's windows") }
         if await model.activeTransferCount() > 0 { running.append("the file transfer") }
         if !running.isEmpty {
+            guard !quietly else { return nil }
             activateForDialog()
             let alert = NSAlert()
             alert.messageText = "Switch Phones?"
@@ -889,10 +901,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         }
         await cameraRecording.finishForTermination()
+        await environment.screenRecording.finishForTermination()
         pcMode.stop()
         await Self.wait(seconds: 12) { !self.pcMode.isActive }
         guard !pcMode.isActive else {
-            showSwitchFailed("PC Mode is still closing. Try again in a moment.")
+            if !quietly { showSwitchFailed("PC Mode is still closing. Try again in a moment.") }
             return nil
         }
         await scrcpy.stopAllAndWait()
@@ -904,7 +917,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         camera.stop()
         await mounts.unmountForUnpair()
         guard let arm = await wirelessScrcpy.leavePhone() else {
-            showSwitchFailed("Wireless scrcpy is still working on the phone. Try again in a moment.")
+            if !quietly { showSwitchFailed("Wireless scrcpy is still working on the phone. Try again in a moment.") }
             return nil
         }
         lanDiscovery.updatePairing(peerId: nil, lastKnownHost: nil)

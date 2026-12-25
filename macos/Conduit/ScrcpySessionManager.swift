@@ -169,6 +169,9 @@ final class ScrcpySessionManager {
     /// device unplugged, launch error), with scrcpy's exit status and last error line.
     var onUnexpectedExit: ((ScrcpySessionKey, Int32, String?) -> Void)?
     var onChange: (() -> Void)?
+    /// A session with `--record` has exited, whoever ended it, with scrcpy's exit status (or the signal) and last
+    /// error line. The camera follows its own.
+    var onRecordingClosed: ((ScrcpySessionKey, Int32, String?) -> Void)?
     /// scrcpy's server switched the phone's panel (`true`: on), in the order it logged it.
     var onPanelReport: ((ScrcpySessionKey, Bool) -> Void)?
     /// The mirrored picture was double-clicked. The click itself has already gone to the phone.
@@ -271,6 +274,8 @@ final class ScrcpySessionManager {
     private static let settleDelay: Duration = .milliseconds(600)
 
     static func locateScrcpy() -> ScrcpyExecutable? {
+        // The user's own: none of what only the bundled one can do is assumed.
+        if let custom = ToolPath.scrcpy.custom() { return ScrcpyExecutable(path: custom, supportsRuntimeRotation: false) }
         if let bundled = Bundle.main.url(forResource: "scrcpy-conduit", withExtension: nil),
            FileManager.default.isExecutableFile(atPath: bundled.path) {
             let binary = try? Data(contentsOf: bundled, options: .mappedIfSafe)
@@ -291,6 +296,8 @@ final class ScrcpySessionManager {
     /// The server jar matching `locateScrcpy()`. The bundled client has no compiled-in install
     /// prefix, so it relies on `SCRCPY_SERVER_PATH`.
     static func locateServer() -> String? {
+        // The user's own scrcpy only works with the server it came with (nil: it knows where that is).
+        if let custom = ToolPath.scrcpy.custom() { return server(besides: custom) }
         if let bundled = Bundle.main.url(forResource: "scrcpy-server", withExtension: nil),
            FileManager.default.fileExists(atPath: bundled.path) {
             return bundled.path
@@ -301,7 +308,10 @@ final class ScrcpySessionManager {
         if let path = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) {
             return path
         }
-        guard let scrcpy = locateScrcpy()?.path else { return nil }
+        return locateScrcpy().flatMap { server(besides: $0.path) }
+    }
+
+    private static func server(besides scrcpy: String) -> String? {
         let resolved = URL(fileURLWithPath: scrcpy).resolvingSymlinksInPath()
         let prefix = resolved.deletingLastPathComponent().deletingLastPathComponent()
         let path = prefix.appendingPathComponent("share/scrcpy/scrcpy-server").path
@@ -602,9 +612,9 @@ final class ScrcpySessionManager {
 
     /// scrcpy ends when the phone refuses one: the window is worth more.
     private func devicesRefused(_ key: ScrcpySessionKey, _ s: Session) {
-        guard s.input != ScrcpyInput(), !s.isRecording else { return }
+        guard s.input != ScrcpyInput() else { return }
         onDevicesRefused?(key, s.input)
-        guard inputFor(s.requested.mode) == ScrcpyInput() else { return }
+        guard !s.isRecording, inputFor(s.requested.mode) == ScrcpyInput() else { return }
         Task { await restart(key) { _ in } }
     }
 
@@ -760,6 +770,11 @@ final class ScrcpySessionManager {
     private func exited(_ key: ScrcpySessionKey, _ proc: ScrcpyProcess) {
         guard let s = sessions[key], s.process === proc else { return }
         displayHandlers[key] = nil
+        if s.isRecording, key != .camera {
+            let status = proc.exit.exitStatus ?? -1
+            // Ended by Conduit: only a kill says something about the file.
+            onRecordingClosed?(key, s.stopping && status != SIGKILL ? 0 : status, proc.stderrTail.summary)
+        }
         if s.stopping {
             // stopAndWait clears the entry itself after its settle delay; plain stop() does it here.
             Task { @MainActor [weak self] in

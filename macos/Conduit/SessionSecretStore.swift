@@ -278,8 +278,12 @@ enum SessionSecretStore {
     }
 
     private static func vault(_ service: String = defaultService) -> PhoneVault {
-        PhoneVault(items: KeychainItems(service: service), writer: buildName)
+        PhoneVault(items: KeychainItems(service: service), writer: buildName,
+                   onKeys: service == defaultService ? { links.update($0) } : nil)
     }
+
+    /// Recognises what any paired phone announces on the network.
+    static let links = PhoneLinks()
 
     /// Different for every build of the app: when its binary was written.
     private static let buildName: String = {

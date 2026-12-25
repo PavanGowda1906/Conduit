@@ -33,7 +33,7 @@ public enum SettingsPart: String, CaseIterable, Sendable {
         case .mirror: return "Game controllers, frame rate and data rate"
         case .pcMode: return "Desktop size, mouse buttons, what happens at the end"
         case .shortcuts: return "See and change every shortcut"
-        case .tools: return "adb and scrcpy on this Mac"
+        case .tools: return "What is missing on this Mac, adb and scrcpy"
         case .about: return "Version and licences"
         }
     }
@@ -67,7 +67,7 @@ public enum SettingsPart: String, CaseIterable, Sendable {
         case .mirror: return "game mode controller gamepad fps frame rate bit rate stream numbers"
         case .pcMode: return "desktop dex resolution density right click keep apps running"
         case .shortcuts: return "hotkey keys rebind"
-        case .tools: return "path homebrew version"
+        case .tools: return "path homebrew version health check this mac missing local network"
         case .about: return "version update licence privacy"
         }
     }
@@ -187,7 +187,9 @@ public enum CommandSearch {
                           keywords: "add new phone", isEnabled: !now.isPairing),
         ]
         list += [
+            shortcut(.showPhones, "Phones", "Switch, rename or pair again", quiet: true),
             shortcut(.toggleCameraRecording, nil, "Records the camera window", quiet: true),
+            shortcut(.toggleScreenRecording, nil, "Records the phone's screen", quiet: true),
             shortcut(.toggleWifi, nil, "On the phone", quiet: true),
             shortcut(.toggleMobileData, nil, "On the phone", quiet: true),
             shortcut(.toggleBluetooth, nil, "On the phone", quiet: true),

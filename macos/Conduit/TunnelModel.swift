@@ -539,6 +539,6 @@ final class TunnelModel {
     nonisolated static func locateADB() -> String? {
         let candidates = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb",
                           NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb"]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        return ToolPath.adb.find(candidates)
     }
 }

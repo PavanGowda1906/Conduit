@@ -34,12 +34,16 @@ public struct PhoneVault {
 
     private let items: SecretItems
     private let writer: String
+    private let onKeys: (([String: Data]) -> Void)?
 
     /// `writer` names this build of the app. The first read after an update rewrites the item, so
-    /// that it belongs to this build and macOS does not ask again.
-    public init(items: SecretItems, writer: String = "") {
+    /// that it belongs to this build and macOS does not ask again. `onKeys` gets every phone's
+    /// `PairingSecretPayload` bytes by peer id whenever the item was read or written anyway, so that nothing
+    /// ever reads it a second time for them. It must not keep them.
+    public init(items: SecretItems, writer: String = "", onKeys: (([String: Data]) -> Void)? = nil) {
         self.items = items
         self.writer = writer
+        self.onKeys = onKeys
     }
 
     /// The phone in use, nil when none is paired. `expected`: who it is according to the phone
@@ -106,6 +110,7 @@ public struct PhoneVault {
         }
         guard ring.phones.removeValue(forKey: peerId) != nil else { return }
         if ring.phones.isEmpty {
+            onKeys?([:])
             for slot in Self.slots { try items.remove(slot) }
         } else {
             try store(&ring)
@@ -172,6 +177,7 @@ public struct PhoneVault {
             ring.slot = n
             if newest.map({ $0.number < ring.number }) ?? true { newest = ring }
         }
+        if let newest { onKeys?(newest.phones) }
         return newest
     }
 
@@ -184,6 +190,7 @@ public struct PhoneVault {
         defer { Self.wipe(&data) }
         try writeChecked(Self.slots[next.slot], data, tag: "")
         ring = next
+        onKeys?(next.phones)
         try items.remove(Self.slots[1 - next.slot])
     }
 

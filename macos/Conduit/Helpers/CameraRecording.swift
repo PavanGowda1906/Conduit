@@ -99,19 +99,19 @@ public enum CameraRecordingPlanner {
     }
 
     /// `Conduit-Camera-2025-12-04-061530` in `timeZone` (Gregorian, locale-independent).
-    public static func baseName(for date: Date, timeZone: TimeZone = .current) -> String {
+    public static func baseName(for date: Date, prefix: String = filePrefix, timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        return filePrefix + String(format: "%04d-%02d-%02d-%02d%02d%02d",
+        return prefix + String(format: "%04d-%02d-%02d-%02d%02d%02d",
                                    c.year ?? 0, c.month ?? 0, c.day ?? 0, c.hour ?? 0, c.minute ?? 0, c.second ?? 0)
     }
 
     /// `Conduit-Camera-2025-12-04-061530.mp4`, or `...-2.mp4`, `...-3.mp4` while `exists` reports
     /// the name as taken. nil only if every suffix up to `-999` is taken.
-    public static func fileName(for date: Date, format: CameraRecordingFormat, timeZone: TimeZone = .current,
+    public static func fileName(for date: Date, format: CameraRecordingFormat, prefix: String = filePrefix, timeZone: TimeZone = .current,
                                 exists: (String) -> Bool) -> String? {
-        let base = baseName(for: date, timeZone: timeZone)
+        let base = baseName(for: date, prefix: prefix, timeZone: timeZone)
         let first = "\(base).\(format.fileExtension)"
         if !exists(first) { return first }
         for n in 2...maxSuffix {

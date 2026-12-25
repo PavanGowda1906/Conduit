@@ -91,6 +91,29 @@ public enum LanEndpointHelpers {
         return false
     }
 
+    /// The phone a `_conduit._tcp` record belongs to, as far as this Mac can tell. It says who is nearby and
+    /// nothing else: a phone that is not in use is never dialled for it.
+    public static func announcedPeer(_ txt: [String: String], ownerOfTag: (String) -> String?) -> String? {
+        guard txt["v"] == "3" else { return nil }
+        if let tag = txt["t"], tag.count == 16, let owner = ownerOfTag(tag) { return owner }
+        return txt["id"].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The data of the DNS PTR record that announces service `name` of `type` in `domain`: its full name as
+    /// length-prefixed labels. Nil when a part does not fit.
+    public static func ptrRecordData(name: String, type: String, domain: String) -> [UInt8]? {
+        let labels = [name] + (type.split(separator: ".") + domain.split(separator: ".")).map(String.init)
+        var out: [UInt8] = []
+        for label in labels {
+            let bytes = Array(label.utf8)
+            guard (1...63).contains(bytes.count) else { return nil }
+            out.append(UInt8(bytes.count))
+            out += bytes
+        }
+        out.append(0)
+        return out.count <= 255 ? out : nil
+    }
+
     /// Builds prioritized, deduplicated, allowlist-validated candidate LAN endpoints:
     /// 1. Verified Bonjour/mDNS resolved endpoints (IPv4 preferred before IPv6)
     /// 2. Persisted `lastKnownHost`

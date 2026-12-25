@@ -193,7 +193,7 @@ public final class PixelThemeStore: ObservableObject {
             return "Dynamic color is off. \(fallback)."
         case .wallpaper:
             switch wallpaper.status {
-            case .ready(let name): return "Following your Mac wallpaper (\(name))."
+            case .ready(let name): return "Following your Mac wallpaper\(WallpaperName.shown(name).map { " (\($0))" } ?? "")."
             case .reading: return "Reading your Mac wallpaper…"
             case .failed(let why): return "\(why). \(fallback)."
             case .idle: return "\(fallback)."

@@ -19,9 +19,12 @@ final class AppEnvironment: ObservableObject {
     let wirelessScrcpy: WirelessScrcpyController
     let telemetry: TelemetryStore
     let scrcpy: ScrcpySessionManager
+    /// Several phones: the list, names, and what happens when the one in use is gone. Not forwarded.
+    let phones: PhoneSwitchController
     /// Neither is forwarded into `objectWillChange`: their rows and lines observe them.
     let gameMode: GameModeController
     let streamMeter: StreamMeterController
+    let screenRecording: ScreenRecordingController
     /// Turns the phone's panel off / on during a running Mirror (scrcpy's own display power).
     /// Set by AppDelegate; false when no patched mirror runs.
     var setMirrorPanel: ((_ off: Bool) -> Bool)?
@@ -104,8 +107,10 @@ final class AppEnvironment: ObservableObject {
         self.wirelessScrcpy = wirelessScrcpy
         self.telemetry = telemetry
         self.scrcpy = scrcpy
+        phones = PhoneSwitchController(tunnel: tunnel, pairing: pairing, lanDiscovery: lanDiscovery)
         gameMode = GameModeController(scrcpy: scrcpy)
         streamMeter = StreamMeterController(scrcpy: scrcpy)
+        screenRecording = ScreenRecordingController(scrcpy: scrcpy, gameMode: gameMode, camera: cameraRecording)
         gameMode.phoneSdk = { [weak tunnel] in tunnel?.peer.map { Int($0.sdkInt) } }
         self.pcMode = pcMode
         self.appWindows = appWindows
@@ -157,6 +162,8 @@ final class AppEnvironment: ObservableObject {
         autoConnectCancellable = autoConnect.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        screenRecording.scrcpyReachesPhone = { [weak self] in self?.streamRoute.isScrcpy ?? false }
+        screenRecording.mirrorsWithoutScrcpy = { [weak self] in self?.wireless.isActive(.mirror) ?? false }
         cameraRecording.canRecord = { [weak self] in self?.canRecordCamera ?? false }
     }
 
@@ -185,6 +192,15 @@ final class AppEnvironment: ObservableObject {
 
     /// adb reaches the phone (USB or the verified bridge): app launches and scrcpy work.
     var adbReachable: Bool { tunnel.usbAdbAttached || wirelessScrcpy.isReady }
+
+    /// The phone in use: the user's name for it, else what it says it is. Nil while nothing is connected,
+    /// except with several phones, where it matters which one is meant.
+    var phoneName: String? {
+        guard let phone = pairing.phones.first(where: { $0.peerId == pairing.pairedPeerId }) else { return tunnel.deviceModel }
+        let several = pairing.phones.count > 1
+        if phone.nickname != nil || several, several || tunnel.state == .active { return pairing.name(of: phone.peerId) }
+        return tunnel.deviceModel
+    }
 
     var isMirroring: Bool { scrcpy.isRunning(.screen) || wireless.isActive(.mirror) }
     var isCameraRunning: Bool { camera.isRunning || wireless.isActive(.camera) }

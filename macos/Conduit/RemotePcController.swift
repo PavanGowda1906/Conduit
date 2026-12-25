@@ -221,7 +221,7 @@ final class RemotePcController: ObservableObject {
     }
 
     /// Stop on the pill.
-    private func stopHere() {
+    func stopHere() {
         stoppedHere = true
         endControl()
         sendStatus()

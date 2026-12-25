@@ -82,6 +82,7 @@ struct FilesView: View {
                     }
                 }
                 .modifier(SolidSurfaces())
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
                 .padding(.trailing, 28)
                 .padding(.bottom, PixelLayout.floatingNavClearance + 4)
                 .transition(PixelMotion.reduceMotion
@@ -114,12 +115,12 @@ struct FilesView: View {
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(palette.primaryContainer, style: StrokeStyle(lineWidth: 2.5, dash: [8, 6]))
+                    .strokeBorder(palette.accent, style: StrokeStyle(lineWidth: 2.5, dash: [8, 6]))
                     .background(palette.primaryContainer.opacity(0.08), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .overlay {
                         VStack(spacing: 8) {
                             PixelIcon("cloud_upload", size: 36, isFilled: true)
-                                .foregroundStyle(palette.primaryContainer)
+                                .foregroundStyle(palette.accent)
                             Text("Drop files to upload to \(env.fileBrowser.currentPath)")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
@@ -820,7 +821,7 @@ struct FilesView: View {
                                         }
                                     } else if item.succeeded {
                                         PixelIcon("check_circle", size: 18, isFilled: true)
-                                            .foregroundStyle(palette.primaryContainer)
+                                            .foregroundStyle(palette.accent)
                                     } else {
                                         PixelIcon("error", size: 18, isFilled: true)
                                             .foregroundStyle(palette.error)

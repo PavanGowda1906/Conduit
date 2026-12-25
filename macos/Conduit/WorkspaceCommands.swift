@@ -45,7 +45,7 @@ final class WorkspaceCommands: ObservableObject {
 
     /// A sheet over the Workspace.
     enum Sheet: String, Identifiable {
-        case sendToPhone, recentClips
+        case sendToPhone, recentClips, phones
         var id: String { rawValue }
     }
 

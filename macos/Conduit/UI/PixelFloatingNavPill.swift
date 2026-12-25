@@ -192,6 +192,7 @@ struct PixelCompanionStatusPill: View {
         }
         .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94, haptic: true))
         .onHover { hovering = $0 }
+        .contextMenu { PhonePillMenu() }
         .help(helpText)
     }
 

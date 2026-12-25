@@ -64,6 +64,7 @@ struct StreamNumbersLine: View {
 struct MirrorPreferencesSection: View {
     @ObservedObject var gameMode: GameModeController
     @ObservedObject var meter: StreamMeterController
+    @AppStorage(DefaultsKey.mirrorStartOnOpen.rawValue) private var startsOnOpen = false
     @Environment(\.pixelPalette) private var palette
 
     var body: some View {
@@ -72,8 +73,10 @@ struct MirrorPreferencesSection: View {
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.onSurfaceVariant)
             PixelSegmentedGroup {
+                row("Start When I Open Mirror", subtitle: "The phone's screen opens with the Mirror & Camera page, over USB or Wireless scrcpy",
+                    icon: "screen_share", position: .first, isOn: $startsOnOpen)
                 row("Game Controllers", subtitle: "A controller connected to this Mac also works on the phone while a window of the phone is in front. App Windows, PC Mode and Flex Display need Android 15. Counts from a window's next start",
-                    icon: "sports_esports", position: .first, isOn: $gameMode.passesControllers)
+                    icon: "sports_esports", position: .middle, isOn: $gameMode.passesControllers)
                 row("Show Stream Numbers", subtitle: "Frame rate, bit rate and route of a running Mirror or PC Mode, on Mirror & Camera. The frame rate counts from the next start",
                     icon: "speed", position: .last, isOn: $meter.isWanted)
             }
@@ -102,5 +105,6 @@ struct MirrorPreferencesSection: View {
                 PixelSwitch(isOn: isOn)
             }
         }
+        .settingsRow(title)
     }
 }

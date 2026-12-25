@@ -54,7 +54,7 @@ struct ThemeStudioCard: View {
                     .fill(palette.surfaceContainerLow)
                     .frame(width: 44, height: 44)
                 PixelIcon("palette", size: 22, isFilled: true)
-                    .foregroundStyle(palette.primaryContainer)
+                    .foregroundStyle(palette.accent)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("Wallpaper & Style")

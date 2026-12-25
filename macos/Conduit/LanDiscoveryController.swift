@@ -531,6 +531,9 @@ final class LanDiscoveryController: ObservableObject {
     @Published private(set) var localNetworkDenied = false
     @Published private(set) var resolvedBonjourCount = 0
     @Published private(set) var lastDiscoveryError: String?
+    /// Paired phones that announce themselves on this network right now, the one in use included. Only the
+    /// phone in use is ever dialled.
+    @Published private(set) var nearbyPhones: Set<String> = []
     /// The phone's last `sys.lan` answer; nil until asked, or for a phone that predates it.
     @Published private(set) var phoneLan: PhoneLanStatus?
     /// Opt-in: look for the phone behind this Mac's router (up to three routers deep). Off by
@@ -807,6 +810,8 @@ final class LanDiscoveryController: ObservableObject {
     func connectionChanged(active: Bool) {
         tunnelActive = active
         guard active else {
+            // The session ended: is whoever was listed still there?
+            if lanStatusTask != nil { recheckAnnouncements() }
             lanStatusTask?.cancel()
             lanStatusTask = nil
             // The phone may have tethered again with a new address: look right away.
@@ -965,6 +970,50 @@ final class LanDiscoveryController: ObservableObject {
         currentBonjourResults.removeAll()
         resolvedByService.removeAll()
         resolvedBonjourCount = 0
+        announced.removeAll()
+        if !nearbyPhones.isEmpty { nearbyPhones = [] }
+    }
+
+    /// Records by paired phones, for `recheckAnnouncements`.
+    private var announced: Set<Announcement> = []
+
+    private struct Announcement: Hashable {
+        let name: String, type: String, domain: String
+        let interfaceIndex: UInt32
+    }
+
+    private func updateNearby(_ results: Set<NWBrowser.Result>) {
+        var records: Set<Announcement> = []
+        var peers: Set<String> = []
+        let paired = Set(SessionSecretStore.roster.phones.map(\.peerId))
+        for result in results {
+            guard case .service(let name, let type, let domain, let iface) = result.endpoint,
+                  case .bonjour(let txt) = result.metadata,
+                  let peer = LanEndpointHelpers.announcedPeer(txt.dictionary, ownerOfTag: SessionSecretStore.links.owner(ofTag:)),
+                  paired.contains(peer) else { continue }
+            peers.insert(peer)
+            records.insert(Announcement(name: name, type: type, domain: domain, interfaceIndex: UInt32(iface?.index ?? 0)))
+        }
+        announced = records
+        if peers != nearbyPhones { nearbyPhones = peers }
+    }
+
+    /// Asks macOS to check the phones it lists: one that left without a goodbye would stay "nearby" until its
+    /// record runs out. The answer comes through the browser.
+    private func recheckAnnouncements() {
+        let records = announced
+        guard !records.isEmpty else { return }
+        dnssdQueue.async {
+            for r in records {
+                guard let data = LanEndpointHelpers.ptrRecordData(name: r.name, type: r.type, domain: r.domain) else { continue }
+                let type = r.type.hasSuffix(".") ? r.type : r.type + "."
+                let domain = r.domain.hasSuffix(".") ? r.domain : r.domain + "."
+                _ = data.withUnsafeBytes {
+                    DNSServiceReconfirmRecord(0, r.interfaceIndex, type + domain, UInt16(kDNSServiceType_PTR),
+                                              UInt16(kDNSServiceClass_IN), UInt16($0.count), $0.baseAddress)
+                }
+            }
+        }
     }
 
     private func handleBrowserState(_ state: NWBrowser.State) {
@@ -986,6 +1035,7 @@ final class LanDiscoveryController: ObservableObject {
 
     private func handleBrowseResults(_ results: Set<NWBrowser.Result>) {
         guard let peerId = pairedPeerId else { return }
+        updateNearby(results)
         let link = mdnsLink
         let tagMatches: @Sendable (String) -> Bool = { tag in link?.matchesMdnsTag(tag: tag) ?? false }
 

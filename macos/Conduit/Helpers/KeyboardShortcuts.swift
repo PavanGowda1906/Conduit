@@ -245,11 +245,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     case openCommands = "nav.commands"
     case toggleWorkspace = "nav.workspace"
     case refreshView = "nav.refresh"
+    case showPhones = "nav.phones"
 
     // Actions & Toggles
     case toggleMirror = "action.mirror"
     case toggleCamera = "action.camera"
     case toggleCameraRecording = "action.cameraRecording"
+    case toggleScreenRecording = "action.screenRecording"
     case togglePcMode = "action.pcMode"
     case toggleClipboardSync = "action.clipboardSync"
     case toggleMount = "action.mount"
@@ -300,9 +302,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     public var scope: ShortcutScope {
         switch self {
         case .showHome, .showFiles, .showApps, .showAlerts, .showActivity, .showMirror, .openSettings,
-             .focusSearch, .openCommands, .toggleWorkspace, .refreshView:
+             .focusSearch, .openCommands, .toggleWorkspace, .refreshView, .showPhones:
             return .appNavigation
-        case .toggleMirror, .toggleCamera, .toggleCameraRecording, .togglePcMode, .toggleClipboardSync, .toggleMount,
+        case .toggleMirror, .toggleCamera, .toggleCameraRecording, .toggleScreenRecording, .togglePcMode, .toggleClipboardSync, .toggleMount,
              .takeScreenshot, .togglePhoneScreenOff, .toggleWifi, .toggleMobileData, .toggleBluetooth,
              .toggleDoNotDisturb, .cycleRinger, .toggleLocation:
             return .appActions
@@ -329,9 +331,11 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .openCommands: return "Search Everything…"
         case .toggleWorkspace: return "Show / Hide Workspace"
         case .refreshView: return "Refresh Current View"
+        case .showPhones: return "Switch Phone…"
         case .toggleMirror: return "Toggle Mirror"
         case .toggleCamera: return "Toggle Phone Camera"
         case .toggleCameraRecording: return "Toggle Camera Recording"
+        case .toggleScreenRecording: return "Toggle Screen Recording"
         case .togglePcMode: return "Toggle PC Mode"
         case .toggleClipboardSync: return "Toggle Clipboard Sync"
         case .toggleMount: return "Mount / Unmount in Finder"
@@ -388,9 +392,11 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .openCommands: return "manage_search"
         case .toggleWorkspace: return "laptop_mac"
         case .refreshView: return "refresh"
+        case .showPhones: return "smartphone"
         case .toggleMirror: return "screen_share"
         case .toggleCamera: return "videocam"
         case .toggleCameraRecording: return "fiber_manual_record"
+        case .toggleScreenRecording: return "fiber_manual_record"
         case .togglePcMode: return "desktop_windows"
         case .toggleClipboardSync: return "content_paste"
         case .toggleMount: return "folder_shared"
@@ -435,8 +441,10 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .openSettings: return ["preferences"]
         case .openCommands: return ["command", "palette", "find"]
         case .toggleWorkspace: return ["window", "open"]
+        case .showPhones: return ["rename", "pair again", "device", "list"]
         case .toggleMirror: return ["scrcpy", "screen"]
         case .toggleCameraRecording: return ["record", "video", "capture", "webcam"]
+        case .toggleScreenRecording: return ["record", "video", "capture"]
         case .toggleMount: return ["finder", "webdav", "storage"]
         case .toggleClipboardSync: return ["copy", "paste"]
         case .mirrorRecents, .pcOverview: return ["app switch", "recent apps"]
@@ -511,6 +519,7 @@ public enum ShortcutDefaults {
         .focusSearch: KeyCombo(KeyCode.f, cmd),
         .openCommands: KeyCombo(KeyCode.k, cmd),
         .refreshView: KeyCombo(KeyCode.r, cmd),
+        .showPhones: KeyCombo(KeyCode.p, cmd),
         .toggleMirror: KeyCombo(KeyCode.m, cmd),
         // Mirror Mode: ⌃⌥ letters scrcpy's own ⌘ / ⌥ shortcuts and common window managers leave free.
         .mirrorBack: KeyCombo(KeyCode.b, ctrlOpt),

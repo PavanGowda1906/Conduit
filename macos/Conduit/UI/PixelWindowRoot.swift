@@ -9,6 +9,7 @@ struct PixelWindowRoot: ViewModifier {
     @ObservedObject var display: DisplayRefreshObserver
     @ObservedObject var art: NowPlayingArtStore
     @ObservedObject private var look = LookStore.shared
+    @ObservedObject private var fonts = InterfaceFontStore.shared
 
     init(display: DisplayRefreshObserver, art: NowPlayingArtStore) {
         self.display = display
@@ -32,8 +33,8 @@ struct PixelWindowRoot: ViewModifier {
             content
         }
         .background(glass == nil ? solid.surface : .clear)
-        .environment(\.pixelPalette, glass?.page ?? palette)
-        .environment(\.pixelSolidPalette, glass?.floating ?? solid)
+        .environment(\.pixelPalette, (glass?.page ?? palette).typeface(fonts.choice))
+        .environment(\.pixelSolidPalette, (glass?.floating ?? solid).typeface(fonts.choice))
         .environment(\.pixelGlass, glass)
         .environment(\.pixelMotion, PixelMotionContext(
             isWindowVisible: display.isWindowVisible,

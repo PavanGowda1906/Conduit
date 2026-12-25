@@ -69,7 +69,7 @@ struct AlertsView: View {
             HStack {
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(env.tunnel.state == .active && env.notifications.isLive ? palette.primaryContainer : palette.outline)
+                        .fill(env.tunnel.state == .active && env.notifications.isLive ? palette.accent : palette.outline)
                         .frame(width: 8, height: 8)
                     Text("\(sortedNotifications.count) active notifications")
                         .font(PixelTypography.numeric(12, weight: .medium))
@@ -286,7 +286,7 @@ private struct NotificationRowView: View {
                     .frame(width: 42, height: 42)
                 PixelIcon(item.redacted ? "lock" : (item.otp != nil ? "security" : "notifications_active"),
                           size: 20, isFilled: true)
-                    .foregroundStyle(item.otp != nil ? palette.primaryContainer : palette.onSurfaceVariant)
+                    .foregroundStyle(item.otp != nil ? palette.accent : palette.onSurfaceVariant)
             }
 
             VStack(alignment: .leading, spacing: 8) {

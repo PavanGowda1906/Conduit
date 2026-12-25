@@ -96,6 +96,9 @@ public struct PixelPalette: Equatable, Sendable {
     public let onPrimaryContainer: Color
     public let secondaryContainer: Color
     public let onSecondaryContainer: Color
+    /// The accent for icons, dots and lines on a plain surface: the light theme's `primaryContainer`
+    /// is a pale fill and can hardly be seen there.
+    public var accent: Color { isDark ? primaryContainer : primary }
 
     // Text & outlines
     public let onSurface: Color
@@ -107,6 +110,15 @@ public struct PixelPalette: Equatable, Sendable {
     public let error: Color
     public let errorContainer: Color
     public let onErrorContainer: Color
+
+    /// Not a colour: carried here so that every view which draws text notices a new face.
+    var typeface: InterfaceFont = .expressive
+
+    func typeface(_ font: InterfaceFont) -> PixelPalette {
+        var p = self
+        p.typeface = font
+        return p
+    }
 
     public static let pixelBlueDark = PixelPalette.forPreset(.pixelBlue, isDark: true)
 

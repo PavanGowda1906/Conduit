@@ -13,6 +13,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case pairedPhones = "conduit.pairing.phones"
     /// Zero-click pairing when an adb-authorized phone is plugged in (default on).
     case autoPairOverUsb = "conduit.pairing.autoPairOverUsb"
+    /// Switch to another paired phone when the one in use is gone (default off).
+    case switchPhoneAutomatically = "conduit.phones.switchAutomatically"
     /// Set once the first launch made its Open at Login decision (`LoginItemPolicy`).
     case loginItemDecided = "conduit.loginItem.decided"
     /// Look for the phone one hop past this Mac's router, when the phone tethers it (default off).
@@ -40,6 +42,12 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     /// Controllers at this Mac also reach the phone. Stored only once switched off.
     case mirrorGamepads = "conduit.mirror.gamepads"
     case streamMeter = "conduit.stream.meter"
+    /// Calls on Home and in the menu bar menu. On until switched off.
+    case callAlerts = "conduit.calls.alerts"
+    /// The Mirror starts when its page opens.
+    case mirrorStartOnOpen = "conduit.mirror.startOnOpen"
+    /// `CameraQuality`.
+    case cameraQuality = "conduit.camera.quality"
     // PC Mode
     case pcModeOptions = "conduit.pcMode.options"
     case pcModeAutoTile = "conduit.pcMode.autoTile"
@@ -72,7 +80,12 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     /// Folders as a list or as tiles, and the same for the media tabs: `FilesLayout`.
     case filesLayout = "conduit.files.layout"
     case filesMediaLayout = "conduit.files.mediaLayout"
+    // Paths the user typed for tools on this Mac (`ToolPath`)
+    case toolAdbPath = "conduit.tools.adbPath"
+    case toolScrcpyPath = "conduit.tools.scrcpyPath"
     // Theme
+    /// `InterfaceFont`.
+    case interfaceFont = "conduit.look.interfaceFont"
     case themeLegacyPreset = "pixelMonetPreset"
     case themeLegacyDynamicMedia = "pixelDynamicFromNowPlaying"
     case themeAppearance = "pixelAppearancePreference"

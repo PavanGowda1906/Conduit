@@ -81,6 +81,13 @@ struct MirrorCameraView: View {
         .onPreferenceChange(MirrorWidthKey.self) { w in
             if w > 0 { containerWidth = w }
         }
+        .onAppear {
+            if MirrorAutostart.shouldStart(isWanted: UserDefaults.standard.bool(forKey: DefaultsKey.mirrorStartOnOpen.rawValue),
+                                           isIdle: !env.isMirroring && !env.pcMode.isActive && !env.isCameraRunning && !env.screenRecording.isActive,
+                                           scrcpyReachesPhone: env.streamRoute.isScrcpy) {
+                env.toggleMirror(ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+            }
+        }
     }
 
     // MARK: - Header
@@ -282,9 +289,13 @@ struct MirrorCameraView: View {
                     switchRow("Always on Top", subtitle: "Float mirror window above other apps", position: .middle, isOn: screenToggle(\.alwaysOnTop))
                     switchRow("Borderless Window", subtitle: "Hide window title bar chrome", position: .middle, isOn: screenToggle(\.borderless))
                     GameModeRow(gameMode: env.gameMode, options: env.scrcpy.screenOptions)
+                        .disabled(env.screenRecording.isActive)
                     switchRow("Flex Display", subtitle: "Resizable virtual display mirror", position: .last, isOn: screenToggle(\.flexDisplay))
                 }
                 }
+
+                ScreenRecordingPanel(recorder: env.screenRecording, refusal: env.screenRecording.refusal,
+                                     place: "\(env.screenRecording.format.title) in \(env.screenRecording.folder.lastPathComponent)")
 
                 PixelPillButton(
                     running ? "Stop Mirror" : (wireless ? "Start Wireless Mirror" : "Start Mirror"),
@@ -649,6 +660,22 @@ struct MirrorCameraView: View {
                             }
                         }
                     }
+                    }
+                }
+                .disabled(locked)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("QUALITY")
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.outline)
+                    PixelGlideScope("camera.quality") {
+                        HStack(spacing: 8) {
+                            ForEach(CameraQuality.allCases, id: \.self) { quality in
+                                PixelFilterChip(quality.title, isSelected: env.camera.quality == quality) {
+                                    env.camera.quality = quality
+                                }
+                            }
+                        }
                     }
                 }
                 .disabled(locked)

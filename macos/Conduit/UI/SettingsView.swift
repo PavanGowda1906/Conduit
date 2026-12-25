@@ -8,6 +8,10 @@ struct SettingsView: View {
     @Environment(\.pixelPalette) private var palette
     @AppStorage(DefaultsKey.homePlayerStyle.rawValue) private var savedPlayerStyle: String?
     @State private var confirmingUnpair = false
+    @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
+    @State private var searchQuery = ""
+    /// The row the search jumped to, marked for a moment.
+    @State private var foundRow: String?
     /// The phone (not in use) the user is asked about.
     @State private var unpairing: PairedPhone?
     @StateObject private var phoneSetup = PhoneSetupController()
@@ -24,7 +28,7 @@ struct SettingsView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    headerBar
+                    headerBar { jump(to: $0, proxy) }
                     pairingSection.id(SettingsPart.phones)
                     phoneSetupSection.id(SettingsPart.phoneSetup)
                     remotePcSection.id(SettingsPart.controlPc)
@@ -35,7 +39,7 @@ struct SettingsView: View {
                     MirrorPreferencesSection(gameMode: env.gameMode, meter: env.streamMeter).id(SettingsPart.mirror)
                     pcModeSection.id(SettingsPart.pcMode)
                     KeyboardShortcutsSection().id(SettingsPart.shortcuts)
-                    toolsSection.id(SettingsPart.tools)
+                    ThisMacSection().id(SettingsPart.tools)
                     aboutCard.id(SettingsPart.about)
                 }
                 .padding(.horizontal, 28)
@@ -65,6 +69,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .environment(\.settingsFound, foundRow)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             // R-43: asked once per session (Refresh and the session start ask again).
@@ -77,14 +82,39 @@ struct SettingsView: View {
     // MARK: - Header
 
     @ViewBuilder
-    private var headerBar: some View {
+    private func headerBar(_ pick: @escaping (SettingsEntry) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Settings")
-                .font(PixelTypography.headlineMedium)
-                .foregroundStyle(palette.onSurface)
+            HStack {
+                Text("Settings")
+                    .font(PixelTypography.headlineMedium)
+                    .foregroundStyle(palette.onSurface)
+                Spacer()
+                SettingsSearchField(query: $searchQuery, pick: pick)
+            }
             Text("Pairing & wireless, wallpaper & style, phone permissions, continuity toggles, keyboard shortcuts & local tools")
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurfaceVariant)
+            if !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                SettingsSearchResults(query: searchQuery, pick: pick)
+                    .padding(.top, 10)
+            }
+        }
+    }
+
+    /// To the part first: the row may not be there right now.
+    private func jump(to entry: SettingsEntry, _ proxy: ScrollViewProxy) {
+        searchQuery = ""
+        // After the results are gone, so the target is measured where it will be.
+        DispatchQueue.main.async {
+            withAnimation(PixelMotion.defaultSpatial) {
+                proxy.scrollTo(entry.part, anchor: .top)
+                proxy.scrollTo(entry.id, anchor: .center)
+            }
+            foundRow = entry.id
+            Task {
+                try? await Task.sleep(for: .milliseconds(1600))
+                if foundRow == entry.id { foundRow = nil }
+            }
         }
     }
 
@@ -130,11 +160,20 @@ struct SettingsView: View {
                                            positive: false, isError: false)
                             }
                         }
+                        if let phone = env.phones.phones.first(where: \.isInUse) { PhoneMoreMenu(phone: phone, showsUnpair: false) }
                     }
                 }
+                .settingsRow("Rename a phone")
 
                 ForEach(pairing.otherPhones) { phone in
                     PixelGroupRow(position: .middle) { otherPhoneRow(phone) }
+                }
+                if !pairing.otherPhones.isEmpty {
+                    Observing(env.phones) { phones in
+                        preferenceRow("Switch Automatically", subtitle: "When this phone is gone and another one is nearby",
+                                      icon: "swap_vert", position: .middle,
+                                      isOn: Binding(get: { phones.switchesAutomatically }, set: { phones.switchesAutomatically = $0 }))
+                    }
                 }
 
                 PixelGroupRow(position: .middle) {
@@ -152,6 +191,7 @@ struct SettingsView: View {
                         transportModePicker
                     }
                 }
+                .settingsRow("Connection Mode")
 
                 if env.lanDiscovery.localNetworkDenied || env.tunnel.localNetworkBlocked {
                     PixelGroupRow(position: .middle, baseColor: palette.errorContainer) {
@@ -196,6 +236,7 @@ struct SettingsView: View {
                         }
                     }
                 }
+                .settingsRow("Pair via QR")
             }
             if let err = pairing.lastError, !err.isEmpty {
                 Text(err)
@@ -210,7 +251,7 @@ struct SettingsView: View {
         } message: {
             Text("Removes this phone's session key from Keychain and disconnects it. Other paired phones stay paired.")
         }
-        .alert("Unpair \(unpairing?.name ?? "phone")?",
+        .alert("Unpair \(unpairing.map { pairing.name(of: $0.peerId) } ?? "phone")?",
                isPresented: Binding(get: { unpairing != nil }, set: { if !$0 { unpairing = nil } }),
                presenting: unpairing) { phone in
             Button("Unpair", role: .destructive) { pairing.unpair(other: phone.peerId) }
@@ -226,7 +267,7 @@ struct SettingsView: View {
         return HStack(spacing: 14) {
             circularBadge("smartphone", highlighted: false)
             VStack(alignment: .leading, spacing: 2) {
-                Text(phone.name)
+                Text(pairing.name(of: phone.peerId))
                     .font(PixelTypography.titleMedium)
                     .foregroundStyle(palette.onSurface)
                 Text(otherPhoneStatus(phone))
@@ -234,6 +275,7 @@ struct SettingsView: View {
                     .foregroundStyle(palette.onSurfaceVariant)
             }
             Spacer()
+            if let entry = env.phones.others.first(where: { $0.peerId == phone.peerId }) { PhoneMoreMenu(phone: entry, showsUnpair: false) }
             PixelPillButton("Unpair", icon: "link_off", role: .surface, height: 34) { unpairing = phone }
                 .disabled(pairing.isBusy)
             PixelPillButton(pairing.isSwitching ? "Switching…" : "Use This Phone", icon: "swap_vert", role: .tonal, height: 34) {
@@ -245,6 +287,7 @@ struct SettingsView: View {
 
     private func otherPhoneStatus(_ phone: PairedPhone) -> String {
         if SessionSecretStore.roster.owner(of: env.tunnel.cable) == .stored(phone.peerId) { return "Paired · on the USB cable" }
+        if env.lanDiscovery.nearbyPhones.contains(phone.peerId) { return "Paired · nearby" }
         guard let seen = phone.lastSeen else { return "Paired" }
         return "Paired · last used \(seen.formatted(.relative(presentation: .named)))"
     }
@@ -421,6 +464,7 @@ struct SettingsView: View {
                         .disabled(!w.canToggle)
                     }
                 }
+                .settingsRow("Wireless scrcpy")
 
                 PixelGroupRow(position: .middle) {
                     HStack(spacing: 10) {
@@ -468,6 +512,7 @@ struct SettingsView: View {
                         )
                     }
                 }
+                .settingsRow("Idle Auto-Disarm")
             }
 
             if let err = w.lastError {
@@ -576,11 +621,13 @@ struct SettingsView: View {
                         subtitle: "Read posted alerts and verification codes from phone",
                         icon: "notifications_active",
                         granted: perms.notificationListenerGranted,
-                        position: .first
+                        position: .first,
+                        grant: .notificationAccess
                     )
                     permissionRow(
                         "Notification Listener Bound",
-                        subtitle: "Android listener service actively bound to Conduit",
+                        subtitle: perms.notificationListenerBound || !perms.notificationListenerGranted
+                            ? "Android listener service actively bound to Conduit" : PhoneSetup.listenerHint,
                         icon: "link",
                         granted: perms.notificationListenerBound,
                         position: .middle
@@ -590,14 +637,16 @@ struct SettingsView: View {
                         subtitle: "Show local companion foreground service status",
                         icon: "chat",
                         granted: perms.postNotificationsGranted,
-                        position: .middle
+                        position: .middle,
+                        grant: .postNotifications
                     )
                     permissionRow(
                         "All Files Access",
                         subtitle: "Browse, upload, and mount shared storage over WebDAV",
                         icon: "folder_shared",
                         granted: perms.allFilesAccess,
-                        position: .middle
+                        position: .middle,
+                        grant: .allFilesAccess
                     )
                 } else {
                     PixelGroupRow(position: .first) {
@@ -622,7 +671,8 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private func permissionRow(_ title: String, subtitle: String, icon: String, granted: Bool, position: PixelSegmentPosition) -> some View {
+    private func permissionRow(_ title: String, subtitle: String, icon: String, granted: Bool, position: PixelSegmentPosition,
+                               grant: PhoneSetup.Grant? = nil) -> some View {
         PixelGroupRow(position: position) {
             HStack(spacing: 14) {
                 circularBadge(icon, highlighted: granted)
@@ -631,12 +681,14 @@ struct SettingsView: View {
                     Text(title)
                         .font(PixelTypography.titleMedium)
                         .foregroundStyle(palette.onSurface)
-                    Text(subtitle)
+                    Text(granted ? subtitle : grant?.onPhone ?? subtitle)
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
 
                 Spacer()
+
+                if !granted, let grant { PermissionFixButton(title: title, grant: grant) }
 
                 HStack(spacing: 5) {
                     PixelIcon(granted ? "check_circle" : "warning", size: 15, isFilled: true)
@@ -649,6 +701,7 @@ struct SettingsView: View {
                 .background(granted ? palette.primaryContainer : palette.errorContainer, in: Capsule())
             }
         }
+        .settingsRow(title)
     }
 
     @ViewBuilder
@@ -685,6 +738,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .settingsRow("Call Awareness")
     }
 
     @ViewBuilder
@@ -708,7 +762,8 @@ struct SettingsView: View {
                 .foregroundStyle(palette.onSurfaceVariant)
 
             PixelSegmentedGroup {
-                playerStyleRow
+                playerStyleRow.settingsRow("Now Playing on Home")
+                InterfaceFontRow(position: .middle)
                 preferenceRow(
                     "Open at Login",
                     subtitle: env.autoConnect.launchAtLoginNeedsApproval
@@ -762,6 +817,8 @@ struct SettingsView: View {
                         set: { env.notifications.floatingAlertsEnabled = $0 }
                     )
                 )
+                preferenceRow("Call Alerts", subtitle: "Calls on Home and in the menu bar menu, with Answer, Decline and End. The phone never shares who is calling",
+                              icon: "call", position: .middle, isOn: $showsCalls)
                 preferenceRow(
                     "Hide Sensitive Apps",
                     subtitle: "Redact banking, wallet, authenticator, and password-manager alerts",
@@ -867,6 +924,7 @@ struct SettingsView: View {
                         )
                     }
                 }
+                .settingsRow("Right-Click")
             }
         }
     }
@@ -897,44 +955,7 @@ struct SettingsView: View {
                 PixelSwitch(isOn: isOn)
             }
         }
-    }
-
-    // MARK: - Local Tools
-
-    @ViewBuilder
-    private var toolsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("LOCAL TOOLS")
-                .font(PixelTypography.labelSmall)
-                .foregroundStyle(palette.onSurfaceVariant)
-
-            PixelSegmentedGroup {
-                toolRow("scrcpy", path: env.scrcpy.scrcpyPath, missingLabel: "Not found (brew install scrcpy)", icon: "screen_share", position: .first)
-                toolRow("adb", path: env.scrcpy.adbPath, missingLabel: "Not found", icon: "usb", position: .last)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func toolRow(_ name: String, path: String?, missingLabel: String, icon: String, position: PixelSegmentPosition) -> some View {
-        PixelGroupRow(position: position) {
-            HStack(spacing: 14) {
-                circularBadge(icon, highlighted: path != nil)
-                Text(name)
-                    .font(PixelTypography.titleMedium)
-                    .foregroundStyle(palette.onSurface)
-                Spacer()
-                HStack(spacing: 6) {
-                    PixelIcon(path != nil ? "check_circle" : "warning", size: 15, isFilled: true)
-                        .foregroundStyle(path != nil ? palette.primaryContainer : palette.error)
-                    Text(path ?? missingLabel)
-                        .font(PixelTypography.labelMedium)
-                        .foregroundStyle(path != nil ? palette.onSurfaceVariant : palette.error)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-        }
+        .settingsRow(title)
     }
 
     // MARK: - About Conduit

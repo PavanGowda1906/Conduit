@@ -19,6 +19,8 @@ final class GameModeController: ObservableObject {
     var phoneSdk: () -> Int? = { nil }
     /// The Mirror has switched the phone's panel off.
     var isPanelDark: () -> Bool = { false }
+    /// The Mirror is being recorded, or about to be.
+    var isRecording: () -> Bool = { false }
     var announce: (_ title: String, _ detail: String) -> Void = { _, _ in }
 
     private let scrcpy: ScrcpySessionManager
@@ -46,6 +48,9 @@ final class GameModeController: ObservableObject {
 
     func set(_ on: Bool) {
         guard on != isOn, !isSwitching else { return }
+        if isRecording() {
+            return announce(on ? "Game Mode is unavailable" : "Game Mode stays on", GameModeChange.Reason.recording.message)
+        }
         if on, phoneRefuses { return announce("Game Mode is unavailable", Self.refusal) }
         guard let running = scrcpy.requested(for: .screen) else {
             // Just starting: what it passes on is decided.
@@ -82,7 +87,8 @@ final class GameModeController: ObservableObject {
     static let howToLeave = "Press the left ⌘ key to free the pointer. Click the picture to go on."
     private static let refusal = "Your phone doesn't let a computer add a mouse, keyboard or controller."
 
-    private func reopen() async -> Bool {
+    /// Closes the Mirror and opens it again where it was. `change`: what is different then.
+    func reopen(_ change: (inout ScrcpyConfig) -> Void = { _ in }) async -> Bool {
         var place: ScrcpyWindowPlace?
         if let pid = scrcpy.pid(for: .screen), let window = await ScrcpyWindowLocator.locate(pid: pid) {
             place = Self.place(of: window.bounds, borderless: Self.isBorderless(scrcpy.requested(for: .screen)))
@@ -95,6 +101,7 @@ final class GameModeController: ObservableObject {
                 o.screenOff = dark
                 config.mode = .screen(o)
             }
+            change(&config)
         }
     }
 

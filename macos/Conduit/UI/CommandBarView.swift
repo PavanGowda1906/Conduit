@@ -25,6 +25,7 @@ struct CommandBarHost: View {
                 switch sheet {
                 case .sendToPhone: SendToPhoneSheet()
                 case .recentClips: RecentClipsSheet(recent: env.clipboard.recent)
+                case .phones: PhoneListView { commands.sheet = nil }.onExitCommand { commands.sheet = nil }
                 }
             }
             .environmentObject(env)
