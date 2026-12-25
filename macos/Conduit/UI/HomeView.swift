@@ -726,11 +726,11 @@ struct HomeView: View {
     }
 
     private func mediaSourceLabel(for package: String) -> String {
-        if package.isEmpty { return "Now Playing" }
-        if let app = env.appCatalog.apps.first(where: { $0.package == package }) {
-            return app.label
+        // The phone's app list arrives some seconds after the connection.
+        guard let app = env.appCatalog.apps.first(where: { $0.package == package }), !app.label.isEmpty else {
+            return "Now Playing"
         }
-        return package
+        return app.label
     }
 
     private func stateLabel(_ s: ConnState) -> String {
