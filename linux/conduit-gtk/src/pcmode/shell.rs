@@ -12,7 +12,7 @@ use super::desk::Desk;
 use super::display::DisplayArea;
 use super::keys::{self, Change};
 use super::launcher::{self, Launcher};
-use super::model::{combo, switch_start, Combo, Message, MessageKind, Question, ShellAction, ShellActions, ShellModel};
+use super::model::{switch_start, Combo, Message, MessageKind, Question, ShellAction, ShellActions, ShellModel};
 use super::notifications::{self, Notifications};
 use super::osd::{self, Osd};
 use super::quick::{self, Quick};
@@ -262,6 +262,10 @@ impl Shell {
         if self.0.open.get() != Some(p) {
             self.0.toggle(p);
         }
+    }
+
+    pub fn toggle_panel(&self, p: Panel) {
+        self.0.toggle(p);
     }
 
     #[cfg(test)]
@@ -788,7 +792,7 @@ impl Inner {
         }
         let key = keys::shortcut_key(key, code, mods);
         let shell = self.pressed(key, mods);
-        let steps = self.switching.get() || combo(key, mods).is_some_and(Combo::repeats);
+        let steps = self.switching.get() || keys::combo_now(key, mods).is_some_and(Combo::repeats);
         let is_super = matches!(key, gdk::Key::Super_L | gdk::Key::Super_R);
         if shell && !steps && !is_super {
             self.acted_on.set(Some(code));
@@ -817,7 +821,7 @@ impl Inner {
                 return true;
             }
         }
-        match combo(key, mods) {
+        match keys::combo_now(key, mods) {
             Some(c) => {
                 self.run(c);
                 true

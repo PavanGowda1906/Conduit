@@ -7,7 +7,7 @@
 //! rename or an upload never lands on the phone Conduit switched to meanwhile.
 
 use super::copy::*;
-use super::demo::{demo_transfers, DEMO_NOW_MS};
+use super::demo::{demo_history, demo_transfers, DEMO_NOW_MS};
 use super::thumbs::Thumbs;
 use super::*;
 use crate::client::SWITCHED;
@@ -15,7 +15,7 @@ use crate::features::Features;
 use crate::ui::alerts::{confirm, files_of, one_phone, Link, LinkWatch};
 use crate::ui::Ctx;
 use adw::prelude::*;
-use conduit_ffi::{ActiveTransferItem, ConduitClient, TransferDirection, TransferState};
+use conduit_ffi::{ActiveTransferItem, ConduitClient, TransferDirection, TransferItem, TransferState};
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -169,6 +169,14 @@ impl Ops {
         out
     }
 
+    /// What was copied during this session, newest first (the core's list, in memory only).
+    pub(crate) fn transfer_history(&self) -> Vec<TransferItem> {
+        if self.demo {
+            return demo_history();
+        }
+        self.ctx.hub.client().map(|c| c.vfs_transfer_history()).unwrap_or_default()
+    }
+
     /// Opens a file with this computer's default app (risky types are only shown in their
     /// folder). A mounted phone opens the real file, so edits are saved to it.
     pub(crate) fn open_file(self: &Rc<Self>, item: &FileItem) {
@@ -251,7 +259,7 @@ impl Ops {
 
     /// Lets `widget` take files into the folder `dest` names. Phone files are moved (only where
     /// `own_ok`), others are uploaded. `hint` gets the line to show while something hangs over the
-    /// widget ("Drop to copy into Download") and `None` when it left. The widget itself carries
+    /// widget ("Drop files to upload to /Download") and `None` when it left. The widget itself carries
     /// the `fl-target` class meanwhile, where `own_ok`.
     pub(crate) fn add_drop(
         self: &Rc<Self>,
@@ -278,8 +286,11 @@ impl Ops {
         let (weak, d, show) = (Rc::downgrade(self), Rc::clone(&dest), Rc::clone(&hint));
         t.connect_drag_enter(move |t, _, _, _| {
             if let (Some(p), Some(dest)) = (weak.upgrade(), d()) {
-                let verb = if p.dragging.borrow().is_some() { "move" } else { "copy" };
-                show(Some(&format!("Drop to {verb} into {}", folder_name(&dest))));
+                show(Some(&if p.dragging.borrow().is_some() {
+                    format!("Drop to move into {}", folder_name(&dest))
+                } else {
+                    format!("Drop files to upload to {dest}")
+                }));
             }
             if let Some(w) = t.widget().filter(|_| own_ok) {
                 w.add_css_class("fl-target");
@@ -375,7 +386,7 @@ impl Ops {
 
     pub(crate) fn ask_new_folder(self: &Rc<Self>, dir: String) {
         let weak = Rc::downgrade(self);
-        ask_name(&self.ctx, "New folder", "", "Create", move |name| {
+        ask_name(&self.ctx, "New Folder", "", "Create", move |name| {
             let Some(p) = weak.upgrade() else { return };
             let Some(name) = policy::valid_new_name(&name) else { return p.ctx.toast("A folder can't have this name") };
             if !p.ready() {
@@ -663,6 +674,9 @@ pub(crate) fn ask_name(ctx: &Ctx, heading: &str, initial: &str, verb: &str, done
     let dialog = adw::AlertDialog::new(Some(heading), None);
     let entry = gtk::Entry::new();
     entry.set_text(initial);
+    if initial.is_empty() {
+        entry.set_placeholder_text(Some("Folder name"));
+    }
     entry.set_activates_default(true);
     dialog.set_extra_child(Some(&entry));
     dialog.add_responses(&[("cancel", "Cancel"), ("ok", verb)]);

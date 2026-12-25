@@ -18,6 +18,7 @@ use super::input::Input;
 use super::pointer_lock::{self, End, Event, PointerLock};
 use super::session::Session;
 use crate::scrcpy_ui::Listeners;
+use crate::shortcuts::{self, KeyCombo, ShortcutAction};
 use conduit_mirror::{keys, MirrorControl, VideoSource};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -26,16 +27,12 @@ use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-/// The shortcut as text.
-pub const SHORTCUT: &str = "Ctrl+Alt+G";
 /// How often the main loop tells the pointer's thread that it is alive.
 const BEAT: Duration = Duration::from_millis(500);
 /// No app at the front for this long: the last one was closed.
 const GONE: Duration = Duration::from_secs(1);
 const HINT: Duration = Duration::from_secs(4);
 const SUGGESTION: Duration = Duration::from_secs(15);
-/// `G` by position (evdev 34, plus 8 as in X11), for layouts without the letter.
-const HARDWARE_G: u32 = 42;
 /// Android ties virtual input devices to a virtual display from this version on.
 const SDK_OWN_DISPLAY: u32 = 35;
 
@@ -47,12 +44,29 @@ pub struct FrontApp {
     pub is_game: bool,
 }
 
-/// Ctrl+Alt+G, without Super and whatever Shift and the lock keys do.
+/// The keys that give the pointer back: the user's (Settings, Keyboard shortcuts). Without any, the
+/// shipped ones still do, or nothing but Super would.
+fn way_out() -> Option<KeyCombo> {
+    shortcuts::combo(ShortcutAction::MirrorGameMode).or(ShortcutAction::MirrorGameMode.default_combo())
+}
+
+/// The same as text: `Ctrl+Alt+G`.
+pub fn shortcut_text() -> String {
+    way_out().map(KeyCombo::display).unwrap_or_default()
+}
+
+/// Whether a key press starts game mode.
 pub(super) fn is_shortcut(key: gdk::Key, hardware: u32, mods: gdk::ModifierType) -> bool {
+    shortcuts::combo(ShortcutAction::MirrorGameMode).is_some_and(|c| is_press(c, key, hardware, mods))
+}
+
+/// Whether a key press is `want`. The lock keys never matter, Shift only when it is part of `want`. On a
+/// layout without the letter, its place on the keyboard counts.
+fn is_press(want: KeyCombo, key: gdk::Key, hardware: u32, mods: gdk::ModifierType) -> bool {
     use gdk::ModifierType as M;
-    mods.contains(M::CONTROL_MASK | M::ALT_MASK)
-        && !mods.contains(M::SUPER_MASK)
-        && (matches!(key, gdk::Key::g | gdk::Key::G) || hardware == HARDWARE_G && !key.to_unicode().is_some_and(|c| c.is_ascii_alphabetic()))
+    let Some((k, m)) = shortcuts::chord(want) else { return false };
+    let counts = M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | (m & M::SHIFT_MASK);
+    mods & counts == m && crate::pcmode::shortcut_key(key, hardware, mods).to_lower() == k
 }
 
 /// What a new app at the front means.
@@ -193,7 +207,7 @@ impl Game {
         }
     }
 
-    /// On: keyboard and mouse belong to the phone until [`SHORTCUT`]. Says why when it can't.
+    /// On: keyboard and mouse belong to the phone until its shortcut. Says why when it can't.
     pub fn set(&self, on: bool) {
         self.entered_for.take();
         self.waiting.set(false);
@@ -264,7 +278,7 @@ impl Game {
     fn news(&self, e: Event) {
         let why = match e {
             Event::Locked => {
-                return self.show(&format!("Press {SHORTCUT} to release the mouse"), Vec::new(), HINT);
+                return self.show(&format!("Press {} to release the mouse", shortcut_text()), Vec::new(), HINT);
             }
             Event::Ended(End::Refused) => "The mouse could not be captured. Move it over the picture and try again.",
             Event::Ended(End::Broken) => "The mouse could not be captured.",
@@ -346,7 +360,12 @@ impl Game {
                 let Some(k) = e.downcast_ref::<gdk::KeyEvent>() else { return GO };
                 let (key, hardware) = (k.keyval(), k.keycode());
                 let down = e.event_type() == T::KeyPress;
-                if down && is_shortcut(key, hardware, e.modifier_state()) {
+                let out = way_out().is_some_and(|c| {
+                    // GTK's own comparison knows what Shift makes of a digit.
+                    let same = shortcuts::chord(c).is_some_and(|(key, mods)| k.matches(key, mods) == gdk::KeyMatch::Exact);
+                    same || is_press(c, key, hardware, e.modifier_state())
+                });
+                if down && out {
                     self.set(false);
                     return STOP;
                 }
@@ -621,14 +640,23 @@ mod tests {
     #[test]
     fn the_shortcut() {
         use gdk::{Key, ModifierType as M};
+        // `G` by position (evdev 34, plus 8 as in X11).
+        const HARDWARE_G: u32 = 42;
         let both = M::CONTROL_MASK | M::ALT_MASK;
+        assert_eq!(shortcut_text(), "Ctrl+Alt+G");
         assert!(is_shortcut(Key::g, HARDWARE_G, both));
+        assert!(is_shortcut(Key::G, HARDWARE_G, both | M::SHIFT_MASK));
         assert!(is_shortcut(Key::G, HARDWARE_G, both | M::LOCK_MASK));
         assert!(is_shortcut(Key::Cyrillic_pe, HARDWARE_G, both), "no G on this layout");
         assert!(is_shortcut(Key::g, 30, both), "Dvorak: where the letter is");
         assert!(!is_shortcut(Key::i, HARDWARE_G, both), "Dvorak: not where it isn't");
         assert!(!is_shortcut(Key::g, HARDWARE_G, M::CONTROL_MASK));
         assert!(!is_shortcut(Key::g, HARDWARE_G, both | M::SUPER_MASK));
+        // The user's own keys, and then not the shipped ones.
+        let own = KeyCombo::parse("<Control><Shift>F9").expect("keys");
+        assert!(is_press(own, Key::F9, 75, M::CONTROL_MASK | M::SHIFT_MASK));
+        assert!(!is_press(own, Key::F9, 75, M::CONTROL_MASK));
+        assert!(!is_press(own, Key::g, HARDWARE_G, both));
     }
 
     #[test]

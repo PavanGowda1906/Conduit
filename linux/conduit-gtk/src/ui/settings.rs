@@ -303,6 +303,12 @@ fn search_box() -> gtk::SearchEntry {
         });
     }
     entry.connect_stop_search(|e| e.set_text(""));
+    let field = entry.downgrade();
+    crate::ui::page_keys::on_search(crate::ui::Section::Settings, move || {
+        if let Some(e) = field.upgrade() {
+            e.grab_focus();
+        }
+    });
     {
         let go = Rc::clone(&go);
         entry.connect_activate(move |e| {

@@ -264,7 +264,7 @@ mod tests {
         assert_eq!(s.combo(A::PcStop), None);
         assert!(!s.has_customizations());
         assert_eq!(s.to_json(), None);
-        assert_eq!(s.bindings_in(ShortcutScope::MirrorMode).len(), 4);
+        assert_eq!(s.bindings_in(ShortcutScope::MirrorMode).len(), 5);
     }
 
     #[test]

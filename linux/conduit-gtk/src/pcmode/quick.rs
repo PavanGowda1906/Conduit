@@ -307,7 +307,7 @@ impl Quick {
             });
         }
 
-        let setting = |title: &str, about: &str| {
+        let setting = |title: &str, about: &gtk::Label| {
             let r = row(12);
             r.set_margin_start(6);
             r.set_margin_end(4);
@@ -315,11 +315,15 @@ impl Quick {
             let words = column(1);
             words.set_hexpand(true);
             words.append(&line(title, &["pc-strong"]));
-            words.append(&line(about, &["pc-muted", "pc-small"]));
+            words.append(about);
             r.append(&words);
             r
         };
-        let game = setting("Game mode", &format!("Mouse and keys play the game. {}", crate::embed::game::SHORTCUT));
+        let about = line("", &["pc-muted", "pc-small"]);
+        crate::shortcuts::follow(&about, crate::shortcuts::ShortcutAction::MirrorGameMode, |l, _| {
+            l.set_text(&format!("Mouse and keys play the game. {}", crate::embed::game::shortcut_text()));
+        });
+        let game = setting("Game mode", &about);
         let start = icon_button("sports_esports", "Start game mode", 18);
         start.set_valign(gtk::Align::Center);
         game.append(&start);
@@ -329,7 +333,7 @@ impl Quick {
             c.close_panels();
             c.send(ShellAction::GameMode);
         });
-        let real = setting("True mouse", "Dragging selects text. From the next start");
+        let real = setting("True mouse", &line("Dragging selects text. From the next start", &["pc-muted", "pc-small"]));
         let mouse = gtk::Switch::new();
         mouse.set_valign(gtk::Align::Center);
         style::name_for_a11y(&mouse, "True mouse in PC Mode, from the next start");

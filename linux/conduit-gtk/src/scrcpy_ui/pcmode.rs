@@ -1637,6 +1637,15 @@ impl PcMode {
         }
     }
 
+    /// Opens or closes a panel of PC Mode's own window, for the shortcut called `name`.
+    pub fn toggle_panel(&self, p: Panel, name: &str) {
+        let window = self.window.borrow().clone().filter(|_| self.embedded.get());
+        match window {
+            Some(c) => c.toggle_panel(p),
+            None => self.notify(&format!("{name} opens in Conduit's own PC Mode window, not over scrcpy's")),
+        }
+    }
+
     // ---- Quick Settings ---------------------------------------------------------------------
 
     fn quick_target(&self) -> Option<(Arc<conduit_scrcpy::quick::PhoneQuickActions>, Serial)> {

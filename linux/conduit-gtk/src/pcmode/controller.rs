@@ -915,6 +915,17 @@ impl Controller {
         }
     }
 
+    /// For the panel's shortcut: opens it, or closes it when it is what the user looks at.
+    pub fn toggle_panel(&self, p: Panel) {
+        let Some(s) = self.shell() else { return };
+        if s.window().is_active() {
+            s.toggle_panel(p);
+        } else {
+            self.present();
+            s.show_panel(p);
+        }
+    }
+
     /// A phone alert. `true` when the user sees it here and needs no desktop notification.
     fn alert(&self, item: &NotificationItem) -> bool {
         let Some(shell) = self.shell() else { return false };

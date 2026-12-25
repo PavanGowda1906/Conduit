@@ -39,6 +39,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+mod history;
+
 /// Page widths (px) below which the search takes its own row, and below which rows lose their button
 /// and the bar its words.
 const COMPACT_PAGE_PX: i32 = 900;
@@ -311,6 +313,7 @@ struct History {
     empty: gtk::Box,
     scroll: gtk::ScrolledWindow,
     rows: HashMap<String, TransferRow>,
+    ended: HashMap<String, gtk::Box>,
 }
 
 struct TransferRow {
@@ -375,6 +378,7 @@ struct Page {
     list: gtk::ListView,
     grid: gtk::GridView,
     status_box: gtk::Box,
+    loading_text: gtk::Label,
     offline: OfflineView,
     fabs: gtk::Box,
     drop_hint: gtk::Label,
@@ -514,7 +518,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     blur.set_valign(gtk::Align::Center);
     let (row, blur_icon, _) = chip_content("visibility", "Privacy Blur");
     blur.set_child(Some(&row));
-    blur.set_tooltip_text(Some("Blur pictures, file names and paths"));
+    blur.set_tooltip_text(Some("Blur thumbnails, filenames, and paths"));
     let history_btn = PillButton::new("history", "Transfer History", Role::Tonal).button;
     let mount_btn = PillButton::new("folder_shared", "Mount", Role::Tonal);
     let open_btn = PillButton::new("folder_open", "Open", Role::Tonal).button;
@@ -648,8 +652,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         picked_actions.append(&b);
         b
     };
-    act("open_in_new", "Open", "Open (Enter)", "files.open");
-    act(sym::DOWNLOAD, "Download", "Download to Downloads/Conduit", "files.download");
+    act("open_in_new", "Open", "Open with this computer's app", "files.open");
+    act(sym::DOWNLOAD, "Download", "One file goes where you say, more to Downloads/Conduit", "files.save");
     let rename_btn = act("edit", "Rename", "Rename (F2)", "files.rename");
     act(sym::DELETE, "Delete", "Delete from the phone (Delete)", "files.delete").add_css_class("px-warn");
     let ends = hbox(0);
@@ -677,12 +681,16 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let (list_scroll, grid_scroll) = (scrolled(&list), scrolled(&grid));
     let status_box = vbox(0);
     status_box.set_margin_bottom(PAGE_BOTTOM);
-    let loading = gtk::Spinner::new();
-    loading.set_size_request(28, 28);
+    let spinner = gtk::Spinner::new();
+    spinner.set_size_request(28, 28);
+    spinner.connect_map(|s| s.start());
+    spinner.connect_unmap(|s| s.stop());
+    let loading_text = text("", &["cg-body", "cg-ink-muted"]);
+    let loading = vbox(12);
     loading.set_halign(gtk::Align::Center);
     loading.set_valign(gtk::Align::Center);
-    loading.connect_map(|s| s.start());
-    loading.connect_unmap(|s| s.stop());
+    loading.append(&spinner);
+    loading.append(&loading_text);
     let body = gtk::Stack::new();
     body.set_vexpand(true);
     body.add_named(&list_scroll, Some("list"));
@@ -779,6 +787,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         list: list.clone(),
         grid: grid.clone(),
         status_box,
+        loading_text,
         offline,
         fabs: fabs.clone(),
         drop_hint,
@@ -804,8 +813,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     go(&page.view_btn, |p| p.set_view(if p.view() == View::Grid { View::List } else { View::Grid }));
     go(&page.scope, |p| {
         let menu = gio::Menu::new();
-        menu.append(Some("Whole phone"), Some("files.scope::phone"));
-        menu.append(Some("This folder"), Some("files.scope::folder"));
+        menu.append(Some("Whole Phone"), Some("files.scope::phone"));
+        menu.append(Some("This Folder"), Some("files.scope::folder"));
         drop_menu(&menu, &p.scope);
     });
     go(&page.sort_btn, |p| {
@@ -909,8 +918,11 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let open = move |pos: u32| {
         if let Some(p) = weak.upgrade() {
             let item = p.shown.borrow().get(pos as usize).cloned();
-            if let Some(i) = item {
-                p.open(&i);
+            match item {
+                Some(i) if i.is_dir => p.open(&i),
+                // As on the Mac; "Open" is in its menu.
+                Some(i) => p.save_as(&i),
+                None => {}
             }
         }
     };
@@ -1066,6 +1078,22 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     page.render();
     page.render_mount();
     page.render_transfers();
+    {
+        // For the design pictures: Transfer History over the page, and gone again.
+        let weak = Rc::downgrade(&page);
+        design::snapshot::scene(crate::ui::Section::Files, "history", move || {
+            design::snapshot::freeze_motion();
+            if let Some(p) = weak.upgrade() {
+                p.show_history();
+            }
+        });
+        let ctx = ctx.clone();
+        design::snapshot::scene(crate::ui::Section::Files, "after-history", move || {
+            if let Some(d) = ctx.window().and_then(|w| w.visible_dialog()) {
+                d.close();
+            }
+        });
+    }
     bin.connect_destroy(move |_| {
         let _ = &page;
     });
@@ -1214,8 +1242,8 @@ impl Page {
             // The old place's rows must not be clickable under the new place's name.
             let error = self.error.borrow().clone();
             match error {
-                Some(e) => self.show_status("error", "Couldn't read this", &e, Some(("Try again", "files.refresh"))),
-                None => self.body.set_visible_child_name(if self.slow.get() { "loading" } else { "blank" }),
+                Some(e) => self.show_status("error", "Couldn't read this", &e, Some(("Retry", "files.refresh"))),
+                None => self.show_loading(&place),
             }
             self.apply(Vec::new());
             return self.render_line();
@@ -1240,7 +1268,7 @@ impl Page {
             }
         }
         if empty && (self.loading.get() || self.asking.borrow().is_some()) {
-            self.body.set_visible_child_name(if self.slow.get() { "loading" } else { "blank" });
+            self.show_loading(&place);
         } else if empty {
             self.show_empty(&place, results);
         } else {
@@ -1291,6 +1319,18 @@ impl Page {
         set_accessible_label(&self.view_btn, tip, true);
     }
 
+    /// A spinner and what is awaited, once it takes a while.
+    fn show_loading(&self, place: &Place) {
+        let searching = !self.query.borrow().trim().is_empty();
+        self.loading_text.set_text(match place {
+            Place::Kind(_) => "Loading media…",
+            Place::Folder(_) if searching && self.search_all.get() => "Searching the phone…",
+            Place::Folder(_) if searching => "Searching inside folders…",
+            Place::Folder(_) => "Loading folder…",
+        });
+        self.body.set_visible_child_name(if self.slow.get() { "loading" } else { "blank" });
+    }
+
     fn show_empty(&self, place: &Place, results: bool) {
         let searching = !self.query.borrow().trim().is_empty();
         match place {
@@ -1304,10 +1344,12 @@ impl Page {
                 Some(("Search inside folders", "files.search")),
             ),
             Place::Folder(_) => {
-                self.show_status("folder", "Empty Folder", "Drop files anywhere here or click Upload to send files to your phone.", None);
+                self.show_status("folder", "Empty Folder", "Drop files anywhere here or tap Upload to send files to your phone.", None);
             }
-            Place::Kind(_) if searching => self.show_status("search_off", "No Matching Files", "Try a different search.", None),
-            Place::Kind(k) => self.show_status(KINDS[*k].symbol, "Nothing here yet", "The phone has no files of this kind.", None),
+            Place::Kind(_) if searching => {
+                self.show_status("search_off", "No Matching Files", "Try a different search query.", None);
+            }
+            Place::Kind(k) => self.show_status(KINDS[*k].symbol, "No Media Found", "No items in this category.", None),
         }
     }
 
@@ -1548,6 +1590,14 @@ impl Page {
         title.set_accessible_role(gtk::AccessibleRole::Heading);
         title.set_hexpand(true);
         head.append(&title);
+        let again = PillButton::new("refresh", "Refresh", Role::Tonal).button;
+        let weak = Rc::downgrade(self);
+        again.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.render_transfers();
+            }
+        });
+        head.append(&again);
         let done = PillButton::new("", "Done", Role::Primary).button;
         head.append(&done);
         let group = pixel::group();
@@ -1577,34 +1627,78 @@ impl Page {
                 p.history.take();
             }
         });
-        self.history.replace(Some(History { group, empty, scroll, rows: HashMap::new() }));
+        self.history.replace(Some(History { group, empty, scroll, rows: HashMap::new(), ended: HashMap::new() }));
         self.render_transfers();
         dialog.present(Some(&self.root));
     }
 
-    fn render_transfers(&self) {
+    fn render_transfers(self: &Rc<Self>) {
         let list = self.transfer_list();
         self.moving.set_visible(list.iter().any(|t| t.state == TransferState::Running));
         let mut history = self.history.borrow_mut();
         let Some(h) = history.as_mut() else { return };
         let mut want: Vec<gtk::Widget> = Vec::new();
         let mut used: HashSet<String> = HashSet::new();
-        for t in list {
+        let ended = self.transfer_history();
+        for t in history::still_moving(list, &ended) {
             let r = h.rows.entry(t.key.clone()).or_insert_with(|| TransferRow::new(&t));
             r.show(&t);
             want.push(r.root.clone().upcast());
             used.insert(t.key);
         }
         h.rows.retain(|k, _| used.contains(k));
+        used.clear();
+        for i in &ended {
+            let key = history::key(i);
+            if !used.insert(key.clone()) {
+                continue;
+            }
+            let row = h.ended.entry(key).or_insert_with(|| {
+                let weak = Rc::downgrade(self);
+                history::row(i, move |path| {
+                    if let Some(p) = weak.upgrade() {
+                        p.reveal_local(path);
+                    }
+                })
+            });
+            want.push(row.clone().upcast());
+        }
+        h.ended.retain(|k, _| used.contains(k));
         sync_children(&h.group, &want);
         pixel::mark_ends(&h.group);
         h.scroll.set_visible(!want.is_empty());
         h.empty.set_visible(want.is_empty());
     }
 
+    /// Shows a downloaded file in the file manager, or says that it is not there any more.
+    fn reveal_local(&self, path: std::path::PathBuf) {
+        if self.demo {
+            return self.sample_toast();
+        }
+        let (at, f, ctx) = (path.clone(), Rc::clone(&self.f), self.ctx.clone());
+        self.ctx.hub.spawn_blocking(
+            move || at.exists(),
+            move |there| {
+                if there {
+                    f.handoff.open_local(&path, true);
+                } else {
+                    ctx.toast("This file was moved or deleted");
+                }
+            },
+        );
+    }
+
     // -----------------------------------------------------------------------------------------
     // Actions
     // -----------------------------------------------------------------------------------------
+
+    /// Download, as on the Mac: one file goes where the dialog says, several and whole folders to Downloads/Conduit.
+    fn save(self: &Rc<Self>, items: Vec<FileItem>) {
+        match items.as_slice() {
+            [one] if !one.is_dir => self.save_as(one),
+            _ => self.download(items),
+        }
+    }
 
     fn add_actions(self: &Rc<Self>, body: &gtk::Stack) {
         type Act = fn(&Rc<Page>);
@@ -1617,12 +1711,8 @@ impl Page {
                     _ => p.ctx.toast("Open up to 10 files, or one folder, at a time"),
                 }
             }),
+            ("save", |p| p.save(p.selected())),
             ("download", |p| p.download(p.selected())),
-            ("save-as", |p| {
-                if let [one] = p.selected().as_slice() {
-                    p.save_as(one);
-                }
-            }),
             ("rename", |p| {
                 if let [one] = p.selected().as_slice() {
                     p.ask_rename(one);
@@ -1676,6 +1766,10 @@ impl Page {
             self.actions.add_action(&a);
         }
         self.root.insert_action_group("files", Some(&self.actions));
+        let find = self.actions.clone();
+        crate::ui::page_keys::on_search(crate::ui::Section::Files, move || find.activate_action("find", None));
+        let again = self.actions.clone();
+        crate::ui::page_keys::on_refresh(crate::ui::Section::Files, move || again.activate_action("refresh", None));
 
         let keys = |w: &gtk::Widget, scope: gtk::ShortcutScope, map: &[(&str, &'static str)]| {
             let c = gtk::ShortcutController::new();
@@ -1700,9 +1794,7 @@ impl Page {
             self.root.upcast_ref(),
             gtk::ShortcutScope::Managed,
             &[
-                ("<Control>f", "find"),
                 ("F5", "refresh"),
-                ("<Control>r", "refresh"),
                 ("<Alt>Left", "back"),
                 ("<Alt>Right", "forward"),
                 ("<Alt>Up", "up"),
@@ -1712,7 +1804,7 @@ impl Page {
         keys(
             body.upcast_ref(),
             gtk::ShortcutScope::Local,
-            &[("Delete", "delete"), ("F2", "rename"), ("BackSpace", "up"), ("<Control>s", "save-as")],
+            &[("Delete", "delete"), ("F2", "rename"), ("BackSpace", "up"), ("<Control>s", "save")],
         );
         // The menu key opens the menu of the selection, or of the folder.
         let c = gtk::ShortcutController::new();
@@ -1739,7 +1831,7 @@ impl Page {
         for (name, on) in [
             ("open", !picked.is_empty()),
             ("download", !picked.is_empty()),
-            ("save-as", matches!(picked.as_slice(), [i] if !i.is_dir)),
+            ("save", !picked.is_empty()),
             ("rename", matches!(picked.as_slice(), [i] if free(i))),
             ("delete", !picked.is_empty() && picked.iter().all(free)),
             ("locate", picked.len() == 1 && self.mixed()),
@@ -1767,12 +1859,12 @@ impl Page {
             menu.append_section(None, &s);
         };
         if !picked.is_empty() {
-            let mut s = vec![("Open", "open"), ("Download", "download")];
+            let mut s = vec![("Open", "open"), ("Download", "save")];
             if matches!(picked.as_slice(), [i] if !i.is_dir) {
-                s.push(("Save as…", "save-as"));
+                s.push(("Download to Downloads/Conduit", "download"));
             }
             if self.mixed() {
-                s.push(("Show in its folder", "locate"));
+                s.push(("Show in Folder", "locate"));
             }
             section(&s);
             let mut s = vec![("Delete…", "delete")];
@@ -1825,7 +1917,7 @@ impl Page {
             let item = c.item.borrow().clone();
             match item {
                 Some(i) if i.is_dir => p.open(&i),
-                Some(i) => p.download(vec![i]),
+                Some(i) => p.save(vec![i]),
                 None => {}
             }
         });
@@ -2007,6 +2099,7 @@ button.cg-fab.cg-tonal.fl-solid {
 }
 button.cg-fab.cg-tonal.fl-solid:hover { background-color: mix(@cg_solid_high, @cg_ink, 0.08); }
 .fl-history { padding: 20px; }
+.fl-history .px-row button.px-btn { min-height: 30px; padding: 0 12px; font-size: 13px; }
 
 /* Privacy Blur. */
 .fl-private .fl-secret { filter: blur(6px); }

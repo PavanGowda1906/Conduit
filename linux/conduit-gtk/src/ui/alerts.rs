@@ -23,6 +23,7 @@ use crate::design::icon::{self, sym};
 use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::set_accessible_label;
 use crate::features::notifications::{self, otp_for, HistoryEntry, NotificationStore};
+use crate::features::transfers::is_private;
 use crate::features::{self, policy, Features};
 use crate::state::{Changes, NextStep, StateData};
 use crate::ui::{home, pairing, Ctx, Section};
@@ -514,6 +515,8 @@ pub(crate) enum Access {
 
 pub(crate) fn access_of(bound: Option<bool>, granted: Option<bool>) -> Access {
     match (bound, granted) {
+        // A bound listener proves that access is on, even if the last permissions answer is older.
+        (Some(true), _) => Access::Fine,
         (_, Some(false)) => Access::Missing,
         (Some(false), Some(true)) => Access::NotRunning,
         // Not bound and the phone did not say why: missing access is by far the usual reason.
@@ -665,7 +668,10 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
 
     // Head. The Mac has no search and no menu here: two quiet round buttons.
     let head = PageHead::new("Alerts", "");
-    let find_btn = pixel::round_button(sym::SEARCH, 19, "Search alerts (Ctrl+F)");
+    let find_btn = pixel::round_button(sym::SEARCH, 19, "Search alerts");
+    crate::shortcuts::follow(&find_btn, crate::shortcuts::ShortcutAction::FocusSearch, |b, keys| {
+        b.set_tooltip_text(Some(&crate::shortcuts::with_keys("Search alerts", keys)));
+    });
     find_btn.add_css_class("px-head");
     head.actions.append(&find_btn);
     let menu = gio::Menu::new();
@@ -966,20 +972,13 @@ impl Page {
         });
         toggle(&self.phone_dnd, |p, on| p.toggle_phone_dnd(on));
 
-        let keys = gtk::ShortcutController::new();
-        keys.set_scope(gtk::ShortcutScope::Managed);
         let weak = Rc::downgrade(self);
-        keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("<Control>f"),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                if let Some(p) = weak.upgrade() {
-                    p.find.set_search_mode(true);
-                    p.search.grab_focus();
-                }
-                glib::Propagation::Stop
-            })),
-        ));
-        bin.add_controller(keys);
+        crate::ui::page_keys::on_search(Section::Alerts, move || {
+            if let Some(p) = weak.upgrade() {
+                p.find.set_search_mode(true);
+                p.search.grab_focus();
+            }
+        });
     }
 
     /// The page with its closed parts open, for the design pictures.
@@ -1146,7 +1145,8 @@ impl Page {
         pixel::toggle_class(&self.dot, "cg-route-usb", live);
         pixel::toggle_class(&self.dot, "cg-offline", !live);
         self.count.set_text(&count_line(n, self.narrow.get()));
-        let clearable = live && alerting.iter().any(|i| !i.is_ongoing);
+        // Silent ones count too, as on the Mac.
+        let clearable = live && !(alerting.is_empty() && quiet.is_empty());
         self.clear_all.set("clear_all", "Clear all", if clearable { Role::Primary } else { Role::Tonal });
         self.clear_all.button.set_sensitive(clearable);
 
@@ -1255,7 +1255,7 @@ impl Page {
         self.access.set_visible(access == Access::Missing);
         let stale = match link {
             Link::Live if access == Access::Fine => self.store.stale_banner(),
-            Link::Offline if self.store.count() > 0 => Some("These alerts are from before the phone disconnected.".to_owned()),
+            Link::Offline if self.store.count() > 0 => self.store.stale_banner(),
             _ => None,
         };
         let error = self.store.last_error();
@@ -1301,8 +1301,6 @@ impl Page {
         }
         let (symbol, title, text) = if filtered {
             (sym::SEARCH, "No Matches", "Nothing here matches this search or app.".to_owned())
-        } else if self.demo || self.store.listener_bound() == Some(true) {
-            (sym::ALERTS_OFF, "No Active Notifications", "You're all caught up. New phone notifications appear here.".to_owned())
         } else {
             (sym::ALERTS_OFF, "No Active Notifications", self.store.status_line())
         };
@@ -1336,6 +1334,7 @@ impl Page {
             (a.index, &a.title, a.has_reply).hash(&mut h);
         }
         self.sending.borrow().contains(&item.key).hash(&mut h);
+        is_private().hash(&mut h);
         self.store.app_icon(&item.package).is_some().hash(&mut h);
         h.finish()
     }
@@ -1374,10 +1373,7 @@ impl Page {
         root.add_css_class("nf-row");
         let app = notifications::app_name(item);
         let code = otp_for(item).filter(|_| !item.redacted);
-        let masked = |s: &str| match &code {
-            Some(c) => notifications::mask_code_in(s, c),
-            None => s.to_owned(),
-        };
+        let drawn = |s: &str| notifications::drawn_text(s, code.as_deref(), is_private());
 
         // The app's icon when known, else what kind of alert it is.
         if !item.redacted && self.store.app_icon(&item.package).is_some() {
@@ -1415,7 +1411,7 @@ impl Page {
         }
         col.append(&top);
 
-        let title = masked(&item.title);
+        let title = drawn(&item.title);
         if item.redacted {
             col.append(&label("Hidden for privacy", &["cg-row-title", "cg-ink-muted"]));
             col.append(&wrapped("Content from this app is not shown on this computer.", &["cg-body", "cg-ink-faint"]));
@@ -1424,7 +1420,7 @@ impl Page {
                 col.append(&wrapped(&title, &["cg-row-title", "cg-ink"]));
             }
             if !item.text.trim().is_empty() {
-                col.append(&wrapped(&masked(&item.text), &["cg-body", "cg-ink-muted"]));
+                col.append(&wrapped(&drawn(&item.text), &["cg-body", "cg-ink-muted"]));
             }
         }
         let pills = self.add_actions(&col, item, code, look);
@@ -1479,8 +1475,7 @@ impl Page {
             }
         };
         if let Some(c) = code {
-            // Masked here as in the text: a screen can be shared.
-            let words = format!("Copy {}", notifications::mask_code(&c));
+            let words = format!("Copy {}", notifications::drawn_code(&c, is_private()));
             let copy = Rc::new(PillButton::new(sym::COPY, &words, Role::Primary));
             set_accessible_label(&copy.button, "Copy the one-time code (never synced to the phone)", true);
             add(&copy.button);
@@ -2074,6 +2069,7 @@ mod tests {
     #[test]
     fn a_listener_that_is_not_running_is_not_missing_access() {
         assert_eq!(access_of(Some(true), Some(true)), Access::Fine);
+        assert_eq!(access_of(Some(true), Some(false)), Access::Fine);
         assert_eq!(access_of(None, None), Access::Fine);
         assert_eq!(access_of(Some(false), Some(false)), Access::Missing);
         assert_eq!(access_of(Some(false), None), Access::Missing);

@@ -304,6 +304,8 @@ impl Panel {
         });
         let above = !anchor.is_some_and(|a| a.from_top);
         let f = placement::avoiding(base, dock, GAP, above, &bounds);
+        // A new screenshot's card has the corner while it is up.
+        let f = placement::avoiding(f, crate::ui::screenshot_card::place_on(&self.overlay), GAP, above, &bounds);
         whole(f.x, height - f.top())
     }
 

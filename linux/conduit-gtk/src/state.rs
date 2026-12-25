@@ -636,10 +636,10 @@ pub fn apply_telemetry(current: &mut Option<TelemetryInfo>, stale: &mut bool, up
 pub fn state_label(s: ConnState) -> &'static str {
     match s {
         ConnState::Disconnected => "Disconnected",
-        ConnState::EnsuringForward => "Preparing USB…",
-        ConnState::StartingService => "Starting phone service…",
+        ConnState::EnsuringForward => "Setting up ADB…",
+        ConnState::StartingService => "Starting service…",
         ConnState::Connecting => "Connecting…",
-        ConnState::Handshaking => "Securing…",
+        ConnState::Handshaking => "Authenticating…",
         ConnState::Active => "Connected",
         ConnState::Reconnecting => "Reconnecting…",
     }
@@ -743,11 +743,11 @@ pub fn is_dialable_lan_host(host: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use conduit_ffi::{BatteryInfo, CallInfo, CallPhase, ChargeSource, MediaInfo, PeerInfo};
 
-    fn telemetry() -> TelemetryInfo {
+    pub(crate) fn telemetry() -> TelemetryInfo {
         TelemetryInfo {
             battery: BatteryInfo { level_pct: 50, is_charging: false, charge_source: ChargeSource::None, temp_tenths_c: 0 },
             media: MediaInfo {

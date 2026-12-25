@@ -335,6 +335,14 @@ impl Camera {
         self.take.borrow().is_some() || self.in_app().is_some_and(|v| v.is_recording())
     }
 
+    /// Whether [`Self::toggle_recording`] can start one, given that a camera can be shown at all.
+    pub fn can_record(&self) -> bool {
+        let Some(o) = self.owner.upgrade() else { return false };
+        self.in_app().is_some()
+            || (!self.is_running() && o.camera_in_app())
+            || (!self.switching.get() && o.scrcpy_blocker().is_none())
+    }
+
     pub fn toggle_recording(&self) {
         // The in-app camera records itself (no relaunch, no scrcpy needed).
         if let Some(v) = self.in_app() {

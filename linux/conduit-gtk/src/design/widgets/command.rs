@@ -1,6 +1,7 @@
 //! [`CommandBar`]: the Ctrl+K palette. A tinted glass panel over a dim scrim with a search
-//! field and a filtered list of commands the caller registers. Keyboard first: Up/Down move,
-//! Enter runs, Escape (or a click on the scrim) closes and focus returns where it was.
+//! field and the list of what matches: from the caller's [`Finder`] (the app's search,
+//! `ui::commands`), or of the commands it registers. Keyboard first: Up/Down move, Enter runs,
+//! Escape (or a click on the scrim) closes and focus returns where it was.
 //!
 //! ```ignore
 //! let bar = CommandBar::new();
@@ -13,19 +14,31 @@ use super::set_accessible_label;
 use crate::design::material::{GlassSurface, GlassVariant};
 use crate::design::{icon, mac, tokens::shape};
 use adw::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+/// One line of the list.
+#[derive(Clone)]
+pub struct Line {
+    pub symbol: String,
+    pub title: String,
+    pub subtitle: String,
+    /// The shortcut that does the same, at the end of the row.
+    pub keys: Option<String>,
+    /// Off: dimmed, and picking it does nothing but beep.
+    pub enabled: bool,
+    pub run: Rc<dyn Fn()>,
+}
+
+/// What matches the text in the field, best first.
+pub type Finder = Rc<dyn Fn(&str) -> Vec<Line>>;
 
 struct Command {
     /// The title the command was registered with: its stable key for [`CommandBar::retitle`].
     key: String,
-    title: String,
     keywords: String,
     haystack: String,
-    action: Rc<dyn Fn()>,
-    row: gtk::ListBoxRow,
-    title_label: gtk::Label,
-    subtitle_label: Option<gtk::Label>,
+    line: Line,
     /// Listed only once something is typed (the many single settings).
     quiet: bool,
 }
@@ -34,6 +47,11 @@ impl Command {
     fn found(&self, query: &str) -> bool {
         !(self.quiet && query.trim().is_empty()) && matches(query, &self.haystack)
     }
+}
+
+/// The selection after an arrow key; it stops at both ends.
+pub fn moved(selected: usize, step: isize, count: usize) -> usize {
+    selected.saturating_add_signed(step).min(count.saturating_sub(1))
 }
 
 /// Whether `query` (space-separated words, case-insensitive) matches `haystack`.
@@ -50,7 +68,13 @@ pub struct CommandBar {
     pub entry: gtk::SearchEntry,
     list: gtk::ListBox,
     empty: gtk::Label,
+    scroll: gtk::ScrolledWindow,
     commands: RefCell<Vec<Command>>,
+    /// Makes the [`Finder`] each time the bar opens; without one it lists `commands`.
+    source: RefCell<Option<Rc<dyn Fn() -> Finder>>>,
+    finder: RefCell<Option<Finder>>,
+    /// The lines of the rows, in their order.
+    shown: RefCell<Vec<Line>>,
     return_focus: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
 }
 
@@ -68,8 +92,8 @@ impl CommandBar {
         let col = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let entry = gtk::SearchEntry::new();
         entry.add_css_class(if new { "mc-entry" } else { "cg-cmd-entry" });
-        entry.set_placeholder_text(Some(if new { "Search pages, settings and commands" } else { "Type a command" }));
-        set_accessible_label(&entry, "Command", false);
+        entry.set_placeholder_text(Some(if new { "Search pages, settings and commands" } else { "Search pages, actions and settings" }));
+        set_accessible_label(&entry, "Search Everything", false);
         let list = gtk::ListBox::new();
         list.add_css_class(if new { "ms-list" } else { "cg-cmd-list" });
         list.set_selection_mode(gtk::SelectionMode::Browse);
@@ -78,7 +102,7 @@ impl CommandBar {
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(380);
         scroll.set_child(Some(&list));
-        let empty = gtk::Label::new(Some(if new { "Nothing found" } else { "No matching command" }));
+        let empty = gtk::Label::new(Some("Nothing found"));
         empty.add_css_class(if new { "mac-small" } else { "cg-ink-muted" });
         empty.set_margin_top(14);
         empty.set_margin_bottom(18);
@@ -113,7 +137,7 @@ impl CommandBar {
             panel.upcast()
         };
         panel.set_accessible_role(gtk::AccessibleRole::Dialog);
-        set_accessible_label(&panel, "Command palette", false);
+        set_accessible_label(&panel, "Search Everything", false);
 
         let bar = Rc::new(CommandBar {
             layer,
@@ -121,14 +145,19 @@ impl CommandBar {
             entry,
             list,
             empty,
+            scroll,
             commands: RefCell::new(Vec::new()),
+            source: RefCell::new(None),
+            finder: RefCell::new(None),
+            shown: RefCell::new(Vec::new()),
             return_focus: RefCell::new(None),
         });
 
         let weak = Rc::downgrade(&bar);
-        bar.entry.connect_search_changed(move |_| {
-            if let Some(b) = weak.upgrade() {
-                b.refilter();
+        // Not `search-changed`: that comes late, and Enter right after typing would run another line.
+        bar.entry.connect_changed(move |_| {
+            if let Some(b) = weak.upgrade().filter(|b| b.is_open()) {
+                b.refresh();
             }
         });
         let weak = Rc::downgrade(&bar);
@@ -186,17 +215,19 @@ impl CommandBar {
             }
         });
         bar.layer.add_controller(click);
-        let weak = Rc::downgrade(&bar);
-        bar.list.set_filter_func(move |row| {
-            let Some(b) = weak.upgrade() else { return true };
-            let q = b.entry.text();
-            let ok = b
-                .commands
-                .borrow()
-                .get(usize::try_from(row.index()).unwrap_or(usize::MAX))
-                .is_some_and(|c| c.found(&q));
-            ok
+        // The row under the pointer is the selected one, once the pointer moves.
+        let motion = gtk::EventControllerMotion::new();
+        let (weak, last) = (Rc::downgrade(&bar), Cell::new(None));
+        motion.connect_motion(move |_, x, y| {
+            // The first place is where the bar opened under it.
+            let moved = last.replace(Some((x, y))).is_some_and(|l| l != (x, y));
+            if let Some(b) = weak.upgrade().filter(|_| moved) {
+                if let Some(row) = b.list.row_at_y(y as i32) {
+                    b.list.select_row(Some(&row));
+                }
+            }
         });
+        bar.list.add_controller(motion);
         bar
     }
 
@@ -211,35 +242,37 @@ impl CommandBar {
     }
 
     fn add(&self, symbol: &str, title: &str, subtitle: &str, keywords: &str, quiet: bool, action: impl Fn() + 'static) {
-        let row = gtk::ListBoxRow::new();
-        let (b, t, sub) = if mac::enabled() { mac_line(symbol, title, subtitle) } else { line(symbol, title, subtitle) };
-        row.set_child(Some(&b));
-        if !mac::enabled() {
-            row.add_css_class("cg-cmd-row");
-        }
-        set_accessible_label(&row, title, false);
-        self.list.append(&row);
         self.commands.borrow_mut().push(Command {
             key: title.to_owned(),
-            title: title.to_owned(),
             keywords: keywords.to_owned(),
             haystack: format!("{title} {subtitle} {keywords}"),
-            action: Rc::new(action),
-            row,
-            title_label: t,
-            subtitle_label: sub,
+            line: Line {
+                symbol: symbol.to_owned(),
+                title: title.to_owned(),
+                subtitle: subtitle.to_owned(),
+                keys: None,
+                enabled: true,
+                run: Rc::new(action),
+            },
             quiet,
         });
+    }
+
+    /// Lists what `source` finds instead of registered commands. It is asked each time the bar opens,
+    /// so titles and what is off are those of that moment.
+    pub fn set_source(&self, source: impl Fn() -> Finder + 'static) {
+        self.source.replace(Some(Rc::new(source)));
     }
 
     /// Takes the command registered as `key` out again.
     pub fn remove_command(&self, key: &str) {
         let mut cmds = self.commands.borrow_mut();
         let Some(i) = cmds.iter().position(|c| c.key == key) else { return };
-        // Rows are looked up by position, so both lists change together.
-        let gone = cmds.remove(i);
+        cmds.remove(i);
         drop(cmds);
-        self.list.remove(&gone.row);
+        if self.is_open() {
+            self.refresh();
+        }
     }
 
     /// Changes the shown title and subtitle of the command registered as `key` (its first
@@ -247,19 +280,15 @@ impl CommandBar {
     pub fn retitle(&self, key: &str, title: &str, subtitle: &str) {
         let mut cmds = self.commands.borrow_mut();
         let Some(c) = cmds.iter_mut().find(|c| c.key == key) else { return };
-        if c.title == title {
+        if c.line.title == title {
             return;
         }
-        c.title = title.to_owned();
+        c.line.title = title.to_owned();
+        c.line.subtitle = subtitle.to_owned();
         c.haystack = format!("{title} {subtitle} {}", c.keywords);
-        c.title_label.set_text(title);
-        if let Some(s) = &c.subtitle_label {
-            s.set_text(subtitle);
-        }
-        set_accessible_label(&c.row, title, false);
         drop(cmds);
         if self.is_open() {
-            self.list.invalidate_filter();
+            self.refresh();
         }
     }
 
@@ -268,18 +297,14 @@ impl CommandBar {
         overlay.add_overlay(&self.layer);
     }
 
-    /// Ctrl+K opens the palette anywhere in `window`.
+    /// Ctrl+K opens the palette anywhere in `window` (the gallery; the app has a shortcut for it).
     pub fn install_shortcut(self: &Rc<Self>, window: &impl IsA<gtk::Widget>) {
         let ctl = gtk::ShortcutController::new();
         ctl.set_scope(gtk::ShortcutScope::Global);
         let weak = Rc::downgrade(self);
         let action = gtk::CallbackAction::new(move |_, _| {
             if let Some(b) = weak.upgrade() {
-                if b.is_open() {
-                    b.close();
-                } else {
-                    b.open();
-                }
+                b.toggle();
             }
             glib::Propagation::Stop
         });
@@ -291,13 +316,23 @@ impl CommandBar {
         self.layer.is_visible()
     }
 
+    pub fn toggle(&self) {
+        if self.is_open() {
+            self.close();
+        } else {
+            self.open();
+        }
+    }
+
     pub fn open(&self) {
         if let Some(root) = self.layer.root() {
             self.return_focus.replace(root.focus().map(|w| w.downgrade()));
         }
+        let source = self.source.borrow().clone();
+        self.finder.replace(source.map(|s| s()));
         self.entry.set_text("");
         self.layer.set_visible(true);
-        self.refilter();
+        self.refresh();
         self.entry.grab_focus();
     }
 
@@ -308,51 +343,37 @@ impl CommandBar {
         }
     }
 
-    fn refilter(&self) {
-        self.list.invalidate_filter();
-        let q = self.entry.text();
-        let any = self.commands.borrow().iter().any(|c| c.found(&q));
-        self.empty.set_visible(!any);
-        self.select_first_visible();
-    }
-
-    fn visible_rows(&self) -> Vec<gtk::ListBoxRow> {
-        let mut out = Vec::new();
-        let mut i = 0;
-        while let Some(r) = self.list.row_at_index(i) {
-            if r.is_child_visible() && r.is_visible() {
-                let q = self.entry.text();
-                let ok = self
-                    .commands
-                    .borrow()
-                    .get(usize::try_from(i).unwrap_or(usize::MAX))
-                    .is_some_and(|c| c.found(&q));
-                if ok {
-                    out.push(r);
-                }
-            }
-            i += 1;
+    fn find(&self, query: &str) -> Vec<Line> {
+        let finder = self.finder.borrow().clone();
+        match finder {
+            Some(f) => f(query),
+            None => self.commands.borrow().iter().filter(|c| c.found(query)).map(|c| c.line.clone()).collect(),
         }
-        out
     }
 
-    fn select_first_visible(&self) {
-        let rows = self.visible_rows();
-        self.list.select_row(rows.first());
-    }
-
-    fn move_selection(&self, delta: i32) {
-        let rows = self.visible_rows();
-        if rows.is_empty() {
-            return;
+    /// Lists what matches the text now, with the first line selected.
+    fn refresh(&self) {
+        let lines = self.find(&self.entry.text());
+        self.list.remove_all();
+        for l in &lines {
+            self.list.append(&row(l));
         }
-        let cur = self
-            .list
-            .selected_row()
-            .and_then(|s| rows.iter().position(|r| r == &s))
-            .unwrap_or(0) as i32;
-        let next = (cur + delta).rem_euclid(rows.len() as i32) as usize;
-        self.list.select_row(rows.get(next));
+        self.empty.set_visible(lines.is_empty());
+        self.shown.replace(lines);
+        self.select(0);
+    }
+
+    fn select(&self, i: usize) {
+        let row = i32::try_from(i).ok().and_then(|i| self.list.row_at_index(i));
+        self.list.select_row(row.as_ref());
+        // The field keeps the keyboard, so the list doesn't scroll by itself.
+        let at = row.and_then(|r| r.compute_bounds(&self.list)).map_or((0.0, 0.0), |b| (b.y(), b.y() + b.height()));
+        self.scroll.vadjustment().clamp_page(at.0.into(), at.1.into());
+    }
+
+    fn move_selection(&self, step: isize) {
+        let at = self.list.selected_row().and_then(|r| usize::try_from(r.index()).ok()).unwrap_or(0);
+        self.select(moved(at, step, self.shown.borrow().len()));
     }
 
     fn run_selected(&self) {
@@ -362,59 +383,78 @@ impl CommandBar {
     }
 
     fn run_index(&self, i: i32) {
-        let action = self
-            .commands
-            .borrow()
-            .get(usize::try_from(i).unwrap_or(usize::MAX))
-            .map(|c| (Rc::clone(&c.action), c.title.clone()));
-        self.close();
-        if let Some((f, _title)) = action {
-            f();
+        let line = usize::try_from(i).ok().and_then(|i| self.shown.borrow().get(i).cloned());
+        match line {
+            Some(l) if l.enabled => {
+                self.close();
+                (l.run)();
+            }
+            Some(_) => self.list.error_bell(),
+            None => {}
         }
     }
 }
 
-/// A row of the old look: icon tile, title over subtitle.
-fn line(symbol: &str, title: &str, subtitle: &str) -> (gtk::Box, gtk::Label, Option<gtk::Label>) {
+fn row(l: &Line) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::new();
+    let b = if mac::enabled() { mac_line(&l.symbol, &l.title, &l.subtitle) } else { line(l) };
+    if !mac::enabled() {
+        row.add_css_class("cg-cmd-row");
+    }
+    if !l.enabled {
+        b.set_opacity(0.5);
+        row.update_state(&[gtk::accessible::State::Disabled(true)]);
+    }
+    row.set_child(Some(&b));
+    set_accessible_label(&row, &l.title, false);
+    row.update_property(&[gtk::accessible::Property::Description(&l.subtitle)]);
+    row
+}
+
+/// A row of the old look: icon tile, title over subtitle, and the shortcut at the end.
+fn line(l: &Line) -> gtk::Box {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 14);
     let tile = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     tile.add_css_class("cg-icon-tile");
     tile.set_size_request(36, 36);
     tile.set_valign(gtk::Align::Center);
-    let i = icon(symbol, 18, false);
+    let i = icon(&l.symbol, 18, false);
     tile.append(&i);
     super::lens::centre_in_tile(&tile, &i);
     let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
     col.set_valign(gtk::Align::Center);
     col.set_hexpand(true);
-    let t = super::text(title, &["cg-row-title", "cg-ink-strong"]);
+    let t = super::text(&l.title, &["cg-row-title", "cg-ink-strong"]);
+    t.set_ellipsize(gtk::pango::EllipsizeMode::End);
     col.append(&t);
-    let sub = (!subtitle.is_empty()).then(|| {
-        let s = super::text(subtitle, &["cg-caption", "cg-ink-muted"]);
+    if !l.subtitle.is_empty() {
+        let s = super::text(&l.subtitle, &["cg-caption", "cg-ink-muted"]);
         s.set_ellipsize(gtk::pango::EllipsizeMode::End);
         col.append(&s);
-        s
-    });
+    }
     b.append(&tile);
     b.append(&col);
-    (b, t, sub)
+    if let Some(k) = &l.keys {
+        let k = super::text(k, &["cg-cmd-key", "cg-numeric"]);
+        k.set_valign(gtk::Align::Center);
+        b.append(&k);
+    }
+    b
 }
 
 /// A row of the new look: icon, title, and what it does in grey at the right.
-fn mac_line(symbol: &str, title: &str, subtitle: &str) -> (gtk::Box, gtk::Label, Option<gtk::Label>) {
+fn mac_line(symbol: &str, title: &str, subtitle: &str) -> gtk::Box {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 11);
     b.append(&crate::ui::mac::glyph::icon(symbol, 18, false));
-    let t = super::text(title, &["mac-text"]);
-    b.append(&t);
-    let sub = (!subtitle.is_empty()).then(|| {
+    b.append(&super::text(title, &["mac-text"]));
+    if !subtitle.is_empty() {
         let s = super::text(subtitle, &["mac-small"]);
         s.set_ellipsize(gtk::pango::EllipsizeMode::End);
         s.set_xalign(1.0);
         s.set_hexpand(true);
         b.append(&s);
-        s
-    });
-    (b, t, sub)
+    }
+    b
 }
 
 #[cfg(test)]
@@ -427,5 +467,13 @@ mod tests {
         assert!(matches("mir scr", "Mirror screen scrcpy"));
         assert!(matches("SCRCPY", "Mirror screen scrcpy"));
         assert!(!matches("camera", "Mirror screen"));
+    }
+
+    #[test]
+    fn arrows_stop_at_the_ends() {
+        assert_eq!(moved(0, -1, 4), 0);
+        assert_eq!(moved(0, 1, 4), 1);
+        assert_eq!(moved(3, 1, 4), 3);
+        assert_eq!(moved(5, -1, 0), 0);
     }
 }

@@ -2,10 +2,9 @@
 //! handler half of `ShortcutCoordinator.swift`).
 //!
 //! [`route`] is the table, pure and exhaustive: each action is a coordinator built-in
-//! (navigation, Open Settings, Show / Hide Window), a feature handler registered here, or
-//! [`Route::Unsupported`] with the missing piece named (the coordinator then says "not available
-//! yet" in a toast). [`install`] registers a handler for every [`Route::Feature`] action and keeps
-//! the coordinator's active global scope in step with the Mirror and PC Mode sessions.
+//! (navigation, Open Settings, Show / Hide Window) or a feature handler registered here.
+//! [`install`] registers a handler for every [`Route::Feature`] action and keeps the
+//! coordinator's active global scope in step with the Mirror and PC Mode sessions.
 //!
 //! Phone commands go through the scrcpy controller's [`PhoneQuickActions`] and PC Mode's public
 //! API, so every one targets the paired phone only (USB serial, else the verified bridge serial)
@@ -28,6 +27,8 @@ use super::catalog::{ShortcutAction, ShortcutScope};
 use super::coordinator::ShortcutCoordinator;
 use super::cycle;
 use crate::features::mount::MountStatus;
+use crate::mirror::Control;
+use crate::pcmode::Panel;
 use crate::scrcpy_ui::{self, tasks::error_text, Scrcpy};
 use crate::ui::{Ctx, SurfaceCommand};
 
@@ -38,8 +39,6 @@ pub enum Route {
     BuiltIn,
     /// A handler registered by [`install`].
     Feature,
-    /// No feature API exists yet; the text names what is missing (for docs and tests).
-    Unsupported(&'static str),
 }
 
 /// The action -> handler table.
@@ -49,7 +48,7 @@ pub fn route(action: ShortcutAction) -> Route {
         ShowHome | ShowFiles | ShowApps | ShowAlerts | ShowMirror | ShowActivity | ShowSettings | OpenSettings | ToggleWindow => {
             Route::BuiltIn
         }
-        FocusSearch | RefreshView => Route::Feature,
+        FocusSearch | OpenCommands | RefreshView => Route::Feature,
         ToggleMirror | ToggleCamera | ToggleCameraRecording | TogglePcMode | ToggleClipboardSync | ToggleMount
         | TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth
         | ToggleDoNotDisturb | CycleRinger | ToggleLocation => Route::Feature,
@@ -57,14 +56,10 @@ pub fn route(action: ShortcutAction) -> Route {
         MirrorFullscreen | MirrorStats | MirrorKeyboardCapture | PhoneSwitcher | Phone1 | Phone2 | Phone3
         | Phone4 | Phone5 | Phone6 | Phone7 | Phone8 | Phone9 => Route::Feature,
         MirrorBack | MirrorHome | MirrorRecents | MirrorVolumeUp | MirrorVolumeDown | MirrorScreenOff
-        | MirrorScreenshot | MirrorStop => Route::Feature,
-        MirrorRotate => Route::Unsupported("scrcpy has no rotate control outside its own window"),
+        | MirrorScreenshot | MirrorRotate | MirrorGameMode | MirrorStop => Route::Feature,
         PcSnapLeft | PcSnapRight | PcMonocle | PcLayout1 | PcLayout2 | PcLayout3 | PcLayout4 | PcLayout5
         | PcFocusNext | PcFocusPrevious | PcCloseWindow | PcToggleAppDrawer | PcMinimizeWindow | PcBack
-        | PcHome | PcOverview | PcScreenshot | PcScreenOff | PcStop => Route::Feature,
-        PcQuickSettings | PcNotifications => {
-            Route::Unsupported("no vetted shell builder expands the phone's status bar")
-        }
+        | PcHome | PcOverview | PcQuickSettings | PcNotifications | PcScreenshot | PcScreenOff | PcStop => Route::Feature,
     }
 }
 
@@ -140,8 +135,9 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
         return;
     }
     match action {
-        FocusSearch => focus_search(ctx),
-        RefreshView => refresh(ctx),
+        FocusSearch => crate::ui::page_keys::focus_search(ctx),
+        OpenCommands => open_commands(ctx),
+        RefreshView => crate::ui::page_keys::refresh(ctx),
         ToggleMirror => scrcpy_ui::get(ctx).toggle_mirror(),
         ToggleCamera => scrcpy_ui::get(ctx).camera.toggle(),
         ToggleCameraRecording => scrcpy_ui::get(ctx).camera.toggle_recording(),
@@ -161,6 +157,8 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
         MirrorRecents => phone_key(ctx, NavigationKey::AppSwitch),
         MirrorVolumeUp => phone_volume(ctx, true),
         MirrorVolumeDown => phone_volume(ctx, false),
+        MirrorRotate => mirror_control(ctx, Control::Rotate),
+        MirrorGameMode => mirror_control(ctx, Control::GameMode),
         MirrorStop => {
             let s = scrcpy_ui::get(ctx);
             if s.is_running(&SessionKey::Screen) {
@@ -211,6 +209,12 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
             }
         }
         PcOverview => pc_overview(ctx),
+        PcQuickSettings | PcNotifications => {
+            if let Some(s) = pc_running(ctx) {
+                let panel = if action == PcQuickSettings { Panel::Quick } else { Panel::Notifications };
+                s.pcmode.toggle_panel(panel, action.title());
+            }
+        }
         PcScreenshot => {
             if let Some(s) = pc_running(ctx) {
                 s.pcmode.screenshot();
@@ -232,24 +236,14 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
 
 // ---- App ---------------------------------------------------------------------------------------
 
-/// Opens the window and its Ctrl+K command bar (the app's search).
-fn focus_search(ctx: &Ctx) {
+/// Search Everything: opens the window with the search, or closes the search.
+fn open_commands(ctx: &Ctx) {
     if ctx.window().is_none() {
         ctx.app.activate();
     }
     let Some(w) = ctx.window() else { return };
     w.present();
-    let _ = WidgetExt::activate_action(&w, "win.open-commands", None);
-}
-
-/// Re-reads the phone's network and permission state, and PC Mode's window list.
-fn refresh(ctx: &Ctx) {
-    if ctx.state.with(|d| d.is_active()) {
-        crate::session::refresh_phone_info(ctx);
-    }
-    if let Some(s) = scrcpy_ui::existing() {
-        s.pcmode.refresh_soon();
-    }
+    let _ = WidgetExt::activate_action(&w, "win.toggle-commands", None);
 }
 
 pub fn toggle_pc_mode(ctx: &Ctx) {
@@ -287,6 +281,16 @@ pub fn toggle_mount(ctx: &Ctx) {
             }
         }
         MountStatus::Mounting | MountStatus::Unmounting => {}
+    }
+}
+
+// ---- Mirror ------------------------------------------------------------------------------------
+
+/// What the button of the same name beside the phone's picture does, or why it can't.
+fn mirror_control(ctx: &Ctx, control: Control) {
+    if let Err(why) = crate::mirror::press(control) {
+        let name = if control == Control::Rotate { "Rotate" } else { "Game Mode" };
+        ctx.toast(&format!("{name} is unavailable. {why}"));
     }
 }
 
@@ -433,30 +437,10 @@ mod tests {
 
     #[test]
     fn every_action_has_a_route_and_builtins_match_the_coordinator() {
-        let mut unsupported = Vec::new();
         for a in ShortcutAction::ALL {
             match route(a) {
                 Route::BuiltIn => assert!(coordinator::is_builtin(a), "{} is not a coordinator built-in", a.id()),
                 Route::Feature => assert!(!coordinator::is_builtin(a), "{} would shadow a built-in", a.id()),
-                Route::Unsupported(why) => {
-                    assert!(!coordinator::is_builtin(a));
-                    assert!(!why.is_empty());
-                    unsupported.push(a);
-                }
-            }
-        }
-        // Grows only with a reason; shrinks as feature APIs land.
-        assert_eq!(
-            unsupported,
-            vec![ShortcutAction::MirrorRotate, ShortcutAction::PcQuickSettings, ShortcutAction::PcNotifications]
-        );
-    }
-
-    #[test]
-    fn every_action_with_a_default_key_does_something() {
-        for a in ShortcutAction::ALL {
-            if a.default_combo().is_some() {
-                assert!(!matches!(route(a), Route::Unsupported(_)), "{} ships a key but no handler", a.id());
             }
         }
     }
@@ -468,6 +452,7 @@ mod tests {
             FocusSearch, RefreshView, ToggleMirror, MirrorBack, MirrorHome, MirrorRecents, MirrorStop, PcSnapLeft,
             PcSnapRight, PcMonocle, PcLayout1, PcLayout5, PcFocusNext, PcFocusPrevious, PcCloseWindow,
             PcToggleAppDrawer, ToggleCamera, ToggleCameraRecording, ToggleMount, ToggleClipboardSync, CycleRinger,
+            OpenCommands, MirrorRotate, MirrorGameMode, PcQuickSettings, PcNotifications,
         ] {
             assert_eq!(route(a), Route::Feature, "{}", a.id());
         }

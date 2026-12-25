@@ -10,6 +10,7 @@ use super::roles::{resolved_accent, MonetPreset, ThemeAccent};
 use super::store::{Appearance, DynamicSource, StaticTheme, ThemeStore};
 use super::library::UserTheme;
 use super::terminal::{self, Catalog, ModeFilter, TerminalTheme};
+use super::theme_list::{names, Paper, ThemeListView};
 use crate::design::glass::{GlassLevel, GlassMode};
 use crate::design::icon::{self, sym};
 use crate::design::widgets::lens::SegmentedControl;
@@ -23,8 +24,6 @@ use gtk::gio;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-/// Rows shown at once; the search narrows the rest.
-const MAX_LIST_ROWS: usize = 250;
 /// The most height the list of the user's own themes takes, and one of its rows.
 const MY_LIST_H: i32 = 280;
 const MY_ROW_H: i32 = 57;
@@ -41,7 +40,7 @@ fn tab_of(t: &StaticTheme) -> usize {
     }
 }
 
-/// A list of themes and what choosing each row means.
+/// The user's own themes and what choosing each row means.
 struct ThemeList {
     list: gtk::ListBox,
     /// `None` for a file that is no theme.
@@ -51,8 +50,8 @@ struct ThemeList {
 }
 
 impl ThemeList {
-    /// The list and the well it scrolls in, `height` tall.
-    fn new(height: i32) -> (ThemeList, gtk::ScrolledWindow) {
+    /// The list and the well it scrolls in.
+    fn new() -> (ThemeList, gtk::ScrolledWindow) {
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::None);
         list.add_css_class("cs-theme-list");
@@ -60,7 +59,7 @@ impl ThemeList {
         well.add_css_class("cs-well");
         well.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         // The page gives it its least height, not the one it would like.
-        well.set_min_content_height(height);
+        well.set_min_content_height(MY_LIST_H);
         well.set_child(Some(&list));
         (ThemeList { list, keys: RefCell::default(), built: RefCell::new(Weak::new()) }, well)
     }
@@ -119,7 +118,7 @@ struct Studio {
     swatches: Vec<(MonetPreset, gtk::Button, gtk::Widget, gtk::Label)>,
     search: gtk::SearchEntry,
     filters: Vec<gtk::ToggleButton>,
-    bundled: ThemeList,
+    bundled: Rc<ThemeListView>,
     bundled_note: gtk::Label,
     /// The theme in use when its tab was opened stands first, so that it is in sight.
     first: RefCell<Option<StaticTheme>>,
@@ -224,7 +223,8 @@ pub fn card(ctx: &Ctx, store: &Rc<ThemeStore>) -> gtk::Widget {
         all.set_active(true);
     }
     bar.append(&chips);
-    let (bundled, well) = ThemeList::new(320);
+    let store2 = Rc::clone(store);
+    let (bundled, well) = ThemeListView::new(320, move |name| store2.set_static_theme(StaticTheme::Terminal(name.to_owned())));
     let bundled_note = small("");
     browser.append(&bar);
     browser.append(&well);
@@ -242,7 +242,7 @@ pub fn card(ctx: &Ctx, store: &Rc<ThemeStore>) -> gtk::Widget {
         b.set_halign(gtk::Align::Start);
         buttons.append(b);
     }
-    let (mine, mine_well) = ThemeList::new(MY_LIST_H);
+    let (mine, mine_well) = ThemeList::new();
     let folder = terminal::user_themes_folder().map_or_else(|| "~/.config/conduit/themes".to_owned(), |p| tilde(&p));
     let ghostty = terminal::ghostty_themes_folder().map_or_else(|| "~/.config/ghostty/themes".to_owned(), |p| tilde(&p));
     let mine_empty = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -453,32 +453,10 @@ fn swatch_button(p: MonetPreset) -> (gtk::Button, gtk::Widget, gtk::Label) {
     (b, tick.upcast(), name)
 }
 
-/// One theme: "Aa" in its colours, its name, its six hues and a tick while it is in use.
-fn theme_row(t: &TerminalTheme, file: Option<&UserTheme>) -> gtk::ListBoxRow {
-    let (bg, fg) = (t.background, t.foreground);
-    let paper = gtk::DrawingArea::new();
-    paper.set_content_width(44);
-    paper.set_content_height(30);
-    paper.set_draw_func(move |_, cr, w, h| {
-        let (w, h, r, pi) = (f64::from(w), f64::from(h), 10.0, std::f64::consts::PI);
-        cr.arc(w - r, r, r, -0.5 * pi, 0.0);
-        cr.arc(w - r, h - r, r, 0.0, 0.5 * pi);
-        cr.arc(r, h - r, r, 0.5 * pi, pi);
-        cr.arc(r, r, r, pi, 1.5 * pi);
-        cr.close_path();
-        cr.set_source_rgb(bg.r, bg.g, bg.b);
-        let _ = cr.fill();
-    });
-    let letters = text("Aa", &["cg-numeric", "cg-label"]);
-    letters.set_halign(gtk::Align::Center);
-    let part = |v: f64| (v.clamp(0.0, 1.0) * 65535.0) as u16;
-    let ink = gtk::pango::AttrList::new();
-    ink.insert(gtk::pango::AttrColor::new_foreground(part(fg.r), part(fg.g), part(fg.b)));
-    letters.set_attributes(Some(&ink));
-    let sample = gtk::Overlay::new();
-    sample.set_child(Some(&paper));
-    sample.add_overlay(&letters);
-    sample.set_valign(gtk::Align::Center);
+/// One of the user's themes: "Aa" in its colours, its name, its six hues and a tick while it is in use.
+fn theme_row(t: &TerminalTheme, f: &UserTheme) -> gtk::ListBoxRow {
+    let paper = Paper::new();
+    paper.set(t);
 
     let words = gtk::Box::new(gtk::Orientation::Vertical, 1);
     words.set_hexpand(true);
@@ -489,34 +467,29 @@ fn theme_row(t: &TerminalTheme, file: Option<&UserTheme>) -> gtk::ListBoxRow {
         words.append(&l);
     };
     line(&t.name, &["cg-row-title"]);
-    if let Some(f) = file {
-        if f.live {
-            let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            if let Some(name) = words.first_child() {
-                words.remove(&name);
-                head.append(&name);
-            }
-            let badge = text("LIVE", &["cg-numeric", "cs-live"]);
-            badge.set_valign(gtk::Align::Center);
-            head.append(&badge);
-            words.append(&head);
+    if f.live {
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        if let Some(name) = words.first_child() {
+            words.remove(&name);
+            head.append(&name);
         }
-        line(&f.caption(), &["cg-caption", "cg-ink-muted"]);
+        let badge = text("LIVE", &["cg-numeric", "cs-live"]);
+        badge.set_valign(gtk::Align::Center);
+        head.append(&badge);
+        words.append(&head);
     }
+    line(&f.caption(), &["cg-caption", "cg-ink-muted"]);
     let hues: Vec<Rgb> = t.ansi[1..7].to_vec();
     let tick = icon::icon(sym::CHECK, 16, true);
     tick.add_css_class("cs-theme-tick");
 
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    for w in [sample.upcast_ref::<gtk::Widget>(), words.upcast_ref(), dots(11, 6, move |i| hues[i]).upcast_ref(), &tick] {
+    for w in [paper.root.upcast_ref::<gtk::Widget>(), words.upcast_ref(), dots(11, 6, move |i| hues[i]).upcast_ref(), &tick] {
         b.append(w);
     }
     let row = gtk::ListBoxRow::new();
     row.set_child(Some(&b));
-    row.set_tooltip_text(Some(&match file {
-        Some(f) => f.path.display().to_string(),
-        None => format!("{} · {} background", t.name, if t.is_dark() { "dark" } else { "light" }),
-    }));
+    row.set_tooltip_text(Some(&f.path.display().to_string()));
     set_accessible_label(&row, &t.name, false);
     row
 }
@@ -542,7 +515,7 @@ fn broken_row(f: &UserTheme) -> gtk::ListBoxRow {
 }
 
 /// `n` dots of `px` side by side, with a hairline that tells them from what is behind.
-fn dots(px: i32, n: i32, color: impl Fn(usize) -> Rgb + 'static) -> gtk::DrawingArea {
+pub(super) fn dots(px: i32, n: i32, color: impl Fn(usize) -> Rgb + 'static) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
     area.set_content_width(px * n + 4 * (n - 1));
     area.set_content_height(px);
@@ -646,7 +619,6 @@ impl Studio {
         }
         let changed = self.on(|s, _| s.sync_lists(true));
         self.search.connect_search_changed(move |_| changed(0));
-        self.bundled.connect_picked(self, |s| &s.bundled);
         self.mine.connect_picked(self, |s| &s.mine);
 
         let reread = self.on(|s, _| s.store.reread_wallpaper());
@@ -812,7 +784,7 @@ impl Studio {
             Some(2) => {
                 if force || self.mine.stale(&catalog) {
                     self.mine.fill(&catalog, catalog.user.themes.iter().map(|f| match &f.theme {
-                        Ok((t, _)) => (theme_row(t, Some(f)), Some(StaticTheme::Custom(f.path.clone()))),
+                        Ok((t, _)) => (theme_row(t, f), Some(StaticTheme::Custom(f.path.clone()))),
                         Err(_) => (broken_row(f), None),
                     }));
                     let count = catalog.user_count();
@@ -831,16 +803,14 @@ impl Studio {
         self.search.set_placeholder_text(Some(&format!("Search {} themes (Catppuccin, Gruvbox, Nord…)", catalog.bundled_count())));
         let filter = self.filters.iter().position(|b| b.is_active()).and_then(|i| FILTERS.get(i)).map_or(ModeFilter::All, |f| f.0);
         let query = self.search.text();
-        let mut hits = catalog.search(query.as_str(), filter);
-        if let Some(StaticTheme::Terminal(first)) = &*self.first.borrow() {
-            hits.sort_by_key(|t| t.name != *first);
-        }
-        let rows = hits.iter().take(MAX_LIST_ROWS);
-        self.bundled.fill(catalog, rows.map(|t| (theme_row(t, None), Some(StaticTheme::Terminal(t.name.clone())))));
-        self.bundled_note.set_visible(hits.is_empty() || hits.len() > MAX_LIST_ROWS);
-        self.bundled_note.set_text(&if hits.len() > MAX_LIST_ROWS {
-            format!("Showing {MAX_LIST_ROWS} of {}. Search to narrow the list.", hits.len())
-        } else if self.store.catalog_loaded() || catalog.bundled_count() > 0 {
+        let first = match &*self.first.borrow() {
+            Some(StaticTheme::Terminal(name)) => Some(name.clone()),
+            _ => None,
+        };
+        let hits = names(catalog, query.as_str(), filter, first.as_deref());
+        self.bundled.fill(catalog, &hits);
+        self.bundled_note.set_visible(hits.is_empty());
+        self.bundled_note.set_text(&if self.store.catalog_loaded() || catalog.bundled_count() > 0 {
             format!("No themes match “{}”.", query.trim())
         } else {
             "Loading themes…".to_owned()
@@ -917,8 +887,14 @@ list.cs-theme-list > row { margin-bottom: 2px; padding: 6px 10px; border-radius:
 list.cs-theme-list > row:hover { background-color: alpha(@cg_ink, 0.06); }
 list.cs-theme-list > row.cs-selected { background-color: @cg_accent_soft; color: @cg_accent_soft_ink; }
 list.cs-theme-list > row:focus-visible { outline: 2px solid @cg_lens_accent; outline-offset: -2px; }
+listview.cs-theme-list { padding: 6px; background: none; }
+listview.cs-theme-list > row { padding: 0 0 2px 0; background: none; outline: none; }
+.cs-theme-line { padding: 6px 10px; border-radius: 14px; color: @cg_ink; }
+listview.cs-theme-list > row:hover > .cs-theme-line { background-color: alpha(@cg_ink, 0.06); }
+listview.cs-theme-list > row > .cs-theme-line.cs-selected { background-color: @cg_accent_soft; color: @cg_accent_soft_ink; }
+listview.cs-theme-list > row:focus-visible > .cs-theme-line { outline: 2px solid @cg_lens_accent; outline-offset: -2px; }
 .cs-theme-tick { opacity: 0; }
-row.cs-selected .cs-theme-tick { opacity: 1; }
+.cs-selected .cs-theme-tick { opacity: 1; }
 .cs-live { padding: 2px 6px; border-radius: 999px; background-color: @cg_lens_accent; color: @cg_on_accent; font-size: 9px; font-weight: 700; }
 scale.cs-slider { padding: 0 8px; min-height: 30px; }
 scale.cs-slider trough { margin: 0 -8px; min-width: 16px; min-height: 16px; border: none; border-radius: 999px; background-color: @cg_raised; box-shadow: none; }

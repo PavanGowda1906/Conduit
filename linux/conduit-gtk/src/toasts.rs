@@ -9,14 +9,15 @@
 //!
 //! In-app toasts are Lens glass (`cg-toasts`, styled from the design system's `@cg_*` colours):
 //! a floating tinted slab with a rim light and a soft shadow. A phone alert's toast carries the
-//! app tile, the app, the title and one line of body, with the one-time code masked.
+//! app tile, the app, the title and one line of body (a one-time code is masked only while Privacy Blur is on).
 //!
 //! Privacy: notification text and OTPs go to the notification server / toast only, never to a
 //! log. Reply text is passed straight to the core and dropped.
 
 use crate::client::{error_text, ClientHub};
 use crate::design::{self, icon::sym, widgets::lens::centre_in_tile};
-use crate::features::notifications::{is_local_key, mask_code_in};
+use crate::features::notifications::{drawn_code, drawn_text, is_local_key};
+use crate::features::transfers::is_private;
 use conduit_ffi::NotificationItem;
 use conduit_platform::notify::{Alert, Notifier, NotifierEvent};
 use conduit_platform::settings::Settings;
@@ -459,10 +460,7 @@ impl Toasts {
         } else {
             format!("{}: {}", plan.summary, plan.body)
         };
-        let line = match &plan.otp {
-            Some(code) => mask_code_in(&line, code),
-            None => line,
-        };
+        let line = drawn_text(&line, plan.otp.as_deref(), is_private());
         let toast = adw::Toast::new(&first_line(&line, 120));
         toast.set_use_markup(false);
         toast.set_timeout(if plan.otp.is_some() { 15 } else { 6 });
@@ -476,8 +474,10 @@ impl Toasts {
         buttons.set_row_spacing(8);
         buttons.set_halign(gtk::Align::Start);
         for (action, label) in plan.actions.iter().filter(|(k, _)| k != ACTION_DEFAULT) {
-            // The code itself is not drawn: a screen can be shared.
-            let b = gtk::Button::with_label(if action == ACTION_COPY_OTP { "Copy code" } else { label });
+            let b = gtk::Button::with_label(&match &plan.otp {
+                Some(code) if action == ACTION_COPY_OTP => format!("Copy {}", drawn_code(code, is_private())),
+                _ => label.clone(),
+            });
             let (this, toast, action, live) = (Rc::downgrade(self), toast.downgrade(), action.clone(), live.clone());
             b.connect_clicked(move |_| {
                 if let Some(t) = toast.upgrade() {
@@ -649,23 +649,20 @@ fn alert_title(plan: &AlertPlan) -> gtk::Box {
         }
         l
     };
-    let masked = |s: &str| match &plan.otp {
-        Some(code) => mask_code_in(s, code),
-        None => s.to_owned(),
-    };
+    let drawn = |s: &str| drawn_text(s, plan.otp.as_deref(), is_private());
     col.append(&label(
         &format!("{} · now", plan.app_name),
         &["cg-caption", "cg-ink-muted", "cg-toast-meta"],
     ));
     if plan.summary != plan.app_name {
         col.append(&label(
-            &first_line(&masked(&plan.summary), 120),
+            &first_line(&drawn(&plan.summary), 120),
             &["cg-row-title", "cg-ink-strong", "cg-toast-title"],
         ));
     }
     if !plan.body.trim().is_empty() {
         col.append(&label(
-            &first_line(&masked(&plan.body), 160),
+            &first_line(&drawn(&plan.body), 160),
             &["cg-caption", "cg-ink-body", "cg-toast-line"],
         ));
     }

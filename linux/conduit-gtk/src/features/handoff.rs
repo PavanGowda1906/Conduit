@@ -2,10 +2,11 @@
 //! `HandoffController.swift`).
 //!
 //! * **Screenshots**: with "Screenshot popups" or "Auto-copy screenshots" on, the phone pushes
-//!   each new screenshot (`subscribe_screenshots`, a <= 64 KiB JPEG preview). A popup shows the
-//!   preview as a desktop notification with Copy / Save (an in-window toast without a daemon);
-//!   auto-copy reads the full image (`vfs_read_file`, <= 16 MiB) onto the clipboard. Save writes
-//!   it to `~/Downloads/Conduit` under a sanitized image name.
+//!   each new screenshot (`subscribe_screenshots`, a <= 64 KiB JPEG preview). It is shown as a card
+//!   in Conduit's window while that is in front (`ui/screenshot_card.rs`), else as a desktop
+//!   notification with Copy / Save to Desktop (an in-window toast without a daemon); auto-copy
+//!   reads the full image (`vfs_read_file`, <= 16 MiB) onto the clipboard. Save to Desktop writes
+//!   it to the XDG desktop folder under a sanitized image name.
 //! * **Phone shares** (`subscribe_shares`): links (http/https only) offer Open / Copy, text offers
 //!   Copy, a pushed clipboard is copied at once, files are pulled into `~/Downloads/Conduit`
 //!   (never overwriting; risky types are only shown in their folder) and then released.
@@ -40,7 +41,8 @@ const MAX_ACTIVITY: usize = 100;
 /// One handoff, newest first in [`Handoff::activity`].
 #[derive(Clone)]
 pub enum Activity {
-    Screenshot(ScreenshotInfo),
+    /// And how its last Copy or Save ended.
+    Screenshot(ScreenshotInfo, Option<&'static str>),
     LinkIn(String),
     LinkOut(String),
     TextIn(String),
@@ -78,6 +80,23 @@ impl ShareListener for Forward {
 }
 
 type ActionHandler = Rc<dyn Fn(&str)>;
+/// Shows a new screenshot in the window (`true` when it copies it as well); `false` when the window is not in front.
+type ShotCard = Rc<dyn Fn(&ScreenshotInfo, bool) -> bool>;
+
+/// What a screenshot's Copy or Save says, in the Mac's words.
+pub mod said {
+    pub const NO_PHONE: &str = "Phone not connected";
+    pub const TOO_LARGE: &str = "Image is too large to copy";
+    pub const COPYING: &str = "Copying…";
+    pub const COPIED: &str = "Copied";
+    pub const NOT_COPIED: &str = "Could not copy image";
+    pub const SAVING: &str = "Saving…";
+    pub const SAVED: &str = "Saved to Desktop";
+    pub const NOT_SAVED: &str = "Could not save image";
+    pub const NO_FOLDER: &str = "Desktop folder unavailable";
+    /// Many Linux desktops have no such folder.
+    pub const SAVED_ELSEWHERE: &str = "This computer has no Desktop folder: saved to Downloads/Conduit";
+}
 
 pub struct Handoff {
     ctx: Ctx,
@@ -98,6 +117,7 @@ pub struct Handoff {
     sending: Cell<bool>,
     /// Received files are shown by the transfer panel, which has their progress already.
     on_files: RefCell<Option<Rc<dyn Fn(Receipt)>>>,
+    shot_card: RefCell<Option<ShotCard>>,
     /// A transfer in the list went on (four times a second): only Activity follows it.
     pub progress: Observers,
     pub changed: Observers,
@@ -136,6 +156,7 @@ impl Handoff {
             status_gen: Cell::new(0),
             sending: Cell::new(false),
             on_files: RefCell::new(None),
+            shot_card: RefCell::new(None),
             progress: Observers::default(),
             changed: Observers::default(),
         });
@@ -187,7 +208,7 @@ impl Handoff {
     /// A screenshot in the list is only a preview: Copy and Save read the file from the phone it
     /// was taken on. Everything else in the list is already on this computer.
     fn forget_phone(&self) {
-        self.activity.borrow_mut().retain(|a| !matches!(a.what, Activity::Screenshot(_)));
+        self.activity.borrow_mut().retain(|a| !matches!(a.what, Activity::Screenshot(..)));
         self.changed.notify();
     }
 
@@ -360,6 +381,20 @@ impl Handoff {
         self.on_files.replace(Some(Rc::new(f)));
     }
 
+    pub fn set_shot_card(&self, f: impl Fn(&ScreenshotInfo, bool) -> bool + 'static) {
+        self.shot_card.replace(Some(Rc::new(f)));
+    }
+
+    /// Says on a screenshot's entry how its Copy or Save went.
+    pub fn say_on_entry(&self, id: u64, words: &'static str) {
+        if let Some(ActivityEntry { what: Activity::Screenshot(_, said), .. }) =
+            self.activity.borrow_mut().iter_mut().find(|e| e.id == id)
+        {
+            *said = Some(words);
+        }
+        self.changed.notify();
+    }
+
     pub fn notifier(&self) -> Option<Arc<Notifier>> {
         self.notifier.borrow().clone()
     }
@@ -422,40 +457,64 @@ impl Handoff {
         if !popups && !auto_copy {
             return;
         }
-        self.record(Activity::Screenshot(screenshot.clone()));
-        if auto_copy {
-            self.copy_screenshot(&screenshot);
-        }
-        if popups {
-            let icon = png_from_preview(&screenshot.preview_jpeg);
-            let body = format!(
-                "{}×{} · {}{}",
-                screenshot.width,
-                screenshot.height,
-                policy::format_bytes(screenshot.size_bytes),
-                if auto_copy { " · copied" } else { "" }
-            );
-            let (weak, phone) = (Rc::downgrade(self), self.ctx.hub.for_this_phone());
-            let shot = screenshot.clone();
-            let actions = if auto_copy { vec![("save", "Save")] } else { vec![("copy", "Copy"), ("save", "Save")] };
-            self.notice("Screenshot from phone", &body, icon, actions, move |key| {
-                let Some(this) = weak.upgrade() else { return };
-                if !phone.is_current() {
-                    return this.ctx.toast(SWITCHED);
-                }
-                match key {
-                    "copy" => this.copy_screenshot(&shot),
-                    "save" => this.save_screenshot(&shot),
-                    _ => {}
+        self.record(Activity::Screenshot(screenshot.clone(), None));
+        if !popups {
+            let weak = Rc::downgrade(self);
+            return self.copy_screenshot(&screenshot, move |words| {
+                if let Some(this) = weak.upgrade() {
+                    this.set_status(if words == said::COPIED { "Screenshot copied" } else { words });
                 }
             });
         }
+        let card = self.shot_card.borrow().clone();
+        if card.is_some_and(|show| show(&screenshot, auto_copy)) {
+            return;
+        }
+        if auto_copy {
+            // Told once the copy ended, so that it does not promise one.
+            let (weak, shot) = (Rc::downgrade(self), screenshot.clone());
+            self.copy_screenshot(&screenshot, move |words| {
+                if let Some(this) = weak.upgrade() {
+                    this.notice_screenshot(shot, Some(words));
+                }
+            });
+        } else {
+            self.notice_screenshot(screenshot, None);
+        }
     }
 
-    /// Reads the full screenshot and puts it on the clipboard (never sent back to the phone).
-    pub fn copy_screenshot(self: &Rc<Self>, s: &ScreenshotInfo) {
+    /// The preview while Conduit's window is not in front: a desktop notification with the same buttons.
+    fn notice_screenshot(self: &Rc<Self>, shot: ScreenshotInfo, copied: Option<&'static str>) {
+        let icon = png_from_preview(&shot.preview_jpeg);
+        let body = shot_line(&shot, copied);
+        let (weak, phone) = (Rc::downgrade(self), self.ctx.hub.for_this_phone());
+        self.notice("Screenshot from phone", &body, icon, SHOT_ACTIONS.to_vec(), move |key| {
+            let Some(this) = weak.upgrade() else { return };
+            if !phone.is_current() {
+                return this.ctx.toast(SWITCHED);
+            }
+            // The notification is gone by now. A saved picture shows itself in the file manager.
+            let weak = weak.clone();
+            let tell = move |words: &'static str| {
+                if let Some(this) = weak.upgrade().filter(|_| words != said::SAVED) {
+                    this.notice("Screenshot from phone", words, None, Vec::new(), |_| {});
+                }
+            };
+            match key {
+                "copy" => this.copy_screenshot(&shot, tell),
+                "save" => this.save_screenshot(&shot, tell),
+                _ => {}
+            }
+        });
+    }
+
+    /// Reads the full screenshot and puts it on the clipboard (never sent back to the phone). `done` gets how it went.
+    pub fn copy_screenshot(self: &Rc<Self>, s: &ScreenshotInfo, done: impl FnOnce(&'static str) + 'static) {
+        if !self.connected.get() {
+            return done(said::NO_PHONE);
+        }
         if s.size_bytes > u64::from(policy::MAX_SCREENSHOT_BYTES) {
-            return self.set_status("The screenshot is too large to copy");
+            return done(said::TOO_LARGE);
         }
         let path = s.vfs_path.clone();
         let mime = s.mime.clone();
@@ -464,38 +523,51 @@ impl Handoff {
             move |c| async move { c.vfs_read_file(path, policy::MAX_SCREENSHOT_BYTES).await },
             move |r: Result<Vec<u8>, ConduitError>| {
                 let Some(this) = weak.upgrade() else { return };
-                match r {
+                done(match r {
                     Ok(bytes) => {
                         this.clipboard.copy_image(&mime, bytes);
-                        this.set_status("Screenshot copied");
+                        said::COPIED
                     }
-                    Err(e) => this.set_status(format!("Couldn't copy the screenshot: {}", error_text(&e))),
-                }
+                    Err(e) => {
+                        log::info!("handoff: screenshot not copied: {}", kind(&e));
+                        said::NOT_COPIED
+                    }
+                });
             },
         );
     }
 
-    /// Downloads the full screenshot into `~/Downloads/Conduit`.
-    pub fn save_screenshot(self: &Rc<Self>, s: &ScreenshotInfo) {
+    /// Downloads the full screenshot to the Desktop and shows it in the file manager. `done` gets how it went.
+    pub fn save_screenshot(self: &Rc<Self>, s: &ScreenshotInfo, done: impl FnOnce(&'static str) + 'static) {
+        if !self.connected.get() {
+            return done(said::NO_PHONE);
+        }
         let name = policy::screenshot_name(&s.name, &s.mime);
         let remote = s.vfs_path.clone();
-        let root = downloads_root();
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move {
-                let dest = prepare_destination(&root?, &name).await?;
+                let desktop = conduit_platform::paths::desktop_dir().ok();
+                let Some((root, words)) = shot_folder(desktop, downloads_root().ok(), |p| p.is_dir()) else {
+                    return Ok(None);
+                };
+                let dest = prepare_destination(&root, &name).await?;
                 c.vfs_download_file(remote, dest.to_string_lossy().into_owned()).await?;
-                Ok(dest)
+                Ok(Some((dest, words)))
             },
-            move |r: Result<PathBuf, ConduitError>| {
+            move |r: Result<Option<(PathBuf, &'static str)>, ConduitError>| {
                 let Some(this) = weak.upgrade() else { return };
-                match r {
-                    Ok(dest) => {
-                        this.set_status("Screenshot saved to Downloads/Conduit");
-                        this.notice_saved(Receipt { files: vec![dest], total: 1, failure: None, can_open: true });
+                done(match r {
+                    Ok(Some((dest, words))) => {
+                        this.open_local(&dest, true);
+                        words
                     }
-                    Err(e) => this.set_status(format!("Couldn't save the screenshot: {}", error_text(&e))),
-                }
+                    Ok(None) => said::NO_FOLDER,
+                    Err(e) => {
+                        log::info!("handoff: screenshot not saved: {}", kind(&e));
+                        said::NOT_SAVED
+                    }
+                });
             },
         );
     }
@@ -692,6 +764,11 @@ impl Handoff {
 
     /// Opens an http(s) link on the phone. `false` when the link was refused before sending.
     pub fn send_url(self: &Rc<Self>, raw: &str) -> bool {
+        self.send_url_then(raw, || {})
+    }
+
+    /// The same; `sent` runs once the phone has it.
+    pub fn send_url_then(self: &Rc<Self>, raw: &str, sent_it: impl FnOnce() + 'static) -> bool {
         let Some(url) = policy::validated_url(raw) else {
             self.set_status("Only http and https links can be sent to the phone");
             return false;
@@ -713,6 +790,7 @@ impl Handoff {
                     Ok(()) => {
                         this.record(Activity::LinkOut(sent));
                         this.set_status("Link sent. Tap the notification on your phone to open it");
+                        sent_it();
                     }
                     Err(e) => this.set_status(format!("Link not sent: {}", error_text(&e))),
                 }
@@ -829,6 +907,27 @@ fn downloads_root() -> Result<PathBuf, ConduitError> {
         .map_err(|_| ConduitError::FileSystem { message: "HOME is not set, so there is no Downloads folder".into() })
 }
 
+const SHOT_ACTIONS: [(&str, &str); 2] = [("copy", "Copy"), ("save", "Save to Desktop")];
+
+/// "Screenshot_1.png · 1080 × 2408", and how the copy went that was made without asking.
+fn shot_line(s: &ScreenshotInfo, copied: Option<&str>) -> String {
+    let mut line = format!("{} · {} × {}", s.name, s.width, s.height);
+    if let Some(words) = copied {
+        line.push_str(&format!(" · {words}"));
+    }
+    line
+}
+
+/// Where a screenshot is saved, and what is said then: the Desktop, or `Downloads/Conduit` where there is none.
+fn shot_folder(
+    desktop: Option<PathBuf>,
+    downloads: Option<PathBuf>,
+    is_dir: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, &'static str)> {
+    let desktop = desktop.filter(|d| is_dir(d)).map(|d| (d, said::SAVED));
+    desktop.or_else(|| downloads.map(|d| (d, said::SAVED_ELSEWHERE)))
+}
+
 /// Creates `root` (normal permissions: it is the user's Downloads) and picks a free name in it.
 async fn prepare_destination(root: &Path, name: &str) -> Result<PathBuf, ConduitError> {
     tokio::fs::create_dir_all(root)
@@ -868,5 +967,38 @@ fn kind(e: &ConduitError) -> &'static str {
         ConduitError::Timeout => "timeout",
         ConduitError::Remote { .. } => "remote error",
         _ => "error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screenshot_goes_to_the_desktop_where_there_is_one() {
+        let (desktop, downloads) = (PathBuf::from("/home/u/Desktop"), PathBuf::from("/home/u/Downloads/Conduit"));
+        let to = |d: Option<&PathBuf>, l: Option<&PathBuf>, there: bool| shot_folder(d.cloned(), l.cloned(), |_| there);
+        assert_eq!(to(Some(&desktop), Some(&downloads), true), Some((desktop.clone(), "Saved to Desktop")));
+        assert_eq!(to(Some(&desktop), Some(&downloads), false), Some((downloads.clone(), said::SAVED_ELSEWHERE)));
+        assert_eq!(to(None, Some(&downloads), true), Some((downloads, said::SAVED_ELSEWHERE)));
+        assert_eq!(to(Some(&desktop), None, false), None);
+    }
+
+    #[test]
+    fn the_notification_offers_what_the_card_does() {
+        assert_eq!(SHOT_ACTIONS.map(|(_, label)| label), ["Copy", "Save to Desktop"]);
+        let shot = ScreenshotInfo {
+            media_id: 1,
+            vfs_path: String::new(),
+            name: "Screenshot_1.png".into(),
+            mime: "image/png".into(),
+            size_bytes: 1,
+            width: 1080,
+            height: 2408,
+            taken_ms: 0,
+            preview_jpeg: Vec::new(),
+        };
+        assert_eq!(shot_line(&shot, None), "Screenshot_1.png · 1080 × 2408");
+        assert_eq!(shot_line(&shot, Some(said::COPIED)), "Screenshot_1.png · 1080 × 2408 · Copied");
     }
 }

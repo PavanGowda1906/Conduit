@@ -771,7 +771,7 @@ impl Catalog {
         // USB, or the armed encrypted Wi-Fi bridge.
         let serial = crate::scrcpy_ui::get(&self.ctx)
             .stream_target()
-            .ok_or("This needs the phone on USB, or Wireless scrcpy armed for Wi-Fi")?;
+            .ok_or("This needs the phone on USB or Wireless scrcpy (arm it in Settings).")?;
         Ok((adb, serial))
     }
 
@@ -796,7 +796,7 @@ impl Catalog {
                 Ok(out) => {
                     let text = output_text(&out);
                     match shell::refusal(&text) {
-                        None if out.success() => ctx.toast(&format!("App info for {name} is open on the phone")),
+                        None if out.success() => ctx.toast(&format!("Opened App info for {name} on the phone.")),
                         refused => ctx.toast(&format!(
                             "The phone couldn't open App info: {}",
                             refused.map(str::to_owned).unwrap_or_else(|| format!("adb exited with status {}", out.status))
@@ -966,7 +966,7 @@ impl Catalog {
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
         let dialog = gtk::FileDialog::new();
-        dialog.set_title("Install apps on the phone");
+        dialog.set_title("Install APK on Phone");
         dialog.set_accept_label(Some("Install"));
         dialog.set_modal(true);
         dialog.set_filters(Some(&filters));

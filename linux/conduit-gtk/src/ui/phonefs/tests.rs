@@ -231,7 +231,7 @@ fn errors_read_plainly() {
 #[test]
 fn the_breakdown_names_real_kinds() {
     let names: Vec<&str> = BREAKDOWN.iter().map(|k| KINDS[*k].label).collect();
-    assert_eq!(names, ["Photos", "Videos", "Audio", "Documents"]);
+    assert_eq!(names, ["Images", "Videos", "Audio", "Documents"]);
     assert_eq!(KINDS[WHATSAPP].cat, MediaCategory::WhatsApp);
 }
 

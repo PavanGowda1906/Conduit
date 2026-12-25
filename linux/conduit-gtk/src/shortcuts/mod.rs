@@ -37,6 +37,8 @@ pub use coordinator::ShortcutCoordinator;
 #[allow(unused_imports)]
 pub use model::{Key, KeyCombo, Modifiers};
 
+use gtk::gdk;
+use gtk::prelude::*;
 use std::rc::Rc;
 
 /// Installs the shortcut system on `ctx.app`: registers `app.shortcut`, applies accelerators,
@@ -62,9 +64,75 @@ pub fn coordinator() -> Option<Rc<ShortcutCoordinator>> {
     COORDINATOR.with(|slot| slot.borrow().clone())
 }
 
+/// The user's keys for `action` now: the shipped ones until the store is there, `None` when unassigned.
+pub fn combo(action: ShortcutAction) -> Option<KeyCombo> {
+    match coordinator() {
+        Some(c) => c.combo(action),
+        None => action.default_combo(),
+    }
+}
+
+/// Shows the keys of `action` (`Ctrl+K`) with `f`: now, and again whenever the user changes them.
+pub fn follow<W: IsA<gtk::Widget>>(w: &W, action: ShortcutAction, f: impl Fn(&W, Option<&str>) + 'static) {
+    let text = move || combo(action).map(|c| c.display());
+    f(w, text().as_deref());
+    if let Some(c) = coordinator() {
+        let weak = w.downgrade();
+        c.subscribe(move || {
+            if let Some(w) = weak.upgrade() {
+                f(&w, text().as_deref());
+            }
+        });
+    }
+}
+
+/// `Search (Ctrl+K)`.
+pub fn with_keys(text: &str, keys: Option<&str>) -> String {
+    match keys {
+        Some(k) => format!("{text} ({k})"),
+        None => text.to_owned(),
+    }
+}
+
+/// `combo` as GTK names the key and the modifiers of a key event.
+pub fn chord(combo: KeyCombo) -> Option<(gdk::Key, gdk::ModifierType)> {
+    let mods = [
+        (Modifiers::CTRL, gdk::ModifierType::CONTROL_MASK),
+        (Modifiers::ALT, gdk::ModifierType::ALT_MASK),
+        (Modifiers::SHIFT, gdk::ModifierType::SHIFT_MASK),
+        (Modifiers::SUPER, gdk::ModifierType::SUPER_MASK),
+    ];
+    let mask = mods.into_iter().filter(|(m, _)| combo.mods.contains(*m)).fold(gdk::ModifierType::empty(), |all, (_, g)| all | g);
+    gdk::Key::from_name(combo.key.name()).map(|k| (k.to_lower(), mask))
+}
+
 /// Closes the GlobalShortcuts portal session. App shutdown.
 pub fn shutdown() {
     if let Some(c) = COORDINATOR.with(|slot| slot.borrow_mut().take()) {
         c.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_default_is_a_key_gtk_knows() {
+        for a in ShortcutAction::ALL {
+            if let Some(c) = a.default_combo() {
+                let (key, _) = chord(c).unwrap_or_else(|| panic!("{}", a.id()));
+                assert_ne!(key, gdk::Key::VoidSymbol, "{}", a.id());
+            }
+        }
+        let both = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK;
+        assert_eq!(ShortcutAction::MirrorGameMode.default_combo().and_then(chord), Some((gdk::Key::g, both)));
+        assert_eq!(ShortcutAction::PcSnapLeft.default_combo().and_then(chord), Some((gdk::Key::Left, both)));
+    }
+
+    #[test]
+    fn a_text_names_its_keys_while_there_are_some() {
+        assert_eq!(with_keys("Search", Some("Ctrl+K")), "Search (Ctrl+K)");
+        assert_eq!(with_keys("Search", None), "Search");
     }
 }

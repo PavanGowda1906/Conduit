@@ -4,6 +4,7 @@
 
 use super::model::{AppEntry, Level, TileSnap, WindowInfo};
 use crate::embed::touchpad::Direction;
+use crate::shortcuts::{KeyCombo, ShortcutAction};
 use conduit_mirror::keys::{android_keycode_by_position, keycode};
 use gtk::gdk::{Key as K, ModifierType as M};
 
@@ -141,9 +142,8 @@ pub const ON_THE_PHONE: [(&str, &str); 3] = [
     ("Play, Next, Previous, Stop", "Music and video on the phone"),
 ];
 
-/// Pointer and touchpad. The swipes are those of [`swipe`].
-pub const POINTER: [(&str, &str); 6] = [
-    (crate::embed::game::SHORTCUT, "Game mode, or free the mouse"),
+/// Pointer and touchpad, after the keys of game mode. The swipes are those of [`swipe`].
+pub const POINTER: [(&str, &str); 5] = [
     ("Two fingers", "Scroll, in both directions"),
     ("Pinch", "Zoom at the pointer"),
     ("Two fingers right, at the left edge", "Back"),
@@ -193,6 +193,31 @@ pub fn combo(key: K, mods: M) -> Option<Combo> {
         }
     }
     SHORTCUTS.iter().find(|s| s.keys.contains(&chord)).map(|s| s.combo)
+}
+
+/// The shortcut in Settings that decides the keys of a combination, once the user gave it some.
+pub fn editable(c: Combo) -> Option<ShortcutAction> {
+    match c {
+        Combo::Quick => Some(ShortcutAction::PcQuickSettings),
+        Combo::Notifications => Some(ShortcutAction::PcNotifications),
+        _ => None,
+    }
+}
+
+fn own(c: Combo) -> Option<KeyCombo> {
+    crate::shortcuts::combo(editable(c)?)
+}
+
+/// [`combo`] with the user's own keys in place of the fixed ones.
+pub fn combo_now(key: K, mods: M) -> Option<Combo> {
+    combo_with(key, mods, own)
+}
+
+fn combo_with(key: K, mods: M, own: impl Fn(Combo) -> Option<KeyCombo>) -> Option<Combo> {
+    let (m, k) = plain(key, mods);
+    let mine = |c: &Combo| own(*c).and_then(crate::shortcuts::chord) == Some((k, m));
+    let found = [Combo::Quick, Combo::Notifications].into_iter().find(mine);
+    found.or_else(|| combo(key, mods).filter(|c| own(*c).is_none()))
 }
 
 /// The key a shortcut means. Letters of another alphabet go by their place on the keyboard, and so do the
@@ -248,27 +273,26 @@ pub fn key_names(chord: &Chord) -> Vec<String> {
     out
 }
 
-/// One line of the list: the text, and for each chord that is shown the names of its keys.
-pub type Line = (&'static str, Vec<Vec<String>>);
+/// The rows of a group of the list.
+pub fn rows(g: Group) -> impl Iterator<Item = &'static Shortcut> {
+    SHORTCUTS.iter().filter(move |s| s.group == g)
+}
 
-/// What the list shows for a group.
-pub fn lines(g: Group) -> Vec<Line> {
-    SHORTCUTS
-        .iter()
-        .filter(|s| s.group == g)
-        .map(|s| {
-            let mut keys: Vec<Vec<String>> = s.keys.iter().take(2).map(key_names).collect();
-            match s.combo {
-                // The tap is no chord; see `Shell`.
-                Combo::Launcher => keys = vec![vec!["Super".to_owned()], keys.swap_remove(0)],
-                Combo::Dock(_) => keys = vec![vec!["Super".to_owned(), "1 … 9".to_owned()]],
-                // The same keys with Shift.
-                Combo::Snap(_) => keys.truncate(1),
-                _ => {}
-            }
-            (s.text, keys)
-        })
-        .collect()
+/// What the list shows for a row now: for each chord the names of its keys.
+pub fn shown(s: &Shortcut) -> Vec<Vec<String>> {
+    if let Some(k) = own(s.combo).and_then(crate::shortcuts::chord) {
+        return vec![key_names(&(k.1, k.0))];
+    }
+    let mut keys: Vec<Vec<String>> = s.keys.iter().take(2).map(key_names).collect();
+    match s.combo {
+        // The tap is no chord; see `Shell`.
+        Combo::Launcher => keys = vec![vec!["Super".to_owned()], keys.swap_remove(0)],
+        Combo::Dock(_) => keys = vec![vec!["Super".to_owned(), "1 … 9".to_owned()]],
+        // The same keys with Shift.
+        Combo::Snap(_) => keys.truncate(1),
+        _ => {}
+    }
+    keys
 }
 
 /// The window after the focused one. The order is that of their opening, so that pressing the key again and
@@ -358,7 +382,7 @@ mod tests {
             assert!(SHORTCUTS.iter().any(|s| s.combo == row), "{c:?} is not in the list");
         }
         assert!(n > SHORTCUTS.len());
-        assert_eq!(Group::ALL.into_iter().map(|g| lines(g).len()).sum::<usize>(), SHORTCUTS.len(), "every row is shown");
+        assert_eq!(Group::ALL.into_iter().map(|g| rows(g).count()).sum::<usize>(), SHORTCUTS.len(), "every row is shown");
         // The swipes in the list are the ones there are.
         for (fingers, to, c) in [
             (3, Direction::Up, Combo::TaskView),
@@ -371,6 +395,23 @@ mod tests {
         let text = |c: Combo| SHORTCUTS.iter().find(|s| s.combo == c).map(|s| s.text);
         assert_eq!([text(Combo::TaskView), text(Combo::Desktop), text(Combo::Launcher)], [SWIPES[0], SWIPES[1], SWIPES[3]].map(|s| Some(s.1)));
         assert_eq!(swipe(2, Direction::Up), None);
+    }
+
+    #[test]
+    fn the_users_own_keys_replace_the_fixed_ones() {
+        let q = KeyCombo::parse("<Control><Alt>q").ok();
+        let with = |k: K, m: M| combo_with(k, m, |c| q.filter(|_| c == Combo::Quick));
+        assert_eq!(with(K::q, CTRL | ALT), Some(Combo::Quick));
+        assert_eq!(with(K::a, SUP), None, "Super+A steps aside");
+        assert_eq!(with(K::n, SUP), Some(Combo::Notifications), "the other one stays");
+        assert_eq!(with(K::d, SUP), Some(Combo::Desktop));
+        let shifted = KeyCombo::parse("<Control><Shift>q").ok();
+        let with = |k: K, m: M| combo_with(k, m, |c| shifted.filter(|_| c == Combo::Notifications));
+        assert_eq!(with(K::Q, CTRL | SHIFT), Some(Combo::Notifications), "Shift makes it a capital letter");
+        assert_eq!(with(K::q, CTRL), None);
+        // Unassigned, as shipped: the fixed ones.
+        assert_eq!(combo_now(K::a, SUP), Some(Combo::Quick));
+        assert_eq!(combo_now(K::q, CTRL | ALT), None);
     }
 
     #[test]

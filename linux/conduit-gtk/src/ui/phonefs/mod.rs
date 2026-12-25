@@ -100,9 +100,9 @@ pub(crate) const fn kind(symbol: &'static str, label: &'static str, cat: MediaCa
 /// The browser's media types; 1..=4 are also the storage breakdown (see [`BREAKDOWN`]).
 pub(crate) const KINDS: [Kind; 7] = [
     kind("schedule", "Recent", MediaCategory::Recent, false),
-    kind("image", "Photos", MediaCategory::Images, true),
+    kind("photo", "Images", MediaCategory::Images, true),
     kind("movie", "Videos", MediaCategory::Videos, true),
-    kind("music_note", "Audio", MediaCategory::Audio, false),
+    kind("graphic_eq", "Audio", MediaCategory::Audio, false),
     kind("description", "Documents", MediaCategory::Documents, false),
     kind(sym::CHAT, "WhatsApp", MediaCategory::WhatsApp, true),
     kind(sym::DOWNLOAD, "Downloads", MediaCategory::Downloads, false),

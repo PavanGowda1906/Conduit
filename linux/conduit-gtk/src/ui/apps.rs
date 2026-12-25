@@ -52,7 +52,7 @@ use crate::design::tokens::space;
 use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::features::app_windows::Orientation;
-use crate::ui::alerts::{one_phone, Link, OfflineView};
+use crate::ui::alerts::{confirm, one_phone, Link, OfflineView};
 use crate::ui::Ctx;
 use adw::prelude::*;
 use catalog::*;
@@ -153,7 +153,11 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     search.set_width_chars(6);
     search.set_tooltip_text(Some("Enter opens the first match"));
     set_accessible_label(&search, "Search apps", false);
-    let hint = text("Ctrl+F", &["ap-key", "cg-numeric"]);
+    let hint = text("", &["ap-key", "cg-numeric"]);
+    crate::shortcuts::follow(&hint, crate::shortcuts::ShortcutAction::FocusSearch, |l, keys| {
+        l.set_visible(keys.is_some());
+        l.set_text(keys.unwrap_or_default());
+    });
     hint.set_valign(gtk::Align::Center);
     let field = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     field.add_css_class("ap-search");
@@ -162,7 +166,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     field.append(&hint);
     let install = PillButton::new("upload_file", "Install APK", Role::Primary).button;
     install.set_tooltip_text(Some(
-        "Install or update apps on the phone from .apk files on this computer. You can also drop .apk files anywhere on this page.",
+        "Install or update an .apk on the phone (needs USB or Wireless scrcpy). You can also drop .apk files anywhere on this page.",
     ));
     let tools = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     tools.add_css_class("ap-tools");
@@ -453,7 +457,7 @@ impl Page {
             if loading || self.loaded_for.borrow().is_none() {
                 return self.show_status("", "", "Loading phone apps…", None);
             }
-            return self.show_status(sym::APPS, "No Apps Found", "The phone reported no apps that can be opened.", None);
+            return self.show_status(sym::APPS, "No Apps Found", "Tap Refresh to load phone apps.", None);
         }
         if query.is_empty() {
             let running = self.cat.filter.get() == FILTER_RUNNING;
@@ -467,7 +471,7 @@ impl Page {
         if self.hidden_by_filter(&query) {
             self.show_status(sym::SEARCH, "No Matching Apps", "Another app on the phone matches.", Some("Search all apps"));
         } else {
-            self.show_status(sym::SEARCH, "No Matching Apps", "Try part of the name, or of the package.", None);
+            self.show_status(sym::SEARCH, "No Matching Apps", "Try a different search term.", None);
         }
     }
 
@@ -719,12 +723,24 @@ impl Page {
                 })),
             ));
         };
-        key("<Control>f", |p| {
-            p.search.grab_focus();
-        });
         key("F5", |p| p.cat.refresh());
-        key("<Control>r", |p| p.cat.refresh());
         on.add_controller(c);
+        let hook = |f: fn(&Rc<Page>)| {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(p) = weak.upgrade() {
+                    f(&p);
+                }
+            }
+        };
+        crate::ui::page_keys::on_search(crate::ui::Section::Apps, hook(|p| {
+            p.search.grab_focus();
+        }));
+        crate::ui::page_keys::on_refresh(crate::ui::Section::Apps, hook(|p| {
+            if !p.cat.loading.get() {
+                p.cat.refresh();
+            }
+        }));
 
         // The menu of the card that has the focus, or holds the button that has it.
         let keys = gtk::ShortcutController::new();
@@ -848,7 +864,7 @@ impl Page {
         let b = menu_item("push_pin", if pinned { "Unpin" } else { "Pin to top" });
         let pk2 = pk.clone();
         add(&b, Box::new(move |p| p.cat.toggle_pin(&pk2)));
-        let b = menu_item(sym::INFO, "App info on phone");
+        let b = menu_item(sym::INFO, "App Info");
         b.set_tooltip_text(Some("Opens Android's App info page for this app on the phone's screen"));
         let (pk2, lb2) = (pk.clone(), lb.clone());
         add(&b, Box::new(move |p| p.cat.open_app_info(&pk2, &lb2)));
@@ -856,20 +872,17 @@ impl Page {
         b.set_tooltip_text(Some("Version, storage, permissions, Force stop, Clear cache"));
         let pk2 = pk.clone();
         add(&b, Box::new(move |p| p.show_details(&pk2)));
-        if is_open || shell::can_uninstall(package, app.is_system) {
-            v.append(&menu_sep());
-        }
+        v.append(&menu_sep());
         if is_open {
             let b = menu_item(sym::CLOSE, "Close window");
             let pk2 = pk.clone();
             add(&b, Box::new(move |p| p.close_window(&pk2)));
         }
-        if shell::can_uninstall(package, app.is_system) {
-            let b = menu_item(sym::DELETE, "Uninstall…");
-            b.add_css_class("cg-apps-menu-danger");
-            let (pk2, lb2) = (pk.clone(), lb.clone());
-            add(&b, Box::new(move |p| p.ask_uninstall(&pk2, &lb2)));
-        }
+        let b = menu_item(sym::DELETE, uninstall_title(package, app.is_system));
+        b.add_css_class("cg-apps-menu-danger");
+        b.set_sensitive(shell::can_uninstall(package, app.is_system));
+        let (pk2, lb2) = (pk.clone(), lb.clone());
+        add(&b, Box::new(move |p| p.ask_uninstall(&pk2, &lb2)));
         pop.set_child(Some(&v));
         pop
     }
@@ -1018,16 +1031,16 @@ impl Page {
         let (pk2, lb2) = (pk.clone(), lb.clone());
         manage_btn(sym::INFO, "App info on phone", "Opens Android's App info page for this app on the phone's screen", Box::new(move |p| p.cat.open_app_info(&pk2, &lb2)));
         let (pk2, lb2) = (pk.clone(), lb.clone());
-        manage_btn("block", "Force stop", "Stops every process of the app. Its data stays.", Box::new(move |p| p.cat.force_stop(&pk2, &lb2)));
+        manage_btn("block", "Force stop…", "Stops every process of the app. Its data stays.", Box::new(move |p| p.ask_force_stop(&pk2, &lb2)));
         let (pk2, lb2) = (pk.clone(), lb.clone());
         let storage_w = storage.downgrade();
         manage_btn(
             "cleaning_services",
-            "Clear cache",
+            "Clear cache…",
             "Deletes only cached files the app can download again. Accounts, settings and data stay.",
             Box::new(move |p| {
                 let storage = storage_w.clone();
-                p.cat.clear_cache(&pk2, &lb2, move |_| {
+                p.ask_clear_cache(&pk2, &lb2, move |_| {
                     if let Some(s) = storage.upgrade() {
                         clear_box(&s);
                         s.append(&wrapped("Cache cleared. Android updates its size figures on its own schedule.", &["cg-body", "cg-ink-body"]));
@@ -1109,6 +1122,33 @@ impl Page {
                 }
             }
         })));
+    }
+
+    fn ask_force_stop(self: &Rc<Self>, package: &str, label: &str) {
+        let name = name_or_package(label, package).to_owned();
+        let (cat, package, label) = (Rc::clone(&self.cat), package.to_owned(), label.to_owned());
+        confirm(
+            &self.cat.ctx,
+            &format!("Force stop {name}?"),
+            &format!(
+                "This ends everything {name} is doing on the phone, and what isn't saved there is lost. Its data stays. \
+                 It may not notify you until it is opened again."
+            ),
+            "Force stop",
+            move || cat.force_stop(&package, &label),
+        );
+    }
+
+    fn ask_clear_cache(self: &Rc<Self>, package: &str, label: &str, done: impl FnOnce(&Rc<Catalog>) + 'static) {
+        let name = name_or_package(label, package).to_owned();
+        let (cat, package, label) = (Rc::clone(&self.cat), package.to_owned(), label.to_owned());
+        confirm(
+            &self.cat.ctx,
+            &format!("Clear {name}'s cache?"),
+            &format!("This deletes only cached files that {name} can download again. Accounts, settings and data stay."),
+            "Clear cache",
+            move || cat.clear_cache(&package, &label, done),
+        );
     }
 
     fn ask_uninstall(self: &Rc<Self>, package: &str, label: &str) {
@@ -1405,6 +1445,15 @@ fn open_action(open: bool, launching: bool) -> (&'static str, &'static str, Role
     }
 }
 
+/// The menu says why an app can't go.
+fn uninstall_title(package: &str, system: bool) -> &'static str {
+    match (package == shell::COMPANION_PACKAGE, system) {
+        (true, _) => "Uninstall (Conduit companion)",
+        (_, true) => "Uninstall (system app)",
+        _ => "Uninstall…",
+    }
+}
+
 /// The line under an app's name: its version, or what the order goes by, then its package.
 fn card_line(app: &AppInfo, sort: SortMode, size: Option<u64>, now_ms: i64) -> String {
     let version = app.version_name.trim();
@@ -1559,6 +1608,7 @@ button.cg-apps-menu-item.cg-apps-menu-primary { font-weight: 600; }
 button.cg-apps-menu-item:focus-visible { outline: 2px solid @cg_lens_accent; outline-offset: -2px; }
 separator.cg-apps-sep { margin: 4px 8px; background-color: alpha(@cg_ink, 0.08); }
 button.cg-apps-menu-item.cg-apps-menu-danger { color: @cg_error; }
+button.cg-apps-menu-item:disabled { opacity: 0.45; }
 button.cg-apps-menu-item.cg-apps-menu-danger:hover { background-color: alpha(@cg_error, 0.10); }
 
 /* The details sheet and the question before an uninstall. */
@@ -1581,6 +1631,13 @@ fn ensure_css() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_says_why_an_app_cannot_go() {
+        assert_eq!(uninstall_title("com.example.a", false), "Uninstall…");
+        assert_eq!(uninstall_title("com.example.a", true), "Uninstall (system app)");
+        assert_eq!(uninstall_title(shell::COMPANION_PACKAGE, false), "Uninstall (Conduit companion)");
+    }
 
     fn app(version: &str, updated: i64) -> AppInfo {
         AppInfo {

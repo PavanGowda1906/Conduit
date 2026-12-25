@@ -29,7 +29,7 @@ pub struct Brief {
 pub fn brief(what: &Activity) -> Brief {
     let b = |symbol, title: &str, detail: String| Brief { symbol, title: title.to_owned(), detail, failed: false };
     match what {
-        Activity::Screenshot(s) => {
+        Activity::Screenshot(s, _) => {
             b("screenshot", "Screenshot from phone", format!("{} × {} · {}", s.width, s.height, policy::format_bytes(s.size_bytes)))
         }
         Activity::LinkIn(url) => b(sym::LINK, "Link from phone", policy::url_host(url)),
@@ -43,6 +43,11 @@ pub fn brief(what: &Activity) -> Brief {
             Brief { symbol, title, detail, failed }
         }
     }
+}
+
+/// The line shows a name, a link or a text: blurred under Privacy Blur.
+fn detail_is_private(what: &Activity) -> bool {
+    !matches!(what, Activity::Screenshot(..) | Activity::ClipboardIn { .. })
 }
 
 /// "now", "5 min ago".
@@ -78,7 +83,8 @@ impl Live {
 fn shape(what: &Activity) -> String {
     match what {
         Activity::Transfer(t) => format!("{}-{}", words::shape(t), transfers::is_private()),
-        _ => String::new(),
+        Activity::Screenshot(_, said) => format!("{said:?}-{}", transfers::is_private()),
+        _ => transfers::is_private().to_string(),
     }
 }
 
@@ -172,6 +178,13 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let keep = Rc::clone(&page);
     root.connect_destroy(move |_| {
         let _ = &keep;
+    });
+    let weak = Rc::downgrade(&page);
+    crate::design::snapshot::scene(crate::ui::Section::Activity, "shot", move || {
+        if let Some(p) = weak.upgrade() {
+            p.opened.borrow_mut().insert(6);
+            p.render();
+        }
     });
     page.render();
     root.upcast()
@@ -288,8 +301,8 @@ impl Page {
             });
             root.append(&fold);
         }
+        pixel::toggle_class(&detail, SECRET, transfers::is_private() && detail_is_private(&e.what));
         if let Activity::Transfer(t) = &e.what {
-            pixel::toggle_class(&detail, SECRET, transfers::is_private());
             let view = open.then(|| BatchView::new(&self.handoff, t));
             if let Some(v) = &view {
                 root.append(&v.root);
@@ -327,7 +340,7 @@ impl Page {
             l
         };
         match &e.what {
-            Activity::Screenshot(s) => {
+            Activity::Screenshot(s, said) => {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
                 if let Ok(t) = gdk::Texture::from_bytes(&glib::Bytes::from(&s.preview_jpeg)) {
                     let (w, h) = (f64::from(t.width().max(1)), f64::from(t.height().max(1)));
@@ -338,20 +351,38 @@ impl Page {
                     pic.set_valign(gtk::Align::Start);
                     pic.set_overflow(gtk::Overflow::Hidden);
                     pic.add_css_class("px-shot");
+                    pixel::toggle_class(&pic, SECRET, transfers::is_private());
                     row.append(&pic);
                 }
                 let name = text(&s.name, &["cg-label", "cg-ink"]);
                 name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                pixel::toggle_class(&name, SECRET, transfers::is_private());
                 col.append(&name);
+                // The result is said on the row, wherever the entry is by then.
+                let id = e.id;
+                let say = move |h: &Rc<Handoff>| {
+                    h.say_on_entry(id, "Working…");
+                    let h = Rc::downgrade(h);
+                    move |words| {
+                        if let Some(h) = h.upgrade() {
+                            h.say_on_entry(id, words);
+                        }
+                    }
+                };
                 let (a, b) = (s.clone(), s.clone());
-                chip("Copy", true, Box::new(move |h| h.copy_screenshot(&a)));
-                chip("Save", false, Box::new(move |h| h.save_screenshot(&b)));
+                chip("Copy", true, Box::new(move |h| h.copy_screenshot(&a, say(h))));
+                chip("Save to Desktop", false, Box::new(move |h| h.save_screenshot(&b, say(h))));
                 col.append(&buttons);
+                if let Some(words) = said {
+                    col.append(&text(words, &["cg-caption", "cg-ink-muted"]));
+                }
                 row.append(&col);
                 return row.upcast();
             }
             Activity::LinkIn(url) | Activity::LinkOut(url) => {
-                col.append(&body(url, 3));
+                let l = body(url, 3);
+                pixel::toggle_class(&l, SECRET, transfers::is_private());
+                col.append(&l);
                 let (a, b) = (url.clone(), url.clone());
                 chip("Open", true, Box::new(move |h| h.open_url(&a)));
                 chip("Copy", false, Box::new(move |h| h.copy_text_from_activity(&b)));
@@ -359,6 +390,7 @@ impl Page {
             Activity::TextIn(t) => {
                 let l = body(t, 6);
                 l.add_css_class("px-quote");
+                pixel::toggle_class(&l, SECRET, transfers::is_private());
                 col.append(&l);
                 let a = t.clone();
                 chip("Copy", true, Box::new(move |h| h.copy_text_from_activity(&a)));
@@ -372,6 +404,21 @@ impl Page {
             col.append(&buttons);
         }
         col.upcast()
+    }
+}
+
+fn sample_shot() -> conduit_ffi::ScreenshotInfo {
+    let picture = crate::design::backdrop::procedural_scene(180, 400, 0.58, true, 11).texture();
+    conduit_ffi::ScreenshotInfo {
+        media_id: 0,
+        vfs_path: String::new(),
+        name: "Sample_screenshot_20261225_101500.png".into(),
+        mime: "image/png".into(),
+        size_bytes: 1_800_000,
+        width: 1080,
+        height: 2408,
+        taken_ms: 0,
+        preview_jpeg: picture.save_to_png_bytes().to_vec(),
     }
 }
 
@@ -390,6 +437,7 @@ fn samples() -> Vec<ActivityEntry> {
     vec![
         e(5, 0, Activity::Transfer(Box::new(crate::ui::transfers::sample_batch()))),
         e(4, 2, Activity::LinkIn("https://example.com/sample/article".into())),
+        e(6, 3, Activity::Screenshot(sample_shot(), Some("Saved to Desktop"))),
         e(3, 4, Activity::Transfer(Box::new(sent("Sample notes.pdf")))),
         e(2, 12, Activity::ClipboardIn { chars: 42 }),
         e(1, 26, Activity::TextIn("Sample text shared from the phone.".into())),
@@ -415,6 +463,8 @@ mod tests {
         assert_eq!(line(Activity::LinkOut("https://example.com/a?b".into())), ("Link sent to phone".into(), "example.com".into(), false));
         assert_eq!(line(Activity::TextIn("one\ntwo".into())), ("Text from phone".into(), "one two".into(), false));
         assert_eq!(line(Activity::ClipboardIn { chars: 1 }).1, "1 character");
+        assert!(detail_is_private(&Activity::LinkIn("https://example.com".into())));
+        assert!(!detail_is_private(&Activity::ClipboardIn { chars: 1 }));
         let t = Batch { ended_ms: Some(1), receipt: Some(received(&[], Some("The link dropped"))), ..Batch::default() };
         assert_eq!(line(Activity::Transfer(Box::new(t))), ("Transfer failed".into(), "The link dropped".into(), true));
     }

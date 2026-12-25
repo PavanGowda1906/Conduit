@@ -671,7 +671,7 @@ impl MoreMenu {
         let add = |c: Control, toggles: &mut Vec<(Control, gtk::Button, gtk::Widget)>| {
             let on = m.is_on(c);
             let stateful = matches!(c, Control::Sound | Control::StayAwake);
-            let accel = shortcut(c).map(shortcut_label);
+            let accel = shortcut(c).map(|a| shortcut_label(&a));
             let (b, end) = menu_row(sign(symbol(c, m.mode, on), super::mac::chrome::symbol(c, m.mode, on)), c.title(m.mode, on), accel.as_deref(), stateful);
             if let Some(why) = m.caps.why_blocked(c) {
                 b.set_tooltip_text(Some(why));

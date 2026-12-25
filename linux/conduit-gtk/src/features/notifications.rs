@@ -89,43 +89,38 @@ pub enum Staleness {
     ListenerOff,
 }
 
-/// The feed's health line (pure, for tests). `None` while live or still inside the grace period.
-pub fn stale_banner(stale: Option<(Staleness, i64)>, now_ms: i64) -> Option<String> {
-    let (reason, since) = stale?;
-    if now_ms - since < STALE_GRACE_MS {
-        return None;
-    }
-    Some(match reason {
-        Staleness::Disconnected => {
-            "Not live: the phone is disconnected. These are the last known alerts.".to_owned()
-        }
-        Staleness::SyncFailed => {
-            "Not live: the phone's notification list couldn't be read. Retrying…".to_owned()
-        }
-        Staleness::ListenerOff => {
-            "Not live: Conduit's notification access is off on the phone.".to_owned()
-        }
-    })
+/// The feed's health line (pure, for tests). `None` while live or still inside the grace period. `time` words the
+/// moment it went stale.
+pub fn stale_banner(stale: Option<(Staleness, i64)>, now_ms: i64, time: impl Fn(i64) -> String) -> Option<String> {
+    let (reason, since) = stale.filter(|(_, since)| now_ms - since >= STALE_GRACE_MS)?;
+    let why = match reason {
+        Staleness::Disconnected => "the phone is disconnected",
+        Staleness::SyncFailed => "couldn't read the phone's notifications; retrying",
+        Staleness::ListenerOff => "Conduit's notification access is not connected on the phone",
+    };
+    Some(format!("Not live: {why}. Showing notifications as of {}.", time(since)))
 }
 
-/// The summary line above the list (pure).
+/// The summary line above the list (pure): why the list is not live, else what the listener says.
 pub fn status_line(
+    stale: Option<(Staleness, i64)>,
+    now_ms: i64,
     listener_bound: Option<bool>,
     count: usize,
     access_granted: Option<bool>,
 ) -> String {
-    match listener_bound {
-        None => "Waiting for the phone".to_owned(),
-        Some(true) => match count {
-            0 => "No phone notifications".to_owned(),
-            1 => "1 phone notification".to_owned(),
-            n => format!("{n} phone notifications"),
-        },
-        Some(false) if access_granted == Some(false) => {
-            "Notification access is not granted on the phone".to_owned()
+    let words = match (stale.filter(|(_, since)| now_ms - since >= STALE_GRACE_MS), listener_bound) {
+        (Some((Staleness::Disconnected, _)), _) => "not live (phone disconnected)".to_owned(),
+        (Some((Staleness::ListenerOff, _)), _) if access_granted != Some(false) => {
+            "not live (listener not connected on phone)".to_owned()
         }
-        Some(false) => "The phone's notification listener is not connected".to_owned(),
-    }
+        (Some((Staleness::SyncFailed, _)), _) => "not live (retrying)".to_owned(),
+        (_, None) => "waiting for phone".to_owned(),
+        (_, Some(true)) => format!("{count} active"),
+        (_, Some(false)) if access_granted == Some(false) => "access not granted on phone".to_owned(),
+        (_, Some(false)) => "listener not connected on phone".to_owned(),
+    };
+    format!("Phone notifications: {words}")
 }
 
 /// The one-time code to offer for `item`: the core's, else a fresh extraction (never for
@@ -176,6 +171,20 @@ pub fn mask_code(code: &str) -> String {
             }
         })
         .collect()
+}
+
+/// A one-time code as the pages draw it: as it came (the Mac shows it in its button), masked only while
+/// Privacy Blur is on.
+pub fn drawn_code(code: &str, private: bool) -> String {
+    if private { mask_code(code) } else { code.to_owned() }
+}
+
+/// An alert's title or text by the same rule.
+pub fn drawn_text(text: &str, code: Option<&str>, private: bool) -> String {
+    match code {
+        Some(c) if private => mask_code_in(text, c),
+        _ => text.to_owned(),
+    }
 }
 
 /// `text` with every occurrence of `code` masked by [`mask_code`]. An occurrence may carry a
@@ -616,11 +625,11 @@ impl NotificationStore {
             .ctx
             .state
             .with(|d| d.permissions.map(|p| p.notification_listener_granted));
-        status_line(self.listener_bound.get(), self.count(), granted)
+        status_line(self.stale.get(), policy::now_ms(), self.listener_bound.get(), self.count(), granted)
     }
 
     pub fn stale_banner(&self) -> Option<String> {
-        stale_banner(self.stale.get(), policy::now_ms())
+        stale_banner(self.stale.get(), policy::now_ms(), crate::ui::home::clock)
     }
 
     /// Whether the phone reported that its listener is unbound and access is missing.
@@ -629,7 +638,8 @@ impl NotificationStore {
             .ctx
             .state
             .with(|d| d.permissions.map(|p| p.notification_listener_granted));
-        self.listener_bound.get() == Some(false) || granted == Some(false)
+        // A bound listener proves that access is on, even if the last permissions answer is older.
+        self.listener_bound.get().map_or(granted == Some(false), |bound| !bound)
     }
 
     pub fn last_error(&self) -> Option<String> {
@@ -845,26 +855,40 @@ mod tests {
 
     #[test]
     fn banner_waits_for_the_grace_period() {
-        assert_eq!(stale_banner(None, 10_000), None);
+        let banner = |stale, now| stale_banner(stale, now, |_| "11:47 PM".to_owned());
+        assert_eq!(banner(None, 10_000), None);
+        assert_eq!(banner(Some((Staleness::Disconnected, 10_000)), 12_000), None);
         assert_eq!(
-            stale_banner(Some((Staleness::Disconnected, 10_000)), 12_000),
-            None
+            banner(Some((Staleness::Disconnected, 10_000)), 40_000).as_deref(),
+            Some("Not live: the phone is disconnected. Showing notifications as of 11:47 PM.")
         );
-        assert!(
-            stale_banner(Some((Staleness::Disconnected, 10_000)), 16_000)
-                .is_some_and(|s| s.contains("disconnected"))
-        );
-        assert!(stale_banner(Some((Staleness::ListenerOff, 0)), 6_000)
-            .is_some_and(|s| s.contains("access")));
+        assert!(banner(Some((Staleness::ListenerOff, 0)), 10_000)
+            .is_some_and(|s| s.starts_with("Not live: Conduit's notification access")));
     }
 
     #[test]
     fn status_lines() {
-        assert_eq!(status_line(None, 0, None), "Waiting for the phone");
-        assert_eq!(status_line(Some(true), 1, None), "1 phone notification");
-        assert_eq!(status_line(Some(true), 3, None), "3 phone notifications");
-        assert!(status_line(Some(false), 0, Some(false)).contains("not granted"));
-        assert!(status_line(Some(false), 0, Some(true)).contains("not connected"));
+        let live = |bound, count, granted| status_line(None, 0, bound, count, granted);
+        assert_eq!(live(None, 0, None), "Phone notifications: waiting for phone");
+        assert_eq!(live(Some(true), 0, None), "Phone notifications: 0 active");
+        assert_eq!(live(Some(true), 3, None), "Phone notifications: 3 active");
+        assert_eq!(live(Some(false), 0, Some(false)), "Phone notifications: access not granted on phone");
+        assert_eq!(live(Some(false), 0, Some(true)), "Phone notifications: listener not connected on phone");
+        let stale = |why, now| status_line(Some((why, 0)), now, Some(true), 2, Some(true));
+        assert_eq!(stale(Staleness::Disconnected, 4_900), "Phone notifications: 2 active", "a quick failover is never shown");
+        assert_eq!(stale(Staleness::Disconnected, 30_000), "Phone notifications: not live (phone disconnected)");
+        assert_eq!(stale(Staleness::SyncFailed, 21_000), "Phone notifications: not live (retrying)");
+        assert_eq!(stale(Staleness::ListenerOff, 21_000), "Phone notifications: not live (listener not connected on phone)");
+    }
+
+    #[test]
+    fn codes_are_drawn_as_they_came_unless_privacy_blur_is_on() {
+        let (text, code) = ("Your code is 482913.", "482913");
+        assert_eq!(format!("Copy {}", drawn_code(code, false)), "Copy 482913");
+        assert_eq!(drawn_text(text, Some(code), false), text);
+        assert_eq!(drawn_code(code, true), "48••••");
+        assert_eq!(drawn_text(text, Some(code), true), "Your code is 48••••.");
+        assert_eq!(drawn_text("Lunch at 1?", None, true), "Lunch at 1?");
     }
 
     #[test]

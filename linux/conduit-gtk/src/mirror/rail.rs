@@ -6,6 +6,7 @@ use super::model::{Control, StageMode, StageModel};
 use super::{glyph, SYM};
 use crate::design::widgets::set_accessible_label;
 use crate::design::GlassSurface;
+use crate::shortcuts::{KeyCombo, ShortcutAction};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib};
@@ -41,34 +42,40 @@ pub const SHORTCUTS: [(Control, &str); 16] = [
     (Control::Torch, "<Alt>t"),
 ];
 
-pub fn shortcut(c: Control) -> Option<&'static str> {
-    SHORTCUTS.iter().find(|(s, _)| *s == c).map(|(_, a)| *a)
+/// The shortcut in Settings that decides the keys of a control.
+pub fn editable(c: Control) -> Option<ShortcutAction> {
+    match c {
+        Control::Rotate => Some(ShortcutAction::MirrorRotate),
+        Control::GameMode => Some(ShortcutAction::MirrorGameMode),
+        _ => None,
+    }
+}
+
+/// The keys of a control now (GTK syntax): the user's own for the [`editable`] ones, else the fixed ones.
+pub fn shortcut(c: Control) -> Option<String> {
+    keys_of(c, editable(c).and_then(crate::shortcuts::combo))
+}
+
+fn keys_of(c: Control, own: Option<KeyCombo>) -> Option<String> {
+    match (c, own) {
+        (_, Some(k)) => Some(k.to_accel()),
+        // Its shipped keys are the fixed ones, so none means that the user took them away.
+        (Control::GameMode, None) => None,
+        _ => SHORTCUTS.iter().find(|(s, _)| *s == c).map(|(_, a)| (*a).to_owned()),
+    }
 }
 
 /// `"Alt+B"` for the tooltip.
 pub fn shortcut_label(accel: &str) -> String {
-    let mut rest = accel;
-    let mut out = String::new();
-    while let Some(end) = rest.strip_prefix('<').and_then(|r| r.find('>')) {
-        out.push_str(&rest[1..=end]);
-        out.push('+');
-        rest = &rest[end + 2..];
-    }
-    match rest {
-        "Down" => out.push('↓'),
-        "Up" => out.push('↑'),
-        r if r.len() == 1 => out.push_str(&r.to_uppercase()),
-        r => out.push_str(r),
-    }
-    out
+    KeyCombo::parse(accel).map_or_else(|_| accel.to_owned(), KeyCombo::display)
 }
 
 /// The control a key press means, if any.
 pub fn control_for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Control> {
     let mods = state
         & (gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
-    SHORTCUTS.iter().find_map(|(c, accel)| {
-        let (k, m) = gtk::accelerator_parse(*accel)?;
+    SHORTCUTS.iter().find_map(|(c, _)| {
+        let (k, m) = gtk::accelerator_parse(shortcut(*c)?)?;
         (k == key.to_lower() && m == mods).then_some(*c)
     })
 }
@@ -420,7 +427,7 @@ fn tooltip(c: Control, title: &str, blocked: Option<&str>) -> String {
     let esc = |s: &str| glib::markup_escape_text(s).to_string();
     match (blocked, shortcut(c)) {
         (Some(why), _) => format!("{}\n<span alpha=\"70%\">{}</span>", esc(title), esc(why)),
-        (None, Some(a)) => format!("{}  <span alpha=\"65%\">{}</span>", esc(title), esc(&shortcut_label(a))),
+        (None, Some(a)) => format!("{}  <span alpha=\"65%\">{}</span>", esc(title), esc(&shortcut_label(&a))),
         (None, None) => esc(title),
     }
 }
@@ -464,11 +471,24 @@ mod tests {
         assert_eq!(shortcut_label("<Alt><Shift>r"), "Alt+Shift+R");
         assert_eq!(shortcut_label("<Alt>Down"), "Alt+↓");
         assert_eq!(shortcut_label("F11"), "F11");
+        assert_eq!(shortcut_label("<Control><Alt>g"), "Ctrl+Alt+G");
         for i in items(StageMode::Screen).iter().chain(items(StageMode::Camera)) {
             if let Item::Button(c) = i {
                 assert!(shortcut(*c).is_some(), "{c:?} has a shortcut");
             }
         }
+    }
+
+    #[test]
+    fn the_users_own_keys_replace_the_fixed_ones() {
+        let own = KeyCombo::parse("<Control><Alt>t").ok();
+        assert_eq!(keys_of(Control::Rotate, None).as_deref(), Some("<Alt>r"));
+        assert_eq!(keys_of(Control::Rotate, own).as_deref(), Some("<Control><Alt>t"));
+        assert_eq!(keys_of(Control::GameMode, own).as_deref(), Some("<Control><Alt>t"));
+        assert_eq!(keys_of(Control::GameMode, None), None, "unassigned in Settings");
+        assert_eq!(shortcut(Control::GameMode).as_deref(), Some("<Control><Alt>g"), "as shipped");
+        let shipped = SHORTCUTS.iter().find(|s| s.0 == Control::GameMode).map(|s| s.1.to_owned());
+        assert_eq!(shortcut(Control::GameMode), shipped);
     }
 
     #[test]

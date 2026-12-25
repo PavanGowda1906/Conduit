@@ -475,7 +475,11 @@ fn tray_status_from(d: &StateData) -> TrayStatus {
         Some(None) => "Not paired".to_owned(),
         None => "Starting…".to_owned(),
         Some(Some(_)) => match route_badge(d.session.state, &d.session.route, d.latency_ms) {
-            Some(b) => format!("{} · {b}", d.phone_name()),
+            Some(b) => {
+                let battery = d.telemetry.as_ref().filter(|_| d.is_active()).map(|t| t.battery.level_pct.min(100));
+                let parts = [Some(d.phone_name()), Some(b), battery.map(|p| format!("{p}%"))];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+            }
             None if !d.client_alive => "Not connected".to_owned(),
             None => state_label(d.session.state).to_owned(),
         },
@@ -527,6 +531,12 @@ mod tests {
         assert!(s.paired && s.connected && s.client_running);
         assert_eq!(s.line, "Phone · USB · 3 ms");
         assert!(!s.wireless_off, "the phone has not said");
+        // The battery comes last, and only while the phone is connected.
+        d.telemetry = Some(crate::state::tests::telemetry());
+        assert_eq!(tray_status_from(&d).line, "Phone · USB · 3 ms · 50%");
+        d.session.state = ConnState::Reconnecting;
+        assert!(!tray_status_from(&d).line.contains('%'));
+        d.session.state = ConnState::Active;
         let lan = |on| conduit_ffi::PhoneLanStatus { wireless_enabled: on, listening: on, port: 27777, hosts: vec![] };
         d.phone_lan = Some(lan(false));
         assert!(tray_status_from(&d).wireless_off);

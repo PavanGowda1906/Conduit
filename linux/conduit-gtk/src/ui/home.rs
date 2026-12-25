@@ -21,15 +21,16 @@ use crate::features::{self, notifications, policy, Features};
 use crate::scrcpy_ui::{self, Scrcpy, StreamRoute};
 use crate::session;
 use crate::state::{ago, battery_line, route_badge, state_label, Changes, NextStep, StateData};
-use crate::ui::alerts::{app_avatar, files_of};
+use crate::ui::alerts::app_avatar;
 use crate::ui::now_playing::{self, NowPlaying, Shape};
 use crate::ui::{pairing, Ctx, Section};
+use crate::wireless_video::controller::Phase as Stream;
 use adw::prelude::*;
 use conduit_adb::Serial;
 use conduit_ffi::{ActiveRoute, ConnState, NotificationItem, StorageInfo, TransportMode, UsbPhoneState, WirelessStreamKind};
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::system::SystemToggle;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, glib};
 use layout::{Alerts, Arrangement, Player};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -286,19 +287,20 @@ pub fn guide_text(mode: TransportMode, stopped: bool) -> &'static str {
     }
 }
 
-/// An alert's title and text as Home shows them: hidden content says so, and a one-time code is
-/// masked wherever it appears.
+/// An alert's title and text as Home shows them: hidden content says so, a one-time code reads as it came
+/// (masked while Privacy Blur is on).
 pub fn alert_texts(n: &NotificationItem) -> (String, String) {
+    alert_texts_when(n, crate::features::transfers::is_private())
+}
+
+fn alert_texts_when(n: &NotificationItem, private: bool) -> (String, String) {
     if n.redacted {
-        return ("Content hidden".to_owned(), String::new());
+        return ("Hidden for privacy".to_owned(), String::new());
     }
     let code = notifications::otp_for(n);
     let clean = |s: &str| {
         let one_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
-        match &code {
-            Some(c) => notifications::mask_code_in(&one_line, c),
-            None => one_line,
-        }
+        notifications::drawn_text(&one_line, code.as_deref(), private)
     };
     let (title, text) = (clean(&n.title), clean(&n.text));
     if title.is_empty() {
@@ -404,16 +406,24 @@ pub fn head_view(d: &StateData, now_ms: i64) -> HeadView {
     }
 }
 
-/// The line under Mirror Screen and Phone Camera: what would carry the picture, or does.
-pub fn stream_line(running: bool, live: bool, usb: bool, adb: bool) -> String {
+/// The line under Mirror Screen and Phone Camera: what would carry the picture, or does. `wireless` is what the
+/// stream over the encrypted link does, while there is one.
+pub fn stream_line(wireless: Option<Stream>, running: bool, live: bool, usb: bool, adb: bool) -> String {
+    match wireless {
+        Some(Stream::AwaitingConsent) => return "Allow on phone…".to_owned(),
+        Some(Stream::Starting) => return "Starting…".to_owned(),
+        Some(Stream::Reconnecting) => return "Reconnecting…".to_owned(),
+        Some(Stream::Streaming) => return "Encrypted Wi-Fi H.264 · live".to_owned(),
+        Some(Stream::Idle) | None => {}
+    }
     let route = match (usb, adb, live) {
-        (true, ..) => "USB",
-        (_, true, _) => "Encrypted Wi-Fi",
+        (true, ..) => "USB scrcpy",
+        (_, true, _) => "Encrypted Wi-Fi scrcpy",
         (_, _, true) => "Encrypted Wi-Fi H.264",
-        _ if running => "Starting…",
-        _ => return "Connect phone".to_owned(),
+        _ if running => return "Starting…".to_owned(),
+        _ => return "Connect your phone".to_owned(),
     };
-    if running && route != "Starting…" { format!("{route} · live") } else { route.to_owned() }
+    if running { format!("{route} · live") } else { route.to_owned() }
 }
 
 /// The line under PC Mode: its state, or the route it would take, or what a start still needs.
@@ -486,7 +496,6 @@ struct Home {
     t_camera: Tile,
     t_ring: Tile,
     t_send: Tile,
-    send_menu: gtk::Popover,
     /// Those the Mac has elsewhere, shown by "More".
     t_shot: Tile,
     t_ringer: Tile,
@@ -621,8 +630,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     quick.append(&quick_head);
     quick.append(&tiles);
     quick.append(&more_tiles);
-    let send_menu = gtk::Popover::new();
-    send_menu.set_parent(&t_send.button);
 
     // ---- Cards ----
     let shots_on = crate::design::widgets::controls::pixel_switch();
@@ -720,7 +727,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         t_camera,
         t_ring,
         t_send,
-        send_menu,
         t_shot,
         t_ringer,
         t_dnd,
@@ -753,7 +759,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         hooked_scrcpy: Cell::new(false),
     });
     home.wire();
-    home.add_send_drop(&bin);
+    add_send_drop(&home.f.handoff, &home.drop, &bin);
     {
         // For the design pictures: Recent Clips over the page, and gone again.
         let (ctx, clipboard) = (ctx.clone(), Rc::clone(&home.f.clipboard));
@@ -763,11 +769,15 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             crate::ui::recent_clips::present(&ctx, &clipboard);
         });
         let ctx = home.ctx.clone();
-        crate::design::snapshot::scene(Section::Home, "after-clips", move || {
+        let close = move || {
             if let Some(d) = ctx.window().and_then(|w| w.visible_dialog()) {
                 d.close();
             }
-        });
+        };
+        crate::design::snapshot::scene(Section::Home, "after-clips", close.clone());
+        let ctx = home.ctx.clone();
+        crate::design::snapshot::scene(Section::Home, "send", move || crate::ui::send_sheet::present(&ctx));
+        crate::design::snapshot::scene(Section::Home, "after-send", close);
     }
     {
         let weak = Rc::downgrade(&home);
@@ -787,7 +797,9 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     }
     {
         let keep = Rc::clone(&home);
-        bin.connect_destroy(move |_| keep.send_menu.unparent());
+        bin.connect_destroy(move |_| {
+            let _ = &keep;
+        });
     }
     home.render();
     bin.upcast()
@@ -837,22 +849,7 @@ impl Home {
             h.settle();
         });
         go(&self.t_ring.button, |h| session::toggle_ring(&h.ctx));
-        go(&self.t_send.button, |h| h.send_menu.popup());
-        let choices = vbox(0);
-        for (symbol, name, f) in [
-            (sym::FILES, "Files…", (|h| choose_and_send(&h.ctx, &h.f.handoff)) as fn(&Rc<Home>)),
-            (sym::LINK, "Link…", |h| ask_link(&h.ctx, &h.f.handoff)),
-        ] {
-            let row = hbox(10);
-            row.append(&icon::icon(symbol, 18, false));
-            row.append(&text(name, &[]));
-            let b = gtk::Button::builder().child(&row).build();
-            b.add_css_class("flat");
-            go(&b, |h| h.send_menu.popdown());
-            go(&b, f);
-            choices.append(&b);
-        }
-        self.send_menu.set_child(Some(&choices));
+        go(&self.t_send.button, |h| crate::ui::send_sheet::present(&h.ctx));
         go(&self.t_shot.button, Home::screenshot);
         go(&self.t_ringer.button, Home::cycle_ringer);
         go(&self.t_dnd.button, Home::toggle_dnd);
@@ -1199,9 +1196,9 @@ impl Home {
             icon::set_symbol(&self.route_icon, symbol);
             self.route_text.set_text(badge);
             self.route.set_tooltip_text(Some(if *symbol == sym::USB {
-                "USB, end-to-end encrypted with your pairing key"
+                "USB tunnel via adb forward"
             } else {
-                "Encrypted Wi-Fi: your pairing key, new session keys for every connection, no server"
+                "Encrypted Wi-Fi tunnel (Protocol v3 PFS + AEAD)"
             }));
         }
         self.battery.set_visible(v.battery.is_some());
@@ -1296,8 +1293,12 @@ impl Home {
         let no_fuse = self.ctx.state.with(|d| d.caps.as_ref().is_some_and(|c| !c.fuse));
         self.t_mount.set_title(if mounted { "Mounted in Files" } else { "Mount in Files" });
         self.t_mount.set(mounted, mounted || (live && !busy && !no_fuse), &line, no_fuse.then_some("FUSE is missing on this computer"));
-        self.t_mirror.set(mirror_on, video || mirror_on, &stream_line(mirror_on, live, usb, adb), need_link.filter(|_| !mirror_on));
-        self.t_camera.set(camera_on, video || camera_on, &stream_line(camera_on, live, usb, adb), need_link.filter(|_| !camera_on));
+        let wireless =
+            |kind| crate::wireless_video::existing().filter(|v| v.is_active(kind)).map(|v| v.phase());
+        let line = stream_line(wireless(WirelessStreamKind::Mirror), mirror_on, live, usb, adb);
+        self.t_mirror.set(mirror_on, video || mirror_on, &line, need_link.filter(|_| !mirror_on));
+        let line = stream_line(wireless(WirelessStreamKind::Camera), camera_on, live, usb, adb);
+        self.t_camera.set(camera_on, video || camera_on, &line, need_link.filter(|_| !camera_on));
         self.t_pc.set(
             pc_on || pc_starting,
             pc_on || pc_starting || (paired && pc_blocker.is_none() && pc_route.is_some()),
@@ -1305,13 +1306,13 @@ impl Home {
             if paired { pc_blocker.as_deref() } else { need_link },
         );
         self.t_ring.set_title(if ringing { "Ringing Phone" } else { "Ring Phone" });
-        self.t_ring.set(ringing, live, if ringing { "Click to silence" } else { "Play alarm tone" }, need_live);
+        self.t_ring.set(ringing, live, if ringing { "Tap to silence" } else { "Play alarm tone" }, need_live);
         let sending = self.f.handoff.is_sending();
         let can_send = self.demo || self.f.handoff.is_connected();
         let send = self.f.handoff.status().unwrap_or_else(|| {
             if can_send { "Link or file, or drop one here" } else { "Connect to send" }.to_owned()
         });
-        self.t_send.set(sending, can_send && !sending, &send, None);
+        self.t_send.set(sending, can_send, &send, None);
         self.count.set_text(&controls_text([mounted, mirror_on, pc_on, camera_on, ringing].into_iter().filter(|on| *on).count()));
 
         let need_adb = (!adb).then_some(ADB_HINT);
@@ -1394,12 +1395,16 @@ impl Home {
             .iter()
             .take(3)
             .map(|n| {
-                let (title, body) = alert_texts(n);
+                // Without a title the text stands alone, as text.
+                let (title, body) = match alert_texts(n) {
+                    (only, none) if n.redacted || n.title.trim().is_empty() => (none, only),
+                    both => both,
+                };
                 AlertLine {
                     key: n.key.clone(),
                     package: n.package.clone(),
                     app: notifications::app_name(n).to_owned(),
-                    title: if n.redacted { "Hidden for privacy".to_owned() } else { title },
+                    title,
                     text: body,
                     time: clock(n.post_time_ms),
                     code: notifications::otp_for(n).filter(|_| !n.redacted),
@@ -1407,12 +1412,15 @@ impl Home {
                 }
             })
             .collect();
+        // Silent ones are not listed here, but there is something to see and to clear.
+        let any = !lines.is_empty() || self.f.notifications.count() > 0;
         for w in [self.see_all.upcast_ref::<gtk::Widget>(), self.see_dot.upcast_ref()] {
-            w.set_visible(!lines.is_empty());
+            w.set_visible(any);
         }
-        self.clear_all.set_sensitive(live && !lines.is_empty());
+        self.clear_all.set_sensitive(live && any);
         let blocked = !self.demo && self.f.notifications.needs_access();
-        let note = if live && !blocked { String::new() } else { self.f.notifications.status_line() };
+        let fresh = live && !blocked && self.f.notifications.stale_banner().is_none();
+        let note = if fresh { String::new() } else { self.f.notifications.status_line() };
         let key = (row, live, note.clone(), lines);
         if self.shown_alerts.borrow().as_ref() == Some(&key) {
             return;
@@ -1424,18 +1432,16 @@ impl Home {
         self.alerts_box.set_orientation(if cards { gtk::Orientation::Horizontal } else { gtk::Orientation::Vertical });
         self.alerts_box.set_spacing(if cards { 12 } else { 2 });
         self.alerts_box.set_homogeneous(cards);
-        self.alerts_box.set_opacity(if live || lines.is_empty() { 1.0 } else { 0.55 });
+        self.alerts_box.set_opacity(if fresh || lines.is_empty() { 1.0 } else { 0.55 });
         self.alerts_note.set_text(&note);
         self.alerts_note.set_visible(!note.is_empty() && !lines.is_empty());
         if lines.is_empty() {
-            let why = if blocked {
-                "Notification access is off on the phone"
-            } else if live {
-                "You're all caught up"
+            let why = if live {
+                self.f.notifications.status_line()
             } else {
-                "Connect your phone to receive live alerts"
+                "Connect your phone to receive live alerts".to_owned()
             };
-            let r = pixel::row(sym::ALERTS_OFF, "No recent alerts", why);
+            let r = pixel::row(sym::ALERTS_OFF, "No recent alerts", &why);
             if blocked {
                 let b = PillButton::new("", "How to fix", Role::Surface).button;
                 let ctx = self.ctx.clone();
@@ -1486,6 +1492,7 @@ impl Home {
         col.append(&head);
         let title = text(&l.title, &["cg-label", "cg-ink"]);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title.set_visible(!l.title.is_empty());
         col.append(&title);
         if !l.text.is_empty() {
             let t = text(&l.text, &["cg-body", "cg-ink-muted"]);
@@ -1500,57 +1507,75 @@ impl Home {
         click.connect_released(move |_, _, _, _| ctx.navigate(Section::Alerts));
         title.add_controller(click);
         if let Some(code) = l.code.clone() {
-            let b = gtk::Button::with_label("Copy code");
-            b.add_css_class("px-chip");
-            b.add_css_class("px-primary");
-            b.set_halign(gtk::Align::Start);
-            b.set_margin_top(4);
-            let s = Rc::clone(store);
-            b.connect_clicked(move |b| {
-                s.copy_code(&code);
-                b.set_label("Copied");
-            });
-            col.append(&b);
+            col.append(&self.copy_code_button(code));
         }
         w.append(&col);
         w
     }
 
-    /// Drops of files on Home are sent to the phone; a dropped link opens there.
-    fn add_send_drop(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>) {
-        let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
-        target.set_types(&[gdk::FileList::static_type(), glib::GString::static_type()]);
-        let weak = Rc::downgrade(self);
-        target.connect_enter(move |_, _, _| {
-            if let Some(h) = weak.upgrade() {
-                let ready = h.f.handoff.is_connected();
-                h.drop.set_text(if ready { "Drop to send to your phone" } else { "Connect your phone to send" });
-                h.drop.set_visible(true);
-            }
-            gdk::DragAction::COPY
-        });
-        let weak = Rc::downgrade(self);
-        target.connect_leave(move |_| {
-            if let Some(h) = weak.upgrade() {
-                h.drop.set_visible(false);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        target.connect_drop(move |_, value, _, _| {
-            let Some(h) = weak.upgrade() else { return false };
-            h.drop.set_visible(false);
-            if let Ok(list) = value.get::<gdk::FileList>() {
-                let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
-                if paths.is_empty() {
-                    return false;
+    /// "Copy 482913", then "Copied" for a moment.
+    fn copy_code_button(&self, code: String) -> gtk::Button {
+        let words = format!("Copy {}", notifications::drawn_code(&code, crate::features::transfers::is_private()));
+        let mark = icon::icon(sym::COPY, 14, false);
+        let label = text(&words, &["cg-numeric"]);
+        let inner = hbox(6);
+        inner.append(&mark);
+        inner.append(&label);
+        let b = gtk::Button::builder().child(&inner).halign(gtk::Align::Start).margin_top(4).build();
+        b.add_css_class("px-chip");
+        b.add_css_class("px-primary");
+        let s = Rc::clone(&self.f.notifications);
+        b.connect_clicked(move |_| {
+            s.copy_code(&code);
+            icon::set_symbol(&mark, sym::CHECK);
+            label.set_text("Copied");
+            let (mark, label, words) = (mark.downgrade(), label.downgrade(), words.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1_600), move || {
+                if let (Some(mark), Some(label)) = (mark.upgrade(), label.upgrade()) {
+                    icon::set_symbol(&mark, sym::COPY);
+                    label.set_text(&words);
                 }
-                h.f.handoff.send_files(paths);
-                return true;
-            }
-            value.get::<String>().is_ok_and(|text| h.f.handoff.send_url(text.trim()))
+            });
         });
-        widget.add_controller(target);
+        b
     }
+}
+
+/// Files dropped on `widget` are sent to the phone; a dropped link opens there. `hint` says so meanwhile.
+pub(crate) fn add_send_drop(handoff: &Rc<Handoff>, hint: &gtk::Label, widget: &impl IsA<gtk::Widget>) {
+    let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
+    target.set_types(&[gdk::FileList::static_type(), glib::GString::static_type()]);
+    let (weak, line) = (Rc::downgrade(handoff), hint.downgrade());
+    target.connect_enter(move |_, _, _| {
+        if let (Some(h), Some(line)) = (weak.upgrade(), line.upgrade()) {
+            line.set_text(if h.is_connected() { "Drop to send to your phone" } else { "Connect your phone to send" });
+            line.set_visible(true);
+        }
+        gdk::DragAction::COPY
+    });
+    let line = hint.downgrade();
+    target.connect_leave(move |_| {
+        if let Some(line) = line.upgrade() {
+            line.set_visible(false);
+        }
+    });
+    let (weak, line) = (Rc::downgrade(handoff), hint.downgrade());
+    target.connect_drop(move |_, value, _, _| {
+        if let Some(line) = line.upgrade() {
+            line.set_visible(false);
+        }
+        let Some(h) = weak.upgrade() else { return false };
+        if let Ok(list) = value.get::<gdk::FileList>() {
+            let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
+            if paths.is_empty() {
+                return false;
+            }
+            h.send_files(paths);
+            return true;
+        }
+        value.get::<String>().is_ok_and(|text| h.send_url(text.trim()))
+    });
+    widget.add_controller(target);
 }
 
 /// `14:05`, in local time.
@@ -1574,61 +1599,6 @@ fn clear(b: &gtk::Box) {
     while let Some(c) = b.first_child() {
         b.remove(&c);
     }
-}
-
-/// A file chooser for sending files to the phone.
-fn choose_and_send(ctx: &Ctx, handoff: &Rc<Handoff>) {
-    if !ctx.state.with(|d| d.is_active()) {
-        ctx.toast("Connect the phone first");
-        return;
-    }
-    let dialog = gtk::FileDialog::new();
-    dialog.set_title("Send to phone");
-    dialog.set_accept_label(Some("Send"));
-    let window = ctx.window();
-    let handoff = Rc::clone(handoff);
-    ctx.hub.for_this_phone().when(async move { dialog.open_multiple_future(window.as_ref()).await }, move |picked| {
-        if let Ok(model) = picked {
-            handoff.send_files(files_of(&model));
-        }
-    });
-}
-
-/// Asks for an http(s) link and opens it on the phone.
-fn ask_link(ctx: &Ctx, handoff: &Rc<Handoff>) {
-    let dialog = adw::AlertDialog::new(Some("Open a link on the phone"), Some("Only http and https links are sent."));
-    let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("https://"));
-    entry.set_activates_default(true);
-    // Prefill from this computer's clipboard when it holds a link (read locally, never logged).
-    if let Some(display) = gdk::Display::default() {
-        let entry2 = entry.clone();
-        display.clipboard().read_text_async(None::<&gio::Cancellable>, move |r| {
-            if let Ok(Some(t)) = r {
-                if entry2.text().is_empty() && policy::validated_url(t.trim()).is_some() {
-                    entry2.set_text(t.trim());
-                }
-            }
-        });
-    }
-    dialog.set_extra_child(Some(&entry));
-    dialog.add_responses(&[("cancel", "Cancel"), ("send", "Send")]);
-    dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("send"));
-    dialog.set_close_response("cancel");
-    let window = ctx.window();
-    let handoff = Rc::clone(handoff);
-    crate::ui::alerts::one_phone(ctx, &dialog);
-    let phone = ctx.hub.for_this_phone();
-    let ctx = ctx.clone();
-    phone.when(async move { dialog.choose_future(window.as_ref()).await }, move |answer| {
-        if answer == "send" {
-            let text = entry.text().to_string();
-            if !handoff.send_url(text.trim()) {
-                ctx.toast("That isn't an http or https link (or the phone isn't connected)");
-            }
-        }
-    });
 }
 
 /// Home's parts and where they stand now ([`Arrangement`]).
@@ -1999,7 +1969,7 @@ mod tests {
     }
 
     #[test]
-    fn codes_are_masked_in_title_and_text() {
+    fn codes_read_as_they_came_unless_privacy_blur_is_on() {
         let mut n = NotificationItem {
             key: "k".into(),
             package: "com.example.bank".into(),
@@ -2014,16 +1984,14 @@ mod tests {
             otp: Some("482913".into()),
             actions: vec![],
         };
-        let (title, text) = alert_texts(&n);
-        assert_eq!(title, "Bank");
-        assert!(!text.contains("482913") && text.contains("is your code"), "{text}");
-        // Without a title the text is the headline, still masked.
+        let both = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(alert_texts_when(&n, false), both("Bank", "482913 is your code"));
+        assert_eq!(alert_texts_when(&n, true), both("Bank", "48•••• is your code"));
+        // Without a title the text is the headline.
         n.title.clear();
-        let (title, text) = alert_texts(&n);
-        assert!(!title.contains("482913") && title.contains("your code"));
-        assert!(text.is_empty());
+        assert_eq!(alert_texts_when(&n, false), both("482913 is your code", ""));
         n.redacted = true;
-        assert_eq!(alert_texts(&n).0, "Content hidden");
+        assert_eq!(alert_texts_when(&n, false), both("Hidden for privacy", ""));
     }
 
     #[test]
@@ -2066,11 +2034,14 @@ mod tests {
 
     #[test]
     fn the_tiles_name_what_carries_the_picture() {
-        assert_eq!(stream_line(false, true, true, true), "USB");
-        assert_eq!(stream_line(true, true, true, true), "USB · live");
-        assert_eq!(stream_line(false, true, false, true), "Encrypted Wi-Fi");
-        assert_eq!(stream_line(true, true, false, false), "Encrypted Wi-Fi H.264 · live");
-        assert_eq!(stream_line(false, false, false, false), "Connect phone");
+        assert_eq!(stream_line(None, false, true, true, true), "USB scrcpy");
+        assert_eq!(stream_line(None, true, true, true, true), "USB scrcpy · live");
+        assert_eq!(stream_line(None, false, true, false, true), "Encrypted Wi-Fi scrcpy");
+        assert_eq!(stream_line(None, true, true, false, false), "Encrypted Wi-Fi H.264 · live");
+        assert_eq!(stream_line(None, false, false, false, false), "Connect your phone");
+        // The stream over the encrypted link says what it waits for.
+        assert_eq!(stream_line(Some(Stream::AwaitingConsent), true, true, false, false), "Allow on phone…");
+        assert_eq!(stream_line(Some(Stream::Streaming), true, true, true, true), "Encrypted Wi-Fi H.264 · live");
 
         // PC Mode needs an adb route, so the in-app video link alone is not one.
         let idle = |live, route, rearm| pc_line(false, false, live, route, rearm);

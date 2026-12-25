@@ -38,6 +38,7 @@ pub mod seed;
 pub mod store;
 pub mod studio;
 pub mod terminal;
+mod theme_list;
 pub mod theme_file;
 pub mod tonal;
 pub mod wallpaper;

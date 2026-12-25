@@ -85,6 +85,7 @@ pub enum ShortcutAction {
     ShowSettings,
     OpenSettings,
     FocusSearch,
+    OpenCommands,
     ToggleWindow,
     RefreshView,
     // Actions & Toggles
@@ -125,6 +126,7 @@ pub enum ShortcutAction {
     MirrorScreenOff,
     MirrorScreenshot,
     MirrorRotate,
+    MirrorGameMode,
     MirrorStop,
     // PC Mode
     PcSnapLeft,
@@ -155,16 +157,16 @@ pub enum ShortcutAction {
 pub const PC_LAYOUT_LABELS: [&str; 5] = ["50/50", "60/40", "Master+Stack", "2×2", "Monocle"];
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 68] = {
+    pub const ALL: [ShortcutAction; 70] = {
         use ShortcutAction::*;
         [
             ShowHome, ShowFiles, ShowApps, ShowAlerts, ShowMirror, ShowActivity, ShowSettings, OpenSettings, FocusSearch,
-            ToggleWindow, RefreshView, ToggleMirror, ToggleCamera, ToggleCameraRecording, TogglePcMode,
+            OpenCommands, ToggleWindow, RefreshView, ToggleMirror, ToggleCamera, ToggleCameraRecording, TogglePcMode,
             ToggleClipboardSync, ToggleMount, TakeScreenshot, TogglePhoneScreenOff, ToggleWifi, ToggleMobileData,
             ToggleBluetooth, ToggleDoNotDisturb, CycleRinger, ToggleLocation, MirrorFullscreen, MirrorStats,
             MirrorKeyboardCapture, PhoneSwitcher, Phone1, Phone2, Phone3, Phone4, Phone5, Phone6, Phone7, Phone8,
             Phone9, MirrorBack, MirrorHome, MirrorRecents,
-            MirrorVolumeUp, MirrorVolumeDown, MirrorScreenOff, MirrorScreenshot, MirrorRotate, MirrorStop,
+            MirrorVolumeUp, MirrorVolumeDown, MirrorScreenOff, MirrorScreenshot, MirrorRotate, MirrorGameMode, MirrorStop,
             PcSnapLeft, PcSnapRight, PcMonocle, PcLayout1, PcLayout2, PcLayout3, PcLayout4, PcLayout5,
             PcFocusNext, PcFocusPrevious, PcCloseWindow, PcToggleAppDrawer, PcMinimizeWindow, PcBack, PcHome,
             PcOverview, PcQuickSettings, PcNotifications, PcScreenshot, PcScreenOff, PcStop,
@@ -184,6 +186,7 @@ impl ShortcutAction {
             ShowSettings => "nav.settings",
             OpenSettings => "nav.preferences",
             FocusSearch => "nav.search",
+            OpenCommands => "nav.commands",
             ToggleWindow => "nav.workspace",
             RefreshView => "nav.refresh",
             ToggleMirror => "action.mirror",
@@ -221,6 +224,7 @@ impl ShortcutAction {
             MirrorScreenOff => "mirror.screenOff",
             MirrorScreenshot => "mirror.screenshot",
             MirrorRotate => "mirror.rotate",
+            MirrorGameMode => "mirror.gameMode",
             MirrorStop => "mirror.stop",
             PcSnapLeft => "pc.snapLeft",
             PcSnapRight => "pc.snapRight",
@@ -254,7 +258,7 @@ impl ShortcutAction {
         use ShortcutAction::*;
         match self {
             ShowHome | ShowFiles | ShowApps | ShowAlerts | ShowMirror | ShowActivity | ShowSettings | OpenSettings | FocusSearch
-            | ToggleWindow | RefreshView => ShortcutScope::AppNavigation,
+            | OpenCommands | ToggleWindow | RefreshView => ShortcutScope::AppNavigation,
             ToggleMirror | ToggleCamera | ToggleCameraRecording | TogglePcMode | ToggleClipboardSync | ToggleMount
             | TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth
             | ToggleDoNotDisturb | CycleRinger | ToggleLocation | MirrorFullscreen | MirrorStats
@@ -263,7 +267,7 @@ impl ShortcutAction {
                 ShortcutScope::Phones
             }
             MirrorBack | MirrorHome | MirrorRecents | MirrorVolumeUp | MirrorVolumeDown | MirrorScreenOff
-            | MirrorScreenshot | MirrorRotate | MirrorStop => ShortcutScope::MirrorMode,
+            | MirrorScreenshot | MirrorRotate | MirrorGameMode | MirrorStop => ShortcutScope::MirrorMode,
             _ => ShortcutScope::PcMode,
         }
     }
@@ -282,6 +286,7 @@ impl ShortcutAction {
             ShowSettings => "Go to Settings",
             OpenSettings => "Open Settings",
             FocusSearch => "Focus Search",
+            OpenCommands => "Search Everything…",
             ToggleWindow => "Show / Hide Window",
             RefreshView => "Refresh Current View",
             ToggleMirror => "Toggle Mirror",
@@ -318,6 +323,7 @@ impl ShortcutAction {
             MirrorVolumeDown => "Volume Down",
             MirrorScreenshot | PcScreenshot => "Screenshot to Clipboard",
             MirrorRotate => "Rotate Mirror View",
+            MirrorGameMode => "Toggle Game Mode",
             MirrorStop => "Stop Mirroring",
             PcSnapLeft => "Snap Window Left",
             PcSnapRight => "Snap Window Right",
@@ -353,6 +359,7 @@ impl ShortcutAction {
             ShowMirror => "photo_camera",
             ShowSettings | OpenSettings => "settings",
             FocusSearch => "search",
+            OpenCommands => "manage_search",
             ToggleWindow => "laptop_mac",
             RefreshView => "refresh",
             ToggleMirror => "screen_share",
@@ -380,6 +387,7 @@ impl ShortcutAction {
             MirrorVolumeUp => "volume_up",
             MirrorVolumeDown => "volume_down",
             MirrorRotate => "screen_rotation",
+            MirrorGameMode => "sports_esports",
             MirrorStop | PcStop => "stop_circle",
             PcSnapLeft => "chevron_left",
             PcSnapRight => "chevron_right",
@@ -401,6 +409,7 @@ impl ShortcutAction {
             ShowActivity => &["tab", "history", "recent", "transfers"],
             ShowHome | ShowApps | ShowMirror | ShowSettings => &["tab"],
             OpenSettings => &["preferences"],
+            OpenCommands => &["command", "palette", "find"],
             ToggleWindow => &["window", "open", "workspace"],
             ToggleMirror => &["scrcpy", "screen"],
             ToggleCameraRecording => &["record", "video", "capture", "webcam"],
@@ -408,6 +417,7 @@ impl ShortcutAction {
             ToggleClipboardSync => &["copy", "paste"],
             MirrorRecents | PcOverview => &["app switch", "recent apps"],
             MirrorRotate => &["orientation"],
+            MirrorGameMode => &["games", "mouse", "pointer", "keyboard"],
             MirrorFullscreen => &["scrcpy", "fullscreen", "immersive"],
             MirrorStats => &["fps", "latency", "bitrate", "overlay"],
             MirrorKeyboardCapture => &["keyboard", "capture", "grab"],
@@ -431,6 +441,12 @@ impl ShortcutAction {
     pub fn pc_layout(index: usize) -> Option<ShortcutAction> {
         use ShortcutAction::*;
         [PcLayout1, PcLayout2, PcLayout3, PcLayout4, PcLayout5].get(index).copied()
+    }
+
+    /// The shortcut of the phone at `index` in the list, if it has one.
+    pub fn phone(index: usize) -> Option<ShortcutAction> {
+        use ShortcutAction::*;
+        [Phone1, Phone2, Phone3, Phone4, Phone5, Phone6, Phone7, Phone8, Phone9].get(index).copied()
     }
 
     /// For `Phone1..9`: the phone's number.
@@ -472,6 +488,7 @@ impl ShortcutAction {
             ShowActivity => KeyCombo::of("6", ctrl),
             OpenSettings => KeyCombo::of("comma", ctrl),
             FocusSearch => KeyCombo::of("f", ctrl),
+            OpenCommands => KeyCombo::of("k", ctrl),
             RefreshView => KeyCombo::of("r", ctrl),
             ToggleMirror => KeyCombo::of("m", ctrl),
             MirrorFullscreen => KeyCombo::of("F11", Modifiers::NONE),
@@ -491,6 +508,7 @@ impl ShortcutAction {
             MirrorBack => KeyCombo::of("b", ctrl_alt),
             MirrorHome => KeyCombo::of("h", ctrl_alt),
             MirrorRecents => KeyCombo::of("r", ctrl_alt),
+            MirrorGameMode => KeyCombo::of("g", ctrl_alt),
             MirrorStop => KeyCombo::of("q", ctrl_alt),
             // PC Mode: the original twelve.
             PcSnapLeft => KeyCombo::of("Left", ctrl_alt),
@@ -541,7 +559,7 @@ mod tests {
         for scope in ShortcutScope::ALL {
             assert!(ShortcutAction::in_scope(scope).count() > 0, "{}", scope.title());
         }
-        assert_eq!(ShortcutAction::in_scope(ShortcutScope::MirrorMode).count(), 9);
+        assert_eq!(ShortcutAction::in_scope(ShortcutScope::MirrorMode).count(), 10);
         assert_eq!(ShortcutAction::in_scope(ShortcutScope::PcMode).count(), 21);
     }
 
@@ -555,7 +573,7 @@ mod tests {
                 bindings.insert(a, c);
             }
         }
-        assert_eq!(bindings.len(), 39);
+        assert_eq!(bindings.len(), 41);
         assert!(all_conflicts(&bindings).is_empty());
     }
 
@@ -566,6 +584,9 @@ mod tests {
         assert_eq!(ShortcutAction::PcSnapLeft.default_combo().map(|c| c.display()), Some("Ctrl+Alt+←".into()));
         assert_eq!(ShortcutAction::MirrorStop.default_combo().map(|c| c.to_portal_trigger()), Some("CTRL+ALT+q".into()));
         assert_eq!(ShortcutAction::PcStop.default_combo(), None);
+        assert_eq!(ShortcutAction::OpenCommands.default_combo().map(|c| c.display()), Some("Ctrl+K".into()));
+        assert_eq!(ShortcutAction::MirrorGameMode.default_combo().map(|c| c.display()), Some("Ctrl+Alt+G".into()));
+        assert_eq!(ShortcutAction::MirrorRotate.default_combo(), None);
     }
 
     #[test]
@@ -609,6 +630,7 @@ mod tests {
         let n: Vec<u8> = ShortcutAction::in_scope(ShortcutScope::Phones).filter_map(|a| a.phone_number()).collect();
         assert_eq!(n, (1..=9).collect::<Vec<u8>>());
         assert_eq!(ShortcutAction::PhoneSwitcher.phone_number(), None);
+        assert_eq!((ShortcutAction::phone(1), ShortcutAction::phone(9)), (Some(ShortcutAction::Phone2), None));
         assert_eq!(ShortcutAction::Phone4.default_combo().map(|c| c.display()), Some("Alt+4".into()));
         // In-app only: F11 must never be taken from other apps while mirroring.
         assert!(!ShortcutAction::MirrorFullscreen.scope().uses_global_hotkeys());

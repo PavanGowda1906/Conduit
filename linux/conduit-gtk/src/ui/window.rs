@@ -20,6 +20,7 @@ use crate::design::widgets::set_accessible_label;
 use crate::design::widgets::shell::{AppFrame, FrameLayout, COMPACT_MAX_SP, HEADER_H, NARROW_MAX_SP};
 use crate::design::{self, demo, AmbientLayer};
 use crate::session;
+use crate::shortcuts::ShortcutAction;
 use crate::state::{battery_line, route_badge, route_label, state_label, Changes, StateData};
 use crate::ui::{activity, alerts, apps, files, home, mirror, pairing, settings, Ctx, Immersion, Section};
 use adw::prelude::*;
@@ -98,18 +99,27 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     let search_btn = gtk::Button::new();
     search_btn.add_css_class("cg-cmd-trigger");
     search_btn.set_valign(gtk::Align::Center);
-    search_btn.set_tooltip_text(Some("Search and commands (Ctrl+K)"));
-    set_accessible_label(&search_btn, "Search and commands", false);
+    set_accessible_label(&search_btn, "Search Everything", false);
     let sbox = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let slabel = gtk::Label::new(Some("Search"));
-    let skey = gtk::Label::new(Some("Ctrl+K"));
+    let skey = gtk::Label::new(None);
     skey.add_css_class("cg-cmd-key");
     skey.add_css_class("cg-numeric");
     skey.set_valign(gtk::Align::Center);
     sbox.append(&design::icon(sym::SEARCH, 15, false));
     sbox.append(&slabel);
-    sbox.append(&skey);
+    // Hidden on a narrow window; the text in it, while there are no keys.
+    let skeys = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    skeys.append(&skey);
+    sbox.append(&skeys);
     search_btn.set_child(Some(&sbox));
+    crate::shortcuts::follow(&search_btn, ShortcutAction::OpenCommands, |b, keys| {
+        b.set_tooltip_text(Some(&crate::shortcuts::with_keys("Search pages, actions and settings", keys)));
+    });
+    crate::shortcuts::follow(&skey, ShortcutAction::OpenCommands, |l, keys| {
+        l.set_visible(keys.is_some());
+        l.set_text(keys.unwrap_or_default());
+    });
     let controls = gtk::WindowControls::new(gtk::PackType::End);
     controls.set_valign(gtk::Align::Center);
     header.append(&spacer);
@@ -161,7 +171,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         // One breakpoint is active at a time (the last that fits).
         let apply: Rc<dyn Fn(FrameLayout)> = {
             let (nav, pill) = (Rc::downgrade(&nav), Rc::downgrade(&pill));
-            let (slabel, skey) = (slabel.downgrade(), skey.downgrade());
+            let (slabel, skeys) = (slabel.upcast::<gtk::Widget>().downgrade(), skeys.upcast::<gtk::Widget>().downgrade());
             Rc::new(move |layout| {
                 let compact = layout == FrameLayout::Compact;
                 if let Some(n) = nav.upgrade() {
@@ -170,7 +180,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
                 if let Some(p) = pill.upgrade() {
                     p.set_layout(layout);
                 }
-                for l in [&slabel, &skey].into_iter().filter_map(|l| l.upgrade()) {
+                for l in [&slabel, &skeys].into_iter().filter_map(|l| l.upgrade()) {
                     l.set_visible(!compact);
                 }
             })
@@ -267,18 +277,14 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         })
         .build();
     win.add_action_entries([section_action]);
-    for s in Section::ALL {
-        let i = s.index();
-        ctx.app.set_accels_for_action(&format!("win.section({i})"), &[&format!("<Control>{}", s.digit())]);
-    }
     ctx.app.set_accels_for_action("window.close", &["<Control>w"]);
 
-    // ---- Command bar (Ctrl+K, or the search button) ----
+    // ---- Search Everything (its shortcut, or the search button) ----
     let bar = CommandBar::new();
-    add_commands(ctx, &bar);
+    crate::ui::commands::install(ctx, &bar);
     crate::ui::transfers::install(ctx, &overlay, &dock);
+    crate::ui::screenshot_card::install(ctx, &overlay, &dock);
     bar.attach(&overlay);
-    bar.install_shortcut(&win);
     {
         let bar = Rc::clone(&bar);
         search_btn.connect_clicked(move |_| bar.open());
@@ -386,7 +392,7 @@ pub(crate) fn follow_contrast(win: &impl IsA<gtk::Widget>) {
 /// The Ring command's registered title (its key for retitling).
 const RING_KEY: &str = "Ring phone";
 
-/// The Ctrl+K commands: every section and the app's existing actions.
+/// The commands of the second look; this one has [`crate::ui::commands`].
 pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
     use crate::design::widgets::nav::section_symbol;
     let mac = design::mac::enabled();
@@ -457,7 +463,7 @@ pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
     });
 }
 
-/// Lets the screenshot harness open and close the command bar (`win.open-commands`).
+/// Opens and closes the command bar: its shortcut (`win.toggle-commands`) and the screenshot harness.
 pub(crate) fn install_bar_actions(win: &adw::ApplicationWindow, bar: &Rc<CommandBar>) {
     let weak = Rc::downgrade(bar);
     let open = gio::SimpleAction::new("open-commands", None);
@@ -467,6 +473,14 @@ pub(crate) fn install_bar_actions(win: &adw::ApplicationWindow, bar: &Rc<Command
         }
     });
     win.add_action(&open);
+    let weak = Rc::downgrade(bar);
+    let toggle = gio::SimpleAction::new("toggle-commands", None);
+    toggle.connect_activate(move |_, _| {
+        if let Some(b) = weak.upgrade() {
+            b.toggle();
+        }
+    });
+    win.add_action(&toggle);
     let weak = Rc::downgrade(bar);
     let close = gio::SimpleAction::new("close-commands", None);
     close.connect_activate(move |_, _| {

@@ -65,7 +65,7 @@ pub mod screen;
 pub mod stage;
 mod window_rows;
 
-pub use model::{Phase, StageMode};
+pub use model::{Control, Phase, StageMode};
 pub use hub::{build, show_part};
 pub use stage::Stage;
 
@@ -266,6 +266,22 @@ pub fn stop_screen() {
     if let Some(m) = existing() {
         m.controller.stop_screen();
     }
+}
+
+/// Presses the button of `c` beside the phone's picture, or says why it can't be pressed now.
+pub fn press(c: Control) -> Result<(), String> {
+    let Some(m) = existing() else { return Err("Nothing is mirrored right now.".into()) };
+    let model = m.controller.model();
+    let here = rail::items(model.mode).contains(&rail::Item::Button(c));
+    if here && model.enabled(c) {
+        m.controller.press(c);
+        return Ok(());
+    }
+    Err(match model.caps.why_blocked(c) {
+        Some(why) => why.to_owned(),
+        None if m.scrcpy.is_running(&SessionKey::Screen) => "The phone is in scrcpy's own window, not in Conduit's.".into(),
+        None => "There is no picture of the phone's screen right now.".into(),
+    })
 }
 
 /// Switches the phone's panel through the running full view. False: it doesn't run.

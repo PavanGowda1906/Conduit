@@ -765,7 +765,9 @@ pub fn is_uncovered(windows: &[WindowInfo], index: usize) -> bool {
 
 // MARK: Keys
 
-pub use super::keys::{combo, Combo};
+#[cfg(test)]
+pub use super::keys::combo;
+pub use super::keys::Combo;
 
 #[cfg(test)]
 mod tests {
