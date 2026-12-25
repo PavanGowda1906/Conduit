@@ -35,22 +35,22 @@ Columns:
 | Feature | macOS | Linux implemented | Linux home | Unit-tested | Live-verified | Gap |
 |---|---|---|---|---|---|---|
 | Live phone alerts | NSPanel toasts | yes: freedesktop notifications with Copy code, Reply (a small window where the server has no reply field), up to two of the app's actions, Open on Phone and Dismiss; in-app `adw::Toast` without a daemon | `toasts.rs`, `conduit-platform::notify` | yes (notify model) | not yet (L-3.1-3.5) | Wayland gives no free positioning, so the notification server is the surface (by design). GNOME draws three buttons at most |
-| Alerts list, reply, actions, dismiss, Copy code | yes | yes | `ui/alerts.rs`, `features/notifications.rs` | | not yet (L-3) | |
+| Alerts list, reply, actions, dismiss, Copy code, search, muting an app, earlier alerts | yes | yes | `ui/alerts.rs`, `features/notifications.rs` | yes | not yet (L-3) | |
 | Hide Sensitive Apps | yes | yes (redaction in the core) | `ui/settings.rs` | core tests | not yet (L-3.6) | |
 | Notification access missing: honest guidance | yes | yes (Restricted Settings text) | `ui/settings.rs`, `ui/alerts.rs` | | not yet (L-3.7) | |
 | Clipboard Auto-Sync both ways, echo guard | yes | yes: `wl-paste --watch` / `wl-copy` on Wayland, `xclip` poll on X11 | `features/clipboard.rs`, `conduit-platform::clipboard` | yes (echo guard, backend choice) | not yet (L-4) | |
 | Password-manager items skipped | concealed pasteboard types | yes (`x-kde-passwordManagerHint`) | `features/clipboard.rs` | | not yet (L-4.6) | Only managers that set that hint are detected |
-| Screenshot handoff (popup, auto-copy) | yes | yes (notification with Copy / Save, or in-app toast) | `features/handoff.rs` | yes (policy) | not yet | Not in TESTING.md yet |
-| Share handoff (phone -> desktop, desktop -> phone) | yes | yes (`~/Downloads/Conduit`, `/Download/Conduit`) | `features/handoff.rs`, `ui/alerts.rs` | yes (`features/policy.rs`) | not yet | Not in TESTING.md yet |
+| Screenshot handoff (popup, auto-copy) | yes | yes: a card in the window while that is in front, else a notification, both with Copy and Save to Desktop | `features/handoff.rs`, `ui/screenshot_card.rs` | yes (times, places, words) | not yet | Not in TESTING.md yet |
+| Share handoff (phone -> desktop, desktop -> phone) | yes | yes (`~/Downloads/Conduit`, `/Download/Conduit`) | `features/handoff.rs`, `ui/send_sheet.rs`, `ui/alerts.rs` | yes (`features/policy.rs`) | not yet | Not in TESTING.md yet |
 | Recent Clips: what went over the clipboard in the last hour, in memory only | yes | yes (Home, command bar) | `features/clips.rs`, `ui/recent_clips.rs` | yes | not yet | |
 | Transfers: floating panel with rate and time left, live entries in Activity, copy received files | yes | yes | `features/transfers/`, `ui/transfers/`, `ui/activity.rs` | yes (rates, placement, words) | not yet | The panel lives inside Conduit's window, because Wayland has no floating window that never takes the focus; while the window is not in front a notification shows the progress |
-| Files: browse, categories, thumbnails, search, upload, download | yes | yes | `ui/files.rs` | yes (path helpers) | not yet (L-5.1-5.3) | |
+| Files: browse, categories, tiles, thumbnails, search, several at once, folders both ways, Transfer History | yes | yes | `ui/files.rs`, `ui/files/`, `ui/phonefs/` | yes | not yet (L-5.1-5.3) | |
 | Files in the file manager | WebDAV + NetFS in Finder | yes: FUSE at `$XDG_RUNTIME_DIR/conduit/<device>` | `conduit-fuse`, `features/mount.rs` | yes (inode map, staging) | not yet (L-5.4-5.6) | |
 | No FUSE: loopback WebDAV fallback | n/a | **no** | | | n/a (L-5.7) | The packages depend on fuse3; without it the app says how to install it |
 | All Files Access missing: honest guidance | yes | yes | `ui/settings.rs` (phone permissions) | | not yet (L-5.8) | |
 | Apps catalog with cached icons, search | yes | yes (`$XDG_CACHE_HOME/conduit/AppIcons/<device>/`) | `ui/apps.rs` | yes (cache naming) | not yet (L-6) | |
 | Open on phone (`monkey -p`, validated package) | yes | yes | `features/app_windows.rs` | yes (package grammar) | not yet (L-6.2) | |
-| App Info, Uninstall, Install APK | yes | yes | `ui/apps.rs`, `ui/apps/catalog.rs` | yes (commands) | not yet | |
+| App details, pins, Force Stop, Clear Cache (Android 14 and later), Uninstall, Install APK | yes | yes | `ui/apps.rs`, `ui/apps/catalog.rs`, `conduit-scrcpy::shell::apps` | yes (commands) | not yet | |
 | Battery, Now Playing with media controls | yes | yes | `ui/home.rs`, `state.rs` | yes (telemetry reducer) | not yet | Not in TESTING.md yet |
 | Phone's sound on this computer without a mirror, output picker beside the player | yes | yes | `features/phone_sound/`, `ui/now_playing/output.rs`, `conduit-platform::sound_output` | yes (all of the Mac's cases, and the service against a pretend phone) | not yet | |
 | Flashlight without the camera | yes | yes | `features/flashlight.rs` | yes | not yet | |
@@ -89,7 +89,9 @@ Columns:
 | Menu bar / tray with the Mac's entries | `NSStatusItem` | yes: StatusNotifierItem (`ksni`) only when a tray host exists | `tray.rs`, `features/choices.rs` | yes | not yet (L-12.1, 12.2) | Plain Hyprland has no tray host: the app stays a window that quits on close |
 | Background start, single instance | yes | yes (`--hidden` only with a tray; second launch raises the window) | `app.rs` | | not yet (L-12.3) | |
 | Start at login, switched on once by the first start of an installed copy | Login Items | yes (XDG autostart) | `features/open_at_login.rs` | yes | not yet (L-12.3) | |
-| Keyboard shortcuts: in-app navigation and actions | yes | yes | `shortcuts/` | yes (model, checker, store) | not yet | |
+| Keyboard shortcuts: in-app navigation and actions, all of them editable | yes | yes | `shortcuts/`, `ui/page_keys.rs` | yes (model, checker, store) | not yet | |
+| Search Everything (Ctrl+K, ⌘K on the Mac): every command, every part of Settings, the other phones | yes | yes | `ui/commands.rs`, `ui/commands/search.rs` | yes (ranking, reachability) | not yet | |
+| Control PC: the phone as touchpad, keyboard and screen of this computer | yes (off by default, per phone) | yes: Wayland virtual input, `/dev/uinput` or ydotool, else the desktop's own remote control on GNOME and KDE | `features/remote_pc/`, `conduit-platform::remote_input` | yes (against a pretend portal) | not yet | Seeing the screen on GNOME and KDE needs GStreamer's PipeWire plugin; the AppImage doesn't have it |
 | Global hot keys (Mirror Mode / PC Mode scopes) | Carbon | yes, where the desktop has the GlobalShortcuts portal (on Hyprland the user binds the keys in `hyprland.conf`) | `shortcuts/{portal,coordinator,handlers}.rs` | yes | not yet | Elsewhere the keys work while a Conduit window is in front |
 | Theme: Monet presets, terminal themes, the user's own theme files, Light / Dark / System | yes | yes | `theme/` | yes (tonal math, contrast) | not yet | |
 | Follow the phone's Material You palette, push palette to the phone ("Match Mac") | yes | yes (`set_mac_theme`) | `theme/store.rs` | yes | not yet | |
