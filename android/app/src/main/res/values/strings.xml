@@ -31,6 +31,9 @@
 
     <string name="desktop_title">Conduit Desktop</string>
     <string name="desktop_status_pill">Conduit · %1$s</string>
+    <string name="desktop_icon_open">Open</string>
+    <string name="desktop_icon_remove">Remove from desktop</string>
+    <string name="desktop_icons_arrange">Arrange icons by name</string>
 
 
     <string name="usb_pair_notice_title">Paired over USB</string>

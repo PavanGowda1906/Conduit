@@ -70,6 +70,7 @@ protocol QuickSettingsActions: AnyObject {
     func openQrScanner()
     func setLevel(_ kind: LevelKind, to level: PhoneLevel)
     func setWallpaper(_ wallpaper: PcModeWallpaper)
+    func toggleDesktopIcons()
 }
 
 /// State the Quick Settings panel renders. Values are only assigned when they change; controls
@@ -103,6 +104,8 @@ final class QuickSettingsModel: ObservableObject {
     @Published var floatingAlerts = true
     /// nil: the app on the phone draws only its first picture.
     @Published var wallpaper: PcModeWallpaper?
+    /// nil: it draws no icons.
+    @Published var desktopIcons: Bool?
     /// The phone app the QR Scanner tile opens (Google Lens or a camera); nil when none is listed.
     @Published var qrScannerLabel: String?
     @Published var qrScannerAvailable = false
@@ -355,6 +358,12 @@ struct QuickSettingsPanelView: View {
                                     title: "Alerts", isOn: model.floatingAlerts,
                                     help: model.floatingAlerts ? "Floating phone alerts are on" : "Floating phone alerts are off") {
                     model.actions?.toggleFloatingAlerts()
+                }
+                QuickSettingsToggle(icon: "apps", title: "Desktop Icons", isOn: model.desktopIcons ?? false,
+                                    isEnabled: model.desktopIcons != nil,
+                                    help: model.desktopIcons == nil ? "Update the Conduit app on the phone to have app icons on the desktop"
+                                        : "App icons on the desktop") {
+                    model.actions?.toggleDesktopIcons()
                 }
             }
         }

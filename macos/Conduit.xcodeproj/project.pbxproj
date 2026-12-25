@@ -50,6 +50,7 @@
 		271E144FD6BFB3B9A3ADD147 /* NetFS.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7D959FFEE708902EF842A03 /* NetFS.framework */; };
 		27A39986626BAE938CF865F2 /* TerminalTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D07DC5DDF469D88CDAD628C /* TerminalTheme.swift */; };
 		28D211F28F94D089EC8D59E9 /* PhoneSoundController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BFA51AA287B0DE2E696B398 /* PhoneSoundController.swift */; };
+		28FE686287884629FAEA3537 /* PcModeDesktopIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E7D845467EF8B75EE794CB /* PcModeDesktopIcons.swift */; };
 		29EDB947EBC43684096A2218 /* LineTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33245E1BEC5CC8E1443B932 /* LineTerminal.swift */; };
 		29FEF42B4D13EE3E90FFB7DB /* ActivityLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09959773CBB663D26653AD62 /* ActivityLog.swift */; };
 		2A0822358128EDE0731C59F5 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E95765411723F95EDC1D486A /* WorkspaceView.swift */; };
@@ -494,6 +495,7 @@
 		CE68AD8BCA43C65250D1892E /* AppDrawerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDrawerView.swift; sourceTree = "<group>"; };
 		CFED6CA452DBC5DB0007B4EE /* QuickSettingsPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickSettingsPanelView.swift; sourceTree = "<group>"; };
 		D0AA8D1B47D6B6A7B660F752 /* AppDetailsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDetailsSheet.swift; sourceTree = "<group>"; };
+		D1E7D845467EF8B75EE794CB /* PcModeDesktopIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PcModeDesktopIcons.swift; sourceTree = "<group>"; };
 		D33245E1BEC5CC8E1443B932 /* LineTerminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LineTerminal.swift; sourceTree = "<group>"; };
 		D44155812900102DF2173EDA /* conduit_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = conduit_ffi.swift; sourceTree = "<group>"; };
 		D53C6C15E2528B268C63D262 /* KeychainItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainItems.swift; sourceTree = "<group>"; };
@@ -879,6 +881,7 @@
 				B06AB8AF9B073FD9C59619FF /* PanelSurface.swift */,
 				B2D206976672D07F7AD51C19 /* PcModeController.swift */,
 				AE2A333B6D42FD0AC9C988F2 /* PcModeController+Levels.swift */,
+				D1E7D845467EF8B75EE794CB /* PcModeDesktopIcons.swift */,
 				CB71209CDC5A1C8EF63E2712 /* PcModeExtras.swift */,
 				5BB4133C5FC2669B321CD138 /* PcModeLevelController.swift */,
 				0A11E6D753CBF7941CBD1A19 /* PcModeSwitcherController.swift */,
@@ -1147,6 +1150,7 @@
 				0AE608328FD75A56991DB1B8 /* PanelSurface.swift in Sources */,
 				EC88CA3094CE33B98C64D62E /* PcModeController+Levels.swift in Sources */,
 				68281438919663B256F8B7EC /* PcModeController.swift in Sources */,
+				28FE686287884629FAEA3537 /* PcModeDesktopIcons.swift in Sources */,
 				5D073BED21BAC18AD003B405 /* PcModeExtras.swift in Sources */,
 				743CC7B378FBD2737286CDB6 /* PcModeLevelController.swift in Sources */,
 				81B5A0D993E9AFE26CEF22DB /* PcModeStyle.swift in Sources */,

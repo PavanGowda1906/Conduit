@@ -80,6 +80,7 @@ protocol TaskbarActions: AnyObject {
     func toggleMaximizeWindow(_ window: PhoneTask)
     func snapWindow(_ side: TileSnap, window: PhoneTask)
     func togglePin(_ package: String)
+    func toggleDesktopIcon(_ package: String)
     /// The active layout again switches to Floating.
     func selectLayout(_ layout: TileLayout)
     func toggleNotifications()
@@ -99,6 +100,8 @@ final class TaskbarModel: ObservableObject {
     @Published var layout: TileLayout?
     @Published var autoTile = true
     @Published var pinnedFull = false
+    /// Apps with an icon on the desktop; nil where there are no icons.
+    @Published var onDesktop: Set<String>?
     @Published var isDrawerOpen = false
     @Published var isOverviewOpen = false
     /// App Drawer button tooltip; names PC Mode shortcuts macOS refused to register.
@@ -310,12 +313,22 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         model.set(\.layout, tiling.layout)
         model.set(\.autoTile, tiling.autoTile)
         model.set(\.pinnedFull, pinned.isFull)
+        model.set(\.onDesktop, pcMode.desktopIcons.packages.map(Set.init))
+        fillDesktop()
         model.set(\.isOverviewOpen, overviewPanel.map { $0.isVisible && !$0.isDismissing } ?? false)
         let drawerOpen = drawerPanel.map { $0.isVisible && !$0.isDismissing } ?? false
         model.set(\.isDrawerOpen, drawerOpen)
         if drawerOpen { updateDrawerModel() }
         tray.update(model.tray)
         extras.update()
+    }
+
+    /// A phone whose desktop was never arranged gets a few icons as soon as its apps are known.
+    private func fillDesktop() {
+        guard pcMode.desktopIcons.wantsFirst, !appCatalog.apps.isEmpty else { return }
+        updateDrawerModel()
+        pcMode.desktopIcons.putFirst(FirstDesktopIcons.pick(pinned: pinned.packages,
+                                                            apps: drawerModel.apps.map { ($0.package, $0.category) }))
     }
 
     private func catalogLabels(for packages: Set<String>) -> [String: String] {
@@ -592,6 +605,8 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         drawerModel.set(\.category, nil)
         updateDrawerModel()
         drawerModel.openCount += 1
+        // The user may have removed some on the desktop itself.
+        pcMode.desktopIcons.refresh()
         showExclusively(panel) { panel.show(size: size, centeredIn: area) }
     }
 
@@ -630,6 +645,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         drawerModel.set(\.pinned, Set(pinned.packages))
         drawerModel.set(\.recent, recent.packages)
         drawerModel.set(\.pinnedFull, pinned.isFull)
+        drawerModel.set(\.onDesktop, pcMode.desktopIcons.packages.map(Set.init))
         drawerModel.set(\.isLoading, appCatalog.isLoading)
         drawerModel.set(\.catalogError, appCatalog.lastError)
     }
@@ -690,6 +706,10 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
 
     func togglePinFromDrawer(_ package: String) {
         togglePin(package)
+    }
+
+    func toggleDesktopIcon(_ package: String) {
+        pcMode.desktopIcons.toggle(package)
     }
 
     // MARK: Keyboard shortcuts

@@ -96,3 +96,62 @@ public enum PcModeLaunch {
         return package != PhoneSetup.package && listed != false
     }
 }
+
+// MARK: Desktop icons
+
+/// What the computer asks of the icons that Conduit on the phone draws on the PC Mode desktop, below the
+/// windows (`DesktopIconsRequest` in the companion). The phone keeps them and where the user put them.
+public enum DesktopIconsRequest: Equatable, Sendable {
+    case show(display: Int)
+    case hide
+    /// These instead of what is there.
+    case replace([String])
+    case add(String)
+    case remove(String)
+    /// Where the open windows are, top first: a click on an open app's icon shows its window there.
+    case windows([DesktopIconWindow])
+}
+
+public struct DesktopIconWindow: Equatable, Sendable {
+    public let package: String
+    public let bounds: PixelRect
+
+    public init(package: String, bounds: PixelRect) {
+        self.package = package
+        self.bounds = bounds
+    }
+}
+
+/// The phone's answer to a `DesktopIconsRequest`.
+public enum DesktopIconsAnswer: Equatable, Sendable {
+    /// Nobody chose any icons yet.
+    case unset
+    case packages([String])
+
+    /// `nil`: the phone app is too old for icons. `am` prints the answer as `…, data="icons:a.b,c.d"`.
+    public static func parse(_ output: String) -> DesktopIconsAnswer? {
+        guard let start = output.range(of: "data=\"icons:") else { return nil }
+        let rest = output[start.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        let list = rest[..<end]
+        if list == "?" { return .unset }
+        return .packages(list.split(separator: ",").map(String.init).filter(AndroidName.isValidPackage))
+    }
+}
+
+/// Icons for a desktop nobody arranged yet: the pinned apps, then one everyday app of each kind. The same
+/// as in the Linux app (`first_icons`).
+public enum FirstDesktopIcons {
+    public static let count = 8
+    private static let kinds: [AppCategory] = [.internet, .communication, .media, .productivity, .social, .travel, .tools, .games]
+
+    /// `apps`: in the order of their names.
+    public static func pick(pinned: [String], apps: [(package: String, category: AppCategory)]) -> [String] {
+        let known = Set(apps.map(\.package))
+        var out = Array(pinned.filter(known.contains).prefix(count))
+        for kind in kinds where out.count < count {
+            if let next = apps.first(where: { $0.category == kind && !out.contains($0.package) }) { out.append(next.package) }
+        }
+        return out
+    }
+}

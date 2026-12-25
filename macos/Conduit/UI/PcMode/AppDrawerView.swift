@@ -28,6 +28,7 @@ protocol AppDrawerActions: AnyObject {
     /// Opens the app as a freeform window, or focuses its window when it already runs.
     func launchFromDrawer(_ package: String)
     func togglePinFromDrawer(_ package: String)
+    func toggleDesktopIcon(_ package: String)
 }
 
 /// State the App Drawer renders. Values are only assigned when they change.
@@ -46,6 +47,8 @@ final class AppDrawerModel: ObservableObject {
     @Published var recent: [String] = []
     @Published var pinned: Set<String> = []
     @Published var pinnedFull = false
+    /// Apps with an icon on the desktop; nil where there are no icons.
+    @Published var onDesktop: Set<String>?
     @Published var isLoading = false
     /// The catalog's last error (not connected, phone too old, ...).
     @Published var catalogError: String?
@@ -315,7 +318,8 @@ struct AppDrawerView: View {
                   spacing: Metrics.rowSpacing) {
             ForEach(entries) { entry in
                 AppDrawerTile(entry: entry, isPinned: model.pinned.contains(entry.package),
-                              pinnedFull: model.pinnedFull, actions: model.actions)
+                              pinnedFull: model.pinnedFull,
+                              isOnDesktop: model.onDesktop.map { $0.contains(entry.package) }, actions: model.actions)
             }
         }
     }
@@ -348,6 +352,8 @@ private struct AppDrawerTile: View {
     let entry: AppDrawerEntry
     let isPinned: Bool
     let pinnedFull: Bool
+    /// nil: the desktop has no icons.
+    let isOnDesktop: Bool?
     weak var actions: AppDrawerActions?
     @State private var hovering = false
 
@@ -399,6 +405,9 @@ private struct AppDrawerTile: View {
                 .disabled(true)
         } else {
             Button("Pin to Taskbar") { actions?.togglePinFromDrawer(entry.package) }
+        }
+        if let isOnDesktop {
+            Button(isOnDesktop ? "Remove from Desktop" : "Add to Desktop") { actions?.toggleDesktopIcon(entry.package) }
         }
     }
 }

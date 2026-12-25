@@ -227,6 +227,11 @@ actor PhoneTaskClient {
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.styleDesktop(display: display, wallpaper))
     }
 
+    /// `nil`: the phone app has no icons on its desktop.
+    func desktopIcons(serial: String, _ request: DesktopIconsRequest) async throws -> DesktopIconsAnswer? {
+        DesktopIconsAnswer.parse(try await PhoneShell.run(serial: serial, PhoneShellCommand.desktopIcons(request)))
+    }
+
     /// Closes Conduit desktop tasks on `display` (all displays when `nil`). Used before PC Mode
     /// closes, so the desktop never moves onto the phone, and afterwards to clean up strays.
     func removeDesktops(serial: String, display: Int?) async throws {

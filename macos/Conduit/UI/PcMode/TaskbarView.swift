@@ -126,6 +126,7 @@ struct TaskbarView: View {
                 HStack(spacing: Metrics.appSpacing) {
                     ForEach(shown) { entry in
                         TaskbarAppButton(entry: entry, namespace: focusNamespace, pinnedFull: model.pinnedFull,
+                                         isOnDesktop: model.onDesktop.map { $0.contains(entry.item.package) },
                                          actions: model.actions)
                     }
                 }
@@ -360,6 +361,8 @@ private struct TaskbarAppButton: View {
     let entry: TaskbarAppEntry
     let namespace: Namespace.ID
     let pinnedFull: Bool
+    /// nil: the desktop has no icons.
+    let isOnDesktop: Bool?
     weak var actions: TaskbarActions?
 
     var body: some View {
@@ -433,6 +436,9 @@ private struct TaskbarAppButton: View {
                 .disabled(true)
         } else {
             Button("Pin") { actions?.togglePin(entry.item.package) }
+        }
+        if let isOnDesktop {
+            Button(isOnDesktop ? "Remove from Desktop" : "Add to Desktop") { actions?.toggleDesktopIcon(entry.item.package) }
         }
         Divider()
         Button("Close") { actions?.closeTopWindow(of: entry.item) }

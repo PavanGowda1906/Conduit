@@ -160,6 +160,36 @@ public enum PhoneShellCommand {
                 "--ei", "display", wallpaper.colors == nil ? String(Int32.max) : id, "--es", "colors", colors]
     }
 
+    public static let desktopIconsAction = "com.conduit.companion.action.DESKTOP_ICONS"
+
+    /// Most windows one request names (the companion reads no more).
+    static let maxIconWindows = 64
+
+    /// An app on the phone without icons does not answer; see `DesktopIconsAnswer`.
+    public static func desktopIcons(_ request: DesktopIconsRequest) throws -> [String] {
+        func name(_ package: String) throws -> String {
+            guard AndroidName.isValidPackage(package) else { throw Failure.invalidArgument("package") }
+            return package
+        }
+        let what: [String]
+        switch request {
+        case .show(let display): what = try ["show", "--ei", "display", displayArg(display)]
+        case .hide: what = ["hide"]
+        case .replace(let packages):
+            guard !packages.isEmpty else { throw Failure.invalidArgument("no packages") }
+            what = try ["replace", "--es", "packages", packages.map(name).joined(separator: ",")]
+        case .add(let package): what = try ["add", "--es", "packages", name(package)]
+        case .remove(let package): what = try ["remove", "--es", "packages", name(package)]
+        case .windows(let windows):
+            let all = try windows.prefix(maxIconWindows).map { w in
+                try "\(name(w.package)):\(w.bounds.left):\(w.bounds.top):\(w.bounds.right):\(w.bounds.bottom)"
+            }
+            // The shell would drop an empty word.
+            what = ["windows", "--es", "windows", all.isEmpty ? "none" : all.joined(separator: ",")]
+        }
+        return ["cmd", "activity", "broadcast", "-a", desktopIconsAction, "-p", "com.conduit.companion", "--es", "do"] + what
+    }
+
     /// Several `task resize` commands in one shell call. Bounds must be non-negative.
     public static func resize(_ entries: [(taskId: Int, bounds: PixelRect)]) throws -> [String] {
         guard (1...maxResizeBatch).contains(entries.count) else { throw Failure.invalidArgument("resize batch size") }

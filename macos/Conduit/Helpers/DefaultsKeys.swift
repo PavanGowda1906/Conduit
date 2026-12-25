@@ -60,6 +60,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case pcModeRecentPackages = "conduit.pcMode.recentPackages"
     /// `PcModeWallpaper`.
     case pcModeWallpaper = "conduit.pcMode.wallpaper"
+    /// Bool, on by default: app icons on the desktop.
+    case pcModeDesktopIcons = "conduit.pcMode.desktopIcons"
     /// Legacy location of the restore journal; read once and moved to `RecoveryJournalFile`.
     case pcModeLegacySettingsJournal = "conduit.pcMode.settingsJournal"
     // Remote PC

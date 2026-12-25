@@ -52,6 +52,8 @@ final class PcModeController {
             }
         }
     }
+    /// App icons on the desktop.
+    let desktopIcons: PcModeDesktopIcons
     /// The phone app of this session can draw other pictures than its first.
     private(set) var canChangeWallpaper = false
     /// The settings guard knows whether adaptive brightness was on; the session's end turns it on again.
@@ -65,7 +67,7 @@ final class PcModeController {
     var onWindowsChanged: (([PhoneTask], Date) -> Void)?
 
     private let scrcpy: ScrcpySessionManager
-    private let tasks = PhoneTaskClient()
+    private let tasks: PhoneTaskClient
     let freeform = FreeformSettingsGuard.shared
     private var serial: String?
     /// The running session's display id (also known while stopping).
@@ -111,6 +113,11 @@ final class PcModeController {
     init(scrcpy: ScrcpySessionManager) {
         self.scrcpy = scrcpy
         settings = Self.loadSettings()
+        let tasks = PhoneTaskClient()
+        self.tasks = tasks
+        desktopIcons = PcModeDesktopIcons(tasks: tasks)
+        desktopIcons.onChange = { [weak self] in self?.onChange?() }
+        desktopIcons.onError = { [weak self] in self?.onActionError?($0) }
     }
 
     var isActive: Bool { phase.isActive }
@@ -599,6 +606,7 @@ final class PcModeController {
         guard phase.isActive, phase != .stopping else { return }
         stopPolling()
         desktopReady = false
+        desktopIcons.end()
         windows = []
         transition(.restarting)
         armLaunchDeadline()
@@ -624,6 +632,7 @@ final class PcModeController {
                 if phase.display?.displayId == info.displayId {
                     desktopReady = true
                     canChangeWallpaper = styled
+                    desktopIcons.begin(serial: serial, display: info.displayId)
                     onChange?()
                 }
                 if !freeform {
@@ -641,6 +650,7 @@ final class PcModeController {
     private func teardown() async {
         stopPolling()
         cancelQueuedActions()
+        desktopIcons.end()
         desktopReady = false
         // A repair in flight must not start the desktop again after it was closed below.
         await desktopRepair?.value
@@ -687,6 +697,7 @@ final class PcModeController {
             PhoneScreenPower.shared.isOff = false
             displayPoweredOff = false
             desktopReady = false
+            desktopIcons.end()
             desktopUnhealthyPolls = 0
             lastDesktopRepair = nil
             adaptiveNoted = false
@@ -762,6 +773,7 @@ final class PcModeController {
         }
         if changed { onChange?() }
         onWindowsChanged?(windows, startedAt)
+        desktopIcons.windowsAre(windows)
         if !emptiedThisPoll { checkDesktop(all, display: display) }
     }
 
