@@ -31,6 +31,8 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     private var pendingVolumeSteps = 0
     /// The newest level of the volume shortcuts that is not on its way yet.
     private var wantedVolume: Int?
+    /// A newer level is on its way than the one just answered.
+    var hasWaitingVolume: Bool { wantedVolume != nil }
     private var messageTask: Task<Void, Never>?
     private var screenshotResetTask: Task<Void, Never>?
     /// A mount started from Quick Settings; its failure is reported there.
@@ -235,6 +237,13 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
 
     func openNotification(package: String) {
         notificationsPanel?.dismiss()
+        let catalog = environment.appCatalog
+        let listed = catalog.includesSystemApps && !catalog.apps.isEmpty ? Set(catalog.apps.map(\.package)) : nil
+        guard PcModeLaunch.canOpen(package, listed: listed, windows: environment.pcMode.windows) else {
+            let name = environment.notifications.active.values.first { $0.package == package }?.fields.appName
+            taskbar.showToast("\(name.flatMap { $0.isEmpty ? nil : $0 } ?? "This app") has no window to open")
+            return
+        }
         taskbar.open(package)
     }
 
@@ -271,9 +280,15 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         m.clearError = nil
         let store = environment.notifications
         Task { [weak self] in
-            m.clearError = await store.clearAll()
+            let error = await store.clearAll()
             m.isClearing = false
-            self?.taskbar.refresh()
+            guard let self else { return }
+            if self.isOpen(self.notificationsPanel) {
+                m.clearError = error
+            } else if let error {
+                self.taskbar.showToast(error)
+            }
+            self.taskbar.refresh()
         }
     }
 

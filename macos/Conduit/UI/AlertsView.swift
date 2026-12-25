@@ -326,7 +326,7 @@ private struct NotificationRowView: View {
 
                     if AlertAppActions.apply(to: item) {
                         Menu {
-                            AlertAppActions(item: item, isActive: leftLine == nil)
+                            AlertAppActions(item: item, isActive: leftLine == nil, onCleared: onError)
                         } label: {
                             PixelIcon("more_horiz", size: 17)
                                 .foregroundStyle(palette.onSurfaceVariant)
@@ -515,7 +515,7 @@ extension AlertsView {
                         statusBanner = msg
                     }
                 }
-                .contextMenu { AlertAppActions(item: item) }
+                .contextMenu { AlertAppActions(item: item, onCleared: { statusBanner = $0 }) }
                 .transition(PixelAlertTransition.card)
             }
         }

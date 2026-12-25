@@ -67,6 +67,10 @@ impl Levels {
         self.own[k as usize] = Some((l.value, now));
         Some(l)
     }
+
+    fn settled(&mut self, k: Kind) {
+        self.own[k as usize] = None;
+    }
 }
 
 pub struct Osd {
@@ -76,6 +80,7 @@ pub struct Osd {
     levels: RefCell<Levels>,
     /// Counts presses, so that only the last one hides the bar.
     shown: Rc<Cell<u32>>,
+    kind: Cell<Option<Kind>>,
 }
 
 impl Osd {
@@ -92,7 +97,7 @@ impl Osd {
         bar.set_valign(gtk::Align::Center);
         root.append(&symbol);
         root.append(&bar);
-        Osd { root, symbol, bar, levels: RefCell::default(), shown: Rc::default() }
+        Osd { root, symbol, bar, levels: RefCell::default(), shown: Rc::default(), kind: Cell::default() }
     }
 
     /// The level to set on the phone, or `None`: ask the phone, [`Osd::answered`] goes on.
@@ -114,7 +119,30 @@ impl Osd {
         self.press(k, step, q).map(|v| (k, v))
     }
 
+    /// The phone took another level than the keys asked for: theirs no longer counts, and a bar that is
+    /// still there shows the phone's.
+    pub fn settled(&self, k: Kind, l: Level) {
+        self.levels.borrow_mut().settled(k);
+        if self.root.is_visible() && self.kind.get() == Some(k) {
+            self.draw(k, l);
+        }
+    }
+
     fn show(&self, k: Kind, l: Level) {
+        self.kind.set(Some(k));
+        self.draw(k, l);
+        self.root.set_visible(true);
+        let n = self.shown.get().wrapping_add(1);
+        self.shown.set(n);
+        let (root, shown) = (self.root.downgrade(), Rc::clone(&self.shown));
+        glib::timeout_add_local_once(STAYS, move || {
+            if let Some(r) = root.upgrade().filter(|_| shown.get() == n) {
+                r.set_visible(false);
+            }
+        });
+    }
+
+    fn draw(&self, k: Kind, l: Level) {
         style::clear(&self.symbol);
         let off = l.value <= l.min;
         let (name, title) = match k {
@@ -125,15 +153,6 @@ impl Osd {
         self.symbol.append(&style::glyph(name, 20));
         style::name_for_a11y(&self.bar, title);
         self.bar.set_fraction(f64::from(l.value - l.min) / f64::from((l.max - l.min).max(1)));
-        self.root.set_visible(true);
-        let n = self.shown.get().wrapping_add(1);
-        self.shown.set(n);
-        let (root, shown) = (self.root.downgrade(), Rc::clone(&self.shown));
-        glib::timeout_add_local_once(STAYS, move || {
-            if let Some(r) = root.upgrade().filter(|_| shown.get() == n) {
-                r.set_visible(false);
-            }
-        });
     }
 }
 
@@ -157,5 +176,19 @@ mod tests {
         // Later the phone's own level counts again.
         assert_eq!(value(l.press(Kind::Volume, Step::By { up: false }, &q, t + OWN)), Some(4));
         assert_eq!(l.press(Kind::Brightness, up, &q, t), None);
+    }
+
+    #[test]
+    fn a_volume_limit_of_the_phone_counts() {
+        let t = Instant::now();
+        let mut l = Levels::default();
+        let up = Step::By { up: true };
+        let q = QuickState { volume: Some(Level { value: 9, min: 0, max: 15 }), ..QuickState::default() };
+        for _ in 0..3 {
+            l.press(Kind::Volume, up, &q, t);
+        }
+        assert_eq!(l.level(Kind::Volume, &q, t).map(|l| l.value), Some(12));
+        l.settled(Kind::Volume);
+        assert_eq!(l.press(Kind::Volume, up, &q, t).map(|l| l.value), Some(10), "on from what the phone has");
     }
 }

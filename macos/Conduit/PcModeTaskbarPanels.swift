@@ -294,6 +294,8 @@ final class TaskbarPopoverPanel: NSPanel {
 final class TaskbarToastPanel: NSPanel {
     private let host: PcModeHostingView<AnyView>
     private var hideTask: Task<Void, Never>?
+    /// It fades; still visible for the window server.
+    private var isLeaving = false
 
     init<Content: View>(rootView: Content) {
         host = PcModeHostingView(rootView: AnyView(rootView))
@@ -341,7 +343,9 @@ final class TaskbarToastPanel: NSPanel {
         let visible = screen?.visibleFrame ?? strip
         let x = max(visible.minX + 8, min(centerX - size.width / 2, visible.maxX - size.width - 8))
         let y = min(strip.maxY + PcModeStyle.popoverGap, visible.maxY - size.height)
-        let appearing = !isVisible
+        // On its way out counts as gone, or that fade would still take it off the screen.
+        let appearing = !isVisible || isLeaving
+        isLeaving = false
         setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height), display: true)
         invalidateShadow()
         orderFrontRegardless()
@@ -359,10 +363,13 @@ final class TaskbarToastPanel: NSPanel {
         hideTask = nil
         guard isVisible else { return }
         if animated {
+            isLeaving = true
             PixelPanelMotion.springOut(self, offset: CGVector(dx: 0, dy: -6), scale: 0.97) { [weak self] in
+                self?.isLeaving = false
                 self?.orderOut(nil)
             }
         } else {
+            isLeaving = false
             orderOut(nil)
         }
     }

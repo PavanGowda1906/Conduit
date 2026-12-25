@@ -223,9 +223,13 @@ fn local_folders_are_walked_whole() {
     let closed = |mode| std::fs::set_permissions(root.join("sub/deep"), std::os::unix::fs::PermissionsExt::from_mode(mode)).expect("mode");
     closed(0);
     let tree = rt.block_on(walk_local(&root, "/Download/x"));
+    // Nothing is closed to root, and builds in a container run as root.
+    let is_root = std::fs::read_dir(root.join("sub/deep")).is_ok();
     closed(0o700);
-    assert_eq!((tree.files.len(), tree.gap.as_deref()), (1, Some(UNREAD)));
-    let o = Outcome { done: 1, error: tree.gap, ..Outcome::default() };
+    if !is_root {
+        assert_eq!((tree.files.len(), tree.gap.as_deref()), (1, Some(UNREAD)));
+    }
+    let o = Outcome { done: 1, error: Some(UNREAD.into()), ..Outcome::default() };
     assert_eq!(o.text("uploaded"), "1 file uploaded. A folder in it can't be read on this computer");
     std::fs::remove_dir_all(&root).expect("clean");
 }

@@ -350,10 +350,10 @@ final class NotificationStore {
         active.values.filter { $0.package == package && !$0.isOngoing && !$0.isTest }
     }
 
-    /// Dismisses them on the phone.
-    func clear(package: String) async {
-        guard let client else { return }
-        _ = await dismiss(clearable(of: package), on: client)
+    /// Dismisses them on the phone. Why it did not work, if it did not.
+    func clear(package: String) async -> String? {
+        guard let client else { return nil }
+        return await dismiss(clearable(of: package), on: client)
     }
 
     /// The first thing that went wrong. One that is no longer on the phone is what was wanted.

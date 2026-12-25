@@ -5,7 +5,9 @@
 //! Preferences live in `Settings::extra["pc_mode_desktop"]` as a small JSON object of package
 //! names and option keys (no content). Every reader is lenient: junk reads as the default.
 
+use conduit_ffi::AppInfo;
 use conduit_scrcpy::names::is_valid_package;
+use conduit_scrcpy::shell::COMPANION_PACKAGE;
 use conduit_scrcpy::tasks::PhoneTask;
 use serde_json::{json, Map, Value};
 
@@ -384,6 +386,13 @@ pub fn age_text(post_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// Whether a tap on a notification of `package` has something to open here. `listed`: the phone's
+/// launchable apps, `None` while they are not known. The phone's Conduit app does not open itself there.
+pub fn can_open(package: &str, listed: Option<&[AppInfo]>, has_window: bool) -> bool {
+    is_valid_package(package)
+        && (has_window || (package != COMPANION_PACKAGE && listed.is_none_or(|l| l.iter().any(|a| a.package == package))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,5 +491,25 @@ mod tests {
         assert_eq!(age_text(0, 3 * 3_600_000), "3 h");
         assert_eq!(age_text(0, 2 * 86_400_000), "2 d");
         assert_eq!(Wallpaper::from_key("ember"), Some(Wallpaper::Ember));
+    }
+
+    #[test]
+    fn only_apps_with_a_window_open_from_a_notification() {
+        let app = |package: &str| AppInfo {
+            package: package.into(),
+            label: String::new(),
+            version_name: String::new(),
+            is_system: false,
+            last_update_ms: 0,
+            is_game: false,
+        };
+        let listed = [app("com.chat"), app(COMPANION_PACKAGE)];
+        let listed = Some(&listed[..]);
+        assert!(can_open("com.chat", listed, false));
+        assert!(!can_open("com.android.providers.downloads.ui", listed, false));
+        assert!(can_open("com.hidden", listed, true), "it is open already");
+        assert!(can_open("com.chat", None, false), "the list is not here yet");
+        assert!(!can_open("android", None, false));
+        assert!(!can_open(COMPANION_PACKAGE, listed, false));
     }
 }

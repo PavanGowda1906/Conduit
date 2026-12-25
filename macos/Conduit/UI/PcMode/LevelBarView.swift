@@ -11,6 +11,11 @@ final class LevelBarModel: ObservableObject {
         if self.kind != kind { self.kind = kind }
         if self.level != level { self.level = level }
     }
+
+    /// What the phone made of the level the bar shows, if it still shows that kind.
+    func settle(_ kind: LevelKind, _ level: PhoneLevel) {
+        if self.kind == kind { set(kind, level) }
+    }
 }
 
 /// The phone's volume or brightness in a dark pill above the taskbar, while its shortcuts are used.

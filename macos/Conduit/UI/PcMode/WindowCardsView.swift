@@ -93,9 +93,7 @@ struct WindowCardsView: View {
                 .accessibilityLabel("Close \(entry.label)")
             }
         }
-        .contextMenu {
-            if actions != nil { TaskbarWindowMenu(entry: entry, actions: actions) }
-        }
+        .modifier(CardMenu(entry: entry, actions: actions))
         .onHover { if $0 { onHover?(entry) } }
         .accessibilityLabel(entry.isMinimized ? "\(entry.label), minimized" : entry.label)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -123,6 +121,20 @@ struct WindowCardsView: View {
         }
         .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: PcModeStyle.radiusSM, style: .continuous))
+    }
+}
+
+/// None at all in the switcher: its keys hold Control, and a click with Control asks for the menu.
+private struct CardMenu: ViewModifier {
+    let entry: TaskbarWindowEntry
+    let actions: TaskbarActions?
+
+    func body(content: Content) -> some View {
+        if actions != nil {
+            content.contextMenu { TaskbarWindowMenu(entry: entry, actions: actions) }
+        } else {
+            content
+        }
     }
 }
 

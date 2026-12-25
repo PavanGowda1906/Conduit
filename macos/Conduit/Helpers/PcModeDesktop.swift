@@ -85,3 +85,14 @@ public enum AppCategory: String, CaseIterable, Sendable {
                   "keyboard", "authenticator", "vpn", "termux", "backup", "security", "cleaner", "manager"]),
     ]
 }
+
+/// Which app a tap on a notification can open in PC Mode.
+public enum PcModeLaunch {
+    /// `listed`: the phone's launchable apps, `nil` while they are not known. An app that has a window is
+    /// brought to the front, listed or not. The phone's Conduit app does not open itself there.
+    public static func canOpen(_ package: String, listed: Set<String>?, windows: [PhoneTask]) -> Bool {
+        guard AndroidName.isValidPackage(package) else { return false }
+        if windows.contains(where: { $0.package == package }) { return true }
+        return package != PhoneSetup.package && listed?.contains(package) != false
+    }
+}

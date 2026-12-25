@@ -244,6 +244,8 @@ pub struct PcMode {
     session_gen: Cell<u64>,
     queue: RefCell<Option<Rc<ActionQueue>>>,
     slides: [SlideState; 2],
+    /// This session's brightness turned adaptive brightness off; its end turns it on again.
+    adaptive_was_on: Cell<bool>,
     cadence: Cell<PollCadence>,
     /// Ends the wait before the next read of the window list.
     wake: RefCell<Option<async_channel::Sender<()>>>,
@@ -348,6 +350,7 @@ impl PcMode {
             session_gen: Cell::new(0),
             queue: RefCell::new(None),
             slides: Default::default(),
+            adaptive_was_on: Cell::new(false),
             cadence: Cell::new(PollCadence::new(false)),
             wake: RefCell::new(None),
             emptied: Cell::new(false),
@@ -592,7 +595,8 @@ impl PcMode {
         self.apps_state.set(AppsState::Loading);
         let me = self.me.clone();
         self.ctx.hub.call(
-            |c| async move { c.list_apps(false).await },
+            // The phone's own apps too: Settings, Files, Camera, Clock.
+            |c| async move { c.list_apps(true).await },
             move |r| {
                 let Some(p) = me.upgrade().filter(|p| p.apps_from.get() == generation) else { return };
                 let loaded = r.is_ok();
@@ -1552,6 +1556,13 @@ impl PcMode {
         });
     }
 
+    /// Not an app without a window of its own, like the phone's download service.
+    pub fn can_open(&self, package: &str) -> bool {
+        let apps = self.apps.borrow();
+        let listed = (self.apps_state.get() == AppsState::Ready && !apps.is_empty()).then_some(&apps[..]);
+        desktop_model::can_open(package, listed, self.windows.borrow().iter().any(|w| w.package() == package))
+    }
+
     /// Opens an app at its place in the layout (or where its last window was). An app with a
     /// window gets that window brought forward: launching it again would move it.
     pub fn launch_app(&self, package: &str) {
@@ -2041,7 +2052,11 @@ impl PcMode {
     }
 
     /// Phone screen brightness at `level` of `max` (the slider; adaptive brightness goes off).
-    pub fn set_brightness(&self, level: u32, max: u32) {
+    /// `was_adaptive`: it is on until this.
+    pub fn set_brightness(&self, level: u32, max: u32, was_adaptive: bool) {
+        if was_adaptive {
+            self.adaptive_was_on.set(true);
+        }
         self.slide(Slide::Brightness, level, max);
     }
 
@@ -2056,19 +2071,20 @@ impl PcMode {
         let me = self.me.clone();
         self.ctx.hub.spawn(
             async move {
-                let volume = i32::try_from(level).unwrap_or(0);
                 match what {
-                    Slide::Volume => within(ANSWER, q.set_media_volume(&serial, volume)).await.map(|_| ()),
-                    Slide::Brightness => within(ANSWER, q.set_brightness(&serial, level, max)).await,
+                    Slide::Volume => within(ANSWER, q.set_media_volume(&serial, level)).await,
+                    Slide::Brightness => within(ANSWER, q.set_brightness(&serial, level, max)).await.map(|()| None),
                 }
             },
             move |r| {
                 let Some(p) = me.upgrade() else { return };
                 let (_, next) = p.slides[what as usize].replace((false, None));
                 match r {
-                    Ok(()) => {
+                    Ok(took) => {
                         if let Some((level, max)) = next {
                             p.slide(what, level, max);
+                        } else if let (Some(v), Some(c)) = (took, p.window.borrow().as_ref()) {
+                            c.volume_is(v);
                         }
                     }
                     Err(e) => {
@@ -2151,8 +2167,13 @@ impl SessionHost for Host {
 
     fn restore(&self) -> LocalFuture<'_, SettingsRestoreOutcome> {
         let (guard, first, now) = (Arc::clone(&self.guard), self.serial.clone(), self.p.serial.borrow().clone());
+        let quick = self.p.owner().and_then(|o| o.quick()).filter(|_| self.p.adaptive_was_on.take());
         let restored = self.p.ctx.hub.run(async move {
             let outcome = restore_over(&guard, &first, now.as_ref()).await;
+            if let Some(q) = quick {
+                // The rest of the end does not wait for more than this, and does not depend on it.
+                let _ = within(ANSWER, q.adaptive_brightness_on(now.as_ref().unwrap_or(&first))).await;
+            }
             (outcome, guard.has_pending_restore())
         });
         Box::pin(async move {

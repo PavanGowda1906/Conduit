@@ -185,6 +185,11 @@ struct Inner {
 pub struct Shell(Rc<Inner>);
 
 impl Shell {
+    /// The phone kept another volume than the keys asked for.
+    pub fn volume_is(&self, level: super::model::Level) {
+        self.0.osd.settled(osd::Kind::Volume, level);
+    }
+
     /// Builds the window, hidden. `actions` outlives the widgets: capture weak references in it.
     pub fn new(app: &adw::Application, model: ShellModel, actions: ShellActions) -> Shell {
         style::install();

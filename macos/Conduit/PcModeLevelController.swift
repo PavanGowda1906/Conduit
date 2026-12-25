@@ -54,6 +54,15 @@ final class PcModeLevelController {
         if let next = keys.answered(kind, level, now: Date()) { apply(kind, next) }
     }
 
+    /// The phone's answer to the last level sent: the bar shows what it took.
+    private func settled(_ kind: LevelKind, _ level: PhoneLevel) {
+        if let next = keys.settled(kind, level, now: Date()) {
+            apply(kind, next)
+        } else {
+            model.settle(kind, level)
+        }
+    }
+
     private func failed(_ kind: LevelKind, _ message: String) {
         keys.failed(kind)
         panel?.hide()
@@ -87,7 +96,11 @@ final class PcModeLevelController {
             if let error {
                 self.failed(.volume, error)
             } else if let answer {
-                self.answered(.volume, PhoneLevel(answer))
+                if self.tray.hasWaitingVolume {
+                    self.answered(.volume, PhoneLevel(answer))
+                } else {
+                    self.settled(.volume, PhoneLevel(answer))
+                }
             }
         }
     }
@@ -115,7 +128,7 @@ final class PcModeLevelController {
             } else if let newer = self.wantedBrightness {
                 self.sendBrightness(newer)
             } else if let answer {
-                self.answered(.brightness, answer)
+                self.settled(.brightness, answer)
             }
         }
     }

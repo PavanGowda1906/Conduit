@@ -19,10 +19,14 @@ use crate::tasks::{snapshot, DisplayWindowingMode, PixelRect};
 
 /// Apps page details sheet and App Windows: `dumpsys package`, sizes, force stop, clear cache.
 pub mod apps;
+mod levels;
 mod double_tap;
 pub mod phone_setup;
 mod screen;
 pub use double_tap::{give_back_double_tap, hold_double_tap, home_in_front, read_double_tap};
+pub use levels::{
+    adaptive_brightness_on, brightness_get, set_brightness, set_media_volume, set_media_volume_legacy, MAX_BRIGHTNESS,
+};
 pub use screen::{
     display_power_off, display_power_on_legacy, display_power_reset, light_screen, wake_up,
     DISPLAY_POWER_TIMEOUT, LIGHT_SCREEN_TIMEOUT,

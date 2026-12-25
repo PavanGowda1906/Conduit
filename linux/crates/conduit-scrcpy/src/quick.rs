@@ -323,7 +323,7 @@ impl PhoneQuickActions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Brightness {
     pub level: u32,
-    /// 255 on stock Android; a higher stored value raises it (some OEMs use a wider range).
+    /// 255 on stock Android; some phones have a wider range.
     pub max: u32,
     /// Adaptive brightness is on (`screen_brightness_mode` 1).
     pub auto: bool,
@@ -332,57 +332,25 @@ pub struct Brightness {
 /// Lowest brightness Conduit sets (0 can blank some panels).
 pub const MIN_BRIGHTNESS: u32 = 1;
 
-/// Parses the two `settings get` answers (`level`, then `mode`).
-pub fn parse_brightness(level: &str, mode: &str) -> Option<Brightness> {
-    let level: u32 = level.trim().parse().ok()?;
-    let auto = mode.trim() == "1";
-    Some(Brightness {
-        level,
-        max: level.max(255),
-        auto,
-    })
-}
+/// The tops phones use; 255 is the one of stock Android.
+const TOPS: [u32; 7] = [255, 1023, 2047, 4095, 8191, 16_383, shell::MAX_BRIGHTNESS];
 
-/// `adb shell` words for a fixed command with numeric arguments. Every word must be plain (no
-/// shell metacharacters), so the remote `sh` sees exactly these words; anything else is refused.
-pub fn plain_shell_args(words: &[&str]) -> Result<Vec<String>, PhoneError> {
-    let plain = |w: &str| {
-        !w.is_empty()
-            && w
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
-    };
-    if words.is_empty() || !words.iter().all(|w| plain(w)) {
-        return Err(PhoneError::Failed("refused an unsafe phone command".into()));
-    }
-    let mut out = Vec::with_capacity(words.len() + 1);
-    out.push("shell".to_string());
-    out.extend(words.iter().map(|w| (*w).to_string()));
-    Ok(out)
+/// Parses the answer to [`shell::brightness_get`]. A phone that does not tell its top has the next usual one.
+pub fn parse_brightness(out: &str) -> Option<Brightness> {
+    let mut lines = out.lines().map(str::trim);
+    let level: u32 = lines.next()?.parse().ok().filter(|l| *l <= shell::MAX_BRIGHTNESS)?;
+    let auto = lines.next() == Some("1");
+    let told = lines.next().and_then(|t| t.parse().ok()).filter(|t| (level.max(2)..=shell::MAX_BRIGHTNESS).contains(t));
+    let max = told.or_else(|| TOPS.into_iter().find(|t| *t >= level)).unwrap_or(level);
+    Some(Brightness { level, max, auto })
 }
 
 impl PhoneQuickActions {
-    async fn plain(&self, serial: &Serial, words: &[&str]) -> Result<String, PhoneError> {
-        let args = plain_shell_args(words)?;
-        let out = phone::exec_raw(&self.adb, serial, &args, phone::DEFAULT_TIMEOUT).await?;
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let err = String::from_utf8_lossy(&out.stderr);
-        if let Some(line) = shell::refusal(&text).or_else(|| shell::refusal(&err)) {
-            return Err(PhoneError::Refused(line.chars().take(160).collect()));
-        }
-        Ok(text)
-    }
-
     /// The phone screen's brightness (`None` when the phone does not report it).
     pub async fn brightness(&self, serial: &Serial) -> Result<Option<Brightness>, PhoneError> {
         let _q = self.queue.lock().await;
-        let level = self
-            .plain(serial, &["settings", "get", "system", "screen_brightness"])
-            .await?;
-        let mode = self
-            .plain(serial, &["settings", "get", "system", "screen_brightness_mode"])
-            .await?;
-        Ok(parse_brightness(&level, &mode))
+        let out = phone::exec(&self.adb, serial, &shell::brightness_get()).await?;
+        Ok(parse_brightness(&out))
     }
 
     /// Manual brightness at `level` (clamped to `MIN_BRIGHTNESS..=max`): adaptive brightness is
@@ -394,29 +362,38 @@ impl PhoneQuickActions {
         max: u32,
     ) -> Result<(), PhoneError> {
         let _q = self.queue.lock().await;
-        let value = level.clamp(MIN_BRIGHTNESS, max.max(MIN_BRIGHTNESS)).to_string();
-        self.plain(serial, &["settings", "put", "system", "screen_brightness_mode", "0"])
-            .await?;
-        self.plain(serial, &["settings", "put", "system", "screen_brightness", &value])
-            .await
-            .map(|_| ())
+        let command = shell::set_brightness(level.clamp(MIN_BRIGHTNESS, max.max(MIN_BRIGHTNESS)))?;
+        phone::exec(&self.adb, serial, &command).await.map(|_| ())
     }
 
-    /// Sets the media volume to `level` (clamped to the phone's range) and reads it back.
+    /// Adaptive brightness on again, after [`Self::set_brightness`] turned it off.
+    pub async fn adaptive_brightness_on(&self, serial: &Serial) -> Result<(), PhoneError> {
+        let _q = self.queue.lock().await;
+        phone::exec(&self.adb, serial, &shell::adaptive_brightness_on()).await.map(|_| ())
+    }
+
+    /// Sets the media volume to `level` and reads it back: a phone may keep it lower (a volume limit).
+    /// `cmd audio` first: OriginOS ignores `media_session --set`. Older Android versions only know that one,
+    /// and some say nothing at all about a command they lack.
     pub async fn set_media_volume(
         &self,
         serial: &Serial,
-        level: i32,
+        level: u32,
     ) -> Result<Option<MediaVolume>, PhoneError> {
         let _q = self.queue.lock().await;
-        let value = level.clamp(0, 100).to_string();
-        self.plain(
-            serial,
-            &["cmd", "media_session", "volume", "--stream", "3", "--set", &value],
-        )
-        .await?;
-        let out = phone::exec(&self.adb, serial, &shell::media_volume_get()).await?;
-        Ok(MediaVolume::parse(&out))
+        let read = || async { phone::exec(&self.adb, serial, &shell::media_volume_get()).await.map(|out| MediaVolume::parse(&out)) };
+        match phone::exec(&self.adb, serial, &shell::set_media_volume(level)?).await {
+            Ok(_) => {
+                let now = read().await?;
+                if now.is_some_and(|v| u32::try_from(v.level) == Ok(level)) {
+                    return Ok(now);
+                }
+            }
+            Err(PhoneError::Refused(why)) if why.starts_with("Unknown command") => {}
+            Err(e) => return Err(e),
+        }
+        phone::exec(&self.adb, serial, &shell::set_media_volume_legacy(level)?).await?;
+        read().await
     }
 }
 
@@ -495,21 +472,15 @@ mod tests {
     }
 
     #[test]
-    fn brightness_and_plain_args() {
-        assert_eq!(
-            parse_brightness("128\n", "1\n"),
-            Some(Brightness {
-                level: 128,
-                max: 255,
-                auto: true
-            })
-        );
-        assert_eq!(parse_brightness("2047", "0").map(|b| b.max), Some(2047));
-        assert_eq!(parse_brightness("null", "0"), None);
-        let args = plain_shell_args(&["settings", "put", "system", "screen_brightness", "40"]);
-        assert_eq!(args.ok().map(|a| a.len()), Some(6));
-        assert!(plain_shell_args(&["settings", "get", "x;reboot"]).is_err());
-        assert!(plain_shell_args(&["a b"]).is_err());
-        assert!(plain_shell_args(&[]).is_err());
+    fn brightness_answers() {
+        let b = |level, max, auto| Some(Brightness { level, max, auto });
+        assert_eq!(parse_brightness("128\n1\n"), b(128, 255, true));
+        assert_eq!(parse_brightness("3\n0\n255\n"), b(3, 255, false));
+        assert_eq!(parse_brightness("90\n0\n4095\n"), b(90, 4095, false));
+        assert_eq!(parse_brightness("1000\n0\n"), b(1000, 1023, false), "room to go up");
+        assert_eq!(parse_brightness("300\n0\n255\n"), b(300, 1023, false), "not less than the level");
+        assert_eq!(parse_brightness("2047\n0"), b(2047, 2047, false));
+        assert_eq!(parse_brightness("null\n0"), None);
+        assert_eq!(parse_brightness(""), None);
     }
 }

@@ -27,6 +27,7 @@ extension PcModeController {
     }
 
     func setBrightness(to level: Int) async throws {
-        _ = try await PhoneShell.run(serial: levelSerial(), PhoneShellCommand.setBrightness(level), timeout: 4)
+        let out = try await PhoneShell.run(serial: levelSerial(), PhoneShellCommand.setBrightness(level), timeout: 6)
+        if PhoneShellCommand.adaptiveWasOn(out) { adaptiveWasOn = true }
     }
 }

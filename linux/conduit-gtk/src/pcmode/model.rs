@@ -26,6 +26,14 @@ impl AppEntry {
         let label = if label.trim().is_empty() { package } else { label.trim() };
         AppEntry { package: package.to_owned(), label: label.to_owned(), category: category_for(label, package, is_system) }
     }
+
+    /// The phone knows its games; their names seldom tell.
+    pub fn game(mut self, is_game: bool) -> AppEntry {
+        if is_game {
+            self.category = Category::Games;
+        }
+        self
+    }
 }
 
 /// Where the app list stands.
@@ -949,5 +957,7 @@ mod tests {
         assert_eq!(package_name("com.example.notes.android"), "Notes");
         assert_eq!(package_name("x"), "X");
         assert_eq!(AppEntry::new("com.a", "  ", false).label, "com.a");
+        assert_eq!(AppEntry::new("com.kiloo.subwaysurf", "Subway Surfers", false).game(true).category, Category::Games);
+        assert_eq!(AppEntry::new("com.whatsapp", "WhatsApp", false).game(false).category, Category::Communication);
     }
 }

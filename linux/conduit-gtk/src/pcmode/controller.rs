@@ -29,7 +29,7 @@ use conduit_scrcpy::output::VirtualDisplayInfo;
 use conduit_scrcpy::pcmode::{DesktopWindowStyle, PcModePhase, Resolution};
 use conduit_scrcpy::pcmode_rate::{LinkSample, RateControl};
 use conduit_scrcpy::pcmode_session::{DesktopDisplay, DisplayEvent, DisplayEvents, DisplayStart, LocalFuture};
-use conduit_scrcpy::tasks::PhoneTask;
+use conduit_scrcpy::tasks::{MediaVolume, PhoneTask};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -678,7 +678,7 @@ impl Controller {
     fn model(&self, pc: &PcMode) -> ShellModel {
         let (apps_state, generation) = pc.apps_state();
         if self.apps.borrow().0 != generation {
-            let list = pc.apps().iter().map(|a| AppEntry::new(&a.package, &a.label, a.is_system)).collect();
+            let list = pc.apps().iter().map(|a| AppEntry::new(&a.package, &a.label, a.is_system).game(a.is_game)).collect();
             *self.apps.borrow_mut() = (generation, list);
         }
         let icons = pc.icons_generation();
@@ -961,6 +961,21 @@ impl Controller {
         });
     }
 
+    /// What the phone made of the last volume asked for: it may keep it lower (a volume limit).
+    pub fn volume_is(&self, v: MediaVolume) {
+        let (was, now) = {
+            let mut q = self.quick.borrow_mut();
+            let now = read_quick(&q, pcmode::QuickState { volume: Some(v), ..Default::default() }).volume;
+            (std::mem::replace(&mut q.volume, now), now)
+        };
+        if was != now {
+            if let (Some(shell), Some(level)) = (self.shell.borrow().as_ref(), now) {
+                shell.volume_is(level);
+            }
+            self.refresh_soon();
+        }
+    }
+
     fn busy(&self, t: SystemToggle) {
         self.quick.borrow_mut().busy.push(t);
         self.refresh_soon();
@@ -1098,16 +1113,16 @@ impl Controller {
                 pc.set_volume_level(level);
             }
             ShellAction::SetBrightness(level) => {
-                let max = {
+                let set = {
                     let mut q = self.quick.borrow_mut();
-                    q.adaptive_brightness = false;
+                    let adaptive = std::mem::take(&mut q.adaptive_brightness);
                     q.brightness.as_mut().map(|b| {
                         b.value = level;
-                        b.max
+                        (b.max, adaptive)
                     })
                 };
-                if let Some(max) = max {
-                    pc.set_brightness(level, max);
+                if let Some((max, adaptive)) = set {
+                    pc.set_brightness(level, max, adaptive);
                 }
             }
             ShellAction::Screenshot => pc.screenshot(),
@@ -1128,9 +1143,13 @@ impl Controller {
             ShellAction::SetTrueMouse(on) => embed::host::set_true_mouse(&self.ctx, true, on),
             ShellAction::Captured(_) | ShellAction::Fullscreen(_) => {}
             ShellAction::OpenNotification(key) => {
-                let package = self.notifications.borrow().iter().find(|n| n.key == key).map(|n| n.package.clone());
-                if let Some(p) = package {
-                    pc.launch_app(&p);
+                let from = self.notifications.borrow().iter().find(|n| n.key == key).map(|n| (n.package.clone(), n.app.clone()));
+                if let Some((p, app)) = from {
+                    if pc.can_open(&p) {
+                        pc.launch_app(&p);
+                    } else {
+                        self.message(&format!("{app} has no window to open"));
+                    }
                 }
             }
             ShellAction::DismissNotification(key) => self.store.dismiss(&key),
