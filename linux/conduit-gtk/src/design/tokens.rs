@@ -535,6 +535,21 @@ pub struct LensTokens {
     pub raised: Rgb,
     pub quiet: Rgb,
     pub error: Rgb,
+    /// How solid these surfaces are: see-through while the playing picture is behind them.
+    pub solidity: Solidity,
+}
+
+/// The opacity of each of the Pixel look's surfaces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Solidity {
+    pub card: f64,
+    pub inner: f64,
+    pub raised: f64,
+    pub quiet: f64,
+}
+
+impl Solidity {
+    pub const FULL: Solidity = Solidity { card: 1.0, inner: 1.0, raised: 1.0, quiet: 1.0 };
 }
 
 /// What text needs from the plane behind it: a luminance ceiling (dark UI) or floor (light UI).
@@ -672,6 +687,7 @@ impl LensTokens {
             raised: r.surface_container_highest,
             quiet: r.surface_container,
             error: r.error,
+            solidity: Solidity::FULL,
         };
         // Accent ink on the accent fill, and the tonal ink on tonal-over-glass, stay AA.
         t.on_accent = t.on_accent.ensuring_contrast(TEXT_CONTRAST, t.accent);
@@ -708,6 +724,48 @@ impl LensTokens {
             t.shade = Rgba::TRANSPARENT;
         }
         t
+    }
+
+    /// The same colours with the playing picture behind the window (the Mac's `overAmbient`): the Pixel look's
+    /// surfaces let it through. What floats over content stays solid, and glass is see-through already.
+    pub fn over_picture(mut self) -> LensTokens {
+        if self.level != GlassLevel::Solid {
+            return self;
+        }
+        self.solidity = if self.is_dark {
+            Solidity { card: 0.58, inner: 0.46, raised: 0.70, quiet: 0.52 }
+        } else {
+            // The surfaces' own greys would vanish into the picture: white shows.
+            (self.solid, self.inner, self.quiet) = (Rgb::WHITE, Rgb::WHITE, Rgb::WHITE);
+            Solidity { card: 0.46, inner: 0.64, raised: 0.85, quiet: 0.50 }
+        };
+        let raised = Rgba::new(self.raised, self.solidity.raised);
+        (self.accent_soft, self.accent_soft_hover, self.selected, self.track) = (raised, raised, raised, raised);
+        self.tile = Rgba::new(self.inner, self.solidity.inner);
+        let lum = if self.is_dark { super::picture::DARK_CEILING } else { super::picture::LIGHT_FLOOR };
+        let page = grey_of_luminance(lum);
+        let s = self.solidity;
+        let card = Rgba::new(self.solid, s.card).over(page);
+        let planes = [
+            page,
+            card,
+            Rgba::new(self.inner, s.inner).over(card),
+            Rgba::new(self.quiet, s.quiet).over(page),
+            raised.over(page),
+            raised.over(card),
+            self.solid_high,
+        ];
+        for ink in [
+            &mut self.ink_strong,
+            &mut self.ink,
+            &mut self.ink_body,
+            &mut self.ink_muted,
+            &mut self.ink_faint,
+            &mut self.accent_soft_ink,
+        ] {
+            *ink = ensure_all(*ink, TEXT_CONTRAST, &planes);
+        }
+        self
     }
 
     /// The luminance limit for any plane text sits on: the faintest ink keeps 4.5:1 (with a
@@ -886,6 +944,25 @@ mod tests {
             }
             assert!(t.on_accent.contrast(t.accent) >= TEXT_CONTRAST - 1e-6);
             assert!(t.on_accent.contrast(t.accent_hover) >= TEXT_CONTRAST - 1e-6);
+        }
+    }
+
+    #[test]
+    fn text_stays_readable_on_cards_that_let_the_picture_through() {
+        for r in every_palette() {
+            let t = LensTokens::new(&r, GlassLevel::Solid).over_picture();
+            assert!(t.solidity.card < 0.6 && t.solidity != Solidity::FULL);
+            assert_eq!(t.solid_high, r.surface_container_high, "what floats stays solid");
+            let lum = if r.is_dark { crate::design::picture::DARK_CEILING } else { crate::design::picture::LIGHT_FLOOR };
+            let page = grey_of_luminance(lum);
+            let card = Rgba::new(t.solid, t.solidity.card).over(page);
+            for bg in [page, card, Rgba::new(t.inner, t.solidity.inner).over(card), Rgba::new(t.raised, t.solidity.raised).over(card)] {
+                for ink in [t.ink_strong, t.ink, t.ink_body, t.ink_muted, t.ink_faint, t.accent_soft_ink] {
+                    assert!(ink.contrast(bg) >= TEXT_CONTRAST - 1e-6, "dark={} {} on {}", r.is_dark, ink.hex(), bg.hex());
+                }
+            }
+            let glass = LensTokens::new(&r, GlassLevel::Glass);
+            assert_eq!(glass.clone().over_picture(), glass);
         }
     }
 

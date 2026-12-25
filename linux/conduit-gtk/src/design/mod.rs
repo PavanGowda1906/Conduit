@@ -51,6 +51,7 @@ pub mod mac;
 pub mod material;
 pub mod motion;
 pub mod phone;
+pub mod picture;
 pub mod snapshot;
 pub mod tokens;
 pub mod widgets;
@@ -357,7 +358,10 @@ impl DesignStore {
         let level = self.level();
         let tint = self.tint();
         let tokens = GlassTokens::tinted(&roles, level, tint);
-        let lens = tokens::LensTokens::tinted(&roles, level, tint);
+        let mut lens = tokens::LensTokens::tinted(&roles, level, tint);
+        if picture::is_shown() {
+            lens = lens.over_picture();
+        }
         let sheet = css::stylesheet_lens(
             &roles,
             &tokens,

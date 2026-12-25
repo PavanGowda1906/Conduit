@@ -36,12 +36,12 @@ pub fn stylesheet_lens(r: &ThemeRoles, t: &GlassTokens, l: &LensTokens, opts: Cs
     let white = crate::theme::color::Rgb::WHITE;
     let solid = t.level == super::glass::GlassLevel::Solid;
     // Tonal fills used by CSS-only surfaces (cards, tiles, chips).
-    let card = if solid { Rgba::opaque(l.solid) } else { Rgba::new(white, if l.is_dark { 0.06 } else { 0.55 }) };
-    let card_inner = if solid { Rgba::opaque(l.inner) } else { l.tile };
+    let card = if solid { Rgba::new(l.solid, l.solidity.card) } else { Rgba::new(white, if l.is_dark { 0.06 } else { 0.55 }) };
+    let card_inner = if solid { Rgba::new(l.inner, l.solidity.inner) } else { l.tile };
     let rim = if solid { Rgba::TRANSPARENT } else { l.rim_light };
     // Under the pointer, and chips, tracks and search fields.
-    let raised = if solid { Rgba::opaque(l.raised) } else { Rgba::new(l.ink, 0.13) };
-    let quiet = if solid { Rgba::opaque(l.quiet) } else { Rgba::new(l.ink, 0.07) };
+    let raised = if solid { Rgba::new(l.raised, l.solidity.raised) } else { Rgba::new(l.ink, 0.13) };
+    let quiet = if solid { Rgba::new(l.quiet, l.solidity.quiet) } else { Rgba::new(l.ink, 0.07) };
     let lift = if l.is_dark { (0.36, 0.20) } else { (0.14, 0.06) };
     let defs: Vec<(&str, String)> = vec![
         // Lens names.

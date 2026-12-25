@@ -20,6 +20,7 @@ pub mod player;
 pub mod policy;
 pub mod remote_pc;
 
+use crate::ui::now_playing::store::ArtStore;
 use crate::ui::Ctx;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -37,6 +38,7 @@ pub struct Features {
     // indicator `remote_pc::RemotePc::indicator`.
     pub remote_pc: Rc<remote_pc::RemotePc>,
     pub player: Rc<player::PhonePlayer>,
+    pub art: Rc<ArtStore>,
 }
 
 thread_local! {
@@ -56,7 +58,8 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
     let calls = calls::CallAwareness::start(ctx);
     let remote_pc = remote_pc::RemotePc::start(ctx);
     let player = player::PhonePlayer::start(ctx);
-    let f = Rc::new(Features { notifications, clipboard, handoff, mount, app_windows, calls, remote_pc, player });
+    let art = ArtStore::start(ctx);
+    let f = Rc::new(Features { notifications, clipboard, handoff, mount, app_windows, calls, remote_pc, player, art });
     FEATURES.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&f)));
     f
 }

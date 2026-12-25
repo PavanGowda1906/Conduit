@@ -7,7 +7,7 @@
 
 use super::color::Rgb;
 use super::roles::{resolved_accent, MonetPreset, ThemeAccent};
-use super::store::{Appearance, DynamicSource, PhoneStatus, StaticTheme, ThemeStore};
+use super::store::{Appearance, DynamicSource, StaticTheme, ThemeStore};
 use super::terminal::{self, Catalog, CatalogEntry, ModeFilter, TerminalTheme, ThemeOrigin};
 use crate::design::glass::{GlassLevel, GlassMode};
 use crate::design::icon::{self, sym};
@@ -27,8 +27,6 @@ const MAX_LIST_ROWS: usize = 250;
 /// The most height the list of the user's own themes takes, and one of its rows.
 const MY_LIST_H: i32 = 280;
 const MY_ROW_H: i32 = 57;
-/// Short segment labels for [`DynamicSource::ALL`].
-const SOURCE_LABELS: [&str; 2] = ["Off", "Phone"];
 const TABS: [&str; 3] = ["Material You", "Terminal Themes", "My Themes"];
 const FILTERS: [(ModeFilter, &str, &str); 3] =
     [(ModeFilter::All, "", "All"), (ModeFilter::Dark, sym::DARK_MODE, "Dark"), (ModeFilter::Light, "light_mode", "Light")];
@@ -39,21 +37,6 @@ fn tab_of(t: &StaticTheme) -> usize {
         StaticTheme::Monet(_) => 0,
         StaticTheme::Terminal(_) => 1,
         StaticTheme::Custom(_) => 2,
-    }
-}
-
-/// Where the colours come from right now.
-fn source_line(source: DynamicSource, phone: PhoneStatus, has_palette: bool) -> &'static str {
-    match (source, phone, has_palette) {
-        (DynamicSource::Off, _, _) => "Colors come from the theme you pick below.",
-        (DynamicSource::Phone, PhoneStatus::Available, _) => "Following your phone's Material You palette.",
-        (DynamicSource::Phone, PhoneStatus::Unsupported, _) => {
-            "This phone doesn't share Material You colors (needs Android 12+ and a current companion). Showing the fallback theme."
-        }
-        (DynamicSource::Phone, PhoneStatus::Waiting, true) => "Using the last palette your phone shared.",
-        (DynamicSource::Phone, PhoneStatus::Waiting, false) => {
-            "Waiting for the phone to share its palette. Showing the fallback theme until then."
-        }
     }
 }
 
@@ -127,6 +110,7 @@ struct Studio {
     dynamic: Rc<SegmentedControl>,
     dynamic_icon: gtk::Widget,
     dynamic_note: gtk::Label,
+    reread: gtk::Button,
     theme_word: gtk::Label,
     theme_name: gtk::Label,
     fallback_note: gtk::Label,
@@ -174,12 +158,18 @@ pub fn card(ctx: &Ctx, store: &Rc<ThemeStore>) -> gtk::Widget {
 
     // ---- Dynamic color ----
     let (part, _) = self::part("DYNAMIC COLOR", 10);
-    let dynamic = segments("Dynamic color", &SOURCE_LABELS);
+    let dynamic = segments("Dynamic color", &DynamicSource::ALL.map(DynamicSource::display_name));
+    shrinks(dynamic.root.upcast_ref());
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let dynamic_icon = icon::icon(sym::PALETTE, 16, false);
     let dynamic_note = wrap_label("", &["cg-body", "cg-ink-muted"]);
     line.append(&dynamic_icon);
     line.append(&dynamic_note);
+    dynamic_note.set_hexpand(true);
+    let reread = PillButton::new("refresh", "Re-read", Role::Surface).button;
+    reread.set_tooltip_text(Some("Read the current wallpaper again"));
+    reread.set_valign(gtk::Align::Center);
+    line.append(&reread);
     part.append(&dynamic.root);
     part.append(&line);
     col.append(&part);
@@ -191,7 +181,7 @@ pub fn card(ctx: &Ctx, store: &Rc<ThemeStore>) -> gtk::Widget {
     if let Some(head) = theme_word.parent().and_downcast::<gtk::Box>() {
         head.append(&theme_name);
     }
-    let fallback_note = small("Shown whenever phone colors aren't available.");
+    let fallback_note = small("");
     let tabs = segments("Kind of theme", &TABS);
     shrinks(tabs.root.upcast_ref());
     let pages = gtk::Stack::new();
@@ -319,6 +309,7 @@ pub fn card(ctx: &Ctx, store: &Rc<ThemeStore>) -> gtk::Widget {
         dynamic,
         dynamic_icon,
         dynamic_note,
+        reread,
         theme_word,
         theme_name,
         fallback_note,
@@ -625,6 +616,9 @@ impl Studio {
         self.bundled.connect_picked(self, |s| &s.bundled);
         self.mine.connect_picked(self, |s| &s.mine);
 
+        let reread = self.on(|s, _| s.store.reread_wallpaper());
+        self.reread.connect_clicked(move |_| reread(0));
+
         let w = Rc::downgrade(self);
         import.connect_clicked(move |_| {
             if let Some(s) = w.upgrade() {
@@ -719,15 +713,18 @@ impl Studio {
         if let Some(i) = DynamicSource::ALL.iter().position(|d| *d == source).filter(|i| self.dynamic.selected() != Some(*i)) {
             self.dynamic.set_selected(i);
         }
-        let phone = source == DynamicSource::Phone;
-        icon::set_symbol(&self.dynamic_icon, if phone { sym::PHONE } else { sym::PALETTE });
-        let live = phone && store.has_phone_palette();
+        let dynamic = source != DynamicSource::Off;
+        icon::set_symbol(&self.dynamic_icon, source.symbol());
+        let live = store.is_dynamic_active();
         icon::set_fill(&self.dynamic_icon, if live { 1.0 } else { 0.0 });
         toggle_class(&self.dynamic_icon, "cg-accent-ink", live);
-        self.dynamic_note.set_text(source_line(source, store.phone_status(), store.has_phone_palette()));
+        self.dynamic_note.set_text(&store.status_line());
+        self.reread.set_visible(source == DynamicSource::Wallpaper);
 
-        self.theme_word.set_text(if phone { "FALLBACK THEME" } else { "THEME" });
-        self.fallback_note.set_visible(phone);
+        self.theme_word.set_text(if dynamic { "FALLBACK THEME" } else { "THEME" });
+        self.fallback_note.set_visible(dynamic);
+        let source = source.display_name().to_lowercase();
+        self.fallback_note.set_text(&format!("Shown whenever {source} colors aren't available."));
         self.theme_name.set_text(&match (&theme, &terminal) {
             (StaticTheme::Monet(p), _) => p.display_name().to_owned(),
             (_, Some(t)) => t.name.clone(),
@@ -906,16 +903,6 @@ mod tests {
         assert_eq!(TABS[tab_of(&StaticTheme::Monet(MonetPreset::Sage))], "Material You");
         assert_eq!(TABS[tab_of(&StaticTheme::Terminal("Nord".into()))], "Terminal Themes");
         assert_eq!(TABS[tab_of(&StaticTheme::Custom("/themes/mine".into()))], "My Themes");
-    }
-
-    #[test]
-    fn the_source_line_says_what_shows_now() {
-        assert_eq!(SOURCE_LABELS.len(), DynamicSource::ALL.len());
-        assert!(source_line(DynamicSource::Off, PhoneStatus::Available, true).contains("you pick"));
-        assert!(source_line(DynamicSource::Phone, PhoneStatus::Waiting, true).contains("last palette"));
-        for status in [PhoneStatus::Waiting, PhoneStatus::Unsupported] {
-            assert!(source_line(DynamicSource::Phone, status, false).contains("fallback theme"));
-        }
     }
 
     #[test]

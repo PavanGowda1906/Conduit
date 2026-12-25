@@ -50,25 +50,30 @@ impl Desk {
     }
 
     fn plays(&self, title: &str) {
-        let media = MediaInfo {
-            available: true,
-            package: "a.player".into(),
-            title: title.into(),
-            artist: "Somebody".into(),
-            album: String::new(),
-            is_playing: true,
-            can_next: true,
-            can_prev: true,
-            artwork_jpeg: None,
-        };
-        self.ctx.state.update(Changes::ALL, move |d| {
-            d.session.state = ConnState::Active;
-            let mut t = d.telemetry.take().unwrap_or_else(empty_telemetry);
-            t.media = media;
-            d.telemetry = Some(t);
-        });
+        report(&self.ctx, title, true, None);
         self.card.render();
     }
+}
+
+/// What the phone says it plays.
+fn report(ctx: &Ctx, title: &str, playing: bool, picture: Option<Vec<u8>>) {
+    let media = MediaInfo {
+        available: true,
+        package: "a.player".into(),
+        title: title.into(),
+        artist: "Somebody".into(),
+        album: String::new(),
+        is_playing: playing,
+        can_next: true,
+        can_prev: true,
+        artwork_jpeg: picture,
+    };
+    ctx.state.update(Changes::ALL, move |d| {
+        d.session.state = ConnState::Active;
+        let mut t = d.telemetry.take().unwrap_or_else(empty_telemetry);
+        t.media = media;
+        d.telemetry = Some(t);
+    });
 }
 
 fn info() -> PlayerInfo {
@@ -108,10 +113,9 @@ fn the_card_follows_the_mouse() {
     in_child("ui::now_playing::click_tests::child_clicks", &[]);
 }
 
-#[test]
-#[ignore = "run by the_card_follows_the_mouse"]
-fn child_clicks() {
-    let Some(dir) = std::env::var_os("CONDUIT_GAME_TEST_DIR") else { return };
+/// GTK on its own compositor, in the child process; `None` in the parent.
+fn start() -> Option<(Compositor, Ctx)> {
+    let dir = std::env::var_os("CONDUIT_GAME_TEST_DIR")?;
     println!();
     let c = Compositor::start(&std::path::PathBuf::from(dir).join("wayland"));
     adw::init().expect("display");
@@ -119,7 +123,77 @@ fn child_clicks() {
     let hub = crate::client::ClientHub::new().expect("hub");
     let settings: Rc<RefCell<conduit_platform::settings::Settings>> = Rc::default();
     let toasts = crate::toasts::Toasts::new(&app, Rc::clone(&hub), Rc::clone(&settings));
-    let ctx = Ctx::new(&app, hub, AppState::new(), settings, toasts);
+    Some((c, Ctx::new(&app, hub, AppState::new(), settings, toasts)))
+}
+
+#[test]
+fn the_theme_follows_the_picture() {
+    in_child("ui::now_playing::click_tests::child_theme", &[]);
+}
+
+#[test]
+#[ignore = "run by the_theme_follows_the_picture"]
+fn child_theme() {
+    use crate::design::picture;
+    let Some((_c, ctx)) = start() else { return };
+    let theme = crate::theme::install(&ctx);
+    crate::design::install(&ctx);
+    let art = crate::features::start(&ctx).art.clone();
+    let cover = |[r, g, b]: [u8; 3]| {
+        let mut p = crate::design::backdrop::Pixels::new(64, 64);
+        for px in p.rgba.as_chunks_mut::<4>().0 {
+            *px = [r, g, b, 255];
+        }
+        Some(p.texture().save_to_png_bytes().to_vec())
+    };
+    let (red, blue) = (cover([200, 40, 40]), cover([40, 60, 200]));
+    glib::MainContext::default().block_on(async move {
+        let hue = || theme.active().map(|a| a.roles.primary_container.hsb().0).unwrap_or(-1.0);
+        let is_red = || !(0.12..=0.88).contains(&hue());
+        let colors = || theme.active().map(|a| (a.roles, a.name));
+        let own = colors();
+        let normal = || !picture::is_shown() && colors() == own;
+
+        // Chosen while something plays already.
+        report(&ctx, "One", true, red.clone());
+        until("the picture", || art.art().is_some()).await;
+        assert!(normal(), "only the card has the picture");
+        theme.set_dynamic_source(DynamicSource::NowPlaying);
+        until("its colours", || picture::is_shown() && is_red()).await;
+        assert_eq!(theme.status_line(), "Following the album art of what's playing.");
+
+        // A pause gives the chosen theme back, and playing on the colours.
+        report(&ctx, "One", false, red.clone());
+        until("the chosen theme", normal).await;
+        report(&ctx, "One", true, red.clone());
+        until("its colours again", || picture::is_shown() && is_red()).await;
+
+        // The next track: its title comes first and its picture later, with the old one until then.
+        report(&ctx, "Two", true, None);
+        wait(300).await;
+        assert!(is_red() && picture::is_shown(), "no gap between two pictures");
+        report(&ctx, "Two", true, blue.clone());
+        until("the next colours", || (0.55..0.75).contains(&hue())).await;
+
+        // One without a picture.
+        report(&ctx, "Three", true, None);
+        until("the chosen theme without a picture", normal).await;
+        assert!(art.art().is_none() && theme.status_line().starts_with("Nothing playing with artwork"));
+
+        // Chosen before the picture arrives, and switched off again.
+        report(&ctx, "Four", true, blue);
+        until("the last picture", || art.art().is_some()).await;
+        assert!(picture::is_shown() && (0.55..0.75).contains(&hue()));
+        theme.set_dynamic_source(DynamicSource::Off);
+        until("the chosen theme again", normal).await;
+        assert!(art.art().is_some(), "the card keeps its picture");
+    });
+}
+
+#[test]
+#[ignore = "run by the_card_follows_the_mouse"]
+fn child_clicks() {
+    let Some((c, ctx)) = start() else { return };
     let features = crate::features::start(&ctx);
     let sent: Rc<RefCell<Vec<String>>> = Rc::default();
     features.player.sent.replace(Some(Rc::clone(&sent)));

@@ -6,6 +6,7 @@ mod art;
 #[cfg(test)]
 mod click_tests;
 mod draw;
+pub mod store;
 
 use crate::client::error_text;
 use crate::design::icon::{self, sym};
@@ -15,6 +16,7 @@ use crate::features::player::rules::{self, speed_label, time_text, Change, Item,
 use crate::features::player::{clock_ms, PhonePlayer};
 use crate::features::Features;
 use crate::state::{apply_telemetry, Changes, StateData};
+use crate::theme::store::DynamicSource;
 use crate::ui::home::{adb_available, adb_target, media_app_name, ADB_HINT};
 use crate::ui::Ctx;
 use adw::prelude::*;
@@ -282,15 +284,11 @@ pub struct NowPlaying {
     pending_play: Cell<Option<(bool, i64)>>,
     /// Before muting.
     loud: Cell<u16>,
-    art_key: Cell<u64>,
-    art_wait: Cell<Option<glib::SourceId>>,
     tick: Cell<Option<glib::SourceId>>,
 }
 
 /// How long a click on play may wait for the phone to agree.
 const PLAY_PATIENCE: i64 = 4_000;
-/// The old picture stays this long under a new title: the new one takes a moment to arrive.
-const ART_PATIENCE: Duration = Duration::from_millis(1_500);
 
 impl NowPlaying {
     pub fn new(ctx: &Ctx, f: &Rc<Features>) -> Rc<NowPlaying> {
@@ -428,12 +426,17 @@ impl NowPlaying {
             drag: RefCell::default(),
             pending_play: Cell::default(),
             loud: Cell::new(0),
-            art_key: Cell::new(0),
-            art_wait: Cell::default(),
             tick: Cell::default(),
         });
         card.lay_out();
         card.wire(&down, &up);
+        card.sleeve.set_art(f.art.art());
+        let weak = Rc::downgrade(&card);
+        f.art.connect(move || {
+            if let Some(c) = weak.upgrade() {
+                c.sleeve.set_art(c.f.art.art());
+            }
+        });
         card
     }
 
@@ -596,12 +599,10 @@ impl NowPlaying {
         let live = self.demo || self.ctx.state.with(StateData::is_active);
         self.empty.set_visible(track.is_none());
         self.sleeve.set_visible(track.is_some());
-        let same = matches!((&track, &*self.shown.borrow()), (Some(a), Some(b)) if a.is_same_as(b));
         self.shown.replace(track.clone());
         let Some(t) = track else {
             self.drag.replace(None);
             self.stop_clock();
-            self.show_picture(true);
             self.empty_text.set_text(if live {
                 "Play something on your phone and it appears here."
             } else {
@@ -642,7 +643,6 @@ impl NowPlaying {
             }
         }
         self.show_items(player.as_ref(), shape);
-        self.show_picture(!same);
         self.show_time();
         true
     }
@@ -987,76 +987,11 @@ impl NowPlaying {
         );
     }
 
-    // MARK: Picture
-
-    fn show_picture(self: &Rc<Self>, new_track: bool) {
-        if self.demo {
-            return;
-        }
-        let known = self.art_key.get();
-        let playing = self.shown.borrow().is_some();
-        let (key, jpeg) = self.ctx.state.with(|d| {
-            let jpeg = d.telemetry.as_ref().filter(|_| playing).and_then(|t| t.media.artwork_jpeg.as_ref());
-            let key = jpeg.map_or(0, |j| fingerprint(j));
-            (key, jpeg.filter(|_| key != known).cloned())
-        });
-        if !playing {
-            return self.clear_picture();
-        }
-        match jpeg {
-            Some(jpeg) => {
-                self.keep_waiting(None);
-                self.art_key.set(key);
-                let weak = Rc::downgrade(self);
-                self.ctx.hub.spawn_blocking(
-                    move || Art::decode(jpeg),
-                    move |art| {
-                        // Another picture may have come meanwhile.
-                        if let Some(c) = weak.upgrade().filter(|c| c.art_key.get() == key) {
-                            c.sleeve.set_art(art);
-                        }
-                    },
-                );
-            }
-            None if key == 0 && known != 0 && new_track => {
-                let weak = Rc::downgrade(self);
-                self.keep_waiting(Some(glib::timeout_add_local_once(ART_PATIENCE, move || {
-                    if let Some(c) = weak.upgrade() {
-                        c.art_wait.set(None);
-                        c.clear_picture();
-                    }
-                })));
-            }
-            None if key == 0 && known != 0 && !self.is_waiting() => self.clear_picture(),
-            None => {}
-        }
-    }
-
-    fn is_waiting(&self) -> bool {
-        let wait = self.art_wait.take();
-        let waiting = wait.is_some();
-        self.art_wait.set(wait);
-        waiting
-    }
-
-    fn keep_waiting(&self, wait: Option<glib::SourceId>) {
-        if let Some(old) = self.art_wait.replace(wait) {
-            old.remove();
-        }
-    }
-
-    fn clear_picture(&self) {
-        self.keep_waiting(None);
-        if self.art_key.replace(0) != 0 {
-            self.sleeve.set_art(None);
-        }
-    }
-
     // MARK: Sample pictures
 
     fn sample_picture(self: &Rc<Self>) {
         let scene = crate::design::backdrop::procedural_scene(600, 600, 0.58, true, 11);
-        self.sleeve.set_art(Some(Art::new(&scene)));
+        self.f.art.show_sample(Art::new(&scene));
         use crate::design::snapshot::scene as state;
         let page = crate::ui::Section::Home;
         let style = |c: &NowPlaying, s: Style| s.set(&c.ctx);
@@ -1082,10 +1017,16 @@ impl NowPlaying {
                 style(c, Style::Across);
             })
         });
+        // The theme and the whole window follow the picture.
+        state(page, "colors", move || {
+            if let Some(t) = crate::theme::store() {
+                t.set_dynamic_source(DynamicSource::NowPlaying);
+            }
+        });
         state(page, "again", move || {
             d(&|c| {
                 let scene = crate::design::backdrop::procedural_scene(600, 338, 0.08, false, 3);
-                c.sleeve.set_art(Some(Art::new(&scene)));
+                c.f.art.show_sample(Art::new(&scene));
                 c.render();
             })
         });

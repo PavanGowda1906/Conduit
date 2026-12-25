@@ -1436,6 +1436,9 @@ The user's Mac app is the model for both apps: layout, order, text and the Pixel
 - **Linux**: pages rebuilt after the Mac's from `design/widgets/pixel.rs`; `design/glass.rs` holds the look and the
   slider, the `PIXEL` part of `design/css.rs` the Mac's sizes, `ui/home/layout.rs` the Mac's Home layouts with the same
   test cases. New: Activity page, Settings in its own window. Old controls moved into the row and card menus.
+- **Now Playing colours on Linux**: `ui/now_playing/store.rs` decodes the picture once; while the theme follows Now
+  Playing, `design/picture.rs` lays its colours behind every window and `theme/seed.rs` gives the theme its colour,
+  both at the same moment. An app that hands Android no picture (YouTube with a video in front) has none to follow.
 - The second Linux look (`design::mac`, `ui/mac`, `CONDUIT_UI=mac`) is switched off and not developed further.
 
 ### 10.8 Considered and rejected (do not re-propose)

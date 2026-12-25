@@ -6,13 +6,15 @@
 //!
 //! Settings: `theme` (`system` | `light` | `dark`, an existing field) plus these keys kept in
 //! `Settings::extra`: `theme_static` (`monet:<id>` | `terminal:<name>` | `custom:<path>`),
-//! `theme_dynamic` (`off` | `phone`), `theme_accent` (`auto` | `red` …) and
+//! `theme_dynamic` (`off` | `wallpaper` | `phone` | `now_playing`), `theme_accent` (`auto` | `red` …) and
 //! `theme_phone_tones` (65 ints, the last phone palette so it survives offline starts).
 //! Nothing here logs palette contents or theme names.
 
 use super::css;
 use super::roles::{roles_from_terminal, MonetPreset, PhonePalettes, ThemeAccent, ThemeRoles};
+use super::seed::Seed;
 use super::terminal::Catalog;
+use super::wallpaper::{Wallpaper, WallpaperStatus};
 use crate::client::HubEvent;
 use crate::state::Changes;
 use crate::ui::Ctx;
@@ -71,16 +73,21 @@ impl Appearance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DynamicSource {
     Off,
+    Wallpaper,
     Phone,
+    NowPlaying,
 }
 
 impl DynamicSource {
-    pub const ALL: [DynamicSource; 2] = [DynamicSource::Off, DynamicSource::Phone];
+    pub const ALL: [DynamicSource; 4] =
+        [DynamicSource::Off, DynamicSource::Wallpaper, DynamicSource::Phone, DynamicSource::NowPlaying];
 
     pub fn id(self) -> &'static str {
         match self {
             DynamicSource::Off => "off",
+            DynamicSource::Wallpaper => "wallpaper",
             DynamicSource::Phone => "phone",
+            DynamicSource::NowPlaying => "now_playing",
         }
     }
 
@@ -94,7 +101,18 @@ impl DynamicSource {
     pub fn display_name(self) -> &'static str {
         match self {
             DynamicSource::Off => "Off",
-            DynamicSource::Phone => "Phone (Material You)",
+            DynamicSource::Wallpaper => "Wallpaper",
+            DynamicSource::Phone => "Phone",
+            DynamicSource::NowPlaying => "Now Playing",
+        }
+    }
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            DynamicSource::Off => "close",
+            DynamicSource::Wallpaper => "wallpaper",
+            DynamicSource::Phone => "smartphone",
+            DynamicSource::NowPlaying => "music_note",
         }
     }
 }
@@ -164,6 +182,9 @@ pub struct ThemeStore {
     catalog_loading: Cell<bool>,
     phone: RefCell<Option<PhonePalettes>>,
     phone_status: Cell<PhoneStatus>,
+    /// Of the picture that plays now, while the theme follows it.
+    artwork: Cell<Option<Seed>>,
+    wallpaper: Wallpaper,
     active: RefCell<Option<ActiveTheme>>,
     applying: Cell<bool>,
     applied_key: RefCell<String>,
@@ -195,6 +216,8 @@ impl ThemeStore {
             catalog_loading: Cell::new(false),
             phone: RefCell::new(phone),
             phone_status: Cell::new(PhoneStatus::Waiting),
+            artwork: Cell::new(None),
+            wallpaper: Wallpaper::default(),
             active: RefCell::new(None),
             applying: Cell::new(false),
             applied_key: RefCell::new(String::new()),
@@ -210,6 +233,7 @@ impl ThemeStore {
             store.ensure_catalog();
         }
         store.apply();
+        store.watch_wallpaper();
 
         let weak = Rc::downgrade(&store);
         adw::StyleManager::default().connect_dark_notify(move |_| {
@@ -311,6 +335,7 @@ impl ThemeStore {
             s.extra
                 .insert(KEY_DYNAMIC.to_owned(), d.id().to_owned().into());
         });
+        self.watch_wallpaper();
         self.apply();
     }
 
@@ -411,21 +436,13 @@ impl ThemeStore {
                 fallback: false,
             };
         }
-        if self.dynamic_source() == DynamicSource::Phone {
-            if let Some(p) = self.phone.borrow().as_ref() {
-                return ActiveTheme {
-                    roles: p.roles(prefer_dark),
-                    name: "Phone colors".to_owned(),
-                    forced_dark: None,
-                    fallback: false,
-                };
-            }
-            let (roles, name, forced_dark) = self.static_roles(prefer_dark);
+        let source = self.dynamic_source();
+        if let Some(roles) = self.dynamic_roles(prefer_dark) {
             return ActiveTheme {
                 roles,
-                name,
-                forced_dark,
-                fallback: true,
+                name: format!("{} colors", source.display_name()),
+                forced_dark: None,
+                fallback: false,
             };
         }
         let (roles, name, forced_dark) = self.static_roles(prefer_dark);
@@ -433,8 +450,72 @@ impl ThemeStore {
             roles,
             name,
             forced_dark,
-            fallback: false,
+            fallback: source != DynamicSource::Off,
         }
+    }
+
+    /// The colours of the dynamic source; `None` while it has none.
+    fn dynamic_roles(&self, dark: bool) -> Option<ThemeRoles> {
+        match self.dynamic_source() {
+            DynamicSource::Off => None,
+            DynamicSource::Wallpaper => self.wallpaper.seed().map(|s| s.roles(dark)),
+            DynamicSource::Phone => self.phone.borrow().as_ref().map(|p| p.roles(dark)),
+            DynamicSource::NowPlaying => self.artwork.get().map(|s| s.roles(dark)),
+        }
+    }
+
+    /// Whether the dynamic source provides the colours right now.
+    pub fn is_dynamic_active(&self) -> bool {
+        self.dynamic_roles(true).is_some()
+    }
+
+    /// What drives the colours right now, in one line.
+    pub fn status_line(&self) -> String {
+        status_line(
+            self.dynamic_source(),
+            &self.static_name(),
+            &self.wallpaper.status(),
+            (self.phone_status.get(), self.has_phone_palette(), self.active_epoch.get().is_some()),
+            self.artwork.get().is_some(),
+        )
+    }
+
+    /// The name of the chosen theme, also while it is still loading.
+    pub fn static_name(&self) -> String {
+        match self.static_theme() {
+            StaticTheme::Monet(p) => p.display_name().to_owned(),
+            StaticTheme::Terminal(name) => name,
+            StaticTheme::Custom(path) => match self.catalog().find_user(&path) {
+                Some(t) => t.name.clone(),
+                None => path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            },
+        }
+    }
+
+    // MARK: Pictures
+
+    /// The colour of the picture that plays now, from the artwork store, so that the palette and the picture
+    /// behind the windows change together. In memory only.
+    pub fn set_artwork_seed(self: &Rc<Self>, seed: Option<Seed>) {
+        if self.artwork.replace(seed) != seed {
+            self.apply();
+        }
+    }
+
+    /// Follows the desktop's wallpaper while it is the source.
+    fn watch_wallpaper(self: &Rc<Self>) {
+        let wanted = self.dynamic_source() == DynamicSource::Wallpaper;
+        let weak = Rc::downgrade(self);
+        self.wallpaper.watch(wanted, &self.ctx, move || {
+            if let Some(s) = weak.upgrade() {
+                s.apply();
+            }
+        });
+    }
+
+    /// Reads the wallpaper again, also when the file looks unchanged.
+    pub fn reread_wallpaper(&self) {
+        self.wallpaper.refresh(true);
     }
 
     /// Whether the static theme (when it shows) forces the appearance.
@@ -442,7 +523,7 @@ impl ThemeStore {
         if crate::design::mac::enabled() {
             return None;
         }
-        if self.dynamic_source() == DynamicSource::Phone && self.phone.borrow().is_some() {
+        if self.is_dynamic_active() {
             return None;
         }
         self.static_roles(true).2
@@ -609,6 +690,34 @@ impl ThemeStore {
     }
 }
 
+/// `phone`: what it said about its palette, whether there is one to use, and whether it is connected.
+fn status_line(
+    source: DynamicSource,
+    theme: &str,
+    wallpaper: &WallpaperStatus,
+    (phone, has_palette, connected): (PhoneStatus, bool, bool),
+    has_artwork: bool,
+) -> String {
+    let fallback = format!("Using {theme}");
+    match source {
+        DynamicSource::Off => format!("Dynamic color is off. {fallback}."),
+        DynamicSource::Wallpaper => match wallpaper {
+            WallpaperStatus::Ready(name) => format!("Following your wallpaper ({name})."),
+            WallpaperStatus::Reading => "Reading your wallpaper…".into(),
+            WallpaperStatus::Failed(why) => format!("{why}. {fallback}."),
+            WallpaperStatus::Idle => format!("{fallback}."),
+        },
+        DynamicSource::Phone if has_palette && connected => "Following your phone's Material You colors.".into(),
+        DynamicSource::Phone if has_palette => "Phone offline. Keeping its last colors.".into(),
+        DynamicSource::Phone if phone == PhoneStatus::Unsupported => format!(
+            "Your phone doesn't share Material You colors (needs Android 12+ and an updated Conduit app). {fallback}."
+        ),
+        DynamicSource::Phone => format!("Connect your phone to pick up its Material You colors. {fallback}."),
+        DynamicSource::NowPlaying if has_artwork => "Following the album art of what's playing.".into(),
+        DynamicSource::NowPlaying => format!("Nothing playing with artwork. {fallback}."),
+    }
+}
+
 fn read_phone_tones(ctx: &Ctx) -> Option<PhonePalettes> {
     let settings = ctx.settings.borrow();
     let arr = settings.extra.get(KEY_PHONE_TONES)?.as_array()?;
@@ -665,7 +774,27 @@ mod tests {
         assert_eq!(Appearance::from_id("bogus"), Appearance::System);
         assert_eq!(Appearance::from_id("dark"), Appearance::Dark);
         assert_eq!(DynamicSource::from_id("phone"), DynamicSource::Phone);
-        assert_eq!(DynamicSource::from_id("wallpaper"), DynamicSource::Off);
+        for d in DynamicSource::ALL {
+            assert_eq!(DynamicSource::from_id(d.id()), d);
+        }
+        assert_eq!(DynamicSource::from_id("bogus"), DynamicSource::Off);
+    }
+
+    #[test]
+    fn the_status_line_says_what_shows_now() {
+        use WallpaperStatus as W;
+        let phone = (PhoneStatus::Waiting, false, false);
+        let line = |s, w: &W, p, art| status_line(s, "Sage", w, p, art);
+        assert_eq!(line(DynamicSource::Off, &W::Idle, phone, true), "Dynamic color is off. Using Sage.");
+        assert_eq!(line(DynamicSource::NowPlaying, &W::Idle, phone, true), "Following the album art of what's playing.");
+        assert_eq!(line(DynamicSource::NowPlaying, &W::Idle, phone, false), "Nothing playing with artwork. Using Sage.");
+        assert_eq!(line(DynamicSource::Wallpaper, &W::Ready("Dunes".into()), phone, false), "Following your wallpaper (Dunes).");
+        assert_eq!(line(DynamicSource::Wallpaper, &W::Failed("No"), phone, false), "No. Using Sage.");
+        let with = |status, palette, connected| line(DynamicSource::Phone, &W::Idle, (status, palette, connected), false);
+        assert!(with(PhoneStatus::Available, true, true).starts_with("Following your phone"));
+        assert!(with(PhoneStatus::Waiting, true, false).starts_with("Phone offline"));
+        assert!(with(PhoneStatus::Unsupported, false, true).ends_with("Using Sage."));
+        assert!(with(PhoneStatus::Waiting, false, false).starts_with("Connect your phone"));
     }
 
     #[test]

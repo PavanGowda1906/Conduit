@@ -81,7 +81,7 @@ Columns:
 | Global hot keys (Mirror Mode / PC Mode scopes) | Carbon | partial: `org.freedesktop.portal.GlobalShortcuts` client exists | `shortcuts/portal.rs`, `shortcuts/coordinator.rs` | yes | not yet | No feature calls `ShortcutCoordinator::on_action` yet, so Mirror Mode and PC Mode actions answer "not handled" (this snapshot; the UI workflow owns `shortcuts/`) |
 | Theme: Monet presets, terminal themes, Light / Dark / System | yes | yes | `theme/` | yes (tonal math, contrast) | not yet | |
 | Follow the phone's Material You palette, push palette to the phone ("Match Mac") | yes | yes (`set_mac_theme`) | `theme/store.rs` | yes | not yet | |
-| Dynamic theme from wallpaper or Now Playing | yes | **no** | | | n/a | Linux dynamic sources are only Off and Phone |
+| Dynamic theme from wallpaper or Now Playing | yes | yes | | | n/a | `theme/{wallpaper,seed}.rs`, `design/picture.rs`, `ui/now_playing/store.rs` |
 | Look: Pixel (default) or Liquid Glass with a Clear-to-Tinted slider | yes | yes (desktop blur on Hyprland, a painted backdrop elsewhere) | `design/glass.rs`, `design/css.rs`, `design/widgets/pixel.rs` | yes (contrast solver) | design screenshots only (`design-shots.sh`) | The pages follow the Mac app since 2026-12-25 |
 | Honest capability report (tray, daemon, FUSE, clipboard tool, v4l2loopback, Secret Service, scrcpy, adb) | n/a | yes | `conduit-platform::caps`, `ui/settings.rs` | yes | not yet (VM step 5) | |
 

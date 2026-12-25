@@ -32,10 +32,12 @@
 pub mod color;
 pub mod css;
 pub mod roles;
+pub mod seed;
 pub mod store;
 pub mod studio;
 pub mod terminal;
 pub mod tonal;
+pub mod wallpaper;
 
 pub use store::ThemeStore;
 

@@ -2,9 +2,12 @@
 //! be (the Mac's `Helpers/NowPlayingArt.swift`, tested with the same cases). In memory only.
 
 use crate::design::backdrop::{box_blur, downscale, fit_within, LumaGrid, Pixels};
+use crate::design::picture::Colours;
 use crate::theme::color::linear_to_srgb;
+use crate::theme::seed::Seed;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Longest side of the copy the text's contrast is measured on. In a smaller one thin lettering has already
 /// faded into grey.
@@ -16,11 +19,17 @@ const SHARP: usize = 1200;
 
 #[derive(Clone)]
 pub struct Art {
+    /// Tells one picture from the next.
+    pub id: u64,
     pub sharp: gdk::Texture,
     pub soft: gdk::Texture,
     /// Black opacity that keeps white text readable over this picture.
     pub scrim: f64,
     pub aspect: f64,
+    /// For behind the whole app.
+    pub ambient: Colours,
+    /// The colour the theme follows; `None` when the picture has none.
+    pub seed: Option<Seed>,
 }
 
 impl Art {
@@ -55,7 +64,16 @@ impl Art {
         box_blur(&mut soft, radius, 2);
         // The text lies on the sharp picture in one place and on its soft copy in another.
         let brightest = text_luminance(&detail).max(LumaGrid::from_pixels(&soft).max());
-        Art { sharp, soft: soft.texture(), scrim: scrim(brightest), aspect: px.w as f64 / px.h.max(1) as f64 }
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Art {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            sharp,
+            soft: soft.texture(),
+            scrim: scrim(brightest),
+            aspect: px.w as f64 / px.h.max(1) as f64,
+            ambient: Colours::new(&detail),
+            seed: Seed::from_pixels(&detail),
+        }
     }
 }
 

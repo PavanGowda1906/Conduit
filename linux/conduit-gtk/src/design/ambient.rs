@@ -18,6 +18,8 @@
 //!   region so the faintest ink keeps 4.5:1.
 //! * **Solid**: the plain Lens base colour.
 //!
+//! While the theme follows Now Playing, the playing picture's colours cover all of it ([`super::picture`]).
+//!
 //! It also owns the pointer: one motion controller (capture phase) feeds every glass surface
 //! inside it, and one frame-clock tick callback steps their light springs, stopping as soon as
 //! everything settles (no idle wakeups). With the card fallback ([`material::refraction`] off)
@@ -31,7 +33,7 @@
 use super::backdrop::{self, BackdropKey, Rect};
 use super::glass::GlassLevel;
 use super::material;
-use super::motion;
+use super::{motion, picture};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
@@ -90,6 +92,16 @@ pub fn redraw_everything() {
     notify_watchers();
 }
 
+/// A frame of the drift: it moves about two points a second.
+const DRIFT_STEP: std::time::Duration = std::time::Duration::from_millis(66);
+
+/// Another picture shows, or none: every window draws the change.
+pub(super) fn picture_changed() {
+    for a in ambients() {
+        a.follow_picture();
+    }
+}
+
 /// How the plane is painted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaneMode {
@@ -120,6 +132,8 @@ mod imp {
         pub ticking: Cell<bool>,
         pub last_us: Cell<i64>,
         pub idle: Cell<u32>,
+        pub fading: Cell<bool>,
+        pub drift: Cell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]
@@ -165,6 +179,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.obj().stop_drift();
             if let Some(c) = self.child.take() {
                 c.unparent();
             }
@@ -210,11 +225,18 @@ mod imp {
             if let Some(root) = obj.root() {
                 root.add_css_class(WINDOW_CLASS);
             }
+            obj.follow_picture();
+        }
+
+        fn unmap(&self) {
+            self.obj().stop_drift();
+            self.parent_unmap();
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
             obj.paint_plane(snapshot);
+            obj.paint_picture(snapshot);
             if let Some(c) = self.child.borrow().as_ref() {
                 obj.snapshot_child(c, snapshot);
             }
@@ -303,7 +325,7 @@ impl AmbientLayer {
         let t = material::lens();
         let bounds = graphene::Rect::new(0.0, 0.0, w, h);
         let mode = self.mode();
-        let bd = backdrop::current();
+        let bd = backdrop::wallpaper();
         match mode {
             PlaneMode::Solid => {
                 snap.append_color(&rgba(t.base, 1.0), &bounds);
@@ -318,7 +340,7 @@ impl AmbientLayer {
                 snap.append_color(&rgba(t.base, 1.0), &bounds);
                 let mut max_lum = 0.05;
                 if let Some(bd) = bd.as_ref() {
-                    let c = self.cover();
+                    let c = backdrop::cover_rect(bd.aspect, f64::from(w), f64::from(h));
                     let r = graphene::Rect::new(c.x as f32, c.y as f32, c.w as f32, c.h as f32);
                     snap.append_scaled_texture(&bd.frost, gsk::ScalingFilter::Linear, &r);
                     max_lum = bd.luma.max();
@@ -351,6 +373,69 @@ impl AmbientLayer {
                 gsk::ColorStop::new(1.0, rgba(crate::theme::color::Rgb::BLACK, if t.is_dark { 0.22 } else { 0.04 })),
             ],
         );
+    }
+
+    fn paint_picture(&self, snap: &gtk::Snapshot) {
+        let (w, h) = (self.width() as f32, self.height() as f32);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let shown = picture::is_shown();
+        picture::paint(snap, w, h, self.drifts());
+        let t = material::lens();
+        if shown && t.level == GlassLevel::Glass {
+            // Glass has fainter text than the Pixel look.
+            let lum = if t.is_dark { picture::DARK_CEILING } else { picture::LIGHT_FLOOR };
+            let a = super::tokens::solve_alpha(t.glass_tint, super::tokens::Rgba::TRANSPARENT, lum, 0.0, t.plane_limit());
+            if a > 0.0 {
+                snap.append_color(&rgba(t.glass_tint, a), &graphene::Rect::new(0.0, 0.0, w, h));
+            }
+        }
+    }
+
+    /// Draws a fade to its end, and the drift for as long as a picture shows.
+    fn follow_picture(&self) {
+        let imp = self.imp();
+        if !self.is_mapped() {
+            return;
+        }
+        let (there, fades) = picture::state(glib::monotonic_time());
+        if !there {
+            self.stop_drift();
+        } else if self.drifts() {
+            let running = imp.drift.take();
+            imp.drift.set(running.or_else(|| {
+                let weak = self.downgrade();
+                Some(glib::timeout_add_local(DRIFT_STEP, move || {
+                    if let Some(a) = weak.upgrade().filter(|a| a.drifts()) {
+                        a.queue_draw();
+                    }
+                    glib::ControlFlow::Continue
+                }))
+            }));
+        }
+        if fades && !imp.fading.replace(true) {
+            self.add_tick_callback(|a, _| {
+                a.queue_draw();
+                if picture::state(glib::monotonic_time()).1 {
+                    return glib::ControlFlow::Continue;
+                }
+                a.imp().fading.set(false);
+                a.follow_picture();
+                glib::ControlFlow::Break
+            });
+        }
+    }
+
+    /// Off without animations, and while video needs the frames.
+    fn drifts(&self) -> bool {
+        motion::enabled(self) && !material::is_quiet()
+    }
+
+    fn stop_drift(&self) {
+        if let Some(id) = self.imp().drift.take() {
+            id.remove();
+        }
     }
 
     /// Starts the light tick if anything may move.
