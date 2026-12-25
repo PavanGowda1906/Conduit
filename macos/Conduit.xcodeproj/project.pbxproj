@@ -78,6 +78,7 @@
 		61E74B3809E644A75B37E94C /* SessionSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35FF26CC2AF65C56E596BE90 /* SessionSecretStore.swift */; };
 		63952632181BAC87A721993A /* MotionMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51C892D7052F1EB53E6EA0A5 /* MotionMath.swift */; };
 		642AF785D71FE04EB2A05662 /* DesktopDisplayPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = E197CB8B7566144CB5C194B6 /* DesktopDisplayPlanner.swift */; };
+		6569780FDF99988321D5BC94 /* LaunchSpacing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FDB28CE5C3751721544CD4F /* LaunchSpacing.swift */; };
 		67EFD6A2E0D49ECA37DF72F0 /* FloatingPanelPlacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CFEE16A0B1C0C215F20A81E /* FloatingPanelPlacement.swift */; };
 		68281438919663B256F8B7EC /* PcModeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2D206976672D07F7AD51C19 /* PcModeController.swift */; };
 		68FBF90B334E791E084F8561 /* ProcessRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BAA3060E6EA605C5A87FDB /* ProcessRunner.swift */; };
@@ -265,6 +266,7 @@
 		67F0858D90B6D731BD3697AF /* MountFailure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountFailure.swift; sourceTree = "<group>"; };
 		6BFA51AA287B0DE2E696B398 /* PhoneSoundController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSoundController.swift; sourceTree = "<group>"; };
 		6F91B3105C2571BFB1236DE6 /* AppWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppWindowController.swift; sourceTree = "<group>"; };
+		6FDB28CE5C3751721544CD4F /* LaunchSpacing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchSpacing.swift; sourceTree = "<group>"; };
 		701A668D5F3FC00BCCF89CDC /* PairingSecretPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingSecretPayload.swift; sourceTree = "<group>"; };
 		71C2AD3D35C13FED92C12512 /* PhoneAppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneAppLauncher.swift; sourceTree = "<group>"; };
 		71C373E54AE99A8C23CF8224 /* PhoneScreenPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneScreenPower.swift; sourceTree = "<group>"; };
@@ -452,6 +454,7 @@
 				CD7980C2E7CF1A1C2CAEF148 /* KeyboardShortcuts.swift */,
 				B8DD4A4FCA6D63DCA2021425 /* LanEndpointHelpers.swift */,
 				88325E9D58698B436EDD0DF8 /* LanEndpointHelpers+Upstream.swift */,
+				6FDB28CE5C3751721544CD4F /* LaunchSpacing.swift */,
 				40274B510180F375187437FF /* LifecycleGates.swift */,
 				A9FAF17D508B856D079CFF64 /* LineProcess.swift */,
 				F52E9C5605CF4FC086ECE81D /* LiveTouch.swift */,
@@ -934,6 +937,7 @@
 				11947B512B65C69437BCA8AE /* KeyboardShortcuts.swift in Sources */,
 				1B41189464EF60038432164E /* LanEndpointHelpers+Upstream.swift in Sources */,
 				4BC4F2FAD4568334D2F87B8B /* LanEndpointHelpers.swift in Sources */,
+				6569780FDF99988321D5BC94 /* LaunchSpacing.swift in Sources */,
 				19FAD577D84C73A5CD890FC1 /* LifecycleGates.swift in Sources */,
 				FBE065F1A0E060458639A281 /* LineProcess.swift in Sources */,
 				C7E0C821D6B2016FA901E0AF /* LiveTouch.swift in Sources */,

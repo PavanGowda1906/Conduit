@@ -12,12 +12,15 @@ public struct PhoneSound: Sendable {
         public var isStreaming: Bool
         /// A phone window was opened with its own sound, which has it on the Mac anyway.
         public var isCarried: Bool
+        /// A phone window is open that leaves its sound to the stream.
+        public var isWanted: Bool
         /// adb reaches the phone.
         public var isReachable: Bool
 
-        public init(isStreaming: Bool, isCarried: Bool, isReachable: Bool) {
+        public init(isStreaming: Bool, isCarried: Bool, isWanted: Bool, isReachable: Bool) {
             self.isStreaming = isStreaming
             self.isCarried = isCarried
+            self.isWanted = isWanted
             self.isReachable = isReachable
         }
     }
@@ -30,6 +33,8 @@ public struct PhoneSound: Sendable {
     private static let longestAbsence: TimeInterval = 120
 
     private var choice = Output.phone
+    /// The phone was chosen beside open windows: holds until they are closed.
+    private var isDeclined = false
     private var endsInARow = 0
     private var notBefore = Date.distantPast
     private var goneSince: Date?
@@ -39,12 +44,21 @@ public struct PhoneSound: Sendable {
     public mutating func choose(_ output: Output) {
         self = PhoneSound()
         choice = output
+        isDeclined = output == .phone
     }
 
-    public func output(isCarried: Bool) -> Output { isCarried ? .mac : choice }
+    public func output(_ now: Now) -> Output {
+        now.isCarried || hasItsOwnStream(now) ? .mac : .phone
+    }
+
+    /// The Mac plays the sound with the stream, or will once no window carries it.
+    public func hasItsOwnStream(_ now: Now) -> Bool {
+        choice == .mac || (now.isWanted && !isDeclined)
+    }
 
     public mutating func step(_ now: Now, at date: Date) -> Step {
-        guard choice == .mac, !now.isCarried else { return now.isStreaming ? .stop : .none }
+        if !now.isWanted { isDeclined = false }
+        guard output(now) == .mac, !now.isCarried else { return now.isStreaming ? .stop : .none }
         if now.isStreaming {
             goneSince = nil
             return .none

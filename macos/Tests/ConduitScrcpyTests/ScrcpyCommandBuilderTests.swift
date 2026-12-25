@@ -483,15 +483,15 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         ])
     }
 
-    /// A preset the user chose keeps its codec on Wi-Fi, but its bit rate and size are capped (A3).
+    /// A preset the user chose stays as it is on Wi-Fi, up to the Mirror's bit rate cap (A3).
     func testBridgeKeepsAChosenPresetWithinTheCaps() throws {
         let sharp = try bridged(.screen(.preset(.sharp)))
         XCTAssertTrue(sharp.contains("--video-codec=h265"))
-        XCTAssertEqual(sharp.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
-        XCTAssertEqual(sharp.filter { $0.hasPrefix("--max-size") }, ["--max-size=1600"])
+        XCTAssertEqual(sharp.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=16000000"])
+        XCTAssertFalse(sharp.contains { $0.hasPrefix("--max-size") })
         var custom = ScrcpyScreenOptions.preset(.balanced)
-        custom.bitRate = 12_000_000
-        XCTAssertEqual(try bridged(.screen(custom)).filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        custom.bitRate = 40_000_000
+        XCTAssertEqual(try bridged(.screen(custom)).filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=16000000"])
         let low = try bridged(.screen(.preset(.lowLatency)))
         XCTAssertTrue(low.contains("--video-bit-rate=4000000"))
         XCTAssertTrue(low.contains("--max-size=1280"))
@@ -534,14 +534,14 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: nil, isBridgeSerial: isBridge), .usb)
     }
 
-    /// Bridge Mirror: 8 Mbit/s and 1600 px caps, a 50 ms buffer; native resolution becomes 1600.
-    func testBridgeMirrorIsCappedInSizeAndBitRate() throws {
+    /// Bridge Mirror: 16 Mbit/s at most, a 50 ms buffer, the phone's own resolution.
+    func testBridgeMirrorIsCappedInBitRate() throws {
         var o = ScrcpyScreenOptions.preset(.sharp)
         o.maxSize = nil
         o.bitRate = nil
         let a = try ScrcpyCommandBuilder.arguments(for: tuned(.screen(o), route: .bridge))
-        XCTAssertEqual(a.filter { $0.hasPrefix("--max-size") }, ["--max-size=1600"])
-        XCTAssertEqual(a.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        XCTAssertFalse(a.contains { $0.hasPrefix("--max-size") })
+        XCTAssertEqual(a.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=16000000"])
         XCTAssertEqual(a.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=50"])
     }
 

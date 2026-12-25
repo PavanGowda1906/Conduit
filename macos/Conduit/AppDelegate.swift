@@ -353,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.phoneActions.mirrorSessionChanged(running: self.scrcpy.isRunning(.screen))
             self.storeDidChange()
         }
-        scrcpy.soundHasItsOwnStream = { [weak self] in self?.phoneSound.isMacChosen ?? false }
+        scrcpy.soundHasItsOwnStream = { [weak self] in self?.phoneSound.hasItsOwnStream ?? false }
         phoneSound.isReachable = { [weak self] in self?.environment.streamRoute.isScrcpy ?? false }
         phoneSound.onProblem = { [weak self] in self?.storeDidChange() }
         scrcpy.onPanelReport = { [weak self] key, on in

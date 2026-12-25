@@ -191,6 +191,8 @@ final class ScrcpySessionManager {
         /// Runs over the encrypted Wi-Fi ADB bridge (not USB).
         var overBridge = false
         var forwardsPhoneSound = false
+        /// Opened without the phone's sound, which has a stream of its own.
+        var leavesSoundToStream = false
     }
 
     /// How a session stopped by `stopAndWait` ended.
@@ -212,6 +214,10 @@ final class ScrcpySessionManager {
     private var launching: [ScrcpySessionKey: Bool] = [:]
     private var launchingOverBridge: Set<ScrcpySessionKey> = []
     private var launchingWithSound: Set<ScrcpySessionKey> = []
+    private var launchingBesideStream: Set<ScrcpySessionKey> = []
+    /// Starts less than a second apart failed 3 times in 6, one or both of them; none did with 2 s between.
+    /// Likely because each copies its server to the same file on the phone, which is removed up to 1.4 s later.
+    private var spacing = LaunchSpacing(gap: 2)
     /// The phone's sound has, or is about to get, a stream of its own: windows then open without it.
     var soundHasItsOwnStream: () -> Bool = { false }
     /// Called once per launch when scrcpy reports its virtual display (`--new-display` sessions).
@@ -300,6 +306,12 @@ final class ScrcpySessionManager {
             || sessions.contains { $0.key != .sound && $0.value.forwardsPhoneSound && !$0.value.stopping }
     }
 
+    /// An open phone window (or one that is opening) leaves the phone's sound to a stream of its own.
+    var isPhoneSoundWanted: Bool {
+        launchingBesideStream.contains { launching[$0] == false }
+            || sessions.values.contains { $0.leavesSoundToStream && !$0.stopping }
+    }
+
     /// Process id of a running session; `nil` while it is launching, stopping or gone.
     func pid(for key: ScrcpySessionKey) -> pid_t? {
         guard launching[key] == nil, let s = sessions[key], !s.stopping, s.process.process.isRunning else { return nil }
@@ -376,13 +388,17 @@ final class ScrcpySessionManager {
         // Target the Conduit phone explicitly; with another adb device attached scrcpy would
         // otherwise refuse to start ("multiple ADB devices"). USB first, then the Wi-Fi bridge.
         if config.serial == nil { config.serial = AdbTarget.shared.streamingSerial }
-        // Over the encrypted bridge: jitter buffer, HID keyboard, 8 Mbit/s cap on every stream and
-        // a 1600 px Mirror (ScrcpyRouteTuning, A3). USB is left exactly as configured.
+        // Over the encrypted bridge: jitter buffer, HID keyboard and a bit rate cap on every stream
+        // (ScrcpyRouteTuning, A3). USB is left exactly as configured.
         config = ScrcpyRouteTuning.apply(
             config, route: ScrcpyRouteTuning.route(forSerial: config.serial, isBridgeSerial: WirelessScrcpy.isBridgeSerial))
         guard sessions[key] == nil, launching[key] == nil else { throw LaunchError.alreadyRunning }
-        // Every stream plays all of the phone's sound: a second one would be heard as an echo.
-        if key != .sound, soundHasItsOwnStream() { config = config.withoutPhoneSound() }
+        let overBridge = config.serial.map(WirelessScrcpy.isBridgeSerial) ?? false
+        // Every stream plays all of the phone's sound: a second one would be heard as an echo. Over the
+        // bridge the sound always has its own: beside the picture in one connection it stutters more.
+        let hadSound = config.forwardsPhoneSound
+        if key != .sound, overBridge || soundHasItsOwnStream() { config = config.withoutPhoneSound() }
+        let leavesSoundToStream = hadSound && !config.forwardsPhoneSound
         let args: [String]
         do {
             args = try ScrcpyCommandBuilder.arguments(for: config)
@@ -393,11 +409,24 @@ final class ScrcpySessionManager {
         launching[key] = false
         if config.forwardsPhoneSound { launchingWithSound.insert(key) }
         defer { launchingWithSound.remove(key) }
-        let overBridge = config.serial.map(WirelessScrcpy.isBridgeSerial) ?? false
+        if leavesSoundToStream { launchingBesideStream.insert(key) }
+        defer { launchingBesideStream.remove(key) }
         if overBridge { launchingOverBridge.insert(key) }
         defer { launchingOverBridge.remove(key) }
         if let onDisplay { displayHandlers[key] = onDisplay } else { displayHandlers[key] = nil }
+        let asked = ProcessInfo.processInfo.systemUptime
+        let turn = asked + spacing.wait(at: asked)
         onChange?()
+        while ProcessInfo.processInfo.systemUptime < turn, launching[key] == false {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        // Stopped before it began.
+        if launching[key] == true {
+            launching[key] = nil
+            displayHandlers[key] = nil
+            onChange?()
+            return
+        }
         let env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
         let proc: ScrcpyProcess
         do {
@@ -427,7 +456,7 @@ final class ScrcpySessionManager {
         let cancelled = launching.removeValue(forKey: key) ?? false
         let recording = config.recordPath != nil
         sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge,
-                                forwardsPhoneSound: config.forwardsPhoneSound)
+                                forwardsPhoneSound: config.forwardsPhoneSound, leavesSoundToStream: leavesSoundToStream)
         // F-56: scrcpy may have exited before this registration; its exit callback then found no
         // session and did nothing, which left a zombie entry. Settle it now.
         if proc.exit.exitStatus != nil {

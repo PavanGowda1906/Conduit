@@ -108,6 +108,7 @@ public struct ScrcpyScreenOptions: Equatable, Sendable {
             o.bitRate = 4_000_000
             o.codec = .h264
         case .wifi:
+            // A heavier picture costs the sound its gain: 16 Mbit/s at full size lost four times as much.
             o.maxSize = 1600
             o.maxFPS = 60
             o.bitRate = 6_000_000
@@ -437,9 +438,8 @@ public struct ScrcpyWifiTuning: Equatable, Sendable {
 ///
 /// - USB: nothing changes; the flags stay byte-identical.
 /// - Encrypted Wi-Fi bridge, every stream (Mirror, PC Mode, Camera, App Windows): at most
-///   8 Mbit/s and at least a 50 ms video buffer, plus the HID keyboard.
-/// - Mirror only: at most 1600 px on the long side (untouched Balanced also takes the gentler Wi-Fi
-///   preset). PC Mode keeps its virtual display geometry and Camera (Recording) its resolution.
+///   8 Mbit/s (Mirror: 16) and at least a 50 ms video buffer, plus the HID keyboard.
+/// - Mirror: untouched Balanced takes the gentler Wi-Fi preset; a picture the user chose keeps its size.
 public enum ScrcpyRouteTuning {
     public enum Route: Equatable, Sendable {
         case usb
@@ -448,13 +448,13 @@ public enum ScrcpyRouteTuning {
 
     /// Bit rate cap on the encrypted Wi-Fi bridge.
     public static let bridgeMaxBitRate = 8_000_000
+    /// The Mirror's own cap, for a picture the user chose (Sharp).
+    public static let mirrorBridgeMaxBitRate = 16_000_000
     /// Smallest `--video-buffer` on the bridge.
     public static let bridgeMinVideoBufferMs = 50
     /// `--audio-buffer` on the bridge. While the phone starts or switches apps its sound arrives late in
     /// bursts, and 80 ms ran dry. 200 ms leaves a little less silence, but trails the picture more.
     public static let bridgeAudioBufferMs = 150
-    /// Longest side of a Mirror picture on the bridge.
-    public static let mirrorBridgeMaxSize = 1600
 
     public static func route(forSerial serial: String?, isBridgeSerial: (String) -> Bool) -> Route {
         guard let serial, isBridgeSerial(serial) else { return .usb }
@@ -471,8 +471,7 @@ public enum ScrcpyRouteTuning {
         switch c.mode {
         case .screen(var o):
             if o.isUntouchedBalanced { o = o.applying(.wifi) }
-            o.bitRate = capped(o.bitRate)
-            o.maxSize = min(o.maxSize ?? mirrorBridgeMaxSize, mirrorBridgeMaxSize)
+            o.bitRate = min(o.bitRate ?? mirrorBridgeMaxBitRate, mirrorBridgeMaxBitRate)
             c.mode = .screen(o)
         case .desktop(var o):
             // Bit rate only: the virtual display's size and density are PC Mode's layout.
@@ -551,9 +550,8 @@ public struct ScrcpyConfig: Equatable, Sendable {
         return c
     }
 
-    /// Bridge tuning (`ScrcpyRouteTuning`, HANDOFF A3): the jitter buffer and HID keyboard, at most
-    /// 8 Mbit/s on every stream, and a Mirror picture of at most 1600 px (untouched Balanced takes
-    /// the gentler Wi-Fi preset). PC Mode geometry and Camera resolution are never changed.
+    /// Bridge tuning (`ScrcpyRouteTuning`, HANDOFF A3): the jitter buffer, the HID keyboard and the
+    /// bit rate caps. Resolutions and PC Mode geometry are never changed.
     public func tunedForBridge() -> ScrcpyConfig {
         ScrcpyRouteTuning.apply(self, route: .bridge)
     }

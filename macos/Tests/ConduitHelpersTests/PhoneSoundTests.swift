@@ -5,8 +5,8 @@ import Testing
 @Suite struct PhoneSoundTests {
     private let start = Date(timeIntervalSince1970: 1_000_000)
 
-    private func now(streaming: Bool = false, carried: Bool = false, reachable: Bool = true) -> PhoneSound.Now {
-        PhoneSound.Now(isStreaming: streaming, isCarried: carried, isReachable: reachable)
+    private func now(streaming: Bool = false, carried: Bool = false, wanted: Bool = false, reachable: Bool = true) -> PhoneSound.Now {
+        PhoneSound.Now(isStreaming: streaming, isCarried: carried, isWanted: wanted, isReachable: reachable)
     }
 
     private func onMac() -> PhoneSound {
@@ -17,10 +17,10 @@ import Testing
 
     @Test func staysOnThePhoneUntilTheMacIsChosen() {
         var s = PhoneSound()
-        #expect(s.output(isCarried: false) == .phone)
+        #expect(s.output(now()) == .phone)
         #expect(s.step(now(), at: start) == .none)
         s.choose(.mac)
-        #expect(s.output(isCarried: false) == .mac)
+        #expect(s.output(now()) == .mac)
         #expect(s.step(now(), at: start) == .start)
         #expect(s.step(now(streaming: true), at: start) == .none)
         s.choose(.phone)
@@ -31,13 +31,58 @@ import Testing
     // A mirror that was opened with its own sound: never two streams, or everything is heard twice.
     @Test func aWindowWithItsOwnSoundIsNotDoubled() {
         var s = PhoneSound()
-        #expect(s.output(isCarried: true) == .mac)
+        #expect(s.output(now(carried: true)) == .mac)
         #expect(s.step(now(carried: true), at: start) == .none)
         s.choose(.mac)
         #expect(s.step(now(carried: true), at: start) == .none)
         #expect(s.step(now(streaming: true, carried: true), at: start) == .stop)
         // The window closed.
         #expect(s.step(now(), at: start) == .start)
+    }
+
+    // Over Wi-Fi a window opens without sound, and the stream plays it for as long as the window is open.
+    @Test func aWindowThatNeedsTheStreamHasItUntilItCloses() {
+        var s = PhoneSound()
+        #expect(s.output(now(wanted: true)) == .mac)
+        #expect(s.step(now(wanted: true), at: start) == .start)
+        #expect(s.step(now(streaming: true, wanted: true), at: start) == .none)
+        #expect(s.step(now(streaming: true), at: start + 60) == .stop)
+        #expect(s.output(now()) == .phone)
+    }
+
+    @Test func thePhoneCanBeChosenBesideAnOpenWindow() {
+        var s = PhoneSound()
+        s.choose(.phone)
+        #expect(s.output(now(wanted: true)) == .phone)
+        #expect(s.step(now(streaming: true, wanted: true), at: start) == .stop)
+        #expect(s.step(now(wanted: true), at: start + 1) == .none)
+        s.choose(.mac)
+        #expect(s.step(now(wanted: true), at: start + 2) == .start)
+        // Only for the windows open now: the next one brings its sound again.
+        s.choose(.phone)
+        #expect(s.step(now(), at: start + 3) == .none)
+        #expect(s.step(now(wanted: true), at: start + 4) == .start)
+    }
+
+    // A recording plays its own sound; one more window beside it must not.
+    @Test func aRecordingBesideTheStreamDoesNotOpenTheNextWindowWithSound() {
+        #expect(onMac().hasItsOwnStream(now(carried: true)))
+        #expect(PhoneSound().hasItsOwnStream(now(carried: true, wanted: true)))
+        #expect(!PhoneSound().hasItsOwnStream(now(carried: true)))
+        #expect(!PhoneSound().hasItsOwnStream(now()))
+    }
+
+    @Test func theMacStaysChosenWhenTheWindowCloses() {
+        var s = onMac()
+        #expect(s.step(now(streaming: true, wanted: true), at: start) == .none)
+        #expect(s.step(now(streaming: true), at: start + 1) == .none)
+    }
+
+    @Test func aStreamThatKeepsFailingBesideAWindowLeavesTheSoundOnThePhone() {
+        var s = PhoneSound()
+        for i in 0..<4 { _ = s.ended(after: 0, at: start + Double(i)) }
+        #expect(s.output(now(wanted: true)) == .phone)
+        #expect(s.step(now(wanted: true), at: start + 60) == .none)
     }
 
     @Test func aStreamThatEndsIsTriedAgainAFewTimes() {
@@ -48,7 +93,7 @@ import Testing
         #expect(s.ended(after: 0.5, at: start + 2) == 3)
         #expect(s.ended(after: 0.5, at: start + 6) == 6)
         #expect(s.ended(after: 0.5, at: start + 13) == nil)
-        #expect(s.output(isCarried: false) == .phone)
+        #expect(s.output(now()) == .phone)
         #expect(s.step(now(), at: start + 60) == .none)
     }
 
@@ -76,7 +121,17 @@ import Testing
 
         #expect(s.step(now(reachable: false), at: start + 200) == .none)
         #expect(s.step(now(), at: start + 200 + 121) == .none)
-        #expect(s.output(isCarried: false) == .phone)
+        #expect(s.output(now()) == .phone)
+    }
+}
+
+@Suite struct LaunchSpacingTests {
+    @Test func startsKeepTheirDistance() {
+        var spacing = LaunchSpacing(gap: 2)
+        #expect(spacing.wait(at: 100) == 0)
+        #expect(spacing.wait(at: 100.5) == 1.5)
+        #expect(spacing.wait(at: 100.5) == 3.5)
+        #expect(spacing.wait(at: 110) == 0)
     }
 }
 

@@ -3,8 +3,8 @@ import ConduitScrcpy
 import CoreAudio
 import Foundation
 
-/// Plays the phone's sound on this Mac without a phone window: a scrcpy session with nothing but
-/// uncompressed sound, which silences the phone's own speaker while it runs.
+/// Plays the phone's sound on this Mac: a scrcpy session with nothing but uncompressed sound, which
+/// silences the phone's own speaker while it runs. Chosen on Home, or for a phone window over Wi-Fi.
 @MainActor
 final class PhoneSoundController: ObservableObject {
     @Published private(set) var output = PhoneSound.Output.phone
@@ -18,7 +18,13 @@ final class PhoneSoundController: ObservableObject {
     var isReachable: () -> Bool = { false }
     var onProblem: (() -> Void)?
 
-    var isMacChosen: Bool { sound.output(isCarried: false) == .mac }
+    var hasItsOwnStream: Bool { sound.hasItsOwnStream(now) }
+
+    private var now: PhoneSound.Now {
+        PhoneSound.Now(isStreaming: isStarting || scrcpy.isRunning(.sound), isCarried: scrcpy.isPhoneSoundCarried,
+                       isWanted: scrcpy.isPhoneSoundWanted,
+                       isReachable: isReachable() && AdbTarget.shared.streamingSerial != nil)
+    }
 
     private let scrcpy: ScrcpySessionManager
     private var sound = PhoneSound()
@@ -40,14 +46,13 @@ final class PhoneSoundController: ObservableObject {
 
     /// After every change that may matter: sessions, the connection, the choice.
     func update() {
-        let now = PhoneSound.Now(isStreaming: isStarting || scrcpy.isRunning(.sound), isCarried: scrcpy.isPhoneSoundCarried,
-                                 isReachable: isReachable() && AdbTarget.shared.streamingSerial != nil)
+        let now = now
         switch sound.step(now, at: Date()) {
         case .none: break
         case .start: start()
         case .stop: scrcpy.stop(.sound)
         }
-        let output = sound.output(isCarried: now.isCarried)
+        let output = sound.output(now)
         if self.output != output { self.output = output }
         if isCarried != now.isCarried { isCarried = now.isCarried }
         if isAvailable != now.isReachable { isAvailable = now.isReachable }

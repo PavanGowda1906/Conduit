@@ -297,8 +297,25 @@ Repeat, Radio), each with a name and an icon; `getRatingType()` 0, so Like is an
   silence put in over about 20 s: 80 ms of buffer 806, 934, 960 and 2459 ms; 150 ms 128, 376, 379 and 383 ms; 200 ms 104, 188 and 298 ms.
   Now 150 ms for every window over Wi-Fi: the sound trails the mirror's picture by about 100 ms, where 200 ms would make it 150. The link
   was fine meanwhile (ping 5 to 8 ms on average), and neither a 2 Mbit/s picture nor a higher priority for scrcpy's server or for the
-  companion's bridge threads showed a gain; adbd's priority cannot be raised from the shell. Open: a second App Window plays the
-  phone's sound twice.
+  companion's bridge threads showed a gain; adbd's priority cannot be raised from the shell.
+- **The sound has a stream of its own over Wi-Fi** (asked for on 2026-12-25). Every window opens there with `--no-audio` and `.sound` runs
+  beside it, so two windows no longer play it twice (on USB they still do) and the phone can be chosen beside an open window. Silence and
+  skipped sound together, in ms per second while switching apps without a pause (its own stream: uncompressed, 200 ms of buffer; in the
+  mirror's connection: Opus, 150 ms):
+  | | runs | mean |
+  |---|---|---|
+  | in the mirror's connection, 6 Mbit/s, 1600 px | 26 31 23 36 11 41 | 28 |
+  | in the mirror's connection, 16 Mbit/s, native | 66 33 | 49 |
+  | own stream, 6 Mbit/s, 1600 px | 5 6 14 | 8 |
+  | own stream, 16 Mbit/s, native | 3 39 58 26 | 31 |
+  | own stream, Sharp (h265, 16 Mbit/s, native) | 21 | |
+
+  So the picture stays at 6 Mbit/s and 1600 px, where the sound gains most. Sharp, for those who pick it, is no longer cut to 8 Mbit/s and
+  1600 px over Wi-Fi (one run). The link itself carried 86 to 103 Mbit/s.
+
+  The sound trails the mirror's picture by about 150 ms (200 ms of buffer against 50; calculated, not measured). Seen in the app: the sound
+  follows the window after 2 s, goes back to the phone when the window closes or the phone is chosen, and a killed stream is back after
+  about 2 s. Not tried: PC Mode, App Windows and a recording Mirror over Wi-Fi; calm use; another router or the phone's hotspot.
 - **Privacy.** Labels, titles and pictures stay in memory; `Debug` / `toString` stay redacted; nothing is logged.
 - Checked before the phone app is installed: golden bytes shared by Rust and Kotlin (made by hand, by neither encoder); the feed against
   a phone with and without `player.*`; the clock, the time text, the take-back rules and the button places in Swift; real clicks and
