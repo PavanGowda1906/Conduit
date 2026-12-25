@@ -7,7 +7,8 @@ struct SettingsView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
     @AppStorage(DefaultsKey.homePlayerStyle.rawValue) private var savedPlayerStyle: String?
-    @State private var confirmingUnpair = false
+    /// The phone in use when the question was asked.
+    @State private var unpairingInUse: String?
     @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
     @State private var searchQuery = ""
     /// The row the search jumped to, marked for a moment.
@@ -230,7 +231,7 @@ struct SettingsView: View {
                         Spacer()
                         if pairing.isPaired {
                             PixelPillButton("Unpair", icon: "link_off", role: .destructive, height: 38) {
-                                confirmingUnpair = true
+                                unpairingInUse = pairing.pairedPeerId
                             }
                             .disabled(pairing.isPairing || pairing.isSwitching)
                         }
@@ -245,10 +246,12 @@ struct SettingsView: View {
                     .padding(.horizontal, 4)
             }
         }
-        .alert("Unpair \(pairing.pairedDeviceName ?? "phone")?", isPresented: $confirmingUnpair) {
-            Button("Unpair", role: .destructive) { pairing.unpair() }
+        .alert("Unpair \(unpairingInUse.map { pairing.name(of: $0) } ?? "phone")?",
+               isPresented: Binding(get: { unpairingInUse != nil }, set: { if !$0 { unpairingInUse = nil } }),
+               presenting: unpairingInUse) { peerId in
+            Button("Unpair", role: .destructive) { pairing.unpair(peerId) }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("Removes this phone's session key from Keychain and disconnects it. Other paired phones stay paired.")
         }
         .alert("Unpair \(unpairing.map { pairing.name(of: $0.peerId) } ?? "phone")?",

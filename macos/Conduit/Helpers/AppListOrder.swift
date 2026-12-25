@@ -148,6 +148,12 @@ public struct PackagesByPhone: Equatable, Sendable {
         return PackagesByPhone(next)
     }
 
+    /// `old` turned out to be the phone now known as `new`: its list goes with it, unless there is one already.
+    public func moving(_ old: String, to new: String) -> PackagesByPhone {
+        guard let list = phones[old] else { return self }
+        return setting([], for: old).setting(phones[new] ?? list, for: new)
+    }
+
     /// Forgets phones that are no longer paired.
     public func keeping(_ paired: [String]) -> PackagesByPhone {
         PackagesByPhone(phones.filter { paired.contains($0.key) })

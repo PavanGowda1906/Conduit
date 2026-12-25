@@ -226,7 +226,75 @@ private func write(_ text: String, to url: URL) throws {
         let tree = PhoneFileCopier.walk(root, remote: "/Download/x")
         #expect(tree.folders == ["/Download/x", "/Download/x/sub", "/Download/x/sub/deep"])
         #expect(tree.files.map(\.remote).sorted() == ["/Download/x/a.txt", "/Download/x/sub/deep/b.txt"])
-        #expect(!tree.isCut)
+        #expect(tree.gap == PhoneFileCopier.linksLeft)
+        let closed = root.appendingPathComponent("sub/deep")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: closed.path) }
+        #expect(PhoneFileCopier.walk(root, remote: "/Download/x").gap == PhoneFileCopier.unread)
+    }
+
+    @Test func twoOfOneNameInOneBatchBothArrive() async throws {
+        for on in UploadConflict.allCases {
+            let phone = FakePhone(["/Download/other.txt": "x"])
+            let local = try scratch()
+            defer { try? FileManager.default.removeItem(at: local) }
+            for dir in ["a", "b"] { try write(dir, to: local.appendingPathComponent("\(dir)/photo.jpg")) }
+            let sources = PhoneFileCopier.sources(["a/photo.jpg", "b/photo.jpg"].map(local.appendingPathComponent))
+            let taken = try await PhoneFileCopier.names(in: "/Download", of: phone)
+            let o = await PhoneFileCopier.upload(sources, into: "/Download", of: phone, taken: taken, onConflict: on, progress: BatchProgress())
+            #expect(o?.done == 2 && o?.skipped == 0)
+            #expect(phone.text("/Download/photo.jpg") == "a")
+            #expect(phone.text("/Download/photo (2).jpg") == "b")
+        }
+    }
+
+    @Test func aFolderThatCouldNotBeReadIsNamed() async throws {
+        let phone = FakePhone()
+        let local = try scratch()
+        try write("x", to: local.appendingPathComponent("trip/a.txt"))
+        let closed = local.appendingPathComponent("trip/closed")
+        try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: closed.path)
+            try? FileManager.default.removeItem(at: local)
+        }
+        let o = await PhoneFileCopier.upload(PhoneFileCopier.sources([local.appendingPathComponent("trip")]), into: "/", of: phone, taken: [],
+                                             onConflict: .skip, progress: BatchProgress())
+        #expect(o?.text("uploaded") == "1 file uploaded. A folder in it can't be read on this Mac")
+    }
+
+    @Test func aDropNeverReplacesWhatIsThere() async throws {
+        let phone = FakePhone(["/a/photo.jpg": "one", "/b/photo.jpg": "two"])
+        let down = try scratch()
+        defer { try? FileManager.default.removeItem(at: down) }
+        let url = down.appendingPathComponent("photo.jpg")
+        for path in ["/a/photo.jpg", "/b/photo.jpg"] {
+            let o = await PhoneFileCopier.copy(phone.item(path), to: url, replacing: false, from: phone, progress: BatchProgress())
+            #expect(o?.done == 1)
+        }
+        #expect(try String(contentsOf: url, encoding: .utf8) == "one")
+        #expect(try String(contentsOf: down.appendingPathComponent("photo (2).jpg"), encoding: .utf8) == "two")
+        // The save panel asked.
+        _ = await PhoneFileCopier.copy(phone.item("/b/photo.jpg"), to: url, replacing: true, from: phone, progress: BatchProgress())
+        #expect(try String(contentsOf: url, encoding: .utf8) == "two")
+    }
+
+    @Test func aCancelledFolderLeavesNoEmptyFolders() async throws {
+        let phone = FakePhone(["/trip/a/b/c.txt": "x", "/trip/d/e.txt": "y"])
+        let down = try scratch()
+        defer { try? FileManager.default.removeItem(at: down) }
+        // Cancelled inside the first file, which then does not arrive.
+        phone.onCopy = { [unowned phone] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            phone.isOffline = true
+        }
+        let items = [phone.item("/trip")]
+        let result = await Task {
+            await PhoneFileCopier.download(items, into: down, from: phone, destinations: Destinations(), progress: BatchProgress())
+        }.value
+        #expect(result == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: down.path).isEmpty)
     }
 
     @Test func movesSkipTakenNamesAndRoots() async {

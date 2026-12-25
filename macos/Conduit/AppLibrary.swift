@@ -56,6 +56,17 @@ final class AppLibrary {
         changed()
     }
 
+    /// `old` was paired again and is `new` now: it keeps its lists.
+    func phoneMoved(_ old: String, to new: String) {
+        save(pinnedByPhone.moving(old, to: new), as: .appsPinned, to: \.pinnedByPhone)
+        save(recentByPhone.moving(old, to: new), as: .appsRecent, to: \.recentByPhone)
+        guard peer == old || peer == new else { return }
+        peer = new
+        pinned = pinnedByPhone.packages(for: new)
+        recents = recentByPhone.packages(for: new)
+        changed()
+    }
+
     func setSort(_ next: AppSort) {
         guard next != sort else { return }
         sort = next

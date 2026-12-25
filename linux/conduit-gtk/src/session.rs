@@ -1653,11 +1653,14 @@ fn offer(d: &StateData) -> Option<&PhoneInfo> {
     if !away || (d.client_alive && d.session.state == ConnState::Disconnected) {
         return None;
     }
+    // Only the ways the connection mode allows.
+    let cable = |p: &PhoneInfo| p.on_cable && d.transport_mode != TransportMode::WifiOnly;
+    let wifi = |p: &PhoneInfo| p.nearby && d.transport_mode != TransportMode::UsbOnly;
     // A phone that is still here is about to reconnect, or says why it does not.
-    if d.active_phone().is_some_and(|p| p.nearby) {
+    if d.active_phone().is_some_and(|p| cable(p) || wifi(p)) {
         return None;
     }
-    d.other_phones().find(|p| p.on_cable).or_else(|| d.other_phones().find(|p| p.nearby))
+    d.other_phones().find(|p| cable(p)).or_else(|| d.other_phones().find(|p| wifi(p)))
 }
 
 /// Offers another paired phone when the active one stays away, or switches to it by itself when
@@ -2100,7 +2103,15 @@ mod tests {
         assert_eq!(offered(&d).as_deref(), Some("c"), "the cable first");
         d.phones[0].nearby = true;
         assert_eq!(offered(&d), None, "it is about to reconnect");
+        d.transport_mode = TransportMode::UsbOnly;
+        assert_eq!(offered(&d).as_deref(), Some("c"), "not by cable, and nothing else is allowed");
+        d.phones[2].on_cable = false;
+        assert_eq!(offered(&d), None, "b is only on the Wi-Fi");
+        d.phones[2].on_cable = true;
         d.phones[0].nearby = false;
+        d.transport_mode = TransportMode::WifiOnly;
+        assert_eq!(offered(&d).as_deref(), Some("b"), "c is only on the cable");
+        d.transport_mode = TransportMode::Auto;
         d.session.state = ConnState::Disconnected;
         assert_eq!(offered(&d), None, "the user disconnected");
         d.session.state = ConnState::Active;

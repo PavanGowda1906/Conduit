@@ -131,7 +131,8 @@ final class FileJobs: ObservableObject {
     func save(_ item: FileItem, to url: URL) {
         guard let link else { return }
         start(toPhone: false, title: item.name) { [weak self] progress in
-            let outcome = await PhoneFileCopier.copy(item, to: url, from: link, progress: progress, onSaved: HandoffController.markDownloaded)
+            let outcome = await PhoneFileCopier.copy(item, to: url, replacing: true, from: link, progress: progress,
+                                                     onSaved: HandoffController.markDownloaded)
             if let outcome, outcome.failed > 0 { self?.show(Note(text: outcome.text("downloaded"), isError: true)) }
         }
     }
@@ -201,7 +202,8 @@ final class FileJobs: ObservableObject {
             while !drag.waiting.isEmpty {
                 let (item, url, done) = drag.waiting.removeFirst()
                 let outcome = Task.isCancelled ? nil
-                    : await PhoneFileCopier.copy(item, to: url, from: link, progress: progress, onSaved: HandoffController.markDownloaded)
+                    : await PhoneFileCopier.copy(item, to: url, replacing: false, from: link, progress: progress,
+                                                 onSaved: HandoffController.markDownloaded)
                 if let outcome, outcome.failed == 0 {
                     done(nil)
                 } else {
@@ -354,7 +356,13 @@ final class FileJobs: ObservableObject {
         alert.addButton(withTitle: "Skip")
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         let answer: NSApplication.ModalResponse
-        if let window = NSApp.mainWindow ?? NSApp.keyWindow {
+        // A drop from Finder leaves Finder in front, and Conduit without a main window.
+        let window = NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeMain && !$0.isSheet }
+        if let window {
+            if !NSApp.isActive {
+                if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+                window.makeKeyAndOrderFront(nil)
+            }
             answer = await withTaskCancellationHandler {
                 await alert.beginSheetModal(for: window)
             } onCancel: {
@@ -362,13 +370,24 @@ final class FileJobs: ObservableObject {
                 Task { @MainActor in window.endSheet(alert.window, returnCode: .cancel) }
             }
         } else {
-            answer = alert.runModal()
+            answer = await alert.runBesideTheRest()
         }
         switch answer {
         case .alertFirstButtonReturn: return .keepBoth
         case .alertSecondButtonReturn: return .replace
         case .alertThirdButtonReturn: return .skip
         default: return nil
+        }
+    }
+}
+
+extension NSAlert {
+    /// `runModal` inside a Task or a main-queue block holds up everything else on the main actor until it is
+    /// answered. From the run loop it does not.
+    @MainActor
+    func runBesideTheRest() async -> NSApplication.ModalResponse {
+        await withCheckedContinuation { answered in
+            RunLoop.main.perform { MainActor.assumeIsolated { answered.resume(returning: self.runModal()) } }
         }
     }
 }

@@ -289,6 +289,9 @@ final class HandoffController: ObservableObject {
         onChange?()
     }
 
+    /// A line where the page shows what happened.
+    func say(_ line: String) { setStatus(line) }
+
     private func setStatus(_ line: String) {
         statusLine = line
         statusClear?.cancel()

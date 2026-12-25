@@ -149,6 +149,7 @@ struct FilesView: View {
         .onChange(of: env.fileBrowser.phoneGeneration) { _ in
             renameItem = nil
             deleteItems = []
+            showNewFolderSheet = false
         }
         .onChange(of: env.fileBrowser.searchFilter) { _ in
             env.fileBrowser.searchQueryChanged(inMedia: !isBrowse)

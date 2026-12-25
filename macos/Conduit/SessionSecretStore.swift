@@ -1,5 +1,6 @@
 import ConduitHelpers
 import Foundation
+import os
 import Security
 
 /// Persists the paired `(sessionKey, peerId, deviceName)` credentials of every phone in the macOS
@@ -109,10 +110,27 @@ enum SessionSecretStore {
         }
     }
 
+    /// A phone that was paired again and has another id now.
+    struct Move: Sendable {
+        let old: String
+        let new: String
+    }
+
+    private static let moves = OSAllocatedUnfairLock<[Move]>(initialState: [])
+
+    /// Those since the last call: what is kept for each phone goes with it.
+    static func takeMoves() -> [Move] {
+        moves.withLock { all in
+            defer { all = [] }
+            return all
+        }
+    }
+
     /// The user says `new` is the phone listed as `old`: one entry, and the old key goes.
     static func merge(old: String, into new: String) throws {
         try locked {
             guard updateRoster({ $0.merge(old: old, into: new) }) else { return }
+            moves.withLock { $0.append(Move(old: old, new: new)) }
             try vault().remove(old)
         }
     }
@@ -241,7 +259,10 @@ enum SessionSecretStore {
             updateRoster { _ = $0.paired(peerId: peerId, name: deviceName ?? "Phone", usbSerial: usbSerial,
                                          lanHost: lastLanHost, inUse: inUse) }
             // Its old key opens nothing any more; one that stays behind harms nothing either.
-            for old in replaced { try? keys.remove(old) }
+            for old in replaced {
+                try? keys.remove(old)
+                moves.withLock { $0.append(Move(old: old, new: peerId)) }
+            }
             if nowInUse {
                 lanHosts.record(peerId: peerId, host: lastLanHost)
                 cache.store(Paired(sessionKey: sessionKey, peerId: peerId, deviceName: deviceName))

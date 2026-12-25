@@ -66,6 +66,13 @@ import Testing
         #expect(PackageList.clean(["../x", "com.a.b", "com.a.b", "com.z.z"], max: 12) == ["com.a.b", "com.z.z"])
     }
 
+    @Test func aPhonePairedAgainKeepsItsLists() {
+        let all = PackagesByPhone().setting(["com.a.b"], for: "old")
+        #expect(all.moving("old", to: "new").phones == ["new": ["com.a.b"]])
+        #expect(all.setting(["com.c.d"], for: "new").moving("old", to: "new").phones == ["new": ["com.c.d"]], "the newer list stays")
+        #expect(all.moving("else", to: "new") == all)
+    }
+
     @Test func eachPhoneKeepsItsOwnList() {
         var all = PackagesByPhone().setting(["com.a.b"], for: "one").setting(["com.c.d"], for: "two")
         #expect(all.packages(for: "one") == ["com.a.b"])

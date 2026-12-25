@@ -672,7 +672,12 @@ struct AppsView: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         if let apk = UTType(filenameExtension: "apk") { panel.allowedContentTypes = [apk] }
+        let phone = env.pairing.pairedPeerId
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard phone == env.pairing.pairedPeerId else {
+            actionError = FileBrowserStore.otherPhone
+            return
+        }
         let name = url.lastPathComponent
         installingName = name
         actionNotice = "Installing \(name) on the phone…"

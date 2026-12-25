@@ -119,7 +119,7 @@ final class PhoneSwitchController: ObservableObject {
         alert.addButton(withTitle: "Unpair")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if phone.isInUse { pairing.unpair() } else { pairing.unpair(other: peerId) }
+        pairing.unpair(peerId)
     }
 
     // MARK: Offering another phone
@@ -144,7 +144,10 @@ final class PhoneSwitchController: ObservableObject {
         }
     }
 
-    private func offer() -> PhoneEntry? { PhoneSwitching.offer(phones, link: link, isIdle: !pairing.isBusy) }
+    private func offer() -> PhoneEntry? { 
+        PhoneSwitching.offer(phones, link: link, isIdle: !pairing.isBusy, cable: tunnel.transportMode != .wifiOnly,
+                             wifi: tunnel.transportMode != .usbOnly)
+    }
 
     private func stopWaiting() {
         wait?.cancel()

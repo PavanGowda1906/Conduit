@@ -113,13 +113,13 @@ public enum PhoneSwitching {
     }
 
     /// Which other phone to offer while the one in use is away: one on the cable, else the first one nearby.
-    /// `isIdle`: nothing is being paired, unpaired or switched.
-    public static func offer(_ phones: [PhoneEntry], link: PhoneLink, isIdle: Bool) -> PhoneEntry? {
+    /// `isIdle`: nothing is being paired, unpaired or switched. `cable`, `wifi`: the ways the connection mode allows.
+    public static func offer(_ phones: [PhoneEntry], link: PhoneLink, isIdle: Bool, cable: Bool = true, wifi: Bool = true) -> PhoneEntry? {
         // Disconnected by the user: that is a choice, not a phone that went away.
         guard isIdle, case .trying = link, let inUse = phones.first(where: \.isInUse) else { return nil }
         // A phone that is still here is about to reconnect, or says why it does not.
-        guard !inUse.isHere else { return nil }
+        guard !(cable && inUse.isOnCable), !(wifi && inUse.isNearby) else { return nil }
         let others = phones.filter { !$0.isInUse }
-        return others.first(where: \.isOnCable) ?? others.first(where: \.isNearby)
+        return others.first { cable && $0.isOnCable } ?? others.first { wifi && $0.isNearby }
     }
 }

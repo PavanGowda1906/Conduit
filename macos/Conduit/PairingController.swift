@@ -629,6 +629,11 @@ final class PairingController: ObservableObject {
         }
     }
 
+    /// Unpairs that phone, in use or not. For questions: Conduit may have switched while one was open.
+    func unpair(_ peerId: String) {
+        if peerId == pairedPeerId { unpair() } else if phones.contains(where: { $0.peerId == peerId }) { unpair(other: peerId) }
+    }
+
     /// Unpairs a phone that is not in use: only its key and its entry go.
     func unpair(other peerId: String) {
         guard peerId != pairedPeerId, !isUnpairing, !isSwitching else { return }

@@ -170,6 +170,21 @@ fn transfers_with_a_mock_phone() {
     assert_eq!(o.failed, 0);
     assert!(file("/Download/a.txt").as_deref() == Some(b"new"));
 
+    // Two of one name in one batch, from different folders: nobody was asked about them.
+    for (d, on) in [("s", OnConflict::Skip), ("r", OnConflict::Replace)] {
+        let paths = ["x", "y"].map(|f| local.0.join(d).join(f).join("p.jpg")).to_vec();
+        for p in &paths {
+            std::fs::create_dir_all(p.parent().expect("folder")).expect("dirs");
+            std::fs::write(p, p.parent().and_then(|f| f.file_name()).expect("name").as_encoded_bytes()).expect("file");
+        }
+        phone.vfs().put_file(&format!("/{d}/seed"), b"").expect("seed");
+        let (c, dir) = (Arc::clone(&client), format!("/{d}"));
+        let o = block_on_timeout(30, async move { run_upload(c, dir, sources(paths).await, HashSet::new(), on, Arc::default()).await });
+        assert_eq!(o.map(|o| (o.done, o.skipped, o.failed)).expect("in time"), (2, 0, 0));
+        assert!(file(&format!("/{d}/p.jpg")).as_deref() == Some(b"x"));
+        assert!(file(&format!("/{d}/p (2).jpg")).as_deref() == Some(b"y"));
+    }
+
     let down = ScratchDir::new("pages-down").expect("scratch");
     let set = Reserved::default();
     let (c, root, held) = (Arc::clone(&client), Some(down.0.clone()), Arc::clone(&set));
@@ -197,10 +212,21 @@ fn local_folders_are_walked_whole() {
     std::fs::write(root.join("a.txt"), b"x").expect("file");
     std::fs::write(root.join("sub/deep/b.txt"), b"x").expect("file");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
-    let (dirs, mut files) = rt.block_on(walk_local(&root, "/Download/x"));
+    let Tree { dirs, mut files, gap } = rt.block_on(walk_local(&root, "/Download/x"));
     files.sort();
+    assert_eq!(gap, None);
     assert_eq!(dirs, ["/Download/x", "/Download/x/sub", "/Download/x/sub/deep"]);
     assert_eq!(files.iter().map(|f| f.1.as_str()).collect::<Vec<_>>(), ["/Download/x/a.txt", "/Download/x/sub/deep/b.txt"]);
+    std::os::unix::fs::symlink(&root, root.join("loop")).expect("link");
+    let tree = rt.block_on(walk_local(&root, "/Download/x"));
+    assert_eq!((tree.files.len(), tree.gap.as_deref()), (2, Some(LINKS_LEFT)));
+    let closed = |mode| std::fs::set_permissions(root.join("sub/deep"), std::os::unix::fs::PermissionsExt::from_mode(mode)).expect("mode");
+    closed(0);
+    let tree = rt.block_on(walk_local(&root, "/Download/x"));
+    closed(0o700);
+    assert_eq!((tree.files.len(), tree.gap.as_deref()), (1, Some(UNREAD)));
+    let o = Outcome { done: 1, error: tree.gap, ..Outcome::default() };
+    assert_eq!(o.text("uploaded"), "1 file uploaded. A folder in it can't be read on this computer");
     std::fs::remove_dir_all(&root).expect("clean");
 }
 

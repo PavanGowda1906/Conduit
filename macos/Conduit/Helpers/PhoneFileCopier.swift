@@ -144,6 +144,8 @@ public enum PhoneFileCopier {
     static let page: UInt32 = 500
 
     static let tooMany = "Only the first \(PhoneFiles.grouped(maxEntries)) items fit in one go"
+    static let unread = "A folder in it can't be read on this Mac"
+    static let linksLeft = "Links in it are not copied"
 
     // MARK: To the phone
 
@@ -177,10 +179,11 @@ public enum PhoneFileCopier {
         /// Folders to make, parents first.
         var folders: [String]
         var files: [(url: URL, remote: String)]
-        var isCut = false
+        /// What is missing from it, when something is.
+        var gap: String?
 
         static func == (a: Tree, b: Tree) -> Bool {
-            a.folders == b.folders && a.isCut == b.isCut && a.files.elementsEqual(b.files) { $0.url == $1.url && $0.remote == $1.remote }
+            a.folders == b.folders && a.gap == b.gap && a.files.elementsEqual(b.files) { $0.url == $1.url && $0.remote == $1.remote }
         }
     }
 
@@ -190,9 +193,15 @@ public enum PhoneFileCopier {
         var todo = [(root.resolvingSymlinksInPath(), remote)]
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         while let (folder, to) = todo.popLast() {
-            let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
+            guard let found = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys) else {
+                tree.gap = unread
+                continue
+            }
             for url in found where url.lastPathComponent != ".DS_Store" {
-                guard let kind = try? url.resourceValues(forKeys: Set(keys)), kind.isSymbolicLink != true else { continue }
+                guard let kind = try? url.resourceValues(forKeys: Set(keys)), kind.isSymbolicLink != true else {
+                    if tree.gap == nil { tree.gap = linksLeft }
+                    continue
+                }
                 let path = PhoneFiles.join(to, url.lastPathComponent)
                 if kind.isDirectory == true {
                     tree.folders.append(path)
@@ -201,7 +210,7 @@ public enum PhoneFileCopier {
                     tree.files.append((url, path))
                 }
                 if tree.files.count + tree.folders.count >= maxEntries {
-                    tree.isCut = true
+                    tree.gap = tooMany
                     return tree
                 }
             }
@@ -215,23 +224,26 @@ public enum PhoneFileCopier {
                                                  onConflict: UploadConflict, progress: BatchProgress) async -> BatchOutcome? {
         var out = BatchOutcome()
         var taken = taken
+        // Two things of one name in the same batch: neither was asked about, and both are wanted.
+        var ours: Set<String> = []
         var folders: [String] = []
         var files: [(url: URL, remote: String)] = []
         for source in sources {
             if Task.isCancelled { return nil }
-            let clash = taken.contains(source.name.lowercased())
-            if clash, onConflict == .skip {
+            let twin = ours.contains(source.name.lowercased())
+            if !twin, onConflict == .skip, taken.contains(source.name.lowercased()) {
                 out.skipped += 1
                 continue
             }
-            let name = onConflict == .keepBoth ? PhoneFiles.freeName(source.name, taken: taken) : source.name
+            let name = twin || onConflict == .keepBoth ? PhoneFiles.freeName(source.name, taken: taken) : source.name
             taken.insert(name.lowercased())
+            ours.insert(name.lowercased())
             let remote = PhoneFiles.join(dir, name)
             if source.isDir {
                 let tree = walk(source.url, remote: remote)
                 folders += tree.folders
                 files += tree.files
-                if tree.isCut { out.error = tooMany }
+                if let gap = tree.gap, out.error == nil { out.error = gap }
             } else {
                 files.append((source.url, remote))
             }
@@ -273,19 +285,26 @@ public enum PhoneFileCopier {
         }
         defer { destinations.release(top.map(\.url)) }
         let result = await fetch(top, from: phone, destinations: destinations, outcome: out, progress: progress, onSaved: onSaved)
-        guard var result else {
-            // Cancelled: a folder that only just began is not left behind empty.
-            for (item, url) in top where item.isDir { removeIfEmpty(url) }
-            return nil
-        }
+        guard var result else { return nil }
         result.saved = top.map(\.url).filter { FileManager.default.fileExists(atPath: $0.path) }
         return result
     }
 
-    /// Copies one item to exactly `url` (a drop target chose it). Nothing there may be replaced.
-    public static func copy<S: PhoneFileStore>(_ item: S.Item, to url: URL, from phone: S, progress: BatchProgress,
+    /// Copies one item to `url`. `replacing`: the user agreed to that in a panel. Without it (a drop) the
+    /// copy gets a free name beside what is there, as the second of two dropped files of one name does.
+    public static func copy<S: PhoneFileStore>(_ item: S.Item, to url: URL, replacing: Bool, from phone: S, progress: BatchProgress,
                                                onSaved: @escaping @Sendable (URL) -> Void = { _ in }) async -> BatchOutcome? {
-        await fetch([(item, url)], from: phone, destinations: Destinations(), outcome: BatchOutcome(), progress: progress, onSaved: onSaved)
+        let destinations = Destinations()
+        var target = url
+        if !replacing, FileManager.default.fileExists(atPath: url.path) {
+            guard let free = destinations.reserve(in: url.deletingLastPathComponent(), name: url.lastPathComponent) else {
+                var out = BatchOutcome()
+                out.fail("No free name in \(url.deletingLastPathComponent().lastPathComponent)")
+                return out
+            }
+            target = free
+        }
+        return await fetch([(item, target)], from: phone, destinations: destinations, outcome: BatchOutcome(), progress: progress, onSaved: onSaved)
     }
 
     private static func fetch<S: PhoneFileStore>(_ top: [(item: S.Item, url: URL)], from phone: S, destinations: Destinations,
@@ -296,13 +315,21 @@ public enum PhoneFileCopier {
         var todo: [(remote: String, url: URL)] = []
         var held: [URL] = []
         defer { destinations.release(held) }
+        // Parents first. Cancelled: those that only just began are not left behind empty.
+        var made: [URL] = []
+        func cancelled() -> BatchOutcome? {
+            made.reversed().forEach(removeIfEmpty)
+            return nil
+        }
         for (item, url) in top {
             if item.isDir { todo.append((item.path, url)) } else { files.append((item.path, url)) }
         }
         while let (remote, folder) = todo.popLast() {
-            if Task.isCancelled { return nil }
+            if Task.isCancelled { return cancelled() }
             do {
+                let isNew = !FileManager.default.fileExists(atPath: folder.path)
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                if isNew { made.append(folder) }
             } catch {
                 out.fail("The folder could not be made on this Mac")
                 continue
@@ -312,7 +339,10 @@ public enum PhoneFileCopier {
                 do {
                     let page = try await phone.list(remote, offset: offset, limit: page)
                     for entry in page.entries {
-                        guard let url = destinations.reserve(in: folder, name: entry.name) else { continue }
+                        guard let url = destinations.reserve(in: folder, name: entry.name) else {
+                            out.fail("No free name in \(folder.lastPathComponent)")
+                            continue
+                        }
                         held.append(url)
                         if entry.isDir { todo.append((entry.path, url)) } else { files.append((entry.path, url)) }
                     }
@@ -323,17 +353,18 @@ public enum PhoneFileCopier {
                     }
                     if !page.hasMore || page.entries.isEmpty || held.count >= maxEntries { break }
                 } catch {
-                    if Task.isCancelled { return nil }
+                    if Task.isCancelled { return cancelled() }
                     out.fail(phone.explain(error))
                     break
                 }
             }
         }
         progress.update { $0.total += files.count }
-        return await each(files, name: { PhoneFiles.folderName($0.remote) }, outcome: out, phone: phone, progress: progress) {
+        let result = await each(files, name: { PhoneFiles.folderName($0.remote) }, outcome: out, phone: phone, progress: progress) {
             try await phone.download($0.remote, to: $0.url)
             onSaved($0.url)
         }
+        return result ?? cancelled()
     }
 
     // MARK: On the phone

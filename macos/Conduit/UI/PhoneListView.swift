@@ -133,7 +133,8 @@ struct PhoneMoreMenu: View {
     /// The menu and the popover are gone before a dialog opens.
     private func act(_ body: @escaping @MainActor () -> Void) {
         willAct()
-        DispatchQueue.main.async { MainActor.assumeIsolated { body() } }
+        // Not on the main queue: a dialog there holds up everything else on it.
+        RunLoop.main.perform { MainActor.assumeIsolated { body() } }
     }
 }
 

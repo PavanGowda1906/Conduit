@@ -443,6 +443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// What is kept for one phone goes with it. Says nothing new most of the time.
     private func phoneInUseChanged() {
+        for move in SessionSecretStore.takeMoves() { environment.appLibrary.phoneMoved(move.old, to: move.new) }
         environment.appLibrary.phoneInUse(pairing.pairedPeerId, paired: pairing.phones.map(\.peerId))
         notifications.phoneInUse(pairing.pairedPeerId)
     }
@@ -868,6 +869,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc private func unpairDevice() {
+        guard let peerId = pairing.pairedPeerId else { return }
         activateForDialog()
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -876,7 +878,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         alert.addButton(withTitle: "Unpair")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {
-            pairing.unpair()
+            pairing.unpair(peerId)
         }
     }
 

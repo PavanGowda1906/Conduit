@@ -83,6 +83,23 @@ import Testing
         #expect(offered() == nil, "no phone is in use")
     }
 
+    @Test func onlyAPhoneTheConnectionModeCanReachIsOffered() {
+        var d = ["a", "b"].map { PhoneEntry(peerId: $0, name: $0, isInUse: $0 == "a") }
+        func offered(cable: Bool, wifi: Bool) -> String? {
+            PhoneSwitching.offer(d, link: .trying(problem: nil, hadSession: true), isIdle: true, cable: cable, wifi: wifi)?.peerId
+        }
+        d[1].isNearby = true
+        #expect(offered(cable: true, wifi: false) == nil, "USB only")
+        #expect(offered(cable: false, wifi: true) == "b")
+        (d[1].isNearby, d[1].isOnCable) = (false, true)
+        #expect(offered(cable: false, wifi: true) == nil, "Wi-Fi only")
+        #expect(offered(cable: true, wifi: false) == "b")
+        // The one in use is on this Wi-Fi, but unplugged in USB Only.
+        d[0].isNearby = true
+        #expect(offered(cable: true, wifi: false) == "b")
+        #expect(offered(cable: true, wifi: true) == nil)
+    }
+
     // MARK: Names
 
     private func roster() -> PhoneRoster {

@@ -462,6 +462,9 @@ final class FileBrowserStore: ObservableObject {
         jobs.delete(items)
     }
 
+    /// Conduit can switch to another phone by itself while a panel is open; the path was one on the old phone.
+    static let otherPhone = "Another phone is in use now. Try again."
+
     // MARK: - Download
 
     /// One file goes where the save panel says, several and whole folders to Downloads/Conduit.
@@ -471,7 +474,9 @@ final class FileBrowserStore: ObservableObject {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = item.name
         panel.canCreateDirectories = true
+        let phone = phoneGeneration
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard phone == phoneGeneration else { return fail(Self.otherPhone) }
         jobs.save(item, to: url)
     }
 
@@ -495,7 +500,9 @@ final class FileBrowserStore: ObservableObject {
         panel.canChooseDirectories = true
         panel.message = "Choose files or whole folders to copy to the phone"
         panel.prompt = "Upload"
+        let phone = phoneGeneration
         guard panel.runModal() == .OK else { return }
+        guard phone == phoneGeneration else { return fail(Self.otherPhone) }
         upload(panel.urls, to: directory)
     }
 
