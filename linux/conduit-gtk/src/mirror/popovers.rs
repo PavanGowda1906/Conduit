@@ -232,10 +232,14 @@ impl Choices {
         let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
         let mut checks = Vec::new();
         for (i, l) in labels.iter().enumerate() {
-            let b = gtk::ToggleButton::with_label(l);
-            if !mac::enabled() {
+            // Not `with_label` and a new child: the button would keep its name from the label that is gone.
+            let b = if mac::enabled() {
+                gtk::ToggleButton::with_label(l)
+            } else {
+                let b = gtk::ToggleButton::new();
                 checks.push(pixel::choice_label(&b, l));
-            }
+                b
+            };
             if !class.is_empty() {
                 b.add_css_class(class);
             }

@@ -292,11 +292,17 @@ impl Ctx {
         *self.navigator.borrow_mut() = Some(Rc::new(f));
     }
 
-    /// Shows `section` in the main window.
+    /// Shows `section` in the main window, which comes to the front: Settings and the tray are
+    /// outside it, and it may be closed. (Settings opens its own window.)
     pub fn navigate(&self, section: Section) {
         let nav = self.navigator.borrow().clone();
         if let Some(f) = nav {
             f(section);
+        }
+        if section != Section::Settings {
+            if let Some(w) = self.window() {
+                w.present();
+            }
         }
     }
 

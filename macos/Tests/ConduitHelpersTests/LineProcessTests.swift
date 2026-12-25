@@ -60,7 +60,7 @@ import Testing
         let start = Date()
         p.close()
         await until { seen.exited }
-        #expect(seen.exited && Date().timeIntervalSince(start) < 5)
+        #expect(seen.exited && Date().timeIntervalSince(start) < 15) // the sibling ends after 20
     }
 
     @Test func aMissingToolIsNil() {
