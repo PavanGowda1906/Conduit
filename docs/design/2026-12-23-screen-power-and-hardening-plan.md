@@ -292,9 +292,13 @@ Repeat, Radio), each with a name and an icon; `getRatingType()` 0, so Like is an
 - **Sound output** (asked for on 2026-12-25): a button beside the app's name, the phone or this Mac. See HANDOFF, "Phone sound on the Mac".
   Measured over the encrypted Wi-Fi link with sound alone: uncompressed sound had 38 ms of gaps in 16 s with 80 ms of buffer, none in 24 s
   with 150 ms, and with 200 ms one of 2 ms in 50 s, then none in 3 minutes (nor with 400 ms beside it). A killed stream was back after 1 s.
-- **Stutter while mirroring: open.** Sound alone with the mirror's settings (Opus, 80 ms) had no gap, so it takes a mirror to see it. Found
-  on the way, not shown to be the cause: every App Window forwards the phone's whole sound as well. Over Wi-Fi it did so with scrcpy's
-  50 ms of buffer (now 80 ms, as the mirror), and a second window plays it twice (open).
+- **Stutter while mirroring: much less, not gone.** It comes while the phone starts or switches apps: its sound then arrives late, in
+  bursts, and the 80 ms buffer ran dry. Measured over the Wi-Fi link with the mirror's own settings while switching apps without a pause,
+  silence put in over about 20 s: 80 ms of buffer 806, 934, 960 and 2459 ms; 150 ms 128, 376, 379 and 383 ms; 200 ms 104, 188 and 298 ms.
+  Now 150 ms for every window over Wi-Fi: the sound trails the mirror's picture by about 100 ms, where 200 ms would make it 150. The link
+  was fine meanwhile (ping 5 to 8 ms on average), and neither a 2 Mbit/s picture nor a higher priority for scrcpy's server or for the
+  companion's bridge threads showed a gain; adbd's priority cannot be raised from the shell. Open: a second App Window plays the
+  phone's sound twice.
 - **Privacy.** Labels, titles and pictures stay in memory; `Debug` / `toString` stay redacted; nothing is logged.
 - Checked before the phone app is installed: golden bytes shared by Rust and Kotlin (made by hand, by neither encoder); the feed against
   a phone with and without `player.*`; the clock, the time text, the take-back rules and the button places in Swift; real clicks and

@@ -874,7 +874,7 @@ with the probes on Release builds.
 
 - **Task 13 is partly implemented already.** `ScrcpyConfig.tunedForBridge()` (ScrcpyConfig.swift ~452-467,
   called from `ScrcpySessionManager.swift` 298-299 for bridge serials) applies `ScrcpyWifiTuning.bridge`
-  (`--keyboard=uhid --video-buffer=50 --audio-buffer=80`), switches an untouched Balanced **Mirror** to the
+  (`--keyboard=uhid --video-buffer=50 --audio-buffer=150`; 80 until 2026-12-25), switches an untouched Balanced **Mirror** to the
   `wifi` preset (1600 px, 6 Mbit/s), and caps **PC Mode** at `ScrcpyDesktopOptions.bridgeBitRate` = 8 Mbit/s
   (tested: `testBridgePcModeKeepsOneKeyboardAndCapsBitRate`). PC Mode's `--video-buffer` is `max(100, tuning)`.
   An earlier plan note said the cap existed only in a comment; that was wrong. Remaining gap for A3: user-picked

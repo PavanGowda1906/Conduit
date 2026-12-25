@@ -430,7 +430,7 @@ public struct ScrcpyWifiTuning: Equatable, Sendable {
 
     /// Defaults for the encrypted Wi-Fi bridge.
     public static let bridge = ScrcpyWifiTuning(keyboard: .uhid, videoBufferMs: ScrcpyRouteTuning.bridgeMinVideoBufferMs,
-                                                audioBufferMs: 80, maxBitRate: ScrcpyRouteTuning.bridgeMaxBitRate)
+                                                audioBufferMs: ScrcpyRouteTuning.bridgeAudioBufferMs, maxBitRate: ScrcpyRouteTuning.bridgeMaxBitRate)
 }
 
 /// How a session's picture is tuned for the route it runs on (HANDOFF A3 / 10.3).
@@ -450,6 +450,9 @@ public enum ScrcpyRouteTuning {
     public static let bridgeMaxBitRate = 8_000_000
     /// Smallest `--video-buffer` on the bridge.
     public static let bridgeMinVideoBufferMs = 50
+    /// `--audio-buffer` on the bridge. While the phone starts or switches apps its sound arrives late in
+    /// bursts, and 80 ms ran dry. 200 ms leaves a little less silence, but trails the picture more.
+    public static let bridgeAudioBufferMs = 150
     /// Longest side of a Mirror picture on the bridge.
     public static let mirrorBridgeMaxSize = 1600
 

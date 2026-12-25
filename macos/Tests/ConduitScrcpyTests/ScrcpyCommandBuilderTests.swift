@@ -43,7 +43,7 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
     }
 
     func testAnAppWindowOverWiFiHasTheWiFiAudioBuffer() throws {
-        XCTAssertTrue(try bridged(.appWindow(.conduitDefault(package: "com.a.b"))).contains("--audio-buffer=80"))
+        XCTAssertTrue(try bridged(.appWindow(.conduitDefault(package: "com.a.b"))).contains("--audio-buffer=150"))
     }
 
     // MARK: Screen
@@ -333,7 +333,7 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertTrue(quiet.contains("--audio-source=mic"))
         XCTAssertFalse(quiet.contains { $0.hasPrefix("--audio-buffer") })
         let playing = try bridged(.camera(ScrcpyCameraOptions(audioEnabled: true, recordPath: take, recordAudio: true)))
-        XCTAssertTrue(playing.contains("--audio-buffer=80"))
+        XCTAssertTrue(playing.contains("--audio-buffer=150"))
     }
 
     func testCameraOptionsRecordingHelpers() {
@@ -478,7 +478,7 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
             "--serial=127.0.0.1:51234",
             "--max-size=1600", "--max-fps=60", "--video-bit-rate=6000000", "--video-codec=h264",
             "--render-driver=metal",
-            "--keyboard=uhid", "--video-buffer=50", "--audio-buffer=80",
+            "--keyboard=uhid", "--video-buffer=50", "--audio-buffer=150",
             "--window-title=Phone",
         ])
     }
@@ -614,7 +614,7 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         let a = try bridged(.desktop(ScrcpyDesktopOptions()))
         XCTAssertEqual(a.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=100"])
         XCTAssertTrue(a.contains("--keyboard=uhid"))
-        XCTAssertTrue(a.contains("--audio-buffer=80"))
+        XCTAssertTrue(a.contains("--audio-buffer=150"))
     }
 
     /// PC Mode's own uhid keyboard is not repeated by the tuning, and 16 Mbit/s drops to 8 on Wi-Fi.
