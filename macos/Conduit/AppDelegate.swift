@@ -283,6 +283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         screenshotHandoff.activity = activity
         screenshotHandoff.onPreviewChange = { [weak self] preview in self?.transferPanel.avoid(preview) }
         handoff.onFilesReceived = { [weak self] receipt in self?.transferMonitor.showReceipt(receipt) }
+        transferMonitor.jobs = fileBrowser.jobs
+        fileBrowser.jobs.onSaved = { [weak self] receipt in self?.transferMonitor.showReceipt(receipt) }
         transferMonitor.onVisibleChange = { [weak self] visible in
             self?.transferPanel.update(visible: visible)
         }

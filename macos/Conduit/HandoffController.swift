@@ -319,7 +319,7 @@ final class HandoffController: ObservableObject {
     }
 
     /// `~/Downloads/Conduit`, created on demand.
-    private static func downloadsRoot() -> URL? {
+    nonisolated static func downloadsRoot() -> URL? {
         guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
             return nil
         }
@@ -333,7 +333,7 @@ final class HandoffController: ObservableObject {
     }
 
     /// Marks a received file as downloaded so Gatekeeper treats it like a browser download.
-    static func markDownloaded(_ url: URL) {
+    nonisolated static func markDownloaded(_ url: URL) {
         var values = URLResourceValues()
         values.quarantineProperties = [
             kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String,

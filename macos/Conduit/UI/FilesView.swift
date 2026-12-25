@@ -1,10 +1,11 @@
 import ConduitHelpers
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
 /// PixelOS Files & Media browser: horizontal filter chips (Browse + 7 Media categories),
-/// Privacy Blur, Transfer History sheet, breadcrumbs, segmented file rows, 20pt rounded
-/// media thumbnail grid, drag-and-drop upload, and bottom-right PixelFAB.
+/// Privacy Blur, Transfer History sheet, breadcrumbs, files as a list or as tiles (`UI/Files`),
+/// drag-and-drop both ways, and bottom-right PixelFAB.
 struct FilesView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -22,8 +23,12 @@ struct FilesView: View {
     @State private var showTransferHistory = false
     @State private var renameItem: FileItem?
     @State private var renameText = ""
-    @State private var deleteItem: FileItem?
+    @State private var deleteItems: [FileItem] = []
     @State private var isDropTargeted = false
+    /// The step of the path bar something is dragged over.
+    @State private var targetCrumb: String?
+    @State private var browseLayout = FilesLayout.stored(.filesLayout, in: .standard, fallback: .list)
+    @State private var mediaLayout = FilesLayout.stored(.filesMediaLayout, in: .standard, fallback: .tiles)
     /// Focus Search (⌘F) puts the cursor in the search pill (both tabs show one).
     @FocusState private var searchFocused: Bool
 
@@ -32,6 +37,15 @@ struct FilesView: View {
     }
 
     private var isBrowse: Bool { selectedTab == .browse }
+
+    /// The files on the page, in its order; none while something else is shown there.
+    private var shownFiles: [FileItem] {
+        guard env.tunnel.state == .active else { return [] }
+        if isBrowse { return env.fileBrowser.errorMessage == nil ? env.fileBrowser.displayEntries : [] }
+        return env.fileBrowser.isLoadingMedia ? [] : env.fileBrowser.mediaEntries
+    }
+
+    private var layout: FilesLayout { isBrowse ? browseLayout : mediaLayout }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -74,7 +88,23 @@ struct FilesView: View {
                     ? .opacity
                     : .scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
             }
+
+            FilesBottomBar(
+                selection: env.fileBrowser.selection, jobs: env.fileBrowser.jobs, files: shownFiles,
+                isBlurred: env.fileBrowser.privacyBlurEnabled,
+                download: { env.fileBrowser.download($0) }, delete: { deleteItems = $0 }
+            )
+            .modifier(SolidSurfaces())
+            .padding(.leading, 28)
+            .padding(.bottom, PixelLayout.floatingNavClearance + 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .background {
+            FilesKeys(context: {
+                .init(hasItems: !shownFiles.isEmpty, hasSelection: !env.fileBrowser.selection.picked.isEmpty)
+            }, action: pressed)
+        }
+        .modifier(FileQuickLook(look: env.fileBrowser.look))
         .animation(PixelMotion.defaultSpatial, value: isBrowse && env.tunnel.state == .active)
         // Privacy Blur cross-fades thumbnails, names and paths on default effects.
         .animation(PixelMotion.defaultEffects, value: env.fileBrowser.privacyBlurEnabled)
@@ -109,6 +139,16 @@ struct FilesView: View {
             }
             if env.commands.takePendingFocusSearch(in: .workspace) { focusSearchSoon() }
         }
+        .onDisappear {
+            env.fileBrowser.selection.clear()
+            env.fileBrowser.look.close()
+        }
+        .onChange(of: selectedTab) { _ in env.fileBrowser.selection.clear() }
+        // Questions about another phone's files are void.
+        .onChange(of: env.fileBrowser.phoneGeneration) { _ in
+            renameItem = nil
+            deleteItems = []
+        }
         .onChange(of: env.fileBrowser.searchFilter) { _ in
             env.fileBrowser.searchQueryChanged(inMedia: !isBrowse)
         }
@@ -128,21 +168,59 @@ struct FilesView: View {
             Button("Cancel", role: .cancel) { renameItem = nil }
         }
         .alert("Delete", isPresented: .init(
-            get: { deleteItem != nil },
-            set: { if !$0 { deleteItem = nil } }
+            get: { !deleteItems.isEmpty },
+            set: { if !$0 { deleteItems = [] } }
         )) {
             Button("Delete", role: .destructive) {
-                if let item = deleteItem {
-                    env.fileBrowser.delete(item: item)
-                    deleteItem = nil
+                if !deleteItems.isEmpty {
+                    env.fileBrowser.delete(deleteItems)
+                    deleteItems = []
                 }
             }
-            Button("Cancel", role: .cancel) { deleteItem = nil }
+            Button("Cancel", role: .cancel) { deleteItems = [] }
         } message: {
-            if let item = deleteItem {
-                Text("Delete \"\(item.name)\"? This cannot be undone.")
+            if !deleteItems.isEmpty {
+                Text(PhoneFiles.deleteQuestion(deleteItems))
             }
         }
+    }
+
+    // MARK: - Files
+
+    private func pressed(_ key: FilesKey) {
+        let store = env.fileBrowser
+        let picked = shownFiles.filter { store.selection.picked.contains($0.path) }
+        switch key {
+        case .selectAll: store.selection.selectAll(shownFiles.map(\.path))
+        case .clearSelection: store.selection.clear()
+        case .quickLook: if picked.count == 1, !picked[0].isDir { store.look.show(picked[0]) }
+        case .delete: if PhoneFiles.mayDelete(picked) { deleteItems = picked }
+        }
+    }
+
+    /// A double-click, or the button of a row.
+    private func activate(_ item: FileItem) {
+        if item.isDir {
+            env.fileBrowser.navigate(to: item.path)
+        } else {
+            env.fileBrowser.download([item])
+        }
+    }
+
+    private func toggleLayout() {
+        if isBrowse {
+            browseLayout = browseLayout.other
+            browseLayout.store(.filesLayout, in: .standard)
+        } else {
+            mediaLayout = mediaLayout.other
+            mediaLayout.store(.filesMediaLayout, in: .standard)
+        }
+    }
+
+    private func showMedia(_ category: MediaCategory) {
+        selectedTab = .media(category)
+        env.fileBrowser.mediaCategory = category
+        env.fileBrowser.loadMedia()
     }
 
     // MARK: - Header & Filter Chips
@@ -156,10 +234,7 @@ struct FilesView: View {
                     .foregroundStyle(palette.onSurface)
 
                 if let s = env.fileBrowser.storage {
-                    Text("\(FormatHelpers.formatBytes(s.freeBytes)) free of \(FormatHelpers.formatBytes(s.totalBytes))")
-                        .font(PixelTypography.numeric(13, weight: .medium))
-                        .foregroundStyle(palette.onSurfaceVariant)
-                        .pixelNumericTransition(value: s.freeBytes)
+                    FilesStorageLine(storage: s, overview: env.fileBrowser.overview, show: showMedia)
                 } else {
                     Text(env.tunnel.state == .active ? "Loading storage…" : "Connect your phone to browse storage")
                         .font(PixelTypography.bodyMedium)
@@ -169,17 +244,7 @@ struct FilesView: View {
 
             Spacer()
 
-            if env.fileBrowser.isTransferring {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Transferring…")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.primary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(palette.surfaceContainerHigh, in: Capsule())
-            }
+            FileJobsPill(jobs: env.fileBrowser.jobs, isBlurred: env.fileBrowser.privacyBlurEnabled)
 
             PixelFilterChip(
                 "Privacy Blur",
@@ -242,9 +307,7 @@ struct FilesView: View {
 
                     ForEach(mediaCategoryList, id: \.0) { cat, label, icon in
                         PixelFilterChip(label, icon: icon, isSelected: selectedTab == .media(cat)) {
-                            selectedTab = .media(cat)
-                            env.fileBrowser.mediaCategory = cat
-                            env.fileBrowser.loadMedia()
+                            showMedia(cat)
                         }
                     }
                 }
@@ -282,6 +345,7 @@ struct FilesView: View {
                 searchScopeMenu
                 searchPill
                 sortMenu
+                layoutButton
                 refreshButton {
                     env.fileBrowser.refresh()
                 }
@@ -399,8 +463,17 @@ struct FilesView: View {
                             .frame(height: 30)
                             .background(isLast ? palette.primaryContainer : palette.surfaceContainer, in: Capsule())
                             .blur(radius: (index > 0 && env.fileBrowser.privacyBlurEnabled) ? 6 : 0)
+                            .overlay {
+                                if targetCrumb == crumb.path { Capsule().strokeBorder(palette.primary, lineWidth: 2) }
+                            }
                     }
                     .buttonStyle(PixelTactileButtonStyle())
+                    .background {
+                        FolderDrop(folder: crumb.path, jobs: env.fileBrowser.jobs, isTarget: Binding(
+                            get: { targetCrumb == crumb.path },
+                            set: { targetCrumb = $0 ? crumb.path : targetCrumb == crumb.path ? nil : targetCrumb }
+                        ))
+                    }
                 }
             }
         }
@@ -463,6 +536,23 @@ struct FilesView: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .fixedSize()
+    }
+
+    /// Shows what a click switches to.
+    @ViewBuilder
+    private var layoutButton: some View {
+        let label = layout == .list ? "Show as Tiles" : "Show as List"
+        Button(action: toggleLayout) {
+            PixelSurfaceFill(palette.surfaceContainer, in: Circle(), isControl: true)
+                .frame(width: 36, height: 36)
+                .overlay {
+                    PixelIcon(layout == .list ? "grid_view" : "view_list", size: 18)
+                        .foregroundStyle(palette.onSurface)
+                }
+        }
+        .buttonStyle(PixelTactileButtonStyle())
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder
@@ -530,126 +620,52 @@ struct FilesView: View {
                 )
             }
         } else {
-            let entries = env.fileBrowser.displayEntries
-            let showsLocation = env.fileBrowser.showsPhoneResults
-            ScrollView {
-                PixelSegmentedGroup {
-                    ForEach(Array(entries.enumerated()), id: \.element.path) { index, item in
-                        let pos = PixelSegmentPosition.position(index: index, count: entries.count)
-                        PixelGroupRow(position: pos, useHighestOnHover: true, padding: EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 14)) {
-                            fileRow(item, showsLocation: showsLocation)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) {
-                            if item.isDir {
-                                env.fileBrowser.navigate(to: item.path)
-                            } else {
-                                env.fileBrowser.download(item: item)
-                            }
-                        }
-                        .contextMenu {
-                            fileContextMenu(item)
-                        }
-                    }
-                }
+            FilesListing(
+                selection: env.fileBrowser.selection, store: env.fileBrowser, files: env.fileBrowser.displayEntries,
+                layout: browseLayout, showsLocation: env.fileBrowser.showsPhoneResults,
                 // Clears both the FAB row and the floating nav pill.
-                .padding(.bottom, PixelLayout.floatingNavClearance + 72)
-            }
+                bottomSpace: PixelLayout.floatingNavClearance + 72, activate: activate, menu: fileMenu
+            )
         }
     }
 
+    /// For one file, or for all that are selected.
     @ViewBuilder
-    private func fileRow(_ item: FileItem, showsLocation: Bool = false) -> some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(item.isDir ? palette.primaryContainer.opacity(0.20) : palette.surfaceContainerLow)
-                    .frame(width: 40, height: 40)
-                PixelIcon(item.isDir ? "folder" : fileIconName(for: item.mime), size: 20, isFilled: item.isDir)
-                    .foregroundStyle(item.isDir ? palette.primaryContainer : palette.onSurfaceVariant)
+    private func fileMenu(_ items: [FileItem]) -> some View {
+        if items.count == 1, let item = items.first {
+            let protected = FormatHelpers.isProtectedRoot(item.path)
+            if item.isDir {
+                Button("Open") { env.fileBrowser.navigate(to: item.path) }
+                Button("Download") { env.fileBrowser.download([item]) }
+            } else {
+                Button("Open") { env.fileBrowser.open(item, mountedAt: env.mounts.mountedURL) }
+                Button("Quick Look") { env.fileBrowser.look.show(item) }
+                Button("Download…") { env.fileBrowser.download([item]) }
             }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                    .font(PixelTypography.labelLarge)
-                    .foregroundStyle(palette.onSurface)
-                    .lineLimit(1)
-                    .blur(radius: env.fileBrowser.privacyBlurEnabled ? 6 : 0)
-
-                HStack(spacing: 8) {
-                    Text(item.isDir ? "Folder" : FormatHelpers.formatBytes(item.size))
-                        .font(PixelTypography.numeric(12, weight: .regular))
-                        .foregroundStyle(palette.onSurfaceVariant)
-                    Text("·")
-                        .foregroundStyle(palette.outline)
-                    Text(Self.dateFormatter.string(from: Date(timeIntervalSince1970: Double(item.mtimeMs) / 1000)))
-                        .font(PixelTypography.numeric(12, weight: .regular))
-                        .foregroundStyle(palette.onSurfaceVariant)
-                    if showsLocation {
-                        Text("·")
-                            .foregroundStyle(palette.outline)
-                        Text(FileSearch.locationLabel(forPath: item.path))
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.onSurfaceVariant)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .blur(radius: env.fileBrowser.privacyBlurEnabled ? 6 : 0)
-                    }
+            if !isBrowse {
+                Button("Reveal in Browse") {
+                    selectedTab = .browse
+                    env.fileBrowser.navigate(to: FormatHelpers.parentPath(of: item.path))
                 }
+            } else if env.fileBrowser.showsPhoneResults {
+                Button("Show in Folder") { env.fileBrowser.navigate(to: FormatHelpers.parentPath(of: item.path)) }
             }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 6) {
-                if item.isDir {
-                    PixelPillButton("Open", icon: "folder_open", role: .surface, height: 30) {
-                        env.fileBrowser.navigate(to: item.path)
-                    }
-                } else {
-                    PixelPillButton("Download", icon: "download", role: .surface, height: 30) {
-                        env.fileBrowser.download(item: item)
-                    }
-                }
-
-                Menu {
-                    fileContextMenu(item)
-                } label: {
-                    Circle()
-                        .fill(palette.surfaceContainerLow)
-                        .frame(width: 30, height: 30)
-                        .overlay {
-                            PixelIcon("more_vert", size: 17)
-                                .foregroundStyle(palette.onSurfaceVariant)
-                        }
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .fixedSize()
+            Divider()
+            Button("Rename…") {
+                renameText = item.name
+                renameItem = item
             }
-        }
-    }
-
-    @ViewBuilder
-    private func fileContextMenu(_ item: FileItem) -> some View {
-        let protected = FormatHelpers.isProtectedRoot(item.path)
-        if item.isDir {
-            Button("Open") { env.fileBrowser.navigate(to: item.path) }
+            .disabled(protected)
+            Button("Delete…", role: .destructive) {
+                deleteItems = [item]
+            }
+            .disabled(protected)
         } else {
-            Button("Download…") { env.fileBrowser.download(item: item) }
+            Button("Download \(PhoneFiles.grouped(items.count)) Items") { env.fileBrowser.download(items) }
+            Divider()
+            Button("Delete \(PhoneFiles.grouped(items.count)) Items…", role: .destructive) { deleteItems = items }
+                .disabled(!PhoneFiles.mayDelete(items))
         }
-        if env.fileBrowser.showsPhoneResults {
-            Button("Show in Folder") { env.fileBrowser.navigate(to: FormatHelpers.parentPath(of: item.path)) }
-        }
-        Divider()
-        Button("Rename…") {
-            renameText = item.name
-            renameItem = item
-        }
-        .disabled(protected)
-        Button("Delete…", role: .destructive) {
-            deleteItem = item
-        }
-        .disabled(protected)
     }
 
     // MARK: - Media Mode
@@ -665,6 +681,7 @@ struct FilesView: View {
             }
             Spacer()
             searchPill
+            layoutButton
             refreshButton {
                 env.fileBrowser.loadMedia()
             }
@@ -694,68 +711,12 @@ struct FilesView: View {
                 message: "No items in this category."
             )
         } else {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 152, maximum: 200), spacing: 14)], spacing: 14) {
-                    ForEach(env.fileBrowser.mediaEntries, id: \.path) { item in
-                        mediaThumbnailCard(item)
-                            .contextMenu {
-                                Button("Download…") { env.fileBrowser.download(item: item) }
-                                Button("Reveal in Browse") {
-                                    selectedTab = .browse
-                                    let parent = FormatHelpers.parentPath(of: item.path)
-                                    env.fileBrowser.navigate(to: parent)
-                                }
-                            }
-                    }
-                }
-                .padding(.bottom, PixelLayout.floatingNavClearance)
-            }
+            FilesListing(
+                selection: env.fileBrowser.selection, store: env.fileBrowser, files: env.fileBrowser.mediaEntries,
+                layout: mediaLayout, showsLocation: true,
+                bottomSpace: PixelLayout.floatingNavClearance + 72, activate: activate, menu: fileMenu
+            )
         }
-    }
-
-    @ViewBuilder
-    private func mediaThumbnailCard(_ item: FileItem) -> some View {
-        let _ = env.fileBrowser.thumbnailRevision
-        VStack(alignment: .leading, spacing: 8) {
-            Group {
-                if let img = env.fileBrowser.thumbnail(for: item.path) {
-                    Image(nsImage: img)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                } else {
-                    Rectangle()
-                        .fill(palette.surfaceContainerLow)
-                        .overlay {
-                            PixelIcon(fileIconName(for: item.mime), size: 28)
-                                .foregroundStyle(palette.onSurfaceVariant)
-                        }
-                        .onAppear { env.fileBrowser.loadThumbnail(for: item.path) }
-                }
-            }
-            .frame(height: 120)
-            .frame(maxWidth: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .blur(radius: env.fileBrowser.privacyBlurEnabled ? 12 : 0)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                    .font(PixelTypography.labelMedium)
-                    .foregroundStyle(palette.onSurface)
-                    .lineLimit(1)
-                    .blur(radius: env.fileBrowser.privacyBlurEnabled ? 6 : 0)
-                Text(FormatHelpers.formatBytes(item.size))
-                    .font(PixelTypography.numeric(11, weight: .regular))
-                    .foregroundStyle(palette.onSurfaceVariant)
-            }
-            .padding(.horizontal, 4)
-        }
-        .padding(10)
-        .pixelSurface(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .onTapGesture(count: 2) {
-            env.fileBrowser.download(item: item)
-        }
-        // Keyboard: Return / Space downloads, like a double-click.
-        .pixelKeyboardFocus(.rounded(24)) { env.fileBrowser.download(item: item) }
     }
 
     // MARK: - Sheets
@@ -880,16 +841,6 @@ struct FilesView: View {
 
     // MARK: - Helpers
 
-    private func fileIconName(for mime: String) -> String {
-        if mime.hasPrefix("image/") { return "photo" }
-        if mime.hasPrefix("video/") { return "movie" }
-        if mime.hasPrefix("audio/") { return "audiotrack" }
-        if mime.hasPrefix("text/") { return "description" }
-        if mime.contains("pdf") { return "picture_as_pdf" }
-        if mime.contains("zip") || mime.contains("compressed") { return "folder_zip" }
-        return "description"
-    }
-
     private var mediaCategoryList: [(MediaCategory, String, String)] {
         [
             (.recent, "Recent", "schedule"),
@@ -937,17 +888,17 @@ struct FilesView: View {
             MainActor.assumeIsolated {
                 let urls = collector.snapshot()
                 if !urls.isEmpty {
-                    env.fileBrowser.uploadDroppedFiles(urls, to: env.fileBrowser.currentPath)
+                    env.fileBrowser.upload(urls, to: env.fileBrowser.currentPath)
                 }
             }
         }
         return true
     }
+}
 
-    private static let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        return f
-    }()
+/// The Mac's Quick Look on the temporary copy.
+private struct FileQuickLook: ViewModifier {
+    @ObservedObject var look: FileLook
+
+    func body(content: Content) -> some View { content.quickLookPreview($look.url) }
 }

@@ -68,6 +68,10 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case shortcuts = "conduit.shortcuts.v1"
     case cameraRecording = "conduit.cameraRecording.v1"
     case transferPanelAnchor = "TransferPanel.anchor"
+    // Files
+    /// Folders as a list or as tiles, and the same for the media tabs: `FilesLayout`.
+    case filesLayout = "conduit.files.layout"
+    case filesMediaLayout = "conduit.files.mediaLayout"
     // Theme
     case themeLegacyPreset = "pixelMonetPreset"
     case themeLegacyDynamicMedia = "pixelDynamicFromNowPlaying"

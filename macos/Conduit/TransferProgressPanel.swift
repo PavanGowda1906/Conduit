@@ -61,6 +61,8 @@ final class TransferMonitor: ObservableObject {
     var onVisibleChange: ((Bool) -> Void)?
     /// The Activity tab's feed: each batch (rows up until they all end) is one entry there.
     weak var activity: ActivityStore?
+    /// The Files page's copies: these can be cancelled here too.
+    weak var jobs: FileJobs?
     private var batch: TransferActivity?
     private var batchId: UInt64?
     /// A share's result that arrived before its rows were polled (small files finish between
@@ -309,7 +311,7 @@ struct TransferActivityView: View {
 
             VStack(spacing: 10) {
                 ForEach(monitor.rows.prefix(Self.maxRows)) { row in
-                    TransferRowView(row: row, meter: monitor.meter, palette: palette, blurName: monitor.privacyBlur)
+                    TransferRowView(row: row, meter: monitor.meter, palette: palette, blurName: monitor.privacyBlur, jobs: monitor.jobs)
                 }
                 if monitor.rows.count > Self.maxRows {
                     Text("+\(monitor.rows.count - Self.maxRows) more")
@@ -420,6 +422,11 @@ struct TransferRowView: View {
     let meter: TransferRateMeter
     let palette: PixelPalette
     let blurName: Bool
+    var jobs: FileJobs?
+
+    private var wasCancelled: Bool {
+        row.state == .failed && jobs?.wasCancelled(row.snapshot.name, toPhone: !row.snapshot.toMac) == true
+    }
 
     var body: some View {
         let s = row.snapshot
@@ -436,21 +443,31 @@ struct TransferRowView: View {
                 Spacer(minLength: 6)
                 Text(trailing)
                     .font(PixelTypography.numeric(11, weight: .semibold))
-                    .foregroundStyle(row.state == .failed ? palette.error : palette.onSurfaceVariant)
+                    .foregroundStyle(row.state == .failed && !wasCancelled ? palette.error : palette.onSurfaceVariant)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(palette.surfaceContainerHighest)
                     Capsule()
-                        .fill(row.state == .failed ? palette.error : palette.primary)
+                        .fill(wasCancelled ? palette.outline : row.state == .failed ? palette.error : palette.primary)
                         .frame(width: max(6, geo.size.width * CGFloat(row.state == .done ? 1 : s.fraction)))
                         .animation(.linear(duration: 0.25), value: s.doneBytes)
                 }
             }
             .frame(height: 6)
-            Text(caption)
-                .font(PixelTypography.numeric(10, weight: .regular))
-                .foregroundStyle(palette.onSurfaceVariant)
+            HStack(spacing: 8) {
+                Text(caption)
+                    .font(PixelTypography.numeric(10, weight: .regular))
+                    .foregroundStyle(palette.onSurfaceVariant)
+                if row.state == .running, let job = jobs?.job(copying: s.name, toPhone: !s.toMac) {
+                    Spacer(minLength: 0)
+                    Button("Cancel") { jobs?.cancel(job) }
+                        .buttonStyle(.plain)
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.primary)
+                        .help("Stop this copy, with everything that belongs to it")
+                }
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -458,7 +475,7 @@ struct TransferRowView: View {
     private var trailing: String {
         switch row.state {
         case .done: return "Done"
-        case .failed: return "Failed"
+        case .failed: return wasCancelled ? "Cancelled" : "Failed"
         case .running: return "\(Int((row.snapshot.fraction * 100).rounded(.down)))%"
         }
     }

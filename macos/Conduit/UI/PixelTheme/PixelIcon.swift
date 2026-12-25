@@ -221,6 +221,8 @@ public struct PixelIcon: View {
         "minimize": "\u{e931}",
         "crop_square": "\u{e3c6}",
         "filter_none": "\u{e3e0}",
+        "grid_view": "\u{e9b0}",
+        "view_list": "\u{e8ef}",
         "open_in_full": "\u{f1ce}",
         "close_fullscreen": "\u{f1cf}",
         "vertical_split": "\u{e949}",
@@ -371,6 +373,8 @@ public struct PixelIcon: View {
         case "minimize": return "minus"
         case "crop_square": return "square"
         case "filter_none": return "square.on.square"
+        case "grid_view": return "square.grid.2x2"
+        case "view_list": return "list.bullet"
         case "open_in_full": return "arrow.up.left.and.arrow.down.right"
         case "close_fullscreen": return "arrow.down.right.and.arrow.up.left"
         case "vertical_split": return "rectangle.split.2x1"
