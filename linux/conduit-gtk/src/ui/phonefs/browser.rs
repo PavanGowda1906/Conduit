@@ -39,6 +39,10 @@ pub(crate) struct Browser {
     pub(crate) folder_view: Cell<Option<View>>,
     pub(crate) sort: Cell<(SortBy, bool)>,
     pub(crate) query: RefCell<String>,
+    /// Search from the top of the storage, not from the folder on screen.
+    pub(crate) search_all: Cell<bool>,
+    /// The phone's app is too old to search inside folders.
+    pub(crate) search_missing: Cell<bool>,
     pub(crate) gen: Cell<u64>,
     load: RefCell<Option<tokio::task::AbortHandle>>,
     pub(crate) loading: Cell<bool>,
@@ -79,6 +83,8 @@ impl Browser {
             folder_view: Cell::new(None),
             sort: Cell::new((SortBy::Name, false)),
             query: RefCell::default(),
+            search_all: Cell::new(false),
+            search_missing: Cell::new(false),
             gen: Cell::new(0),
             load: RefCell::new(None),
             loading: Cell::new(false),
@@ -207,6 +213,7 @@ impl Browser {
         self.items.borrow_mut().clear();
         self.results.replace(None);
         self.query.take();
+        self.search_missing.set(false);
         // Its rows go at once, and the selection with them: nothing may act on the old phone's files.
         self.apply(Vec::new());
         self.tell(BrowserEvent::QueryCleared);
@@ -416,16 +423,18 @@ impl Browser {
         );
     }
 
-    /// Names below the current folder, answered by the phone.
+    /// Names below the current folder (or anywhere, [`Browser::search_all`]), answered by the phone.
     pub(crate) fn search_phone(self: &Rc<Self>) {
         let query = self.query.borrow().trim().to_owned();
         let Some(root) = self.place.borrow().folder().map(str::to_owned) else { return };
         if query.is_empty() {
             return;
         }
+        let root = if self.search_all.get() { "/".to_owned() } else { root };
         if self.demo {
             let q = query.to_lowercase();
-            let hits = demo_media(MediaCategory::Recent).into_iter().filter(|i| i.name.to_lowercase().contains(&q)).collect();
+            let mut hits: Vec<FileItem> = demo_media(MediaCategory::Recent).into_iter().filter(|i| i.name.to_lowercase().contains(&q)).collect();
+            rank_matches(&mut hits, &q);
             self.results.replace(Some((hits, false)));
             return self.tell(BrowserEvent::Changed);
         }
@@ -438,17 +447,23 @@ impl Browser {
         self.slow.set(true);
         self.error.replace(None);
         self.tell(BrowserEvent::Changed);
-        let weak = Rc::downgrade(self);
+        let (weak, asked) = (Rc::downgrade(self), query.clone());
         self.ctx.hub.call(
             move |c| async move { c.vfs_search(root, query, SEARCH_LIMIT).await },
             move |r| {
                 let Some(p) = weak.upgrade().filter(|p| p.gen.get() == gen) else { return };
                 p.loading.set(false);
                 match r {
-                    Ok(page) => {
+                    // The words changed meanwhile: this answers a question nobody asks any more.
+                    _ if p.query.borrow().trim() != asked => {}
+                    Ok(mut page) => {
+                        rank_matches(&mut page.entries, &asked);
                         p.results.replace(Some((page.entries, page.has_more)));
                     }
-                    Err(ConduitError::NotFound) => p.ctx.toast("Searching inside folders needs a newer Conduit app on the phone"),
+                    Err(ConduitError::NotFound | ConduitError::Remote { status: 404 }) => {
+                        p.search_missing.set(true);
+                        p.ctx.toast("Searching inside folders needs a newer Conduit app on the phone");
+                    }
                     Err(e) => p.ctx.toast(&message(&e)),
                 }
                 p.tell(BrowserEvent::Changed);

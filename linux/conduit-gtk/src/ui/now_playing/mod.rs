@@ -275,6 +275,7 @@ pub struct NowPlaying {
     /// What the buttons were last made for.
     made_for: RefCell<Option<(Shape, [Vec<String>; 4])>>,
     shape: Cell<Shape>,
+    height: Cell<Option<i32>>,
     shown: RefCell<Option<Track>>,
     drag: RefCell<Option<Drag>>,
     /// The play state the user asked for, until the phone confirms it.
@@ -300,13 +301,15 @@ impl NowPlaying {
         // ---- Nothing plays: one slim line ----
         let empty = row(14);
         empty.add_css_class("np-empty");
-        let note = icon::icon(sym::MUSIC, 22, true);
-        empty.append(&note);
-        let empty_text = gtk::Label::new(None);
-        empty_text.set_xalign(0.0);
+        empty.append(&crate::design::widgets::pixel::circle(sym::MUSIC, 40, 20, false).0);
+        let words = col(2);
+        words.set_valign(gtk::Align::Center);
+        words.append(&crate::design::widgets::text("Nothing playing", &["cg-row-title", "cg-ink"]));
+        let empty_text = crate::design::widgets::text("", &["cg-caption", "cg-ink-muted"]);
         empty_text.set_wrap(true);
         empty_text.set_hexpand(true);
-        empty.append(&empty_text);
+        words.append(&empty_text);
+        empty.append(&words);
 
         // ---- What it plays from, and how loud ----
         let app = line_label(&[]);
@@ -420,6 +423,7 @@ impl NowPlaying {
             items: RefCell::default(),
             made_for: RefCell::default(),
             shape: Cell::new(Shape { tall: false, roomy: true }),
+            height: Cell::new(None),
             shown: RefCell::default(),
             drag: RefCell::default(),
             pending_play: Cell::default(),
@@ -531,6 +535,18 @@ impl NowPlaying {
         }
     }
 
+    /// How high the card stands; `None`: what its form needs.
+    pub fn set_height(&self, height: Option<i32>) {
+        if self.height.replace(height) != height {
+            self.apply_height();
+        }
+    }
+
+    fn apply_height(&self) {
+        let own = if self.shape.get().tall { 432 } else { 238 };
+        self.sleeve.set_size_request(-1, self.height.get().unwrap_or(own));
+    }
+
     pub fn has_media(&self) -> bool {
         self.shown.borrow().is_some()
     }
@@ -539,7 +555,7 @@ impl NowPlaying {
         let tall = self.shape.get().tall;
         toggle_class(&self.root, "np-tall", tall);
         self.sleeve.set_tall(tall);
-        self.sleeve.set_size_request(-1, if tall { 432 } else { 238 });
+        self.apply_height();
         self.title.set_wrap(tall);
         self.title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         self.title.set_lines(if tall { 3 } else { 1 });
@@ -587,9 +603,9 @@ impl NowPlaying {
             self.stop_clock();
             self.show_picture(true);
             self.empty_text.set_text(if live {
-                "Nothing playing on the phone. Start music or a podcast there and the controls appear here."
+                "Play something on your phone and it appears here."
             } else {
-                "Connect your phone to see and control what it plays."
+                "Connect your phone to control its music and videos."
             });
             return false;
         };
@@ -1106,8 +1122,8 @@ fn menu_row(text: &str) -> gtk::Button {
 /// Without a picture the card wears the theme's colours; on one it is white on dark chips.
 const CSS: &str = r"
 .hm-card.np-host { padding: 0; }
-.np-empty { padding: 16px 20px; color: alpha(@cg_ink, 0.72); }
-sleeve { border-radius: 18px; color: @cg_ink; }
+.np-empty { padding: 12px 14px; min-height: 40px; }
+sleeve { border-radius: 24px; color: @cg_ink; }
 sleeve.np-art { color: white; }
 .np-content { padding: 18px 24px; }
 .np-tall .np-content { padding: 18px 20px; }

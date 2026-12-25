@@ -29,7 +29,6 @@
 //! | **Lens** Callout | [`callout::CalloutLayer::new`] | (drawn) |
 //! | **Lens** CommandBar | [`command::CommandBar::new`] | `cg-cmd-*` |
 //! | **Lens** gliding indicator | [`glide::GlideTrack`] | (GlassSurface) |
-//! | Page quick actions (dock) | [`shell::BarAction::new`] | `cg-dock-actions`, `cg-dock-action` |
 
 pub mod alert;
 pub mod callout;
@@ -40,6 +39,7 @@ pub mod glide;
 pub mod lens;
 pub mod media;
 pub mod nav;
+pub mod pixel;
 pub mod header;
 pub mod shell;
 pub mod status;

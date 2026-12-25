@@ -405,16 +405,27 @@ impl Controller {
         }
         match self.mode() {
             StageMode::Screen => self.stop_screen(),
-            StageMode::Camera => {
-                if self.camera_tunnel_on() {
-                    self.tunnel.stop();
-                }
-                if self.env.external_camera() != ExternalCamera::Off {
-                    self.env.stop_external_camera();
-                }
-                self.follow();
-            }
+            StageMode::Camera => self.stop_camera(),
         }
+    }
+
+    /// Stops `mode`, whether it is the one on show or not.
+    pub fn stop_of(&self, mode: StageMode) {
+        match mode {
+            m if m == self.mode() => self.stop(),
+            StageMode::Screen => self.stop_screen(),
+            StageMode::Camera => self.stop_camera(),
+        }
+    }
+
+    fn stop_camera(&self) {
+        if self.camera_tunnel_on() {
+            self.tunnel.stop();
+        }
+        if self.env.external_camera() != ExternalCamera::Off {
+            self.env.stop_external_camera();
+        }
+        self.follow();
     }
 
     pub fn stop_screen(&self) {
@@ -704,7 +715,7 @@ impl Controller {
         self.follow();
     }
 
-    /// The Mirror page was opened.
+    /// The Mirror page was opened to see the phone.
     pub fn opened(&self) {
         let ready = self.phase() == Phase::Idle && self.mode() == StageMode::Screen && !self.env.prefers_external();
         if ready && self.env.switch(MirrorSwitch::StartOnOpen) {
@@ -1317,13 +1328,28 @@ impl Controller {
         }
     }
 
-    fn rest(&self) -> Phase {
-        let i = self.inner.borrow();
-        match &i.ended {
-            Some(why) => Phase::Ended(why.clone()),
-            None if self.env.direct().is_some() || self.env.tunnel_up() => Phase::Idle,
-            None => Phase::NoPhone,
+    /// The phase of `mode`, whether it is the one on show or not: the page has a card for each.
+    pub fn phase_of(&self, mode: StageMode) -> Phase {
+        if mode == self.mode() {
+            return self.phase();
         }
+        let phase = match mode {
+            StageMode::Screen => self.screen_phase(),
+            StageMode::Camera => self.camera_phase(),
+        };
+        // Why something ended belongs to the mode on show.
+        if matches!(phase, Phase::Ended(_)) { self.ready() } else { phase }
+    }
+
+    fn rest(&self) -> Phase {
+        match &self.inner.borrow().ended {
+            Some(why) => Phase::Ended(why.clone()),
+            None => self.ready(),
+        }
+    }
+
+    fn ready(&self) -> Phase {
+        if self.env.direct().is_some() || self.env.tunnel_up() { Phase::Idle } else { Phase::NoPhone }
     }
 
     fn tunnel_phase(&self, has_picture: bool) -> Phase {

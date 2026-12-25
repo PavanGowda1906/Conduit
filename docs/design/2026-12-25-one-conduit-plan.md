@@ -18,18 +18,21 @@ in `linux/`. The windows cannot share code, so they share everything below and b
 **Flow** (the same everywhere, no setting): Home, Files, Apps, Alerts, Mirror & Camera, Activity in the floating
 pill; Settings in a window of its own; Home with the player across the top or at the side.
 
-**Look** (Settings > Appearance): `Pixel` (default on the Mac) or `Liquid Glass`. It changes surfaces only: cards,
-pill, buttons, panels. Colours, text, order and behaviour stay. One set of pages per app, never two.
+**Look** (Settings > Wallpaper & Style): `Pixel` (default on both) or `Liquid Glass` with a slider from Clear to
+Tinted. It changes surfaces only: cards, pill, buttons, panels. Colours, text, order and behaviour stay. One set of
+pages per app, never two. The Mac app is the model for both the flow and the Pixel look (user decision, 2026-12-25).
 
 | | Pixel | Liquid Glass |
 |---|---|---|
 | Mac | today's look, unchanged | Apple's own glass (`glassEffect`, macOS 26 and later); macOS 13-15 get a blurred surface |
-| Linux | the existing `Solid` level: opaque Material surfaces in the Pixel palette | today's look, unchanged |
+| Linux | the Mac's sizes, type (Plus Jakarta Sans) and surfaces, opaque | the same layout on the Lens glass that was the only look before |
 
-- Mac: 135 direct `.background(` calls against 8 `PixelCard`. First route surfaces through one modifier with no
-  visible change, then add glass behind it.
-- Hard rule 9 (one window-level blur, no nested glass) needs new wording for the glass look: glass on the outer
-  surface only, plain content inside. Reduce Transparency always falls back to Pixel surfaces.
+- Mac: every surface goes through `pixelSurface` (`PixelSurface.swift`); `Helpers/Look.swift` decides how much of the
+  theme lies over the glass. Text keeps 4.5:1 on the worst backdrop. Those limits were measured on macOS 27 with the
+  system's own blur and glass over pure white and pure black; macOS 13-15 was not measured and stays more solid.
+- Glass goes on the outer surface only, plain content inside. Reduce Transparency always shows the Pixel surfaces.
+- Linux: `design/glass.rs` (look and slider), `design/widgets/pixel.rs` (the Mac's building blocks), the `px-*` classes
+  in `design/css.rs`. `ui/home/layout.rs` has the same rules and test cases as the Mac's `HomeLayout.swift`.
 - Linux: the unfinished second look (`design::mac`) stays in place, switched off. It has no Home or PC Mode page.
 
 ## From the Mac to Linux
@@ -45,7 +48,7 @@ pill, buttons, panels. Colours, text, order and behaviour stay. One set of pages
 | Wireless adb re-armed with no cable after a phone restart | ready | port; the shared port 5555 itself is done (step 2) |
 | Flashlight, camera that turns with the phone | ready | page and trigger |
 | Set up everything on the phone with one click, over USB or Wi-Fi | n/a | port (`PhoneSetup`); Linux has one button per permission |
-| Flow: pill order, Activity, Settings window, ambient background | n/a | rearrange the existing pages |
+| Flow: pill order, Activity, Settings window, page layouts | n/a | built 2026-12-25; the ambient background from Now Playing is still open |
 
 ## From Linux to the Mac
 
@@ -79,8 +82,8 @@ Checked by name in the source, not yet by using both apps side by side. Each row
    video chip fails uses Android's own encoder, PC Mode sets the developer options it needs by itself, the window list
    of Android 11 is understood. Mirroring, its sound and PC Mode tried on the Samsung from the Mac. Open: the
    POCO, and the Linux app with any of them.
-5. **Look setting on the Mac:** Home first, shown to the user before the other pages follow.
-6. **Flow and look setting on Linux.**
+5. **Look setting on the Mac:** built.
+6. **Flow and look setting on Linux:** built, every page after the Mac's. Next: a real phone on the Linux app.
 7. **The two tables**, one feature at a time, test first, on both apps before the next one starts.
 
 After each step: all test suites, the Mac build, the Linux tests online, and a check on a real phone.

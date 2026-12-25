@@ -21,10 +21,9 @@ use super::model::{Key, KeyCombo, Modifiers};
 use super::store::Assignment;
 use crate::design::icon::sym;
 use crate::design::mac;
-use crate::design::tokens::space;
-use crate::design::widgets::lens::{chip, glass_list_lens, link_button};
-use crate::design::widgets::set_accessible_label;
-use crate::ui::settings::{ensure_css, panel, wrap_label, SettingRow};
+use crate::design::widgets::pixel::{round_button, toggle_class, PillButton, Role};
+use crate::design::widgets::{set_accessible_label, text};
+use crate::ui::settings::{note, plain_list, section, SettingRow};
 
 struct Row {
     action: ShortcutAction,
@@ -42,13 +41,12 @@ struct Recording {
     active_handler: Option<glib::SignalHandlerId>,
 }
 
-/// One scope's collapsible section.
+/// One scope's rows under its name.
 struct Scope {
     scope: ShortcutScope,
     root: gtk::Box,
-    /// Folds it; only in the old look.
-    toggle: Option<gtk::ToggleButton>,
-    count: gtk::Label,
+    /// How many it has; only in the new look.
+    count: Option<gtk::Label>,
 }
 
 /// The editor's widgets, before anything is connected.
@@ -60,6 +58,8 @@ struct Parts {
     hint: gtk::Widget,
     copy: gtk::Button,
     search: gtk::SearchEntry,
+    /// Says that the search found nothing; only in the old look.
+    nothing: Option<SettingRow>,
     reset_all: gtk::Button,
 }
 
@@ -69,13 +69,14 @@ struct Editor {
     scopes: Vec<Scope>,
     status: gtk::Label,
     hint: gtk::Widget,
+    nothing: Option<SettingRow>,
     reset_all: gtk::Button,
     query: RefCell<String>,
     errors: RefCell<HashMap<ShortcutAction, String>>,
     recording: RefCell<Option<Recording>>,
 }
 
-/// Sentence-case scope names for the Lens panel.
+/// Sentence-case scope names for the new look.
 fn scope_title(scope: ShortcutScope) -> &'static str {
     match scope {
         ShortcutScope::AppNavigation => "App navigation",
@@ -84,13 +85,6 @@ fn scope_title(scope: ShortcutScope) -> &'static str {
         ShortcutScope::MirrorMode => "Mirror mode",
         ShortcutScope::PcMode => "PC Mode",
     }
-}
-
-/// The editor as one preferences group (legacy entry point: wraps [`panel`]).
-pub fn build(coord: &Rc<ShortcutCoordinator>) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::new();
-    group.add(&panel_widget(coord));
-    group
 }
 
 /// The new look: the status of the global shortcuts, the search, and a list for each scope.
@@ -138,116 +132,87 @@ fn mac_parts() -> Parts {
         }
         s.add(&list.root);
         root.append(&s.root);
-        scopes.push(Scope { scope, root: s.root, toggle: None, count });
+        scopes.push(Scope { scope, root: s.root, count: Some(count) });
     }
-    Parts { root: root.upcast(), rows, scopes, status: state.subtitle, hint: hint.root.upcast(), copy, search, reset_all }
+    Parts { root: root.upcast(), rows, scopes, status: state.subtitle, hint: hint.root.upcast(), copy, search, nothing: None, reset_all }
 }
 
 /// The editor for the Settings page of the look that runs.
 pub fn panel_widget(coord: &Rc<ShortcutCoordinator>) -> gtk::Widget {
-    let parts = if mac::enabled() { mac_parts() } else { glass_parts() };
+    let parts = if mac::enabled() { mac_parts() } else { pixel_parts() };
     connect(coord, parts)
 }
 
-/// The "Keyboard shortcuts" glass panel for the Settings dashboard.
-fn glass_parts() -> Parts {
-    ensure_css();
-    let p = panel(
-        "Keyboard shortcuts",
-        Some("Click a shortcut to record a new one. Esc cancels, Backspace clears."),
-    );
-    let reset_all = link_button("Reset all");
-    reset_all.set_tooltip_text(Some("Every shortcut back to its default"));
-    p.trailing.append(&reset_all);
-
-    // The global-shortcuts status, then search.
-    let status_line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    status_line.add_css_class("cs-row");
-    status_line.set_margin_top(space::S);
-    let status_icon = crate::ui::settings::icon_tile(sym::KEYBOARD, true);
-    let status_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    status_col.set_valign(gtk::Align::Center);
-    status_col.set_hexpand(true);
-    status_col.append(&wrap_label("Global shortcuts", &["cg-row-title", "cg-ink-strong"]));
-    let status = wrap_label("", &["cg-caption", "cg-ink-muted"]);
-    status.set_lines(3);
-    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    status_col.append(&status);
-    status_line.append(&status_icon);
-    status_line.append(&status_col);
-    p.body.append(&status_line);
+/// As in the Mac app: reset and search, a group for each scope, and how to use it.
+fn pixel_parts() -> Parts {
+    let (root, head) = section("Keyboard shortcuts");
+    let reset_all = PillButton::new("restart_alt", "Reset to Defaults", Role::Tonal).button;
+    head.append(&reset_all);
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search shortcuts"));
-    search.add_css_class("cs-entry");
-    search.set_hexpand(true);
-    search.set_margin_top(space::S);
-    search.set_margin_bottom(space::XS);
+    search.set_placeholder_text(Some("Search shortcuts, actions or keys…"));
+    for c in ["cs-entry", "cs-on-page"] {
+        search.add_css_class(c);
+    }
     set_accessible_label(&search, "Search shortcuts", false);
-    p.body.append(&search);
+    root.append(&search);
 
-    let hint = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    hint.add_css_class("cs-row");
-    hint.set_margin_top(space::S);
-    let hint_text = wrap_label(
-        "Hyprland ignores suggested keys. Copy the bind lines for the active scope into hyprland.conf.",
-        &["cg-caption", "cg-ink-body"],
+    let global = plain_list();
+    let state = SettingRow::new(Some(sym::COMMAND), "Global Shortcuts", "");
+    let hint = SettingRow::new(
+        Some(sym::KEYBOARD),
+        "Hyprland ignores suggested keys",
+        "Copy the bind lines for the active scope into hyprland.conf.",
     );
-    hint_text.set_hexpand(true);
-    let copy = chip("Copy binds", true);
+    let copy = PillButton::new(sym::COPY, "Copy Binds", Role::Surface).button;
     copy.set_tooltip_text(Some("Copies bind lines for every Mirror Mode and PC Mode shortcut"));
-    hint.append(&hint_text);
-    hint.append(&copy);
-    hint.set_visible(is_hyprland());
-    p.body.append(&hint);
+    hint.set_trailing(&copy);
+    let nothing = SettingRow::new(Some(sym::SEARCH), "", "");
+    for r in [&state, &hint, &nothing] {
+        r.row.set_activatable(false);
+        global.append(&r.row);
+    }
+    root.append(&global);
 
     let mut rows = Vec::new();
     let mut scopes = Vec::new();
-    for (i, scope) in ShortcutScope::ALL.into_iter().enumerate() {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.set_margin_top(if i == 0 { space::S } else { 2 });
-        let toggle = gtk::ToggleButton::new();
-        toggle.add_css_class("cs-disclosure");
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        col.set_hexpand(true);
-        col.set_valign(gtk::Align::Center);
-        col.append(&wrap_label(scope_title(scope), &["cg-row-title", "cg-ink-strong"]));
-        col.append(&wrap_label(scope.subtitle(), &["cg-caption", "cg-ink-muted"]));
-        let count = gtk::Label::new(None);
-        count.add_css_class("cg-section-meta");
-        count.set_valign(gtk::Align::Center);
-        let chevron = gtk::Image::from_icon_name("pan-end-symbolic");
-        chevron.set_valign(gtk::Align::Center);
-        line.append(&col);
-        line.append(&count);
-        line.append(&chevron);
-        toggle.set_child(Some(&line));
-        set_accessible_label(&toggle, scope_title(scope), false);
-        let list = glass_list_lens();
-        let revealer = gtk::Revealer::new();
-        revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
-        revealer.set_child(Some(&list));
-        root.append(&toggle);
-        root.append(&revealer);
-        toggle.connect_toggled(move |b| {
-            let open = b.is_active();
-            revealer.set_reveal_child(open);
-            chevron.set_icon_name(Some(if open { "pan-down-symbolic" } else { "pan-end-symbolic" }));
-            b.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
-        });
+    for scope in ShortcutScope::ALL {
+        let part = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        names.set_margin_top(8);
+        names.set_margin_start(4);
+        let title = text(scope.title(), &["cg-row-title", "cg-ink"]);
+        title.set_accessible_role(gtk::AccessibleRole::Heading);
+        names.append(&title);
+        let line = note(scope.subtitle());
+        line.set_margin_start(0);
+        names.append(&line);
+        part.append(&names);
+        let list = plain_list();
         for action in ShortcutAction::in_scope(scope) {
             let r = make_row(action);
             list.append(&r.row.row);
             rows.push(r);
         }
-        p.body.append(&root);
-        scopes.push(Scope { scope, root, toggle: Some(toggle), count });
+        part.append(&list);
+        root.append(&part);
+        scopes.push(Scope { scope, root: part, count: None });
     }
-    Parts { root: p.root.upcast(), rows, scopes, status, hint: hint.upcast(), copy, search, reset_all }
+    root.append(&note("Click a shortcut (or focus it and press Space) to record a new one. Esc cancels, Backspace clears it."));
+    Parts {
+        root: root.upcast(),
+        rows,
+        scopes,
+        status: state.subtitle,
+        hint: hint.row.upcast(),
+        copy,
+        search,
+        nothing: Some(nothing),
+        reset_all,
+    }
 }
 
 fn connect(coord: &Rc<ShortcutCoordinator>, parts: Parts) -> gtk::Widget {
-    let Parts { root, rows, scopes, status, hint, copy, search, reset_all } = parts;
+    let Parts { root, rows, scopes, status, hint, copy, search, nothing, reset_all } = parts;
 
     let ed = Rc::new(Editor {
         coord: Rc::clone(coord),
@@ -255,6 +220,7 @@ fn connect(coord: &Rc<ShortcutCoordinator>, parts: Parts) -> gtk::Widget {
         scopes,
         status,
         hint,
+        nothing,
         reset_all: reset_all.clone(),
         query: RefCell::new(String::new()),
         errors: RefCell::new(HashMap::new()),
@@ -329,10 +295,6 @@ fn connect(coord: &Rc<ShortcutCoordinator>, parts: Parts) -> gtk::Widget {
             }
         });
     }
-    // The first scope starts open so the panel shows real rows; the rest stay folded.
-    if let Some(first) = ed.scopes.first().and_then(|s| s.toggle.as_ref()) {
-        first.set_active(true);
-    }
     ed.refresh();
     // The rows hold the only strong reference through their closures' upgrades; keep it alive
     // for the panel's lifetime.
@@ -346,18 +308,9 @@ fn connect(coord: &Rc<ShortcutCoordinator>, parts: Parts) -> gtk::Widget {
 }
 
 fn make_row(action: ShortcutAction) -> Row {
-    let row = SettingRow::new(None, action.title(), "");
+    let row = SettingRow::new(Some(action.icon()), action.title(), "");
     row.row.set_activatable(false);
-    let new = mac::enabled();
-    let icon = gtk::Image::from_icon_name(action.icon());
-    icon.set_pixel_size(18);
-    icon.add_css_class("cg-ink-muted");
-    icon.set_valign(gtk::Align::Center);
-    icon.set_size_request(24, -1);
-    if let Some(line) = row.row.child().and_downcast::<gtk::Box>().filter(|_| !new) {
-        line.prepend(&icon);
-    }
-    let label = gtk::ShortcutLabel::builder().disabled_text("Unassigned").build();
+    let label = gtk::ShortcutLabel::builder().disabled_text("Unassigned").halign(gtk::Align::Center).build();
     let key_button = gtk::Button::builder()
         .child(&label)
         .valign(gtk::Align::Center)
@@ -365,23 +318,23 @@ fn make_row(action: ShortcutAction) -> Row {
         .css_classes(["cs-keycap"])
         .build();
     set_accessible_label(&key_button, &format!("{}: record a new shortcut", action.title()), false);
-    let small = |old_icon: &str, path: &'static str, tip: &str, name: &str| {
-        let b = if new {
+    let small = |symbol: &str, path: &'static str, tip: &str, name: &str| {
+        let b = if mac::enabled() {
             let b = mac::icon_button(path, tip);
             b.add_css_class("mac-mut");
             b
         } else {
-            gtk::Button::builder().icon_name(old_icon).valign(gtk::Align::Center).css_classes(["cg-ibtn"]).tooltip_text(tip).build()
+            round_button(symbol, 16, tip)
         };
         set_accessible_label(&b, name, false);
         b
     };
-    let clear = small("edit-clear-symbolic", mac::ic::CLOSE, "Clear", &format!("Clear {}", action.title()));
+    let clear = small(sym::CLOSE, mac::ic::CLOSE, "Clear", &format!("Clear {}", action.title()));
     let reset =
-        small("edit-undo-symbolic", mac::ic::ROTATE, "Reset to default", &format!("Reset {} to its default", action.title()));
-    row.set_trailing(&key_button);
-    row.append_trailing(&clear);
-    row.append_trailing(&reset);
+        small("restart_alt", mac::ic::ROTATE, "Reset to default", &format!("Reset {} to its default", action.title()));
+    for b in [&reset, &clear, &key_button] {
+        row.append_trailing(b);
+    }
     Row { action, row, key_button, label, clear, reset }
 }
 
@@ -415,13 +368,12 @@ impl Editor {
             r.row.row.set_visible(r.action.matches(&query, combo));
             if recording != Some(r.action) {
                 r.label.set_accelerator(&combo.map(KeyCombo::to_accel).unwrap_or_default());
-                if mac::enabled() {
-                    tighten(&r.label);
-                }
+                tighten(&r.label);
                 r.key_button.set_child(Some(&r.label));
                 r.key_button.remove_css_class("cs-recording");
             }
-            r.clear.set_sensitive(combo.is_some());
+            r.clear.set_visible(combo.is_some());
+            r.row.light(combo.is_some());
             r.reset.set_visible(store.is_customized(r.action));
             let subtitle = if let Some(e) = errors.get(&r.action) {
                 e.clone()
@@ -437,28 +389,25 @@ impl Editor {
                 String::new()
             };
             r.row.set_subtitle(&subtitle);
-            if errors.contains_key(&r.action) || conflicts.contains_key(&r.action) {
-                r.row.subtitle.add_css_class("cs-warn-text");
-            } else {
-                r.row.subtitle.remove_css_class("cs-warn-text");
-            }
+            let bad = errors.contains_key(&r.action) || conflicts.contains_key(&r.action);
+            toggle_class(&r.row.subtitle, "cs-warn-text", bad);
+            toggle_class(&r.key_button, "cs-warn-text", conflicts.contains_key(&r.action));
         }
         for s in &self.scopes {
             let total = self.rows.iter().filter(|r| r.action.scope() == s.scope).count();
             let shown = self
                 .rows
                 .iter()
-                .filter(|r| r.action.scope() == s.scope && r.row.row.is_visible())
+                .filter(|r| r.action.scope() == s.scope && r.row.row.get_visible())
                 .count();
             s.root.set_visible(shown > 0);
-            s.count.set_text(&if query.trim().is_empty() {
-                format!("{total}")
-            } else {
-                format!("{shown} of {total}")
-            });
-            if let Some(t) = s.toggle.as_ref().filter(|_| !query.trim().is_empty() && shown > 0) {
-                t.set_active(true);
+            if let Some(count) = &s.count {
+                count.set_text(&if query.trim().is_empty() { format!("{total}") } else { format!("{shown} of {total}") });
             }
+        }
+        if let Some(n) = &self.nothing {
+            n.row.set_visible(self.scopes.iter().all(|s| !s.root.get_visible()));
+            n.set_title(&format!("No shortcuts match “{}”", query.trim()));
         }
         self.reset_all.set_sensitive(store.has_customizations());
         self.status.set_text(&status.message());

@@ -347,7 +347,7 @@ impl CallAwareness {
 /// "Alerts and clipboard" list; that list's row activation toggles the switch). The subtitle
 /// turns into honest guidance when the phone side is off.
 pub fn call_alerts_row(ctx: &Ctx) -> gtk::ListBoxRow {
-    const TITLE: &str = "Call alerts";
+    const TITLE: &str = "Call Alerts";
     const SUBTITLE: &str =
         "Incoming calls with Answer and Decline, and the call in progress. The phone never shares who is calling.";
     let r = crate::ui::settings::SettingRow::new(Some(call_symbol(None)), TITLE, SUBTITLE);

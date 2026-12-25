@@ -16,7 +16,6 @@
 //! * **Glass, no compositor blur**: the frosted backdrop (wallpaper or procedural scene, heavily
 //!   blurred and saturated) under the Lens scrim, whose alpha is solved against the brightest
 //!   region so the faintest ink keeps 4.5:1.
-//! * **Reduced**: the same plane under a much denser scrim; surfaces are tonal.
 //! * **Solid**: the plain Lens base colour.
 //!
 //! It also owns the pointer: one motion controller (capture phase) feeds every glass surface
@@ -98,8 +97,6 @@ pub enum PlaneMode {
     Compositor,
     /// Frosted backdrop + scrim, opaque.
     Painted,
-    /// Frosted backdrop + dense scrim.
-    Reduced,
     /// Base colour.
     Solid,
 }
@@ -109,7 +106,6 @@ pub fn plane_mode(level: GlassLevel, compositor_blurs: bool) -> PlaneMode {
     match level {
         GlassLevel::Glass if compositor_blurs => PlaneMode::Compositor,
         GlassLevel::Glass => PlaneMode::Painted,
-        GlassLevel::Reduced => PlaneMode::Reduced,
         GlassLevel::Solid => PlaneMode::Solid,
     }
 }
@@ -288,11 +284,7 @@ impl AmbientLayer {
     pub fn mode(&self) -> PlaneMode {
         let level = material::level();
         let blurs = super::store()
-            .map(|s| {
-                let env = s.environment();
-                env.compositor.blurs_by_default()
-                    || (s.mode() == super::glass::GlassMode::On && env.compositor.can_blur())
-            })
+            .map(|s| s.environment().compositor.blurs_by_default())
             .unwrap_or(false);
         plane_mode(level, blurs)
     }
@@ -322,7 +314,7 @@ impl AmbientLayer {
                 // A desktop we cannot see: keep the solved window alpha, Lens tint.
                 snap.append_color(&rgba(t.glass_tint, a.max(t.scrim.a).max(light_floor(t.is_dark))), &bounds);
             }
-            PlaneMode::Painted | PlaneMode::Reduced => {
+            PlaneMode::Painted => {
                 snap.append_color(&rgba(t.base, 1.0), &bounds);
                 let mut max_lum = 0.05;
                 if let Some(bd) = bd.as_ref() {
@@ -331,10 +323,7 @@ impl AmbientLayer {
                     snap.append_scaled_texture(&bd.frost, gsk::ScalingFilter::Linear, &r);
                     max_lum = bd.luma.max();
                 }
-                let mut a = t.scrim_alpha(max_lum).max(light_floor(t.is_dark));
-                if mode == PlaneMode::Reduced {
-                    a = a.max(0.88);
-                }
+                let a = t.scrim_alpha(max_lum).max(light_floor(t.is_dark));
                 snap.append_color(&rgba(t.glass_tint, a), &bounds);
             }
         }
@@ -432,7 +421,6 @@ mod tests {
     fn plane_modes() {
         assert_eq!(plane_mode(GlassLevel::Glass, true), PlaneMode::Compositor);
         assert_eq!(plane_mode(GlassLevel::Glass, false), PlaneMode::Painted);
-        assert_eq!(plane_mode(GlassLevel::Reduced, true), PlaneMode::Reduced);
         assert_eq!(plane_mode(GlassLevel::Solid, true), PlaneMode::Solid);
     }
 }

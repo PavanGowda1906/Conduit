@@ -59,6 +59,8 @@ struct World {
     paused: Cell<bool>,
     external: Cell<bool>,
     prefers_external: Cell<bool>,
+    /// The camera is open in a scrcpy window.
+    camera_window: Cell<bool>,
     keep: Cell<bool>,
     h265: Cell<bool>,
     fps: Cell<u32>,
@@ -142,10 +144,12 @@ impl Env for World {
         self.linked.get()
     }
     fn external_camera(&self) -> ExternalCamera {
-        ExternalCamera::Off
+        if self.camera_window.get() { ExternalCamera::On("The camera is your webcam.".into()) } else { ExternalCamera::Off }
     }
     fn start_external_camera(&self) {}
-    fn stop_external_camera(&self) {}
+    fn stop_external_camera(&self) {
+        self.camera_window.set(false);
+    }
     fn camera_recording(&self) -> Option<Recording> {
         None
     }
@@ -334,6 +338,7 @@ fn run<F: Future<Output = ()>>(phones: Vec<FakeConfig>, f: impl FnOnce(Setup) ->
             paused: Cell::new(false),
             external: Cell::new(false),
             prefers_external: Cell::new(false),
+            camera_window: Cell::new(false),
             keep: Cell::new(false),
             h265: Cell::new(false),
             fps: Cell::new(60),
@@ -648,6 +653,27 @@ fn the_camera_takes_the_place_of_the_screen() {
         s.c.stop();
         s.c.set_mode(StageMode::Camera);
         assert_eq!(s.c.phase(), Phase::Idle);
+    });
+}
+
+#[test]
+fn the_page_knows_both_modes_at_once() {
+    run(one(), |s| async move {
+        s.link(true);
+        s.world.camera_window.set(true);
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        assert_eq!(s.c.phase_of(StageMode::Screen), Phase::Live);
+        assert_eq!(s.c.phase_of(StageMode::Camera), Phase::Elsewhere("The camera is your webcam.".into()));
+        s.c.stop_of(StageMode::Camera);
+        assert_eq!(s.c.phase_of(StageMode::Camera), Phase::Idle);
+        assert_eq!(s.c.phase_of(StageMode::Screen), Phase::Live, "the screen goes on");
+        // Why the camera ended is no news about the screen.
+        s.c.stop_of(StageMode::Screen);
+        s.c.set_mode(StageMode::Camera);
+        s.c.inner.borrow_mut().ended = Some("Stopped on the phone".into());
+        assert!(matches!(s.c.phase_of(StageMode::Camera), Phase::Ended(_)));
+        assert_eq!(s.c.phase_of(StageMode::Screen), Phase::Idle);
     });
 }
 

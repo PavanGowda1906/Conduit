@@ -174,7 +174,7 @@ impl Camera {
         prefs::camera_view(&self.ctx.settings.borrow().extra)
     }
 
-    /// Zoom, torch or quality from the Mirror page's camera controls: remembered for both
+    /// Zoom, torch, quality or orientation from the Mirror page's camera controls: remembered for both
     /// camera routes; a running scrcpy camera (not recording) relaunches with it, a running
     /// in-app camera applies it live.
     pub fn set_view(&self, v: prefs::CameraView) {
@@ -186,6 +186,7 @@ impl Camera {
             w.set_zoom(v.zoom);
             w.set_torch(v.torch);
             w.set_camera_quality(v.quality);
+            w.set_orientation(v.orientation);
         } else if self.is_running() && self.take.borrow().is_none() {
             self.relaunch(None);
         }

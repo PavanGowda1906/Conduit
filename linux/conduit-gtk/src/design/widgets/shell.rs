@@ -2,9 +2,6 @@
 //! space, fades scrolled content softly at the page's
 //! edges ([`EdgeFade`]), keeps keyboard focus clear of that fade, and hands the whole window to a
 //! page's video on request ([`Immersion`]).
-//!
-//! Also [`BarAction`]: a page's quick actions, shown as small buttons in the dock. Exported to
-//! pages as `crate::ui::PageAction`; set with `Ctx::set_page_actions`.
 
 use crate::design::material::{self, QuietGlass};
 use crate::design::{motion, tokens};
@@ -15,47 +12,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
-
-/// One page quick action (exported to pages as `crate::ui::PageAction`).
-#[derive(Clone)]
-pub struct BarAction {
-    pub symbol: String,
-    pub label: String,
-    pub tooltip: Option<String>,
-    /// Shown as on (a toggle that is currently active).
-    pub active: bool,
-    pub sensitive: bool,
-    pub run: Rc<dyn Fn()>,
-}
-
-impl BarAction {
-    /// An action with a Material symbol name (`crate::design::icon::sym::*`) and a short label.
-    pub fn new(symbol: &str, label: &str, run: impl Fn() + 'static) -> BarAction {
-        BarAction {
-            symbol: symbol.to_owned(),
-            label: label.to_owned(),
-            tooltip: None,
-            active: false,
-            sensitive: true,
-            run: Rc::new(run),
-        }
-    }
-
-    pub fn tooltip(mut self, tip: &str) -> BarAction {
-        self.tooltip = Some(tip.to_owned());
-        self
-    }
-
-    pub fn active(mut self, on: bool) -> BarAction {
-        self.active = on;
-        self
-    }
-
-    pub fn sensitive(mut self, on: bool) -> BarAction {
-        self.sensitive = on;
-        self
-    }
-}
 
 // MARK: Immersion and layout
 
@@ -81,7 +37,7 @@ impl Immersion {
 /// Where the navigation sits, by window width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FrameLayout {
-    /// The floating dock in its own lane under the page: sections, connection, page actions.
+    /// The floating dock over the end of the page: sections, connection, page actions.
     #[default]
     Dock,
     /// Narrow windows: the dock without the page's actions.
@@ -95,9 +51,7 @@ pub const NARROW_MAX_SP: f64 = 860.0;
 /// Up to this width (sp) the frame is [`FrameLayout::Compact`].
 pub const COMPACT_MAX_SP: f64 = 560.0;
 /// Header height.
-pub const HEADER_H: i32 = 48;
-/// Height of the dock's lane, margins included.
-pub const DOCK_H: i32 = 84;
+pub const HEADER_H: i32 = 40;
 
 /// Space the frame keeps free of page content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -106,8 +60,9 @@ pub struct Insets {
     pub bottom: i32,
 }
 
-/// What the header and the dock take while they are shown.
-pub const INSETS: Insets = Insets { top: HEADER_H, bottom: DOCK_H };
+/// What the header takes while it is shown. The pills float over the page, which ends
+/// [`tokens::PAGE_BOTTOM`] above the window's edge.
+pub const INSETS: Insets = Insets { top: HEADER_H, bottom: 0 };
 
 /// Which hidden parts of the frame are revealed over the stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -127,7 +82,8 @@ pub fn reveal_for(p: (f64, f64), size: (f64, f64), now: Reveal) -> Reveal {
     let zone = |shown: bool, inset: i32| if shown { f64::from(inset) + LINGER } else { EDGE };
     Reveal {
         header: p.1 < zone(now.header, i.top),
-        nav: p.1 > size.1 - zone(now.nav, i.bottom),
+        // The pills float: their height is what the page leaves free.
+        nav: p.1 > size.1 - zone(now.nav, tokens::PAGE_BOTTOM),
     }
 }
 
@@ -143,12 +99,14 @@ pub fn fade_amounts(value: f64, page: f64, upper: f64) -> (f32, f32) {
     (ramp(value), ramp(upper - page - value))
 }
 
-/// How far to scroll so that `[top, bottom]` keeps `FADE` clear of both edges of a view `h` high.
+/// How far to scroll so that `[top, bottom]` is clear of the fade at the top and of the pills at the
+/// bottom of a view `h` high.
 pub fn clear_of_fade(top: f64, bottom: f64, h: f64) -> f64 {
     let pad = f64::from(FADE) + 4.0;
-    if bottom > h - pad {
+    let end = h - f64::from(tokens::PAGE_BOTTOM);
+    if bottom > end {
         // Never push the top of a tall widget out at the other end.
-        (bottom - (h - pad)).min(top - pad).max(0.0)
+        (bottom - end).min(top - pad).max(0.0)
     } else if top < pad {
         top - pad
     } else {
@@ -199,9 +157,12 @@ mod imp {
                 (0.0, 0.0)
             } else {
                 obj.page_scroller()
+                    // Only a page that scrolls as a whole: a list under a fixed title must not fade the title.
+                    .filter(|s| s.compute_point(&*obj, &graphene::Point::zero()).is_some_and(|p| p.y() < FADE))
                     .map(|s| {
                         let a = s.vadjustment();
-                        fade_amounts(a.value(), a.page_size(), a.upper())
+                        // Not at the bottom: there the page runs under the floating pills.
+                        (fade_amounts(a.value(), a.page_size(), a.upper()).0, 0.0)
                     })
                     .unwrap_or((0.0, 0.0))
             };
@@ -564,27 +525,6 @@ impl AppFrame {
     }
 }
 
-/// Bottom margin of a page's scrolled content inside the frame.
-pub const PAGE_END: i32 = 32;
-
-/// Pages still leave [`tokens::PAGE_BOTTOM`] free for the dock that used to float over them; the
-/// frame has its own lane for it, so that margin becomes [`PAGE_END`]. A no-op once the token
-/// itself is that small.
-pub fn trim_page_bottom(page: &gtk::Widget) {
-    if tokens::PAGE_BOTTOM <= PAGE_END {
-        return;
-    }
-    if page.margin_bottom() == tokens::PAGE_BOTTOM {
-        page.set_margin_bottom(PAGE_END);
-        return;
-    }
-    let mut c = page.first_child();
-    while let Some(w) = c {
-        c = w.next_sibling();
-        trim_page_bottom(&w);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,8 +556,8 @@ mod tests {
     fn focus_is_scrolled_clear_of_the_fade() {
         let h = 700.0;
         assert_eq!(clear_of_fade(300.0, 340.0, h), 0.0);
-        // Flush with the bottom edge: 32 px further.
-        assert_eq!(clear_of_fade(660.0, 700.0, h), 32.0);
+        // Flush with the bottom edge: out from under the pills.
+        assert_eq!(clear_of_fade(660.0, 700.0, h), f64::from(tokens::PAGE_BOTTOM));
         assert_eq!(clear_of_fade(0.0, 40.0, h), -32.0);
         // Taller than the view: its top stays visible.
         assert_eq!(clear_of_fade(40.0, 900.0, h), 8.0);

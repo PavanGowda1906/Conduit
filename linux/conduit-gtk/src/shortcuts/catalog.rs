@@ -81,6 +81,7 @@ pub enum ShortcutAction {
     ShowApps,
     ShowAlerts,
     ShowMirror,
+    ShowActivity,
     ShowSettings,
     OpenSettings,
     FocusSearch,
@@ -154,10 +155,10 @@ pub enum ShortcutAction {
 pub const PC_LAYOUT_LABELS: [&str; 5] = ["50/50", "60/40", "Master+Stack", "2×2", "Monocle"];
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 67] = {
+    pub const ALL: [ShortcutAction; 68] = {
         use ShortcutAction::*;
         [
-            ShowHome, ShowFiles, ShowApps, ShowAlerts, ShowMirror, ShowSettings, OpenSettings, FocusSearch,
+            ShowHome, ShowFiles, ShowApps, ShowAlerts, ShowMirror, ShowActivity, ShowSettings, OpenSettings, FocusSearch,
             ToggleWindow, RefreshView, ToggleMirror, ToggleCamera, ToggleCameraRecording, TogglePcMode,
             ToggleClipboardSync, ToggleMount, TakeScreenshot, TogglePhoneScreenOff, ToggleWifi, ToggleMobileData,
             ToggleBluetooth, ToggleDoNotDisturb, CycleRinger, ToggleLocation, MirrorFullscreen, MirrorStats,
@@ -179,6 +180,7 @@ impl ShortcutAction {
             ShowApps => "nav.apps",
             ShowAlerts => "nav.alerts",
             ShowMirror => "nav.mirror",
+            ShowActivity => "nav.activity",
             ShowSettings => "nav.settings",
             OpenSettings => "nav.preferences",
             FocusSearch => "nav.search",
@@ -251,7 +253,7 @@ impl ShortcutAction {
     pub fn scope(self) -> ShortcutScope {
         use ShortcutAction::*;
         match self {
-            ShowHome | ShowFiles | ShowApps | ShowAlerts | ShowMirror | ShowSettings | OpenSettings | FocusSearch
+            ShowHome | ShowFiles | ShowApps | ShowAlerts | ShowMirror | ShowActivity | ShowSettings | OpenSettings | FocusSearch
             | ToggleWindow | RefreshView => ShortcutScope::AppNavigation,
             ToggleMirror | ToggleCamera | ToggleCameraRecording | TogglePcMode | ToggleClipboardSync | ToggleMount
             | TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth
@@ -276,6 +278,7 @@ impl ShortcutAction {
             ShowAlerts => "Go to Alerts",
             ShowMirror if crate::design::mac::enabled() => "Go to Phone",
             ShowMirror => "Go to Mirror & Camera",
+            ShowActivity => "Go to Activity",
             ShowSettings => "Go to Settings",
             OpenSettings => "Open Settings",
             FocusSearch => "Focus Search",
@@ -338,50 +341,54 @@ impl ShortcutAction {
     }
 
     /// Freedesktop symbolic icon name.
+    /// The same symbols as in the Mac app.
     pub fn icon(self) -> &'static str {
         use ShortcutAction::*;
         match self {
-            ShowHome | PcHome | MirrorHome => "go-home-symbolic",
-            ShowFiles | ToggleMount => "folder-symbolic",
-            ShowApps | PcToggleAppDrawer => "view-app-grid-symbolic",
-            ShowAlerts | PcNotifications => "preferences-system-notifications-symbolic",
-            ShowMirror | ToggleCamera => "camera-video-symbolic",
-            ShowSettings | OpenSettings | PcQuickSettings => "emblem-system-symbolic",
-            FocusSearch => "system-search-symbolic",
-            ToggleWindow => "window-new-symbolic",
-            RefreshView => "view-refresh-symbolic",
-            ToggleMirror => "video-display-symbolic",
-            ToggleCameraRecording => "media-record-symbolic",
-            TogglePcMode => "computer-symbolic",
-            ToggleClipboardSync => "edit-paste-symbolic",
-            TakeScreenshot | MirrorScreenshot | PcScreenshot => "camera-photo-symbolic",
-            TogglePhoneScreenOff | MirrorScreenOff | PcScreenOff => "phone-symbolic",
-            ToggleWifi => "network-wireless-symbolic",
-            ToggleMobileData => "network-cellular-symbolic",
-            ToggleBluetooth => "bluetooth-symbolic",
-            ToggleDoNotDisturb => "notifications-disabled-symbolic",
-            CycleRinger => "audio-volume-high-symbolic",
-            ToggleLocation => "find-location-symbolic",
-            MirrorFullscreen => "view-fullscreen-symbolic",
-            MirrorStats => "utilities-system-monitor-symbolic",
-            MirrorKeyboardCapture => "input-keyboard-symbolic",
-            PhoneSwitcher | Phone1 | Phone2 | Phone3 | Phone4 | Phone5 | Phone6 | Phone7 | Phone8 | Phone9 => {
-                "phone-symbolic"
-            }
-            MirrorBack | PcBack => "go-previous-symbolic",
-            MirrorRecents | PcOverview => "view-paged-symbolic",
-            MirrorVolumeUp => "audio-volume-high-symbolic",
-            MirrorVolumeDown => "audio-volume-low-symbolic",
-            MirrorRotate => "object-rotate-right-symbolic",
-            MirrorStop | PcStop => "media-playback-stop-symbolic",
-            PcSnapLeft => "go-previous-symbolic",
-            PcSnapRight => "go-next-symbolic",
-            PcMonocle => "view-fullscreen-symbolic",
-            PcLayout1 | PcLayout2 | PcLayout3 | PcLayout4 | PcLayout5 => "view-grid-symbolic",
-            PcFocusNext => "go-down-symbolic",
-            PcFocusPrevious => "go-up-symbolic",
-            PcCloseWindow => "window-close-symbolic",
-            PcMinimizeWindow => "window-minimize-symbolic",
+            ShowHome | PcHome => "home",
+            ShowFiles => "folder",
+            ShowApps | PcToggleAppDrawer => "apps",
+            ShowAlerts | PcNotifications => "notifications",
+            ShowActivity => "history",
+            ShowMirror => "photo_camera",
+            ShowSettings | OpenSettings => "settings",
+            FocusSearch => "search",
+            ToggleWindow => "laptop_mac",
+            RefreshView => "refresh",
+            ToggleMirror => "screen_share",
+            ToggleCamera => "videocam",
+            ToggleCameraRecording => "fiber_manual_record",
+            TogglePcMode => "desktop_windows",
+            ToggleClipboardSync => "content_paste",
+            ToggleMount => "folder_shared",
+            TakeScreenshot | MirrorScreenshot => "screenshot",
+            TogglePhoneScreenOff | MirrorScreenOff | PcScreenOff => "mobile_off",
+            ToggleWifi => "wifi",
+            ToggleMobileData => "signal_cellular_alt",
+            ToggleBluetooth => "bluetooth",
+            ToggleDoNotDisturb => "do_not_disturb_on",
+            CycleRinger => "ring_volume",
+            ToggleLocation => "location_on",
+            MirrorFullscreen | PcMonocle => "open_in_full",
+            MirrorStats => "speed",
+            MirrorKeyboardCapture => "keyboard",
+            PhoneSwitcher => "devices",
+            Phone1 | Phone2 | Phone3 | Phone4 | Phone5 | Phone6 | Phone7 | Phone8 | Phone9 => "smartphone",
+            MirrorBack | PcBack => "arrow_back",
+            MirrorHome => "circle",
+            MirrorRecents | PcOverview => "filter_none",
+            MirrorVolumeUp => "volume_up",
+            MirrorVolumeDown => "volume_down",
+            MirrorRotate => "screen_rotation",
+            MirrorStop | PcStop => "stop_circle",
+            PcSnapLeft => "chevron_left",
+            PcSnapRight => "chevron_right",
+            PcLayout1 | PcLayout2 | PcLayout3 | PcLayout4 | PcLayout5 => "auto_awesome_mosaic",
+            PcFocusNext | PcFocusPrevious => "swap_vert",
+            PcCloseWindow => "close",
+            PcMinimizeWindow => "minimize",
+            PcQuickSettings => "tune",
+            PcScreenshot => "screenshot_monitor",
         }
     }
 
@@ -391,6 +398,7 @@ impl ShortcutAction {
         match self {
             ShowFiles => &["storage", "tab"],
             ShowAlerts => &["notifications", "tab"],
+            ShowActivity => &["tab", "history", "recent", "transfers"],
             ShowHome | ShowApps | ShowMirror | ShowSettings => &["tab"],
             OpenSettings => &["preferences"],
             ToggleWindow => &["window", "open", "workspace"],
@@ -455,13 +463,13 @@ impl ShortcutAction {
         let ctrl = Modifiers::CTRL;
         let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
         Some(match self {
-            // Ctrl+1..6 follow the sidebar order (ui::Section::ALL).
+            // Ctrl+1..6 follow the pill (ui::Section::ALL); Settings has the comma, as on the Mac.
             ShowHome => KeyCombo::of("1", ctrl),
             ShowFiles => KeyCombo::of("2", ctrl),
             ShowApps => KeyCombo::of("3", ctrl),
             ShowAlerts => KeyCombo::of("4", ctrl),
             ShowMirror => KeyCombo::of("5", ctrl),
-            ShowSettings => KeyCombo::of("6", ctrl),
+            ShowActivity => KeyCombo::of("6", ctrl),
             OpenSettings => KeyCombo::of("comma", ctrl),
             FocusSearch => KeyCombo::of("f", ctrl),
             RefreshView => KeyCombo::of("r", ctrl),
@@ -516,9 +524,9 @@ mod tests {
             assert!(seen.insert(a.id()), "duplicate id {}", a.id());
             assert_eq!(ShortcutAction::from_id(a.id()), Some(a));
             assert!(!a.title().is_empty());
-            assert!(a.icon().ends_with("-symbolic"));
+            assert!(a.icon().chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{}", a.icon());
         }
-        assert_eq!(ShortcutAction::from_id("nav.activity"), None);
+        assert_eq!(ShortcutAction::from_id("nav.nowhere"), None);
     }
 
     #[test]

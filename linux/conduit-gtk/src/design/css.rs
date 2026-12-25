@@ -37,8 +37,12 @@ pub fn stylesheet_lens(r: &ThemeRoles, t: &GlassTokens, l: &LensTokens, opts: Cs
     let solid = t.level == super::glass::GlassLevel::Solid;
     // Tonal fills used by CSS-only surfaces (cards, tiles, chips).
     let card = if solid { Rgba::opaque(l.solid) } else { Rgba::new(white, if l.is_dark { 0.06 } else { 0.55 }) };
-    let card_inner = if solid { Rgba::opaque(l.solid_high) } else { l.tile };
+    let card_inner = if solid { Rgba::opaque(l.inner) } else { l.tile };
     let rim = if solid { Rgba::TRANSPARENT } else { l.rim_light };
+    // Under the pointer, and chips, tracks and search fields.
+    let raised = if solid { Rgba::opaque(l.raised) } else { Rgba::new(l.ink, 0.13) };
+    let quiet = if solid { Rgba::opaque(l.quiet) } else { Rgba::new(l.ink, 0.07) };
+    let lift = if l.is_dark { (0.36, 0.20) } else { (0.14, 0.06) };
     let defs: Vec<(&str, String)> = vec![
         // Lens names.
         ("cg_base", l.base.hex()),
@@ -52,6 +56,7 @@ pub fn stylesheet_lens(r: &ThemeRoles, t: &GlassTokens, l: &LensTokens, opts: Cs
         ("cg_on_accent", l.on_accent.hex()),
         ("cg_accent_hover", l.accent_hover.hex()),
         ("cg_accent_pressed", l.accent_pressed.hex()),
+        ("cg_accent_ink", r.primary.ensuring_contrast(4.5, if solid { l.inner } else { l.solid }).hex()),
         ("cg_accent_soft", l.accent_soft.css()),
         ("cg_accent_soft_hover", l.accent_soft_hover.css()),
         ("cg_accent_soft_ink", l.accent_soft_ink.hex()),
@@ -64,6 +69,11 @@ pub fn stylesheet_lens(r: &ThemeRoles, t: &GlassTokens, l: &LensTokens, opts: Cs
         ("cg_shade", l.shade.css()),
         ("cg_track_off", l.track.css()),
         ("cg_tile", card_inner.css()),
+        ("cg_raised", raised.css()),
+        ("cg_quiet", quiet.css()),
+        ("cg_bevel", Rgba::new(white, if solid { 0.0 } else { 1.0 }).css()),
+        ("cg_lift", Rgba::new(crate::theme::color::Rgb::BLACK, lift.0).css()),
+        ("cg_lift_edge", Rgba::new(crate::theme::color::Rgb::BLACK, lift.1).css()),
         ("cg_solid", l.solid.hex()),
         ("cg_solid_high", l.solid_high.hex()),
         ("cg_lens_shadow", l.shadow.css()),
@@ -114,7 +124,9 @@ pub fn stylesheet_lens(r: &ThemeRoles, t: &GlassTokens, l: &LensTokens, opts: Cs
 
     // Typography.
     let _ = writeln!(css, ".cg-font {{ font-family: {FONT_STACK}; }}");
-    let _ = writeln!(css, ".cg-code, .cg-numeric {{ font-family: {MONO_STACK}; font-feature-settings: \"tnum\"; }}");
+    let _ = writeln!(css, ".cg-code {{ font-family: {MONO_STACK}; font-feature-settings: \"tnum\"; }}");
+    // Readouts keep the interface face, with figures that do not jump about.
+    css.push_str(".cg-numeric { font-feature-settings: \"tnum\"; }\n");
     for role in lens_type::ALL {
         let family = match role.face {
             Face::Sans => FONT_STACK,
@@ -124,7 +136,7 @@ pub fn stylesheet_lens(r: &ThemeRoles, t: &GlassTokens, l: &LensTokens, opts: Cs
         if role.face == Face::Code {
             extra.push_str(" font-feature-settings: \"tnum\";");
         }
-        if role.size >= 28.0 && role.face == Face::Sans {
+        if role.size >= 60.0 && role.face == Face::Sans {
             let _ = write!(extra, " font-variation-settings: \"opsz\" {};", role.size.min(144.0));
         }
         let _ = writeln!(
@@ -154,6 +166,7 @@ pub fn stylesheet_lens(r: &ThemeRoles, t: &GlassTokens, l: &LensTokens, opts: Cs
             .replace("{ICON}", &tokens::ICON.to_string())
     );
     css.push_str(LENS);
+    css.push_str(&PIXEL.replace("{TILE_ON}", &tokens::RADIUS_TILE_ACTIVE.to_string()));
 
     if opts.animations {
         // Colours only, short and without overshoot: a transition on padding, margin, radius or
@@ -258,7 +271,7 @@ const SHAPES: &str = r#"
   background-color: @cg_card;
   background-image: none;
   border: none;
-  box-shadow: inset 0 1px alpha(white, 0.08), 0 0 0 1px alpha(white, 0.05);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.08), 0 0 0 1px alpha(@cg_bevel, 0.05);
   color: @cg_ink;
 }
 .cg-card .cg-card, .cg-card-inner {
@@ -266,7 +279,7 @@ const SHAPES: &str = r#"
   padding: 14px;
   background-color: @cg_card_inner;
   background-image: none;
-  box-shadow: inset 0 1px alpha(white, 0.06);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.06);
 }
 .cg-hero {
   border-radius: 32px;
@@ -313,7 +326,7 @@ button.cg-tile:active { background-color: alpha(@cg_ink, 0.15); }
 button.cg-tile:checked {
   border-radius: {TILE_ON}px;
   background-color: @cg_lens_accent;
-  box-shadow: inset 0 1px alpha(white, 0.5);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.5);
   color: @cg_on_accent;
 }
 button.cg-tile:checked:hover { background-color: @cg_accent_hover; }
@@ -382,7 +395,7 @@ button.cg-chip {
   background-color: alpha(@cg_ink, 0.08);
   background-image: none;
   border: none;
-  box-shadow: inset 0 1px alpha(white, 0.08), 0 0 0 1px alpha(white, 0.05);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.08), 0 0 0 1px alpha(@cg_bevel, 0.05);
   color: @cg_ink;
   font-weight: 600;
   font-size: 13px;
@@ -403,7 +416,7 @@ button.cg-fab {
   background-image: none;
   color: @cg_on_accent;
   font-weight: 600;
-  box-shadow: inset 0 1px alpha(white, 0.55), 0 6px 18px alpha(@cg_lens_accent, 0.28);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.55), 0 6px 18px alpha(@cg_lens_accent, 0.28);
 }
 button.cg-fab.cg-fab-icon { padding: 0; }
 button.cg-fab:hover { background-color: @cg_accent_hover; }
@@ -411,7 +424,7 @@ button.cg-fab:active { background-color: @cg_accent_pressed; }
 
 /* Pill buttons (legacy). */
 button.cg-pill { min-height: 44px; padding: 0 18px; border-radius: 999px; font-weight: 600; color: @cg_ink; }
-button.cg-pill.cg-primary { background-color: @cg_lens_accent; color: @cg_on_accent; box-shadow: inset 0 1px alpha(white, 0.55); }
+button.cg-pill.cg-primary { background-color: @cg_lens_accent; color: @cg_on_accent; box-shadow: inset 0 1px alpha(@cg_bevel, 0.55); }
 button.cg-pill.cg-primary:hover { background-color: @cg_accent_hover; }
 button.cg-pill.flat { color: @cg_lens_accent; }
 button.cg-icon { min-width: {TARGET}px; min-height: {TARGET}px; padding: 0; border-radius: 999px; color: @cg_ink_body; }
@@ -467,7 +480,7 @@ progressbar.cg-progress.cg-progress-thick > trough, progressbar.cg-progress.cg-p
   background-color: @cg_float;
   background-image: none;
   border: none;
-  box-shadow: inset 0 1px alpha(white, 0.16), 0 0 0 1px alpha(white, 0.08), 0 18px 42px -10px @cg_shadow;
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.16), 0 0 0 1px alpha(@cg_bevel, 0.08), 0 18px 42px -10px @cg_shadow;
 }
 button.cg-nav-pill.cg-status-pill {
   padding: 0 18px 0 16px;
@@ -475,7 +488,6 @@ button.cg-nav-pill.cg-status-pill {
 }
 button.cg-nav-pill.cg-status-pill:hover { background-color: mix(@cg_float, @cg_ink, 0.08); }
 /* The page's quick actions, a third pill in the dock. */
-.cg-nav-pill.cg-dock-actions { padding: 6px 8px; }
 button.cg-ibtn.cg-active { color: @cg_lens_accent; }
 
 /* The window header: search and window controls. */
@@ -534,7 +546,7 @@ const LENS: &str = r#"
   border-radius: 10px;
   background-color: @cg_lens_accent;
   color: @cg_on_accent;
-  box-shadow: inset 0 1px alpha(white, 0.65), 0 4px 14px -2px alpha(@cg_lens_accent, 0.42);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.65), 0 4px 14px -2px alpha(@cg_lens_accent, 0.42);
 }
 .cg-brand-name { font-size: 16px; font-weight: 600; letter-spacing: -0.2px; color: @cg_ink_strong; }
 /* The large page header (PageHeader): brand row with an outlined chip, hero title, lead. */
@@ -606,7 +618,7 @@ button.cg-ibtn {
 }
 button.cg-ibtn:hover { background-color: alpha(@cg_ink, 0.08); color: @cg_ink_strong; }
 button.cg-ibtn:active { background-color: alpha(@cg_ink, 0.13); }
-button.cg-ibtn.cg-accent-fill { background-color: @cg_lens_accent; color: @cg_on_accent; box-shadow: inset 0 1px alpha(white, 0.55); }
+button.cg-ibtn.cg-accent-fill { background-color: @cg_lens_accent; color: @cg_on_accent; box-shadow: inset 0 1px alpha(@cg_bevel, 0.55); }
 button.cg-ibtn.cg-accent-fill:hover { background-color: @cg_accent_hover; }
 
 /* Section title row ("Recent alerts  3 today" ... "All alerts"). */
@@ -636,21 +648,21 @@ button.cg-action {
   color: @cg_on_accent;
   font-size: 13.5px;
   font-weight: 600;
-  box-shadow: inset 0 1px alpha(white, 0.52), 0 6px 16px -4px alpha(@cg_lens_accent, 0.30);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.52), 0 6px 16px -4px alpha(@cg_lens_accent, 0.30);
 }
 button.cg-action:hover { background-color: @cg_accent_hover; }
 button.cg-action:active { background-color: @cg_accent_pressed; }
 button.cg-action.cg-tonal, button.cg-action:checked {
   background-color: @cg_accent_soft;
   color: @cg_accent_soft_ink;
-  box-shadow: inset 0 0 0 1px @cg_accent_line, inset 0 1px alpha(white, 0.16);
+  box-shadow: inset 0 0 0 1px @cg_accent_line, inset 0 1px alpha(@cg_bevel, 0.16);
 }
 button.cg-action:checked { border-radius: 999px; }
 button.cg-action.cg-tonal:hover, button.cg-action:checked:hover { background-color: @cg_accent_soft_hover; }
 button.cg-action.cg-glassy {
   background-color: alpha(@cg_ink, 0.08);
   color: @cg_ink;
-  box-shadow: inset 0 1px alpha(white, 0.08), 0 0 0 1px alpha(white, 0.06);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.08), 0 0 0 1px alpha(@cg_bevel, 0.06);
 }
 button.cg-action.cg-glassy:hover { background-color: alpha(@cg_ink, 0.13); }
 button.cg-action.cg-small { min-height: 36px; padding: 0 15px; border-radius: 999px; font-size: 13px; }
@@ -672,7 +684,7 @@ button.cg-action-tile {
 }
 button.cg-action-tile:hover { background-color: alpha(@cg_ink, 0.11); }
 button.cg-action-tile:active { background-color: alpha(@cg_ink, 0.15); }
-button.cg-action-tile:checked { background-color: @cg_lens_accent; color: @cg_on_accent; border-radius: 16px; box-shadow: inset 0 1px alpha(white, 0.52); }
+button.cg-action-tile:checked { background-color: @cg_lens_accent; color: @cg_on_accent; border-radius: 16px; box-shadow: inset 0 1px alpha(@cg_bevel, 0.52); }
 
 /* List rows on glass (ListGlass). */
 .cg-arow { min-height: 68px; padding: 0 10px; border-radius: 12px; }
@@ -688,7 +700,7 @@ list.cg-glass-list > row:selected { background-color: @cg_accent_soft; }
   border-radius: 10px;
   background-color: @cg_tile;
   color: @cg_ink_body;
-  box-shadow: inset 0 1px alpha(white, 0.14), 0 0 0 1px alpha(@cg_ink, 0.06);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.14), 0 0 0 1px alpha(@cg_ink, 0.06);
 }
 .cg-icon-tile.cg-accent { background-color: alpha(@cg_lens_accent, 0.13); color: @cg_accent_soft_ink; }
 .cg-arow .cg-row-meta { font-size: 12.5px; line-height: 1.28; color: @cg_ink_faint; }
@@ -737,7 +749,7 @@ button.cg-seg:checked { color: @cg_ink_strong; background-color: transparent; }
   padding: 12px 14px 13px 14px;
   border-radius: 22px;
   background-color: rgba(18, 25, 38, 0.84);
-  box-shadow: inset 0 1px alpha(white, 0.13), 0 8px 20px alpha(black, 0.3);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.13), 0 8px 20px alpha(black, 0.3);
 }
 .cg-phone-card .cg-phone-app { font-size: 11px; font-weight: 500; color: #B5BECD; }
 .cg-phone-card .cg-phone-title { font-size: 13px; font-weight: 600; color: #F1F4FA; }
@@ -759,7 +771,7 @@ button.cg-seg:checked { color: @cg_ink_strong; background-color: transparent; }
   color: #CAD1DD;
   font-size: 11px;
   font-weight: 500;
-  box-shadow: inset 0 1px alpha(white, 0.10);
+  box-shadow: inset 0 1px alpha(@cg_bevel, 0.10);
 }
 .cg-phone-badge { min-width: 18px; min-height: 18px; border-radius: 999px; background-color: @cg_lens_accent; color: @cg_on_accent; }
 .cg-phone-homebar { min-height: 4px; border-radius: 2px; background-color: rgba(230, 236, 247, 0.7); }
@@ -804,7 +816,7 @@ button.cg-status-pill:focus-visible, .cg-cmd-trigger:focus-visible {
   outline: 2px solid @cg_lens_accent;
   outline-offset: 2px;
 }
-button.cg-nav-item:focus-visible, .cg-dock-actions > button.cg-ibtn:focus-visible { outline-offset: -2px; }
+button.cg-nav-item:focus-visible { outline-offset: -2px; }
 
 /* High contrast (`cg-hc` on the window): full-strength ink, real outlines, a heavier focus ring. */
 window.cg-hc .cg-ink-muted, window.cg-hc .cg-ink-faint, window.cg-hc .cg-ink-body,
@@ -823,6 +835,152 @@ window.cg-hc row:focus-visible, window.cg-hc scale:focus-visible, window.cg-hc c
 }
 "#;
 
+/// The Mac app's components (`PixelComponents.swift`, `PixelFloatingNavPill.swift`): sizes, shapes
+/// and which colour goes where. Both looks share all of it; only what the names stand for differs.
+const PIXEL: &str = r#"
+/* Cards, and circles and buttons on them. */
+.cg-card, .px-card { border-radius: 24px; background-color: @cg_card; background-image: none; border: none; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink; }
+.cg-card { padding: 20px; }
+.px-card { padding: 12px 14px; }
+.px-circle { min-width: 40px; min-height: 40px; border-radius: 999px; background-color: @cg_tile; color: @cg_ink_muted; }
+.px-circle.px-small { min-width: 36px; min-height: 36px; }
+.px-circle.px-tiny { min-width: 28px; min-height: 28px; }
+.px-circle.px-lit { color: @cg_accent_ink; }
+
+.cg-on-glass, .px-card.cg-on-glass { background-color: transparent; box-shadow: none; }
+.px-circle.px-big { background-color: @cg_card; }
+.px-warn { color: @cg_error; }
+progressbar.px-bar > trough { min-height: 6px; border-radius: 999px; border: none; background-color: @cg_tile; }
+progressbar.px-bar > trough > progress { min-height: 6px; border-radius: 999px; border: none; background-image: none; background-color: @cg_lens_accent; }
+progressbar.px-bar.px-full > trough > progress { background-color: @cg_error; }
+.px-count { padding: 4px 10px; border-radius: 999px; background-color: @cg_card; color: @cg_accent_ink; font-size: 12px; font-weight: 600; }
+.px-route { padding: 4px 10px; border-radius: 999px; background-color: @cg_lens_accent; color: @cg_on_accent; font-size: 12px; font-weight: 600; }
+.px-drop { border-radius: 28px; border: 2px dashed @cg_lens_accent; background-color: alpha(@cg_lens_accent, 0.12); font-size: 16px; font-weight: 600; color: @cg_ink; }
+
+.px-ink-accent { color: @cg_accent_ink; }
+.px-alert { padding: 16px; }
+button.px-icon.px-bare { min-width: 22px; min-height: 22px; background-color: transparent; color: @cg_ink_muted; }
+button.px-icon.px-bare:hover { background-color: @cg_raised; }
+
+/* Grouped rows: 24 px outer corners, 6 px inner ones, 2 px apart. */
+.px-row { padding: 14px 16px; border-radius: 6px; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink; }
+.px-row.px-first { border-top-left-radius: 24px; border-top-right-radius: 24px; }
+.px-row.px-last { border-bottom-left-radius: 24px; border-bottom-right-radius: 24px; }
+button.px-row, .px-row.px-hover { background-image: none; border: none; font-weight: 400; }
+button.px-row:hover, .px-row.px-hover:hover { background-color: @cg_raised; }
+
+/* Banner under a page's title. */
+.px-banner { padding: 12px 16px; border-radius: 18px; background-color: @cg_error_bg; color: @cg_error_fg; }
+.px-banner.px-note { background-color: @cg_card; color: @cg_ink; }
+
+/* Pill buttons. */
+button.cg-action, button.cg-pill, button.px-btn {
+  min-height: 36px; padding: 0 16px; border-radius: 999px; border: none; background-image: none; box-shadow: none;
+  font-size: 14px; font-weight: 600; background-color: @cg_lens_accent; color: @cg_on_accent;
+}
+button.cg-action:hover, button.cg-pill.cg-primary:hover, button.px-btn:hover { background-color: @cg_accent_hover; box-shadow: none; }
+button.cg-action.cg-small { min-height: 32px; padding: 0 14px; font-size: 14px; }
+button.cg-action.cg-tonal, button.cg-action.cg-glassy, button.cg-action:checked, button.cg-pill:not(.cg-primary), button.px-btn.px-tonal {
+  background-color: @cg_card; color: @cg_ink; box-shadow: inset 0 1px @cg_rim_soft;
+}
+button.cg-action.cg-tonal:hover, button.cg-action.cg-glassy:hover, button.cg-action:checked:hover, button.cg-pill:not(.cg-primary):hover, button.px-btn.px-tonal:hover { background-color: @cg_raised; }
+.cg-card button.cg-action.cg-tonal, .cg-card button.cg-action.cg-glassy, .px-card button.cg-action.cg-tonal, .px-row button.cg-action.cg-tonal,
+.px-row button.cg-action.cg-glassy, .px-banner button.cg-action.cg-tonal, button.px-btn.px-surface { background-color: @cg_tile; color: @cg_ink; box-shadow: none; }
+.cg-card button.cg-action.cg-tonal:hover, .cg-card button.cg-action.cg-glassy:hover, .px-card button.cg-action.cg-tonal:hover,
+.px-row button.cg-action.cg-tonal:hover, .px-row button.cg-action.cg-glassy:hover, .px-banner button.cg-action.cg-tonal:hover, button.px-btn.px-surface:hover { background-color: @cg_raised; }
+button.px-btn.px-danger { background-color: @cg_error_bg; color: @cg_error_fg; }
+button.cg-action:disabled, button.px-btn:disabled, button.cg-pill:disabled { opacity: 0.45; }
+
+/* Round buttons: 34 px on a card, 36 px beside a page's title. */
+button.px-icon { min-width: 34px; min-height: 34px; padding: 0; border-radius: 999px; border: none; background-image: none; box-shadow: none; background-color: @cg_tile; color: @cg_ink; }
+button.px-icon.px-head { min-width: 36px; min-height: 36px; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; }
+button.px-icon:hover { background-color: @cg_raised; }
+button.px-icon:disabled { opacity: 0.4; }
+
+/* A word that acts ("See all"). */
+button.px-link { min-height: 0; min-width: 0; padding: 2px 4px; border-radius: 4px; border: none; background: none; box-shadow: none; font-size: 11px; font-weight: 500; color: @cg_accent_ink; }
+button.px-link.px-muted { color: @cg_ink_muted; }
+button.px-link:hover { background: none; text-decoration: underline; }
+button.px-link:disabled { color: @cg_outline; opacity: 1; }
+
+.px-tiles, .px-tiles > flowboxchild { padding: 0; margin: 0; background: none; }
+
+/* Activity: one line each, open ones as cards. */
+.px-entry { padding: 9px 14px; border-radius: 14px; background-color: @cg_tile; color: @cg_ink; }
+.px-entry.px-open { padding: 14px; border-radius: 20px; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; }
+.px-entry .px-circle { background-color: @cg_card; }
+.px-entry.px-open .px-circle { background-color: @cg_tile; }
+.px-circle.px-failed { color: @cg_error; }
+button.px-fold { min-height: 0; padding: 0; border: none; border-radius: 10px; background: none; box-shadow: none; font-weight: 400; color: inherit; }
+button.px-chip { min-height: 26px; padding: 0 12px; border-radius: 999px; border: none; background-image: none; box-shadow: none; font-size: 12px; font-weight: 500; background-color: @cg_raised; color: @cg_ink; }
+button.px-chip.px-primary { background-color: @cg_lens_accent; color: @cg_on_accent; }
+button.px-chip.px-primary:hover { background-color: @cg_accent_hover; }
+.px-quote { padding: 12px; border-radius: 12px; background-color: @cg_tile; }
+.px-shot { border-radius: 12px; }
+
+/* Quick tile: 28 px corners, 20 px and the accent while on. */
+button.cg-tile { min-height: 40px; min-width: 120px; padding: 14px; border-radius: 28px; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; }
+button.cg-tile:hover, button.cg-tile:active { background-color: @cg_raised; }
+button.cg-tile:checked { border-radius: {TILE_ON}px; box-shadow: none; }
+button.cg-tile.px-on { border-radius: {TILE_ON}px; box-shadow: none; background-color: @cg_lens_accent; color: @cg_on_accent; }
+button.cg-tile.px-on:hover { background-color: @cg_accent_hover; }
+button.cg-tile.px-on .cg-tile-icon { background-color: alpha(@cg_on_accent, 0.14); color: @cg_on_accent; }
+button.cg-tile.px-on .cg-tile-subtitle { color: alpha(@cg_on_accent, 0.82); }
+button.cg-tile .cg-tile-icon { background-color: @cg_tile; color: @cg_ink_muted; }
+button.cg-tile:checked .cg-tile-icon { background-color: alpha(@cg_on_accent, 0.14); color: @cg_on_accent; }
+button.cg-tile .cg-tile-title { font-size: 14px; }
+button.cg-tile .cg-tile-subtitle { font-size: 11px; font-weight: 500; }
+button.cg-tile:checked .cg-tile-subtitle { color: alpha(@cg_on_accent, 0.82); }
+button.cg-tile:disabled { opacity: 0.45; }
+
+/* Filter chips. */
+button.cg-chip { min-height: 36px; padding: 0 14px; font-size: 12px; font-weight: 500; background-color: @cg_quiet; box-shadow: none; }
+button.cg-chip:hover { background-color: @cg_card; }
+button.cg-chip:active { background-color: @cg_raised; }
+button.cg-chip.cg-chip-accent, button.cg-chip:checked { padding: 0 14px; background-color: @cg_lens_accent; color: @cg_on_accent; box-shadow: none; }
+button.cg-chip.cg-chip-accent:hover, button.cg-chip:checked:hover { background-color: @cg_accent_hover; }
+
+/* One choice of a few. */
+.cg-segctl, .cg-segmented { padding: 4px; background-color: @cg_quiet; box-shadow: none; }
+.cg-card .cg-segctl, .px-row .cg-segctl { background-color: @cg_tile; }
+button.cg-seg, button.cg-segment { min-height: 36px; padding: 0 14px; font-size: 12px; font-weight: 500; }
+button.cg-seg:checked { background-color: @cg_lens_accent; color: @cg_on_accent; }
+button.cg-segment:checked { background-color: @cg_lens_accent; color: @cg_on_accent; box-shadow: none; }
+
+/* Switch: 52 x 32, the thumb grows from 20 to 24 px. */
+switch.cg-switch, window.cg-glass-window switch { min-width: 52px; min-height: 32px; background-color: @cg_raised; box-shadow: none; }
+switch.cg-switch:hover, window.cg-glass-window switch:hover { box-shadow: none; }
+switch.cg-switch > slider, window.cg-glass-window switch > slider { min-width: 20px; min-height: 20px; margin: 6px; background-color: @cg_outline; }
+switch.cg-switch:checked > slider, window.cg-glass-window switch:checked > slider { min-width: 24px; min-height: 24px; margin: 4px; }
+switch.cg-switch:disabled, window.cg-glass-window switch:disabled { opacity: 0.45; }
+
+/* The squircle button over a list. */
+button.cg-fab { padding: 0 20px; box-shadow: none; font-size: 14px; }
+button.cg-fab.cg-tonal { background-color: @cg_card; color: @cg_ink; }
+button.cg-fab.cg-tonal:hover { background-color: @cg_raised; }
+
+/* The floating pills. */
+.cg-nav-pill {
+  padding: 6px; background-color: @cg_float;
+  box-shadow: inset 0 0 0 1px alpha(@cg_outline_variant, 0.28), 0 6px 16px @cg_lift, 0 1px 2px @cg_lift_edge;
+}
+button.cg-nav-pill.cg-status-pill { min-height: 56px; padding: 0 16px 0 14px; font-size: 14px; font-weight: 600; }
+button.cg-nav-item { min-width: 36px; padding: 0 4px; }
+button.cg-nav-item:checked { padding: 0 16px 0 8px; }
+.cg-nav-pill.cg-tight button.cg-nav-item, .cg-nav-pill.cg-tight button.cg-nav-item:checked { min-width: 30px; padding: 0 3px; }
+button.cg-nav-pill.cg-status-pill.cg-tight { padding: 0 10px; }
+.cg-nav-label { font-size: 14px; }
+.cg-badge { min-height: 18px; font-size: 10px; font-weight: 700; box-shadow: 0 0 0 1.5px @cg_float; }
+
+/* Search fields and lists on the page. */
+.cg-cmd-trigger { min-height: 28px; padding: 0 10px; border-radius: 999px; background-color: transparent; box-shadow: none; font-size: 12px; }
+.cg-cmd-trigger:hover { background-color: @cg_card; }
+list.cg-list > row { min-height: 40px; padding: 10px 16px; }
+list.cg-list > row:hover { background-color: @cg_raised; }
+.cg-icon-tile { border-radius: 999px; background-color: @cg_tile; box-shadow: none; }
+.cg-icon-tile.cg-accent { background-color: @cg_tile; color: @cg_accent_ink; }
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -838,13 +996,13 @@ mod tests {
     #[test]
     fn balanced_and_without_fake_blur() {
         for dark in [true, false] {
-            for level in [GlassLevel::Glass, GlassLevel::Reduced, GlassLevel::Solid] {
+            for level in [GlassLevel::Glass, GlassLevel::Solid] {
                 for anim in [true, false] {
                     let css = sheet(dark, level, anim);
                     assert_eq!(css.matches('{').count(), css.matches('}').count());
                     assert!(!css.contains("backdrop-filter"));
                     assert!(!css.contains("filter: blur"));
-                    assert!(!css.contains("{CARD}") && !css.contains("{OUTER}"));
+                    assert!(!css.contains("{CARD}") && !css.contains("{OUTER}") && !css.contains("{TILE_ON}"));
                     assert!(!css.contains("NaN"));
                 }
             }
@@ -858,7 +1016,8 @@ mod tests {
         assert!(glass.contains("cg-has-ambient"));
         let solid = sheet(true, GlassLevel::Solid, true);
         assert!(solid.contains("@define-color cg_window #111318;"));
-        assert!(solid.contains("@define-color cg_card #1e2025;"));
+        assert!(solid.contains("@define-color cg_card #23262c;"));
+        assert!(solid.contains("@define-color cg_tile #191c20;"));
     }
 
     #[test]
@@ -867,11 +1026,11 @@ mod tests {
         for needle in [
             "@define-color cg_lens_accent #a8c7fa;",
             "@define-color cg_on_accent #062e6f;",
-            ".cg-hero-title { font-family: \"Inter Variable\"",
-            "font-size: 46px; line-height: 1.087; font-weight: 600; letter-spacing: -1.6px;",
+            ".cg-hero-title { font-family: \"Plus Jakarta Sans\"",
+            "font-size: 34px; line-height: 1.235; font-weight: 600; letter-spacing: 0px;",
             ".cg-stat { font-family: \"Google Sans Code\"",
-            ".cg-row-title { font-family: \"Inter Variable\", \"Inter\", \"Google Sans Flex\"",
-            "font-size: 14.5px",
+            ".cg-row-title { font-family: \"Plus Jakarta Sans\", \"Inter Variable\"",
+            ".px-row.px-first {",
             ".cg-display {",
             ".cg-title {",
             ".cg-body {",
@@ -886,7 +1045,7 @@ mod tests {
             ".cg-cmd-entry",
             ".cg-phone-clock",
             ".cg-card {",
-            "button.cg-tile:checked {\n  border-radius: 20px;",
+            "button.cg-tile:checked { border-radius: 20px;",
             "list.cg-list > row:first-child { border-top-left-radius: 24px;",
             "outline: 2px solid @cg_lens_accent;",
             "button.cg-status-pill:focus-visible",

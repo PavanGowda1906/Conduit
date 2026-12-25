@@ -108,7 +108,8 @@ pub struct Toasts {
     app: adw::Application,
     hub: Rc<ClientHub>,
     settings: Rc<RefCell<Settings>>,
-    overlay: RefCell<glib::WeakRef<adw::ToastOverlay>>,
+    /// The main window's, then Settings'.
+    overlays: RefCell<Vec<glib::WeakRef<adw::ToastOverlay>>>,
     notifier: RefCell<Option<Arc<Notifier>>>,
     live: RefCell<HashMap<u32, Live>>,
     alert_view: RefCell<Option<AlertView>>,
@@ -128,7 +129,7 @@ impl Toasts {
             app: app.clone(),
             hub,
             settings,
-            overlay: RefCell::new(glib::WeakRef::new()),
+            overlays: RefCell::default(),
             notifier: RefCell::new(None),
             live: RefCell::new(HashMap::new()),
             alert_view: RefCell::new(None),
@@ -139,11 +140,21 @@ impl Toasts {
         *self.alert_view.borrow_mut() = view;
     }
 
-    /// The window's overlay for in-app toasts (styled as Lens glass).
+    /// A window's overlay for in-app toasts, the main window's first.
     pub fn set_overlay(&self, overlay: &adw::ToastOverlay) {
         install_css();
         overlay.add_css_class(OVERLAY_CLASS);
-        self.overlay.borrow().set(Some(overlay));
+        self.overlays.borrow_mut().push(overlay.downgrade());
+    }
+
+    /// Where a message is seen: the window in front, else the main one.
+    fn overlay(&self) -> glib::WeakRef<adw::ToastOverlay> {
+        let all = self.overlays.borrow();
+        let front = |w: &&glib::WeakRef<adw::ToastOverlay>| {
+            let window = w.upgrade().and_then(|o| o.root()).and_downcast::<gtk::Window>();
+            window.is_some_and(|w| w.is_active())
+        };
+        all.iter().find(front).or_else(|| all.first()).cloned().unwrap_or_default()
     }
 
     /// Connects to the session notification daemon on the hub runtime (zbus needs tokio).
@@ -202,7 +213,7 @@ impl Toasts {
                     }
                 } else if let Some(index) = parse_phone_action(&key) {
                     let me_hub = Rc::clone(&self.hub);
-                    let overlay = self.overlay.borrow().clone();
+                    let overlay = self.overlay();
                     me_hub.call_quiet(
                         move |c| async move { c.invoke_notification_action(phone_key, index).await },
                         move |e| show_in(&overlay, &format!("Action failed: {}", error_text(&e))),
@@ -217,7 +228,7 @@ impl Toasts {
                 if !reply_ok {
                     return;
                 }
-                let overlay = self.overlay.borrow().clone();
+                let overlay = self.overlay();
                 self.hub.call_quiet(
                     move |c| async move { c.reply_notification(phone_key, text).await },
                     move |e| show_in(&overlay, &format!("Reply not sent: {}", error_text(&e))),
@@ -290,7 +301,7 @@ impl Toasts {
     }
 
     fn alert_inline(&self, plan: AlertPlan) {
-        let Some(overlay) = self.overlay.borrow().upgrade() else {
+        let Some(overlay) = self.overlay().upgrade() else {
             return;
         };
         // The plain title is the accessible text; the custom title is what is drawn.
@@ -358,7 +369,7 @@ impl Toasts {
 
     /// A short message in the window (never phone content).
     pub fn info(&self, text: &str) {
-        show_in(&self.overlay.borrow(), text);
+        show_in(&self.overlay(), text);
     }
 
     /// A window toast with one button, e.g. "Phone is ringing" with Stop (never phone content).
@@ -371,7 +382,7 @@ impl Toasts {
         timeout_s: u32,
         on_click: impl Fn() + 'static,
     ) -> Option<adw::Toast> {
-        let overlay = self.overlay.borrow().upgrade()?;
+        let overlay = self.overlay().upgrade()?;
         let t = adw::Toast::new(text);
         t.set_use_markup(false);
         t.set_timeout(timeout_s);
@@ -836,7 +847,7 @@ impl CallPresenter {
     }
 
     fn show_banner(self: &Rc<Self>, card: &CallCard) {
-        let Some(overlay) = self.toasts.overlay.borrow().upgrade() else {
+        let Some(overlay) = self.toasts.overlay().upgrade() else {
             return;
         };
         install_call_css();

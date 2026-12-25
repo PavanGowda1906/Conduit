@@ -33,7 +33,7 @@
 //! matrix, no mask, only clips nested inside each other. A relayout redraws only the surfaces that moved ([`redraw_moved`]). While video plays,
 //! hold a [`quiet_glass`] guard: no lensing rings, no pointer light, no tick callbacks.
 //!
-//! Glass level `Reduced` or `Solid`, or no ambient ancestor: a tonal surface with a static rim
+//! Glass level `Solid`, or no ambient ancestor: a tonal surface with a static rim
 //! (no refraction, no pointer light). `gtk-enable-animations = false`: no pointer light, no
 //! spring motion (values jump).
 //!

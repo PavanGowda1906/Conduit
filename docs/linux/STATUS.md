@@ -82,7 +82,7 @@ Columns:
 | Theme: Monet presets, terminal themes, Light / Dark / System | yes | yes | `theme/` | yes (tonal math, contrast) | not yet | |
 | Follow the phone's Material You palette, push palette to the phone ("Match Mac") | yes | yes (`set_mac_theme`) | `theme/store.rs` | yes | not yet | |
 | Dynamic theme from wallpaper or Now Playing | yes | **no** | | | n/a | Linux dynamic sources are only Off and Phone |
-| Window glass (one translucent layer) | `NSVisualEffectView` | yes (compositor blur where available) | `design/` | yes (contrast solver) | design screenshots only (`design-shots.sh`) | |
+| Look: Pixel (default) or Liquid Glass with a Clear-to-Tinted slider | yes | yes (desktop blur on Hyprland, a painted backdrop elsewhere) | `design/glass.rs`, `design/css.rs`, `design/widgets/pixel.rs` | yes (contrast solver) | design screenshots only (`design-shots.sh`) | The pages follow the Mac app since 2026-12-25 |
 | Honest capability report (tray, daemon, FUSE, clipboard tool, v4l2loopback, Secret Service, scrcpy, adb) | n/a | yes | `conduit-platform::caps`, `ui/settings.rs` | yes | not yet (VM step 5) | |
 
 ## 5. Tooling, packaging and performance

@@ -1420,6 +1420,24 @@ One client is still one phone: the **phone in use**. The others stay paired and 
 - **Sound on Android 11** works, but starts only while the phone is unlocked (scrcpy has to open a shell window for a
   moment). The Mac says so after three tries; that message has only been seen in tests.
 
+### 10.7n One flow, two looks (2026-12-25)
+
+The user's Mac app is the model for both apps: layout, order, text and the Pixel look. The only choice on top is
+**Pixel** (default) or **Liquid Glass**, with a slider from Clear to Tinted (Settings > Wallpaper & Style).
+
+- **Mac**: `Helpers/Look.swift` (rules and limits), `UI/PixelTheme/LookStore.swift`, `PixelSurface.swift` (every card,
+  button and pill), `PanelSurface.swift` (toasts and small panels). macOS 26 and later use Apple's glass, older ones a
+  blur (never run on one). Reduce Transparency always shows Pixel. Solid on purpose: PC Mode, video and QR windows,
+  sheets, popovers, small chips. How clear it may get depends on what the system lets through; measured on macOS 27
+  over pure white and pure black, dark and light (`GlassBackdrop`), so text keeps 4.5:1.
+- **Keychain question**: every newly built app without an Apple team makes macOS ask for the password once. Until it is
+  answered Conduit cannot read its pairing; it says so now instead of "No phone paired"
+  (`PairingController.isWaitingForKeychain`).
+- **Linux**: pages rebuilt after the Mac's from `design/widgets/pixel.rs`; `design/glass.rs` holds the look and the
+  slider, the `PIXEL` part of `design/css.rs` the Mac's sizes, `ui/home/layout.rs` the Mac's Home layouts with the same
+  test cases. New: Activity page, Settings in its own window. Old controls moved into the row and card menus.
+- The second Linux look (`design::mac`, `ui/mac`, `CONDUIT_UI=mac`) is switched off and not developed further.
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

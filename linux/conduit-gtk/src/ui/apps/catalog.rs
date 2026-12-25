@@ -55,6 +55,8 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 pub(crate) const FILTER_ALL: usize = 0;
 pub(crate) const FILTER_USER: usize = 1;
 pub(crate) const FILTER_SYSTEM: usize = 2;
+/// Not remembered: at the next start nothing runs.
+pub(crate) const FILTER_RUNNING: usize = 3;
 pub(crate) const FILTER_KEYS: [&str; 3] = ["all", "user", "system"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,14 +79,6 @@ impl SortMode {
 
     pub(crate) fn from_key(k: Option<&str>) -> SortMode {
         SortMode::ALL.into_iter().find(|m| Some(m.key()) == k).unwrap_or(SortMode::Name)
-    }
-
-    pub(crate) fn index(self) -> usize {
-        SortMode::ALL.iter().position(|m| *m == self).unwrap_or(0)
-    }
-
-    pub(crate) fn from_index(i: usize) -> SortMode {
-        SortMode::ALL.get(i).copied().unwrap_or(SortMode::Name)
     }
 }
 
@@ -127,6 +121,8 @@ pub(crate) struct Listing {
     pub(crate) packages: Vec<String>,
     pub(crate) total: usize,
     pub(crate) system: usize,
+    /// Open in a window.
+    pub(crate) running: usize,
     pub(crate) in_filter: usize,
 }
 
@@ -300,7 +296,7 @@ impl Catalog {
         if self.demo { demo::symbol(package) } else { None }
     }
 
-    /// Chooses which apps show (all, downloaded, system) and remembers it.
+    /// Chooses which apps show (all, downloaded, system, running) and remembers it.
     pub(crate) fn set_filter(&self, filter: usize) {
         self.filter.set(filter);
         self.save(KEY_FILTER, FILTER_KEYS.get(filter).copied().unwrap_or("all"));
@@ -335,7 +331,9 @@ impl Catalog {
         for a in apps.iter() {
             l.total += 1;
             l.system += usize::from(a.is_system);
-            if filter_matches(a, filter) {
+            let running = self.is_open(&a.package);
+            l.running += usize::from(running);
+            if filter_matches(a, filter, running) {
                 l.in_filter += 1;
                 if policy::app_matches(&a.label, &a.package, query) {
                     v.push(a);
@@ -1193,8 +1191,9 @@ pub(crate) fn name_or_package<'a>(label: &'a str, package: &'a str) -> &'a str {
     }
 }
 
-pub(crate) fn filter_matches(app: &AppInfo, filter: usize) -> bool {
+pub(crate) fn filter_matches(app: &AppInfo, filter: usize, running: bool) -> bool {
     match filter {
+        FILTER_RUNNING => running,
         FILTER_USER => !app.is_system,
         FILTER_SYSTEM => app.is_system,
         _ => true,
@@ -1499,15 +1498,6 @@ pub(crate) fn write_cache(dir: &Path, icons: &[(String, Vec<u8>, i64)]) {
     }
 }
 
-/// The Install APK symbol, with a known fallback when the symbols font is missing.
-pub(crate) fn install_symbol() -> String {
-    if crate::design::fonts::status().symbols {
-        "install_mobile".to_owned()
-    } else {
-        sym::DOWNLOAD.to_owned()
-    }
-}
-
 /// A checked local APK: its path (UTF-8, absolute), file name and size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApkFile {
@@ -1692,12 +1682,14 @@ mod tests {
         .collect();
         // Largest first, unmeasured last.
         assert_eq!(sort(SortMode::Size, &none, &sizes), ["com.c.mid", "com.b.zebra", "com.a.alpha"]);
-        assert!(filter_matches(&apps[0], FILTER_USER) && !filter_matches(&apps[1], FILTER_USER));
-        assert!(filter_matches(&apps[1], FILTER_SYSTEM) && !filter_matches(&apps[0], FILTER_SYSTEM));
-        assert!(apps.iter().all(|a| filter_matches(a, FILTER_ALL)));
+        assert!(filter_matches(&apps[0], FILTER_USER, false) && !filter_matches(&apps[1], FILTER_USER, true));
+        assert!(filter_matches(&apps[1], FILTER_SYSTEM, false) && !filter_matches(&apps[0], FILTER_SYSTEM, true));
+        assert!(apps.iter().all(|a| filter_matches(a, FILTER_ALL, false)));
+        assert!(apps.iter().all(|a| filter_matches(a, FILTER_RUNNING, true) && !filter_matches(a, FILTER_RUNNING, false)));
+        // Running is not a filter to start with.
+        assert_eq!(FILTER_KEYS.get(FILTER_RUNNING), None);
         for m in SortMode::ALL {
             assert_eq!(SortMode::from_key(Some(m.key())), m);
-            assert_eq!(SortMode::from_index(m.index()), m);
         }
         assert_eq!(SortMode::from_key(Some("bogus")), SortMode::Name);
     }

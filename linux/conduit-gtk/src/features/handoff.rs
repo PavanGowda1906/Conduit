@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// Most entries kept in the activity list.
-const MAX_ACTIVITY: usize = 20;
+const MAX_ACTIVITY: usize = 100;
 
 /// One handoff, newest first in [`Handoff::activity`].
 #[derive(Clone)]
@@ -50,6 +50,8 @@ pub enum Activity {
 
 #[derive(Clone)]
 pub struct ActivityEntry {
+    /// Never used twice in a session.
+    pub id: u64,
     pub at_ms: i64,
     pub what: Activity,
 }
@@ -89,6 +91,7 @@ pub struct Handoff {
     notifier_pending: Cell<bool>,
     handlers: RefCell<HashMap<u32, ActionHandler>>,
     activity: RefCell<VecDeque<ActivityEntry>>,
+    next_activity: Cell<u64>,
     status: RefCell<Option<String>>,
     status_gen: Cell<u64>,
     sending: Cell<bool>,
@@ -109,6 +112,7 @@ impl Handoff {
             notifier_pending: Cell::new(false),
             handlers: RefCell::new(HashMap::new()),
             activity: RefCell::new(VecDeque::new()),
+            next_activity: Cell::new(1),
             status: RefCell::new(None),
             status_gen: Cell::new(0),
             sending: Cell::new(false),
@@ -322,7 +326,9 @@ impl Handoff {
 
     fn record(&self, what: Activity) {
         let mut a = self.activity.borrow_mut();
-        a.push_front(ActivityEntry { at_ms: policy::now_ms(), what });
+        let id = self.next_activity.get();
+        self.next_activity.set(id + 1);
+        a.push_front(ActivityEntry { id, at_ms: policy::now_ms(), what });
         a.truncate(MAX_ACTIVITY);
         drop(a);
         self.changed.notify();

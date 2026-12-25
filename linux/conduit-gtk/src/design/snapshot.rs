@@ -225,9 +225,10 @@ fn sizes(value: Option<&str>, mac: bool) -> Vec<(i32, i32)> {
 
 /// The pages to capture, in their order.
 fn pages(value: Option<&str>, mac: bool) -> Vec<Section> {
-    let all: &[Section] = if mac { &Section::EVERY } else { &Section::ALL };
+    let all: Vec<Section> =
+        if mac { Section::second_look().collect() } else { Section::ALL.into_iter().chain([Section::Settings]).collect() };
     let ids: Vec<&str> = value.unwrap_or("").split(',').map(str::trim).filter(|i| !i.is_empty()).collect();
-    all.iter().copied().filter(|s| ids.is_empty() || ids.contains(&s.id())).collect()
+    all.into_iter().filter(|s| ids.is_empty() || ids.contains(&s.id())).collect()
 }
 
 /// Resizes a toplevel for the next capture: hide, set the default size, present again.
@@ -290,6 +291,12 @@ pub fn run_app(ctx: &Ctx) {
                 for s in pages(var(ENV_PAGES).as_deref(), mac) {
                     ctx.navigate(s);
                     glib::timeout_future(SETTLE).await;
+                    // A window of its own, in its own size.
+                    if let Some(own) = (s == Section::Settings && !mac).then(crate::ui::settings_window::existing).flatten() {
+                        save_when_drawn(&own, &dir, &format!("app-settings-{w}x{h}-{scheme}")).await;
+                        own.close();
+                        continue;
+                    }
                     save_when_drawn(&win, &dir, &format!("app-{}-{}-{w}x{h}-{scheme}", s.index() + 1, slug(s.id()))).await;
                     let scenes: Vec<Scene> = SCENES.with(|v| v.borrow().iter().filter(|(of, _, _)| *of == s).cloned().collect());
                     for (_, name, f) in scenes {
@@ -384,7 +391,7 @@ mod tests {
         assert_eq!(sizes(None, false), SIZES);
         assert_eq!(pages(Some("settings,home"), true), [Section::Home, Section::Settings]);
         assert_eq!(pages(None, true).len(), 10);
-        assert_eq!(pages(None, false).len(), 6);
+        assert_eq!(pages(None, false).len(), 7);
     }
 
     #[test]

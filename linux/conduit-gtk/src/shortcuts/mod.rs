@@ -14,8 +14,8 @@
 //! - [`handlers`]: what each action does (the action -> feature table) and the Mirror / PC Mode
 //!   scope tracking.
 //!
-//! Entry points: [`install`] once at startup (it also wires [`handlers`]), [`editor::build`] in
-//! Settings.
+//! Entry points: [`install`] once at startup (it also wires [`handlers`]), [`editor::panel_widget`]
+//! in Settings.
 
 // Public API for features wired after this module (PC Mode, Mirror, Settings); not all of it is
 // called yet.

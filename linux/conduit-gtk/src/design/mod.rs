@@ -75,13 +75,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tokens::GlassTokens;
 
-/// `Settings::extra` key holding the [`GlassMode`] id (`auto` | `on` | `reduced` | `off`).
+/// `Settings::extra` key holding the look, a [`GlassMode`] id (`off` is Pixel, `on` Liquid Glass).
 pub const KEY_GLASS_MODE: &str = "glass_mode";
+/// `Settings::extra` key holding how tinted the glass is, 0 (clear) to 100 (tinted).
+pub const KEY_GLASS_TINT: &str = "glass_tint";
 /// The CSS class that opts a window into the translucent glass layer.
 pub const WINDOW_CLASS: &str = "cg-glass-window";
-/// Development override for the glass mode (`auto` | `on` | `reduced` | `off`); the screenshot
-/// harness sets it so the material renders on its headless display.
+/// Development overrides for the look (`on` | `off`) and the tint (0..100); the screenshot harness
+/// sets them.
 pub const ENV_GLASS_MODE: &str = "CONDUIT_GLASS_MODE";
+pub const ENV_GLASS_TINT: &str = "CONDUIT_GLASS_TINT";
 
 /// Where the palette comes from.
 enum Source {
@@ -100,6 +103,7 @@ pub struct DesignStore {
     lens: RefCell<Rc<tokens::LensTokens>>,
     /// Mode for the standalone store (with a `Ctx` the setting is the source of truth).
     local_mode: Cell<GlassMode>,
+    local_tint: Cell<f64>,
     compositor: Compositor,
     loaded: RefCell<String>,
     listeners: RefCell<Vec<Rc<dyn Fn()>>>,
@@ -115,7 +119,7 @@ pub fn store() -> Option<Rc<DesignStore>> {
 }
 
 /// Installs the design system for the app (main thread, after [`crate::theme::install`]).
-/// Follows the theme store's palette, the `glass_mode` setting, high contrast and
+/// Follows the theme store's palette, the look and its tint, high contrast and
 /// `gtk-enable-animations`. Later calls return the same store.
 pub fn install(ctx: &Ctx) -> Rc<DesignStore> {
     if let Some(s) = store() {
@@ -185,7 +189,8 @@ impl DesignStore {
             source: RefCell::new(source),
             roles: RefCell::new(roles),
             lens: RefCell::new(Rc::new(tokens::LensTokens::new(&roles, GlassLevel::Glass))),
-            local_mode: Cell::new(GlassMode::Auto),
+            local_mode: Cell::new(GlassMode::Off),
+            local_tint: Cell::new(glass::DEFAULT_TINT),
             compositor: glass::detect_from_process(),
             loaded: RefCell::new(String::new()),
             listeners: RefCell::new(Vec::new()),
@@ -224,7 +229,7 @@ impl DesignStore {
         s
     }
 
-    /// The user's glass mode.
+    /// The look the user chose.
     pub fn mode(&self) -> GlassMode {
         if let Ok(v) = std::env::var(ENV_GLASS_MODE) {
             return GlassMode::from_id(&v);
@@ -254,6 +259,38 @@ impl DesignStore {
                 }
             }
             None => self.local_mode.set(mode),
+        }
+        self.refresh();
+    }
+
+    /// How tinted the glass is, 0 (clear) to 1.
+    pub fn tint(&self) -> f64 {
+        if let Some(v) = std::env::var(ENV_GLASS_TINT).ok().and_then(|v| v.trim().parse().ok()) {
+            return glass::tint_from(Some(v), None);
+        }
+        match &self.ctx {
+            Some(ctx) => {
+                let s = ctx.settings.borrow();
+                glass::tint_from(
+                    s.extra.get(KEY_GLASS_TINT).and_then(|v| v.as_f64()),
+                    s.extra.get(KEY_GLASS_MODE).and_then(|v| v.as_str()),
+                )
+            }
+            None => self.local_tint.get(),
+        }
+    }
+
+    pub fn set_tint(&self, tint: f64) {
+        let percent = (tint.clamp(0.0, 1.0) * 100.0).round();
+        match &self.ctx {
+            Some(ctx) => {
+                if (self.tint() * 100.0).round() != percent {
+                    ctx.update_settings(|s| {
+                        s.extra.insert(KEY_GLASS_TINT.to_owned(), percent.into());
+                    });
+                }
+            }
+            None => self.local_tint.set(percent / 100.0),
         }
         self.refresh();
     }
@@ -290,9 +327,9 @@ impl DesignStore {
         glass::resolve(self.mode(), self.environment())
     }
 
-    /// One honest sentence about what the current mode does on this desktop.
-    pub fn explanation(&self) -> String {
-        glass::explain(self.environment(), self.level())
+    /// One honest sentence about what the look does on this desktop.
+    pub fn explanation(&self) -> &'static str {
+        glass::explain(self.environment(), self.mode())
     }
 
     pub fn roles(&self) -> ThemeRoles {
@@ -300,7 +337,7 @@ impl DesignStore {
     }
 
     pub fn tokens(&self) -> GlassTokens {
-        GlassTokens::new(&self.roles.borrow(), self.level())
+        GlassTokens::tinted(&self.roles.borrow(), self.level(), self.tint())
     }
 
     /// The Lens tokens for the current palette and level (cached per stylesheet refresh).
@@ -318,8 +355,9 @@ impl DesignStore {
     pub fn refresh(&self) {
         let roles = *self.roles.borrow();
         let level = self.level();
-        let tokens = GlassTokens::new(&roles, level);
-        let lens = tokens::LensTokens::new(&roles, level);
+        let tint = self.tint();
+        let tokens = GlassTokens::tinted(&roles, level, tint);
+        let lens = tokens::LensTokens::tinted(&roles, level, tint);
         let sheet = css::stylesheet_lens(
             &roles,
             &tokens,
@@ -356,7 +394,7 @@ pub fn glass_mode_row(ctx: &Ctx) -> adw::ComboRow {
 pub fn mode_row(s: &Rc<DesignStore>) -> adw::ComboRow {
     let names: Vec<&str> = GlassMode::ALL.iter().map(|m| m.display_name()).collect();
     let row = adw::ComboRow::builder()
-        .title("Window transparency")
+        .title("Look")
         .model(&gtk::StringList::new(&names))
         .build();
     let index = GlassMode::ALL
@@ -364,7 +402,7 @@ pub fn mode_row(s: &Rc<DesignStore>) -> adw::ComboRow {
         .position(|m| *m == s.mode())
         .unwrap_or(0);
     row.set_selected(u32::try_from(index).unwrap_or(0));
-    row.set_subtitle(&s.explanation());
+    row.set_subtitle(s.explanation());
     let weak = Rc::downgrade(s);
     row.connect_selected_notify(move |row| {
         let Some(s) = weak.upgrade() else { return };
@@ -372,13 +410,13 @@ pub fn mode_row(s: &Rc<DesignStore>) -> adw::ComboRow {
         if let Some(mode) = GlassMode::ALL.get(i) {
             s.set_mode(*mode);
         }
-        row.set_subtitle(&s.explanation());
+        row.set_subtitle(s.explanation());
     });
     let weak_row = row.downgrade();
     let weak = Rc::downgrade(s);
     s.connect_changed(move || {
         if let (Some(row), Some(s)) = (weak_row.upgrade(), weak.upgrade()) {
-            row.set_subtitle(&s.explanation());
+            row.set_subtitle(s.explanation());
         }
     });
     row

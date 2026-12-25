@@ -17,7 +17,9 @@
 //! dock.rs        shares the window between the pages and the pane
 //! room.rs        makes a floating window wider for the pane
 //! page.rs        the pane: stage, own window, full screen, drops, keys
-//! hub.rs         the Mirror section's page: start and settings
+//! hub.rs         the Mirror & Camera page: its cards, what to know first, where to scroll
+//! cards.rs       the screen's and the camera's card: start and settings
+//! parts.rs       what the cards are made of (PC Mode's too)
 //! controller.rs  what runs: picks the source, follows every change, builds the model
 //! env.rs         the app behind it: routes, settings, files; the basic view
 //! ```
@@ -33,6 +35,7 @@
 //! * Unknown numbers are `None`, never 0.
 
 pub(crate) mod captures;
+mod cards;
 mod controller;
 #[cfg(feature = "demo")]
 pub mod demo;
@@ -45,6 +48,7 @@ pub mod input_map;
 pub mod layout;
 pub mod model;
 mod page;
+pub(crate) mod parts;
 // The shell and the Settings page of the new look call these; the old look has no caller.
 #[allow(dead_code)]
 pub mod place;
@@ -56,7 +60,7 @@ pub mod screen;
 pub mod stage;
 
 pub use model::{Phase, StageMode};
-pub use hub::build;
+pub use hub::{build, show_part};
 pub use stage::Stage;
 
 use controller::Controller;

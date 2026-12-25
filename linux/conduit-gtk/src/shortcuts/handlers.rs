@@ -46,7 +46,7 @@ pub enum Route {
 pub fn route(action: ShortcutAction) -> Route {
     use ShortcutAction::*;
     match action {
-        ShowHome | ShowFiles | ShowApps | ShowAlerts | ShowMirror | ShowSettings | OpenSettings | ToggleWindow => {
+        ShowHome | ShowFiles | ShowApps | ShowAlerts | ShowMirror | ShowActivity | ShowSettings | OpenSettings | ToggleWindow => {
             Route::BuiltIn
         }
         FocusSearch | RefreshView => Route::Feature,

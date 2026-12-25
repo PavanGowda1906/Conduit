@@ -723,26 +723,6 @@ pub fn battery_line(b: &conduit_ffi::BatteryInfo) -> String {
     s
 }
 
-/// Battery icon name for the level and charging state.
-pub fn battery_icon(b: &conduit_ffi::BatteryInfo) -> &'static str {
-    let bucket = match b.level_pct {
-        0..=9 => "empty",
-        10..=34 => "low",
-        35..=79 => "good",
-        _ => "full",
-    };
-    match (bucket, b.is_charging) {
-        ("empty", false) => "battery-empty-symbolic",
-        ("empty", true) => "battery-empty-charging-symbolic",
-        ("low", false) => "battery-low-symbolic",
-        ("low", true) => "battery-low-charging-symbolic",
-        ("good", false) => "battery-good-symbolic",
-        ("good", true) => "battery-good-charging-symbolic",
-        (_, false) => "battery-full-symbolic",
-        (_, true) => "battery-full-charging-symbolic",
-    }
-}
-
 /// True for a host the tunnel may dial: a private / link-local IP literal, never loopback.
 pub fn is_dialable_lan_host(host: &str) -> bool {
     match host.trim().parse::<std::net::IpAddr>() {
@@ -1001,10 +981,8 @@ mod tests {
     fn battery_formatting() {
         let b = BatteryInfo { level_pct: 82, is_charging: true, charge_source: ChargeSource::Usb, temp_tenths_c: 314 };
         assert_eq!(battery_line(&b), "82% · Charging (USB) · 31.4 °C");
-        assert_eq!(battery_icon(&b), "battery-full-charging-symbolic");
         let low = BatteryInfo { level_pct: 5, is_charging: false, charge_source: ChargeSource::None, temp_tenths_c: 0 };
         assert_eq!(battery_line(&low), "5%");
-        assert_eq!(battery_icon(&low), "battery-empty-symbolic");
     }
 
     #[test]

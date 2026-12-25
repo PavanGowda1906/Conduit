@@ -671,7 +671,7 @@ pub fn remote_pc_row(ctx: &Ctx, service: &Rc<RemotePc>) -> gtk::ListBoxRow {
     const TITLE: &str = "Allow this phone to control this computer";
     const SUBTITLE: &str =
         "Touchpad, keyboard, media keys and a view of this screen from the phone's Remote PC page, over the paired, encrypted link only.";
-    let r = crate::ui::settings::SettingRow::new(Some(design::icon::sym::DESKTOP), TITLE, SUBTITLE);
+    let r = crate::ui::settings::SettingRow::new(Some("touch_app"), TITLE, SUBTITLE);
     let sw = crate::ui::settings::row_switch(remote_pc_allowed(&ctx.settings.borrow().extra), TITLE);
     r.set_trailing(&sw);
     r.row.set_activatable(true);

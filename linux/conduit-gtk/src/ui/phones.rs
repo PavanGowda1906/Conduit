@@ -1,8 +1,8 @@
 //! The phone switcher: every paired phone, what it is doing, and one click to switch to it.
 //!
 //! [`popover`] is what the status pill opens; [`present`] shows the same list as a dialog for the
-//! places that have nothing to anchor to (the command bar). Settings embeds the list itself
-//! ([`list`]). The tray and the command bar get one entry per phone ([`tray_entries`],
+//! places that have nothing to anchor to (the command bar). Settings shows the phones as rows of its first
+//! group ([`setting_rows`]), the other look the list itself ([`list`]). The tray and the command bar get one entry per phone ([`tray_entries`],
 //! [`register_commands`]). All of them end up in [`switch`], which asks first only when a file
 //! transfer would be cut off.
 //!
@@ -15,11 +15,13 @@ use crate::design::mac;
 use crate::design::tokens::space;
 use crate::design::widgets::command::CommandBar;
 use crate::design::widgets::lens::centre_in_tile;
+use crate::design::widgets::pixel::{PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::design::demo;
 use crate::session;
-use crate::state::{phone_line, Changes, ListenerId, PairingActivity, PhoneInfo, StateData};
+use crate::state::{phone_line, Changes, ListenerId, PairedSummary, PairingActivity, PhoneInfo, StateData};
 use crate::ui::mac::glyph;
+use crate::ui::settings::{self, Health, SettingRow, StatusChip};
 use crate::ui::{pairing, Ctx, SurfaceCommand};
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -61,7 +63,7 @@ pub fn switch(ctx: &Ctx, peer: &str) {
     if ctx.window().is_none_or(|w| !w.is_visible()) {
         ctx.app.activate();
     }
-    alert.present(ctx.window().as_ref());
+    alert.present(ctx.front_window().as_ref());
 }
 
 /// The tray's "Switch to …" (see [`crate::tray::phone_key`]).
@@ -148,7 +150,7 @@ fn ask_rename(ctx: &Ctx, peer: &str) {
             session::rename(&ctx2, &peer, name.trim());
         }
     });
-    alert.present(ctx.window().as_ref());
+    alert.present(ctx.front_window().as_ref());
     entry.grab_focus();
 }
 
@@ -199,12 +201,12 @@ fn row_view(d: &StateData, p: &PhoneInfo, now_ms: i64) -> RowView {
     }
 }
 
-fn row_views(ctx: &Ctx) -> Vec<RowView> {
+fn row_views(d: &StateData) -> Vec<RowView> {
     if demo::enabled() {
         return demo_rows();
     }
     let now = crate::features::policy::now_ms();
-    ctx.state.with(|d| d.phones.iter().map(|p| row_view(d, p, now)).collect())
+    d.phones.iter().map(|p| row_view(d, p, now)).collect()
 }
 
 /// Labelled sample phones for design runs (`CONDUIT_DEMO=1`).
@@ -297,7 +299,15 @@ impl Row {
                 }
             });
         }
-        root.append(&more_button(list, peer));
+        let close = {
+            let weak = Rc::downgrade(list);
+            move || {
+                if let Some(l) = weak.upgrade() {
+                    (l.close)();
+                }
+            }
+        };
+        root.append(&more_button(&list.ctx, peer, close));
         Row { root, main, tile, name, dot, line, battery, check }
     }
 
@@ -336,8 +346,8 @@ fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     }
 }
 
-/// Rename, Pair again, Unpair.
-fn more_button(list: &Rc<List>, peer: &str) -> gtk::MenuButton {
+/// Rename, Pair again, Unpair; `close` closes what the button is in first.
+fn more_button(ctx: &Ctx, peer: &str, close: impl Fn() + 'static) -> gtk::MenuButton {
     let mb = gtk::MenuButton::new();
     mb.add_css_class("cg-ph-more");
     mb.set_valign(gtk::Align::Center);
@@ -345,6 +355,7 @@ fn more_button(list: &Rc<List>, peer: &str) -> gtk::MenuButton {
     mb.set_tooltip_text(Some("Rename or unpair"));
     mb.update_property(&[gtk::accessible::Property::Label("Rename or unpair")]);
     let pop = plain_popover();
+    let close = Rc::new(close);
     let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
     type Act = fn(&Ctx, &str);
     let items: [(&str, &str, bool, Act); 3] = [
@@ -355,15 +366,14 @@ fn more_button(list: &Rc<List>, peer: &str) -> gtk::MenuButton {
     for (symbol, label, danger, act) in items {
         let b = menu_row(symbol, label, "");
         set_class(&b, "cg-danger", danger);
-        let (weak, peer, pop) = (Rc::downgrade(list), peer.to_owned(), pop.downgrade());
+        let (ctx, peer, pop, close) = (ctx.clone(), peer.to_owned(), pop.downgrade(), Rc::clone(&close));
         b.connect_clicked(move |_| {
             if let Some(p) = pop.upgrade() {
                 p.popdown();
             }
-            let Some(l) = weak.upgrade() else { return };
-            (l.close)();
+            close();
             if !demo::enabled() {
-                act(&l.ctx, &peer);
+                act(&ctx, &peer);
             }
         });
         col.append(&b);
@@ -544,7 +554,7 @@ impl List {
         self.note.set_visible(note.is_some());
         self.note.set_text(note.as_deref().unwrap_or_default());
         self.root.set_sensitive(!busy);
-        let next = row_views(&self.ctx);
+        let next = self.ctx.state.with(row_views);
         if *self.shown.borrow() == next {
             return;
         }
@@ -586,7 +596,127 @@ fn set_menu_row(b: &gtk::Button, symbol: &str, label: &str) {
     set_accessible_label(b, label, false);
 }
 
-/// The list on its own, for a panel (Settings).
+// ---------------------------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------------------------
+
+/// How the phone in use is told from others: `Peer 01234567 · Last LAN 192.0.2.7`.
+fn peer_line(p: &PairedSummary) -> String {
+    format!("Peer {} · Last LAN {}", settings::short_id(&p.peer_id), p.last_lan_host.as_deref().unwrap_or("none yet"))
+}
+
+/// One phone in Settings' first group.
+struct Paired {
+    view: RowView,
+    row: SettingRow,
+    chip: StatusChip,
+    battery: gtk::Label,
+    /// Unpair and Use This Phone, for a phone that is not in use.
+    others: [gtk::Button; 2],
+}
+
+impl Paired {
+    fn new(ctx: &Ctx, view: &RowView) -> Paired {
+        let row = SettingRow::new(Some(sym::PHONE), &view.name, "");
+        row.row.set_activatable(false);
+        row.row.set_focusable(false);
+        let battery = text("", &["cg-caption", "cg-numeric", "cg-ink-muted"]);
+        let chip = StatusChip::plain();
+        let unpair = PillButton::new(sym::LINK_OFF, "Unpair", Role::Surface).button;
+        let switch_to = PillButton::new("swap_vert", "Use This Phone", Role::Surface).button;
+        for w in [chip.root.upcast_ref::<gtk::Widget>(), unpair.upcast_ref(), switch_to.upcast_ref()] {
+            row.append_trailing(w);
+        }
+        row.append_end(&battery);
+        row.append_end(&more_button(ctx, &view.peer, || {}));
+        let (c, peer) = (ctx.clone(), view.peer.clone());
+        unpair.connect_clicked(move |_| {
+            if !demo::enabled() {
+                pairing::confirm_unpair(&c, &peer);
+            }
+        });
+        let (c, peer) = (ctx.clone(), view.peer.clone());
+        switch_to.connect_clicked(move |_| {
+            if !demo::enabled() {
+                switch(&c, &peer);
+            }
+        });
+        Paired { view: view.clone(), row, chip, battery, others: [unpair, switch_to] }
+    }
+
+    fn set(&self, d: &StateData, busy: bool) {
+        let v = &self.view;
+        self.row.set_title(&v.name);
+        self.row.light(v.active);
+        self.row.set_subtitle(&match d.paired_summary().filter(|_| v.active) {
+            Some(p) => peer_line(p),
+            None => v.line.clone(),
+        });
+        self.battery.set_visible(v.battery.is_some());
+        if let Some((pct, live)) = &v.battery {
+            self.battery.set_text(pct);
+            self.battery.set_tooltip_text(Some(if *live { "Battery" } else { "Battery when it was last connected" }));
+        }
+        self.chip.root.set_visible(v.active);
+        if v.rejected {
+            self.chip.set("Needs pairing again", Health::Attention);
+        } else if v.dot == Dot::Live {
+            let demo = demo::enabled();
+            self.chip.set(&if demo { settings::demo_hero_view() } else { settings::hero_view(d) }.route, Health::Ok);
+        } else {
+            self.chip.set("Paired", Health::Unknown);
+        }
+        for b in &self.others {
+            b.set_visible(!v.active);
+            b.set_sensitive(!busy);
+        }
+    }
+}
+
+/// Keeps the paired phones, the one in use first, as the first rows of `list` (Settings).
+pub fn setting_rows(ctx: &Ctx, list: &gtk::ListBox) {
+    let rows: RefCell<Vec<Paired>> = RefCell::default();
+    let (c, weak) = (ctx.clone(), list.downgrade());
+    let render = Rc::new(move |d: &StateData| {
+        let Some(list) = weak.upgrade() else { return };
+        let mut next = row_views(d);
+        next.sort_by_key(|v| !v.active);
+        let mut rows = rows.borrow_mut();
+        if rows.len() != next.len() || rows.iter().zip(&next).any(|(r, v)| r.view.peer != v.peer) {
+            for r in rows.drain(..) {
+                list.remove(&r.row.row);
+            }
+            for (i, v) in next.iter().enumerate() {
+                let r = Paired::new(&c, v);
+                if i == 0 {
+                    r.row.row.set_widget_name("phone");
+                }
+                list.insert(&r.row.row, i as i32);
+                rows.push(r);
+            }
+        }
+        let busy = d.pairing != PairingActivity::Idle;
+        for (r, v) in rows.iter_mut().zip(next) {
+            r.view = v;
+            r.set(d, busy);
+        }
+    });
+    let (c, r) = (ctx.clone(), Rc::clone(&render));
+    list.connect_map(move |_| {
+        // Someone is looking: "Last seen …" may be old, and ask who is really still nearby.
+        c.state.with(|d| r(d));
+        if !demo::enabled() {
+            session::recheck_phones();
+        }
+    });
+    ctx.state.listen(move |d, ch| {
+        if ch.contains(Changes::PHONES | Changes::PAIRING | Changes::SESSION | Changes::LATENCY | Changes::USB | Changes::TELEMETRY) {
+            render(d);
+        }
+    });
+}
+
+/// The list on its own, for a panel (Settings in the other look).
 pub fn list(ctx: &Ctx) -> gtk::Widget {
     List::new(ctx, false, || {}).root.clone().upcast()
 }
@@ -627,7 +757,7 @@ pub fn present(ctx: &Ctx) {
     list.root.set_margin_bottom(space::L);
     toolbar.set_content(Some(&list.root));
     dialog.set_child(Some(&toolbar));
-    dialog.present(ctx.window().as_ref());
+    dialog.present(ctx.front_window().as_ref());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -770,6 +900,14 @@ mod tests {
         assert_eq!((work.battery, work.dot, work.line.as_str()), (Some(("61%".into(), false)), Dot::Here, "Nearby"));
         d.telemetry_stale = true;
         assert_eq!(row_view(&d, &d.phones[0], 0).battery, Some(("82%".into(), false)));
+    }
+
+    #[test]
+    fn the_phone_in_use_is_told_from_others() {
+        let mut p = PairedSummary { peer_id: "0123456789abcdef".into(), name: "V2437".into(), last_lan_host: None };
+        assert_eq!(peer_line(&p), "Peer 01234567 · Last LAN none yet");
+        p.last_lan_host = Some("192.0.2.7".into());
+        assert_eq!(peer_line(&p), "Peer 01234567 · Last LAN 192.0.2.7");
     }
 
     #[test]

@@ -38,6 +38,16 @@ pub fn measured(v: &video::Stats, settled: bool) -> Stats {
 
 // ---- The app ---------------------------------------------------------------------------------------
 
+/// What the page's camera card shows.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct CameraSettings {
+    pub front: bool,
+    pub view: prefs::CameraView,
+    /// The lens's largest zoom, once the phone told it.
+    pub most_zoom: Option<f64>,
+    pub recording: Option<Recording>,
+}
+
 pub struct AppEnv {
     ctx: Ctx,
     scrcpy: Rc<Scrcpy>,
@@ -168,7 +178,40 @@ impl AppEnv {
         );
     }
 
-    fn options_of(&self, mode: StageMode) -> Vec<Opt> {
+    /// The camera's saved settings, the same for both ways to show it.
+    pub(super) fn camera(&self) -> CameraSettings {
+        let c = &self.scrcpy.camera;
+        let live = wireless_video::existing().filter(|v| v.is_active(WirelessStreamKind::Camera));
+        CameraSettings {
+            front: c.facing() == CameraFacing::Front,
+            view: c.view(),
+            most_zoom: live.map(|v| v.camera_limits().1).filter(|z| *z > 1.0),
+            recording: c.take_progress().map(|(seconds, bytes)| Recording { seconds, bytes }),
+        }
+    }
+
+    pub(super) fn set_front_camera(&self, on: bool) {
+        self.scrcpy.camera.set_facing(if on { CameraFacing::Front } else { CameraFacing::Back });
+    }
+
+    pub(super) fn edit_camera(&self, f: impl FnOnce(&mut prefs::CameraView)) {
+        let mut v = self.scrcpy.camera.view();
+        f(&mut v);
+        self.scrcpy.camera.set_view(v);
+    }
+
+    pub(super) fn webcam(&self) -> Webcam {
+        let sink = prefs::webcam_sink(&self.ctx.settings.borrow());
+        let list = self.webcams.borrow();
+        Webcam {
+            selected: sink.as_ref().and_then(|s| list.as_ref()?.iter().position(|d| d.path == *s)),
+            devices: list.as_ref().map(|l| l.iter().map(|d| (d.name.clone(), d.path.display().to_string())).collect()),
+            feeding: sink.is_some()
+                && (self.scrcpy.camera.is_running() || wireless_video::existing().is_some_and(|v| v.feeds_webcam())),
+        }
+    }
+
+    pub(super) fn options_of(&self, mode: StageMode) -> Vec<Opt> {
         let st = self.ctx.settings.borrow();
         let switch = |id, title, detail: &str, on| Opt { id, title, detail: detail.to_owned(), on: Some(on) };
         let rec = prefs::recording_settings(&st.extra);
@@ -417,17 +460,9 @@ impl Env for AppEnv {
         let idle = prefs::IDLE_CHOICES.iter().position(|i| *i == w.idle_auto_disarm()).unwrap_or(0);
         m.connection = Connection::from_wireless(&w.status(), idle, w.last_error().or_else(|| w.notice()));
         m.options = self.options_of(m.mode);
-        let st = self.ctx.settings.borrow();
-        m.aspect = prefs::phone_aspect(&st.extra);
+        m.aspect = prefs::phone_aspect(&self.ctx.settings.borrow().extra);
         if m.mode == StageMode::Camera {
-            let sink = prefs::webcam_sink(&st);
-            let list = self.webcams.borrow();
-            m.webcam = Webcam {
-                selected: sink.as_ref().and_then(|s| list.as_ref()?.iter().position(|d| d.path == *s)),
-                devices: list.as_ref().map(|l| l.iter().map(|d| (d.name.clone(), d.path.display().to_string())).collect()),
-                feeding: sink.is_some()
-                    && (self.scrcpy.camera.is_running() || wireless_video::existing().is_some_and(|v| v.feeds_webcam())),
-            };
+            m.webcam = self.webcam();
         }
     }
 

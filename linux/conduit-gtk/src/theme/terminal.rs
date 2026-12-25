@@ -179,6 +179,28 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
+/// Blocking: copies the theme file `source` into `folder`, under a name that is free there, if this app can
+/// read it. A file that is there already stays the only one.
+pub fn import_theme(source: &Path, folder: &Path) -> Result<PathBuf, &'static str> {
+    let bytes = read_capped(source, MAX_THEME_FILE).ok_or("the file is empty, too large or can't be read")?;
+    let name = |p: Option<&std::ffi::OsStr>| p.and_then(|n| n.to_str()).unwrap_or_default().trim_start_matches('.').to_owned();
+    let stem = Some(name(source.file_stem())).filter(|s| !s.is_empty()).unwrap_or_else(|| "Theme".to_owned());
+    parse_theme_file(&bytes, &stem).ok_or("it is not a Ghostty, kitty, pywal or Windows Terminal theme")?;
+    let failed = "the themes folder can't be written";
+    std::fs::create_dir_all(folder).map_err(|_| failed)?;
+    let end = source.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    for n in 1..=MAX_USER_FILES {
+        let to = folder.join(if n == 1 { format!("{stem}{end}") } else { format!("{stem} {n}{end}") });
+        match std::fs::File::create_new(&to) {
+            Ok(mut f) => return std::io::Write::write_all(&mut f, &bytes).map(|()| to).map_err(|_| failed),
+            Err(_) if std::fs::read(&to).is_ok_and(|old| old == bytes) => return Ok(to),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(failed),
+        }
+    }
+    Err(failed)
+}
+
 /// `$XDG_DATA_HOME/conduit/themes/terminal-themes.json`, then each `$XDG_DATA_DIRS` entry.
 fn packaged_catalog_paths() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -679,6 +701,24 @@ mod tests {
         let light = c.search("", ModeFilter::Light).len();
         assert_eq!(dark + light, c.entries.len());
         assert!(dark > 0 && light > 0);
+    }
+
+    #[test]
+    fn an_imported_theme_is_checked_and_never_replaces_another() {
+        let dir = std::env::temp_dir().join(format!("conduit-import-{}", std::process::id()));
+        let (from, to) = (dir.join("from"), dir.join("themes"));
+        std::fs::create_dir_all(&from).unwrap();
+        let file = from.join("Mine.conf");
+        std::fs::write(&file, "background = #101010\nforeground = #eeeeee\n").unwrap();
+        assert_eq!(import_theme(&file, &to), Ok(to.join("Mine.conf")));
+        assert_eq!(import_theme(&file, &to), Ok(to.join("Mine.conf")), "the same file is there once");
+        std::fs::write(&file, "background = #202020\nforeground = #eeeeee\n").unwrap();
+        assert_eq!(import_theme(&file, &to), Ok(to.join("Mine 2.conf")));
+        std::fs::write(&file, "not a theme").unwrap();
+        assert!(import_theme(&file, &to).is_err());
+        assert!(import_theme(&from.join("none"), &to).is_err());
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -208,6 +208,13 @@ sudo firewall-cmd --permanent --add-port=27778/tcp && sudo firewall-cmd --reload
 
 Pair via Code over USB needs no firewall change. The local listeners Conduit starts (loopback WebDAV, ADB bridge) bind `127.0.0.1` only.
 
+## Look
+
+The pages, buttons and shortcuts are those of the Mac app. In Settings > Wallpaper & Style you pick how the surfaces
+look: **Pixel** (solid, the default) or **Liquid Glass**, with a slider from *Clear* to *Tinted*. Text stays readable at
+every setting. On Hyprland your desktop shows through the glass, blurred; elsewhere Conduit paints your wallpaper (or
+a scene of its own) behind it. Reduced motion and high contrast are respected.
+
 ## Desktop integration
 
 Conduit is a normal window app that can also live in the background (`conduit --hidden`, or *Start at login* in

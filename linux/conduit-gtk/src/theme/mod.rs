@@ -23,7 +23,7 @@
 //! // app.rs, once the window's Ctx exists (after ui::widgets::install_css()):
 //! crate::theme::install(&ctx);
 //! // ui/settings.rs, inside build():
-//! page.add(&crate::theme::studio_group(ctx));
+//! page.append(&crate::theme::studio::card(ctx, &crate::theme::install(ctx)));
 //! ```
 
 // Parts of the API (search helpers, tone accessors) are used only by tests or the studio.
@@ -63,8 +63,3 @@ pub fn store() -> Option<Rc<ThemeStore>> {
     STORE.with(|cell| cell.borrow().clone())
 }
 
-/// The Theme Studio group for the Settings page (installs the store if needed).
-pub fn studio_group(ctx: &Ctx) -> adw::PreferencesGroup {
-    let s = install(ctx);
-    studio::build(ctx, &s)
-}

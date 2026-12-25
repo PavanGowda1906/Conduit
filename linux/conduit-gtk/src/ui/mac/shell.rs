@@ -37,7 +37,7 @@ pub fn look(s: Section) -> (&'static str, Tint) {
         Section::Apps => (ic::APPS, Tint::Apps),
         Section::Alerts => (ic::BELL, Tint::Red),
         Section::Clipboard => (ic::CLIPBOARD, Tint::Orange),
-        Section::Settings => (ic::SETTINGS, Tint::Muted),
+        Section::Settings | Section::Activity => (ic::SETTINGS, Tint::Muted),
     }
 }
 
@@ -318,7 +318,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         .build();
     let fold = gio::ActionEntry::builder("toggle-sidebar").activate(|_: &adw::ApplicationWindow, _, _| toggle_sidebar()).build();
     win.add_action_entries([section, fold]);
-    for s in Section::EVERY {
+    for s in Section::second_look() {
         ctx.app.set_accels_for_action(&format!("win.section({})", s.index()), &[&format!("<Control>{}", s.digit())]);
     }
     ctx.app.set_accels_for_action("window.close", &["<Control>w"]);
@@ -530,8 +530,8 @@ mod tests {
     fn every_page_is_in_the_sidebar_once() {
         let mut all: Vec<Section> = NAV.iter().flat_map(|(_, s)| s.iter().copied()).collect();
         all.push(Section::Settings);
-        assert_eq!(all.len(), Section::EVERY.len());
-        for s in Section::EVERY {
+        assert_eq!(all.len(), Section::second_look().count());
+        for s in Section::second_look() {
             assert_eq!(all.iter().filter(|a| **a == s).count(), 1, "{}", s.id());
             assert!(!look(s).0.is_empty());
         }

@@ -157,6 +157,32 @@ pub(crate) fn filter_items(items: &[FileItem], query: &str) -> Vec<FileItem> {
     items.iter().filter(|i| q.is_empty() || i.name.to_lowercase().contains(&q)).cloned().collect()
 }
 
+/// The fewest characters the whole phone is searched for.
+pub(crate) const MIN_QUERY: usize = 2;
+
+/// How well `name` fits `query`: 0 the whole name, 1 the name without its ending, 2 its start, 3 the
+/// start of a word in it, 4 anywhere, 5 not as one piece (pure; the Mac's `FileSearch.matchRank`).
+pub(crate) fn match_rank(name: &str, query: &str) -> u8 {
+    let (n, q) = (name.to_lowercase(), query.trim().to_lowercase());
+    let Some(first) = n.find(&q).filter(|_| !q.is_empty()) else { return 5 };
+    if n == q {
+        return 0;
+    }
+    if split_name(&n).0 == q {
+        return 1;
+    }
+    if first == 0 {
+        return 2;
+    }
+    let word = |at: usize| n[..at].ends_with([' ', '-', '_', '.', '(', ')', '[', ']']);
+    if n.match_indices(&q).any(|(at, _)| word(at)) { 3 } else { 4 }
+}
+
+/// Best matches first, then those nearest the top of the storage, then by name (pure).
+pub(crate) fn rank_matches(items: &mut [FileItem], query: &str) {
+    items.sort_by_cached_key(|i| (match_rank(&i.name, query), i.path.matches('/').count(), i.name.to_lowercase()));
+}
+
 /// `(position, removed, added)`: the one splice that turns `old` into `new`, leaving the common
 /// start and end alone so rows, selection and scroll position there survive (pure).
 pub(crate) fn splice_range<T: PartialEq>(old: &[T], new: &[T]) -> (usize, usize, usize) {
@@ -182,14 +208,6 @@ pub(crate) fn group_digits(n: usize) -> String {
     let rev: Vec<char> = n.to_string().chars().rev().collect();
     let groups: Vec<String> = rev.chunks(3).map(|c| c.iter().rev().collect()).collect();
     groups.into_iter().rev().collect::<Vec<_>>().join(",")
-}
-
-/// `"168.4 GB"` -> `("168.4", "GB")` for the big readout (pure).
-pub(crate) fn split_amount(s: &str) -> (String, String) {
-    match s.trim().rsplit_once(' ') {
-        Some((n, u)) => (n.to_owned(), u.to_owned()),
-        None => (s.trim().to_owned(), String::new()),
-    }
 }
 
 /// The count beside a place: `None` = the folder isn't on this phone (pure).

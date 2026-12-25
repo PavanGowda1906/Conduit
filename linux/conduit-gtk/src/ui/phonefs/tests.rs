@@ -40,6 +40,18 @@ fn local_filter_is_case_insensitive() {
 }
 
 #[test]
+fn the_best_match_comes_first() {
+    let ranks = ["Report", "report.pdf", "Reports 2025.zip", "my report.txt", "xreport.txt", "other.txt"].map(|n| match_rank(n, " report "));
+    assert_eq!(ranks, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(match_rank("a-report-report", "report"), 3);
+    assert_eq!(match_rank("a", " "), 5);
+    let mut v = vec![fi("deep/x/report.pdf", false), fi("old report.txt", false), fi("report.pdf", false)];
+    v[0].name = "report.pdf".into();
+    rank_matches(&mut v, "report");
+    assert_eq!(v.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(), ["/report.pdf", "/deep/x/report.pdf", "/old report.txt"]);
+}
+
+#[test]
 fn a_refresh_touches_only_what_changed() {
     assert_eq!(splice_range(&[1, 2, 3], &[1, 2, 3]), (3, 0, 0));
     assert_eq!(splice_range(&[1, 2, 3], &[1, 9, 3]), (1, 1, 1));
@@ -221,12 +233,6 @@ fn the_breakdown_names_real_kinds() {
     let names: Vec<&str> = BREAKDOWN.iter().map(|k| KINDS[*k].label).collect();
     assert_eq!(names, ["Photos", "Videos", "Audio", "Documents"]);
     assert_eq!(KINDS[WHATSAPP].cat, MediaCategory::WhatsApp);
-}
-
-#[test]
-fn readout_splits_number_and_unit() {
-    assert_eq!(split_amount("168.4 GB"), ("168.4".to_owned(), "GB".to_owned()));
-    assert_eq!(split_amount("12"), ("12".to_owned(), String::new()));
 }
 
 #[test]

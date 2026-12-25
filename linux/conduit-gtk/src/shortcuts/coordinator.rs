@@ -380,6 +380,7 @@ pub fn builtin_section(action: ShortcutAction) -> Option<Section> {
         ShortcutAction::ShowApps => Section::Apps,
         ShortcutAction::ShowAlerts => Section::Alerts,
         ShortcutAction::ShowMirror => Section::Mirror,
+        ShortcutAction::ShowActivity => Section::Activity,
         ShortcutAction::ShowSettings | ShortcutAction::OpenSettings => Section::Settings,
         _ => return None,
     })
