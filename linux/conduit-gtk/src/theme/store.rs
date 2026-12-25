@@ -721,6 +721,7 @@ fn status_line(
     match source {
         DynamicSource::Off => format!("Dynamic color is off. {fallback}."),
         DynamicSource::Wallpaper => match wallpaper {
+            WallpaperStatus::Ready(name) if is_id(name) => "Following your wallpaper.".into(),
             WallpaperStatus::Ready(name) => format!("Following your wallpaper ({name})."),
             WallpaperStatus::Reading => "Reading your wallpaper…".into(),
             WallpaperStatus::Failed(why) => format!("{why}. {fallback}."),
@@ -769,6 +770,12 @@ pub fn truncate_bytes(s: &str, max: usize) -> String {
     s[..end].to_owned()
 }
 
+/// A file name that some programs make up for a picture, and that says nothing (as `WallpaperName` on the Mac).
+fn is_id(name: &str) -> bool {
+    let plain = || name.chars().filter(|c| !matches!(c, '-' | '_'));
+    plain().count() >= 16 && plain().all(|c| c.is_ascii_hexdigit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -808,6 +815,9 @@ mod tests {
         assert_eq!(line(DynamicSource::NowPlaying, &W::Idle, phone, true), "Following the album art of what's playing.");
         assert_eq!(line(DynamicSource::NowPlaying, &W::Idle, phone, false), "Nothing playing with artwork. Using Sage.");
         assert_eq!(line(DynamicSource::Wallpaper, &W::Ready("Dunes".into()), phone, false), "Following your wallpaper (Dunes).");
+        let hash = W::Ready("5f2b9c0e4d7a48b1a3c6".into());
+        assert_eq!(line(DynamicSource::Wallpaper, &hash, phone, false), "Following your wallpaper.");
+        assert!(!is_id("Cafe") && !is_id("deadbeef") && is_id("a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f90"));
         assert_eq!(line(DynamicSource::Wallpaper, &W::Failed("No"), phone, false), "No. Using Sage.");
         let with = |status, palette, connected| line(DynamicSource::Phone, &W::Idle, (status, palette, connected), false);
         assert!(with(PhoneStatus::Available, true, true).starts_with("Following your phone"));

@@ -239,3 +239,27 @@ mod with_pictures {
         assert!(started.elapsed() >= Duration::from_millis(990), "five waits of 200 ms: {:?}", started.elapsed());
     }
 }
+
+#[test]
+fn a_kept_yes_is_not_lost_when_the_phone_stops_looking_at_once() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    rt.block_on(async {
+        let ms = Duration::from_millis;
+        let came = |answer_after: Duration, patience: Duration| async move {
+            let (restoring, mut restored) = watch::channel(true);
+            let came = std::cell::Cell::new(false);
+            let work = async {
+                tokio::time::sleep(answer_after).await;
+                came.set(true);
+                restoring.send_replace(false);
+                // The pictures, which nobody wants any more.
+                std::future::pending::<()>().await;
+            };
+            let from = std::time::Instant::now();
+            until_restored(work, &mut restored, patience).await;
+            (came.get(), from.elapsed() < ms(2_000))
+        };
+        assert_eq!(came(ms(20), ms(5_000)).await, (true, true), "the next token came, and nothing after it");
+        assert_eq!(came(ms(5_000), ms(20)).await, (false, true));
+    });
+}

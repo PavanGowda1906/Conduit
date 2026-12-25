@@ -225,7 +225,7 @@ struct MirrorCameraView: View {
                         }
                     }
 
-                    Text("MAX FPS & CODEC")
+                    Text("MAX FPS")
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.outline)
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -243,7 +243,14 @@ struct MirrorCameraView: View {
                                 }
                             }
                             }
+                        }
+                    }
 
+                    Text("CODEC")
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.outline)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
                             PixelGlideScope("mirror.codec") {
                             PixelFilterChip("H.264", isSelected: env.scrcpy.screenOptions.codec == .h264) {
                                 env.scrcpy.screenOptions.codec = .h264

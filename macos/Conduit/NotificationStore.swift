@@ -337,19 +337,39 @@ final class NotificationStore {
         let testKeys = active.keys.filter { $0.hasPrefix(Self.testKeyPrefix) }
         for k in testKeys { shelf.drop(k) }
 
-        let clearable = active.values.filter { !$0.isOngoing && !$0.key.hasPrefix(Self.testKeyPrefix) }
-        var firstError: String?
-        if let client {
-            for item in clearable {
-                do {
-                    try await client.dismissNotification(key: item.key)
-                    shelf.retire(item.key, nowMs: Self.nowMs)
-                } catch {
-                    if firstError == nil { firstError = Self.message(for: error) }
-                }
-            }
-        } else {
+        guard let client else {
             shelf.dropActive()
+            onChange?()
+            return nil
+        }
+        return await dismiss(active.values.filter { !$0.isOngoing && !$0.isTest }, on: client)
+    }
+
+    /// The alerts of one app that can be dismissed.
+    func clearable(of package: String) -> [NotificationItem] {
+        active.values.filter { $0.package == package && !$0.isOngoing && !$0.isTest }
+    }
+
+    /// Dismisses them on the phone.
+    func clear(package: String) async {
+        guard let client else { return }
+        _ = await dismiss(clearable(of: package), on: client)
+    }
+
+    /// The first thing that went wrong. One that is no longer on the phone is what was wanted.
+    private func dismiss(_ items: [NotificationItem], on client: ConduitClient) async -> String? {
+        var firstError: String?
+        for item in items {
+            do {
+                try await client.dismissNotification(key: item.key)
+            } catch ConduitError.NotFound {
+            } catch ConduitError.Remote(status: 404) {
+            } catch {
+                if firstError == nil { firstError = Self.message(for: error) }
+                continue
+            }
+            toasts.dismiss(key: item.key)
+            shelf.retire(item.key, nowMs: Self.nowMs)
         }
         onChange?()
         return firstError

@@ -19,6 +19,7 @@
 //!
 //! Privacy: no picture is written anywhere, and neither pictures nor the desktop's token are logged.
 
+use super::control::RESTORE_WAIT;
 use crate::video::desktop_feed::{lacks, Feed, Lack, Source};
 use conduit_ffi::remote_pc::FrameAck;
 use conduit_platform::remote_input::screencast::{self, on_desktop, shown_monitor, Area, Monitor, ScreenCast, SharedScreen, StreamPlace};
@@ -387,11 +388,19 @@ where
         let mut open = Open::default();
         let mut locks = screen_lock::watch();
         let mut stop = request.clone();
-        let end = tokio::select! {
-            biased;
-            () = stopped(&mut stop) => None,
-            Some(()) = locks.recv() => Some(End::Locked),
-            end = share(&mut open, job, &request, &send, &tell) => Some(end),
+        let (restoring, mut restored) = watch::channel(false);
+        let end = {
+            let mut share = std::pin::pin!(share(&mut open, job, &request, &restoring, &send, &tell));
+            let end = tokio::select! {
+                biased;
+                () = stopped(&mut stop) => None,
+                Some(()) = locks.recv() => Some(End::Locked),
+                end = &mut share => Some(end),
+            };
+            if *restored.borrow_and_update() {
+                until_restored(share, &mut restored, RESTORE_WAIT).await;
+            }
+            end
         };
         open.close().await;
         if let Some(end) = end {
@@ -400,6 +409,18 @@ where
         }
     });
     Running(tx)
+}
+
+/// A kept yes is good for one use, and the desktop's answer brings the next one: `work`, which nobody
+/// waits for any more, goes on until that is there, but no longer than `patience`.
+async fn until_restored(work: impl Future, restored: &mut watch::Receiver<bool>, patience: Duration) {
+    let _ = tokio::time::timeout(patience, async {
+        tokio::select! {
+            _ = work => {}
+            _ = restored.wait_for(|restoring| !restoring) => {}
+        }
+    })
+    .await;
 }
 
 /// The owner dropped its [`Running`].
@@ -426,7 +447,7 @@ impl Open {
     }
 }
 
-async fn share<S, F, T>(open: &mut Open, mut job: Job, request: &watch::Receiver<Request>, send: &S, tell: &T) -> End
+async fn share<S, F, T>(open: &mut Open, mut job: Job, request: &watch::Receiver<Request>, restoring: &watch::Sender<bool>, send: &S, tell: &T) -> End
 where
     S: Fn(ScreenFrame) -> F,
     F: Future<Output = Option<FrameAck>>,
@@ -437,7 +458,7 @@ where
     }
     let (mut seq, mut failures) = (0, 0);
     loop {
-        let end = once(open, &mut job, request, &mut seq, send, tell).await;
+        let end = once(open, &mut job, request, &mut seq, restoring, send, tell).await;
         open.close().await;
         // Another resolution or a closed lid can end a source: start again a few times, as the Mac
         // does, but never with a new question.
@@ -450,7 +471,15 @@ where
     }
 }
 
-async fn once<S, F, T>(open: &mut Open, job: &mut Job, request: &watch::Receiver<Request>, seq: &mut u32, send: &S, tell: &T) -> End
+async fn once<S, F, T>(
+    open: &mut Open,
+    job: &mut Job,
+    request: &watch::Receiver<Request>,
+    seq: &mut u32,
+    restoring: &watch::Sender<bool>,
+    send: &S,
+    tell: &T,
+) -> End
 where
     S: Fn(ScreenFrame) -> F,
     F: Future<Output = Option<FrameAck>>,
@@ -467,12 +496,14 @@ where
                 Ok(c) => open.cast.insert(c),
                 Err(e) => return end_of(&e),
             };
+            restoring.send_replace(token.is_some());
             let answer = asking(cast.ask(token.as_deref()), || tell(Event::Asking)).await;
             let keep = token_after(token.as_deref(), answer.as_ref().map(|c| c.token.as_deref()));
             if keep != *token {
                 token.clone_from(&keep);
                 tell(Event::Token(keep));
             }
+            restoring.send_replace(false);
             match answer {
                 Ok(c) => {
                     tell(Event::Shown(Some(c.screen.place)));

@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 pub const KEY_CONTROL_TOKEN: &str = "remote_pc_control_token";
 
 /// How long a desktop may take to bring a kept yes back after nobody needs it any more.
-const RESTORE_WAIT: Duration = Duration::from_secs(2);
+pub(super) const RESTORE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum State {

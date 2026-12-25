@@ -326,7 +326,7 @@ private struct NotificationRowView: View {
 
                     if AlertAppActions.apply(to: item) {
                         Menu {
-                            AlertAppActions(item: item)
+                            AlertAppActions(item: item, isActive: leftLine == nil)
                         } label: {
                             PixelIcon("more_horiz", size: 17)
                                 .foregroundStyle(palette.onSurfaceVariant)
@@ -559,7 +559,7 @@ extension AlertsView {
                                 NotificationRowView(item: entry.item,
                                                     leftLine: AlertsList.leftLine(removedMs: entry.removedMs, nowMs: now)) { _ in }
                             }
-                            .contextMenu { AlertAppActions(item: entry.item) }
+                            .contextMenu { AlertAppActions(item: entry.item, isActive: false) }
                         }
                     }
                 }

@@ -165,6 +165,8 @@ struct AlertFoldHeader: View {
 struct AlertAppActions: View {
     @EnvironmentObject private var env: AppEnvironment
     let item: NotificationItem
+    /// It is on the phone, not in Earlier.
+    var isActive = true
 
     /// Not for a test alert, which stands for no app.
     static func apply(to item: NotificationItem) -> Bool {
@@ -179,6 +181,13 @@ struct AlertAppActions: View {
             } label: {
                 Label(isMuted ? "Show Floating Alerts from \(item.fields.appName)" : "No Floating Alerts from \(item.fields.appName)",
                       systemImage: isMuted ? "bell" : "bell.slash")
+            }
+            if isActive, env.notifications.isLive, env.notifications.clearable(of: item.package).count > 1 {
+                Button {
+                    Task { await env.notifications.clear(package: item.package) }
+                } label: {
+                    Label("Clear Everything from \(item.fields.appName)", systemImage: "xmark.circle")
+                }
             }
         }
     }

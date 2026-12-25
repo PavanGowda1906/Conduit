@@ -1137,7 +1137,7 @@ fn a_double_tap_at_home_switches_only_the_panel() {
         until("confirmed", || s.outcomes().len() == 3).await;
         d.double_clicked();
         until("lit by a click", || !s.c.panel().is_off()).await;
-        assert_eq!(s.panel_orders(0), [false, true, false, true]);
+        until("told", || s.panel_orders(0) == [false, true, false, true]).await;
         // The view ends: vivo's own gesture is back.
         s.c.stop();
         until("given back", || home.load().is_empty()).await;
