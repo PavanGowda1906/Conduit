@@ -156,17 +156,20 @@ mod tests {
 
     #[tokio::test]
     async fn the_desktop_is_asked_whether_it_is_locked() {
-        for locked in [true, false] {
-            let (a, b) = tokio::net::UnixStream::pair().expect("pair");
-            let server = zbus::connection::Builder::unix_stream(a).server(zbus::Guid::generate()).expect("server").p2p();
-            let server = server.serve_at("/org/freedesktop/login1/session/auto", Login(locked)).expect("login");
-            let server = server.serve_at("/org/gnome/ScreenSaver", Saver(locked)).expect("saver");
-            let client = zbus::connection::Builder::unix_stream(b).p2p().method_timeout(std::time::Duration::from_secs(5));
-            let (_server, client) = tokio::try_join!(server.build(), client.build()).expect("connect");
-            assert_eq!(hinted(&client).await, locked);
-            assert_eq!(saver_active(&client, "org.gnome.ScreenSaver").await, locked);
-            assert!(!saver_active(&client, "org.cinnamon.ScreenSaver").await, "nobody there");
-        }
+        let test = async {
+            for locked in [true, false] {
+                let (a, b) = tokio::net::UnixStream::pair().expect("pair");
+                let server = zbus::connection::Builder::unix_stream(a).server(zbus::Guid::generate()).expect("server").p2p();
+                let server = server.serve_at("/org/freedesktop/login1/session/auto", Login(locked)).expect("login");
+                let server = server.serve_at("/org/gnome/ScreenSaver", Saver(locked)).expect("saver");
+                let client = zbus::connection::Builder::unix_stream(b).p2p().method_timeout(std::time::Duration::from_secs(5));
+                let (_server, client) = tokio::try_join!(server.build(), client.build()).expect("connect");
+                assert_eq!(hinted(&client).await, locked);
+                assert_eq!(saver_active(&client, "org.gnome.ScreenSaver").await, locked);
+                assert!(!saver_active(&client, "org.cinnamon.ScreenSaver").await, "nobody there");
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), test).await.expect("this test hangs");
     }
 
     #[test]

@@ -56,15 +56,15 @@ fn x11_is_never_used_inside_a_wayland_session() {
 fn the_token_is_replaced_by_each_answer() {
     assert_eq!(token_after(Some("old"), Ok(Some("new"))).as_deref(), Some("new"));
     assert_eq!(token_after(Some("old"), Ok(None)), None, "used up");
-    assert_eq!(token_after(Some("old"), Err(&CastError::Declined)), None);
-    assert_eq!(token_after(Some("old"), Err(&CastError::Closed)), None);
-    assert_eq!(token_after(Some("old"), Err(&CastError::Missing)).as_deref(), Some("old"), "nobody saw it");
+    assert_eq!(token_after(Some("old"), Err(&PortalError::Declined)), None);
+    assert_eq!(token_after(Some("old"), Err(&PortalError::Closed)), None);
+    assert_eq!(token_after(Some("old"), Err(&PortalError::Missing)).as_deref(), Some("old"), "nobody saw it");
 
     let mut extra = Extra::new();
-    assert_eq!(screen_token(&extra), None);
-    write_screen_token(&mut extra, Some("t".into()));
-    assert_eq!(screen_token(&extra).as_deref(), Some("t"));
-    write_screen_token(&mut extra, None);
+    assert_eq!(token(&extra, KEY_SCREEN_TOKEN), None);
+    write_token(&mut extra, KEY_SCREEN_TOKEN, Some("t".into()));
+    assert_eq!(token(&extra, KEY_SCREEN_TOKEN).as_deref(), Some("t"));
+    write_token(&mut extra, KEY_SCREEN_TOKEN, None);
     assert!(extra.is_empty());
 }
 
@@ -195,7 +195,7 @@ mod with_pictures {
     async fn a_still_screen_reaches_the_phone_all_the_same() {
         use gstreamer::prelude::*;
         let (feed, src) = screen(1280, 720, 0xFFFF_FFFF);
-        assert!(feed.changed().await);
+        assert!(tokio::time::timeout(Duration::from_secs(10), feed.changed()).await.expect("a picture in time"));
         // From here on nothing changes, and a desktop sends pictures only of changes.
         src.set_state(gstreamer::State::Paused).unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;

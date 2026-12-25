@@ -1467,6 +1467,10 @@ New on Linux, all after the Mac's code: finding, pairing and arming by itself (`
 phone setup (`conduit-scrcpy::shell::phone_setup`), which also runs once after a pairing over the cable, without silent
 capture and remote input; tray, alert buttons, theme files and the Mac's defaults; the screen for Control PC on GNOME,
 KDE and X11 (`features/remote_pc/view.rs`, `video/desktop_feed.rs`, `conduit-platform::remote_input::screencast`).
+Its pointer and keyboard go through the desktop's own remote control on GNOME and KDE (`features/remote_pc/control.rs`,
+`conduit-platform::remote_input::{portal,remote_desktop}`), only where Wayland virtual input, `/dev/uinput` and ydotool are
+all missing. One question covers pointer, keyboard and screen; the token is forgotten when the switch goes off. Whatever
+the phone holds down is let go when control ends.
 
 ### 10.8 Considered and rejected (do not re-propose)
 

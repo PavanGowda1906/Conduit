@@ -7,6 +7,9 @@
 //! | Wayland, any other (GNOME, KDE) | the desktop's screen sharing (portal + PipeWire) | the user, by the desktop |
 //! | X11 | `ximagesrc` | nobody: X11 has no such question |
 //!
+//! Where the phone also controls the computer through the desktop ([`super::control`]), the picture comes
+//! out of that session, and the user answers one question for both.
+//!
 //! Before any of them stands the user's own switch, off by default. X11 is never tried inside a
 //! Wayland session: there it shows only the windows of X11 apps, or nothing.
 //!
@@ -18,8 +21,8 @@
 
 use crate::video::desktop_feed::{lacks, Feed, Lack, Source};
 use conduit_ffi::remote_pc::FrameAck;
-use conduit_platform::remote_input::screencast::{self, on_desktop, shown_monitor, Area, CastError, Monitor, ScreenCast, StreamPlace};
-use conduit_platform::remote_input::{self as ri, InputAction};
+use conduit_platform::remote_input::screencast::{self, on_desktop, shown_monitor, Area, Monitor, ScreenCast, SharedScreen, StreamPlace};
+use conduit_platform::remote_input::{self as ri, InputAction, PortalError};
 use conduit_platform::screen_lock;
 use conduit_protocol::remote_pc::{caps, RemotePcStatus, ScreenFrame};
 use std::future::Future;
@@ -33,14 +36,15 @@ pub const KEY_SCREEN_TOKEN: &str = "remote_pc_screen_token";
 
 type Extra = serde_json::Map<String, serde_json::Value>;
 
-pub fn screen_token(extra: &Extra) -> Option<String> {
-    extra.get(KEY_SCREEN_TOKEN).and_then(serde_json::Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned)
+/// One of the desktop's tokens ([`KEY_SCREEN_TOKEN`], [`super::control::KEY_CONTROL_TOKEN`]).
+pub fn token(extra: &Extra, key: &str) -> Option<String> {
+    extra.get(key).and_then(serde_json::Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned)
 }
 
-pub fn write_screen_token(extra: &mut Extra, token: Option<String>) {
+pub fn write_token(extra: &mut Extra, key: &str, token: Option<String>) {
     match token {
-        Some(t) => extra.insert(KEY_SCREEN_TOKEN.to_owned(), serde_json::Value::String(t)),
-        None => extra.remove(KEY_SCREEN_TOKEN),
+        Some(t) => extra.insert(key.to_owned(), serde_json::Value::String(t)),
+        None => extra.remove(key),
     };
 }
 
@@ -178,7 +182,7 @@ pub fn find_method(rt: &tokio::runtime::Handle) -> Result<Method, Missing> {
 /// Where a tap on the picture goes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Taps {
-    /// The picture is the whole desktop.
+    /// The picture is the whole desktop, or the desktop itself knows which part of it.
     Everywhere,
     /// The picture is one monitor of these.
     On(Area, Vec<Monitor>),
@@ -299,7 +303,7 @@ pub enum Event {
     Asking,
     /// Keep this token (`None`: forget the old one).
     Token(Option<String>),
-    /// Pictures follow. `None`: of the whole desktop.
+    /// Pictures follow. `None`: a tap on them needs no other place ([`Taps::Everywhere`]).
     Shown(Option<StreamPlace>),
     /// Nothing runs any more. Not sent when the owner stopped it.
     Ended(End),
@@ -316,31 +320,59 @@ impl Running {
     }
 }
 
-/// What [`run`] works with.
-pub struct Job {
-    pub portal: bool,
-    pub app_id: Option<String>,
-    pub token: Option<String>,
+/// Where the pictures come from.
+pub enum Job {
+    X11,
+    /// The desktop's screen sharing, which asks the user unless `token` still counts.
+    Portal { app_id: Option<String>, token: Option<String> },
+    /// The desktop's remote control already has the user's yes for this one.
+    Control(SharedScreen),
 }
 
 /// The token to keep after the desktop answered. Each is good for one use.
-fn token_after(old: Option<&str>, answer: Result<Option<&str>, &CastError>) -> Option<String> {
+pub(super) fn token_after(old: Option<&str>, answer: Result<Option<&str>, &PortalError>) -> Option<String> {
     let keep = match answer {
         Ok(new) => new,
         // Asked although there was one, so it no longer counts; and a no is a no.
-        Err(CastError::Declined | CastError::Closed | CastError::Timeout) => None,
+        Err(PortalError::Declined | PortalError::Closed | PortalError::Timeout) => None,
         Err(_) => old,
     };
     keep.map(str::to_owned)
 }
 
-fn end_of(e: &CastError) -> End {
+pub(super) fn end_of(e: &PortalError) -> End {
     match e {
-        CastError::Declined => End::Declined,
-        CastError::Closed => End::Stopped,
-        CastError::Timeout => End::Unanswered,
-        CastError::Missing | CastError::Refused(_) | CastError::Nothing | CastError::Bus(_) => End::Failed,
+        PortalError::Declined => End::Declined,
+        PortalError::Closed => End::Stopped,
+        PortalError::Timeout => End::Unanswered,
+        PortalError::Missing | PortalError::Refused(_) | PortalError::Nothing | PortalError::Bus(_) => End::Failed,
     }
+}
+
+/// Waits for the desktop's answer. With a token there is no question; without one the user has to look
+/// at this screen, which `notice` tells.
+pub(super) async fn asking<A>(answer: impl Future<Output = A>, notice: impl FnOnce()) -> A {
+    let mut answer = std::pin::pin!(answer);
+    tokio::select! {
+        biased;
+        a = &mut answer => a,
+        () = tokio::time::sleep(Duration::from_millis(700)) => {
+            notice();
+            answer.await
+        }
+    }
+}
+
+/// Whether the desktop ended a session because it locks, which takes nothing back. Some end it a moment
+/// before they say that they are locked.
+pub(super) async fn by_lock() -> bool {
+    for wait in [0, 300, 700] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        if screen_lock::locked_now().await {
+            return true;
+        }
+    }
+    false
 }
 
 /// Starts a view on `rt`. `send` delivers one picture and says what the phone did with it.
@@ -409,7 +441,7 @@ where
         open.close().await;
         // Another resolution or a closed lid can end a source: start again a few times, as the Mac
         // does, but never with a new question.
-        if end != End::Failed || failures >= 3 || (job.portal && job.token.is_none()) {
+        if end != End::Failed || failures >= 3 || matches!(job, Job::Portal { token: None, .. }) {
             return end;
         }
         failures += 1;
@@ -424,40 +456,47 @@ where
     F: Future<Output = Option<FrameAck>>,
     T: Fn(Event),
 {
-    let source = if job.portal {
-        let cast = match ScreenCast::connect(job.app_id.as_deref()).await {
-            Ok(c) => open.cast.insert(c),
-            Err(e) => return end_of(&e),
-        };
-        let answer = {
-            let mut ask = std::pin::pin!(cast.ask(job.token.as_deref()));
-            tokio::select! {
-                biased;
-                a = &mut ask => a,
-                // With a token there is no question; without one the user has to look here.
-                () = tokio::time::sleep(Duration::from_millis(700)) => {
-                    tell(Event::Asking);
-                    ask.await
+    let screen = match job {
+        Job::X11 => None,
+        Job::Control(screen) => {
+            tell(Event::Shown(None));
+            Some(screen.clone())
+        }
+        Job::Portal { app_id, token } => {
+            let cast = match ScreenCast::connect(app_id.as_deref()).await {
+                Ok(c) => open.cast.insert(c),
+                Err(e) => return end_of(&e),
+            };
+            let answer = asking(cast.ask(token.as_deref()), || tell(Event::Asking)).await;
+            let keep = token_after(token.as_deref(), answer.as_ref().map(|c| c.token.as_deref()));
+            if keep != *token {
+                token.clone_from(&keep);
+                tell(Event::Token(keep));
+            }
+            match answer {
+                Ok(c) => {
+                    tell(Event::Shown(Some(c.screen.place)));
+                    Some(c.screen)
+                }
+                Err(e) => {
+                    log::info!("remote pc: the desktop does not share the screen: {e}");
+                    return end_of(&e);
                 }
             }
-        };
-        let keep = token_after(job.token.as_deref(), answer.as_ref().map(|c| c.token.as_deref()));
-        if keep != job.token {
-            job.token.clone_from(&keep);
-            tell(Event::Token(keep));
         }
-        let cast = match answer {
-            Ok(c) => c,
+    };
+    let source = match screen {
+        Some(screen) => match screen.open().await {
+            Ok(fd) => Source::PipeWire { fd, node: screen.node },
             Err(e) => {
-                log::info!("remote pc: the desktop does not share the screen: {e}");
+                log::warn!("remote pc: no screen view: {e}");
                 return end_of(&e);
             }
-        };
-        tell(Event::Shown(Some(cast.place)));
-        Source::PipeWire { fd: cast.fd, node: cast.node }
-    } else {
-        tell(Event::Shown(None));
-        Source::X11 { fps: request.borrow().fps }
+        },
+        None => {
+            tell(Event::Shown(None));
+            Source::X11 { fps: request.borrow().fps }
+        }
     };
     let Open { feed, cast } = open;
     let look = async {
@@ -477,11 +516,12 @@ where
         end = look => settle(end, ended(cast.as_mut())).await,
     };
     if end == End::Stopped {
-        // Some desktops end the sharing when they lock: that takes nothing back.
-        if screen_lock::locked_now().await {
+        if by_lock().await {
             return End::Locked;
         }
-        job.token = None;
+        if let Job::Portal { token, .. } = job {
+            *token = None;
+        }
         tell(Event::Token(None));
     }
     end

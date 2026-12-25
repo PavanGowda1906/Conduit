@@ -13,9 +13,8 @@
 //!    desktop's layout types for US key positions; no absolute pointer.
 //! 3. **ydotool** ([`Ydotool`]): when `ydotool` and a running `ydotoold` are present. Slowest.
 //!
-//! The xdg-desktop-portal RemoteDesktop interface is not used: `xdg-desktop-portal-hyprland`
-//! does not implement it, and on the desktops that do (GNOME, KDE) it is reported as missing
-//! rather than half-supported.
+//! Where none of these is there already, the desktop's own remote control ([`remote_desktop`]) does
+//! it: GNOME and KDE, without a change to any system file. It comes last because it asks the user.
 //!
 //! The screen: `grim` where the compositor serves it ([`grim_served`]), else the desktop's own
 //! screen sharing ([`screencast`]).
@@ -34,7 +33,14 @@ use std::time::{Duration, Instant};
 
 use crate::caps::find_in_path;
 
+pub mod remote_desktop;
 pub mod screencast;
+
+mod portal;
+#[cfg(test)]
+mod pretend;
+
+pub use portal::PortalError;
 
 /// Modifier bits (same values as the wire format).
 pub mod mods {
@@ -157,6 +163,68 @@ pub trait Injector: Send {
     fn apply(&mut self, action: &InputAction) -> Result<(), InjectError>;
 }
 
+/// Something that stays down until it is let go. No `Debug`: it names keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pressed {
+    Button(Button),
+    Key(u16),
+    /// A character by its X11 number.
+    Symbol(i32),
+}
+
+/// What is held down on this computer for the phone. When control ends it has to come up again: the
+/// phone can't say so any more.
+#[derive(Default)]
+pub struct Held(Vec<Pressed>);
+
+impl Held {
+    fn set(&mut self, what: Pressed, down: bool) {
+        self.0.retain(|p| *p != what);
+        if down {
+            self.0.push(what);
+        }
+    }
+
+    /// Everything, the last one first; from now on nothing counts as held.
+    fn take(&mut self) -> Vec<Pressed> {
+        let mut all = std::mem::take(&mut self.0);
+        all.reverse();
+        all
+    }
+
+    /// The modifiers among it ([`mods`]).
+    fn mods(&self) -> u8 {
+        self.0.iter().fold(0, |m, p| if let Pressed::Key(k) = p { m | mod_bit_of_key(*k) } else { m })
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Notes what `action` leaves down or lets go.
+    pub fn note(&mut self, action: &InputAction) {
+        let (what, press) = match action {
+            InputAction::Button { button, press } => (Pressed::Button(*button), *press),
+            InputAction::Key { code, press, .. } => (Pressed::Key(*code), *press),
+            _ => return,
+        };
+        self.set(what, press == Press::Down);
+    }
+
+    /// Lets go of everything through `injector`.
+    pub fn let_go(&mut self, injector: &mut dyn Injector) {
+        for what in self.take() {
+            let up = match what {
+                Pressed::Button(button) => InputAction::Button { button, press: Press::Up },
+                Pressed::Key(code) => InputAction::Key { code, press: Press::Up, mods: 0 },
+                Pressed::Symbol(_) => continue,
+            };
+            let _ = injector.apply(&up);
+        }
+    }
+}
+
 /// Outcome of [`open_injector`], for the Settings row and the phone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputReport {
@@ -166,7 +234,7 @@ pub struct InputReport {
     pub detail: String,
 }
 
-/// Opens the first working input backend (see the module docs for the order).
+/// Opens the first working input backend that asks nobody (see the module docs for the order).
 pub fn open_injector() -> (Option<Box<dyn Injector>>, InputReport) {
     let mut notes: Vec<String> = Vec::new();
     if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
@@ -1461,6 +1529,54 @@ mod tests {
         assert!(offers(&["wl_seat", "zwlr_screencopy_manager_v1"]));
         assert!(offers(&["ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1"]));
         assert!(!offers(&["wl_seat", "xdg_wm_base"]), "GNOME and KDE");
+    }
+
+    /// Notes only what comes up; that is all these tests look at.
+    #[derive(Default)]
+    struct Ups(Vec<u16>);
+
+    impl Injector for Ups {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+
+        fn caps(&self) -> InputCaps {
+            InputCaps::default()
+        }
+
+        fn apply(&mut self, action: &InputAction) -> Result<(), InjectError> {
+            match action {
+                InputAction::Key { code, press: Press::Up, .. } => self.0.push(*code),
+                InputAction::Button { button, press: Press::Up } => self.0.push(button.code()),
+                _ => panic!("not a release"),
+            }
+            Err(InjectError::Unsupported("one that fails does not stop the others"))
+        }
+    }
+
+    #[test]
+    fn everything_held_comes_up_again() {
+        let key = |code, press| InputAction::Key { code, press, mods: mods::CTRL };
+        let mut held = Held::default();
+        for a in [
+            key(keys::LEFTCTRL, Press::Down),
+            key(30, Press::Down),
+            // Down twice, as a key that repeats.
+            key(30, Press::Down),
+            InputAction::Button { button: Button::Left, press: Press::Down },
+            key(31, Press::Tap),
+            key(48, Press::Down),
+            key(48, Press::Up),
+            InputAction::Move { dx: 1.0, dy: 1.0 },
+        ] {
+            held.note(&a);
+        }
+        assert_eq!(held.mods(), mods::CTRL);
+        let mut ups = Ups::default();
+        held.let_go(&mut ups);
+        assert_eq!(ups.0, [BTN_LEFT, 30, keys::LEFTCTRL], "the last one first, each once");
+        held.let_go(&mut ups);
+        assert_eq!(ups.0.len(), 3, "and only once");
     }
 
     #[test]

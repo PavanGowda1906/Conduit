@@ -5,64 +5,23 @@
 //! the answer. With a yes comes a token that opens the same monitor again without a question. It is
 //! good for one use, each answer brings the next one, and it is as good as the permission itself: it
 //! is never logged and has no `Debug`.
-//!
-//! Every [`ScreenCast`] has a connection to the session bus of its own. The portal ends a session, and
-//! takes its question off the screen, when the connection that asked goes away, so nothing is left
-//! behind even when [`ScreenCast::close`] was never reached.
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use futures_util::StreamExt;
-use zbus::message::Type as MessageType;
-use zbus::{Connection, MatchRule, Message, MessageStream};
+use zbus::Connection;
 use zvariant::{ObjectPath, OwnedObjectPath, Value};
 
+use super::portal::{keep, PortalError, Talk, DEST, PATH, PORTAL_WAIT, USER_WAIT};
 use crate::dbus::proxy;
 
-const DEST: &str = "org.freedesktop.portal.Desktop";
-const PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREEN_CAST: &str = "org.freedesktop.portal.ScreenCast";
-const REQUEST: &str = "org.freedesktop.portal.Request";
-const SESSION: &str = "org.freedesktop.portal.Session";
-const REGISTRY: &str = "org.freedesktop.host.portal.Registry";
 
 /// `AvailableSourceTypes` and `types`: a whole monitor.
 const MONITOR: u32 = 1;
 /// `AvailableCursorModes` and `cursor_mode`: the pointer is part of the picture.
 const CURSOR_IN_PICTURE: u32 = 2;
-/// `persist_mode`: until the user takes the permission back.
-const PERSIST: u32 = 2;
-
-/// What the portal answers by itself.
-const PORTAL_WAIT: Duration = Duration::from_secs(20);
-/// What it asks the user about.
-const USER_WAIT: Duration = Duration::from_secs(180);
-
-#[derive(Debug, thiserror::Error)]
-pub enum CastError {
-    #[error("the desktop's portal has no screen sharing")]
-    Missing,
-    #[error("the user said no")]
-    Declined,
-    #[error("the desktop ended the sharing")]
-    Closed,
-    #[error("nobody answered")]
-    Timeout,
-    #[error("the portal ended the request with code {0}")]
-    Refused(u32),
-    #[error("the portal shared nothing")]
-    Nothing,
-    #[error("D-Bus: {0}")]
-    Bus(#[from] zbus::Error),
-}
-
-impl From<zvariant::Error> for CastError {
-    fn from(e: zvariant::Error) -> Self {
-        CastError::Bus(e.into())
-    }
-}
 
 /// Where the shared picture comes from. The numbers are the desktop's coordinates, not pixels, and
 /// some portals leave them out.
@@ -74,31 +33,49 @@ pub struct StreamPlace {
     pub monitor: bool,
 }
 
-/// The user said yes. No `Debug`: see the module docs about the token.
-pub struct Cast {
-    /// The PipeWire node with the pictures, on the connection `fd`.
-    pub node: u32,
-    pub fd: OwnedFd,
-    pub place: StreamPlace,
-    /// Opens the same monitor next time. `None`: the desktop will ask again.
-    pub token: Option<String>,
-}
-
-/// The results of the portal's answers that matter here.
 #[derive(Default, zvariant::DeserializeDict, zvariant::Type)]
 #[zvariant(signature = "dict")]
-struct Answer {
-    session_handle: Option<String>,
-    streams: Option<Vec<(u32, StreamInfo)>>,
-    restore_token: Option<String>,
-}
-
-#[derive(Default, zvariant::DeserializeDict, zvariant::Type)]
-#[zvariant(signature = "dict")]
-struct StreamInfo {
+pub(super) struct StreamInfo {
     position: Option<(i32, i32)>,
     size: Option<(i32, i32)>,
     source_type: Option<u32>,
+}
+
+/// A monitor the desktop shares, for as long as the session it belongs to lasts.
+#[derive(Clone)]
+pub struct SharedScreen {
+    conn: Connection,
+    session: OwnedObjectPath,
+    /// The PipeWire node with the pictures.
+    pub node: u32,
+    pub place: StreamPlace,
+}
+
+impl SharedScreen {
+    /// The first of `streams`, if the user shared any.
+    pub(super) fn of(conn: &Connection, session: &OwnedObjectPath, streams: Option<Vec<(u32, StreamInfo)>>) -> Option<Self> {
+        let (node, info) = streams.unwrap_or_default().into_iter().next()?;
+        let monitor = info.source_type.is_none_or(|t| t == MONITOR);
+        let place = StreamPlace { position: info.position, size: info.size, monitor };
+        Some(SharedScreen { conn: conn.clone(), session: session.clone(), node, place })
+    }
+
+    /// A PipeWire connection that has the pictures. Asks nobody.
+    pub async fn open(&self) -> Result<OwnedFd, PortalError> {
+        let none: HashMap<&str, Value<'_>> = HashMap::new();
+        let session: &ObjectPath<'_> = &self.session;
+        let portal = proxy(&self.conn, DEST, PATH, SCREEN_CAST).await?;
+        let remote = portal.call_method("OpenPipeWireRemote", &(session, none)).await?;
+        let fd: zvariant::OwnedFd = remote.body().deserialize()?;
+        Ok(fd.into())
+    }
+}
+
+/// The user said yes. No `Debug`: see the module docs about the token.
+pub struct Cast {
+    pub screen: SharedScreen,
+    /// Opens the same monitor next time. `None`: the desktop will ask again.
+    pub token: Option<String>,
 }
 
 /// Whether the desktop can share a monitor. Asks the user nothing.
@@ -115,175 +92,62 @@ async fn offers(conn: &Connection) -> zbus::Result<bool> {
     Ok(types & MONITOR != 0)
 }
 
-/// One sharing session: ask, then keep it until the pictures are no longer needed, then close it.
-pub struct ScreenCast {
-    conn: Connection,
-    /// Both listen from the start, so no answer is ever too fast.
-    responses: MessageStream,
-    closed: MessageStream,
-    /// This connection's name as the portal writes it into paths.
-    sender: String,
-    count: u32,
-    session: Option<OwnedObjectPath>,
-    /// The question that is open.
-    request: Option<OwnedObjectPath>,
+/// Makes one monitor part of `session`. `kept`: the token of the last yes. `None` when the yes is not
+/// kept here: a remote control session keeps it for its devices and its screen together, and the
+/// portal refuses to be asked twice.
+pub(super) async fn select_monitor(talk: &mut Talk, session: &OwnedObjectPath, kept: Option<Option<&str>>) -> Result<(), PortalError> {
+    let conn = talk.conn.clone();
+    let portal = proxy(&conn, DEST, PATH, SCREEN_CAST).await?;
+    let version: u32 = portal.get_property("version").await.map_err(|_| PortalError::Missing)?;
+    let mut options = talk.options();
+    options.insert("types", Value::from(MONITOR));
+    options.insert("multiple", Value::from(false));
+    let cursors: u32 = if version >= 2 { portal.get_property("AvailableCursorModes").await.unwrap_or(0) } else { 0 };
+    if cursors & CURSOR_IN_PICTURE != 0 {
+        options.insert("cursor_mode", Value::from(CURSOR_IN_PICTURE));
+    }
+    if let Some(token) = kept.filter(|_| version >= 4) {
+        keep(&mut options, token);
+    }
+    let session: &ObjectPath<'_> = session;
+    talk.request(&portal, "SelectSources", &(session, options), PORTAL_WAIT).await?;
+    Ok(())
 }
+
+/// One sharing session: ask, then keep it until the pictures are no longer needed, then close it.
+pub struct ScreenCast(Talk);
 
 impl ScreenCast {
     /// `app_id` lets the desktop name Conduit in its question.
-    pub async fn connect(app_id: Option<&str>) -> Result<Self, CastError> {
-        // Without a limit a portal that hangs would hold the view up for good.
-        let conn = zbus::connection::Builder::session()?.method_timeout(PORTAL_WAIT).build().await?;
-        Self::on(conn, app_id).await
-    }
-
-    async fn on(conn: Connection, app_id: Option<&str>) -> Result<Self, CastError> {
-        if let Some(id) = app_id {
-            // Older portals have no registry and find the name in their own way.
-            let options: HashMap<&str, Value<'_>> = HashMap::new();
-            let registry = proxy(&conn, DEST, PATH, REGISTRY).await?;
-            if registry.call_method("Register", &(id, options)).await.is_err() {
-                log::debug!("screen sharing: the app id is not registered with the portal");
-            }
-        }
-        let rule = |interface: &'static str, member: &'static str| -> zbus::Result<MatchRule<'static>> {
-            Ok(MatchRule::builder().msg_type(MessageType::Signal).sender(DEST)?.interface(interface)?.member(member)?.build())
-        };
-        let responses = MessageStream::for_match_rule(rule(REQUEST, "Response")?, &conn, None).await?;
-        let closed = MessageStream::for_match_rule(rule(SESSION, "Closed")?, &conn, None).await?;
-        let sender = match conn.unique_name() {
-            Some(n) => n.as_str().trim_start_matches(':').replace('.', "_"),
-            None => "0".to_owned(),
-        };
-        Ok(ScreenCast { conn, responses, closed, sender, count: 0, session: None, request: None })
+    pub async fn connect(app_id: Option<&str>) -> Result<Self, PortalError> {
+        Ok(ScreenCast(Talk::connect(app_id).await?))
     }
 
     /// Opens a session for one monitor. The desktop asks the user, unless `token` still counts.
     /// When this is given up half-way, [`close`](Self::close) takes the question back.
-    pub async fn ask(&mut self, token: Option<&str>) -> Result<Cast, CastError> {
-        let conn = self.conn.clone();
+    pub async fn ask(&mut self, token: Option<&str>) -> Result<Cast, PortalError> {
+        let talk = &mut self.0;
+        let conn = talk.conn.clone();
         let portal = proxy(&conn, DEST, PATH, SCREEN_CAST).await?;
-        let version: u32 = portal.get_property("version").await.map_err(|_| CastError::Missing)?;
-
-        let session_name = self.name("session");
-        let session = OwnedObjectPath::try_from(format!("{PATH}/session/{}/{session_name}", self.sender))?;
-        self.session = Some(session.clone());
-        let mut options = self.options();
-        options.insert("session_handle_token", Value::from(session_name));
-        let made = self.request(&portal, "CreateSession", &(options,), PORTAL_WAIT).await?;
-        let session = match made.session_handle.map(OwnedObjectPath::try_from) {
-            Some(Ok(path)) => path,
-            _ => session,
-        };
-        self.session = Some(session.clone());
-
-        let mut options = self.options();
-        options.insert("types", Value::from(MONITOR));
-        options.insert("multiple", Value::from(false));
-        let cursors: u32 = if version >= 2 { portal.get_property("AvailableCursorModes").await.unwrap_or(0) } else { 0 };
-        if cursors & CURSOR_IN_PICTURE != 0 {
-            options.insert("cursor_mode", Value::from(CURSOR_IN_PICTURE));
-        }
-        if version >= 4 {
-            options.insert("persist_mode", Value::from(PERSIST));
-            if let Some(t) = token {
-                options.insert("restore_token", Value::from(t.to_owned()));
-            }
-        }
+        let _: u32 = portal.get_property("version").await.map_err(|_| PortalError::Missing)?;
+        let session = talk.open_session(&portal).await?;
+        select_monitor(talk, &session, Some(token)).await?;
+        let options = talk.options();
         let path: &ObjectPath<'_> = &session;
-        self.request(&portal, "SelectSources", &(path, options), PORTAL_WAIT).await?;
-
-        let options = self.options();
-        let started = self.request(&portal, "Start", &(path, "", options), USER_WAIT).await?;
-        let (node, info) = started.streams.unwrap_or_default().into_iter().next().ok_or(CastError::Nothing)?;
-
-        let none: HashMap<&str, Value<'_>> = HashMap::new();
-        let remote = portal.call_method("OpenPipeWireRemote", &(path, none)).await?;
-        let fd: zvariant::OwnedFd = remote.body().deserialize()?;
-        Ok(Cast {
-            node,
-            fd: fd.into(),
-            place: StreamPlace {
-                position: info.position,
-                size: info.size,
-                monitor: info.source_type.is_none_or(|t| t == MONITOR),
-            },
-            token: started.restore_token.filter(|t| !t.is_empty()),
-        })
+        let started = talk.request(&portal, "Start", &(path, "", options), USER_WAIT).await?;
+        let screen = SharedScreen::of(&conn, &session, started.streams).ok_or(PortalError::Nothing)?;
+        Ok(Cast { screen, token: started.restore_token.filter(|t| !t.is_empty()) })
     }
 
     /// Returns when the desktop ends the session, for example with its own "stop sharing" button.
     pub async fn ended(&mut self) {
-        while let Some(msg) = self.closed.next().await {
-            if msg.is_ok_and(|m| is_from(&m, self.session.as_ref())) {
-                return;
-            }
-        }
+        self.0.ended().await;
     }
 
     /// Takes an open question off the screen and ends the session.
-    pub async fn close(mut self) {
-        for (path, interface) in [(self.request.take(), REQUEST), (self.session.take(), SESSION)] {
-            let Some(path) = path else { continue };
-            let call = async { proxy(&self.conn, DEST, path.into_inner(), interface).await?.call_method("Close", &()).await };
-            // It may be gone already, which is as good.
-            let _ = tokio::time::timeout(Duration::from_secs(2), call).await;
-        }
-        let _ = self.conn.close().await;
+    pub async fn close(self) {
+        self.0.close().await;
     }
-
-    fn name(&mut self, kind: &str) -> String {
-        self.count += 1;
-        format!("conduit_{kind}_{}_{}", std::process::id(), self.count)
-    }
-
-    fn options(&mut self) -> HashMap<&'static str, Value<'static>> {
-        HashMap::from([("handle_token", Value::from(self.name("ask")))])
-    }
-
-    /// Calls `method` and waits for the answer to the request it opens.
-    async fn request<B>(&mut self, portal: &zbus::Proxy<'_>, method: &str, body: &B, wait: Duration) -> Result<Answer, CastError>
-    where
-        B: serde::Serialize + zvariant::DynamicType,
-    {
-        let reply = portal.call_method(method, body).await?;
-        let handle: OwnedObjectPath = reply.body().deserialize()?;
-        self.request = Some(handle.clone());
-        let (responses, closed, session) = (&mut self.responses, &mut self.closed, self.session.as_ref());
-        let answer = async {
-            loop {
-                tokio::select! {
-                    biased;
-                    msg = responses.next() => {
-                        let msg = msg.ok_or(CastError::Closed)??;
-                        if is_from(&msg, Some(&handle)) {
-                            return Ok::<Message, CastError>(msg);
-                        }
-                    }
-                    msg = closed.next() => {
-                        if is_from(&msg.ok_or(CastError::Closed)??, session) {
-                            return Err(CastError::Closed);
-                        }
-                    }
-                }
-            }
-        };
-        // Unanswered, the question stays noted, for `close`.
-        let answer = tokio::time::timeout(wait, answer).await.map_err(|_| CastError::Timeout)?;
-        self.request = None;
-        let answer = answer?;
-        let body = answer.body();
-        let (code, results): (u32, Answer) = body.deserialize()?;
-        match code {
-            0 => Ok(results),
-            1 => Err(CastError::Declined),
-            other => Err(CastError::Refused(other)),
-        }
-    }
-}
-
-fn is_from(msg: &Message, path: Option<&OwnedObjectPath>) -> bool {
-    path.is_some_and(|p| msg.header().path().is_some_and(|m| m.as_str() == p.as_str()))
 }
 
 // ---------------------------------------------------------------------------------------------

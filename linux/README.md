@@ -249,7 +249,10 @@ from the phone still arrives.
 
 Remote PC shows this screen on the phone with `grim` on Hyprland and Sway, by itself on X11, and through the desktop's
 own screen sharing on GNOME and KDE: that asks you first and needs `gst-plugin-pipewire` (Arch), `pipewire-gstreamer`
-(Fedora) or `gstreamer1.0-pipewire` (Debian, Ubuntu).
+(Fedora) or `gstreamer1.0-pipewire` (Debian, Ubuntu). The phone's pointer and keyboard work without setup on Hyprland
+and Sway. On GNOME and KDE they go through the desktop's own remote control, with no access to `/dev/uinput`: when you
+turn on "Allow this phone to control this computer", the desktop asks once, for the pointer, the keyboard and the screen
+together. Turning it off takes that back. Only a desktop without such a portal needs a writable `/dev/uinput` or ydotool.
 
 ## Mouse, games and controllers
 
