@@ -62,4 +62,3 @@ pub fn install(ctx: &Ctx) -> Rc<ThemeStore> {
 pub fn store() -> Option<Rc<ThemeStore>> {
     STORE.with(|cell| cell.borrow().clone())
 }
-
