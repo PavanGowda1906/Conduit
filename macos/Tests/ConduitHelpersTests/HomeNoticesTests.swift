@@ -36,7 +36,7 @@ import Testing
         #expect(notices(true, true, nil, .several) == [.severalPhones, .alertsOff])
         #expect(notices(true, false, nil, .other("X")) == [])
         #expect(!HomeNotice.severalPhones.isPermission && HomeNotice.alertsOff.isPermission && HomeNotice.filesOff.isPermission)
-        #expect(HomeNotice.severalPhones.text.contains("leave one or use Wi-Fi"))
+        #expect(HomeNotice.severalPhones.text.contains("unplug the others or use Wi-Fi"))
     }
 }
 
