@@ -163,6 +163,23 @@ import Testing
         #expect(afterBoth == [other])
         #expect(FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: "R58N123ABC", in: [other]) == [other])
     }
+
+    @Test func adaptiveBrightnessIsJournaledUntilItIsOnAgain() throws {
+        let serial = "TESTSERIAL00001"
+        let settings = FreeformSettingsJournal(phoneSerialNo: serial, originals: [.enableFreeformSupport: .int(0)])
+        let noted = FreeformSettingsPlan.markingAdaptiveBrightnessOff(phoneSerialNo: serial, in: [settings])
+        #expect(noted == [FreeformSettingsJournal(phoneSerialNo: serial, originals: [.enableFreeformSupport: .int(0)], adaptiveBrightnessOff: true)])
+        // It survives a crash, and the end of everything else.
+        let read = FreeformSettingsPlan.decodeJournals(FreeformSettingsPlan.encodeJournals(noted))
+        #expect(read == noted)
+        let alone = FreeformSettingsPlan.removingOriginals(phoneSerialNo: serial, in: read)
+        #expect(alone == [FreeformSettingsJournal(phoneSerialNo: serial, originals: [:], adaptiveBrightnessOff: true)])
+        #expect(FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serial, in: alone) == alone)
+        #expect(FreeformSettingsPlan.clearingAdaptiveBrightnessOff(phoneSerialNo: serial, in: alone).isEmpty)
+        // A journal of an older version has no such flag.
+        let old = Data(#"[{"phoneSerialNo":"R58N123ABC","originals":{},"displayPoweredOff":true}]"#.utf8)
+        #expect(FreeformSettingsPlan.decodeJournals(old).first?.adaptiveBrightnessOff == false)
+    }
 }
 
 @Suite struct PcModeSettingsTests {

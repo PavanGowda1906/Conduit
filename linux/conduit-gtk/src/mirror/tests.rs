@@ -304,6 +304,8 @@ struct FakeTunnel {
     log: RefCell<Vec<&'static str>>,
     follow: RefCell<Option<Weak<Controller>>>,
     why: Cell<Option<&'static str>>,
+    /// Its recording: none, asked for, running.
+    record: Cell<u8>,
 }
 
 impl FakeTunnel {
@@ -385,9 +387,14 @@ impl Tunnel for FakeTunnel {
     fn zoom(&self, _: f64) {}
     fn lens(&self, _: usize) {}
     fn recording(&self) -> Option<Recording> {
-        None
+        (self.record.get() == 2).then_some(Recording { seconds: 1.0, bytes: 1 })
     }
-    fn toggle_recording(&self) {}
+    fn toggle_recording(&self) {
+        self.record.set(if self.record.get() == 2 { 0 } else { 2 });
+    }
+    fn recording_soon(&self) -> bool {
+        self.record.get() == 1
+    }
 }
 
 struct Setup {
@@ -747,6 +754,51 @@ fn the_basic_view_rests_in_the_tray() {
         s.c.set_shown(true);
         assert!(s.tunnel.did("go on") >= 1);
         assert_eq!(s.c.phase(), Phase::Live);
+    });
+}
+
+#[test]
+fn a_recording_that_is_about_to_begin_keeps_the_basic_view_in_the_tray() {
+    run(vec![], |s| async move {
+        s.link(true);
+        s.c.start(StageMode::Screen);
+        until("live", || s.tunnel.phase() == TunnelPhase::Live).await;
+        // Record was pressed just before the window went away.
+        s.tunnel.record.set(1);
+        s.c.set_shown(false);
+        until("paused", || s.tunnel.did("pause") == 1).await;
+        s.tunnel.record.set(2);
+        pause(900).await;
+        assert_eq!(s.tunnel.did("stop"), 0, "it is not cut off");
+        s.tunnel.record.set(0);
+        until("ended", || s.tunnel.did("stop") == 1).await;
+    });
+}
+
+#[test]
+fn a_screen_recording_begins_although_the_window_was_closed_meanwhile() {
+    run(vec![], |s| async move {
+        s.link(true);
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        s.tunnel.phase.set(TunnelPhase::Starting);
+        s.c.set_shown(false);
+        until("recording", || s.tunnel.record.get() == 2).await;
+        assert!(!s.c.record_first.get());
+        until("paused", || s.tunnel.log.borrow().last() == Some(&"pause")).await;
+        assert_eq!(s.tunnel.did("stop"), 0);
+    });
+}
+
+#[test]
+fn a_wish_to_record_is_for_one_phone() {
+    run(vec![], |s| async move {
+        s.link(true);
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        *s.world.active.borrow_mut() = "B".into();
+        s.c.follow();
+        pause(200).await;
+        assert!(!s.c.record_first.get());
+        assert_eq!(s.tunnel.record.get(), 0, "the other phone is not recorded");
     });
 }
 

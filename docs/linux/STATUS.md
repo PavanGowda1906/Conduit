@@ -104,7 +104,7 @@ Columns:
 
 | Item | Status | Gap |
 |---|---|---|
-| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-26 on Fedora 44 (ARM): 1595 pass (`conduit-gtk` 1042, `conduit-scrcpy` 226, `conduit-platform` 144, `conduit-mirror` 106, `conduit-adb` 40, `conduit-fuse` 25, `conduit-e2e` 12) | 39 need a display or a phone and are ignored |
+| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-26 on Fedora 44 (ARM): 1600 pass (`conduit-gtk` 1046, `conduit-scrcpy` 227, `conduit-platform` 144, `conduit-mirror` 106, `conduit-adb` 40, `conduit-fuse` 25, `conduit-e2e` 12) | 39 need a display or a phone and are ignored |
 | Phone-free end-to-end harness (`linux/crates/conduit-e2e`, mock v3 companion) | 3 pass | |
 | Packaging lint (`test-linux.sh --lint-only`) | passes (desktop files, AppStream, icons, `bash -n`; shellcheck skipped when not installed) | |
 | `phone-serial.sh --self-test` | 21/21 pass, no device | |

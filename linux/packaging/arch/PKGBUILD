@@ -83,6 +83,10 @@ check() {
   cd "$_pkgname"
   export RUSTUP_TOOLCHAIN=stable
   # Unit tests only: nothing here talks to a phone, D-Bus secrets or the clipboard.
+  # Built on its own and lightly: link-time optimisation of the test program takes more than 16 GB of memory,
+  # and package() installs what build() left in linux/target.
+  export CARGO_TARGET_DIR="$PWD/linux/target/check" RUSTFLAGS=
+  export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
   cargo test --release --frozen --manifest-path linux/Cargo.toml
 }
 

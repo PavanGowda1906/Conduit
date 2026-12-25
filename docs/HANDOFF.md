@@ -1527,6 +1527,14 @@ A desktop's yes for screen or control (the portal's restore token) is good for o
 brings the next. So a session that is stopped while it asks still waits up to 2 s for that answer
 (`control.rs::answered`, `view.rs::until_restored`).
 
+On both: PC Mode's journal also holds that adaptive brightness was on, noted before the first brightness set by hand,
+so it comes back after a crash or a pulled cable too (`FreeformSettingsGuard`, `guard.rs`). A notification of an app that
+is newer than PC Mode's app list asks the phone before it says that the app has no window.
+On Linux a hidden window is looked at again every 2 minutes (`mirror/controller.rs::unseen`): what is recorded, or about to
+be, goes on, and what only waited for the window ends.
+The Fedora and Arch packages build their tests apart from the app, without link-time optimisation: with it, the test
+program needs more memory than GitHub's machines have (16 GB).
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

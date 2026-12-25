@@ -136,6 +136,8 @@ final class CameraController {
         subscription?.cancel()
         subscription = nil
         client = nil
+        // The next client may be another phone's.
+        sensors = nil
     }
 
     func connectionChanged(active: Bool) {

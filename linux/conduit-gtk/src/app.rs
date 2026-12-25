@@ -452,7 +452,7 @@ impl Controller {
                 }
             }
             TrayCommand::StartRecording => {
-                crate::scrcpy_ui::get(&self.ctx).camera.start_recording();
+                crate::scrcpy_ui::get(&self.ctx).camera.record_from_tray();
             }
             TrayCommand::StopRecording => {
                 crate::scrcpy_ui::get(&self.ctx).camera.stop_recording();

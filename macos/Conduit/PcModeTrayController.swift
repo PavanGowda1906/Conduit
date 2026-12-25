@@ -228,14 +228,17 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
 
     func openNotification(package: String) {
         notificationsPanel?.dismiss()
-        let catalog = environment.appCatalog
-        let listed = catalog.includesSystemApps && !catalog.apps.isEmpty ? Set(catalog.apps.map(\.package)) : nil
-        guard PcModeLaunch.canOpen(package, listed: listed, windows: environment.pcMode.windows) else {
-            let name = environment.notifications.active.values.first { $0.package == package }?.fields.appName
-            taskbar.showToast("\(name.flatMap { $0.isEmpty ? nil : $0 } ?? "This app") has no window to open")
-            return
+        let env = environment
+        let name = env.notifications.active.values.first { $0.package == package }?.fields.appName
+        Task { [weak self] in
+            let listed = await env.appCatalog.lists(package, device: env.tunnel.deviceModel)
+            guard let self, env.pcMode.displayId != nil else { return }
+            if PcModeLaunch.canOpen(package, listed: listed, windows: env.pcMode.windows) {
+                self.taskbar.open(package)
+            } else {
+                self.taskbar.showToast("\(name.flatMap { $0.isEmpty ? nil : $0 } ?? "This app") has no window to open")
+            }
         }
-        taskbar.open(package)
     }
 
     func pressNotificationButton(key: String, index: UInt8) {

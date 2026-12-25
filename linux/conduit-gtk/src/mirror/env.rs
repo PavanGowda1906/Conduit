@@ -1236,6 +1236,10 @@ impl Tunnel for AppTunnel {
         }
         self.video.toggle_recording();
     }
+
+    fn recording_soon(&self) -> bool {
+        self.handing.get() || self.shaped.recording_busy() || self.video.recording_busy()
+    }
 }
 
 #[cfg(test)]

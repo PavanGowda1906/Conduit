@@ -200,8 +200,12 @@ extension PhoneShellCommand {
     public static let adaptiveBrightnessOn: [String] = [
         "settings put system screen_brightness_mode 1;",
         "[ \"$(settings get system screen_brightness_mode)\" = 1 ] ||",
-        "content insert --uri content://settings/system --bind name:s:screen_brightness_mode --bind value:s:1",
+        "content insert --uri content://settings/system --bind name:s:screen_brightness_mode --bind value:s:1;",
+        "[ \"$(settings get system screen_brightness_mode)\" = 1 ] || echo 'Error: adaptive brightness stayed off'",
     ]
+
+    /// 1 while adaptive brightness is on.
+    public static let adaptiveBrightnessGet = ["settings", "get", "system", "screen_brightness_mode"]
 
     /// For Android versions whose `cmd audio` has no `set-volume`.
     public static func setMediaVolumeLegacy(_ level: Int) throws -> [String] {

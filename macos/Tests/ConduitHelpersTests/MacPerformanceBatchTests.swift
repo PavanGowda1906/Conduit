@@ -135,7 +135,7 @@ import Testing
         #expect(unplugged.contains("Reconnect"))
         let partial = SettingsRestoreOutcome.partial(displayStillOff: true, settingsLeft: 1).message ?? ""
         #expect(partial.contains("screen may still be off"))
-        #expect(partial.contains("1 window setting was not put back"))
+        #expect(partial.contains("1 setting was not put back"))
     }
 }
 

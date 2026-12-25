@@ -248,8 +248,8 @@ pub struct PcMode {
     switching: RefCell<HashMap<SystemToggle, Option<bool>>>,
     /// The notifications seen in PC Mode; it outlives the window.
     unread: RefCell<Unread>,
-    /// This session's brightness turned adaptive brightness off; its end turns it on again.
-    adaptive_was_on: Cell<bool>,
+    /// The journal knows whether adaptive brightness was on; this session's end turns it on again.
+    adaptive_noted: Cell<bool>,
     cadence: Cell<PollCadence>,
     /// Ends the wait before the next read of the window list.
     wake: RefCell<Option<async_channel::Sender<()>>>,
@@ -356,7 +356,7 @@ impl PcMode {
             slides: Default::default(),
             switching: RefCell::default(),
             unread: RefCell::default(),
-            adaptive_was_on: Cell::new(false),
+            adaptive_noted: Cell::new(false),
             cadence: Cell::new(PollCadence::new(false)),
             wake: RefCell::new(None),
             emptied: Cell::new(false),
@@ -606,12 +606,8 @@ impl PcMode {
             move |r| {
                 let Some(p) = me.upgrade().filter(|p| p.apps_from.get() == generation) else { return };
                 let loaded = r.is_ok();
-                if let Ok(mut list) = r {
-                    list.retain(|a| conduit_scrcpy::names::is_valid_package(&a.package));
-                    list.sort_by_key(|a| a.label.to_lowercase());
-                    *p.apps.borrow_mut() = list;
-                    p.apps_gen.set(p.apps_gen.get() + 1);
-                    p.load_icons();
+                if let Ok(list) = r {
+                    p.took_apps(list);
                 } else {
                     log::info!("PC Mode: the app list did not load");
                 }
@@ -623,6 +619,14 @@ impl PcMode {
                 }
             },
         );
+    }
+
+    fn took_apps(&self, mut list: Vec<AppInfo>) {
+        list.retain(|a| conduit_scrcpy::names::is_valid_package(&a.package));
+        list.sort_by_key(|a| a.label.to_lowercase());
+        *self.apps.borrow_mut() = list;
+        self.apps_gen.set(self.apps_gen.get() + 1);
+        self.load_icons();
     }
 
     /// Launcher icons: the Apps section's disk cache first (read only), then the phone for the
@@ -1562,11 +1566,37 @@ impl PcMode {
         });
     }
 
-    /// Not an app without a window of its own, like the phone's download service.
-    pub fn can_open(&self, package: &str) -> bool {
-        let apps = self.apps.borrow();
-        let listed = (self.apps_state.get() == AppsState::Ready && !apps.is_empty()).then_some(&apps[..]);
-        desktop_model::can_open(package, listed, self.windows.borrow().iter().any(|w| w.package() == package))
+    /// Opens the app of a notification, or says that it has no window of its own, like the phone's
+    /// download service. An app that is newer than the list is asked for first.
+    pub fn open_from_notification(&self, package: String, app: String) {
+        if self.apps.borrow().iter().any(|a| a.package == package) {
+            return self.open_if_it_can(&package, &app, Some(true));
+        }
+        let (me, generation) = (self.me.clone(), self.ctx.hub.generation());
+        self.ctx.hub.call(
+            |c| async move { c.list_apps(true).await },
+            move |r| {
+                let Some(p) = me.upgrade().filter(|p| p.ctx.hub.generation() == generation) else { return };
+                let listed = r.ok().map(|list| {
+                    let found = list.iter().any(|a| a.package == package);
+                    if found && p.apps_from.get() == generation {
+                        p.took_apps(list);
+                        p.emit();
+                    }
+                    found
+                });
+                p.open_if_it_can(&package, &app, listed);
+            },
+        );
+    }
+
+    fn open_if_it_can(&self, package: &str, app: &str, listed: Option<bool>) {
+        let has_window = self.windows.borrow().iter().any(|w| w.package() == package);
+        if desktop_model::can_open(package, listed, has_window) {
+            self.launch_app(package);
+        } else {
+            self.notify(&format!("{app} has no window to open"));
+        }
     }
 
     /// Opens an app at its place in the layout (or where its last window was). An app with a
@@ -2104,7 +2134,7 @@ impl PcMode {
     /// `was_adaptive`: it is on until this.
     pub fn set_brightness(&self, level: u32, max: u32, was_adaptive: bool) {
         if was_adaptive {
-            self.adaptive_was_on.set(true);
+            self.adaptive_noted.set(false);
         }
         self.slide(Slide::Brightness, level, max);
     }
@@ -2117,12 +2147,13 @@ impl PcMode {
         }
         let Some((q, serial)) = self.quick_target() else { return };
         state.set((true, None));
+        let note = matches!(what, Slide::Brightness) && !self.adaptive_noted.get();
         let me = self.me.clone();
         self.ctx.hub.spawn(
             async move {
                 match what {
                     Slide::Volume => within(ANSWER, q.set_media_volume(&serial, level)).await,
-                    Slide::Brightness => within(ANSWER, q.set_brightness(&serial, level, max)).await.map(|()| None),
+                    Slide::Brightness => within(ANSWER, q.set_brightness(&serial, level, max, note)).await.map(|()| None),
                 }
             },
             move |r| {
@@ -2130,6 +2161,9 @@ impl PcMode {
                 let (_, next) = p.slides[what as usize].replace((false, None));
                 match r {
                     Ok(took) => {
+                        if note {
+                            p.adaptive_noted.set(true);
+                        }
                         if let Some((level, max)) = next {
                             return p.slide(what, level, max);
                         }
@@ -2225,13 +2259,9 @@ impl SessionHost for Host {
 
     fn restore(&self) -> LocalFuture<'_, SettingsRestoreOutcome> {
         let (guard, first, now) = (Arc::clone(&self.guard), self.serial.clone(), self.p.serial.borrow().clone());
-        let quick = self.p.owner().and_then(|o| o.quick()).filter(|_| self.p.adaptive_was_on.take());
+        self.p.adaptive_noted.set(false);
         let restored = self.p.ctx.hub.run(async move {
             let outcome = restore_over(&guard, &first, now.as_ref()).await;
-            if let Some(q) = quick {
-                // The rest of the end does not wait for more than this, and does not depend on it.
-                let _ = within(ANSWER, q.adaptive_brightness_on(now.as_ref().unwrap_or(&first))).await;
-            }
             (outcome, guard.has_pending_restore())
         });
         Box::pin(async move {

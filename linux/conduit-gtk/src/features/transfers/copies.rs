@@ -48,14 +48,17 @@ impl Copies {
         Stop(Rc::clone(self), id)
     }
 
-    /// Whether the file `name` is being copied by a job that can be stopped.
+    /// Whether the file `name` is being copied by a job that can be stopped. Not while two are at files of
+    /// the same name: the core's list does not say which is which.
     pub fn can_cancel(&self, name: &str, up: bool) -> bool {
-        self.running.borrow().iter().any(|c| c.up == up && (c.current)() == name)
+        self.running.borrow().iter().filter(|c| c.up == up && (c.current)() == name).count() == 1
     }
 
     /// Stops the job that is copying the file `name` now.
     pub fn cancel(&self, name: &str, up: bool) {
-        self.stop(|c| c.up == up && (c.current)() == name);
+        if self.can_cancel(name, up) {
+            self.stop(|c| c.up == up && (c.current)() == name);
+        }
     }
 
     fn stop(&self, which: impl Fn(&Copy) -> bool) {
@@ -114,6 +117,20 @@ mod tests {
         assert!(!c.can_cancel("a.mp4", false));
         c.cancel("a.mp4", false);
         assert_eq!(down.get(), 0, "it had ended by itself");
+    }
+
+    #[test]
+    fn of_two_files_with_one_name_none_is_stopped_by_name() {
+        let c = Rc::new(Copies::default());
+        let (first, one) = copy(&c, true, "IMG_1.jpg");
+        let (_, two) = copy(&c, true, "IMG_1.jpg");
+        assert!(!c.can_cancel("IMG_1.jpg", true));
+        c.cancel("IMG_1.jpg", true);
+        assert_eq!((one.get(), two.get()), (0, 0));
+        first.abort();
+        assert!(c.can_cancel("IMG_1.jpg", true));
+        c.cancel("IMG_1.jpg", true);
+        assert_eq!((one.get(), two.get()), (1, 1));
     }
 
     #[test]

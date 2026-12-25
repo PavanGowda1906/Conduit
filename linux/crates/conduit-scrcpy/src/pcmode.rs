@@ -121,6 +121,8 @@ pub struct FreeformSettingsJournal {
     pub originals: BTreeMap<GlobalSetting, SettingValue>,
     /// Screen Off powered the phone's own display off; it must be powered back on even after a crash.
     pub display_powered_off: bool,
+    /// The brightness was set by hand from here, which turned adaptive brightness off.
+    pub adaptive_brightness_off: bool,
 }
 
 impl FreeformSettingsJournal {
@@ -132,12 +134,13 @@ impl FreeformSettingsJournal {
             phone_serial_no: phone_serial_no.into(),
             originals,
             display_powered_off: false,
+            adaptive_brightness_off: false,
         }
     }
 
     /// Nothing left to undo on that phone.
     pub fn is_empty(&self) -> bool {
-        self.originals.is_empty() && !self.display_powered_off
+        self.originals.is_empty() && !self.display_powered_off && !self.adaptive_brightness_off
     }
 }
 
@@ -150,6 +153,8 @@ struct JournalRecord {
     originals: BTreeMap<String, Option<SettingValue>>,
     #[serde(default, deserialize_with = "lenient_bool")]
     display_powered_off: bool,
+    #[serde(default, deserialize_with = "lenient_bool")]
+    adaptive_brightness_off: bool,
 }
 
 /// A malformed `originals` map reads as empty (the journal itself is kept).
@@ -213,6 +218,7 @@ pub mod plan {
                     .filter_map(|(k, v)| Some((GlobalSetting::from_key(k)?, (*v)?)))
                     .collect(),
                 display_powered_off: r.display_powered_off,
+                adaptive_brightness_off: r.adaptive_brightness_off,
             })
             .filter(|j| names::is_valid_serial_no(&j.phone_serial_no) && !j.is_empty())
             .collect()
@@ -229,6 +235,7 @@ pub mod plan {
                     .map(|(k, v)| (k.key().to_string(), Some(*v)))
                     .collect(),
                 display_powered_off: j.display_powered_off,
+                adaptive_brightness_off: j.adaptive_brightness_off,
             })
             .collect();
         serde_json::to_vec_pretty(&records)
@@ -251,6 +258,7 @@ pub mod plan {
                     existing.originals.entry(k).or_insert(v);
                 }
                 existing.display_powered_off |= journal.display_powered_off;
+                existing.adaptive_brightness_off |= journal.adaptive_brightness_off;
             }
         }
         out
@@ -272,6 +280,24 @@ pub mod plan {
         list: &[FreeformSettingsJournal],
     ) -> Vec<FreeformSettingsJournal> {
         updating(serial_no, list, |j| j.display_powered_off = false)
+    }
+
+    /// Records that adaptive brightness is about to go off.
+    pub fn marking_adaptive_brightness_off(
+        serial_no: &str,
+        list: &[FreeformSettingsJournal],
+    ) -> Vec<FreeformSettingsJournal> {
+        let mut j = FreeformSettingsJournal::new(serial_no, BTreeMap::new());
+        j.adaptive_brightness_off = true;
+        adding(j, list)
+    }
+
+    /// Adaptive brightness is on again. A journal with nothing else to undo is removed.
+    pub fn clearing_adaptive_brightness_off(
+        serial_no: &str,
+        list: &[FreeformSettingsJournal],
+    ) -> Vec<FreeformSettingsJournal> {
+        updating(serial_no, list, |j| j.adaptive_brightness_off = false)
     }
 
     /// The phone's settings were put back. A pending Screen Off flag keeps the journal.
@@ -591,7 +617,7 @@ impl SettingsRestoreOutcome {
                 }
                 if settings_left > 0 {
                     let verb = if settings_left == 1 { " was" } else { "s were" };
-                    parts.push(format!("{settings_left} window setting{verb} not put back"));
+                    parts.push(format!("{settings_left} setting{verb} not put back"));
                 }
                 Some(format!(
                     "PC Mode could not fully restore your phone: {}. Use Restore Now to try again.",
@@ -1000,6 +1026,12 @@ mod tests {
         assert!(list[0].display_powered_off);
         let list = plan::clearing_display_powered_off("A1", &list);
         assert!(list.is_empty());
+        let list = plan::marking_adaptive_brightness_off("A1", &list);
+        let list = plan::marking_display_powered_off("A1", &list);
+        let list = plan::clearing_display_powered_off("A1", &list);
+        assert_eq!(plan::decode_journals(&plan::encode_journals(&list).unwrap()), list);
+        assert!(list[0].adaptive_brightness_off);
+        assert!(plan::clearing_adaptive_brightness_off("A1", &list).is_empty());
         let list = plan::marking_display_powered_off("B2", &[]);
         assert_eq!(list.len(), 1);
         assert!(plan::needs_change(SettingValue::Unset, 1));
@@ -1050,12 +1082,12 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(
             m,
-            "PC Mode could not fully restore your phone: the phone's screen may still be off and 1 window setting was not put back. Use Restore Now to try again."
+            "PC Mode could not fully restore your phone: the phone's screen may still be off and 1 setting was not put back. Use Restore Now to try again."
         );
         assert!(SettingsRestoreOutcome::make(true, false, 2)
             .message()
             .unwrap_or_default()
-            .contains("2 window settings were"));
+            .contains("2 settings were"));
     }
 
     #[test]

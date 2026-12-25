@@ -47,14 +47,13 @@ import Testing
     }
 
     @Test func onlyAppsWithAWindowOpenFromANotification() throws {
-        let listed: Set = ["com.chat", "com.conduit.companion"]
         let open = PhoneTask(taskId: 4, rootTaskId: 4, displayId: 9, component: "com.hidden/.Main",
                              bounds: try #require(PixelRect(left: 0, top: 0, right: 10, bottom: 10)), isVisible: true, zOrder: 0)
-        #expect(PcModeLaunch.canOpen("com.chat", listed: listed, windows: []))
-        #expect(!PcModeLaunch.canOpen("com.android.providers.downloads.ui", listed: listed, windows: []))
-        #expect(PcModeLaunch.canOpen("com.hidden", listed: listed, windows: [open]), "it is open already")
-        #expect(PcModeLaunch.canOpen("com.chat", listed: nil, windows: []), "the list is not here yet")
+        #expect(PcModeLaunch.canOpen("com.chat", listed: true, windows: []))
+        #expect(!PcModeLaunch.canOpen("com.android.providers.downloads.ui", listed: false, windows: []))
+        #expect(PcModeLaunch.canOpen("com.hidden", listed: false, windows: [open]), "it is open already")
+        #expect(PcModeLaunch.canOpen("com.chat", listed: nil, windows: []), "the phone did not say")
         #expect(!PcModeLaunch.canOpen("android", listed: nil, windows: []))
-        #expect(!PcModeLaunch.canOpen("com.conduit.companion", listed: listed, windows: []))
+        #expect(!PcModeLaunch.canOpen("com.conduit.companion", listed: true, windows: []))
     }
 }

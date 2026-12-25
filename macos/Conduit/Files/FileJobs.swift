@@ -287,9 +287,10 @@ final class FileJobs: ObservableObject {
         }
     }
 
-    /// The running job that is copying this file now.
+    /// The running job that is copying this file now; nil when two are at files of the same name.
     func job(copying name: String, toPhone: Bool) -> UUID? {
-        jobs.first { $0.toPhone == toPhone && !$0.isStopping && $0.progress.state.current == name }?.id
+        let found = jobs.filter { $0.toPhone == toPhone && !$0.isStopping && $0.progress.state.current == name }
+        return found.count == 1 ? found[0].id : nil
     }
 
     func wasCancelled(_ name: String, toPhone: Bool) -> Bool { cancelled.contains(Copy(name: name, toPhone: toPhone)) }

@@ -27,7 +27,14 @@ extension PcModeController {
     }
 
     func setBrightness(to level: Int) async throws {
-        let out = try await PhoneShell.run(serial: levelSerial(), PhoneShellCommand.setBrightness(level), timeout: 6)
-        if PhoneShellCommand.adaptiveWasOn(out) { adaptiveWasOn = true }
+        let serial = try levelSerial()
+        // Noted before the first change, so it comes back also after a crash or a pulled cable.
+        if !adaptiveNoted {
+            try await freeform.noteAdaptiveBrightness(serial: serial)
+            adaptiveNoted = true
+        }
+        let out = try await PhoneShell.run(serial: serial, PhoneShellCommand.setBrightness(level), timeout: 6)
+        // Somebody switched it on again on the phone meanwhile.
+        if PhoneShellCommand.adaptiveWasOn(out) { try await freeform.markAdaptiveBrightnessOff(serial: serial) }
     }
 }

@@ -214,6 +214,10 @@ import Testing
 
         #expect(try run(PhoneShellCommand.adaptiveBrightnessOn, mode: 0).mode == "1")
         #expect(try run(PhoneShellCommand.adaptiveBrightnessOn, mode: 0, stuck: true).mode == "1")
+        #expect(PhoneShellOutput.refusal(in: try run(PhoneShellCommand.adaptiveBrightnessOn, mode: 0).out) == nil)
+        #expect(PhoneShellOutput.refusal(in: try run(PhoneShellCommand.adaptiveBrightnessOn, mode: 0, dead: true).out) != nil,
+                "stays in the journal")
+        #expect(try run(PhoneShellCommand.adaptiveBrightnessGet, mode: 1).out == "1\n")
 
         #expect(PhoneBrightness.parse(try run(PhoneShellCommand.brightnessGet, mode: 0).out) == PhoneLevel(value: 77, min: 1, max: 255))
         #expect(PhoneBrightness.parse(try run(PhoneShellCommand.brightnessGet, mode: 0, top: "2047").out)?.max == 2047)

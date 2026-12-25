@@ -1411,11 +1411,7 @@ impl Controller {
             ShellAction::OpenNotification(key) => {
                 let from = self.notifications.borrow().iter().find(|n| n.key == key).map(|n| (n.package.clone(), n.app.clone()));
                 if let Some((p, app)) = from {
-                    if pc.can_open(&p) {
-                        pc.launch_app(&p);
-                    } else {
-                        self.message(&format!("{app} has no window to open"));
-                    }
+                    pc.open_from_notification(p, app);
                 }
             }
             ShellAction::DismissNotification(key) => self.answer(key, |s, k, done| s.dismiss_then(k, done), |_, _| {}),

@@ -58,8 +58,14 @@ pub fn adaptive_brightness_on() -> ShellCommand {
     ShellCommand::raw(concat!(
         "settings put system screen_brightness_mode 1; ",
         "[ \"$(settings get system screen_brightness_mode)\" = 1 ] || ",
-        "content insert --uri content://settings/system --bind name:s:screen_brightness_mode --bind value:s:1"
+        "content insert --uri content://settings/system --bind name:s:screen_brightness_mode --bind value:s:1; ",
+        "[ \"$(settings get system screen_brightness_mode)\" = 1 ] || echo 'Error: adaptive brightness stayed off'"
     ))
+}
+
+/// 1 while adaptive brightness is on.
+pub fn adaptive_brightness_get() -> ShellCommand {
+    ShellCommand::raw("settings get system screen_brightness_mode")
 }
 
 #[cfg(test)]
@@ -122,6 +128,9 @@ cmd() { if [ -n "$TOP" ]; then echo "$TOP"; else echo "Error: no such resource" 
     fn adaptive_brightness_comes_back() {
         assert_eq!(run(&adaptive_brightness_on(), 0, Phone::Stores, "").2, "1");
         assert_eq!(run(&adaptive_brightness_on(), 0, Phone::OnlyProvider, "").2, "1");
+        assert!(refusal(&run(&adaptive_brightness_on(), 0, Phone::Stores, "").0).is_none());
+        assert!(refusal(&run(&adaptive_brightness_on(), 0, Phone::Refuses, "").0).is_some());
+        assert_eq!(run(&adaptive_brightness_get(), 1, Phone::Stores, "").0.trim(), "1");
     }
 
     #[test]

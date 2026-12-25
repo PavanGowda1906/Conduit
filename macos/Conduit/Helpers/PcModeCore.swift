@@ -71,19 +71,22 @@ public struct FreeformSettingsJournal: Equatable, Sendable, Codable {
     /// Quick Settings' Screen Off turned the phone's own display off (`cmd display power-off 0`);
     /// it must be powered back on (`power-reset 0`) even if Conduit crashes.
     public var displayPoweredOff: Bool
+    /// The brightness was set by hand from here, which turned adaptive brightness off.
+    public var adaptiveBrightnessOff: Bool
 
     public init(phoneSerialNo: String, originals: [PhoneShellCommand.GlobalSetting: SettingValue],
-                displayPoweredOff: Bool = false) {
+                displayPoweredOff: Bool = false, adaptiveBrightnessOff: Bool = false) {
         self.phoneSerialNo = phoneSerialNo
         self.originals = originals
         self.displayPoweredOff = displayPoweredOff
+        self.adaptiveBrightnessOff = adaptiveBrightnessOff
     }
 
     /// Nothing left to undo on that phone.
-    public var isEmpty: Bool { originals.isEmpty && !displayPoweredOff }
+    public var isEmpty: Bool { originals.isEmpty && !displayPoweredOff && !adaptiveBrightnessOff }
 
     private enum CodingKeys: String, CodingKey {
-        case phoneSerialNo, originals, displayPoweredOff
+        case phoneSerialNo, originals, displayPoweredOff, adaptiveBrightnessOff
         /// Written by the first version, which journaled only the freeform switch.
         case enableFreeformSupport
     }
@@ -103,6 +106,7 @@ public struct FreeformSettingsJournal: Equatable, Sendable, Codable {
         originals = out
         // Journals written before Screen Off existed have no flag.
         displayPoweredOff = (try? c.decodeIfPresent(Bool.self, forKey: .displayPoweredOff)) ?? false
+        adaptiveBrightnessOff = (try? c.decodeIfPresent(Bool.self, forKey: .adaptiveBrightnessOff)) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -110,6 +114,7 @@ public struct FreeformSettingsJournal: Equatable, Sendable, Codable {
         try c.encode(phoneSerialNo, forKey: .phoneSerialNo)
         try c.encode(Dictionary(uniqueKeysWithValues: originals.map { ($0.key.rawValue, $0.value) }), forKey: .originals)
         try c.encode(displayPoweredOff, forKey: .displayPoweredOff)
+        try c.encode(adaptiveBrightnessOff, forKey: .adaptiveBrightnessOff)
     }
 }
 
@@ -148,6 +153,7 @@ public enum FreeformSettingsPlan {
         var out = list
         out[i].originals.merge(journal.originals) { old, _ in old }
         out[i].displayPoweredOff = out[i].displayPoweredOff || journal.displayPoweredOff
+        out[i].adaptiveBrightnessOff = out[i].adaptiveBrightnessOff || journal.adaptiveBrightnessOff
         return out
     }
 
@@ -160,6 +166,16 @@ public enum FreeformSettingsPlan {
     /// The phone's display is on again. A journal with nothing else to undo is removed.
     public static func clearingDisplayPoweredOff(phoneSerialNo: String, in list: [FreeformSettingsJournal]) -> [FreeformSettingsJournal] {
         updating(phoneSerialNo, in: list) { $0.displayPoweredOff = false }
+    }
+
+    /// Records that adaptive brightness is about to go off.
+    public static func markingAdaptiveBrightnessOff(phoneSerialNo: String, in list: [FreeformSettingsJournal]) -> [FreeformSettingsJournal] {
+        adding(FreeformSettingsJournal(phoneSerialNo: phoneSerialNo, originals: [:], adaptiveBrightnessOff: true), to: list)
+    }
+
+    /// Adaptive brightness is on again. A journal with nothing else to undo is removed.
+    public static func clearingAdaptiveBrightnessOff(phoneSerialNo: String, in list: [FreeformSettingsJournal]) -> [FreeformSettingsJournal] {
+        updating(phoneSerialNo, in: list) { $0.adaptiveBrightnessOff = false }
     }
 
     /// The phone's settings were put back. A journal with nothing else to undo is removed; a
@@ -322,7 +338,7 @@ public enum SettingsRestoreOutcome: Equatable, Sendable {
         case .partial(let displayStillOff, let settingsLeft):
             var parts: [String] = []
             if displayStillOff { parts.append("the phone's screen may still be off") }
-            if settingsLeft > 0 { parts.append("\(settingsLeft) window setting\(settingsLeft == 1 ? " was" : "s were") not put back") }
+            if settingsLeft > 0 { parts.append("\(settingsLeft) setting\(settingsLeft == 1 ? " was" : "s were") not put back") }
             return "PC Mode could not fully restore your phone: " + parts.joined(separator: " and ") + ". Use Restore Now to try again."
         }
     }

@@ -444,7 +444,10 @@ impl ShapedCamera {
             let Some((codec, sound)) = session.recording_format_with_sound().await else {
                 if let Some(c) = me.upgrade() {
                     c.busy.set(false);
+                    a.notice("The recording did not start: the camera's picture was interrupted.");
                     c.took();
+                    // Without the microphone again.
+                    c.follow();
                     c.changed();
                 }
                 return;

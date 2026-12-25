@@ -409,6 +409,19 @@ impl Camera {
         }
     }
 
+    /// "Record Phone Camera" of the tray: the camera that is shown in the app, or else scrcpy's.
+    pub fn record_from_tray(&self) {
+        // The menu may be older than a recording.
+        if self.is_recording() {
+            return;
+        }
+        if crate::mirror::shaped_camera().is_some() || self.in_app().is_some() {
+            self.toggle_recording();
+        } else {
+            self.start_recording();
+        }
+    }
+
     /// Picks a new file in the recording folder (created 0700 if missing) off the main thread,
     /// then relaunches the camera with `--record`.
     pub fn start_recording(&self) {
@@ -468,8 +481,15 @@ impl Camera {
         );
     }
 
-    /// Ends the recording (SIGINT: scrcpy writes the MP4 index), then checks the file.
+    /// Ends the recording, whichever camera makes it (scrcpy gets a SIGINT and writes the MP4 index), then
+    /// checks the file.
     pub fn stop_recording(&self) {
+        if let Some(c) = crate::mirror::shaped_camera().filter(|c| c.is_recording()) {
+            return c.toggle_recording();
+        }
+        if let Some(v) = self.in_app().filter(|v| v.is_recording()) {
+            return v.stop_recording();
+        }
         if !self.is_recording() {
             return;
         }

@@ -54,8 +54,8 @@ final class PcModeController {
     }
     /// The phone app of this session can draw other pictures than its first.
     private(set) var canChangeWallpaper = false
-    /// This session's brightness keys turned adaptive brightness off; its end turns it on again.
-    var adaptiveWasOn = false
+    /// The settings guard knows whether adaptive brightness was on; the session's end turns it on again.
+    var adaptiveNoted = false
     var onChange: (() -> Void)?
     /// A taskbar, tiling or Quick Settings action failed: the taskbar shows `message` as a toast,
     /// so a failed click never looks like a dead one.
@@ -66,7 +66,7 @@ final class PcModeController {
 
     private let scrcpy: ScrcpySessionManager
     private let tasks = PhoneTaskClient()
-    private let freeform = FreeformSettingsGuard.shared
+    let freeform = FreeformSettingsGuard.shared
     private var serial: String?
     /// The running session's display id (also known while stopping).
     private var lastDisplayId: Int?
@@ -252,10 +252,6 @@ final class PcModeController {
     /// App termination (scrcpy already got SIGTERM): put the phone setting back, best effort.
     func terminateNow() {
         stopPolling()
-        if adaptiveWasOn, let serial, let adb = TunnelModel.locateADB() {
-            adaptiveWasOn = false
-            _ = AdbRunner.runBlocking(adbPath: adb, arguments: ["-s", serial, "shell"] + PhoneShellCommand.adaptiveBrightnessOn, timeout: 1)
-        }
         guard FreeformSettingsGuard.hasPendingRestore,
               let serial = serial ?? AdbTarget.shared.streamingSerial else { return }
         FreeformSettingsGuard.restoreBlocking(serial: serial)
@@ -668,9 +664,6 @@ final class PcModeController {
             // restore's display power command then waits until that wake has settled.
             await PhoneScreenPower.wake(serial: serial)
             outcome = await freeform.restore(serial: serial)
-            if adaptiveWasOn {
-                _ = try? await PhoneShell.run(serial: serial, PhoneShellCommand.adaptiveBrightnessOn, timeout: 4)
-            }
             try? await tasks.removeDesktops(serial: serial, display: 0)
         }
         windows = []
@@ -696,7 +689,7 @@ final class PcModeController {
             desktopReady = false
             desktopUnhealthyPolls = 0
             lastDesktopRepair = nil
-            adaptiveWasOn = false
+            adaptiveNoted = false
         }
         onChange?()
     }

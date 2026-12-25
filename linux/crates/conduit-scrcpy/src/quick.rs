@@ -354,22 +354,21 @@ impl PhoneQuickActions {
     }
 
     /// Manual brightness at `level` (clamped to `MIN_BRIGHTNESS..=max`): adaptive brightness is
-    /// turned off first, as the phone's own slider does.
+    /// turned off first, as the phone's own slider does. `note`: the journal is to say whether it was
+    /// on, so the end of PC Mode turns it on again.
     pub async fn set_brightness(
         &self,
         serial: &Serial,
         level: u32,
         max: u32,
+        note: bool,
     ) -> Result<(), PhoneError> {
         let _q = self.queue.lock().await;
+        if note {
+            self.guard.note_adaptive_brightness(serial).await?;
+        }
         let command = shell::set_brightness(level.clamp(MIN_BRIGHTNESS, max.max(MIN_BRIGHTNESS)))?;
         phone::exec(&self.adb, serial, &command).await.map(|_| ())
-    }
-
-    /// Adaptive brightness on again, after [`Self::set_brightness`] turned it off.
-    pub async fn adaptive_brightness_on(&self, serial: &Serial) -> Result<(), PhoneError> {
-        let _q = self.queue.lock().await;
-        phone::exec(&self.adb, serial, &shell::adaptive_brightness_on()).await.map(|_| ())
     }
 
     /// Sets the media volume to `level` and reads it back: a phone may keep it lower (a volume limit).

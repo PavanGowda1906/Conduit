@@ -100,6 +100,10 @@ pub trait Tunnel {
     fn lens(&self, i: usize);
     fn recording(&self) -> Option<Recording>;
     fn toggle_recording(&self);
+    /// A recording was asked for and has not begun yet, or is being finished.
+    fn recording_soon(&self) -> bool {
+        false
+    }
     /// Another app may be watching the camera through the webcam device.
     fn feeds_webcam(&self) -> bool {
         false
@@ -776,7 +780,7 @@ impl Controller {
             let weak = self.me.clone();
             return after(LEAVE_GRACE, move || {
                 if let Some(c) = weak.upgrade().filter(|c| c.inner.borrow().leave_gen == gen) {
-                    c.unseen(gen);
+                    c.unseen();
                 }
             });
         }
@@ -814,11 +818,23 @@ impl Controller {
             || matches!(self.phase(), Phase::Starting | Phase::Live | Phase::Reconnecting | Phase::Ended(_))
     }
 
+    /// It goes on although nobody sees it: for a recording, also one that is about to begin, or for the
+    /// app that uses the phone as its webcam.
+    fn works_unseen(&self) -> bool {
+        let wish = self.record_first.get() || self.record_on.get() || self.take_busy.get();
+        wish || self.recording().is_some() || self.tunnel.recording_soon() || self.tunnel.feeds_webcam()
+    }
+
     /// Nobody can see it: no work for nothing.
-    fn unseen(&self, gen: u64) {
-        let source = self.inner.borrow().source;
-        let recording = self.recording().is_some() || self.take_busy.get() || self.tunnel.feeds_webcam();
-        if source == Source::Direct && !recording {
+    fn unseen(&self) {
+        let (source, gen) = {
+            let mut i = self.inner.borrow_mut();
+            // An earlier look at this no longer counts.
+            i.leave_gen += 1;
+            (i.source, i.leave_gen)
+        };
+        let works = self.works_unseen();
+        if source == Source::Direct && !works {
             let held = self.session.snapshot().map(|t| t.upcast());
             {
                 let mut i = self.inner.borrow_mut();
@@ -828,19 +844,29 @@ impl Controller {
             }
             drop(self.session.stop());
         }
-        if self.tunnel.phase() != TunnelPhase::Off {
-            self.tunnel.set_paused(true);
-            if !recording {
-                let weak = self.me.clone();
-                after(TRAY_LIMIT, move || {
-                    if let Some(c) = weak.upgrade().filter(|c| c.inner.borrow().leave_gen == gen) {
-                        c.tunnel.stop();
-                        c.end_screen(None);
-                        c.follow();
-                    }
-                });
-            }
+        let streams = self.tunnel.phase() != TunnelPhase::Off;
+        if streams {
+            // A recording that waits for the first picture needs one.
+            self.tunnel.set_paused(!self.record_first.get());
         }
+        if works || streams {
+            let weak = self.me.clone();
+            after(TRAY_LIMIT, move || {
+                if let Some(c) = weak.upgrade().filter(|c| c.inner.borrow().leave_gen == gen) {
+                    c.still_unseen();
+                }
+            });
+        }
+        self.follow();
+    }
+
+    /// Hidden for a while now: what only waited for the window to come back ends.
+    fn still_unseen(&self) {
+        if self.works_unseen() || self.tunnel.phase() == TunnelPhase::Off {
+            return self.unseen();
+        }
+        self.tunnel.stop();
+        self.end_screen(None);
         self.follow();
     }
 
@@ -929,6 +955,8 @@ impl Controller {
         if !other {
             return;
         }
+        // That was meant for the phone before.
+        self.record_first.set(false);
         let (wanted, source) = {
             let mut i = self.inner.borrow_mut();
             i.failed = None;
@@ -1305,10 +1333,14 @@ impl Controller {
         if !self.screen_running() && !self.direct_ok() && !(self.env.tunnel_up() && self.env.built_in()) {
             return Err(self.env.blocker().unwrap_or_else(|| "The phone is not connected.".into()));
         }
-        self.record_first.set(true);
         self.start(StageMode::Screen);
-        // It may run already: then nothing else looks at the wish.
-        self.follow();
+        self.record_first.set(true);
+        if self.inner.borrow().shown {
+            // It may run already: then nothing else looks at the wish.
+            self.follow();
+        } else {
+            self.unseen();
+        }
         Ok(())
     }
 
@@ -1324,6 +1356,9 @@ impl Controller {
             self.record_first.set(false);
             if self.recording().is_none() {
                 self.toggle_recording();
+            }
+            if !self.inner.borrow().shown && self.tunnel.phase() != TunnelPhase::Off {
+                self.tunnel.set_paused(true);
             }
         }
     }
@@ -1406,13 +1441,11 @@ impl Controller {
             c.take_busy.set(false);
             c.env.notice(&saved_line(&path, done.unwrap_or(RecordingCheck::Missing)));
             // It only went on for the recording.
-            let gen = {
-                let i = c.inner.borrow();
-                (!i.shown).then_some(i.leave_gen)
-            };
-            match gen {
-                Some(gen) => c.unseen(gen),
-                None => c.follow(),
+            let shown = c.inner.borrow().shown;
+            if shown {
+                c.follow();
+            } else {
+                c.unseen();
             }
         });
     }

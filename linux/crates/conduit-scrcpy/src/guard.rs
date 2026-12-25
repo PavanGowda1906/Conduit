@@ -6,7 +6,8 @@
 //! path the caller passes (normally `$XDG_STATE_HOME/conduit/pc-mode-journal.json`). The journal
 //! is replayed when PC Mode stops, after an unexpected exit, at quit, and on the next launch after
 //! a crash. Settings that already have the needed value are never written and never journaled.
-//! Quick Settings' Screen Off is journaled the same way, so the phone's display always comes back.
+//! Quick Settings' Screen Off is journaled the same way, so the phone's display always comes back, and
+//! so is adaptive brightness, which a brightness set from here turns off.
 //!
 //! The journal holds a hardware serial and two integers; it is written atomically with mode 0600.
 //! Never assume a `settings put` worked: every write is read back.
@@ -150,10 +151,20 @@ impl FreeformSettingsGuard {
                 Err(_) => display_off = true,
             }
         }
-        if journal.originals.is_empty() {
-            return SettingsRestoreOutcome::make(true, display_off, 0);
-        }
         let mut left = journal.originals.len();
+        if journal.adaptive_brightness_off {
+            if phone::exec(&self.adb, serial, &shell::adaptive_brightness_on()).await.is_ok() {
+                let list = plan::clearing_adaptive_brightness_off(&serial_no, &load_journals(&self.journal_path));
+                if save_journals(&self.journal_path, &list).is_err() {
+                    log::warn!("PC Mode journal could not be updated after adaptive brightness came back");
+                }
+            } else {
+                left += 1;
+            }
+        }
+        if journal.originals.is_empty() {
+            return SettingsRestoreOutcome::make(true, display_off, left);
+        }
         for (setting, original) in &journal.originals {
             match self.write(*setting, *original, serial).await {
                 Ok(true) => left -= 1,
@@ -165,7 +176,19 @@ impl FreeformSettingsGuard {
             // The phone is restored; a stale journal only causes a harmless second restore.
             log::warn!("PC Mode journal could not be cleared");
         }
-        SettingsRestoreOutcome::make(true, display_off, 0)
+        SettingsRestoreOutcome::make(true, display_off, left)
+    }
+
+    /// Journals adaptive brightness when it is on: call it before a brightness set by hand turns it off.
+    pub async fn note_adaptive_brightness(&self, serial: &Serial) -> Result<(), PhoneError> {
+        let _held = self.lock.lock().await;
+        let mode = phone::exec(&self.adb, serial, &shell::adaptive_brightness_get()).await?;
+        if mode.trim() != "1" {
+            return Ok(());
+        }
+        let serial_no = phone::serial_no(&self.adb, serial).await?;
+        let list = plan::marking_adaptive_brightness_off(&serial_no, &load_journals(&self.journal_path));
+        save_journals(&self.journal_path, &list)
     }
 
     /// Journals that the display is off, then powers it off: a crash right after still gets it back
@@ -344,6 +367,8 @@ mod tests {
 [ "$1 $2 $3" = "-s PHONE1 shell" ] || exit 9
 case "$4" in
 "getprop ro.serialno") echo HW1 ;;
+"settings get system screen_brightness_mode") cat {d}/adaptive ;;
+"settings put system screen_brightness_mode 1;"*) cat {d}/adaptive-on 2>/dev/null; echo adaptive-on >> {d}/log ;;
 *"cmd display "*) v=${{4##*cmd display }}; v=${{v% 0}}; echo "$v" >> {d}/log; cat "{d}/$v" 2>/dev/null; exit 0 ;;
 *) echo "$4" >> {d}/log ;;
 esac
@@ -355,9 +380,13 @@ esac
         while matches!(std::process::Command::new(&script).arg("probe").status(), Err(e) if e.raw_os_error() == Some(26)) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let adb = Adb::new(conduit_adb::AdbPath::from_path(&script).unwrap());
-        let guard = FreeformSettingsGuard::new(adb, dir.join("journal.json"));
+        let guard = display_rig_guard(&dir);
         (dir, guard, Serial::parse("PHONE1").unwrap())
+    }
+
+    fn display_rig_guard(dir: &Path) -> FreeformSettingsGuard {
+        let adb = Adb::new(conduit_adb::AdbPath::from_path(dir.join("adb")).unwrap());
+        FreeformSettingsGuard::new(adb, dir.join("journal.json"))
     }
 
     fn log(dir: &Path) -> Vec<String> {
@@ -389,6 +418,28 @@ esac
         assert!(off.is_ok() && outcome.is_clean());
         assert_eq!(log(&dir), ["power-off", "power-reset"]);
         assert!(!guard.has_pending_restore());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn adaptive_brightness_comes_back_also_after_a_crash() {
+        let (dir, guard, phone) = display_rig("adaptive");
+        std::fs::write(dir.join("adaptive"), "0\n").unwrap();
+        guard.note_adaptive_brightness(&phone).await.unwrap();
+        assert!(!guard.has_pending_restore(), "it was off already");
+        std::fs::write(dir.join("adaptive"), "1\n").unwrap();
+        guard.note_adaptive_brightness(&phone).await.unwrap();
+        drop(guard);
+        let next = display_rig_guard(&dir);
+        assert!(next.has_pending_restore());
+        // The phone keeps it off: it stays to be done.
+        std::fs::write(dir.join("adaptive-on"), "Error: adaptive brightness stayed off\n").unwrap();
+        let r = next.recover(&phone).await;
+        assert_eq!(r, Some(SettingsRestoreOutcome::Partial { display_still_off: false, settings_left: 1 }));
+        std::fs::remove_file(dir.join("adaptive-on")).unwrap();
+        assert_eq!(next.recover(&phone).await, Some(SettingsRestoreOutcome::Clean));
+        assert_eq!(log(&dir), ["adaptive-on", "adaptive-on"]);
+        assert!(!next.has_pending_restore());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

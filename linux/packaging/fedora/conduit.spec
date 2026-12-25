@@ -152,9 +152,13 @@ cp -p linux/conduit-gtk/data/fonts/LICENSE-MaterialSymbols-Apache-2.0.txt \
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{appid}.desktop
 appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{appid}.metainfo.xml
 export CARGO_HOME="$PWD/.cargo-home"
-export RUSTFLAGS="%{?build_rustflags}"
-export CARGO_PROFILE_RELEASE_DEBUG=1
-export CARGO_PROFILE_RELEASE_STRIP=none
+# Built on its own and lightly, without Fedora's flags: optimising the test program as a whole takes more
+# than 16 GB of memory.
+export CARGO_TARGET_DIR="$PWD/linux/target/check"
+export RUSTFLAGS=
+export CARGO_PROFILE_RELEASE_LTO=off
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=1
 # Nothing here talks to a phone, the Secret Service, a display or the clipboard (loopback sockets only).
 cargo test --release --locked --offline --manifest-path linux/Cargo.toml %{cargo_pkgs}
 

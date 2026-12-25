@@ -235,9 +235,13 @@ final class TelemetryStore {
     func prev() { send { try await $0.mediaControl(action: .prev) } }
 
     /// `done` gets why it did not work, or nil.
-    func answerCall(done: ((String?) -> Void)? = nil) { send({ try await $0.callControl(action: .answer) }, done: done) }
+    func answerCall(done: ((String?) -> Void)? = nil) { controlCall(.answer, done) }
 
-    func endCall(done: ((String?) -> Void)? = nil) { send({ try await $0.callControl(action: .end) }, done: done) }
+    func endCall(done: ((String?) -> Void)? = nil) { controlCall(.end, done) }
+
+    private func controlCall(_ action: CallAction, _ done: ((String?) -> Void)?) {
+        send({ try await $0.callControl(action: action) }, refused: "Call control is off in Conduit on the phone", done: done)
+    }
 
     func refreshWithArtwork() {
         guard let client else { return }
@@ -264,7 +268,8 @@ final class TelemetryStore {
         }
     }
 
-    private func send(_ op: @escaping @Sendable (ConduitClient) async throws -> Void, done: ((String?) -> Void)? = nil) {
+    private func send(_ op: @escaping @Sendable (ConduitClient) async throws -> Void, refused: String? = nil,
+                      done: ((String?) -> Void)? = nil) {
         guard let client else {
             done?("Phone not connected")
             return
@@ -275,7 +280,8 @@ final class TelemetryStore {
                 self?.setError(nil)
                 done?(nil)
             } catch {
-                let message = Self.message(for: error)
+                var message = Self.message(for: error)
+                if let refused, case .Remote(status: 403)? = error as? ConduitError { message = refused }
                 self?.setError(message)
                 done?(message)
             }
