@@ -529,6 +529,7 @@ class MediaBridge(context: Context, private val onChange: () -> Unit, private va
                 ?.let { UserRating(it.ratingStyle, it.isRated, it.hasHeart() || it.isThumbUp) },
             volume = volume(),
             buttons = buttons,
+            isLocal = isLocal(controller.playbackInfo),
         )
 
         /**
@@ -543,7 +544,7 @@ class MediaBridge(context: Context, private val onChange: () -> Unit, private va
         private fun volume(): PlayerVolume {
             val info = controller.playbackInfo ?: return PlayerVolume.NONE
             return PlayerRules.volume(
-                isLocal = info.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL,
+                isLocal = isLocal(info),
                 control = info.volumeControl,
                 own = PlayerVolume(info.currentVolume, info.maxVolume),
                 stream = PlayerVolume(
@@ -680,8 +681,10 @@ class MediaBridge(context: Context, private val onChange: () -> Unit, private va
         requireAccess()
         val p = playing() ?: throw DeviceException(Rpc.STATUS_NOT_FOUND, "no media session")
         if (p.packageName != command.packageName) throw DeviceException(Rpc.STATUS_CONFLICT, "another app plays")
-        val call = PlayerRules.call(command.action, p.reading()) ?: throw DeviceException(Rpc.STATUS_CONFLICT, "not offered")
+        val reading = p.reading()
+        val call = PlayerRules.call(command.action, reading) ?: throw DeviceException(Rpc.STATUS_CONFLICT, "not offered")
         val t = p.controller.transportControls
+        PlayerRules.wakingSeek(call, reading)?.let(t::seekTo)
         when (call) {
             is PlayerCall.Seek -> t.seekTo(call.positionMs)
             is PlayerCall.Button -> p.playback?.customActions?.getOrNull(call.index)?.let { t.sendCustomAction(it, it.extras) }
@@ -689,7 +692,31 @@ class MediaBridge(context: Context, private val onChange: () -> Unit, private va
             is PlayerCall.Thumb ->
                 t.setRating(call.up?.let(Rating::newThumbRating) ?: Rating.newUnratedRating(Rating.RATING_THUMB_UP_DOWN))
             is PlayerCall.Speed -> t.setPlaybackSpeed(call.factor)
-            is PlayerCall.Volume -> p.controller.setVolumeTo(call.value, 0) // no flags: no volume panel on the phone
+            // No flags in either: no volume panel on the phone.
+            is PlayerCall.Volume -> p.controller.setVolumeTo(call.value, 0)
+            is PlayerCall.PhoneVolume -> setPhoneVolume(p.controller, call.value)
+        }
+    }
+
+    private fun isLocal(info: MediaController.PlaybackInfo?) =
+        info?.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL
+
+    /**
+     * Sets the stream itself, to see whether it moved: `setVolumeTo` never tells. OriginOS drops a volume
+     * change by an app that is neither on the screen nor just touched, whatever its permissions. 403 then:
+     * the Mac has another way when adb is on.
+     */
+    private fun setPhoneVolume(controller: MediaController, value: Int) {
+        val stream = controller.playbackInfo?.audioAttributes?.volumeControlStream?.takeIf { it >= 0 } ?: AudioManager.STREAM_MUSIC
+        val before = audio.getStreamVolume(stream)
+        try {
+            audio.setStreamVolume(stream, value, 0)
+        } catch (_: SecurityException) {
+            // Do Not Disturb guards some streams, though not the media one.
+            throw DeviceException(Rpc.STATUS_FORBIDDEN, "volume refused")
+        }
+        if (PlayerRules.isVolumeIgnored(before, value, audio.getStreamVolume(stream))) {
+            throw DeviceException(Rpc.STATUS_FORBIDDEN, "volume ignored")
         }
     }
 

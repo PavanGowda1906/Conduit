@@ -84,13 +84,24 @@ final class PhonePlayer: ObservableObject {
     private func send(_ command: PlayerCommandKind, to package: String, click: Int?) async {
         guard let client else { return }
         do {
-            try await client.playerCommand(package: package, command: command)
+            do {
+                try await client.playerCommand(package: package, command: command)
+            } catch ConduitError.Remote(status: 403) {
+                guard case .volume(let level) = command else { throw ConduitError.Remote(status: 403) }
+                try await Self.setVolumeOverAdb(Int(level))
+            }
             onResult?(nil)
         } catch {
             optimism.refused(click)
             publish()
             onResult?(error)
         }
+    }
+
+    /// Some phones let an app change the volume only while it is on their screen. The adb shell may.
+    private static func setVolumeOverAdb(_ level: Int) async throws {
+        guard let serial = AdbTarget.shared.streamingSerial else { throw ConduitError.Remote(status: 403) }
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.setMediaVolume(level), timeout: 3)
     }
 
     private func publish() {

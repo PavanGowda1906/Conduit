@@ -273,6 +273,9 @@ Repeat, Radio), each with a name and an icon; `getRatingType()` 0, so Like is an
   Mac, not rewind / fast-forward, which every app treats differently.
 - **`player.command`**: seek, own button, rating, speed, volume. Refused (409) when another app plays by now, so a late click never lands
   in the wrong app. A button's id is looked up in the app's live list at the click.
+  Measured on OriginOS 6: a paused app gets frozen and its buttons do not wake it, so the phone first seeks to where the track stands. And
+  OriginOS silently drops volume changes by an app that is not on the screen, whatever its permissions: the phone then answers 403 and the
+  Mac sets the volume with `cmd audio set-volume` over the verified adb link. Without adb the click is taken back, with the reason shown.
 - **`player.icon`**: a small white PNG with alpha, only for buttons shown right now. The Mac tints it and keeps it in memory. When an app has
   no usable icon, the button shows its label, or its first letter where space is short.
 - **`player.artwork`**: at most 1024 px and 512 KiB, with the number it belongs to. The Rust feed fetches it once per number (an album's next

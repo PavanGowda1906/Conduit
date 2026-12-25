@@ -288,6 +288,7 @@ final class TelemetryStore {
         case .Timeout: return "Phone did not answer"
         case .Remote(let status):
             switch status {
+            case 403: return "This phone needs USB or Wireless scrcpy for the volume"
             case 404: return "No active media on the phone"
             case 409: return "The phone cannot do that right now"
             case 503: return "Notification access is off on the phone"

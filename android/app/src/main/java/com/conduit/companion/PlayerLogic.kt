@@ -41,6 +41,8 @@ class PlayerReading(
     val userRating: UserRating?,
     val volume: PlayerVolume,
     val buttons: List<PlayerButton>,
+    /** Plays on the phone itself, not on a cast device. */
+    val isLocal: Boolean,
 ) {
     override fun toString() = "PlayerReading(buttons=${buttons.size})"
 }
@@ -56,7 +58,12 @@ sealed class PlayerCall {
     /** `null` takes the rating back. */
     data class Thumb(val up: Boolean?) : PlayerCall()
     data class Speed(val factor: Float) : PlayerCall()
+
+    /** The volume of a cast device, set through its session. */
     data class Volume(val value: Int) : PlayerCall()
+
+    /** The phone's own volume, which a local app plays at. */
+    data class PhoneVolume(val value: Int) : PlayerCall()
 }
 
 object PlayerRules {
@@ -153,6 +160,9 @@ object PlayerRules {
             .filter { PlayerCodec.fitsId(it.id) }
             .take(PlayerCodec.MAX_BUTTONS)
 
+    /** The phone took the call and left the volume alone. */
+    fun isVolumeIgnored(before: Int, wanted: Int, after: Int) = wanted != before && after == before
+
     /** True when one of the buttons the Mac shows has this icon. */
     fun offersIcon(buttons: List<PlayerButton>, icon: Int) = icon != 0 && offered(buttons).any { it.icon == icon }
 
@@ -181,7 +191,23 @@ object PlayerRules {
             )
         }
         is PlayerAction.Speed -> if (canSetSpeed(r)) PlayerCall.Speed((action.milli / 1000f).coerceIn(MIN_SPEED, MAX_SPEED)) else null
-        is PlayerAction.Volume -> if (r.volume.max > 0) PlayerCall.Volume(action.value.coerceIn(0, r.volume.max)) else null
+        is PlayerAction.Volume -> when {
+            r.volume.max <= 0 -> null
+            r.isLocal -> PlayerCall.PhoneVolume(action.value.coerceIn(0, r.volume.max))
+            else -> PlayerCall.Volume(action.value.coerceIn(0, r.volume.max))
+        }
+    }
+
+    /**
+     * Where to seek before [call] so that a paused app takes it, or `null` when that is not needed or
+     * not possible. OriginOS freezes a paused app within seconds. A button does not wake it: the click
+     * waits and comes out at some later moment. A seek does wake it, and to where the track already
+     * stands it changes nothing.
+     */
+    fun wakingSeek(call: PlayerCall, r: PlayerReading): Long? = when (call) {
+        is PlayerCall.Button, is PlayerCall.Heart, is PlayerCall.Thumb, is PlayerCall.Speed ->
+            if (r.playback == PlaybackState.STATE_PAUSED && canSeek(r)) r.positionMs.coerceIn(0, r.durationMs) else null
+        is PlayerCall.Seek, is PlayerCall.Volume, is PlayerCall.PhoneVolume -> null
     }
 }
 

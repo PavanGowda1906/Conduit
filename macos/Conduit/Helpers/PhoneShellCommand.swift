@@ -350,6 +350,13 @@ public enum PhoneShellCommand {
         ["input", "keyevent", up ? "24" : "25"]
     }
 
+    /// The media volume of the output in use. Unlike `media_session volume --set` this also works on
+    /// OriginOS, which ignores volume changes by apps in the background.
+    public static func setMediaVolume(_ level: Int) throws -> [String] {
+        guard (0...1_000).contains(level) else { throw Failure.invalidArgument("volume") }
+        return ["cmd", "audio", "set-volume", "3", String(level)]
+    }
+
     // MARK: Validation
 
     private static func displayArg(_ display: Int) throws -> String {

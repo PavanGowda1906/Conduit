@@ -28,9 +28,10 @@ class PlayerLogicTest {
         userRating: UserRating? = null,
         volume: PlayerVolume = PlayerVolume(7, 15),
         buttons: List<PlayerButton> = emptyList(),
+        isLocal: Boolean = true,
     ) = PlayerReading(
         "com.example.music", playback, positionMs, positionAtMs, speed, appSpeed, actions, durationMs, ratingType, userRating, volume,
-        buttons,
+        buttons, isLocal,
     )
 
     private fun state(r: PlayerReading, now: Long = at) = PlayerRules.state(r, artworkId = 5, nowMs = now)
@@ -235,8 +236,46 @@ class PlayerLogicTest {
         assertEquals(PlayerCall.Speed(1.5f), PlayerRules.call(PlayerAction.Speed(1_500), r))
         assertEquals(PlayerCall.Speed(0.25f), PlayerRules.call(PlayerAction.Speed(0), r))
         assertEquals(PlayerCall.Speed(4f), PlayerRules.call(PlayerAction.Speed(0xFFFFFFFFL), r))
-        assertEquals(PlayerCall.Volume(9), PlayerRules.call(PlayerAction.Volume(9), r))
-        assertEquals(PlayerCall.Volume(15), PlayerRules.call(PlayerAction.Volume(200), r))
+    }
+
+    @Test
+    fun aLocalAppPlaysAtThePhonesOwnVolume() {
+        fun call(value: Int, isLocal: Boolean) = PlayerRules.call(PlayerAction.Volume(value), reading(isLocal = isLocal))
+        assertEquals(PlayerCall.PhoneVolume(9), call(9, isLocal = true))
+        assertEquals(PlayerCall.PhoneVolume(15), call(200, isLocal = true))
+        assertEquals(PlayerCall.Volume(9), call(9, isLocal = false))
+        assertEquals(PlayerCall.Volume(15), call(200, isLocal = false))
+    }
+
+    /** OriginOS drops a volume change by an app that is not on the screen, without an error. */
+    @Test
+    fun aVolumeThatDidNotMoveWasIgnored() {
+        assertTrue(PlayerRules.isVolumeIgnored(before = 4, wanted = 7, after = 4))
+        assertTrue(PlayerRules.isVolumeIgnored(before = 0, wanted = 3, after = 0))
+        assertFalse(PlayerRules.isVolumeIgnored(before = 4, wanted = 7, after = 7))
+        assertFalse(PlayerRules.isVolumeIgnored(before = 4, wanted = 4, after = 4))
+        // Android may stop short, at the safe level for headphones.
+        assertFalse(PlayerRules.isVolumeIgnored(before = 4, wanted = 15, after = 10))
+    }
+
+    /** OriginOS freezes a paused app within seconds: a button waits until something wakes the app, and a seek does. */
+    @Test
+    fun aPausedAppIsWokenBeforeItsButtons() {
+        val paused = reading(playback = PlaybackState.STATE_PAUSED, positionMs = 12_345, speed = 0f)
+        val sleepers = listOf(PlayerCall.Button(0), PlayerCall.Heart(true), PlayerCall.Thumb(null), PlayerCall.Speed(1.5f))
+        for (call in sleepers) {
+            assertEquals(12_345L, PlayerRules.wakingSeek(call, paused))
+            assertNull(PlayerRules.wakingSeek(call, reading()))
+            assertNull(PlayerRules.wakingSeek(call, reading(playback = PlaybackState.STATE_BUFFERING)))
+            assertNull(PlayerRules.wakingSeek(call, reading(playback = PlaybackState.STATE_PAUSED, actions = 0)))
+            assertNull(PlayerRules.wakingSeek(call, reading(playback = PlaybackState.STATE_PAUSED, durationMs = -1)))
+        }
+        // Never past the ends, whatever the app says.
+        val odd = reading(playback = PlaybackState.STATE_PAUSED, positionMs = 99_000)
+        assertEquals(60_000L, PlayerRules.wakingSeek(PlayerCall.Button(0), odd))
+        for (call in listOf(PlayerCall.Seek(1), PlayerCall.PhoneVolume(1), PlayerCall.Volume(1))) {
+            assertNull(PlayerRules.wakingSeek(call, paused))
+        }
     }
 
     @Test
