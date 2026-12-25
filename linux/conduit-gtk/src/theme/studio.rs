@@ -921,7 +921,7 @@ list.cs-theme-list > row:focus-visible { outline: 2px solid @cg_lens_accent; out
 row.cs-selected .cs-theme-tick { opacity: 1; }
 .cs-live { padding: 2px 6px; border-radius: 999px; background-color: @cg_lens_accent; color: @cg_on_accent; font-size: 9px; font-weight: 700; }
 scale.cs-slider { padding: 0 8px; min-height: 30px; }
-scale.cs-slider trough { margin: 0 -8px; min-height: 16px; border: none; border-radius: 999px; background-color: @cg_raised; box-shadow: none; }
+scale.cs-slider trough { margin: 0 -8px; min-width: 16px; min-height: 16px; border: none; border-radius: 999px; background-color: @cg_raised; box-shadow: none; }
 scale.cs-slider highlight { min-height: 16px; border: none; border-radius: 999px; background-image: none; background-color: @cg_lens_accent; }
 scale.cs-slider slider { min-width: 6px; min-height: 28px; margin: -6px 0; border: none; border-radius: 999px; background-image: none; background-color: @cg_lens_accent; box-shadow: 0 0 0 3px @cg_float; }
 "#;
