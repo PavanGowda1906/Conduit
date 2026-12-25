@@ -33,6 +33,8 @@ struct WorkspaceView: View {
             )
             .modifier(SolidSurfaces())
             .padding(.bottom, 18)
+
+            CommandBarHost(commands: env.commands)
         }
         .onAppear {
             env.commands.sectionDidAppear(selection)

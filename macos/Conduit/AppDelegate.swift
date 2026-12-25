@@ -85,6 +85,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         phone: phoneActions
     )
 
+    /// What the command search (⌘K) lists and does.
+    private lazy var commandCenter = CommandCenter(environment: environment, shortcuts: shortcuts, hooks: CommandCenter.Hooks(
+        toggleConnection: { [weak self] in self?.toggleConnection() },
+        pairViaCode: { [weak self] in self?.pairViaCode() },
+        quit: { [weak self] in self?.quit() }
+    ))
+
     /// Every store handed the Rust client, with its matching release (R-01).
     private let clientAttachments = ClientAttachments<ConduitClient>()
 
@@ -323,7 +330,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         pairing.handover = PairingController.Handover(
             leave: { [weak self] in await self?.leavePhone() },
-            enter: { [weak self] arm in self?.wirelessScrcpy.enterPhone(arm) }
+            enter: { [weak self] arm in
+                // The other phone's clips stay with it.
+                self?.clipboard.recent.clear()
+                self?.wirelessScrcpy.enterPhone(arm)
+            }
         )
         pairing.onWillUnpairOther = { [weak self] peerId in self?.autoConnect.userWillUnpair(other: peerId) }
         model.onCableProven = { [weak self] serial in self?.pairing.cableProven(serial: serial) }
@@ -337,6 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         model.localNetworkDenied = { [weak self] in self?.lanDiscovery.localNetworkDenied ?? false }
         lanDiscovery.start()
         clipboard.onChange = { [weak self] in self?.storeDidChange() }
+        _ = commandCenter
         screenshotHandoff.onChange = { [weak self] in self?.storeDidChange() }
         handoff.onChange = { [weak self] in self?.storeDidChange() }
         wireless.onChange = { [weak self] in self?.storeDidChange() }
@@ -522,7 +534,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // equivalent follows ShortcutStore live (ShortcutCoordinator.bind).
         mainMenu.addItem(shortcutMenu("Go", [
             WorkspaceSection.allCases.map(\.shortcutAction),
-            [.focusSearch, .refreshView],
+            [.openCommands, .focusSearch, .refreshView],
             [.toggleWorkspace],
         ]))
         mainMenu.addItem(shortcutMenu("Phone", [

@@ -112,6 +112,15 @@ public struct PixelIcon: View {
         "visibility": "\u{e8f4}",
         "visibility_off": "\u{e8f5}",
         "search": "\u{ef7a}",
+        "manage_search": "\u{f02f}",
+        "content_paste_search": "\u{ea9b}",
+        "content_paste_off": "\u{e4f8}",
+        "mobile_share": "\u{f2df}",
+        "notes": "\u{e26c}",
+        "password": "\u{f042}",
+        "qr_code": "\u{ef6b}",
+        "image": "\u{e3f4}",
+        "verified_user": "\u{f013}",
         "refresh": "\u{e5d5}",
         "swap_vert": "\u{e8d5}",
         "arrow_upward": "\u{e5d8}",
@@ -274,7 +283,14 @@ public struct PixelIcon: View {
         case "lock": return "lock.fill"
         case "visibility": return "eye"
         case "visibility_off": return "eye.slash"
-        case "search": return "magnifyingglass"
+        case "search", "manage_search": return "magnifyingglass"
+        case "content_paste_search", "content_paste_off": return "doc.on.clipboard"
+        case "mobile_share": return "square.and.arrow.up"
+        case "notes": return "text.alignleft"
+        case "password": return "ellipsis.rectangle"
+        case "qr_code": return "qrcode"
+        case "image": return "photo"
+        case "verified_user": return "checkmark.shield"
         case "refresh": return "arrow.clockwise"
         case "swap_vert": return "arrow.up.arrow.down"
         case "arrow_upward": return "arrow.up"

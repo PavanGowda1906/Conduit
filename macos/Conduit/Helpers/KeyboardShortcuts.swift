@@ -242,6 +242,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     // "nav.settings" was Go to Settings, until Settings got its own window. Do not use the id again.
     case openSettings = "nav.preferences"
     case focusSearch = "nav.search"
+    case openCommands = "nav.commands"
     case toggleWorkspace = "nav.workspace"
     case refreshView = "nav.refresh"
 
@@ -298,7 +299,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     public var scope: ShortcutScope {
         switch self {
         case .showHome, .showFiles, .showApps, .showAlerts, .showActivity, .showMirror, .openSettings,
-             .focusSearch, .toggleWorkspace, .refreshView:
+             .focusSearch, .openCommands, .toggleWorkspace, .refreshView:
             return .appNavigation
         case .toggleMirror, .toggleCamera, .toggleCameraRecording, .togglePcMode, .toggleClipboardSync, .toggleMount,
              .takeScreenshot, .togglePhoneScreenOff, .toggleWifi, .toggleMobileData, .toggleBluetooth,
@@ -324,6 +325,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showMirror: return "Go to Mirror & Camera"
         case .openSettings: return "Open Settings"
         case .focusSearch: return "Focus Search"
+        case .openCommands: return "Search Everything…"
         case .toggleWorkspace: return "Show / Hide Workspace"
         case .refreshView: return "Refresh Current View"
         case .toggleMirror: return "Toggle Mirror"
@@ -381,6 +383,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showMirror: return "photo_camera"
         case .openSettings: return "settings"
         case .focusSearch: return "search"
+        case .openCommands: return "manage_search"
         case .toggleWorkspace: return "laptop_mac"
         case .refreshView: return "refresh"
         case .toggleMirror: return "screen_share"
@@ -427,6 +430,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showActivity: return ["history", "transfers", "handoff", "screenshots", "tab"]
         case .showHome, .showApps, .showMirror: return ["tab"]
         case .openSettings: return ["preferences"]
+        case .openCommands: return ["command", "palette", "find"]
         case .toggleWorkspace: return ["window", "open"]
         case .toggleMirror: return ["scrcpy", "screen"]
         case .toggleCameraRecording: return ["record", "video", "capture", "webcam"]
@@ -501,6 +505,7 @@ public enum ShortcutDefaults {
         .showActivity: KeyCombo(KeyCode.digits[5], cmd),
         .openSettings: KeyCombo(KeyCode.comma, cmd),
         .focusSearch: KeyCombo(KeyCode.f, cmd),
+        .openCommands: KeyCombo(KeyCode.k, cmd),
         .refreshView: KeyCombo(KeyCode.r, cmd),
         .toggleMirror: KeyCombo(KeyCode.m, cmd),
         // Mirror Mode: ⌃⌥ letters scrcpy's own ⌘ / ⌥ shortcuts and common window managers leave free.

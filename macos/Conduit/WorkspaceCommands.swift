@@ -41,6 +41,36 @@ final class WorkspaceCommands: ObservableObject {
     /// Mirror Mode / PC Mode shortcuts macOS refused the last time their scope was active.
     @Published var unavailableHotkeys: Set<ShortcutAction> = []
 
+    // MARK: Command search (⌘K)
+
+    /// A sheet over the Workspace.
+    enum Sheet: String, Identifiable {
+        case sendToPhone, recentClips
+        var id: String { rawValue }
+    }
+
+    @Published var isSearchOpen = false
+    @Published var sheet: Sheet?
+    /// What can be done now, and doing it (set by `CommandCenter`).
+    var searchCommands: () -> [SearchCommand] = { [] }
+    var run: (SearchCommand.Act) -> Void = { _ in }
+    /// Fires when Settings should scroll to a part; a window still building its view takes it on appear.
+    let settingsRequests = PassthroughSubject<Void, Never>()
+    private var pendingSettingsPart: SettingsPart?
+
+    func showSettings(_ part: SettingsPart) {
+        pendingSettingsPart = part
+        openSettings()
+        settingsRequests.send()
+    }
+
+    func takePendingSettingsPart() -> SettingsPart? {
+        defer { pendingSettingsPart = nil }
+        return pendingSettingsPart
+    }
+
+    // MARK: Sections
+
     func show(_ section: WorkspaceView.Section) {
         navigation.request(section)
         sectionRequests.send()

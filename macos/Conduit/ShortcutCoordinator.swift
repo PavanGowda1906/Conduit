@@ -157,6 +157,9 @@ final class ShortcutCoordinator {
             settingsProvider().show()
         case .focusSearch:
             focusSearch()
+        case .openCommands:
+            workspace.show()
+            env.commands.isSearchOpen.toggle()
         case .toggleWorkspace:
             if let window = workspace.window, window.isVisible, window.isKeyWindow, NSApp.isActive {
                 window.performClose(nil)

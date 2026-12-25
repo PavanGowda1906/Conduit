@@ -23,6 +23,8 @@ final class ClipboardController {
     ]
 
     private(set) var statusLine = ""
+    /// What went over lately, in memory only.
+    let recent = RecentClips()
     var onChange: (() -> Void)?
 
     var autoSyncEnabled: Bool {
@@ -98,7 +100,8 @@ final class ClipboardController {
     func pushToPhone() {
         guard let client else { return set("Phone not connected") }
         guard let payload = readPayload(allowConcealed: true) else { return set("Nothing to push") }
-        send(payload, with: client, auto: false)
+        // What a password manager marked is sent when asked for, but never kept.
+        send(payload, with: client, auto: false, keep: !isConcealed)
     }
 
     func pullFromPhone() {
@@ -108,11 +111,13 @@ final class ClipboardController {
             do {
                 let text = try await client.clipGetText()
                 self?.writeText(text)
+                self?.recent.record(.text(text), from: .phone)
             } catch ConduitError.Remote(let status) where status == 404 {
                 // No text on the phone clipboard; it may hold an image.
                 do {
                     let img = try await client.clipGetImage()
                     self?.writeImage(img)
+                    self?.recent.record(.image(mime: img.mime, data: img.bytes), from: .phone)
                 } catch {
                     self?.set(Self.message(for: error, empty: "Phone clipboard is empty"))
                 }
@@ -180,9 +185,11 @@ final class ClipboardController {
         case .text(let text):
             guard !text.isEmpty, text.utf8.count <= Self.maxTextBytes else { return }
             writeText(text)
+            recent.record(.text(text), from: .phone)
         case .image(let mime, let bytes):
             guard bytes.count <= Self.maxImageBytes else { return }
             writeImageData(mime: mime, bytes: bytes)
+            recent.record(.image(mime: mime, data: bytes), from: .phone)
         }
     }
 
@@ -198,9 +205,38 @@ final class ClipboardController {
 
     // MARK: Pasteboard <-> payload
 
+    private var isConcealed: Bool {
+        !Set((pasteboard.types ?? []).map(\.rawValue)).isDisjoint(with: Self.skippedTypes)
+    }
+
+    // MARK: Recent clips
+
+    /// Puts a recent clip on this Mac's clipboard. Auto-Sync leaves it alone.
+    func copy(_ clip: Clip) {
+        switch clip.payload {
+        case .text(let text): writeHandoffText(text, status: "Copied again")
+        case .image(let mime, let data): copyImageToPasteboard(mime: mime, bytes: data)
+        }
+    }
+
+    func send(_ clip: Clip) {
+        guard let client else { return set("Phone not connected") }
+        switch clip.payload {
+        case .text(let text): send(Payload.text(text), with: client, auto: false)
+        case .image(let mime, let data): send(Payload.image(mime: mime, data: data), with: client, auto: false)
+        }
+    }
+
     private enum Payload {
         case text(String)
         case image(mime: String, data: Data)
+
+        var clip: Clip.Payload {
+            switch self {
+            case .text(let s): return .text(s)
+            case .image(let mime, let data): return .image(mime: mime, data: data)
+            }
+        }
 
         init(_ encoded: ClipboardSync.Encoded) {
             switch encoded {
@@ -252,7 +288,8 @@ final class ClipboardController {
         return nil
     }
 
-    private func send(_ payload: Payload, digest known: SHA256.Digest? = nil, with client: ConduitClient, auto: Bool) {
+    private func send(_ payload: Payload, digest known: SHA256.Digest? = nil, with client: ConduitClient, auto: Bool,
+                      keep: Bool = true) {
         let digest = known ?? payload.digest
         if auto, digest == lastSentDigest { return }
         if case .image(_, let d) = payload, d.count > Self.maxImageBytes {
@@ -267,6 +304,7 @@ final class ClipboardController {
                 }
                 self?.lastSentDigest = digest
                 self?.set("Sent to phone")
+                if keep { self?.recent.record(payload.clip, from: .mac) }
             } catch {
                 self?.set(Self.message(for: error, empty: "Could not send"))
             }

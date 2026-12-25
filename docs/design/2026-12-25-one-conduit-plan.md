@@ -58,9 +58,9 @@ pages per app, never two. The Mac app is the model for both the flow and the Pix
 | Remote PC: the phone controls the computer | ready | built 2026-12-25 (Settings › Control this Mac, off by default, per phone); not tried with a phone yet: needs the user's Accessibility and Screen Recording permission |
 | PC Mode extras: window previews, calendar panel, shortcut list, level bars, touchpad gestures | n/a | extend the existing PC Mode |
 | Game mode (locked pointer) and game controllers | n/a | port |
-| Search bar for every command (Ctrl+K; ⌘K on the Mac) | n/a | port |
-| Clipboard page (recent clips, in memory only) | ready | page only |
-| Photos page (exists only in the switched-off Linux look) | ready | page only, on both |
+| Search bar for every command (Ctrl+K; ⌘K on the Mac) | n/a | built 2026-12-25 (`Helpers/CommandSearch`, `CommandCenter`, `UI/CommandBarView`) |
+| Recent clips, in memory only | ready | built 2026-12-25 as a sheet from Home's Clipboard card (`Helpers/ClipHistory`, `RecentClips`); the same sheet is still to come in the Linux app's main look |
+| Photos page (exists only in the switched-off Linux look) | ready | both apps show the phone's photos as a grid under Files › Photos; no page of its own |
 | Picture quality that follows the link, stream numbers | partly | port |
 
 Checked by name in the source, not yet by using both apps side by side. Each row is confirmed when its turn comes.

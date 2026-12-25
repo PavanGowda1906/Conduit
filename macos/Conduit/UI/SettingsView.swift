@@ -25,17 +25,17 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     headerBar
-                    pairingSection
-                    phoneSetupSection
-                    remotePcSection
-                    wirelessScrcpySection
-                    ThemeStudioCard()
-                    permissionsSection
-                    preferencesSection
-                    pcModeSection
-                    KeyboardShortcutsSection()
-                    toolsSection
-                    aboutCard
+                    pairingSection.id(SettingsPart.phones)
+                    phoneSetupSection.id(SettingsPart.phoneSetup)
+                    remotePcSection.id(SettingsPart.controlPc)
+                    wirelessScrcpySection.id(SettingsPart.wirelessMirroring)
+                    ThemeStudioCard().id(SettingsPart.look)
+                    permissionsSection.id(SettingsPart.permissions)
+                    preferencesSection.id(SettingsPart.preferences)
+                    pcModeSection.id(SettingsPart.pcMode)
+                    KeyboardShortcutsSection().id(SettingsPart.shortcuts)
+                    toolsSection.id(SettingsPart.tools)
+                    aboutCard.id(SettingsPart.about)
                 }
                 .padding(.horizontal, 28)
                 .padding(.top, 20)
@@ -48,7 +48,15 @@ struct SettingsView: View {
                     proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
                 }
             }
+            // The command search (⌘K) jumps to a part.
+            .onReceive(env.commands.settingsRequests) { _ in
+                guard let part = env.commands.takePendingSettingsPart() else { return }
+                withAnimation(PixelMotion.defaultSpatial) { proxy.scrollTo(part, anchor: .top) }
+            }
             .onAppear {
+                if let part = env.commands.takePendingSettingsPart() {
+                    DispatchQueue.main.async { proxy.scrollTo(part, anchor: .top) }
+                }
                 // A ⌘F asked for before this view existed (A2); the shortcut search takes the focus itself.
                 guard env.commands.hasPendingFocusSearch(in: .settings) else { return }
                 DispatchQueue.main.async {

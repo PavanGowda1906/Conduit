@@ -402,6 +402,9 @@ struct HomeView: View {
                 }
             }
             .disabled(env.tunnel.state != .active)
+            HomeIconButton(icon: "history", label: "Recent Clips", help: "Recent Clips: what went over the clipboard in the last hour") {
+                env.commands.sheet = .recentClips
+            }
         }
     }
 
