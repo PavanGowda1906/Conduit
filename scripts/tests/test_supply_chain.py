@@ -263,6 +263,11 @@ int main(void) {
         order = [script.index(f'"$ROOT/scripts/scrcpy-{n}.patch"') for n in ("game-mode", "true-mouse")]
         self.assertEqual(order, sorted(order))
 
+        # A button that went down on the phone comes up there, wherever the pointer is and whatever it means by now.
+        order = [patch.index(s) for s in ("bool ends = !down && (im->mouse_buttons_state & button);",
+                                          "if (control && !paused && !ends) {", "if (video && !mouse_relative_mode && !ends")]
+        self.assertEqual(order, sorted(order))
+
         def new_file(name):
             body = patch.split(f"+++ b/app/src/{name}\n", 1)[1].split("\ndiff --git", 1)[0]
             return "\n".join(l[1:] for l in body.splitlines() if l.startswith("+")) + "\n"
@@ -297,6 +302,9 @@ int main(int argc, char **argv) {
     sc_true_mouse_scroll(1, 0, 0, 0.5f, -100);
     sc_true_mouse_motion(1.5f, 0.5f, 0);
     sc_true_mouse_leave();
+    // Beside the picture nothing is clicked or scrolled, also when the button comes up inside it.
+    say("beside", sc_true_mouse_click(true, 1, -0.5f, 0.5f, 0) && sc_true_mouse_click(false, 1, 0.5f, 0.5f, 0)
+        && sc_true_mouse_scroll(1.5f, 0.5f, 0, 0, 1));
     // The helper goes while a button is held: this does not end the program, and the click goes nowhere.
     sc_true_mouse_click(true, 2, 0, 0, 0);
     fflush(stderr);
@@ -332,7 +340,7 @@ int main(int argc, char **argv) {
             stuck = subprocess.run([binary, full], env={"CONDUIT_TRUE_MOUSE": full}, capture_output=True, text=True, timeout=30)
             os.close(reader)
             self.assertEqual((stuck.stdout, stuck.stderr), ("INFO: Conduit: true mouse stuck\n", "stuck=1 "))
-        self.assertEqual(err.split(), ["early=0", "begun=0", "ready=1", "drag=1", "rest=1", "after=0"])
+        self.assertEqual(err.split(), ["early=0", "begun=0", "ready=1", "beside=1", "drag=1", "rest=1", "after=0"])
         self.assertEqual(len(data) % 24, 0)
         records = [struct.unpack(">BBHffiff", data[i:i + 24]) for i in range(0, len(data), 24)]
         for kind, button, zero, x, y, meta, h, v in records:

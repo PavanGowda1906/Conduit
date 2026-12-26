@@ -564,10 +564,10 @@ public struct ScrcpyConfig: Equatable, Sendable {
     }
 
     /// The picture is the display as it is, so a place in one is the same place in the other. Conduit's mouse
-    /// helper on the phone depends on it. A locked picture stays as it is when the phone's screen turns.
+    /// helper on the phone depends on it. A locked picture stays as it is when the display turns.
     public var picturesTheWholeDisplay: Bool {
         switch mode {
-        case .screen(let o): return o.flexDisplay || o.rotationLock == .unlocked
+        case .screen(let o): return o.rotationLock == .unlocked
         case .desktop, .appWindow: return true
         case .camera, .sound: return false
         }

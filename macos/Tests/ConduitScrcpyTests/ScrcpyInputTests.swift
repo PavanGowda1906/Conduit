@@ -60,6 +60,8 @@ struct ScrcpyInputTests {
         #expect(whole(.screen(ScrcpyScreenOptions())))
         #expect(!whole(.screen(ScrcpyScreenOptions(rotationLock: .initial))))
         #expect(!whole(.screen(ScrcpyScreenOptions(rotationLock: .locked(degrees: 90)))))
+        #expect(whole(.screen(ScrcpyScreenOptions(flexDisplay: true))))
+        #expect(!whole(.screen(ScrcpyScreenOptions(rotationLock: .locked(degrees: 90), flexDisplay: true))))
         #expect(!whole(.sound))
     }
 

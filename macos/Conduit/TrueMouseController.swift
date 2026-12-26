@@ -23,6 +23,8 @@ final class TrueMouseController: ObservableObject {
     private let scrcpy: ScrcpySessionManager
     private var windows: [ScrcpySessionKey: ScrcpyMouseWindow] = [:]
     private var helpers: [ScrcpySessionKey: TrueMouseHelper] = [:]
+    /// The gates of windows whose helper was lost. They wait until the switch is off once.
+    private var lostGates: Set<String> = []
 
     init(scrcpy: ScrcpySessionManager) {
         self.scrcpy = scrcpy
@@ -36,7 +38,9 @@ final class TrueMouseController: ObservableObject {
             self.update()
             Task { [weak self] in
                 while await !window.exit.wait(timeout: .seconds(3600)) {}
-                guard let self, self.windows[key]?.gate == window.gate else { return }
+                guard let self else { return }
+                self.lostGates.remove(window.gate)
+                guard self.windows[key]?.gate == window.gate else { return }
                 self.windows[key] = nil
                 self.helpers.removeValue(forKey: key)?.stop(windowIsGone: true)
             }
@@ -53,8 +57,9 @@ final class TrueMouseController: ObservableObject {
         for (key, window) in windows {
             let wanted = window.display == 0 ? isWantedInMirror : isWantedInPcMode
             if !wanted {
+                lostGates.remove(window.gate)
                 end(key)
-            } else if helpers[key] == nil, let adb = scrcpy.adbPath {
+            } else if helpers[key] == nil, !lostGates.contains(window.gate), let adb = scrcpy.adbPath {
                 let helper = TrueMouseHelper(adb: adb, serial: window.serial, display: window.display, gate: window.gate)
                 helpers[key] = helper
                 helper?.onLost = { [weak self] in self?.lost(key) }
@@ -65,10 +70,15 @@ final class TrueMouseController: ObservableObject {
 
     /// The window goes on with scrcpy's mouse, until the switch is used again or it is opened again.
     private func lost(_ key: ScrcpySessionKey) {
-        guard windows[key] != nil, helpers[key] != nil else { return }
+        guard let window = windows[key], helpers[key] != nil else { return }
         end(key)
-        windows[key] = nil
-        announce("Mouse instead of touch is unavailable", "The mouse works as touch in this window. Open it again to try once more.")
+        lostGates.insert(window.gate)
+        Task { [weak self] in
+            // With the phone gone the helper ends first, and scrcpy's window a little later.
+            guard await !window.exit.wait(timeout: .seconds(4)), let self, self.lostGates.contains(window.gate) else { return }
+            self.announce("Mouse instead of touch is unavailable",
+                          "The mouse works as touch in this window. Turn the switch off and on to try again.")
+        }
     }
 
     private func end(_ key: ScrcpySessionKey) {

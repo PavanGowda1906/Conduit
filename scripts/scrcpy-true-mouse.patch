@@ -24,7 +24,38 @@ diff --git a/app/src/input_manager.c b/app/src/input_manager.c
  #include "util/log.h"
  #include "util/sdl.h"
  
-@@ -1022,7 +1023,9 @@
+@@ -942,6 +943,10 @@
+         return;
+     }
+ 
++    // Conduit: what went down on the phone comes up there, also beside the
++    // picture or when Shift has changed what the button means
++    bool ends = !down && (im->mouse_buttons_state & button);
++
+     if (!down) {
+         // Mark the button as released
+         im->mouse_buttons_state &= ~button;
+@@ -951,7 +956,7 @@
+     bool ctrl_pressed = keymod & SDL_KMOD_CTRL;
+     bool shift_pressed = keymod & SDL_KMOD_SHIFT;
+ 
+-    if (control && !paused) {
++    if (control && !paused && !ends) {
+         enum sc_action action = down ? SC_ACTION_DOWN : SC_ACTION_UP;
+ 
+         struct sc_mouse_binding_set *bindings = !shift_pressed
+@@ -997,8 +1002,8 @@
+     // double-click on black borders resizes to fit the device screen
+     bool video = im->screen->video;
+     bool mouse_relative_mode = im->mp && im->mp->relative_mode;
+-    if (video && !mouse_relative_mode && event->button == SDL_BUTTON_LEFT
+-            && event->clicks == 2) {
++    if (video && !mouse_relative_mode && !ends
++            && event->button == SDL_BUTTON_LEFT && event->clicks == 2) {
+         int32_t x = event->x;
+         int32_t y = event->y;
+         SDL_FRect *r = &im->screen->rect;
+@@ -1022,7 +1027,9 @@
      }
  
      bool change_vfinger = event->button == SDL_BUTTON_LEFT &&
@@ -35,7 +66,7 @@ diff --git a/app/src/input_manager.c b/app/src/input_manager.c
               (!down && im->vfinger_down));
      bool use_finger = im->vfinger_down || change_vfinger;
  
-@@ -1280,6 +1283,9 @@
+@@ -1280,6 +1287,9 @@
          case SDL_EVENT_MOUSE_WHEEL:
              sc_input_manager_process_mouse_wheel(im, &event->wheel);
              break;
@@ -171,7 +202,7 @@ diff --git a/app/src/true_mouse.c b/app/src/true_mouse.c
 new file mode 100644
 --- /dev/null
 +++ b/app/src/true_mouse.c
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,219 @@
 +#include "true_mouse.h"
 +
 +#include <errno.h>
@@ -202,6 +233,7 @@ new file mode 100644
 +    uint32_t held; // pressed through the helper
 +    uint32_t others; // pressed through scrcpy
 +    uint32_t lost; // the helper went with these held: the rest goes nowhere
++    uint32_t beside; // pressed beside the picture: goes nowhere
 +    bool hovers;
 +} tm;
 +
@@ -302,9 +334,18 @@ new file mode 100644
 +    return !tm.others && !tm.lost && (tm.fd || start());
 +}
 +
++static bool
++is_inside(float x, float y) {
++    return x >= 0 && x <= 1 && y >= 0 && y <= 1;
++}
++
 +bool
 +sc_true_mouse_click(bool down, uint32_t button, float x, float y,
 +                    uint32_t meta) {
++    if (!down && (tm.beside & button)) {
++        tm.beside &= ~button;
++        return true;
++    }
 +    if (tm.lost) {
 +        // Every button has to come up once before the next gesture
 +        if (down) {
@@ -318,6 +359,10 @@ new file mode 100644
 +        if (!sc_true_mouse_is_on()) {
 +            tm.others |= button;
 +            return false;
++        }
++        if (!tm.held && !is_inside(x, y)) {
++            tm.beside |= button;
++            return true;
 +        }
 +        if (!(tm.held & button)) {
 +            tm.held |= button;
@@ -345,7 +390,7 @@ new file mode 100644
 +        return false;
 +    }
 +    if (!tm.held) {
-+        if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) {
++        if (!is_inside(x, y)) {
 +            sc_true_mouse_leave();
 +            return true;
 +        }
@@ -362,6 +407,9 @@ new file mode 100644
 +    }
 +    if (!sc_true_mouse_is_on()) {
 +        return false;
++    }
++    if (!tm.held && !is_inside(x, y)) {
++        return true;
 +    }
 +    send_record(KIND_SCROLL, 0, x, y, meta, h, v);
 +    return true;
