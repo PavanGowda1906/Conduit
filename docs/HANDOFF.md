@@ -256,7 +256,7 @@ files). Largest: `CompanionService.kt` 1007, `PairingProtocol.kt` 742, `Telemetr
 | Script | Purpose |
 |---|---|
 | `build-rust-ffi.sh [--dev]` | builds `conduit-ffi` (default universal release, `--dev` host debug), `lipo` into `macos/Libs/libconduit_ffi.a`, generates Swift bindings + header + modulemap from the dylib |
-| `build-scrcpy.sh` | clones scrcpy v5.0.1 (network at build time) into `macos/.build/scrcpy-src`, applies the 3 patches, builds with meson/ninja, stages `macos/.build/scrcpy/scrcpy-conduit` + Homebrew's `scrcpy-server`; warns and exits 0 if tools are missing |
+| `build-scrcpy.sh` | clones scrcpy v5.0.1 (network at build time) into `macos/.build/scrcpy-src`, applies the patches (each is explained in the script), builds with meson/ninja, stages `macos/.build/scrcpy/scrcpy-conduit` + Homebrew's `scrcpy-server`; warns and exits 0 if tools are missing |
 | `run-macos.sh [--release]` | xcodegen, FFI (`--dev` unless `--release`), scrcpy, `xcodebuild ... CODE_SIGNING_ALLOWED=NO`, stages `macos/.build/Conduit.app`, bundles scrcpy, signs ("Conduit Local Dev" > "Apple Development" > ad-hoc, `--timestamp=none`), checks Info.plist is bound, quits the old app, cleans stale LaunchServices entries, opens the app |
 | `android-env.sh` | sourced; sets `JAVA_HOME` (JDK 17) and `ANDROID_HOME`/`ANDROID_SDK_ROOT` |
 | `test-all.sh` | `cargo test --workspace`, Android `testDebugUnitTest assembleDebug`, FFI + xcodegen + xcodebuild Debug build. Skips with `SKIP_ANDROID=1` / `SKIP_MACOS=1`. Does **not** run `swift test`. |
@@ -1534,6 +1534,33 @@ On Linux a hidden window is looked at again every 2 minutes (`mirror/controller.
 be, goes on, and what only waited for the window ends.
 The Fedora and Arch packages build their tests apart from the app, without link-time optimisation: with it, the test
 program needs more memory than GitHub's machines have (16 GB).
+
+**Desktop icons in the Mac's PC Mode** (2026-12-26). The phone app keeps and draws them on its desktop activity, so the
+phone's windows lie above them (`DesktopIcons.kt` pure, `DesktopIconStore.kt`, `DesktopIconLayer.kt`). The Mac talks to
+it with one ordered broadcast, `…action.DESKTOP_ICONS` (`android.permission.DUMP`, so only adb can send it), with the
+extras `do` (show, hide, replace, add, remove, windows), `display`, `packages`, `windows`; the answer comes back in what
+`am broadcast` prints (`icons:…`). No answer means an older phone app, and the switch is greyed out. An empty extra is
+lost in the phone's shell, so an empty list is sent as `none`. Linux never asks and draws its own.
+
+**What only Conduit's own scrcpy can do on the Mac** is looked up in the binary, by a text of the patch
+(`ScrcpySessionManager.locateScrcpy`): screen power, double click, a server file per session, picture delay, Game Mode
+while it runs. With another scrcpy those switches are hidden or say why.
+- *Picture delay* (`scripts/scrcpy-picture-delay.patch`, only with `CONDUIT_PICTURE_DELAY` set): one line a second with
+  how much later than the best ones pictures came, measured like `LinkMonitor` on Linux. `LinkAdapt` and `LinkFollower`
+  (`Scrcpy/LinkQuality.swift`) are the port of `embed/adapt.rs` and `lighter`; keep the numbers equal. Off by default:
+  every step opens the window again.
+- *Game Mode while it runs* (`scripts/scrcpy-game-mode.patch`): SIGINFO on, SIGWINCH off, both ignored by a client
+  without it. Only where the window's keyboard is a UHID device already: a phone that refuses such devices ends scrcpy,
+  and PC Mode's apps with it. In PC Mode and Flex Display from Android 15 on, as before the mouse would move on the
+  phone's own screen.
+
+**The released Mac app has that scrcpy inside.** `scripts/build-scrcpy.sh --standalone` links SDL, FFmpeg (LGPL), dav1d
+and libusb statically with scrcpy's own dependency scripts (sources pinned by SHA-256) and fails if the result needs a
+library outside macOS. `release.yml` builds it on an Apple silicon and on an Intel runner and joins the two. Local builds
+(`run-macos.sh`) still link Homebrew's libraries.
+
+**PC Mode's shortcuts on Linux** go through `pcmode/keys.rs::meaning`: first the user's own from Settings, then the fixed
+table. The window has to do that itself, as it holds off the desktop's shortcuts, and with them the portal's.
 
 ### 10.8 Considered and rejected (do not re-propose)
 

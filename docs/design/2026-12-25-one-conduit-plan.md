@@ -58,14 +58,15 @@ pages per app, never two. The Mac app is the model for both the flow and the Pix
 | Several paired phones with a switcher | ready | built 2026-12-25 (`Helpers/PhoneSwitching`, `PhoneSwitchController`, one Keychain item per phone); switching tried with two phones |
 | Remote PC: the phone controls the computer | ready | built 2026-12-25 (Settings › Control this Mac, off by default, per phone); not tried with a phone yet: needs the user's Accessibility and Screen Recording permission |
 | PC Mode extras: window switcher and previews, calendar, shortcut list, level bars, touchpad gestures, wallpapers, app groups and recent apps, a notification's own buttons | n/a | built 2026-12-26 (`PcModeExtras`, `PcMode{Switcher,Level}Controller`, `PcModeWindowPictures`, `Helpers/PcModeDesktop`); not tried with a phone yet |
-| PC Mode: icons on the desktop, Game Mode | n/a | not built. Icons need the phone app to draw them: above scrcpy's window they would lie on top of the phone's own windows. Game Mode is chosen when scrcpy starts, so it would close the apps on the desktop |
+| PC Mode: icons on the desktop | the phone app draws them, below its windows | built 2026-12-26 (`PcModeDesktopIcons`; phone: `DesktopIcon*.kt`, `DesktopLauncher.kt`); not tried with a phone yet |
+| PC Mode: Game Mode | n/a | built 2026-12-26 with Conduit's own scrcpy, which changes its mouse while it runs (`scripts/scrcpy-game-mode.patch`, `GameModeController`); not tried with a phone yet |
 | Files, Apps and Alerts pages: selecting several, folders, drag and drop, app details, search, mute | ready | built 2026-12-25 (`Files/`, `UI/AppDetailsSheet`, `UI/AlertsTools`); not tried with a phone yet |
 | Game mode (locked pointer) and game controllers | n/a | built 2026-12-25 with scrcpy's own input (`Scrcpy/ScrcpyInput`, `GameModeController`, `UI/GameModeViews`); not tried with a phone yet |
 | Call panel, volume and brightness sliders in PC Mode, mirror and camera choices that stay | ready | built 2026-12-26 (`CallToastController`, `PcModeLevelController`, `Scrcpy/SavedChoices`); not tried with a phone yet |
 | Search bar for every command (Ctrl+K; ⌘K on the Mac) | n/a | built 2026-12-25 (`Helpers/CommandSearch`, `CommandCenter`, `UI/CommandBarView`) |
 | Recent clips, in memory only | ready | built 2026-12-25 as a sheet from Home's Clipboard card in both apps (`Helpers/ClipHistory`, `RecentClips`; Linux `ui/recent_clips.rs`) |
 | Photos page (exists only in the switched-off Linux look) | ready | both apps show the phone's photos as a grid under Files › Photos; no page of its own |
-| Picture quality that follows the link, stream numbers | partly | stream numbers built 2026-12-25 (`StreamMeterController`). Quality that follows the link stays Linux only: scrcpy reports no lateness, and a new quality closes and reopens its window |
+| Picture quality that follows the link, stream numbers | n/a | stream numbers built 2026-12-25 (`StreamMeterController`); quality 2026-12-26 for the Mirror over Wi-Fi (`Scrcpy/LinkQuality`, `LinkQualityController`, `scripts/scrcpy-picture-delay.patch`). Off by default, as each step closes and reopens the window. Not tried with a phone yet |
 
 Checked by name in the source, not yet by using both apps side by side. Each row is confirmed when its turn comes.
 
