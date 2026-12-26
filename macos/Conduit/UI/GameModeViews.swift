@@ -84,7 +84,7 @@ struct MirrorPreferencesSection: View {
                         icon: "wifi", position: .middle, isOn: $link.isWanted)
                 }
                 if mouse.isAvailable {
-                    row("Mouse Instead of Touch", subtitle: "Dragging selects text, as with a mouse at the phone. Off: dragging scrolls, as a finger does",
+                    row("Mouse Instead of Touch", subtitle: "Dragging selects text, as with a mouse at the phone. Off, or with a rotation lock: dragging scrolls, as a finger does",
                         icon: "mouse", position: .middle, isOn: $mouse.isWantedInMirror)
                 }
                 row("Show Stream Numbers", subtitle: "Frame rate, bit rate and route of a running Mirror or PC Mode, on Mirror & Camera. The frame rate counts from the next start",

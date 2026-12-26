@@ -342,7 +342,7 @@ async fn supervise(
             shared.control.send(ControlMessage::StartApp(package.clone()));
         }
     }
-    let mouse = (options.true_mouse && options.has_picture() && !options.is_camera()).then(|| {
+    let mouse = (options.true_mouse && options.pictures_the_whole_display()).then(|| {
         let target = match options.source {
             VideoSource::NewDisplay(_) => Target::Virtual(display),
             VideoSource::MainDisplay { .. } | VideoSource::Camera(_) | VideoSource::Off => Target::PhoneScreen,

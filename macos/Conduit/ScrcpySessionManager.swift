@@ -548,7 +548,7 @@ final class ScrcpySessionManager {
         if key == .screen, overBridge, reportsPictureDelay, wantsPictureDelay() { env[ScrcpyNotice.pictureDelayVariable] = "1" }
         // Always, so that it can be switched on later. Game Mode has a mouse of its own.
         var mouse: (gate: String, serial: String)?
-        if sendsTrueMouse, key != .camera, key != .sound, !config.input.gameMode, let serial = config.serial,
+        if sendsTrueMouse, config.picturesTheWholeDisplay, !config.input.gameMode, let serial = config.serial,
            ScrcpyCommandBuilder.isValidSerial(serial) {
             let gate = TrueMouseHelper.newGate()
             mouse = (gate, serial)

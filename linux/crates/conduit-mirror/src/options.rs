@@ -272,6 +272,16 @@ impl SessionOptions {
         self.source != VideoSource::Off
     }
 
+    /// The picture is the display as it is, so a place in one is the same place in the other: what the mouse
+    /// helper depends on. A locked picture stays as it is when the phone's screen turns.
+    pub(crate) fn pictures_the_whole_display(&self) -> bool {
+        match &self.source {
+            VideoSource::MainDisplay { rotation } => *rotation == RotationLock::Unlocked,
+            VideoSource::NewDisplay(_) => true,
+            VideoSource::Camera(_) | VideoSource::Off => false,
+        }
+    }
+
     /// Parameters after the version and `scid`. Names and values are the ones `Options.java` parses; only
     /// what differs from the server's default is sent.
     pub(crate) fn server_params(&self, serial: &Serial) -> Result<Vec<String>, MirrorError> {
@@ -558,6 +568,8 @@ mod tests {
         };
         let s = SessionOptions::mirror(&o);
         assert!(s.screen_off);
+        assert!(!s.pictures_the_whole_display(), "a click would land elsewhere once the phone turns");
+        assert!(SessionOptions::mirror(&MirrorOptions::preset(Preset::Max)).pictures_the_whole_display());
         assert_eq!(
             s.server_params(&usb()).unwrap()[2..],
             [

@@ -54,6 +54,15 @@ struct ScrcpyInputTests {
         }
     }
 
+    /// With a locked picture a click would land elsewhere once the phone turns.
+    @Test func theMouseHelperNeedsTheDisplayAsItIs() {
+        func whole(_ mode: ScrcpyMode) -> Bool { ScrcpyConfig(mode: mode, windowTitle: "").picturesTheWholeDisplay }
+        #expect(whole(.screen(ScrcpyScreenOptions())))
+        #expect(!whole(.screen(ScrcpyScreenOptions(rotationLock: .initial))))
+        #expect(!whole(.screen(ScrcpyScreenOptions(rotationLock: .locked(degrees: 90)))))
+        #expect(!whole(.sound))
+    }
+
     /// Right-click as Back is for the pointer; a game gets every button.
     @Test func theRightClickBindingGivesWay() throws {
         let desktop = ScrcpyDesktopOptions(keyboard: .uhid, mouse: .sdk, mouseBind: "bhsn:++++", imePolicy: .local)

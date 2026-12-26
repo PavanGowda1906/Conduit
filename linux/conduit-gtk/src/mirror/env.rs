@@ -315,7 +315,7 @@ impl AppEnv {
         };
         if mode == StageMode::Screen && conduit_mirror::true_mouse::is_built_in() {
             let on = crate::embed::host::true_mouse(&st.extra, false);
-            out.push(switch(OptId::TrueMouse, "Mouse instead of touch", "Dragging selects text. From the next start", on));
+            out.push(switch(OptId::TrueMouse, "Mouse instead of touch", "Dragging selects text. From the next start, and not with a rotation lock", on));
         }
         out.push(switch(OptId::RecordMkv, "Record as MKV", "Playable even if Conduit is interrupted", rec.format == RecordFormat::Mkv));
         out.push(Opt { id: OptId::RecordFolder, title: "Recording folder", detail: dir, on: None });
