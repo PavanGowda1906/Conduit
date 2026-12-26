@@ -87,8 +87,9 @@ rpmbuild -ba --define "commit $commit" linux/packaging/fedora/conduit.spec
 sudo dnf install ~/rpmbuild/RPMS/*/conduit-0.1.0-*.rpm
 ```
 
-Fedora doesn't package scrcpy. Mirror and PC Mode don't need it: Conduit brings the one file they use. App Windows
-and the camera do.
+Fedora doesn't package scrcpy. Mirror, PC Mode and the camera inside the app don't need it: Conduit brings the one
+file they use. App Windows and a camera in a window of scrcpy's own do: use the AppImage, which has scrcpy built in, or
+install scrcpy 3.0 or newer yourself and set its path in Settings.
 
 The spec needs no network access, so it also builds in mock, or in COPR with networking off. `%check` validates
 the desktop entry and the AppStream metadata, and runs the Linux workspace tests. None of them needs a phone or a

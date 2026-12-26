@@ -17,7 +17,7 @@ Columns:
 
 | Feature | macOS | Linux implemented | Linux home | Unit-tested | Live-verified (TESTING.md) | Gap |
 |---|---|---|---|---|---|---|
-| Encrypted tunnel, USB-first, Wi-Fi failover | yes | yes (shared core) | `crates/conduit-transport`, `conduit-gtk/src/{client,session}.rs` | core tests | not yet (L-2) | |
+| Encrypted tunnel, USB-first, Wi-Fi failover | yes | yes (shared core) | `crates/conduit-transport`, `conduit-gtk/src/{client,session}.rs` | core tests | Galaxy J6 on Fedora, 2026-12-26 | |
 | Transport modes Auto / USB Only / Wi-Fi Only | yes | yes | `conduit-platform::settings`, `ui/settings.rs` | yes | not yet (L-2) | |
 | QR pairing (desktop listens, phone scans) | yes | yes | `ui/pairing.rs` (`qrcode` -> `gdk::MemoryTexture`) | | not yet (L-1.1) | |
 | Code pairing over `adb -s` forward | yes | yes, then the security code to compare | `ui/pairing.rs` | | not yet (L-1.2) | |
@@ -36,7 +36,7 @@ Columns:
 | Feature | macOS | Linux implemented | Linux home | Unit-tested | Live-verified | Gap |
 |---|---|---|---|---|---|---|
 | Live phone alerts | NSPanel toasts | yes: freedesktop notifications with Copy code, Reply (a small window where the server has no reply field), up to two of the app's actions, Open on Phone and Dismiss; in-app `adw::Toast` without a daemon | `toasts.rs`, `conduit-platform::notify` | yes (notify model) | not yet (L-3.1-3.5) | Wayland gives no free positioning, so the notification server is the surface (by design). GNOME draws three buttons at most |
-| Alerts list, reply, actions, dismiss, Copy code, search, muting an app, earlier alerts | yes | yes | `ui/alerts.rs`, `features/notifications.rs` | yes | not yet (L-3) | |
+| Alerts list, reply, actions, dismiss, Copy code, search, muting an app, earlier alerts | yes | yes | `ui/alerts.rs`, `features/notifications.rs` | yes | Galaxy J6 on Fedora, 2026-12-26: arrives, dismiss (rest of L-3 open) | |
 | Hide Sensitive Apps, also for the alerts already listed | yes | yes (redaction in the core) | `features/notifications/shelf.rs`, `ui/settings.rs` | yes | not yet (L-3.6) | |
 | Notification access missing: honest guidance | yes | yes (Restricted Settings text) | `ui/settings.rs`, `ui/alerts.rs` | | not yet (L-3.7) | |
 | Clipboard Auto-Sync both ways, echo guard | yes | yes: `wl-paste --watch` / `wl-copy` on Wayland, `xclip` poll on X11 | `features/clipboard.rs`, `conduit-platform::clipboard` | yes (echo guard, backend choice) | not yet (L-4) | |
@@ -46,7 +46,7 @@ Columns:
 | Recent Clips: what went over the clipboard in the last hour, in memory only | yes | yes (Home, command bar) | `features/clips.rs`, `ui/recent_clips.rs` | yes | not yet | |
 | Transfers: floating panel with rate, time left and Cancel, live entries in Activity, copy received files | yes | yes | `features/transfers/`, `ui/transfers/`, `ui/activity.rs` | yes (rates, placement, words) | not yet | The panel lives inside Conduit's window, because Wayland has no floating window that never takes the focus; while the window is not in front a notification shows the progress |
 | Files: browse, categories, tiles, thumbnails, search, several at once, folders both ways, Quick Look, Transfer History | yes | yes | `ui/files.rs`, `ui/files/`, `ui/phonefs/` | yes | not yet (L-5.1-5.3) | Quick Look shows pictures up to 16 MB and text up to 1 MB; for the rest it shows the facts and Open |
-| Files in the file manager | WebDAV + NetFS in Finder | yes: FUSE at `$XDG_RUNTIME_DIR/conduit/<device>` | `conduit-fuse`, `features/mount.rs` | yes (inode map, staging) | not yet (L-5.4-5.6) | |
+| Files in the file manager | WebDAV + NetFS in Finder | yes: FUSE at `$XDG_RUNTIME_DIR/conduit/<device>` | `conduit-fuse`, `features/mount.rs` | yes (inode map, staging) | Galaxy J6 on Fedora, 2026-12-26: 25 MB both ways | |
 | No FUSE: loopback WebDAV fallback | n/a | **no** | | | n/a (L-5.7) | The packages depend on fuse3; without it the app says how to install it |
 | All Files Access missing: honest guidance | yes | yes | `ui/settings.rs` (phone permissions) | | not yet (L-5.8) | |
 | Apps catalog with cached icons, search | yes | yes (`$XDG_CACHE_HOME/conduit/AppIcons/<device>/`) | `ui/apps.rs` | yes (cache naming) | not yet (L-6) | |
@@ -62,23 +62,23 @@ Columns:
 
 | Feature | macOS | Linux implemented | Linux home | Unit-tested | Live-verified | Gap |
 |---|---|---|---|---|---|---|
-| Mirror with presets, bit rate, FPS, Stay Awake, Turn Screen Off | yes | yes | `conduit-scrcpy::{config,command,session}`, `ui/mirror.rs` | yes (argv per preset) | not yet (L-7) | |
+| Mirror with presets, bit rate, FPS, Stay Awake, Turn Screen Off | yes | yes | `conduit-scrcpy::{config,command,session}`, `ui/mirror.rs` | yes (argv per preset) | Galaxy J6 on Fedora, 2026-12-26: USB, screenshot, recording, dark screen | |
 | Mirror options: largest size, Auto FPS, rotation lock, Flex Display, Always on Top, Borderless | yes | yes; Always on Top on Hyprland and X11 | `scrcpy_ui/mirror_prefs.rs`, `mirror/window_rows.rs` | yes | not yet | Other Wayland desktops let no app stay on top: the row says so |
 | The phone's panel dark while mirroring, and lit again at every end (also after a crash or a lost phone) | yes | yes | `conduit-scrcpy::{panel,screen_power}`, `mirror/panel.rs` | yes | not yet | |
 | A phone whose video chip fails gets Android's own encoder, remembered for a month | yes | yes, inside the app and in scrcpy's own windows (App Windows, camera, PC Mode) | `conduit-scrcpy::{encoder,session}`, `conduit-mirror::encoder`, `embed/host.rs` | yes (with a stand-in for scrcpy) | not yet | A recording in a scrcpy window does not begin again: open the Mirror once first |
 | Double-tap at home darkens only the panel (vivo) | yes | yes, in Conduit's own full view | `mirror/double_tap.rs`, `embed/double_click.rs`, `conduit-scrcpy::double_tap` | yes | not yet | A window of the distribution's scrcpy keeps the phone's own gesture |
 | Camera shape (aspect ratio) | yes | yes, also inside the app | `scrcpy_ui/camera_aspect.rs`, `mirror/shaped_camera.rs` | yes | not yet | With a shape chosen, scrcpy's server sends the picture instead of the phone app |
-| Runtime rotation | patched bundled scrcpy | yes: Conduit's own mirror follows the phone's new size | `conduit-mirror::{queue,media}`, `embed/` | the input side | not yet (L-7.4) | Windows opened with the distribution's scrcpy only turn as that version does |
-| Stop: SIGINT -> TERM -> KILL, no orphans | yes | yes | `conduit-scrcpy::session` | yes | not yet (L-7.5) | |
-| App Windows (`--new-display`, `Conduit · <App>`) | yes | yes | `features/app_windows.rs`, `scrcpy_ui` | yes (argv) | not yet (L-8) | |
-| Camera preview, back / front | yes | yes | `scrcpy_ui/camera.rs`, `mirror/{page,physical}.rs` | yes | not yet (L-9.1) | The picture inside the app turns with the phone; a window of the distribution's scrcpy does not |
+| Runtime rotation | patched bundled scrcpy | yes: Conduit's own mirror follows the phone's new size | `conduit-mirror::{queue,media}`, `embed/` | the input side | Galaxy J6 on Fedora, 2026-12-26 | Windows opened with the distribution's scrcpy only turn as that version does |
+| Stop: SIGINT -> TERM -> KILL, no orphans | yes | yes | `conduit-scrcpy::session` | yes | Galaxy J6 on Fedora, 2026-12-26 | |
+| App Windows (`--new-display`, `Conduit · <App>`) | yes | yes | `features/app_windows.rs`, `scrcpy_ui` | yes (argv) | not yet (L-8): Fedora has no scrcpy | |
+| Camera preview, back / front | yes | yes | `scrcpy_ui/camera.rs`, `mirror/{page,physical}.rs` | yes | not yet (L-9.1): the J6's driver gives no picture (HANDOFF 10.7m) | The picture inside the app turns with the phone; a window of the distribution's scrcpy does not |
 | Phone as webcam (`--v4l2-sink`, v4l2loopback) | n/a | yes (Linux only) | `conduit-scrcpy::camera`, `scrcpy_ui/camera.rs` | yes (device discovery) | not yet (L-9.2) | |
 | Camera recording MP4 / MKV, mic or muted, file check | yes | yes (`$XDG_VIDEOS_DIR/Conduit`) | `scrcpy_ui/{camera,recording}.rs`, `mirror/shaped_camera.rs` | yes (file naming, box check, the two clocks of camera and microphone) | not yet (L-9.3, 9.4) | The microphone needs adb (USB or Wireless scrcpy) and Android 12: the camera then runs through scrcpy's server for the recording. Without that the card says "Muted" and why |
 | Recording status "Stop Camera Recording · MM:SS · MB"; the screen recording from the tray, a shortcut and the search | menu bar | yes, in the tray menu and on the camera page | `tray.rs`, `scrcpy_ui/camera.rs`, `mirror/controller.rs` | yes | not yet (L-9.5) | |
 | Wireless scrcpy over the ADB bridge (arms itself on the cable and after a phone restart, verify `ro.serialno`, disarm, idle auto-disarm) | yes | yes (port 5555, shared with Shizuku) | `conduit-scrcpy::wireless`, `scrcpy_ui/wireless.rs` | yes (rules, port plan) | not yet (L-10) | |
 | Wireless H.264 fallback viewer | VideoToolbox | yes (`wireless-video` feature, on by default; needs a GStreamer H.264 decoder) | `conduit-gtk/src/wireless_video/` | yes (Annex B, geometry, policy) | not yet | Not in TESTING.md yet |
 | PC Mode: freeform guard journal, crash recovery, Restore Now | yes | yes | `conduit-scrcpy::{guard,pcmode}`, `scrcpy_ui/pcmode.rs` | yes (journal, planner) | not yet (L-11.1, 11.6, 11.7) | |
-| PC Mode tiling (50/50, 60/40, Master+Stack, 2x2, Monocle, Auto-Tile) | yes | yes | `conduit-scrcpy::tile`, `scrcpy_ui/pcmode.rs` | yes (tile math) | not yet (L-11.2) | |
+| PC Mode tiling (50/50, 60/40, Master+Stack, 2x2, Monocle, Auto-Tile) | yes | yes | `conduit-scrcpy::tile`, `scrcpy_ui/pcmode.rs` | yes (tile math) | Galaxy J6 on Fedora, 2026-12-26: Master+Stack, 2x2 | |
 | PC Mode taskbar, window controls, Quick Settings (toggles, now playing, Clipboard Sync, Mount, Auto-Tile, QR Scanner, Alerts) | docked 48 pt taskbar | yes, in Conduit's own PC Mode window; beside a scrcpy window as a separate small window `Conduit · PC Mode Taskbar` | `pcmode/`, `scrcpy_ui/taskbar.rs`, `conduit-scrcpy::{quick,system}` | yes (toggle parser) | not yet (L-11.3, 11.4) | Wayland has no client positioning: pin it with a compositor rule |
 | Keep Phone Screen Off (`cmd display power-off 0` / `power-reset 0`) | yes | yes | `conduit-scrcpy::quick`, `ui/pcmode.rs` | yes | not yet (L-11.5) | |
 | Cross-mode coexistence | yes (CP4-5) | yes (one session per `SessionKey`) | `conduit-scrcpy::session` | | not yet (L-11.8) | |

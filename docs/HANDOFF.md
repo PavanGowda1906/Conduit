@@ -1400,6 +1400,18 @@ One client is still one phone: the **phone in use**. The others stay paired and 
   Remembered per phone for 30 days, and forgotten only when that encoder is missing or fails itself. Mac:
   `Helpers/SoftwareEncoder.swift`, `ScrcpySessionManager`. Linux: `conduit-mirror/src/encoder.rs`,
   `EndReason::EncoderFailed`, `embed/session.rs`.
+- **The camera on that J6 doesn't work with Conduit** (2026-12-26): its driver fails on a stream meant for a video encoder
+  (`RECORDING_STREAM_BUF ... abnormal value [size=0]`) and never hands out a picture, and scrcpy's camera needs Android 12.
+  Tried without success: Android's own encoder, and a preview stream beside the recorded one. Not tried: drawing the
+  preview into the encoder with OpenGL. The page stays on "Starting" until it is cancelled; a time limit was written but not
+  kept, as it would run on every phone and no healthy one was there to prove it on.
+- **PC Mode before Android 13** (J6, Android 11, live on Linux): the companion may not open other apps on scrcpy's display
+  ("Permission Denial"). Then the computer starts them itself with `--windowingMode 5` and sets their place with
+  `task resize`. An app that is already open on the phone comes over full screen and can't become a window: it is left as
+  it is, and a note says so. ArrowOS' Clock leaves the window when its size changes: it asks for a permission again, and
+  Android 11 shows that question on the phone's own screen only.
+- **No Opus encoder** (J6: only AAC and FLAC): scrcpy's server ends with "Failed to initialize audio/opus", which ended every
+  mirror over Wi-Fi. Both apps notice it and go on with uncompressed sound (AAC in the Mac's recordings).
 - **Developer options by themselves**: PC Mode also sets `force_resizable_activities` for its duration and puts it back
   with the other two. Phones older than Android 12 do not know `set-ignore-orientation-request`; that is no error.
 - **Android 11**: `Ranking.isConversation` (Android 12) crashed the companion on every start. Lint `NewApi` is fatal in
@@ -1478,7 +1490,8 @@ The user's Mac app is the model for both apps: layout, order, text and the Pixel
 ### 10.7o The same features on both (2026-12-25)
 
 What each app had alone is now in the other; `docs/linux/STATUS.md` lists the Linux side feature by feature, with what
-was never tried on a real phone. **Nothing in this part ran against a phone** except finding a phone by mDNS.
+was never tried on a real phone. When it was written nothing in this part had run against a phone; what has since is in
+15.3 (Linux).
 
 New on the Mac:
 
@@ -1781,9 +1794,11 @@ CI: `.github/workflows/linux.yml` (Ubuntu 24.04 and an Arch container; `test-lin
 Everything the Mac app has is built on Linux too, except what `docs/linux/STATUS.md` lists as a gap; that file has
 one row per feature and is the one to keep current. What matters most (2026-12-26):
 
-- **Nearly nothing was tried with a real phone on Linux.** Seen live on Fedora: finding a phone on the network, and
-  the pages themselves. Pairing, transfers, mirroring, PC Mode, sound and the shortcuts through the desktop's portal
-  are tested without a phone only. Checks to run: TESTING.md section 3.
+- **One real phone so far on Linux** (Galaxy J6, Android 11, with Fedora 44 and KDE in a virtual machine, 2026-12-26).
+  Works: pairing, Wi-Fi and USB with the change between them, the files folder both ways, the clipboard, alerts with
+  Dismiss, a link to the phone, the mirror with its buttons, screenshot, recording, rotation and the dark phone screen,
+  PC Mode with windows and tiling. Not tried with a phone: App Windows (Fedora has no scrcpy), the camera of a phone
+  where it works, the webcam, calls, Bluetooth, GNOME, real graphics hardware. Checks to run: TESTING.md section 3.
 - **Without FUSE there is no phone in the file manager:** the app says how to install `fuse3`. A WebDAV fallback was
   planned and never built.
 - **Packages:** Arch, Fedora, Debian/Ubuntu and an AppImage are built by `release.yml`, installed and started there

@@ -174,7 +174,7 @@ pub fn pick_target(usb: Option<Serial>, bridge: Option<Serial>) -> Option<Serial
 }
 
 const NO_SCRCPY: &str =
-    "scrcpy is not installed. Arch: pacman -S scrcpy; Fedora: see Conduit's Linux README; Ubuntu: apt install scrcpy.";
+    "This needs scrcpy 3 or newer. Arch: pacman -S scrcpy. Fedora and Ubuntu 24.04: Conduit's AppImage brings it.";
 
 pub struct Scrcpy {
     pub ctx: Ctx,

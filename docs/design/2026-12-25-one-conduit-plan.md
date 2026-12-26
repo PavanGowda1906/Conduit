@@ -90,7 +90,7 @@ Checked by name in the source, not yet by using both apps side by side. Each row
    of Android 11 is understood. Mirroring, its sound and PC Mode tried on the Samsung from the Mac. Open: the
    POCO, and the Linux app with any of them.
 5. **Look setting on the Mac:** built.
-6. **Flow and look setting on Linux:** built, every page after the Mac's. Next: a real phone on the Linux app.
+6. **Flow and look setting on Linux:** built, every page after the Mac's. Tried with a Galaxy J6 on 2026-12-26 (HANDOFF 15.3).
 7. **The two tables**, one feature at a time, test first, on both apps before the next one starts.
 
 After each step: all test suites, the Mac build, the Linux tests online, and a check on a real phone.
