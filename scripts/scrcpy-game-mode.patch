@@ -159,7 +159,7 @@ Applies last: it uses the controller of scrcpy-screen-power.patch.
  }
  
  static inline bool
-@@ -59,12 +60,20 @@
+@@ -59,12 +60,19 @@
              if (!sc_mouse_capture_is_active(mc)) {
                  // The mouse will be captured on SDL_EVENT_MOUSE_BUTTON_UP, so
                  // consume the event
@@ -175,12 +175,19 @@ Applies last: it uses the controller of scrcpy-screen-power.patch.
 +                // Conduit: not for a button that was down when the pointer was
 +                // freed
 +                if (mc->pressed_while_free) {
-+                    mc->pressed_while_free = false;
 +                    sc_mouse_capture_set_active(mc, true);
 +                }
                  return true;
              }
              break;
+@@ -81,6 +89,7 @@
+ 
+ void
+ sc_mouse_capture_set_active(struct sc_mouse_capture *mc, bool capture) {
++    mc->pressed_while_free = false;
+     bool ok = SDL_SetWindowRelativeMouseMode(mc->window, capture);
+     if (!ok) {
+         LOGE("Could not set relative mouse mode to %s: %s",
 --- a/app/src/mouse_capture.h
 +++ b/app/src/mouse_capture.h
 @@ -14,6 +14,8 @@
@@ -225,10 +232,13 @@ Applies last: it uses the controller of scrcpy-screen-power.patch.
  }
  
  // Set once the controller runs; the event loop sends display power through it.
-@@ -213,6 +223,83 @@
-     }
- }
- 
+@@ -210,7 +220,83 @@
+     msg.set_display_power.on = event->user.code != 0;
+     if (!sc_controller_push_msg(sc_power_controller, &msg)) {
+         LOGW("Could not request display power");
++    }
++}
++
 +// Conduit: Game Mode while scrcpy runs. A window with a display of its own
 +// can't be started again without closing the apps on it, so its mouse is
 +// replaced instead: by one that acts as if plugged into the phone (UHID), with
@@ -282,7 +292,6 @@ Applies last: it uses the controller of scrcpy-screen-power.patch.
 +            im->sdl_shortcut_mods = key;
 +            mc->sdl_mouse_capture_keys = key;
 +            mc->mouse_capture_key_pressed = SDLK_UNKNOWN;
-+            mc->pressed_while_free = false;
 +            sc_mouse_capture_set_active(mc, true);
 +        }
 +    } else if (!on && is_on) {
@@ -302,14 +311,12 @@ Applies last: it uses the controller of scrcpy-screen-power.patch.
 +        if (!sc_controller_push_msg(sc_power_controller, &msg)) {
 +            LOGW("Could not remove the mouse");
 +        }
-+    }
+     }
 +    sc_game_mode_report();
-+}
-+
+ }
+ 
  static int
- sc_rotation_run(void *userdata) {
-     (void) userdata;
-@@ -230,10 +317,13 @@
+@@ -230,10 +316,13 @@
                  return 0;
              }
              bool power = buf[i] == 'O' || buf[i] == 'o';
@@ -325,7 +332,7 @@ Applies last: it uses the controller of scrcpy-screen-power.patch.
                                    : (buf[i] == 'L' ? -1 : 1),
                  }
              };
-@@ -320,6 +410,11 @@
+@@ -320,6 +409,11 @@
              case SC_EVENT_SCREEN_POWER:
                  sc_screen_power_apply(&event);
                  break;
