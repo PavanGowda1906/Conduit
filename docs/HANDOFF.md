@@ -1689,8 +1689,8 @@ subcommands or aborted pre-checks).
 
 ## 15. Linux port
 
-Added 2026-12-19, branch `linux/arch-port` (uncommitted at the time of writing). Sections 1-14 describe the macOS
-app and are unchanged; this section summarises the Linux host. Details live in `docs/linux/`:
+Added 2026-12-19, in one project with the Mac app since 2026-12-25. Sections 1-14 describe the macOS app; this
+section summarises the Linux host. Details live in `docs/linux/`:
 [`PLAN.md`](linux/PLAN.md) (architecture, phases, dependencies), [`DESIGN.md`](linux/DESIGN.md) (design system),
 [`TESTING.md`](linux/TESTING.md) (gates, live checks `L-1`..`L-12`, VM steps, perf probe notes) and
 [`STATUS.md`](linux/STATUS.md) (feature parity matrix: implemented / live-verified / gap). User-facing install and
@@ -1706,19 +1706,19 @@ same 2 s cache as WebDAV and the Swift bindings do not change.
 
 | Crate / path | Role (macOS counterpart) |
 |---|---|
-| `linux/crates/conduit-adb` | adb discovery (`$CONDUIT_ADB`, PATH, SDK dirs), safe serial selection, argv runner with timeouts and guards (no serial-less device command, nothing naming 5555, `tcpip` only in 49152-65535) (`AdbTarget`, `AdbRunner`, `AdbDeviceList`) |
+| `linux/crates/conduit-adb` | adb discovery (`$CONDUIT_ADB`, PATH, SDK dirs), safe serial selection, argv runner with timeouts and guards (no serial-less device command, `tcpip` only for the shared port 5555, nothing else names that port) (`AdbTarget`, `AdbRunner`, `AdbDeviceList`) |
 | `linux/crates/conduit-scrcpy` | scrcpy presets and argv, session manager (SIGINT -> TERM -> KILL), vetted `PhoneShellCommand` builders, PC Mode (guard journal, planner, task parser, tile engine), quick actions, Wireless scrcpy helpers, camera / v4l2loopback (`Scrcpy/*`, `ScrcpySessionManager`, `FreeformSettingsGuard`, ...) |
 | `linux/crates/conduit-platform` | XDG paths, JSON settings (0600), secrets (Secret Service over D-Bus or a 0600 file; same `CNDT` payload), freedesktop notifications, clipboard (wl-clipboard / xclip), mDNS discovery (`mdns-sd`), capability probe |
 | `linux/crates/conduit-fuse` | phone storage as a FUSE mount (`fuser`, `fusermount3`) at `$XDG_RUNTIME_DIR/conduit/<device>`; writes staged and uploaded on close (`MountManager` + WebDAV) |
-| `linux/crates/conduit-e2e` | phone-free end-to-end tests: an in-process mock companion speaking the real v3 protocol (being added at the time of writing) |
+| `linux/crates/conduit-e2e` | phone-free end-to-end tests: an in-process mock companion speaking the real v3 protocol |
 | `linux/conduit-gtk` | the `conduit` binary, GTK4 + libadwaita (feature level `v1_5`, Ubuntu 24.04): `app`, `client` (tokio runtime hub, listener events into the GLib loop), `session`, `state`, `toasts`, `tray` (`ksni` StatusNotifierItem), `features/` (notifications, clipboard, handoff, mount, app windows), `scrcpy_ui/` (Mirror, Camera, Wireless scrcpy, PC Mode + taskbar), `wireless_video/` (H.264 fallback, cargo feature `wireless-video`, GStreamer), `shortcuts/` (GlobalShortcuts portal), `theme/`, `design/`, `ui/` |
 | `linux/packaging` | `io.conduit.Conduit.desktop`, autostart entry, AppStream metadata, hicolor icons (`icons/generate-icons.sh`), `arch/PKGBUILD` (`conduit-git`), `fedora/conduit.spec`, `debian/` |
 | `linux/scripts` | `run-linux.sh`, `test-linux.sh`, `design-shots.sh`, `probes/phone-serial.sh`, `probes/perf-linux.sh` |
 
 Linux-specific decisions: live alerts use the notification server (Wayland gives clients no free positioning)
 with an in-app toast fallback; background mode (`--hidden`) exists only when a tray host is running, otherwise the
-window quits on close; the phone camera can feed v4l2loopback (`--v4l2-sink`); distro scrcpy is used, without the
-runtime-rotation patch. The safe phone selector returns `None` rather than an empty argument list, so the macOS
+window quits on close; the phone camera can feed v4l2loopback (`--v4l2-sink`); the app shows the phone itself (`conduit-mirror`, `embed/`),
+and the windows it leaves to scrcpy use the distribution's, without Conduit's patches. The safe phone selector returns `None` rather than an empty argument list, so the macOS
 `AdbTarget.selector == []` gap (rule 2) cannot occur on Linux.
 
 ### 15.2 Commands (each verified to exist on 2026-12-19)
@@ -1737,39 +1737,27 @@ bash linux/packaging/icons/generate-icons.sh [--check]
 ```
 
 CI: `.github/workflows/linux.yml` (Ubuntu 24.04 and an Arch container; `test-linux.sh --locked`, plus
-`makepkg --printsrcinfo` on Arch). Tests only; no Linux release artifacts.
+`makepkg --printsrcinfo` on Arch), tests only. `release.yml` builds and tries the packages.
 
-### 15.3 Status by phase (PLAN.md section 3)
+### 15.3 Status and known gaps
 
-| Phase | Status on 2026-12-19 |
-|---|---|
-| L0 Scaffold | Done: workspace, crates, plan, gitignore |
-| L1 Connect | Implemented: adb crate, secrets, settings, GTK shell, client hub, Home, QR and code pairing, Settings, tray. Not yet live-verified on the V2437 (TESTING.md L-1, L-2) |
-| L2 Everyday | Implemented: Alerts with reply / actions / Copy code, clipboard Auto-Sync, screenshot and share handoff, Files + FUSE mount, Apps catalog + Open on phone. Not yet live-verified (L-3..L-6). Missing: WebDAV fallback without FUSE, App Info / Uninstall / Install APK, call-awareness UI |
-| L3 scrcpy | Implemented: Mirror, App Windows, Camera + webcam sink + recording, Wireless scrcpy over the ADB bridge, PC Mode with guard journal, tiling and taskbar window. Not yet live-verified (L-7..L-11) |
-| L4 Polish | Partial: GlobalShortcuts portal client, theme (Monet presets, terminal themes, phone palette follow and push), H.264 fallback behind a cargo feature, XDG autostart. Mirror / PC Mode shortcut actions not wired to features; no Release perf baseline recorded |
-| L5 Distros | Drafts: Fedora spec and Debian packaging exist; CI runs Ubuntu 24.04 and Arch tests. No COPR/PPA, Flatpak not started |
+Everything the Mac app has is built on Linux too, except what `docs/linux/STATUS.md` lists as a gap; that file has
+one row per feature and is the one to keep current. What matters most (2026-12-26):
 
-Unit tests on 2026-12-19 (phone-free): `conduit-adb` 29, `conduit-fuse` 25, `conduit-platform` 44,
-`conduit-scrcpy` 58 passing; `phone-serial.sh --self-test` 21/21; `test-linux.sh --lint-only` passes. The
-`conduit-gtk` crate did not compile at that moment because other workflows were mid-edit; re-run before quoting
-its count.
+- **Nearly nothing was tried with a real phone on Linux.** Seen live on Fedora: finding a phone on the network, and
+  the pages themselves. Pairing, transfers, mirroring, PC Mode, sound and the shortcuts through the desktop's portal
+  are tested without a phone only. Checks to run: TESTING.md section 3.
+- **Without FUSE there is no phone in the file manager:** the app says how to install `fuse3`. A WebDAV fallback was
+  planned and never built.
+- **Packages:** Arch, Fedora, Debian/Ubuntu and an AppImage are built by `release.yml`, installed and started there
+  (x86-64). They are not signed and in no repository. Flatpak is likely unsuitable (adb needs `--device=all`).
+- **A window of the distribution's scrcpy** lacks what Conduit's own full view and the Mac's client can do
+  (double-tap, rotation of the camera, Game Mode).
 
-### 15.4 Known gaps (details and per-feature rows in `docs/linux/STATUS.md`)
+### 15.4 Measurements
 
-- **No live verification recorded yet.** No `L-` entries exist in `scripts/probes/results/V2437-OriginOS6.md`;
-  run TESTING.md section 3 and record outcomes there.
-- **WebDAV fallback without FUSE is documented but not implemented**: `linux/README.md` and TESTING.md 5.7
-  promise a loopback `webdav://` address; the app only reports "install fuse3".
-- **Startup perf probe**: the app does not print the `conduit-trace: first-window` line for
-  `CONDUIT_TRACE_STARTUP=1`, so `perf-linux.sh startup` reports `n/a`. No `docs/perf/linux-*.md` exists yet.
-- Not ported: App Info / Uninstall / Install APK, camera Auto orientation, call-awareness UI (state is kept but not
-  shown), dynamic theme from wallpaper or Now Playing, a recording entry in the tray menu.
-- Mirror rotation: TESTING.md 7.4 expects a restart upright with distro scrcpy; no restart-on-rotation code was
-  found, so treat it as unverified.
-- Global shortcuts: the portal client and editor exist, but no feature registers Mirror Mode / PC Mode action
-  handlers yet.
-- Fedora / Debian packages are unbuilt drafts; Flatpak is likely unsuitable (adb needs `--device=all`).
+`docs/perf/linux-baseline-2026-12-19.md` is from before the pages were rewritten. The app now prints the
+`conduit-trace: first-window` line for `CONDUIT_TRACE_STARTUP=1`; no newer numbers are recorded.
 
 ### 15.5 Android companion with a Linux desktop (2026-12-20)
 

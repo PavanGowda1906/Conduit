@@ -1,6 +1,6 @@
 # Conduit for Linux: feature parity status
 
-Snapshot: 2026-12-25. Derived from reading the code in `linux/` and the
+Snapshot: 2026-12-26. Derived from reading the code in `linux/` and the
 live-check list in [`TESTING.md`](TESTING.md). The macOS column is the feature inventory in `docs/HANDOFF.md`
 section 5. Plan: [`PLAN.md`](PLAN.md). Design system: [`DESIGN.md`](DESIGN.md).
 
@@ -105,7 +105,7 @@ Columns:
 
 | Item | Status | Gap |
 |---|---|---|
-| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-26 on Fedora 44 (ARM): 1603 pass (`conduit-gtk` 1048, `conduit-scrcpy` 228, `conduit-platform` 144, `conduit-mirror` 106, `conduit-adb` 40, `conduit-fuse` 25, `conduit-e2e` 12) | 39 need a display or a phone and are ignored |
+| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-26 on Fedora 44 (ARM): 1610 pass (`conduit-gtk` 1050, `conduit-scrcpy` 233, `conduit-platform` 144, `conduit-mirror` 106, `conduit-adb` 40, `conduit-fuse` 25, `conduit-e2e` 12) | 39 need a display or a phone and are ignored |
 | Phone-free end-to-end harness (`linux/crates/conduit-e2e`, mock v3 companion) | 3 pass | |
 | Packaging lint (`test-linux.sh --lint-only`) | passes (desktop files, AppStream, icons, `bash -n`; shellcheck skipped when not installed) | |
 | `phone-serial.sh --self-test` | 21/21 pass, no device | |
@@ -113,4 +113,4 @@ Columns:
 | Fedora spec, Debian packaging, AppImage | built, installed and started by `release.yml` (x86-64) | No COPR / PPA; not signed |
 | Flatpak | not started | PLAN.md: likely unsuitable (adb needs `--device=all`) |
 | CI (`.github/workflows/linux.yml`) | Ubuntu 24.04 + Arch container: `test-linux.sh --locked`, `makepkg --printsrcinfo` | Tests only; the packages come from `release.yml` |
-| Release perf baselines (`perf-linux.sh`) | sizes and idle measurable | Startup reports `n/a`: the app does not print the `conduit-trace: first-window` line for `CONDUIT_TRACE_STARTUP=1` yet. No `docs/perf/linux-*.md` recorded |
+| Release perf baselines (`perf-linux.sh`) | sizes, idle and startup measurable | The recorded numbers (`docs/perf/linux-baseline-2026-12-19.md`) are from before the pages were rewritten |

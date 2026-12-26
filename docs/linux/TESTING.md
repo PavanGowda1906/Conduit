@@ -57,7 +57,7 @@ Linux prerequisites per feature (the app must report each missing one honestly, 
 |---|---|
 | Alerts | a notification daemon (`swaync`, `mako`, GNOME Shell, Plasma); in-app toasts otherwise |
 | Clipboard | `wl-clipboard` on Wayland, `xclip` on X11 |
-| Files mount | `fuse3` and `/dev/fuse`; otherwise the loopback WebDAV URL |
+| Files mount | `fuse3` and `/dev/fuse` |
 | Mirror, App Windows, Camera, PC Mode | `scrcpy` (Arch 5.x) |
 | Phone as webcam | `v4l2loopback` module loaded (`sudo modprobe v4l2loopback exclusive_caps=1 card_label="Conduit Camera"`) |
 | Tray | a StatusNotifierItem host (KDE, waybar `tray`, GNOME + AppIndicator); the app stays a window otherwise |
@@ -122,7 +122,7 @@ desktop session (`$XDG_SESSION_TYPE` / `$XDG_CURRENT_DESKTOP`).
 | 5.4 | Mount (FUSE) and open in Nautilus/Dolphin; read a file, write a new file, rename, delete it | All work; mount at `$XDG_RUNTIME_DIR/conduit/<device>`. |
 | 5.5 | Try to delete/rename `/sdcard` or `/storage` through the mount | Refused (hard block). |
 | 5.6 | Unplug with no Wi-Fi | Mount goes away cleanly within a few seconds; no hung file manager. |
-| 5.7 | No `/dev/fuse` | Honest message; WebDAV URL offered instead. |
+| 5.7 | No `/dev/fuse` | The app says what is missing and how to install it. |
 | 5.8 | All Files Access revoked | Reported honestly with Restricted Settings guidance. |
 
 ### L-6 Apps

@@ -115,7 +115,7 @@ initialisation (~65 ms under gdb) and, by far the largest, GPU renderer bring-up
 
 ## Missing hook
 
-`CONDUIT_TRACE_STARTUP` is not implemented. The one line the probe needs, in `Controller::window()` in
+(Built since: `linux/conduit-gtk/src/app.rs`.) `CONDUIT_TRACE_STARTUP` is not implemented. The one line the probe needs, in `Controller::window()` in
 `linux/conduit-gtk/src/app.rs` right after `let w = ui::window::build(&self.ctx);` (or at the end of
 `ui::window::build`):
 
