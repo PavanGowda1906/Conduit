@@ -282,6 +282,8 @@ final class ScrcpySessionManager {
     /// up to 1.4 s later: two that start together fail 3 times in 6. Ours has a file for each.
     private var sweeping: Task<Void, Never>?
     private lazy var spacing = LaunchSpacing(gap: scrcpyExecutable?.hasServerFilePerSession == true ? 0 : 2)
+    /// The bridge runs over network cables on both ends (see `ScrcpyRouteTuning.Route.cable`).
+    var bridgeIsWired: () -> Bool = { false }
     /// The phone's sound has, or is about to get, a stream of its own: windows then open without it.
     var soundHasItsOwnStream: () -> Bool = { false }
     /// Called once per launch when scrcpy reports its virtual display (`--new-display` sessions).
@@ -489,6 +491,13 @@ final class ScrcpySessionManager {
         return true
     }
 
+    /// How a stream started now would reach the phone.
+    var routeNow: ScrcpyRouteTuning.Route { route(for: AdbTarget.shared.streamingSerial) }
+
+    private func route(for serial: String?) -> ScrcpyRouteTuning.Route {
+        ScrcpyRouteTuning.route(forSerial: serial, isBridgeSerial: WirelessScrcpy.isBridgeSerial, wired: bridgeIsWired())
+    }
+
     /// Launches `config` under `key`. Throws `LaunchError.alreadyRunning` when that key already
     /// runs or is starting (stop it first): a silent no-op left callers waiting forever (R-36).
     /// `onDisplay` runs on the main actor when scrcpy reports its virtual display.
@@ -502,7 +511,7 @@ final class ScrcpySessionManager {
         // Over the encrypted bridge: jitter buffer, HID keyboard and a bit rate cap on every stream
         // (ScrcpyRouteTuning, A3). USB is left exactly as configured.
         config = ScrcpyRouteTuning.apply(
-            config, route: ScrcpyRouteTuning.route(forSerial: config.serial, isBridgeSerial: WirelessScrcpy.isBridgeSerial))
+            config, route: route(for: config.serial))
         if config.videoEncoder == nil, key != .sound, let phone = SessionSecretStore.roster.inUse?.peerId {
             config.videoEncoder = Self.encoderMemory.name(for: phone, at: Date())
         }

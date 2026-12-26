@@ -451,10 +451,14 @@ public struct ScrcpyWifiTuning: Equatable, Sendable {
 /// - Encrypted Wi-Fi bridge, every stream (Mirror, PC Mode, Camera, App Windows): at most
 ///   8 Mbit/s (Mirror: 16) and at least a 50 ms video buffer, plus the HID keyboard.
 /// - Mirror: untouched Balanced takes the gentler Wi-Fi preset; a picture the user chose keeps its size.
+/// - The same bridge over network cables on both ends: the buffers stay, Balanced and PC Mode run as on
+///   USB. At most 16 Mbit/s there too: while the phone switches apps, 24 costs the sound three times the
+///   gaps 6 to 16 do (V2437, 100 Mbit adapter, 2026-12-26), and those come from the phone.
 public enum ScrcpyRouteTuning {
     public enum Route: Equatable, Sendable {
         case usb
         case bridge
+        case cable
     }
 
     /// Bit rate cap on the encrypted Wi-Fi bridge.
@@ -467,13 +471,29 @@ public enum ScrcpyRouteTuning {
     /// bursts, and 80 ms ran dry. 200 ms leaves a little less silence, but trails the picture more.
     public static let bridgeAudioBufferMs = 150
 
-    public static func route(forSerial serial: String?, isBridgeSerial: (String) -> Bool) -> Route {
+    /// - Parameter wired: this Mac and the phone both reach the router over a cable.
+    public static func route(forSerial serial: String?, isBridgeSerial: (String) -> Bool, wired: Bool = false) -> Route {
         guard let serial, isBridgeSerial(serial) else { return .usb }
-        return .bridge
+        return wired ? .cable : .bridge
+    }
+
+    /// The bit rate a Mirror with these options really gets, in bit/s.
+    public static func mirrorBitRate(_ options: ScrcpyScreenOptions, route: Route) -> Int? {
+        guard case .screen(let o) = apply(ScrcpyConfig(mode: .screen(options)), route: route).mode else { return nil }
+        return o.bitRate
+    }
+
+    /// Said below the slider when the Mirror gets less than it shows.
+    public static func bitRateNote(_ options: ScrcpyScreenOptions, route: Route) -> String? {
+        guard let chosen = options.bitRate, let real = mirrorBitRate(options, route: route), real < chosen else { return nil }
+        let mbps = "\(real / 1_000_000) Mbps"
+        return options.isUntouchedBalanced
+            ? "Runs at \(mbps) over Wi-Fi, with a smaller picture. Pick another value to use exactly that"
+            : "Runs at \(mbps) without USB: more makes the phone's sound stutter"
     }
 
     public static func apply(_ config: ScrcpyConfig, route: Route) -> ScrcpyConfig {
-        guard route == .bridge else { return config }
+        guard route != .usb else { return config }
         var c = config
         var tuning = c.wifiTuning ?? .bridge
         tuning.videoBufferMs = max(tuning.videoBufferMs ?? 0, bridgeMinVideoBufferMs)
@@ -481,12 +501,12 @@ public enum ScrcpyRouteTuning {
         c.wifiTuning = tuning
         switch c.mode {
         case .screen(var o):
-            if o.isUntouchedBalanced { o = o.applying(.wifi) }
+            if route == .bridge, o.isUntouchedBalanced { o = o.applying(.wifi) }
             o.bitRate = min(o.bitRate ?? mirrorBridgeMaxBitRate, mirrorBridgeMaxBitRate)
             c.mode = .screen(o)
         case .desktop(var o):
             // Bit rate only: the virtual display's size and density are PC Mode's layout.
-            o.bitRate = capped(o.bitRate)
+            o.bitRate = route == .cable ? min(o.bitRate ?? mirrorBridgeMaxBitRate, mirrorBridgeMaxBitRate) : capped(o.bitRate)
             c.mode = .desktop(o)
         case .camera(var o) where o.bitRate != nil:
             o.bitRate = capped(o.bitRate)

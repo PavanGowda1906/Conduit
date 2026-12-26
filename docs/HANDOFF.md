@@ -1073,6 +1073,22 @@ Live on the V2437 behind the router, 100 Mbit adapter, Release: session and brid
 seen yet: Wi-Fi turned into an access point under a running mirror; pulling the cable. The Linux app has no setting
 for it (the core works there; `linux/` only needs the choice and the row).
 
+Bit rate over the cable (2026-12-26, V2437, 100 Mbit adapter, sound as its own raw stream with a 200 ms buffer, one
+24 s run each; gaps = silence scrcpy had to insert):
+
+| Mirror | Swiping the home screen | Opening and switching apps all the time |
+|---|---|---|
+| 6 Mbit/s, 1600 px | 0 ms | 102 ms |
+| 12, 1920 px | 0 ms | 77 ms |
+| 16, 1920 px | 0 ms | 102 ms |
+| 24, 1920 px | 0 ms | 316 ms, and 220 ms dropped |
+
+So up to 16 the picture costs the sound nothing here; what is left comes from the phone starting apps. A 260 or 300 ms
+buffer was not clearly better. Hence `ScrcpyRouteTuning.Route.cable` (this Mac on its cable **and** the phone found behind the
+router, i.e. the phone feeds it: `LanDiscoveryController.isWiredToPhone`): Balanced is not lowered, PC Mode gets its
+16 Mbit/s (not measured on its own), 16 stays the limit. A Mac on Ethernet with the phone on Wi-Fi keeps the gentle
+settings. The slider says so when the Mirror gets less than it shows (`bitRateNote`).
+
 ### 10.7d Full features behind the router: shared 5555 and auto-arm (2026-12-12)
 
 Layout as in 10.7c: the phone's only USB-C port feeds the Ethernet adapter, so it is a USB host and the Mac has no

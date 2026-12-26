@@ -198,6 +198,12 @@ struct MirrorCameraView: View {
                     }
                     .font(PixelTypography.numeric(11, weight: .regular))
                     .foregroundStyle(palette.onSurfaceVariant)
+                    if let note = ScrcpyRouteTuning.bitRateNote(env.scrcpy.screenOptions, route: env.scrcpy.routeNow) {
+                        Text(note)
+                            .font(PixelTypography.bodyMedium)
+                            .foregroundStyle(palette.onSurfaceVariant)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(14)
                 .background(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

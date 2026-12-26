@@ -4,7 +4,7 @@ import Foundation
 /// Measured numbers only: what isn't known isn't shown.
 public struct StreamReading: Equatable, Sendable {
     public enum Route: Equatable, Sendable {
-        case usb, bridge, tunnel
+        case usb, bridge, cable, tunnel
     }
 
     /// Pictures shown per second.
@@ -30,6 +30,7 @@ public struct StreamReading: Equatable, Sendable {
         switch route {
         case .usb: parts.append("USB")
         case .bridge: parts.append("Wi-Fi")
+        case .cable: parts.append("Ethernet")
         case .tunnel: parts.append("Conduit link")
         case nil: break
         }

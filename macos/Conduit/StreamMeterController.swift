@@ -45,7 +45,7 @@ final class StreamMeterController: ObservableObject {
                 reading.mbps = received.mbps(total: output.flatMap { ReceivedBytes.parse($0.outputString, pid: pid) }, at: now)
                 reading.fps = counted[key].flatMap { now - $0.at < Self.countLasts ? Double($0.frames) : nil }
                 // The route alone is no measurement.
-                if reading != StreamReading() { reading.route = overBridge ? .bridge : .usb }
+                if reading != StreamReading() { reading.route = overBridge ? (scrcpy.bridgeIsWired() ? .cable : .bridge) : .usb }
                 show(reading.line, for: key)
             } else {
                 process = nil

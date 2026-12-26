@@ -368,6 +368,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self?.phoneActions.doubleTap.recoverIfNeeded()
             self?.storeDidChange()
         }
+        scrcpy.bridgeIsWired = { [weak self] in
+            guard let self else { return false }
+            return self.lanDiscovery.isWiredToPhone(over: self.wirelessScrcpy.bridgeInterface)
+        }
         wirelessScrcpy.activityProbe = { [weak self] in self?.scrcpy.hasActiveSessions ?? false }
         wirelessScrcpy.cleanupStaleEntry()
         notifications.onChange = { [weak self] in self?.storeDidChange() }

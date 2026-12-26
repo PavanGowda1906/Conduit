@@ -542,6 +542,36 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: nil, isBridgeSerial: isBridge), .usb)
     }
 
+    /// Network cables on both ends: the picture as on USB up to 16 Mbit/s, the buffers of the bridge.
+    func testCableKeepsTheChosenPictureAndTheBuffers() throws {
+        let isBridge: (String) -> Bool = { $0.hasPrefix("127.0.0.1:") }
+        XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: "127.0.0.1:51234", isBridgeSerial: isBridge, wired: true), .cable)
+        XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: "0123456789ABCDEF", isBridgeSerial: isBridge, wired: true), .usb)
+
+        let mirror = try ScrcpyCommandBuilder.arguments(for: tuned(.screen(.preset(.balanced)), route: .cable))
+        for a in ["--max-size=1920", "--video-bit-rate=8000000", "--video-buffer=50"] { XCTAssertTrue(mirror.contains(a), a) }
+        let desktop = try ScrcpyCommandBuilder.arguments(for: tuned(.desktop(pcModeOptions()), route: .cable))
+        XCTAssertTrue(desktop.contains("--video-bit-rate=16000000"))
+        XCTAssertEqual(desktop.filter { $0.hasPrefix("--video-buffer") },
+                       try ScrcpyCommandBuilder.arguments(for: tuned(.desktop(pcModeOptions()), route: .bridge)).filter { $0.hasPrefix("--video-buffer") })
+        let once = tuned(.desktop(pcModeOptions()), route: .cable)
+        XCTAssertEqual(ScrcpyRouteTuning.apply(once, route: .cable), once)
+    }
+
+    func testTheSliderSaysWhatTheMirrorReallyGets() {
+        var o = ScrcpyScreenOptions.preset(.balanced)
+        XCTAssertNil(ScrcpyRouteTuning.bitRateNote(o, route: .usb))
+        XCTAssertNil(ScrcpyRouteTuning.bitRateNote(o, route: .cable))
+        XCTAssertTrue(ScrcpyRouteTuning.bitRateNote(o, route: .bridge)?.contains("6 Mbps over Wi-Fi") == true)
+        o.bitRate = 12_000_000
+        XCTAssertNil(ScrcpyRouteTuning.bitRateNote(o, route: .bridge))
+        o.bitRate = 24_000_000
+        XCTAssertNil(ScrcpyRouteTuning.bitRateNote(o, route: .usb))
+        for route in [ScrcpyRouteTuning.Route.bridge, .cable] {
+            XCTAssertTrue(ScrcpyRouteTuning.bitRateNote(o, route: route)?.contains("16 Mbps without USB") == true)
+        }
+    }
+
     /// Bridge Mirror: 16 Mbit/s at most, a 50 ms buffer, the phone's own resolution.
     func testBridgeMirrorIsCappedInBitRate() throws {
         var o = ScrcpyScreenOptions.preset(.sharp)

@@ -627,6 +627,13 @@ final class LanDiscoveryController: ObservableObject {
 
     // MARK: Network cable
 
+    /// This Mac's `interface` is a cable, and the phone is the one that feeds the router. A phone
+    /// merely on the router's Wi-Fi is on this Mac's subnet instead, never behind the router.
+    func isWiredToPhone(over interface: String?) -> Bool {
+        guard case .wifi(let host, _) = tunnel.activeRoute, upstreamHopHosts.contains(host) else { return false }
+        return LanEndpointHelpers.routeMedium(interface: interface, wifiInterfaceNames: LanHostInspector.cachedWifiInterfaceNames()) == .ethernet
+    }
+
     func setUseNetworkCable(_ on: Bool) {
         guard on != useNetworkCable else { return }
         useNetworkCable = on

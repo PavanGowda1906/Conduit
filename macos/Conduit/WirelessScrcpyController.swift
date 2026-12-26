@@ -62,6 +62,8 @@ final class WirelessScrcpyController: ObservableObject {
     /// The Mac interface the phone session runs over, now and when the bridge was started.
     private var via: String?
     private var connectedVia: String?
+    /// The Mac interface the running bridge goes over.
+    var bridgeInterface: String? { bridgeSerial == nil ? nil : connectedVia }
     /// No automatic reconnect before this, after a failure.
     private var retryAfter = Date.distantPast
     private var lastActivity = Date()
