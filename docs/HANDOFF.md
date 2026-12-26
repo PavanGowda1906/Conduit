@@ -1397,8 +1397,8 @@ One client is still one phone: the **phone in use**. The others stay paired and 
   restart, until someone opens it. The set-up list has "Start by itself" on those phones: app-op 10008, readable and
   settable over adb, read back as allowed on the POCO.
 - **Linux: its own scrcpy-server** (`conduit-mirror/src/install.rs`, `linux/scripts/fetch-scrcpy-server.sh`): the mirror
-  and PC Mode no longer need scrcpy installed. An installed one the engine knows (4.0 to 5.1) still comes first; scrcpy
-  5.2 is out and not checked yet. App Windows and the camera need the program itself. The COPR named in the README
+  and PC Mode no longer need scrcpy installed. An installed one the engine knows (4.0 to 5.2) still comes first; 5.2 was
+  checked against its source, not with a phone. App Windows and the camera need the program itself. The COPR named in the README
   before (`zeno/scrcpy`) does not exist.
 - **Remote PC on the Mac** (`RemotePcController`, `RemotePcInput`, `RemotePcScreen`, `RemotePcPanel`; rules in
   `Helpers/RemotePc.swift`): the phone's "Control PC" page now works with a Mac. The wire is unchanged. The Mac reads the

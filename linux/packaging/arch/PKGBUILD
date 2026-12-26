@@ -52,7 +52,7 @@ conflicts=("$_pkgname")
 # needed and can break the final link.
 options=('!lto')
 # The release workflow builds the exact commit of its checkout: CONDUIT_GIT_URL=file:///... CONDUIT_GIT_REF=commit=<sha>.
-# scrcpy's own release file for the mirror inside the app, which knows scrcpy up to 5.1 and Arch ships newer ones
+# scrcpy's own release file for the mirror inside the app, which knows scrcpy up to 5.2 and Arch ships newer ones
 # (version and checksum as in linux/scripts/fetch-scrcpy-server.sh).
 _scrcpy=5.0.1
 source=("$_pkgname::git+${CONDUIT_GIT_URL:-$url.git}#${CONDUIT_GIT_REF:-branch=$_branch}"

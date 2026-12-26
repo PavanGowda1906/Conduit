@@ -14,10 +14,11 @@ use std::time::{Duration, SystemTime};
 
 use crate::error::MirrorError;
 
-/// Releases checked against their source. 4.0 introduced session packets and flexible displays; 4.1 to 5.1
+/// Releases checked against their source. 4.0 introduced session packets and flexible displays; 4.1 to 5.2
 /// kept the video, audio, control and device-message formats and every option the engine sends. 3.x and older
-/// use other packet flags and send the picture size only once.
-const SUPPORTED: [&str; 5] = ["4.0", "4.1", "5.0", "5.0.1", "5.1"];
+/// use other packet flags and send the picture size only once. On Android 17, 5.1 makes every new display with system
+/// decorations a desktop and 5.2 only on request (`vd_desktop_mode`); PC Mode's display has no decorations.
+const SUPPORTED: [&str; 6] = ["4.0", "4.1", "5.0", "5.0.1", "5.1", "5.2"];
 
 /// The release whose server file Conduit brings along, as `scrcpy-server-<version>` in its data directory
 /// (`linux/scripts/fetch-scrcpy-server.sh` gets it and checks it).
@@ -184,10 +185,10 @@ mod tests {
 
     #[test]
     fn only_checked_releases() {
-        for v in ["4.0", "4.1", "5.0", "5.0.1", "5.1"] {
+        for v in ["4.0", "4.1", "5.0", "5.0.1", "5.1", "5.2"] {
             assert!(is_supported_version(v), "{v}");
         }
-        for v in ["3.3.4", "2.7", "5.2", "5.1.1", "6.0", "5.1-dev", ""] {
+        for v in ["3.3.4", "2.7", "5.3", "5.1.1", "6.0", "5.1-dev", ""] {
             assert!(!is_supported_version(v), "{v}");
         }
     }
@@ -227,13 +228,13 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             p
         };
-        let (known, newer) = (program("5.1"), program("5.2"));
+        let (known, newer) = (program("5.1"), program("5.3"));
 
         // Without the file the reason stays what it was.
         let e = ServerInstall::find_in(None, &own).await.unwrap_err();
         assert!(matches!(e, MirrorError::ScrcpyMissing), "{e:?}");
         let e = ServerInstall::find_in(Some(&newer), &own).await.unwrap_err();
-        assert!(matches!(&e, MirrorError::Unsupported { version } if version == "5.2"), "{e:?}");
+        assert!(matches!(&e, MirrorError::Unsupported { version } if version == "5.3"), "{e:?}");
 
         let jar = own[1].join("scrcpy-server-5.0.1");
         std::fs::write(&jar, "jar").unwrap();

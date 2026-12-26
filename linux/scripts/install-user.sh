@@ -55,9 +55,9 @@ install -Dm644 -t "$fonts" \
     "$repo/linux/conduit-gtk/data/fonts/GoogleSansCode.ttf" \
     "$repo/linux/conduit-gtk/data/fonts/InterVariable.ttf"
 
-# The mirror's phone-side file. Without it (no internet) an installed scrcpy 4.0 to 5.1 does the same.
+# The mirror's phone-side file. Without it (no internet) an installed scrcpy 4.0 to 5.2 does the same.
 bash "$repo/linux/scripts/fetch-scrcpy-server.sh" "$data/conduit" \
-    || echo "Could not get scrcpy's phone-side file: mirroring needs scrcpy 4.0 to 5.1 until you run this again." >&2
+    || echo "Could not get scrcpy's phone-side file: mirroring needs scrcpy 4.0 to 5.2 until you run this again." >&2
 
 refresh_caches
 echo "Installed $bin_dir/conduit. Start it from your launcher (Conduit) or run: conduit"
