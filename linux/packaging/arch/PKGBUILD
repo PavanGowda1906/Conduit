@@ -76,6 +76,7 @@ prepare() {
 build() {
   cd "$_pkgname"
   export RUSTUP_TOOLCHAIN=stable
+  export CONDUIT_VERSION="${CONDUIT_VERSION:-$pkgver}" # what About shows
   cargo build --release --frozen --manifest-path linux/Cargo.toml
 }
 

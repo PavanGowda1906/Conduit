@@ -20,7 +20,7 @@
 #     and with its libraries linked in (scripts/build-scrcpy.sh --standalone); only adb is needed.
 #   - Linux: x86_64 packages and an AppImage that brings its own libraries, not signed. The .deb is built on Ubuntu 24.04, the .rpm on the current
 #     Fedora and the Arch package on the day's Arch; an older system than that may refuse them. The
-#     package version comes from linux/Cargo.toml, the release tag only names the file.
+#     package version comes from linux/Cargo.toml; the release tag names the file and is what About shows.
 #
 # Supply chain: every action is pinned to a full commit SHA (tag in the trailing comment), no
 # build cache is restored into a release job, only the publish job can write to the repository,
@@ -310,6 +310,7 @@ jobs:
 
       - name: makepkg (this commit, with its tests)
         env:
+          CONDUIT_VERSION: ${{ needs.version.outputs.name }}  # what About shows
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
@@ -321,11 +322,13 @@ jobs:
           chown -R builder: /home/builder
           sudo -u builder --set-home env \
             CONDUIT_GIT_URL=file:///home/builder/conduit.git CONDUIT_GIT_REF="commit=$GITHUB_SHA" \
+            CONDUIT_VERSION="$CONDUIT_VERSION" \
             bash -c 'cd ~/pkg && makepkg --syncdeps --noconfirm'
           mkdir -p dist
           pkg="$(find /home/builder/pkg -maxdepth 1 -name 'conduit-git-*.pkg.tar.zst' ! -name '*-debug-*')"
           test -f "$pkg"
           pacman -Qlp "$pkg" | grep -q ' /usr/bin/conduit$'
+          tar -xOf "$pkg" usr/bin/conduit | grep -aF "$CONDUIT_VERSION" >/dev/null
           cp "$pkg" "dist/Conduit-Linux-Arch-$TAG-x86_64.pkg.tar.zst"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -360,6 +363,7 @@ jobs:
 
       - name: dpkg-buildpackage (offline from vendored crates, with its tests)
         env:
+          CONDUIT_VERSION: ${{ needs.version.outputs.name }}  # what About shows
           TAG: ${{ needs.version.outputs.tag }}
           CODE: ${{ needs.version.outputs.code }}
         run: |
@@ -376,8 +380,11 @@ jobs:
           cp ../conduit_*_amd64.deb "dist/Conduit-Linux-Ubuntu-Debian-$TAG-amd64.deb"
 
       - name: It installs and its libraries resolve
+        env:
+          CONDUIT_VERSION: ${{ needs.version.outputs.name }}
         run: |
           sudo apt-get install -y ./dist/*.deb
+          grep -aqF "$CONDUIT_VERSION" /usr/bin/conduit
           ! ldd /usr/bin/conduit | grep "not found"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -407,6 +414,7 @@ jobs:
 
       - name: rpmbuild (offline from vendored crates, with its tests)
         env:
+          CONDUIT_VERSION: ${{ needs.version.outputs.name }}  # what About shows
           TAG: ${{ needs.version.outputs.tag }}
           CODE: ${{ needs.version.outputs.code }}
         run: |
@@ -422,6 +430,7 @@ jobs:
           rpm="$(find "$top/RPMS" -name 'conduit-0*.rpm' ! -name '*debug*')"
           test -f "$rpm"
           dnf install -y "$rpm"
+          grep -aqF "$CONDUIT_VERSION" /usr/bin/conduit
           ! ldd /usr/bin/conduit | grep "not found"
           cp "$rpm" "dist/Conduit-Linux-Fedora-$TAG-x86_64.rpm"
 
