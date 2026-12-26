@@ -20,6 +20,8 @@ final class LinkQualityController: ObservableObject {
     private let gameMode: GameModeController
     private var follower = LinkFollower()
     private var latest: (ms: Int, at: TimeInterval)?
+    /// The window the follower knows.
+    private var window: Int32?
     private var watching: Task<Void, Never>?
 
     /// The client says it once a second, as long as pictures come.
@@ -53,8 +55,14 @@ final class LinkQualityController: ObservableObject {
         guard let config = scrcpy.requested(for: .screen), case .screen(let options) = config.mode,
               scrcpy.isOverBridge(.screen) == true, !options.flexDisplay, options.recordPath == nil,
               !gameMode.isOn, !gameMode.isSwitching, !gameMode.isRecording(),
-              let pid = scrcpy.pid(for: .screen), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+              let pid = scrcpy.pid(for: .screen), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            return follower.forget()
+        }
         let now = ProcessInfo.processInfo.systemUptime
+        if window != pid {
+            window = pid
+            follower.opened(at: now)
+        }
         let late = latest.flatMap { now - $0.at < Self.delayLasts ? $0.ms : nil }
         guard let change = follower.tick(now: now, lateMs: late, current: options) else { return }
         latest = nil
@@ -65,7 +73,6 @@ final class LinkQualityController: ObservableObject {
             config.mode = .screen(next)
         }
         guard open else { return }
-        follower.opened(at: ProcessInfo.processInfo.systemUptime)
         if change.step == .down {
             gameMode.announce("Lighter picture", "The connection can't keep up. The better one comes back by itself.")
         } else {

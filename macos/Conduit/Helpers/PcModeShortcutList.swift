@@ -27,7 +27,8 @@ public enum PcModeShortcutList {
             case .layouts:
                 return [.pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5]
             case .phone:
-                return [.pcBack, .pcVolumeUp, .pcVolumeDown, .pcMute, .pcBrightnessUp, .pcBrightnessDown, .pcScreenshot, .pcScreenOff]
+                return [.pcBack, .pcVolumeUp, .pcVolumeDown, .pcMute, .pcBrightnessUp, .pcBrightnessDown, .pcScreenshot, .pcScreenOff,
+                        .pcGameMode]
             }
         }
     }

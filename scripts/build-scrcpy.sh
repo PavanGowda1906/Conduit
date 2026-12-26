@@ -27,6 +27,9 @@
 # A seventh patch (scrcpy-picture-delay.patch) logs once a second how late pictures arrive, when the app
 # asks for it, so the Mirror can take a lighter picture while the link cannot keep up.
 #
+# An eighth patch (scrcpy-game-mode.patch) gives a running window a mouse that acts as if plugged into the
+# phone, and takes it back, so Game Mode in PC Mode does not close the apps on its display.
+#
 # Supply chain (F-30): the source is pinned to a commit, checked after every clone and on
 # reuse, and the scrcpy-server jar must match a pinned SHA-256 (the upstream release asset for
 # the same version). A Homebrew jar is used only when its hash matches; otherwise the release
@@ -49,6 +52,7 @@ PATCHES=(
   "$ROOT/scripts/scrcpy-double-click.patch"
   "$ROOT/scripts/scrcpy-session-server.patch"
   "$ROOT/scripts/scrcpy-picture-delay.patch"
+  "$ROOT/scripts/scrcpy-game-mode.patch"
 )
 # Label only; the commit below is what is built. Peeled commit of the annotated tag, from
 # `git ls-remote https://github.com/Genymobile/scrcpy 'refs/tags/v5.0.1^{}'`.

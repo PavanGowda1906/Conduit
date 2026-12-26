@@ -31,8 +31,11 @@ public struct ScrcpyInput: Equatable, Sendable {
     }
 }
 
-/// What a click on Game Mode does to a window that is open. scrcpy decides about its mouse when it starts.
+/// What a click on Game Mode does to a window that is open. scrcpy itself decides about its mouse when it
+/// starts; Conduit's own client can change it later.
 public enum GameModeChange: Equatable, Sendable {
+    /// The window stays as it is.
+    case live
     /// Closed and opened again at the same place.
     case restart
     /// It has a display of its own, which would end with the apps on it.
@@ -42,23 +45,35 @@ public enum GameModeChange: Equatable, Sendable {
     public enum Reason: Equatable, Sendable {
         case recording
         case needsAndroid15
+        case needsOwnClient
         case mirrorOnly
 
         public var message: String {
             switch self {
             case .recording: return "Stop the recording first."
-            case .needsAndroid15: return "Game Mode with Flex Display needs Android 15 or newer."
-            case .mirrorOnly: return "Game Mode works in the Mirror window."
+            case .needsAndroid15: return "With Flex Display and in PC Mode it needs Android 15 or newer."
+            case .needsOwnClient: return "In PC Mode it needs the scrcpy that is bundled with Conduit."
+            case .mirrorOnly: return "Game Mode works in the Mirror and in PC Mode."
             }
         }
     }
 
-    public static func whileRunning(_ mode: ScrcpyMode, turningOn: Bool, phoneSdk: Int?) -> GameModeChange {
-        guard case .screen(let o) = mode else { return .refused(.mirrorOnly) }
-        if o.recordPath != nil { return .refused(.recording) }
-        guard mode.hasOwnDisplay else { return .restart }
-        if turningOn, let phoneSdk, phoneSdk < ScrcpyInput.separateDisplaySdk { return .refused(.needsAndroid15) }
-        return .nextStart
+    /// `canSwitch`: the window's client can change its mouse while it runs.
+    public static func whileRunning(_ mode: ScrcpyMode, turningOn: Bool, phoneSdk: Int?, canSwitch: Bool = false) -> GameModeChange {
+        let fits = !mode.hasOwnDisplay || !turningOn || phoneSdk.map { $0 >= ScrcpyInput.separateDisplaySdk } ?? true
+        switch mode {
+        case .screen(let o):
+            if canSwitch, fits { return .live }
+            // The new window would cut the file.
+            if o.recordPath != nil { return .refused(.recording) }
+            guard mode.hasOwnDisplay else { return .restart }
+            return fits ? .nextStart : .refused(.needsAndroid15)
+        case .desktop:
+            guard fits else { return .refused(.needsAndroid15) }
+            return canSwitch ? .live : .refused(.needsOwnClient)
+        case .appWindow, .camera, .sound:
+            return .refused(.mirrorOnly)
+        }
     }
 }
 
@@ -121,9 +136,9 @@ extension ScrcpyCommandBuilder {
     static func appendInput(_ config: ScrcpyConfig, to args: inout [String]) throws {
         if config.mode.takesInput {
             if config.input.gameMode {
-                // Without `--mouse-bind` a UHID mouse passes on every button.
+                // Every button is the game's, also with Shift, which is Back and Home otherwise.
                 args.removeAll { a in ["--keyboard=", "--mouse=", "--mouse-bind="].contains { a.hasPrefix($0) } }
-                args += ["--mouse=\(ScrcpyMouseMode.uhid.rawValue)", "--keyboard=\(ScrcpyKeyboardMode.uhid.rawValue)",
+                args += ["--mouse=\(ScrcpyMouseMode.uhid.rawValue)", "--mouse-bind=++++:++++", "--keyboard=\(ScrcpyKeyboardMode.uhid.rawValue)",
                          "--shortcut-mod=\(gameModeReleaseKey)"]
             }
             if config.input.gamepads { args.append("--gamepad=uhid") }

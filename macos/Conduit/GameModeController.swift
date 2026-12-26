@@ -3,8 +3,9 @@ import ConduitHelpers
 import ConduitScrcpy
 
 /// Which devices of this Mac the phone's windows pass on: mouse and keyboard in Game Mode, and controllers
-/// (`ScrcpyInput`). scrcpy decides about them when it starts, so switching Game Mode opens a running Mirror
-/// again at the same place.
+/// (`ScrcpyInput`). Conduit's own scrcpy can change its mouse while it runs, if the window has a keyboard of
+/// that kind already. Otherwise switching Game Mode opens a running Mirror again at the same place. PC Mode
+/// has only the first way: its apps would close.
 @MainActor
 final class GameModeController: ObservableObject {
     /// Not kept, like on Linux: Conduit always starts with an ordinary pointer.
@@ -24,6 +25,8 @@ final class GameModeController: ObservableObject {
     var announce: (_ title: String, _ detail: String) -> Void = { _, _ in }
 
     private let scrcpy: ScrcpySessionManager
+    /// What a running window was asked for last, until its client answers.
+    private var asked: [ScrcpySessionKey: (on: Bool, pid: Int32)] = [:]
     /// Phones that did not allow such devices, until Conduit quits.
     private var refusedBy: Set<String> = []
 
@@ -40,6 +43,7 @@ final class GameModeController: ObservableObject {
             if key == .screen, input.gameMode { self?.announce("Game Mode is on", Self.howToLeave) }
         }
         scrcpy.onDevicesRefused = { [weak self] key, input in self?.refused(key, input) }
+        scrcpy.onGameMode = { [weak self] key, on in self?.answered(key, on) }
     }
 
     private var phoneRefuses: Bool { SessionSecretStore.roster.inUse.map { refusedBy.contains($0.peerId) } ?? false }
@@ -48,7 +52,7 @@ final class GameModeController: ObservableObject {
 
     func set(_ on: Bool) {
         guard on != isOn, !isSwitching else { return }
-        if isRecording() {
+        if isRecording(), !scrcpy.canSwitchGameMode(.screen) {
             return announce(on ? "Game Mode is unavailable" : "Game Mode stays on", GameModeChange.Reason.recording.message)
         }
         if on, phoneRefuses { return announce("Game Mode is unavailable", Self.refusal) }
@@ -60,9 +64,13 @@ final class GameModeController: ObservableObject {
             isOn = on
             return
         }
-        switch GameModeChange.whileRunning(running.mode, turningOn: on, phoneSdk: phoneSdk()) {
+        switch GameModeChange.whileRunning(running.mode, turningOn: on, phoneSdk: phoneSdk(),
+                                            canSwitch: scrcpy.canSwitchGameMode(.screen)) {
         case .refused(let why):
             announce(on ? "Game Mode is unavailable" : "Game Mode stays on", why.message)
+        case .live:
+            isOn = on
+            ask(on, .screen)
         case .nextStart:
             isOn = on
             announce(on ? "Game Mode starts with the next Mirror" : "Game Mode ends with this Mirror",
@@ -75,6 +83,59 @@ final class GameModeController: ObservableObject {
                 isSwitching = false
                 if open, !on { announce("Game Mode is off", "") }
             }
+        }
+    }
+
+    // MARK: PC Mode
+
+    /// Only for this session: PC Mode starts with an ordinary pointer.
+    var isOnInPcMode: Bool { scrcpy.isInGameMode(.desktop) }
+
+    /// Nil: PC Mode is not there yet.
+    private func pcModeChange(turningOn: Bool) -> GameModeChange? {
+        scrcpy.requested(for: .desktop).map {
+            GameModeChange.whileRunning($0.mode, turningOn: turningOn, phoneSdk: phoneSdk(), canSwitch: scrcpy.canSwitchGameMode(.desktop))
+        }
+    }
+
+    /// Why it can't be switched on in PC Mode.
+    var pcModeProblem: String? {
+        if case .refused(let why)? = pcModeChange(turningOn: true) { return why.message }
+        return nil
+    }
+
+    func togglePcMode() {
+        let on = !(pending(.desktop) ?? isOnInPcMode)
+        switch pcModeChange(turningOn: on) {
+        case .live?: ask(on, .desktop)
+        case .refused(let why)?: announce("Game Mode is unavailable", why.message)
+        default: break
+        }
+    }
+
+    // MARK: A window that stays open
+
+    private func ask(_ on: Bool, _ key: ScrcpySessionKey) {
+        guard let pid = scrcpy.pid(for: key), scrcpy.setGameMode(on, for: key) else { return }
+        asked[key] = (on, pid)
+    }
+
+    private func pending(_ key: ScrcpySessionKey) -> Bool? {
+        asked[key].flatMap { $0.pid == scrcpy.pid(for: key) ? $0.on : nil }
+    }
+
+    private func answered(_ key: ScrcpySessionKey, _ on: Bool) {
+        guard let wanted = pending(key), wanted != on else {
+            asked[key] = nil
+            return announce(on ? "Game Mode is on" : "Game Mode is off", on ? Self.howToLeave : "")
+        }
+        // The answer to a press before the last one, or it could not. Then what the window has is what counts.
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard let wanted = pending(key), wanted != scrcpy.isInGameMode(key) else { return }
+            asked[key] = nil
+            if key == .screen { isOn = scrcpy.isInGameMode(key) }
+            announce(wanted ? "Game Mode is unavailable" : "Game Mode stays on", "Close the window and open it again, then try once more.")
         }
     }
 

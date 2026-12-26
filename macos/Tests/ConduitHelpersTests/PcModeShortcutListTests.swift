@@ -3,7 +3,7 @@ import Testing
 
 @Suite struct PcModeShortcutListTests {
     private let added: [ShortcutAction] = [.pcSwitchWindows, .pcShortcutList, .pcVolumeUp, .pcVolumeDown, .pcMute,
-                                           .pcBrightnessUp, .pcBrightnessDown]
+                                           .pcBrightnessUp, .pcBrightnessDown, .pcGameMode]
 
     @Test func everyPcModeShortcutIsInTheListOnce() {
         let listed = PcModeShortcutList.Group.allCases.flatMap(\.actions)

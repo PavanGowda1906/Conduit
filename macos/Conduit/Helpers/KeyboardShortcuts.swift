@@ -307,6 +307,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     case pcMute = "pc.mute"
     case pcBrightnessUp = "pc.brightnessUp"
     case pcBrightnessDown = "pc.brightnessDown"
+    case pcGameMode = "pc.gameMode"
 
     public var scope: ShortcutScope {
         switch self {
@@ -323,7 +324,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .pcSnapLeft, .pcSnapRight, .pcMonocle, .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5,
              .pcFocusNext, .pcFocusPrevious, .pcCloseWindow, .pcToggleAppDrawer, .pcMinimizeWindow, .pcBack,
              .pcHome, .pcOverview, .pcQuickSettings, .pcNotifications, .pcScreenshot, .pcScreenOff, .pcStop,
-             .pcSwitchWindows, .pcShortcutList, .pcVolumeUp, .pcVolumeDown, .pcMute, .pcBrightnessUp, .pcBrightnessDown:
+             .pcSwitchWindows, .pcShortcutList, .pcVolumeUp, .pcVolumeDown, .pcMute, .pcBrightnessUp, .pcBrightnessDown,
+             .pcGameMode:
             return .pcMode
         }
     }
@@ -365,7 +367,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .mirrorScreenOff: return "Toggle Phone Screen Off"
         case .mirrorScreenshot: return "Screenshot to Clipboard"
         case .mirrorRotate: return "Rotate Mirror View"
-        case .mirrorGameMode: return "Toggle Game Mode"
+        case .mirrorGameMode, .pcGameMode: return "Toggle Game Mode"
         case .mirrorStop: return "Stop Mirroring"
         case .pcSnapLeft: return "Snap Window Left"
         case .pcSnapRight: return "Snap Window Right"
@@ -435,7 +437,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .pcBrightnessUp: return "light_mode"
         case .pcBrightnessDown: return "dark_mode"
         case .mirrorRotate: return "screen_rotation"
-        case .mirrorGameMode: return "sports_esports"
+        case .mirrorGameMode, .pcGameMode: return "sports_esports"
         case .mirrorStop, .pcStop: return "stop_circle"
         case .pcSnapLeft: return "chevron_left"
         case .pcSnapRight: return "chevron_right"
@@ -470,7 +472,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .toggleClipboardSync: return ["copy", "paste"]
         case .mirrorRecents, .pcOverview: return ["app switch", "recent apps"]
         case .mirrorRotate: return ["orientation"]
-        case .mirrorGameMode: return ["games", "mouse", "pointer", "keyboard"]
+        case .mirrorGameMode, .pcGameMode: return ["games", "mouse", "pointer", "keyboard"]
         case .toggleDoNotDisturb: return ["dnd", "quick settings"]
         case .toggleWifi, .toggleMobileData, .toggleBluetooth, .cycleRinger, .toggleLocation:
             return ["quick settings"]
@@ -581,6 +583,7 @@ public enum ShortcutDefaults {
         .pcMute: KeyCombo(KeyCode.digits[9], ctrlOpt),
         .pcBrightnessUp: KeyCombo(KeyCode.rightBracket, ctrlOpt),
         .pcBrightnessDown: KeyCombo(KeyCode.leftBracket, ctrlOpt),
+        .pcGameMode: KeyCombo(KeyCode.g, ctrlOpt),
     ]
 
     public static func combo(for action: ShortcutAction) -> KeyCombo? {

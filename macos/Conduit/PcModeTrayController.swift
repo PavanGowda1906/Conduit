@@ -345,6 +345,8 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         m.set(\.floatingAlerts, env.notifications.floatingAlertsEnabled)
         m.set(\.wallpaper, pcMode.canChangeWallpaper ? pcMode.wallpaper : nil)
         m.set(\.desktopIcons, pcMode.desktopIcons.isSupported ? pcMode.desktopIcons.isWanted : nil)
+        m.set(\.gameMode, env.gameMode.isOnInPcMode)
+        m.set(\.gameModeProblem, env.gameMode.pcModeProblem)
         let scanner = QrScannerApps.pick(installed: Set(env.appCatalog.apps.map(\.package)))
         m.set(\.qrScannerAvailable, scanner != nil)
         m.set(\.qrScannerLabel, scanner.map { pkg in
@@ -356,6 +358,8 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     func setWallpaper(_ wallpaper: PcModeWallpaper) {
         environment.pcMode.wallpaper = wallpaper
     }
+
+    func toggleGameMode() { taskbar.toggleGameMode() }
 
     func toggleDesktopIcons() {
         environment.pcMode.desktopIcons.isWanted.toggle()

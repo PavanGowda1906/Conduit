@@ -117,7 +117,7 @@ import Testing
         #expect(Set(ShortcutAction.allCases.map(\.rawValue)).count == ShortcutAction.allCases.count)
         #expect(ShortcutAction.actions(in: .appActions).contains(.cycleRinger))
         #expect(ShortcutAction.actions(in: .mirrorMode).count == 10)
-        #expect(ShortcutAction.actions(in: .pcMode).count == 28)
+        #expect(ShortcutAction.actions(in: .pcMode).count == 29)
     }
 
     @Test func searchMatchesTitleKeywordsScopeAndGlyphs() {
@@ -342,7 +342,7 @@ import Testing
         store.unassign(.pcToggleAppDrawer)
         #expect(store.combo(for: .pcToggleAppDrawer) == nil)
         #expect(store.bindings[.pcToggleAppDrawer] == nil)
-        #expect(store.bindings(in: .pcMode).count == 18)
+        #expect(store.bindings(in: .pcMode).count == 19)
         // Unassigning an action that ships unassigned stores nothing.
         store.unassign(.toggleCamera)
         #expect(store.overrides[.toggleCamera] == nil)

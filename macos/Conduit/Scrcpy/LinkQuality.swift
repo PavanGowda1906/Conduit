@@ -64,8 +64,17 @@ public struct LinkAdapt: Equatable, Sendable {
         return change(now, .up)
     }
 
-    /// The window with the new picture is there: from now on it settles.
-    public mutating func opened(at now: TimeInterval) { changed = now }
+    /// A window is there: from now on it settles.
+    public mutating func opened(at now: TimeInterval) {
+        changed = now
+        forget()
+    }
+
+    /// Nobody looked for a while: what was late or good before says nothing about now.
+    public mutating func forget() {
+        late = 0
+        goodSince = nil
+    }
 
     private mutating func change(_ now: TimeInterval, _ step: Step) -> Step {
         late = 0
@@ -110,6 +119,7 @@ public struct LinkFollower: Equatable, Sendable {
     }
 
     public mutating func opened(at now: TimeInterval) { adapt.opened(at: now) }
+    public mutating func forget() { adapt.forget() }
 
     /// 0 is what was chosen.
     static func lighter(_ options: ScrcpyScreenOptions, _ level: Int) -> ScrcpyScreenOptions {

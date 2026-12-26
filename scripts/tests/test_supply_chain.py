@@ -222,6 +222,27 @@ int main(void) {
             out = subprocess.run([binary], capture_output=True, text=True, timeout=10).stdout.split()
         self.assertEqual(out, ["0", "200", "0", "0", "0", "0"])
 
+    def test_game_mode_patch_gives_everything_back(self):
+        patch = read("scripts", "scrcpy-game-mode.patch")
+        script = read("scripts", "build-scrcpy.sh")
+        self.assertGreater(script.index('"$ROOT/scripts/scrcpy-game-mode.patch"'), script.index('"$ROOT/scripts/scrcpy-screen-power.patch"'))
+        added = "\n".join(l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
+        # What the app looks for in the client, and waits for.
+        self.assertRegex(added, r'LOGI\("Conduit: game mode %s".*\);\s+fflush\(stdout\);')
+        # Signals that do nothing in a client that does not know them.
+        for signal in ("SIGINFO", "SIGWINCH"):
+            self.assertIn(f"sigaction({signal}, &sa, NULL);", added)
+        # Without a keyboard of that kind the phone may refuse the mouse, which ends scrcpy.
+        self.assertIn("im->kp && im->kp->hid", added)
+        # Whatever is kept when it goes on comes back when it goes off.
+        on, off = added.split("} else if (!on && is_on) {")
+        for kept in re.findall(r"sc_game_mode\.(\w+) = (?!NULL)", on):
+            self.assertRegex(off, rf"= sc_game_mode\.{kept};", kept)
+        self.assertIn("SC_CONTROL_MSG_TYPE_UHID_DESTROY", off)
+        # Nothing stays down on the phone.
+        self.assertIn("sc_input_manager_release_buttons(im);", on)
+        self.assertIn("sc_input_manager_release_keys(im);", off)
+
     def test_perf_baseline_sizes_survives_an_empty_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
             probes = os.path.join(tmp, "scripts", "probes")

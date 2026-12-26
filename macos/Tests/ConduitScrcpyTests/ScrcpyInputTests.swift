@@ -58,7 +58,8 @@ struct ScrcpyInputTests {
     @Test func theRightClickBindingGivesWay() throws {
         let desktop = ScrcpyDesktopOptions(keyboard: .uhid, mouse: .sdk, mouseBind: "bhsn:++++", imePolicy: .local)
         let a = try args(config(.desktop(desktop), game: true))
-        #expect(values("--mouse-bind", a).isEmpty)
+        // Also with Shift, which would be Back and Home without a word about it.
+        #expect(values("--mouse-bind", a) == ["++++:++++"])
         #expect(values("--mouse", a) == ["uhid"])
         #expect(values("--display-ime-policy", a) == ["local"])
         // Without Game Mode it stays.
@@ -140,11 +141,27 @@ struct ScrcpyInputTests {
         // It would cut the file.
         #expect(change(ScrcpyScreenOptions(recordPath: "/tmp/a.mp4")) == .refused(.recording))
         #expect(change(ScrcpyScreenOptions(flexDisplay: true, recordPath: "/tmp/a.mp4")) == .refused(.recording))
-        for other in [ScrcpyMode.desktop(ScrcpyDesktopOptions()), .appWindow(.conduitDefault(package: "com.a.b")), .sound] {
-            #expect(GameModeChange.whileRunning(other, turningOn: true, phoneSdk: 36) == .refused(.mirrorOnly))
+        for other in [ScrcpyMode.appWindow(.conduitDefault(package: "com.a.b")), .sound] {
+            #expect(GameModeChange.whileRunning(other, turningOn: true, phoneSdk: 36, canSwitch: true) == .refused(.mirrorOnly))
         }
         // Off has to work wherever on did.
         #expect(GameModeChange.whileRunning(.screen(ScrcpyScreenOptions(flexDisplay: true)), turningOn: false, phoneSdk: 34) == .nextStart)
+    }
+
+    @Test func aClientThatCanSwitchKeepsItsWindow() {
+        func change(_ mode: ScrcpyMode, on: Bool = true, sdk: Int? = 36, canSwitch: Bool = true) -> GameModeChange {
+            GameModeChange.whileRunning(mode, turningOn: on, phoneSdk: sdk, canSwitch: canSwitch)
+        }
+        let pc = ScrcpyMode.desktop(ScrcpyDesktopOptions()), flex = ScrcpyMode.screen(ScrcpyScreenOptions(flexDisplay: true))
+        #expect(change(pc) == .live && change(pc, on: false) == .live && change(pc, sdk: nil) == .live)
+        // PC Mode never starts again for it: that would close its apps.
+        #expect(change(pc, canSwitch: false) == .refused(.needsOwnClient))
+        #expect(change(pc, sdk: 34) == .refused(.needsAndroid15), "the mouse would move on the phone's own screen")
+        #expect(change(flex) == .live)
+        #expect(change(flex, sdk: 34) == .refused(.needsAndroid15))
+        // The phone's own screen: any version, and a recording goes on.
+        #expect(change(.screen(ScrcpyScreenOptions()), sdk: 30) == .live)
+        #expect(change(.screen(ScrcpyScreenOptions(recordPath: "/tmp/a.mp4"))) == .live)
     }
 
     // MARK: Place and size

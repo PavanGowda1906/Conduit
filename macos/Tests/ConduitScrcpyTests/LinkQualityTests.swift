@@ -100,4 +100,15 @@ struct LinkFollowerTests {
         #expect(next(&f, &now, late: 400, &current, within: 25) == nil)
         #expect(next(&f, &now, late: 400, &current, within: 4) != nil)
     }
+
+    /// Good minutes from before the user went to another app must not reopen the window as they come back.
+    @Test func timeAwayDoesNotCount() throws {
+        var (f, now, current) = (LinkFollower(), 0.0, ScrcpyScreenOptions(maxSize: 1920, maxFPS: 60, bitRate: 10_000_000))
+        _ = try #require(next(&f, &now, late: 400, &current))
+        #expect(next(&f, &now, late: nil, &current, within: 50) == nil)
+        f.forget()
+        now += 600
+        #expect(next(&f, &now, late: nil, &current, within: 50) == nil)
+        #expect(next(&f, &now, late: nil, &current, within: 20)?.step == .up)
+    }
 }

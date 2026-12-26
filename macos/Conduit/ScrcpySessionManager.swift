@@ -193,6 +193,8 @@ final class ScrcpySessionManager {
     var wantsPictureDelay: () -> Bool = { false }
     var onPictureDelay: ((ScrcpySessionKey, _ ms: Int) -> Void)?
     var reportsPictureDelay: Bool { scrcpyExecutable?.reportsPictureDelay ?? false }
+    /// The client's answer to `setGameMode`.
+    var onGameMode: ((ScrcpySessionKey, _ on: Bool) -> Void)?
     private static let log = Logger(subsystem: "com.conduit.mac", category: "scrcpy")
     /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
     /// report their own failures in the Apps tab (`AppWindowController`), the sound on Home.
@@ -234,6 +236,10 @@ final class ScrcpySessionManager {
         var input = ScrcpyInput()
         /// How far the view was turned, clockwise.
         var quarterTurns = 0
+        /// The phone has a keyboard of this window's (UHID), so it allows such devices.
+        var hasPluggedInKeyboard = false
+        /// Switched on while it ran, as the client answered.
+        var isInGameMode = false
     }
 
     /// How a session stopped by `stopAndWait` ended.
@@ -278,6 +284,8 @@ final class ScrcpySessionManager {
         var hasServerFilePerSession: Bool = false
         /// True when it also has `scrcpy-picture-delay.patch`.
         var reportsPictureDelay: Bool = false
+        /// True when it also has `scrcpy-game-mode.patch`.
+        var switchesGameMode: Bool = false
     }
 
     private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
@@ -301,7 +309,8 @@ final class ScrcpySessionManager {
                                     supportsScreenPower: has("Screen power request ignored"),
                                     reportsDoubleClick: has(ScrcpyNotice.doubleClickMarker),
                                     hasServerFilePerSession: has("/data/local/tmp/conduit-scrcpy-"),
-                                    reportsPictureDelay: has(ScrcpyNotice.pictureDelayVariable))
+                                    reportsPictureDelay: has(ScrcpyNotice.pictureDelayVariable),
+                                    switchesGameMode: has(ScrcpyNotice.gameModeMarker))
         }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
@@ -419,6 +428,22 @@ final class ScrcpySessionManager {
     /// A Mirror runs whose client can switch the panel and reports double-clicks.
     var canReplaceDoubleTap: Bool { scrcpyExecutable?.reportsDoubleClick == true && canSetPhonePanel(for: .screen) }
 
+    /// Whether the window under `key` can change to a mouse for Game Mode, and back, while it runs. One that
+    /// started with it can't: that needs another start.
+    func canSwitchGameMode(_ key: ScrcpySessionKey) -> Bool {
+        guard scrcpyExecutable?.switchesGameMode == true, let s = sessions[key], !s.stopping else { return false }
+        return s.hasPluggedInKeyboard && !s.input.gameMode && s.process.process.isRunning
+    }
+
+    func isInGameMode(_ key: ScrcpySessionKey) -> Bool { sessions[key]?.isInGameMode ?? false }
+
+    /// The answer comes in `onGameMode`.
+    @discardableResult
+    func setGameMode(_ on: Bool, for key: ScrcpySessionKey) -> Bool {
+        guard canSwitchGameMode(key), let session = sessions[key] else { return false }
+        return kill(session.process.pid, on ? SIGINFO : SIGWINCH) == 0
+    }
+
     /// The exit of the process still held under `key`; nil once it is gone.
     func exitSignal(for key: ScrcpySessionKey) -> ProcessExitSignal? { sessions[key]?.process.exit }
 
@@ -519,6 +544,10 @@ final class ScrcpySessionManager {
                         case .devicesRefused: self.devicesRefused(key, s)
                         case .frames(let count): self.onFrames?(key, count)
                         case .picturesLate(let ms): self.onPictureDelay?(key, ms)
+                        case .gameMode(let on):
+                            self.sessions[key]?.isInGameMode = on
+                            self.onGameMode?(key, on)
+                            self.onChange?()
                         }
                     }
                 }
@@ -538,7 +567,8 @@ final class ScrcpySessionManager {
         sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge,
                                 forwardsPhoneSound: config.forwardsPhoneSound, leavesSoundToStream: leavesSoundToStream,
                                 requested: requested, onDisplay: onDisplay, usesSoftwareEncoder: config.videoEncoder != nil,
-                                input: config.input, quarterTurns: config.quarterTurns)
+                                input: config.input, quarterTurns: config.quarterTurns,
+                                hasPluggedInKeyboard: args.contains("--keyboard=\(ScrcpyKeyboardMode.uhid.rawValue)"))
         // F-56: scrcpy may have exited before this registration; its exit callback then found no
         // session and did nothing, which left a zombie entry. Settle it now.
         if proc.exit.exitStatus != nil {

@@ -321,11 +321,16 @@ public enum ScrcpyNotice: Equatable, Sendable {
     /// How much later than the best ones pictures came in the last second, in milliseconds
     /// (`scripts/scrcpy-picture-delay.patch`).
     case picturesLate(Int)
+    /// A running window has its mouse for Game Mode, or its ordinary one again
+    /// (`scripts/scrcpy-game-mode.patch`). Also the answer when it could not.
+    case gameMode(on: Bool)
 
     /// Also found in the client binary, to tell a client that reports double-clicks.
     public static let doubleClickMarker = "Conduit: double click"
     /// The same for a client that reports `picturesLate`: what asks it to, in its environment.
     public static let pictureDelayVariable = "CONDUIT_PICTURE_DELAY"
+    /// The same for a client that answers `gameMode`.
+    public static let gameModeMarker = "Conduit: game mode "
 
     public static func parse(line: String) -> ScrcpyNotice? {
         if line == "INFO: " + doubleClickMarker { return .doubleClick }
@@ -334,6 +339,8 @@ public enum ScrcpyNotice: Equatable, Sendable {
             || line.hasPrefix("[server] ERROR: Could not create video encoder") { return .encoderMissing }
         if line.hasPrefix("java.io.IOException: android.system.ErrnoException: open failed: ") { return .devicesRefused }
         if let frames = FrameLine.parse(line) { return .frames(frames) }
+        if line == "INFO: \(gameModeMarker)on" { return .gameMode(on: true) }
+        if line == "INFO: \(gameModeMarker)off" { return .gameMode(on: false) }
         if line.hasPrefix("INFO: Conduit: pictures "), line.hasSuffix(" ms late") {
             return Int(line.dropFirst(24).dropLast(8)).flatMap { $0 >= 0 ? .picturesLate($0) : nil }
         }

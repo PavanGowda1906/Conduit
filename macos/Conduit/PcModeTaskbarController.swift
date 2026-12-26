@@ -61,6 +61,7 @@ enum TaskbarAnchor: Hashable {
 protocol TaskbarActions: AnyObject {
     func toggleDrawer()
     func toggleOverview()
+    func toggleGameMode()
     func showDesktop()
     func goBack()
     /// A click on the app's button: what `TaskbarItem.click` says.
@@ -138,6 +139,8 @@ final class TaskbarTrayModel: ObservableObject {
     @Published var isNotificationsOpen = false
     @Published var isQuickSettingsOpen = false
     @Published var isCalendarOpen = false
+    /// Whether Game Mode is on; nil: it is not offered, as no game is in front.
+    @Published var gameMode: Bool?
 
     weak var actions: TaskbarActions?
 
@@ -319,6 +322,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         let drawerOpen = drawerPanel.map { $0.isVisible && !$0.isDismissing } ?? false
         model.set(\.isDrawerOpen, drawerOpen)
         if drawerOpen { updateDrawerModel() }
+        model.tray.set(\.gameMode, offersGameMode(in: windows, focused: focusedId))
         tray.update(model.tray)
         extras.update()
     }
@@ -774,6 +778,8 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
             tray.toggleScreenOff { [weak self] error, isOff in
                 self?.showToast(error ?? (isOff ? "Phone screen off" : "Phone screen on"))
             }
+        case .pcGameMode:
+            toggleGameMode()
         case .pcStop:
             tray.stopPcMode()
         default:
@@ -819,6 +825,22 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
 
     func toggleDrawer() {
         toggleAppDrawer(fromHotkey: false)
+    }
+
+    /// The pointer goes to the window, so nothing may be open above it.
+    func toggleGameMode() {
+        dismissPopovers(animated: true)
+        environment.gameMode.togglePcMode()
+        reactivateScrcpy()
+    }
+
+    /// Offered while a game is in front and it can be switched on; always while it is on.
+    private func offersGameMode(in windows: [PhoneTask], focused: Int?) -> Bool? {
+        let game = environment.gameMode
+        if game.isOnInPcMode { return true }
+        guard let front = windows.first(where: { $0.taskId == focused })?.package,
+              appCatalog.apps.contains(where: { $0.package == front && $0.isGame }), game.pcModeProblem == nil else { return nil }
+        return false
     }
 
     func toggleOverview() {

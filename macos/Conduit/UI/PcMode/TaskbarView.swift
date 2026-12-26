@@ -200,6 +200,7 @@ struct TaskbarTrayZone: View {
 
     var body: some View {
         HStack(spacing: PcModeStyle.spaceSM) {
+            if let isOn = model.gameMode { gameMode(isOn) }
             bell
                 .taskbarAnchor(.notifications)
             if model.routeText != nil || model.batteryPercent != nil {
@@ -234,6 +235,20 @@ struct TaskbarTrayZone: View {
         .fixedSize()
         .animation(PixelMotion.defaultEffects, value: model.isQuickSettingsOpen)
         .animation(PixelMotion.defaultEffects, value: model.isNotificationsOpen)
+    }
+
+    private func gameMode(_ isOn: Bool) -> some View {
+        Button {
+            model.actions?.toggleGameMode()
+        } label: {
+            PixelIcon("sports_esports", size: 16, isFilled: isOn)
+                .foregroundColor(isOn ? PcModeStyle.onActive : PcModeStyle.onSurface)
+                .frame(width: TaskbarView.Metrics.button, height: TaskbarView.Metrics.button)
+        }
+        .buttonStyle(PcModeFlatButtonStyle(resting: isOn ? PcModeStyle.active : PcModeStyle.containerHigh, showsHover: !isOn))
+        .help(isOn ? "End Game Mode" : "Start Game Mode")
+        .accessibilityLabel("Game Mode")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private var bell: some View {

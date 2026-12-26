@@ -35,8 +35,8 @@ import Testing
         #expect(Array(pcActions.prefix(12)) == original.map(\.0))
         let defaults = ShortcutDefaults.combos.filter { $0.key.scope == .pcMode }
         // The twelve and the seven of `PcModeShortcutListTests`.
-        #expect(defaults.count == 19)
-        #expect(Set(defaults.values).count == 19)
+        #expect(defaults.count == 20)
+        #expect(Set(defaults.values).count == 20)
     }
 
     @Test func newPcModeSlotsStartUnassigned() {

@@ -1,0 +1,363 @@
+Conduit: Game Mode on and off while scrcpy runs (SIGINFO on, SIGWINCH off; a client without this patch
+ignores both). PC Mode's display ends with its window, so the mouse is replaced in the running client.
+Also: buttons are let go on the phone when the pointer is freed, and a key that went down there comes up
+there even while a shortcut key is held.
+Applies last: it uses the controller of scrcpy-screen-power.patch.
+--- a/app/src/events.h
++++ b/app/src/events.h
+@@ -24,6 +24,7 @@
+     SC_EVENT_DISCONNECTED_TIMEOUT,
+     SC_EVENT_ROTATE, // Conduit: user.code 1 = clockwise, -1 = counterclockwise
+     SC_EVENT_SCREEN_POWER, // Conduit: user.code 1 = phone panel on, 0 = off
++    SC_EVENT_GAME_MODE, // Conduit: user.code 1 = on, 0 = off
+ };
+ 
+ bool
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -410,7 +410,27 @@
+     return point;
+ }
+ 
++// Conduit: the keys that are down on the phone. There is one window.
++static bool sc_keys_down[SDL_SCANCODE_COUNT];
++
+ static void
++sc_input_manager_key_up(struct sc_input_manager *im, SDL_Keycode keycode,
++                        SDL_Scancode sdl_scancode, uint16_t mod) {
++    enum sc_scancode scancode = sc_scancode_from_sdl(sdl_scancode);
++    if (scancode == SC_SCANCODE_UNKNOWN) {
++        return;
++    }
++    struct sc_key_event evt = {
++        .action = SC_ACTION_UP,
++        .keycode = sc_keycode_from_sdl(keycode),
++        .scancode = scancode,
++        .repeat = false,
++        .mods_state = sc_mods_state_from_sdl(mod),
++    };
++    im->kp->ops->process_key(im->kp, &evt, SC_SEQUENCE_INVALID);
++}
++
++static void
+ sc_input_manager_process_key(struct sc_input_manager *im,
+                              const SDL_KeyboardEvent *event) {
+     // some key events do not interact with the device, so process the event
+@@ -436,6 +456,18 @@
+     uint16_t mods = im->sdl_shortcut_mods;
+     bool is_shortcut = sc_shortcut_mods_is_shortcut_mod(mods, mod)
+                     || sc_shortcut_mods_is_shortcut_key(mods, sdl_keycode);
++
++    // Conduit: a key that went down on the phone comes up there, also while a
++    // shortcut key is held. The phone never hears of that one, so it is left out.
++    if (!down && event->scancode < SDL_SCANCODE_COUNT
++            && sc_keys_down[event->scancode]) {
++        sc_keys_down[event->scancode] = false;
++        if (im->kp && !disconnected) {
++            sc_input_manager_key_up(im, sdl_keycode, event->scancode,
++                                    mod & ~mods);
++        }
++        return;
++    }
+ 
+     if (down && !repeat && !disconnected) {
+         if (sdl_keycode == im->last_keycode && mod == im->last_mod) {
+@@ -724,8 +756,23 @@
+ 
+     assert(im->kp->ops->process_key);
+     im->kp->ops->process_key(im->kp, &evt, ack_to_wait);
++    if (down && event->scancode < SDL_SCANCODE_COUNT) {
++        sc_keys_down[event->scancode] = true;
++    }
+ }
+ 
++void
++sc_input_manager_release_keys(struct sc_input_manager *im) {
++    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i) {
++        // The locks are no keys that are held
++        if (sc_keys_down[i] && im->kp && i != SDL_SCANCODE_CAPSLOCK
++                && i != SDL_SCANCODE_NUMLOCKCLEAR) {
++            sc_input_manager_key_up(im, SDLK_UNKNOWN, i, SDL_KMOD_NONE);
++        }
++        sc_keys_down[i] = false;
++    }
++}
++
+ static struct sc_position
+ sc_input_manager_get_position(struct sc_input_manager *im, int32_t x,
+                                                            int32_t y) {
+@@ -741,6 +788,44 @@
+         .screen_size = im->screen->frame_size,
+         .point = sc_screen_convert_window_to_frame_coords(im->screen, x, y),
+     };
++}
++
++void
++sc_input_manager_release_buttons(struct sc_input_manager *im) {
++    static const enum sc_mouse_button buttons[] = {
++        SC_MOUSE_BUTTON_LEFT, SC_MOUSE_BUTTON_RIGHT, SC_MOUSE_BUTTON_MIDDLE,
++        SC_MOUSE_BUTTON_X1, SC_MOUSE_BUTTON_X2,
++    };
++    float x, y;
++    SDL_GetMouseState(&x, &y);
++    for (size_t i = 0; i < ARRAY_LEN(buttons); ++i) {
++        if (!(im->mouse_buttons_state & buttons[i])) {
++            continue;
++        }
++        im->mouse_buttons_state &= ~buttons[i];
++        if (!im->mp || im->disconnected) {
++            continue;
++        }
++        bool finger = im->vfinger_down && buttons[i] == SC_MOUSE_BUTTON_LEFT;
++        struct sc_mouse_click_event evt = {
++            .position = sc_input_manager_get_position(im, x, y),
++            .action = SC_ACTION_UP,
++            .button = buttons[i],
++            .pointer_id = finger ? SC_POINTER_ID_GENERIC_FINGER
++                                 : SC_POINTER_ID_MOUSE,
++            .buttons_state = im->mouse_buttons_state,
++        };
++        im->mp->ops->process_mouse_click(im->mp, &evt);
++    }
++    if (im->vfinger_down) {
++        im->vfinger_down = false;
++        struct sc_point mouse =
++            sc_screen_convert_window_to_frame_coords(im->screen, x, y);
++        struct sc_point vfinger = inverse_point(mouse, im->screen->frame_size,
++                                                im->vfinger_invert_x,
++                                                im->vfinger_invert_y);
++        simulate_virtual_finger(im, AMOTION_EVENT_ACTION_UP, vfinger);
++    }
+ }
+ 
+ static void
+--- a/app/src/input_manager.h
++++ b/app/src/input_manager.h
+@@ -69,7 +69,15 @@
+ sc_input_manager_init(struct sc_input_manager *im,
+                       const struct sc_input_manager_params *params);
+ 
++// Conduit: lets go of every mouse button and simulated finger on the phone
+ void
++sc_input_manager_release_buttons(struct sc_input_manager *im);
++
++// Conduit: lets go of every key on the phone
++void
++sc_input_manager_release_keys(struct sc_input_manager *im);
++
++void
+ sc_input_manager_handle_event(struct sc_input_manager *im,
+                               const SDL_Event *event);
+ 
+--- a/app/src/mouse_capture.c
++++ b/app/src/mouse_capture.c
+@@ -9,6 +9,7 @@
+     mc->window = window;
+     mc->sdl_mouse_capture_keys = sc_shortcut_mods_to_sdl(shortcut_mods);
+     mc->mouse_capture_key_pressed = SDLK_UNKNOWN;
++    mc->pressed_while_free = false;
+ }
+ 
+ static inline bool
+@@ -59,12 +60,20 @@
+             if (!sc_mouse_capture_is_active(mc)) {
+                 // The mouse will be captured on SDL_EVENT_MOUSE_BUTTON_UP, so
+                 // consume the event
++                if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
++                    mc->pressed_while_free = true;
++                }
+                 return true;
+             }
+             break;
+         case SDL_EVENT_MOUSE_BUTTON_UP:
+             if (!sc_mouse_capture_is_active(mc)) {
+-                sc_mouse_capture_set_active(mc, true);
++                // Conduit: not for a button that was down when the pointer was
++                // freed
++                if (mc->pressed_while_free) {
++                    mc->pressed_while_free = false;
++                    sc_mouse_capture_set_active(mc, true);
++                }
+                 return true;
+             }
+             break;
+--- a/app/src/mouse_capture.h
++++ b/app/src/mouse_capture.h
+@@ -14,6 +14,8 @@
+     // To enable/disable mouse capture, a mouse capture key (LALT, LGUI or
+     // RGUI) must be pressed. This variable tracks the pressed capture key.
+     SDL_Keycode mouse_capture_key_pressed;
++    // Conduit: a click began while the pointer was free
++    bool pressed_while_free;
+ 
+ };
+ 
+--- a/app/src/scrcpy.c
++++ b/app/src/scrcpy.c
+@@ -35,6 +35,7 @@
+ #include "screen.h"
+ #include "sdl_hints.h"
+ #include "server.h"
++#include "shortcut_mod.h"
+ #include "uhid/gamepad_uhid.h"
+ #include "uhid/keyboard_uhid.h"
+ #include "uhid/mouse_uhid.h"
+@@ -149,6 +150,10 @@
+     char c = sig == SIGUSR1 ? 'R'
+            : sig == SIGUSR2 ? 'L'
+            : sig == SIGTTIN ? 'O'
++#ifdef SIGINFO
++           : sig == SIGINFO ? 'G'
++           : sig == SIGWINCH ? 'g'
++#endif
+            : 'o';
+     // write() is async-signal-safe; the write end is non-blocking. The reader
+     // drains continuously, so the 64 KiB pipe cannot fill in practice.
+@@ -194,6 +199,11 @@
+     // 16). scrcpy has no controlling terminal here, so nothing else sends these.
+     sigaction(SIGTTIN, &sa, NULL);
+     sigaction(SIGTTOU, &sa, NULL);
++#ifdef SIGINFO
++    // Conduit: Game Mode on / off. Ignored by a client without it.
++    sigaction(SIGINFO, &sa, NULL);
++    sigaction(SIGWINCH, &sa, NULL);
++#endif
+ }
+ 
+ // Set once the controller runs; the event loop sends display power through it.
+@@ -213,6 +223,83 @@
+     }
+ }
+ 
++// Conduit: Game Mode while scrcpy runs. A window with a display of its own
++// can't be started again without closing the apps on it, so its mouse is
++// replaced instead: by one that acts as if plugged into the phone (UHID), with
++// the pointer locked in the window. Only where the keyboard is such a device
++// already, which also tells that the phone allows them (it would end the
++// session otherwise).
++static struct {
++    struct sc_mouse_uhid mouse;
++    // What it replaced; NULL while Game Mode is off
++    struct sc_mouse_processor *mp;
++    struct sc_mouse_bindings bindings;
++    uint16_t shortcut_mods;
++    uint16_t capture_keys;
++} sc_game_mode;
++
++static void
++sc_game_mode_report(void) {
++    LOGI("Conduit: game mode %s", sc_game_mode.mp ? "on" : "off");
++    fflush(stdout); // a pipe is fully buffered
++}
++
++static void
++sc_game_mode_apply(struct scrcpy *s, bool on) {
++    struct sc_input_manager *im = &s->screen.im;
++    struct sc_mouse_capture *mc = &s->screen.mc;
++    bool is_on = sc_game_mode.mp;
++    bool possible = sc_power_controller && !im->disconnected && im->mp
++                 && im->kp && im->kp->hid && !im->camera
++                 && (is_on || !im->mp->relative_mode);
++    if (!possible) {
++        LOGW("Game mode request ignored");
++    } else if (on && !is_on) {
++        if (sc_mouse_uhid_init(&sc_game_mode.mouse, sc_power_controller)) {
++            sc_input_manager_release_buttons(im);
++            sc_game_mode.mp = im->mp;
++            sc_game_mode.bindings = im->mouse_bindings;
++            sc_game_mode.shortcut_mods = im->sdl_shortcut_mods;
++            sc_game_mode.capture_keys = mc->sdl_mouse_capture_keys;
++            im->mp = &sc_game_mode.mouse.mouse_processor;
++            // Every button is the phone's, as with --mouse=uhid
++            static const struct sc_mouse_binding_set forward = {
++                .right_click = SC_MOUSE_BINDING_CLICK,
++                .middle_click = SC_MOUSE_BINDING_CLICK,
++                .click4 = SC_MOUSE_BINDING_CLICK,
++                .click5 = SC_MOUSE_BINDING_CLICK,
++            };
++            im->mouse_bindings.pri = forward;
++            im->mouse_bindings.sec = forward;
++            // Left Cmd frees the pointer, and nothing else does
++            uint16_t key = sc_shortcut_mods_to_sdl(SC_SHORTCUT_MOD_LSUPER);
++            im->sdl_shortcut_mods = key;
++            mc->sdl_mouse_capture_keys = key;
++            mc->mouse_capture_key_pressed = SDLK_UNKNOWN;
++            mc->pressed_while_free = false;
++            sc_mouse_capture_set_active(mc, true);
++        }
++    } else if (!on && is_on) {
++        sc_mouse_capture_set_active(mc, false);
++        // Its shortcut keys change below, and would keep releases back
++        sc_input_manager_release_keys(im);
++        im->mp = sc_game_mode.mp;
++        im->mouse_bindings = sc_game_mode.bindings;
++        im->sdl_shortcut_mods = sc_game_mode.shortcut_mods;
++        mc->sdl_mouse_capture_keys = sc_game_mode.capture_keys;
++        im->mouse_buttons_state = 0;
++        sc_game_mode.mp = NULL;
++        // Its buttons come up and its pointer goes with it
++        struct sc_control_msg msg;
++        msg.type = SC_CONTROL_MSG_TYPE_UHID_DESTROY;
++        msg.uhid_destroy.id = SC_HID_ID_MOUSE;
++        if (!sc_controller_push_msg(sc_power_controller, &msg)) {
++            LOGW("Could not remove the mouse");
++        }
++    }
++    sc_game_mode_report();
++}
++
+ static int
+ sc_rotation_run(void *userdata) {
+     (void) userdata;
+@@ -230,10 +317,13 @@
+                 return 0;
+             }
+             bool power = buf[i] == 'O' || buf[i] == 'o';
++            bool game = buf[i] == 'G' || buf[i] == 'g';
+             SDL_Event event = {
+                 .user = {
+-                    .type = power ? SC_EVENT_SCREEN_POWER : SC_EVENT_ROTATE,
+-                    .code = power ? (buf[i] == 'o' ? 1 : 0)
++                    .type = game ? SC_EVENT_GAME_MODE
++                          : power ? SC_EVENT_SCREEN_POWER : SC_EVENT_ROTATE,
++                    .code = game ? buf[i] == 'G'
++                          : power ? (buf[i] == 'o' ? 1 : 0)
+                                   : (buf[i] == 'L' ? -1 : 1),
+                 }
+             };
+@@ -320,6 +410,11 @@
+             case SC_EVENT_SCREEN_POWER:
+                 sc_screen_power_apply(&event);
+                 break;
++            case SC_EVENT_GAME_MODE:
++                if (has_screen) {
++                    sc_game_mode_apply(s, event.user.code != 0);
++                }
++                break;
+ #endif
+             default:
+                 if (has_screen) {
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -1251,10 +1251,17 @@
+             return;
+     }
+ 
+-    if (sc_screen_is_relative_mode(screen)
+-            && sc_mouse_capture_handle_event(&screen->mc, event)) {
+-        // The mouse capture handler consumed the event
+-        return;
++    if (sc_screen_is_relative_mode(screen)) {
++        bool captured = sc_mouse_capture_is_active(&screen->mc);
++        bool consumed = sc_mouse_capture_handle_event(&screen->mc, event);
++        if (captured && !sc_mouse_capture_is_active(&screen->mc)) {
++            // Conduit: the phone will not hear of these buttons again
++            sc_input_manager_release_buttons(&screen->im);
++        }
++        if (consumed) {
++            // The mouse capture handler consumed the event
++            return;
++        }
+     }
+ 
+     sc_input_manager_handle_event(&screen->im, event);
