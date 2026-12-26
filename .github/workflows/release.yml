@@ -406,7 +406,7 @@ jobs:
           dnf install -y git rpm-build cargo rust cargo-rpm-macros gcc python3 tar xz gtk4-devel libadwaita-devel \
             fontconfig-devel pango-devel gstreamer1-devel gstreamer1-plugins-base-devel \
             gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav \
-            desktop-file-utils libappstream-glib
+            desktop-file-utils libappstream-glib dbus-daemon
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
