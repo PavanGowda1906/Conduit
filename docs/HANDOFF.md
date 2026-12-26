@@ -1756,8 +1756,8 @@ one row per feature and is the one to keep current. What matters most (2026-12-2
 
 ### 15.4 Measurements
 
-`docs/perf/linux-baseline-2026-12-19.md` is from before the pages were rewritten. The app now prints the
-`conduit-trace: first-window` line for `CONDUIT_TRACE_STARTUP=1`; no newer numbers are recorded.
+`docs/perf/linux-2026-12-26.md`: starts in about 0.1 s and idles below 1 % of a core, in a virtual machine.
+`docs/perf/linux-baseline-2026-12-19.md` has a real graphics chip, but is from before the pages were rewritten.
 
 ### 15.5 Android companion with a Linux desktop (2026-12-20)
 

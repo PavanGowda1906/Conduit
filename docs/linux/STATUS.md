@@ -113,4 +113,4 @@ Columns:
 | Fedora spec, Debian packaging, AppImage | built, installed and started by `release.yml` (x86-64) | No COPR / PPA; not signed |
 | Flatpak | not started | PLAN.md: likely unsuitable (adb needs `--device=all`) |
 | CI (`.github/workflows/linux.yml`) | Ubuntu 24.04 + Arch container: `test-linux.sh --locked`, `makepkg --printsrcinfo` | Tests only; the packages come from `release.yml` |
-| Release perf baselines (`perf-linux.sh`) | sizes, idle and startup measurable | The recorded numbers (`docs/perf/linux-baseline-2026-12-19.md`) are from before the pages were rewritten |
+| Release perf baselines (`perf-linux.sh`) | sizes, idle and startup measurable | Fedora VM: `docs/perf/linux-2026-12-26.md`. On a real graphics chip only the numbers from before the redesign (`linux-baseline-2026-12-19.md`) |
