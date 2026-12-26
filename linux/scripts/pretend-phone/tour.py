@@ -10,6 +10,9 @@ def becomes(key, value, s=6): return until(lambda: state(key) == value, s)
 def saved(size): return any(os.path.getsize(f"{HOME}/Downloads/{f}") == size for f in os.listdir(f"{HOME}/Downloads"))
 def clipboard(): return subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=5).stdout
 
+for file in ("letter one.txt", "table.csv"):
+    with open(f"{HOME}/{file}", "w") as f: f.write("x" * 70)
+recent(f"{HOME}/letter one.txt", f"{HOME}/table.csv")
 app_ = start()
 say("connects", becomes("sessions", "1", 25)); wait(1.5)
 say("the phone's battery, song and alerts", all(has(t) for t in ("64%", "Sample Song", "First sample"))); picture("home")
@@ -32,7 +35,17 @@ phone("copy a longer text"); click("Pull:"); say("and from it", until(lambda: cl
 click("Files"); wait(1.5); click("Open Download"); wait(1.2); picture("files")
 for file, size in (("notes.txt", 15), ("big.bin", 30 << 20)):
     click(f"Download {file}"); wait(1.2); click("Save"); say(f"download {file}", until(lambda: saved(size), 30)); wait(0.8)
-click("Transfer History"); say("both in the history", until(lambda: has("To this computer"), 5)); picture("history"); click("Done"); wait(0.5)
+files = lambda: [name(n) for n, st in walk(app()) if n.get_role_name() == "list item"]
+def named(button, text, done): click(button); wait(1); fill(text); wait(0.3); answer(done); wait(1.2)
+named("New Folder", "Trip", "Create"); say("a new folder", "Trip" in files())
+named("Rename", "notes.txt", "Rename"); say("no second one of a name", "Trip" in files() and has("already exists"))
+named("Rename", "Journey", "Rename"); say("renamed", "Journey" in files() and "Trip" not in files())
+click("Delete"); wait(1); say("asks before it deletes", has("can't be brought back")); picture("delete"); answer("Delete")
+say("and deletes", until(lambda: "Journey" not in files(), 5))
+click("Upload files"); wait(2); say("two files to send", choose("Upload to Download", "letter one.txt", "table.csv") == 2); wait(0.5); answer("Upload")
+say("asks about the name that is taken", until(lambda: has("is already there"), 8)); picture("taken"); answer("Keep both")
+say("both on the phone, and the old one", until(lambda: {"letter one.txt", "table.csv", "table (2).csv"} <= set(files()), 10)); wait(1); picture("uploaded")
+click("Transfer History"); say("all in the history", until(lambda: has("To this computer"), 5)); picture("history"); click("Done"); wait(0.5)
 click("Apps"); say("apps", until(lambda: has("com.example.race"), 5)); picture("apps")
 click("Alerts"); wait(1); picture("alerts"); click("Mark as read"); say("a button of an alert", becomes("actions", "1"))
 click("Dismiss"); say("dismissed on the phone too", becomes("notifications", "2"))
@@ -42,7 +55,7 @@ click("Mirror & Camera"); wait(1.2); picture("mirror"); click("Activity"); wait(
 phone("drop"); say("back after a drop", becomes("sessions", "2", 20)); wait(1)
 click("Disconnect"); say("disconnected", until(lambda: has("is not connected"), 5)); click("Connect"); say("connected again", becomes("sessions", "3", 15)); wait(1)
 click("Files"); wait(1); phone("slow 40"); click("Download big.bin"); wait(1.2)
-Atspi.EditableText.set_text_contents([n for n, st in walk(app()) if st.contains(Atspi.StateType.EDITABLE)][-1].get_editable_text_iface(), "half.bin")
+fill("half.bin")
 click("Save"); say("a slow download shows how far it is", until(lambda: has("s left"), 5)); picture("transfer")
 with open(f"{BOX}/orders", "w") as f: f.write("gone 5\n")
 say("says that it was cut off", until(lambda: has("Not saved"), 6)); say("and leaves no half file", not [f for f in os.listdir(f"{HOME}/Downloads") if "half" in f])

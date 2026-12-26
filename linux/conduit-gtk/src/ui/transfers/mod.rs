@@ -72,6 +72,24 @@ struct Panel {
     drag: Cell<Option<Rect>>,
 }
 
+thread_local!(static BUTTONS: glib::WeakRef<gtk::Widget> = glib::WeakRef::new());
+
+/// A page's own floating buttons, for what comes up in their corner.
+pub(crate) fn keep_clear_of(buttons: &impl IsA<gtk::Widget>) {
+    BUTTONS.with(|b| b.set(Some(buttons.upcast_ref())));
+}
+
+/// Moves `f` clear of the dock and of the page's floating buttons.
+pub(crate) fn step_aside(f: Rect, dock: Option<gtk::Widget>, overlay: &gtk::Overlay, above: bool, bounds: &Rect) -> Rect {
+    let place = |w: Option<gtk::Widget>| {
+        let b = w.filter(|w| w.is_mapped())?.compute_bounds(overlay)?;
+        let (y, h) = (f64::from(b.y()), f64::from(b.height()));
+        Some(Rect::new(f64::from(b.x()), f64::from(overlay.height()) - y - h, f64::from(b.width()), h))
+    };
+    let f = placement::avoiding(f, place(dock), GAP, above, bounds);
+    placement::avoiding(f, place(BUTTONS.with(glib::WeakRef::upgrade)), GAP, above, bounds)
+}
+
 /// Puts the panel over the window's pages, clear of the dock.
 pub fn install(ctx: &Ctx, overlay: &gtk::Overlay, dock: &impl IsA<gtk::Widget>) {
     let transfers = Rc::clone(&crate::features::start(ctx).transfers);
@@ -302,12 +320,8 @@ impl Panel {
             // Small and open have the same right edge.
             None => placement::clamp(Rect::new(bounds.right() - MARGIN - w, MARGIN, w, h), &bounds),
         };
-        let dock = self.dock.upgrade().filter(|d| d.is_mapped()).and_then(|d| d.compute_bounds(&self.overlay)).map(|b| {
-            let (x, y, w, h) = (f64::from(b.x()), f64::from(b.y()), f64::from(b.width()), f64::from(b.height()));
-            Rect::new(x, height - y - h, w, h)
-        });
         let above = !anchor.is_some_and(|a| a.from_top);
-        let f = placement::avoiding(base, dock, GAP, above, &bounds);
+        let f = step_aside(base, self.dock.upgrade(), &self.overlay, above, &bounds);
         // A new screenshot's card has the corner while it is up.
         let f = placement::avoiding(f, crate::ui::screenshot_card::place_on(&self.overlay), GAP, above, &bounds);
         whole(f.x, height - f.top())

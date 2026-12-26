@@ -17,6 +17,8 @@ struct Desk {
     c: Compositor,
     window: gtk::Window,
     entry: gtk::Entry,
+    /// What a page such as Files has floating in the corner.
+    buttons: gtk::Box,
     p: Rc<Panel>,
 }
 
@@ -94,12 +96,22 @@ fn child() {
     page.append(&entry);
     page.append(&dock);
     let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&page));
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    buttons.set_size_request(250, 56);
+    buttons.set_halign(gtk::Align::End);
+    buttons.set_valign(gtk::Align::End);
+    buttons.set_margin_bottom(92);
+    buttons.set_visible(false);
+    keep_clear_of(&buttons);
+    let pages = gtk::Overlay::new();
+    pages.set_child(Some(&page));
+    pages.add_overlay(&buttons);
+    overlay.set_child(Some(&pages));
     let transfers = Rc::clone(&crate::features::start(&ctx).transfers);
     let p = Panel::new(&ctx, transfers, &overlay, dock.upcast_ref());
     let window = gtk::Window::builder().child(&overlay).default_width(W).default_height(H).decorated(false).build();
     glib::MainContext::default().block_on(async move {
-        let d = Desk { c, window, entry, p };
+        let d = Desk { c, window, entry, buttons, p };
         d.window.present();
         until("a window", || d.c.seen().windows == 1 && d.p.overlay.width() == W).await;
         d.c.act(Do::Focus(true));
@@ -133,6 +145,12 @@ async fn opens(d: &Desk) {
     d.point(20.0, 200.0).await;
     assert!(d.p.open.get(), "not at once");
     wait(500).await;
+    assert_eq!(d.at(), (x, y, w, h));
+    d.buttons.set_visible(true);
+    wait(100).await;
+    assert_eq!(d.at(), (x, H - 92 - 56 - 10 - h, w, h), "the page's buttons stay free");
+    d.buttons.set_visible(false);
+    wait(100).await;
     assert_eq!(d.at(), (x, y, w, h));
 }
 

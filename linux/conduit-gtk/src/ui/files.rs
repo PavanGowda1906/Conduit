@@ -734,6 +734,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     upload_fab.set_tooltip_text(Some("Upload files into this folder, or drop them on the page. Right-click for a whole folder"));
     fabs.append(&mkdir_fab);
     fabs.append(&upload_fab);
+    crate::ui::transfers::keep_clear_of(&fabs);
     let drop_hint = gtk::Label::new(None);
     drop_hint.add_css_class("px-drop");
     drop_hint.set_can_target(false);

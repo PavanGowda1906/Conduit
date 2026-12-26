@@ -1,5 +1,6 @@
 """The desktop around the app: its notifications, its accessibility tree, and orders for the pretend phone."""
 import os, struct, subprocess, sys, threading, time, zlib
+from urllib.parse import quote
 import gi
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, Gio, GLib
@@ -100,6 +101,34 @@ def entry(text, nth=0):
     e = [n for n, st in walk(app()) if st.contains(Atspi.StateType.EDITABLE)]
     if len(e) <= nth: return f"!! {len(e)} text fields"
     return "ok" if Atspi.EditableText.set_text_contents(e[nth].get_editable_text_iface(), text) else "!! failed"
+def answer(want):
+    """The last button of that name: the one of a dialog, not of the page below it."""
+    b = [n for n, st in walk(app()) if n.get_role_name() in BUTTONS and name(n) == want]
+    return "ok" if b and b[-1].get_action_iface().do_action(0) else f"!! no button {want!r}"
+def fill(text):
+    """The text field of a dialog."""
+    e = [n for n, st in walk(app()) if st.contains(Atspi.StateType.EDITABLE)]
+    return "ok" if e and Atspi.EditableText.set_text_contents(e[-1].get_editable_text_iface(), text) else "!! no text field"
+def recent(*paths):
+    """Files the desktop's chooser offers at once."""
+    d = (os.environ.get("XDG_DATA_HOME") or os.environ["HOME"] + "/.local/share"); os.makedirs(d, exist_ok=True)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    one = lambda p: (f'<bookmark href="file://{quote(p)}" added="{now}" modified="{now}" visited="{now}"><info><metadata owner="http://freedesktop.org">'
+        f'<mime:mime-type type="text/plain"/><bookmark:applications><bookmark:application name="test" exec="test" modified="{now}" count="1"/>'
+        '</bookmark:applications></metadata></info></bookmark>')
+    with open(d + "/recently-used.xbel", "w") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?><xbel version="1.0" xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" '
+            'xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">' + "".join(map(one, paths)) + "</xbel>")
+def choose(dialog, *files):
+    """Selects files in GTK's own chooser; how many it found."""
+    inside, found = False, set()
+    for n, st in walk(app()):
+        inside = inside or name(n) == dialog
+        if not inside or name(n) not in files: continue
+        row = n
+        while (up := row.get_parent()) and not up.get_selection_iface(): row = up
+        if up and up.get_selection_iface().select_child(row.get_index_in_parent()): found.add(name(n))
+    return len(found)
 def picture(name):
     """KWin's picture of the whole virtual screen, as OUT/name.png."""
     r, w = os.pipe()

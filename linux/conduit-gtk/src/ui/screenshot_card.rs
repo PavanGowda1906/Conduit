@@ -23,7 +23,6 @@ use std::time::Duration;
 const WIDTH: f64 = 356.0;
 const PICTURE_H: i32 = 238;
 const MARGIN: f64 = 14.0;
-const GAP: f64 = 10.0;
 /// What the card needs besides the picture, with the window's bar and the dock.
 const OTHERS_H: i32 = 300;
 
@@ -331,11 +330,7 @@ impl Card {
         let w = WIDTH.min(width - 2.0 * MARGIN).max(least);
         let h = f64::from(self.root.measure(gtk::Orientation::Vertical, w as i32).1);
         let base = placement::clamp(Rect::new(bounds.right() - MARGIN - w, MARGIN, w, h), &bounds);
-        let dock = self.dock.upgrade().filter(|d| d.is_mapped()).and_then(|d| d.compute_bounds(&self.overlay)).map(|b| {
-            let (y, h) = (f64::from(b.y()), f64::from(b.height()));
-            Rect::new(f64::from(b.x()), height - y - h, f64::from(b.width()), h)
-        });
-        placement::avoiding(base, dock, GAP, true, &bounds)
+        crate::ui::transfers::step_aside(base, self.dock.upgrade(), &self.overlay, true, &bounds)
     }
 }
 
