@@ -28,6 +28,15 @@ bash linux/scripts/probes/phone-serial.sh --self-test  # serial resolver against
 bash -n linux/scripts/probes/*.sh                      # and `shellcheck linux/scripts/probes/*.sh` if installed
 ```
 
+The whole app, connected, without a phone (about a minute; on a system with KWin). It runs in networks of its own,
+so it can't reach a phone, and leaves pictures of every page in `linux/target/pretend-phone`:
+
+```sh
+cargo build --release --manifest-path linux/Cargo.toml -p conduit-gtk
+cargo build --manifest-path linux/Cargo.toml -p conduit-e2e --example pretend_phone
+linux/scripts/pretend-phone/run.sh
+```
+
 Performance (Release build, no phone; see section 5):
 
 ```sh

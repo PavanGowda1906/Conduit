@@ -283,8 +283,10 @@ version = "0.1.0"
 dependencies = [
  "conduit-ffi",
  "conduit-fuse",
+ "conduit-platform",
  "conduit-protocol",
  "conduit-vfs",
+ "serde_json",
  "tokio",
 ]
 

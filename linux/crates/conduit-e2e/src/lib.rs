@@ -13,8 +13,8 @@
 //! helpers compare without printing values.
 
 use conduit_protocol::device::{
-    decode_clip_text, encode_clip_text, CallPhase, TelemetryPush, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_TEXT,
-    METHOD_TELEMETRY_GET,
+    decode_clip_text, encode_clip_text, CallPhase, MediaAction, TelemetryPush, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_TEXT,
+    METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET,
 };
 use conduit_protocol::notif::{
     METHOD_NOTIF_ACTION, METHOD_NOTIF_DISMISS, METHOD_NOTIF_LIST, METHOD_NOTIF_REPLY, METHOD_SYS_PERMISSIONS,
@@ -25,10 +25,13 @@ use conduit_protocol::rpc::{
 };
 use conduit_protocol::vfs::*;
 use conduit_protocol::{
-    new_nonce, BatteryState, CallState, ChargeSource, Frame, FrameKind, Header, HelloInfo, MediaState,
-    NotificationPushEvent, NotificationRecord, NotificationSnapshot, PermissionsState, Push, RpcRequest,
-    RpcResponse, ServerHandshake, SessionCipher, TelemetrySnapshot, HEADER_LEN, METHOD_SYS_HELLO,
+    new_nonce, AppEntry, BatteryState, CallState, ChargeSource, Frame, FrameKind, Header, HelloInfo, MediaState,
+    LanStatus, NotificationPushEvent, NotificationRecord, NotificationSnapshot, PeerFeatures, PermissionsState,
+    PlayerAction, PlayerCommand, PlayerState, Push, RpcRequest, RpcResponse, ServerHandshake, SessionCipher,
+    TelemetrySnapshot, CAP_PLAYER, HEADER_LEN, METHOD_SYS_HELLO, METHOD_SYS_LAN,
 };
+use conduit_protocol::apps_camera::{encode_app_list, METHOD_APPS_LIST};
+use conduit_protocol::player::{METHOD_PLAYER_COMMAND, METHOD_PLAYER_GET};
 use conduit_vfs::memory::MemoryVfs;
 use conduit_vfs::{VfsBackend, VfsError};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -57,6 +60,12 @@ pub struct PhoneState {
     pub listener_bound: bool,
     pub clipboard: String,
     pub battery: Option<BatteryState>,
+    pub media: MediaState,
+    /// With one the phone says it knows `player.*`, and answers.
+    pub player: Option<PlayerState>,
+    pub apps: Option<Vec<AppEntry>>,
+    pub lan: Option<LanStatus>,
+    pub is_ringing: bool,
     /// `(key, text)` of every `notif.reply`, in order.
     pub replies: Vec<(String, String)>,
     /// `(key, action index)` of every `notif.action`.
@@ -65,6 +74,14 @@ pub struct PhoneState {
     pub dismissed: Vec<String>,
     /// Every RPC method received, in order (method names only; never bodies).
     pub methods: Vec<String>,
+}
+
+impl PhoneState {
+    fn player_pushes(&self) -> Vec<Push> {
+        let media = TelemetryPush::Media(self.media.clone());
+        let player = self.player.clone().map(TelemetryPush::Player);
+        std::iter::once(media).chain(player).filter_map(|p| p.to_push().ok()).collect()
+    }
 }
 
 enum Control {
@@ -97,6 +114,10 @@ impl MockPhone {
 
     /// Another phone: its own model name, its own pairing secret (>= 16 bytes).
     pub fn start_as(model: &str, secret: &[u8]) -> std::io::Result<Self> {
+        Self::start_on("127.0.0.1:0", model, secret)
+    }
+
+    pub fn start_on(address: &str, model: &str, secret: &[u8]) -> std::io::Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("mock-phone")
@@ -112,7 +133,7 @@ impl MockPhone {
             authenticated: AtomicU32::new(0),
             auth_failures: AtomicU32::new(0),
         });
-        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0"))?;
+        let listener = rt.block_on(TcpListener::bind(address))?;
         let port = listener.local_addr()?.port();
         let s = Arc::clone(&shared);
         rt.spawn(async move {
@@ -403,7 +424,10 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
             sdk_int: MOCK_SDK,
             app_version: "e2e-mock".into(),
             device_model: shared.model.clone(),
-            features: None,
+            features: lock(&shared.state)
+                .player
+                .is_some()
+                .then(|| PeerFeatures { capabilities: CAP_PLAYER, ..PeerFeatures::default() }),
         }
         .encode()
         .map_err(bad)?,
@@ -467,10 +491,10 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
         }
         METHOD_CLIP_GET_TEXT => encode_clip_text(&lock(&shared.state).clipboard).map_err(bad)?,
         METHOD_TELEMETRY_GET => {
-            let battery = lock(&shared.state).battery.unwrap_or_else(|| battery(50, false));
+            let st = lock(&shared.state);
             TelemetrySnapshot {
-                battery,
-                media: MediaState::default(),
+                battery: st.battery.unwrap_or_else(|| battery(50, false)),
+                media: st.media.clone(),
                 call: CallState {
                     supported: true,
                     permission_granted: false,
@@ -480,11 +504,48 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
                     is_incoming: false,
                     since_ms: 0,
                 },
-                is_ringing_phone: false,
+                is_ringing_phone: st.is_ringing,
             }
             .encode()
             .map_err(bad)?
         }
+        METHOD_RING_START | METHOD_RING_STOP => {
+            let is_ringing = req.method == METHOD_RING_START;
+            lock(&shared.state).is_ringing = is_ringing;
+            pushes.extend(TelemetryPush::Ring { is_ringing }.to_push());
+            Vec::new()
+        }
+        METHOD_MEDIA_CONTROL => {
+            let action = MediaAction::from_code(*b.first().ok_or(STATUS_BAD_REQUEST)?).map_err(bad)?;
+            let mut st = lock(&shared.state);
+            if matches!(action, MediaAction::Play | MediaAction::Pause) {
+                st.media.is_playing = action == MediaAction::Play;
+                if let Some(p) = &mut st.player {
+                    p.is_advancing = action == MediaAction::Play;
+                }
+            }
+            pushes.extend(st.player_pushes());
+            Vec::new()
+        }
+        METHOD_PLAYER_GET => lock(&shared.state).player.as_ref().ok_or(STATUS_NOT_FOUND)?.encode().map_err(bad)?,
+        METHOD_PLAYER_COMMAND => {
+            let command = PlayerCommand::decode(b).map_err(bad)?;
+            let mut st = lock(&shared.state);
+            let p = st.player.as_mut().ok_or(STATUS_NOT_FOUND)?;
+            match command.action {
+                PlayerAction::Seek { position_ms } => p.position_ms = position_ms,
+                PlayerAction::Rate(r) => p.rating = r,
+                PlayerAction::Speed { milli } => p.speed_milli = milli,
+                PlayerAction::Volume(v) => p.volume = v,
+                PlayerAction::Button { .. } => {}
+            }
+            pushes.extend(st.player_pushes());
+            Vec::new()
+        }
+        METHOD_APPS_LIST => {
+            encode_app_list(lock(&shared.state).apps.as_deref().ok_or(STATUS_NOT_FOUND)?).map_err(bad)?
+        }
+        METHOD_SYS_LAN => lock(&shared.state).lan.as_ref().ok_or(STATUS_NOT_FOUND)?.encode().map_err(bad)?,
         METHOD_VFS_LIST => {
             let r = ListRequest::decode(b).map_err(bad)?;
             mem.list(&r.path, r.offset, r.limit).await.map_err(e)?.encode().map_err(bad)?
