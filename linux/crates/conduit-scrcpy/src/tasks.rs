@@ -421,6 +421,66 @@ pub mod pc_mode_tasks {
         out
     }
 
+    /// What the window list says about a phone whose display can't be told to open windows (before Android 13).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum OldPhoneNews {
+        /// Apps are windows after all.
+        Windows,
+        /// Apps stay full screen.
+        FullScreenOnly,
+        /// An app that was open on the phone came over as it was: Android makes no window of it.
+        CameFullScreen,
+    }
+
+    /// Follows the apps on such a phone. Each one is asked to be a window when it starts; only the list of
+    /// windows tells what became of it.
+    #[derive(Debug, Default)]
+    pub struct OldPhone {
+        on_phone: Vec<String>,
+        /// Apps that were open on the phone's own screen, and whether that was said.
+        came_over: Vec<(String, bool)>,
+        windows: Option<bool>,
+    }
+
+    impl OldPhone {
+        /// The user opens `package`.
+        pub fn opening(&mut self, package: &str) {
+            self.came_over.retain(|(p, _)| p != package);
+            if self.on_phone.iter().any(|p| p == package) {
+                self.came_over.push((package.to_owned(), false));
+            }
+        }
+
+        pub fn polled(&mut self, all: &[PhoneTask], display: u32) -> Vec<OldPhoneNews> {
+            self.on_phone = windows(all, 0).iter().map(|w| w.package().to_owned()).collect();
+            let mut news = Vec::new();
+            let (mut float, mut full) = (false, false);
+            for w in windows(all, display) {
+                let mode = w.windowing_mode;
+                float |= mode == Some(TaskWindowingMode::Freeform);
+                if mode != Some(TaskWindowingMode::Fullscreen) {
+                    continue;
+                }
+                match self.came_over.iter_mut().find(|(p, _)| p == w.package()) {
+                    Some((_, said)) if !*said => {
+                        *said = true;
+                        news.push(OldPhoneNews::CameFullScreen);
+                    }
+                    Some(_) => {}
+                    None => full = true,
+                }
+            }
+            if float && self.windows != Some(true) {
+                self.windows = Some(true);
+                news.push(OldPhoneNews::Windows);
+            } else if full && self.windows.is_none() {
+                self.windows = Some(false);
+                news.push(OldPhoneNews::FullScreenOnly);
+            }
+            news
+        }
+    }
+
     /// What else is seen on `display` above the desktop: a picture-in-picture video, for example.
     pub fn others(tasks: &[PhoneTask], display: u32) -> Vec<PixelRect> {
         let windows = windows(tasks, display);
@@ -704,5 +764,45 @@ Resumed activities in task display areas (from top to bottom):
             MediaVolume::parse("[V] volume is 17 in range [0..15]"),
             None
         );
+    }
+
+    #[test]
+    fn an_old_phone_shows_what_became_of_the_apps() {
+        use pc_mode_tasks::{OldPhone, OldPhoneNews::*};
+        let task = |package: &str, display_id: u32, mode: Option<TaskWindowingMode>| PhoneTask {
+            task_id: 1,
+            root_task_id: 1,
+            display_id,
+            component: format!("{package}/{package}.Main"),
+            bounds: PixelRect { left: 0, top: 0, right: 1280, bottom: 768 },
+            is_visible: true,
+            z_order: 0,
+            windowing_mode: mode,
+            root_activity_type: Some(TaskActivityType::Standard),
+        };
+        let (full, free) = (Some(TaskWindowingMode::Fullscreen), Some(TaskWindowingMode::Freeform));
+
+        let mut phone = OldPhone::default();
+        assert!(phone.polled(&[task("a.music", 0, full)], 8).is_empty());
+        // It was open on the phone: that says nothing about windows, and is told once.
+        phone.opening("a.music");
+        assert_eq!(phone.polled(&[task("a.music", 8, full)], 8), [CameFullScreen]);
+        assert!(phone.polled(&[task("a.music", 8, full)], 8).is_empty());
+        phone.opening("a.clock");
+        assert_eq!(phone.polled(&[task("a.clock", 8, free), task("a.music", 8, full)], 8), [Windows]);
+        assert!(phone.polled(&[task("a.clock", 8, free), task("a.other", 8, full)], 8).is_empty());
+        // Closed and opened again it is a window; brought over once more it is told once more.
+        phone.opening("a.music");
+        assert!(phone.polled(&[task("a.music", 8, free), task("a.clock", 0, full)], 8).is_empty());
+        phone.opening("a.clock");
+        assert_eq!(phone.polled(&[task("a.clock", 8, full)], 8), [CameFullScreen]);
+
+        // The modes were not read, then a phone without windows, then one that has them after all.
+        let mut phone = OldPhone::default();
+        phone.opening("a.clock");
+        assert!(phone.polled(&[task("a.clock", 8, None)], 8).is_empty());
+        assert_eq!(phone.polled(&[task("a.clock", 8, full)], 8), [FullScreenOnly]);
+        assert!(phone.polled(&[task("a.clock", 8, full)], 8).is_empty());
+        assert_eq!(phone.polled(&[task("a.clock", 8, free)], 8), [Windows]);
     }
 }

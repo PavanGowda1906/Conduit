@@ -97,9 +97,10 @@ final class PcModeController {
     private var launchToken: UInt64 = 0
     /// The desktop was started as the display's home; from then on polls check it stays that way.
     private var desktopReady = false
-    /// The display can't be told to open windows, and no app was seen on it yet.
-    private var windowsUnproven = false
+    /// Set when the display can't be told to open windows (before Android 13).
+    private var oldPhone: OldPhoneWindows?
     private static let keepUnlocked = "Keep the phone unlocked: its lock screen covers PC Mode too."
+    private static let fullScreenOnly = "This phone opens apps full screen in PC Mode. Apps as windows are sure to work from Android 13. " + keepUnlocked
     private var desktopUnhealthyPolls = 0
     private var desktopRepair: Task<Void, Never>?
     private var lastDesktopRepair: Date?
@@ -316,6 +317,7 @@ final class PcModeController {
 
     /// Opens `package` as a freeform window through the trampoline, at `bounds` or cascaded.
     func launch(package: String, bounds: PixelRect?) {
+        oldPhone?.opening(package)
         perform("Could not open the app") { tasks, serial, display in
             try await tasks.launchWithBounds(serial: serial, package: package, display: display, bounds: bounds)
         }
@@ -639,7 +641,7 @@ final class PcModeController {
                     if freeform { desktopIcons.begin(serial: serial, display: info.displayId) }
                     onChange?()
                 }
-                windowsUnproven = !freeform
+                oldPhone = freeform ? nil : OldPhoneWindows()
                 if !freeform {
                     lastError = Self.keepUnlocked
                     onChange?()
@@ -776,12 +778,16 @@ final class PcModeController {
             windows = next
             changed = true
         }
-        // On a phone that can't switch a whole display to windows, the first app shows whether they work.
-        if windowsUnproven, let float = PcModeTasks.windowsFloat(next) {
-            windowsUnproven = false
-            if !float {
-                lastError = "This phone opens apps full screen in PC Mode. Apps as windows are sure to work from Android 13. " + Self.keepUnlocked
+        for news in oldPhone?.polled(all, display: display) ?? [] {
+            switch news {
+            case .windows:
+                if lastError == Self.fullScreenOnly { lastError = nil }
                 changed = true
+            case .fullScreenOnly:
+                lastError = Self.fullScreenOnly
+                changed = true
+            case .cameFullScreen:
+                onActionError?("This app was already open on the phone, so it fills the screen. Close it and open it again to get a window.")
             }
         }
         if changed { onChange?() }

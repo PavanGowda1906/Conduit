@@ -31,7 +31,7 @@
 //! A lost connection keeps the session: the engine makes a new display when the phone is back, over
 //! whatever route it finds, and the apps that were open are opened again on it.
 
-use super::tasks::{batch_result, error_text, new_packages, windows_float, DesktopSetup, Frames, TaskClient};
+use super::tasks::{batch_result, error_text, new_packages, DesktopSetup, Frames, TaskClient};
 use super::{prefs, taskbar, Scrcpy};
 use crate::ui::Ctx;
 use conduit_adb::Serial;
@@ -53,7 +53,8 @@ use conduit_scrcpy::phone_tiler::{PhoneTiler, TileCommand, TileStep};
 use conduit_scrcpy::quick::{LinkContext, QuickMessage};
 use conduit_scrcpy::shell::NavigationKey;
 use conduit_scrcpy::system::SystemToggle;
-use conduit_scrcpy::tasks::{pc_mode_tasks, PhoneTask};
+use conduit_scrcpy::tasks::pc_mode_tasks::{self, OldPhone, OldPhoneNews};
+use conduit_scrcpy::tasks::PhoneTask;
 use conduit_scrcpy::tile::{TileLayout, TileSnap};
 use gtk::glib;
 use adw::prelude::*;
@@ -90,6 +91,8 @@ const QUIT_LIMIT: Duration = Duration::from_secs(10);
 const ACTION_LIMIT: Duration = Duration::from_secs(2);
 /// Most apps opened again after a lost connection.
 const REOPEN: usize = 6;
+const CAME_FULL_SCREEN: &str =
+    "This app was already open on the phone, so it fills the screen. Close it and open it again to get a window.";
 const FULL_SCREEN_ONLY: &str = "This phone opens apps full screen in PC Mode. Apps as windows are sure to work from Android 13.";
 
 /// Stream options for a plan; the bit rate follows its pixels and the route.
@@ -259,8 +262,8 @@ pub struct PcMode {
     desktop_ready: Cell<bool>,
     /// The desktop of a new display is being set up: until then the phone may show anything there.
     preparing: Cell<bool>,
-    /// The display can't be told to open windows, and no app was seen as one yet.
-    windows_unproven: Cell<bool>,
+    /// Set when the display can't be told to open windows (before Android 13).
+    old_phone: RefCell<Option<OldPhone>>,
     /// The app on the phone draws the desktop in the user's colours.
     styled: Cell<bool>,
     /// What else is on the display (see [`pc_mode_tasks::others`]).
@@ -364,7 +367,7 @@ impl PcMode {
             action_error_shown: Cell::new(false),
             desktop_ready: Cell::new(false),
             preparing: Cell::new(false),
-            windows_unproven: Cell::new(false),
+            old_phone: RefCell::default(),
             styled: Cell::new(false),
             others: RefCell::default(),
             desktop_watch: Cell::new(DesktopWatch::default()),
@@ -1115,7 +1118,7 @@ impl PcMode {
                     p.desktop_ready.set(true);
                     p.styled.set(styled);
                     p.phone_tiler.borrow_mut().set_freeform(freeform);
-                    p.windows_unproven.set(!freeform);
+                    *p.old_phone.borrow_mut() = (!freeform).then(OldPhone::default);
                     // The one that was on top last, so it is on top again.
                     let reopen = p.reopen.take();
                     for package in reopen.iter().rev() {
@@ -1433,7 +1436,7 @@ impl PcMode {
         let moved = *self.others.borrow() != others;
         *self.others.borrow_mut() = others;
         let changed = *self.windows.borrow() != next || moved;
-        self.see_whether_windows_float(&next);
+        self.follow_old_phone(&all, display);
         let step = self.phone_tiler.borrow_mut().observe(&next, started, Instant::now());
         if changed {
             *self.windows.borrow_mut() = next;
@@ -1460,21 +1463,21 @@ impl PcMode {
         }
     }
 
-    /// On a phone that can't switch a whole display to windows, the first app shows whether they work.
-    fn see_whether_windows_float(&self, windows: &[PhoneTask]) {
-        if !self.windows_unproven.get() {
-            return;
-        }
-        let Some(float) = windows_float(windows) else { return };
-        let mut error = self.last_error.borrow_mut();
-        if float {
-            self.windows_unproven.set(false);
-            self.phone_tiler.borrow_mut().set_freeform(true);
-            if error.as_deref() == Some(FULL_SCREEN_ONLY) {
-                *error = None;
+    /// On a phone that can't switch a whole display to windows, its apps show whether they are some.
+    fn follow_old_phone(&self, all: &[PhoneTask], display: u32) {
+        let news = self.old_phone.borrow_mut().as_mut().map(|p| p.polled(all, display)).unwrap_or_default();
+        for n in news {
+            match n {
+                OldPhoneNews::Windows => {
+                    self.phone_tiler.borrow_mut().set_freeform(true);
+                    let mut error = self.last_error.borrow_mut();
+                    if error.as_deref() == Some(FULL_SCREEN_ONLY) {
+                        *error = None;
+                    }
+                }
+                OldPhoneNews::FullScreenOnly => *self.last_error.borrow_mut() = Some(FULL_SCREEN_ONLY.into()),
+                OldPhoneNews::CameFullScreen => self.notify(CAME_FULL_SCREEN),
             }
-        } else if error.is_none() {
-            *error = Some(FULL_SCREEN_ONLY.into());
         }
     }
 
@@ -1637,6 +1640,9 @@ impl PcMode {
     }
 
     fn open_app(&self, package: &str) {
+        if let Some(p) = self.old_phone.borrow_mut().as_mut() {
+            p.opening(package);
+        }
         let bounds = self.phone_tiler.borrow().launch_bounds(package);
         let pkg = package.to_owned();
         self.perform(Some(ActionSlot::Launch(package.to_owned())), "Could not open the app", move |c, d| async move {

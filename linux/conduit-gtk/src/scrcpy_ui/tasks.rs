@@ -264,15 +264,6 @@ fn visible_windows(all: &[PhoneTask], display: u32, except: Option<u32>) -> Vec<
     w
 }
 
-/// Whether apps are windows on a display that can't be told to open them so; `None` without one to look at.
-pub fn windows_float(windows: &[PhoneTask]) -> Option<bool> {
-    let has = |m| windows.iter().any(|w| w.windowing_mode == Some(m));
-    if has(TaskWindowingMode::Freeform) {
-        return Some(true);
-    }
-    has(TaskWindowingMode::Fullscreen).then_some(false)
-}
-
 /// The packages in `now` that `before` had no window of.
 pub fn new_packages(before: &[PhoneTask], now: &[PhoneTask]) -> Vec<String> {
     let known: BTreeSet<&str> = before.iter().map(PhoneTask::package).collect();
@@ -460,19 +451,6 @@ esac
         assert!(!cmd.contains("resize 1 ") && !cmd.contains("resize 3 "), "{cmd}");
         p.client.restore_desktop(D, false, &Frames::new()).await.expect("desktop");
         assert!(!p.log().last().expect("command").contains("resize"));
-    }
-
-    #[tokio::test]
-    async fn one_window_proves_that_windows_float() {
-        let p = Phone::new("float");
-        p.show(&[(1, "[0,0][1280,768]", true), (2, "[0,0][1280,768]", true)]);
-        let mut w = [p.window(1).await, p.window(2).await];
-        assert_eq!(windows_float(&w), None, "the modes were not read");
-        w[0].windowing_mode = Some(TaskWindowingMode::Fullscreen);
-        assert_eq!(windows_float(&w), Some(false));
-        w[1].windowing_mode = Some(TaskWindowingMode::Freeform);
-        assert_eq!(windows_float(&w), Some(true));
-        assert_eq!(windows_float(&[]), None);
     }
 
     #[test]

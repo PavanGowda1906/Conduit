@@ -83,12 +83,35 @@ enum Fixture {
             #expect(place.right <= 1280 && place.bottom <= 768)
         }
         #expect(PcModeTasks.cascade(in: [desktop], display: 9, index: 0) == nil)
+    }
 
-        let full = try task("com.a.b/.Main", .fullscreen)
-        #expect(PcModeTasks.windowsFloat([]) == nil)
-        #expect(PcModeTasks.windowsFloat([try task("com.a.b/.Main", nil)]) == nil)
-        #expect(PcModeTasks.windowsFloat([full]) == false)
-        #expect(PcModeTasks.windowsFloat([full, try task("com.c.d/.Main", .freeform)]) == true)
+    /// Linux: `an_old_phone_shows_what_became_of_the_apps`.
+    @Test func anOldPhoneShowsWhatBecameOfTheApps() throws {
+        func task(_ package: String, _ display: Int, _ mode: TaskWindowingMode?) throws -> PhoneTask {
+            PhoneTask(taskId: 1, rootTaskId: 1, displayId: display, component: "\(package)/\(package).Main",
+                      bounds: try #require(PixelRect(left: 0, top: 0, right: 1280, bottom: 768)),
+                      isVisible: true, zOrder: 0, windowingMode: mode, rootActivityType: .standard)
+        }
+        var phone = OldPhoneWindows()
+        #expect(phone.polled([try task("a.music", 0, .fullscreen)], display: 8) == [])
+        // It was open on the phone: that says nothing about windows, and is told once.
+        phone.opening("a.music")
+        #expect(phone.polled([try task("a.music", 8, .fullscreen)], display: 8) == [.cameFullScreen])
+        #expect(phone.polled([try task("a.music", 8, .fullscreen)], display: 8) == [])
+        phone.opening("a.clock")
+        #expect(phone.polled([try task("a.clock", 8, .freeform), try task("a.music", 8, .fullscreen)], display: 8) == [.windows])
+        // Closed and opened again it is a window; brought over once more it is told once more.
+        phone.opening("a.music")
+        #expect(phone.polled([try task("a.music", 8, .freeform), try task("a.clock", 0, .fullscreen)], display: 8) == [])
+        phone.opening("a.clock")
+        #expect(phone.polled([try task("a.clock", 8, .fullscreen)], display: 8) == [.cameFullScreen])
+
+        phone = OldPhoneWindows()
+        phone.opening("a.clock")
+        #expect(phone.polled([try task("a.clock", 8, nil)], display: 8) == [])
+        #expect(phone.polled([try task("a.clock", 8, .fullscreen)], display: 8) == [.fullScreenOnly])
+        #expect(phone.polled([try task("a.clock", 8, .fullscreen)], display: 8) == [])
+        #expect(phone.polled([try task("a.clock", 8, .freeform)], display: 8) == [.windows])
     }
 
     @Test func launchTrampolineIsNeverAWindow() throws {

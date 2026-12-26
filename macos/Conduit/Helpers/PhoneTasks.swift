@@ -324,11 +324,49 @@ public enum PcModeTasks {
         let top = Int(max(0, min(h * 0.06 + step, h - height)).rounded())
         return PixelRect(left: left, top: top, right: left + Int(width.rounded()), bottom: top + Int(height.rounded()))
     }
+}
 
-    /// Whether apps are windows on a display that can't be told to open them so; `nil` without one to look at.
-    public static func windowsFloat(_ windows: [PhoneTask]) -> Bool? {
-        if windows.contains(where: { $0.windowingMode == .freeform }) { return true }
-        return windows.contains { $0.windowingMode == .fullscreen } ? false : nil
+/// Follows the apps on a phone whose display can't be told to open windows (before Android 13). Each one is
+/// asked to be a window when it starts; only the list of windows tells what became of it.
+public struct OldPhoneWindows: Equatable, Sendable {
+    public enum News: Equatable, Sendable {
+        /// Apps are windows after all.
+        case windows
+        /// Apps stay full screen.
+        case fullScreenOnly
+        /// An app that was open on the phone came over as it was: Android makes no window of it.
+        case cameFullScreen
+    }
+
+    private var onPhone: Set<String> = []
+    /// Apps that were open on the phone's own screen, and whether that was said.
+    private var cameOver: [String: Bool] = [:]
+    private var windows: Bool?
+
+    public init() {}
+
+    /// The user opens `package`.
+    public mutating func opening(_ package: String) {
+        cameOver[package] = onPhone.contains(package) ? false : nil
+    }
+
+    public mutating func polled(_ all: [PhoneTask], display: Int) -> [News] {
+        onPhone = Set(PcModeTasks.windows(in: all, display: 0).map(\.package))
+        let here = PcModeTasks.windows(in: all, display: display)
+        var news: [News] = []
+        let full = here.filter { $0.windowingMode == .fullscreen }.map(\.package)
+        for package in full where cameOver[package] == false {
+            cameOver[package] = true
+            news.append(.cameFullScreen)
+        }
+        if here.contains(where: { $0.windowingMode == .freeform }), windows != true {
+            windows = true
+            news.append(.windows)
+        } else if windows == nil, full.contains(where: { cameOver[$0] == nil }) {
+            windows = false
+            news.append(.fullScreenOnly)
+        }
+        return news
     }
 }
 
