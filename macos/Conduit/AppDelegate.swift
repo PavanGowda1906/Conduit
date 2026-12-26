@@ -864,7 +864,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 done.informativeText = error.localizedDescription
             }
             done.addButton(withTitle: "OK")
-            done.runModal()
+            _ = await done.runBesideTheRest()
         }
     }
 
@@ -900,14 +900,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             alert.informativeText = "This ends \(running.formatted(.list(type: .and))) on \(pairing.pairedDeviceName ?? "this phone")."
             alert.addButton(withTitle: "End and Switch")
             alert.addButton(withTitle: "Stay")
-            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            guard await alert.runBesideTheRest() == .alertFirstButtonReturn else { return nil }
         }
         await cameraRecording.finishForTermination()
         await environment.screenRecording.finishForTermination()
         pcMode.stop()
         await Self.wait(seconds: 12) { !self.pcMode.isActive }
         guard !pcMode.isActive else {
-            if !quietly { showSwitchFailed("PC Mode is still closing. Try again in a moment.") }
+            if !quietly { await showSwitchFailed("PC Mode is still closing. Try again in a moment.") }
             return nil
         }
         await scrcpy.stopAllAndWait()
@@ -919,19 +919,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         camera.stop()
         await mounts.unmountForUnpair()
         guard let arm = await wirelessScrcpy.leavePhone() else {
-            if !quietly { showSwitchFailed("Wireless scrcpy is still working on the phone. Try again in a moment.") }
+            if !quietly { await showSwitchFailed("Wireless scrcpy is still working on the phone. Try again in a moment.") }
             return nil
         }
         lanDiscovery.updatePairing(peerId: nil, lastKnownHost: nil)
         return arm
     }
 
-    private func showSwitchFailed(_ why: String) {
+    private func showSwitchFailed(_ why: String) async {
         activateForDialog()
         let alert = NSAlert()
         alert.messageText = "Couldn't Switch Phones"
         alert.informativeText = why
-        alert.runModal()
+        _ = await alert.runBesideTheRest()
     }
 
     private static func wait(seconds: Int, until done: @MainActor () -> Bool) async {

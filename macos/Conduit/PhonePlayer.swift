@@ -172,13 +172,17 @@ final class PlayerIconStore: ObservableObject {
             let asked = generation
             Task { [weak self] in
                 var icon: Icon?
-                do {
-                    let data = try await fetch(package, button.icon)
-                    icon = Self.decode(data).map { .image($0) } ?? .missing
-                } catch ConduitError.Remote(status: 404) {
-                    icon = .missing
-                } catch {
-                    // The link dropped: the next change asks again.
+                // Busy or a short gap: once more soon. After that the next change asks again.
+                for wait in [0, 1, 3] {
+                    if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                    guard self?.generation == asked else { return }
+                    do {
+                        let data = try await fetch(package, button.icon)
+                        icon = Self.decode(data).map { .image($0) } ?? .missing
+                    } catch ConduitError.Remote(status: 404) {
+                        icon = .missing
+                    } catch {}
+                    if icon != nil { break }
                 }
                 guard let self, self.generation == asked else { return }
                 self.loading.remove(key)
