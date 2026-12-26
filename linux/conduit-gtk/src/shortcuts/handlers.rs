@@ -59,7 +59,8 @@ pub fn route(action: ShortcutAction) -> Route {
         | MirrorScreenshot | MirrorRotate | MirrorGameMode | MirrorStop => Route::Feature,
         PcSnapLeft | PcSnapRight | PcMonocle | PcLayout1 | PcLayout2 | PcLayout3 | PcLayout4 | PcLayout5
         | PcFocusNext | PcFocusPrevious | PcCloseWindow | PcToggleAppDrawer | PcMinimizeWindow | PcBack
-        | PcHome | PcOverview | PcQuickSettings | PcNotifications | PcScreenshot | PcScreenOff | PcStop => Route::Feature,
+        | PcHome | PcOverview | PcQuickSettings | PcNotifications | PcScreenshot | PcScreenOff | PcStop
+        | PcShortcutList | PcVolumeUp | PcVolumeDown | PcMute | PcBrightnessUp | PcBrightnessDown => Route::Feature,
     }
 }
 
@@ -220,6 +221,11 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
             if let Some(s) = pc_running(ctx) {
                 let panel = if action == PcQuickSettings { Panel::Quick } else { Panel::Notifications };
                 s.pcmode.toggle_panel(panel, action.title());
+            }
+        }
+        PcShortcutList | PcVolumeUp | PcVolumeDown | PcMute | PcBrightnessUp | PcBrightnessDown => {
+            if let (Some(s), Some(c)) = (pc_running(ctx), crate::pcmode::of_action(action)) {
+                s.pcmode.run_in_window(c, action.title());
             }
         }
         PcScreenshot => {

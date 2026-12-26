@@ -1029,6 +1029,13 @@ impl Controller {
         }
     }
 
+    /// A shortcut the desktop delivered.
+    pub fn run(&self, c: super::keys::Combo) {
+        if let Some(s) = self.shell() {
+            s.run(c);
+        }
+    }
+
     /// A phone alert. `true` when the user sees it here and needs no desktop notification.
     fn alert(&self, item: &NotificationItem) -> bool {
         let Some(shell) = self.shell() else { return false };

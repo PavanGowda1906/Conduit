@@ -1,10 +1,11 @@
 //! What the keyboard and the touchpad do in PC Mode. One table ([`SHORTCUTS`]) drives both the shell
-//! ([`combo`]) and the list the user sees (`shortcut_sheet.rs`), so they cannot differ.
+//! ([`combo`]) and the list the user sees (`shortcut_sheet.rs`), so they cannot differ. The user's own
+//! keys from Settings ([`of_action`], [`OWN_ONLY`]) count beside them.
 //! Everything that is not in it goes to the phone. No widgets, no phone code; unit-tested.
 
 use super::model::{AppEntry, Level, TileSnap, WindowInfo};
 use crate::embed::touchpad::Direction;
-use crate::shortcuts::{KeyCombo, ShortcutAction};
+use crate::shortcuts::{KeyCombo, ShortcutAction, ShortcutScope};
 use conduit_mirror::keys::{android_keycode_by_position, keycode};
 use gtk::gdk::{Key as K, ModifierType as M};
 
@@ -63,17 +64,19 @@ impl Combo {
 pub enum Group {
     Go,
     Windows,
+    Layouts,
     Phone,
     Computer,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::Go, Group::Windows, Group::Phone, Group::Computer];
+    pub const ALL: [Group; 5] = [Group::Go, Group::Windows, Group::Layouts, Group::Phone, Group::Computer];
 
     pub fn title(self) -> &'static str {
         match self {
             Group::Go => "Open and switch",
             Group::Windows => "Windows",
+            Group::Layouts => "Layouts",
             Group::Phone => "Phone",
             Group::Computer => "This computer",
         }
@@ -133,6 +136,19 @@ pub static SHORTCUTS: &[Shortcut] = &[
     row(Combo::Screenshot, Group::Computer, "Copy a picture of the desktop", &[(NONE, K::Print), (SUP, K::s), (SUP_SHIFT, K::s)]),
     row(Combo::Lock, Group::Computer, "Lock this computer", &[(SUP, K::l)]),
     row(Combo::Release, Group::Computer, "Give shortcuts back to this computer", &[(SUP, K::Escape)]),
+];
+
+/// What only has the keys the user gives it in Settings (the layouts come with some).
+pub const OWN_ONLY: [(Group, ShortcutAction, &str); 9] = [
+    (Group::Windows, ShortcutAction::PcMonocle, "Maximize, or normal size again"),
+    (Group::Windows, ShortcutAction::PcMinimizeWindow, "Minimize"),
+    (Group::Layouts, ShortcutAction::PcLayout1, "Two halves"),
+    (Group::Layouts, ShortcutAction::PcLayout2, "60 to 40"),
+    (Group::Layouts, ShortcutAction::PcLayout3, "One large, the others beside it"),
+    (Group::Layouts, ShortcutAction::PcLayout4, "Four quarters"),
+    (Group::Layouts, ShortcutAction::PcLayout5, "One at a time"),
+    (Group::Phone, ShortcutAction::PcScreenOff, "Phone screen off or on"),
+    (Group::Computer, ShortcutAction::PcStop, "Stop PC Mode"),
 ];
 
 /// Keys worth knowing that the phone handles itself.
@@ -195,29 +211,67 @@ pub fn combo(key: K, mods: M) -> Option<Combo> {
     SHORTCUTS.iter().find(|s| s.keys.contains(&chord)).map(|s| s.combo)
 }
 
-/// The shortcut in Settings that decides the keys of a combination, once the user gave it some.
+/// What a key press means with the user's own keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Shell(Combo),
+    /// Not the shell's to do: whoever handles the shortcut (`shortcuts::handlers`).
+    Action(ShortcutAction),
+}
+
+/// What the shell does for a shortcut of Settings.
+pub fn of_action(a: ShortcutAction) -> Option<Combo> {
+    Some(match a {
+        ShortcutAction::PcSnapLeft => Combo::Snap(TileSnap::Left),
+        ShortcutAction::PcSnapRight => Combo::Snap(TileSnap::Right),
+        ShortcutAction::PcFocusNext => Combo::Next { forward: true },
+        ShortcutAction::PcFocusPrevious => Combo::Next { forward: false },
+        ShortcutAction::PcCloseWindow => Combo::CloseWindow,
+        ShortcutAction::PcToggleAppDrawer => Combo::Launcher,
+        ShortcutAction::PcBack => Combo::Back,
+        ShortcutAction::PcHome => Combo::Desktop,
+        ShortcutAction::PcOverview => Combo::TaskView,
+        ShortcutAction::PcQuickSettings => Combo::Quick,
+        ShortcutAction::PcNotifications => Combo::Notifications,
+        ShortcutAction::PcScreenshot => Combo::Screenshot,
+        ShortcutAction::PcShortcutList => Combo::Shortcuts,
+        ShortcutAction::PcVolumeUp => Combo::Volume(Change::Up),
+        ShortcutAction::PcVolumeDown => Combo::Volume(Change::Down),
+        ShortcutAction::PcMute => Combo::Volume(Change::Mute),
+        ShortcutAction::PcBrightnessUp => Combo::Brightness { up: true },
+        ShortcutAction::PcBrightnessDown => Combo::Brightness { up: false },
+        _ => return None,
+    })
+}
+
+/// The shortcut in Settings that does the same.
 pub fn editable(c: Combo) -> Option<ShortcutAction> {
-    match c {
-        Combo::Quick => Some(ShortcutAction::PcQuickSettings),
-        Combo::Notifications => Some(ShortcutAction::PcNotifications),
-        _ => None,
+    ShortcutAction::in_scope(ShortcutScope::PcMode).find(|a| of_action(*a) == Some(c))
+}
+
+/// These come without keys in Settings: the user's take the place of the fixed ones. All others count beside
+/// them.
+fn steps_aside(c: Combo) -> bool {
+    matches!(c, Combo::Quick | Combo::Notifications)
+}
+
+fn own_chord(keys: Option<KeyCombo>) -> Option<Chord> {
+    keys.and_then(crate::shortcuts::chord).map(|(k, m)| plain(k, m))
+}
+
+/// [`combo`] and the user's own keys, which come first. In this window nobody else looks at them: the
+/// desktop's shortcuts are held off while it has the keyboard.
+pub fn meaning(key: K, mods: M) -> Option<Press> {
+    meaning_with(key, mods, crate::shortcuts::combo)
+}
+
+fn meaning_with(key: K, mods: M, own: impl Fn(ShortcutAction) -> Option<KeyCombo>) -> Option<Press> {
+    let chord = plain(key, mods);
+    if let Some(a) = ShortcutAction::in_scope(ShortcutScope::PcMode).find(|a| own_chord(own(*a)) == Some(chord)) {
+        return Some(of_action(a).map_or(Press::Action(a), Press::Shell));
     }
-}
-
-fn own(c: Combo) -> Option<KeyCombo> {
-    crate::shortcuts::combo(editable(c)?)
-}
-
-/// [`combo`] with the user's own keys in place of the fixed ones.
-pub fn combo_now(key: K, mods: M) -> Option<Combo> {
-    combo_with(key, mods, own)
-}
-
-fn combo_with(key: K, mods: M, own: impl Fn(Combo) -> Option<KeyCombo>) -> Option<Combo> {
-    let (m, k) = plain(key, mods);
-    let mine = |c: &Combo| own(*c).and_then(crate::shortcuts::chord) == Some((k, m));
-    let found = [Combo::Quick, Combo::Notifications].into_iter().find(mine);
-    found.or_else(|| combo(key, mods).filter(|c| own(*c).is_none()))
+    let replaced = |c: &Combo| steps_aside(*c) && editable(*c).and_then(&own).is_some();
+    combo(key, mods).filter(|c| !replaced(c)).map(Press::Shell)
 }
 
 /// The key a shortcut means. Letters of another alphabet go by their place on the keyboard, and so do the
@@ -280,8 +334,9 @@ pub fn rows(g: Group) -> impl Iterator<Item = &'static Shortcut> {
 
 /// What the list shows for a row now: for each chord the names of its keys.
 pub fn shown(s: &Shortcut) -> Vec<Vec<String>> {
-    if let Some(k) = own(s.combo).and_then(crate::shortcuts::chord) {
-        return vec![key_names(&(k.1, k.0))];
+    let own = editable(s.combo).and_then(own_keys);
+    if let (Some(k), true) = (&own, steps_aside(s.combo)) {
+        return vec![k.clone()];
     }
     let mut keys: Vec<Vec<String>> = s.keys.iter().take(2).map(key_names).collect();
     match s.combo {
@@ -292,7 +347,16 @@ pub fn shown(s: &Shortcut) -> Vec<Vec<String>> {
         Combo::Snap(_) => keys.truncate(1),
         _ => {}
     }
+    if let Some(k) = own {
+        keys.truncate(1);
+        keys.push(k);
+    }
     keys
+}
+
+/// The names of the user's keys for a shortcut.
+pub fn own_keys(a: ShortcutAction) -> Option<Vec<String>> {
+    own_chord(crate::shortcuts::combo(a)).map(|c| key_names(&c))
 }
 
 /// The window after the focused one. The order is that of their opening, so that pressing the key again and
@@ -383,6 +447,9 @@ mod tests {
         }
         assert!(n > SHORTCUTS.len());
         assert_eq!(Group::ALL.into_iter().map(|g| rows(g).count()).sum::<usize>(), SHORTCUTS.len(), "every row is shown");
+        for g in Group::ALL {
+            assert!(rows(g).count() + OWN_ONLY.iter().filter(|(o, ..)| *o == g).count() > 0, "{}", g.title());
+        }
         // The swipes in the list are the ones there are.
         for (fingers, to, c) in [
             (3, Direction::Up, Combo::TaskView),
@@ -399,19 +466,56 @@ mod tests {
 
     #[test]
     fn the_users_own_keys_replace_the_fixed_ones() {
+        fn shell(p: Option<Press>) -> Option<Combo> {
+            p.map(|p| match p {
+                Press::Shell(c) => c,
+                Press::Action(a) => panic!("{}", a.id()),
+            })
+        }
         let q = KeyCombo::parse("<Control><Alt>q").ok();
-        let with = |k: K, m: M| combo_with(k, m, |c| q.filter(|_| c == Combo::Quick));
+        let with = |k: K, m: M| shell(meaning_with(k, m, |a| q.filter(|_| a == ShortcutAction::PcQuickSettings)));
         assert_eq!(with(K::q, CTRL | ALT), Some(Combo::Quick));
         assert_eq!(with(K::a, SUP), None, "Super+A steps aside");
         assert_eq!(with(K::n, SUP), Some(Combo::Notifications), "the other one stays");
         assert_eq!(with(K::d, SUP), Some(Combo::Desktop));
         let shifted = KeyCombo::parse("<Control><Shift>q").ok();
-        let with = |k: K, m: M| combo_with(k, m, |c| shifted.filter(|_| c == Combo::Notifications));
+        let with = |k: K, m: M| shell(meaning_with(k, m, |a| shifted.filter(|_| a == ShortcutAction::PcNotifications)));
         assert_eq!(with(K::Q, CTRL | SHIFT), Some(Combo::Notifications), "Shift makes it a capital letter");
         assert_eq!(with(K::q, CTRL), None);
         // Unassigned, as shipped: the fixed ones.
-        assert_eq!(combo_now(K::a, SUP), Some(Combo::Quick));
-        assert_eq!(combo_now(K::q, CTRL | ALT), None);
+        assert_eq!(shell(meaning(K::a, SUP)), Some(Combo::Quick));
+        assert_eq!(meaning(K::q, CTRL | ALT), None);
+    }
+
+    #[test]
+    fn the_shortcuts_of_settings_work_in_the_window() {
+        let both = CTRL | ALT;
+        for a in ShortcutAction::in_scope(ShortcutScope::PcMode) {
+            let Some((k, m)) = a.default_combo().and_then(crate::shortcuts::chord) else { continue };
+            assert_eq!(meaning(k, m), Some(of_action(a).map_or(Press::Action(a), Press::Shell)), "{}", a.id());
+        }
+        assert_eq!(meaning(K::equal, both), Some(Press::Shell(Combo::Volume(Change::Up))));
+        assert_eq!(meaning(K::_2, both), Some(Press::Action(ShortcutAction::PcLayout2)));
+        // The keys made for it stay, whatever the user chose.
+        assert_eq!(meaning(K::AudioRaiseVolume, NONE), Some(Press::Shell(Combo::Volume(Change::Up))));
+        assert_eq!(meaning(K::Left, SUP), Some(Press::Shell(Combo::Snap(TileSnap::Left))));
+        // The user's come first.
+        let own = KeyCombo::parse("<Super>d").ok();
+        assert_eq!(meaning_with(K::d, SUP, |a| own.filter(|_| a == ShortcutAction::PcStop)), Some(Press::Action(ShortcutAction::PcStop)));
+    }
+
+    #[test]
+    fn every_shortcut_of_settings_is_in_the_list_once() {
+        for a in ShortcutAction::in_scope(ShortcutScope::PcMode) {
+            let fixed = SHORTCUTS.iter().filter(|s| of_action(a) == Some(s.combo)).count();
+            let own = OWN_ONLY.iter().filter(|(_, o, text)| *o == a && !text.is_empty()).count();
+            assert_eq!(fixed + own, 1, "{}", a.id());
+        }
+        let keys = |c: Combo| SHORTCUTS.iter().find(|s| s.combo == c).map(shown).unwrap_or_default();
+        assert_eq!(keys(Combo::Volume(Change::Mute)), [vec!["Mute"], vec!["Ctrl", "Alt", "0"]]);
+        assert_eq!(keys(Combo::Launcher), [vec!["Super"], vec!["Ctrl", "Alt", "Space"]]);
+        assert_eq!(keys(Combo::Back).len(), 2);
+        assert_eq!(keys(Combo::Quick), [["Super", "A"]]);
     }
 
     #[test]

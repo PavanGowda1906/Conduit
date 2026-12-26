@@ -151,6 +151,12 @@ pub enum ShortcutAction {
     PcScreenshot,
     PcScreenOff,
     PcStop,
+    PcShortcutList,
+    PcVolumeUp,
+    PcVolumeDown,
+    PcMute,
+    PcBrightnessUp,
+    PcBrightnessDown,
 }
 
 /// Labels of `conduit_scrcpy::tile::TileLayout::ALL`, in switcher order (kept here so this
@@ -158,7 +164,7 @@ pub enum ShortcutAction {
 pub const PC_LAYOUT_LABELS: [&str; 5] = ["50/50", "60/40", "Master+Stack", "2×2", "Monocle"];
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 71] = {
+    pub const ALL: [ShortcutAction; 77] = {
         use ShortcutAction::*;
         [
             ShowHome, ShowFiles, ShowApps, ShowAlerts, ShowMirror, ShowActivity, ShowSettings, OpenSettings, FocusSearch,
@@ -172,6 +178,7 @@ impl ShortcutAction {
             PcSnapLeft, PcSnapRight, PcMonocle, PcLayout1, PcLayout2, PcLayout3, PcLayout4, PcLayout5,
             PcFocusNext, PcFocusPrevious, PcCloseWindow, PcToggleAppDrawer, PcMinimizeWindow, PcBack, PcHome,
             PcOverview, PcQuickSettings, PcNotifications, PcScreenshot, PcScreenOff, PcStop,
+            PcShortcutList, PcVolumeUp, PcVolumeDown, PcMute, PcBrightnessUp, PcBrightnessDown,
         ]
     };
 
@@ -250,6 +257,12 @@ impl ShortcutAction {
             PcScreenshot => "pc.screenshot",
             PcScreenOff => "pc.screenOff",
             PcStop => "pc.stop",
+            PcShortcutList => "pc.shortcutList",
+            PcVolumeUp => "pc.volumeUp",
+            PcVolumeDown => "pc.volumeDown",
+            PcMute => "pc.mute",
+            PcBrightnessUp => "pc.brightnessUp",
+            PcBrightnessDown => "pc.brightnessDown",
         }
     }
 
@@ -323,8 +336,8 @@ impl ShortcutAction {
             MirrorBack | PcBack => "Back",
             MirrorHome => "Home",
             MirrorRecents => "Recents",
-            MirrorVolumeUp => "Volume Up",
-            MirrorVolumeDown => "Volume Down",
+            MirrorVolumeUp | PcVolumeUp => "Volume Up",
+            MirrorVolumeDown | PcVolumeDown => "Volume Down",
             MirrorScreenshot | PcScreenshot => "Screenshot to Clipboard",
             MirrorRotate => "Rotate Mirror View",
             MirrorGameMode => "Toggle Game Mode",
@@ -347,6 +360,10 @@ impl ShortcutAction {
             PcQuickSettings => "Quick Settings",
             PcNotifications => "Notifications",
             PcStop => "Stop PC Mode",
+            PcShortcutList => "List of Shortcuts",
+            PcMute => "Mute",
+            PcBrightnessUp => "Phone Screen Brighter",
+            PcBrightnessDown => "Phone Screen Darker",
         }
     }
 
@@ -382,14 +399,17 @@ impl ShortcutAction {
             ToggleLocation => "location_on",
             MirrorFullscreen | PcMonocle => "open_in_full",
             MirrorStats => "speed",
-            MirrorKeyboardCapture => "keyboard",
+            MirrorKeyboardCapture | PcShortcutList => "keyboard",
             PhoneSwitcher => "devices",
             Phone1 | Phone2 | Phone3 | Phone4 | Phone5 | Phone6 | Phone7 | Phone8 | Phone9 => "smartphone",
             MirrorBack | PcBack => "arrow_back",
             MirrorHome => "circle",
             MirrorRecents | PcOverview => "filter_none",
-            MirrorVolumeUp => "volume_up",
-            MirrorVolumeDown => "volume_down",
+            MirrorVolumeUp | PcVolumeUp => "volume_up",
+            MirrorVolumeDown | PcVolumeDown => "volume_down",
+            PcMute => "volume_off",
+            PcBrightnessUp => "light_mode",
+            PcBrightnessDown => "dark_mode",
             MirrorRotate => "screen_rotation",
             MirrorGameMode => "sports_esports",
             MirrorStop | PcStop => "stop_circle",
@@ -432,6 +452,9 @@ impl ShortcutAction {
             ToggleDoNotDisturb => &["dnd", "quick settings"],
             ToggleWifi | ToggleMobileData | ToggleBluetooth | CycleRinger | ToggleLocation => &["quick settings"],
             PcLayout1 | PcLayout2 | PcLayout3 | PcLayout4 | PcLayout5 => &["tile", "tiling"],
+            PcShortcutList => &["keyboard", "help"],
+            PcVolumeUp | PcVolumeDown | PcMute => &["sound", "mute", "level"],
+            PcBrightnessUp | PcBrightnessDown => &["brightness", "display", "level"],
             _ => &[],
         }
     }
@@ -528,6 +551,12 @@ impl ShortcutAction {
             PcFocusPrevious => KeyCombo::of("k", ctrl_alt),
             PcCloseWindow => KeyCombo::of("w", ctrl_alt),
             PcToggleAppDrawer => KeyCombo::of("space", ctrl_alt),
+            PcShortcutList => KeyCombo::of("slash", ctrl_alt),
+            PcVolumeUp => KeyCombo::of("equal", ctrl_alt),
+            PcVolumeDown => KeyCombo::of("minus", ctrl_alt),
+            PcMute => KeyCombo::of("0", ctrl_alt),
+            PcBrightnessUp => KeyCombo::of("bracketright", ctrl_alt),
+            PcBrightnessDown => KeyCombo::of("bracketleft", ctrl_alt),
             _ => return None,
         })
     }
@@ -565,7 +594,7 @@ mod tests {
             assert!(ShortcutAction::in_scope(scope).count() > 0, "{}", scope.title());
         }
         assert_eq!(ShortcutAction::in_scope(ShortcutScope::MirrorMode).count(), 10);
-        assert_eq!(ShortcutAction::in_scope(ShortcutScope::PcMode).count(), 21);
+        assert_eq!(ShortcutAction::in_scope(ShortcutScope::PcMode).count(), 27);
     }
 
     #[test]
@@ -578,7 +607,7 @@ mod tests {
                 bindings.insert(a, c);
             }
         }
-        assert_eq!(bindings.len(), 41);
+        assert_eq!(bindings.len(), 47);
         assert!(all_conflicts(&bindings).is_empty());
     }
 

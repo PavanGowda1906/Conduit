@@ -10,7 +10,7 @@
 
 use super::desk::Desk;
 use super::display::DisplayArea;
-use super::keys::{self, Change};
+use super::keys::{self, Change, Press};
 use super::launcher::{self, Launcher};
 use super::model::{switch_start, Combo, Level, Message, MessageKind, Question, ShellAction, ShellActions, ShellModel};
 use super::notifications::{self, Notifications};
@@ -325,7 +325,6 @@ impl Shell {
         self.0.close_panels();
     }
 
-    #[cfg(test)]
     /// Does what the combination does, for a compositor without shortcut inhibition that delivers
     /// them another way.
     pub fn run(&self, c: Combo) {
@@ -841,7 +840,7 @@ impl Inner {
         }
         let key = keys::shortcut_key(key, code, mods);
         let shell = self.pressed(key, mods);
-        let steps = self.switching.get() || keys::combo_now(key, mods).is_some_and(Combo::repeats);
+        let steps = self.switching.get() || matches!(keys::meaning(key, mods), Some(Press::Shell(c)) if c.repeats());
         let is_super = matches!(key, gdk::Key::Super_L | gdk::Key::Super_R);
         if shell && !steps && !is_super {
             self.acted_on.set(Some(code));
@@ -870,13 +869,16 @@ impl Inner {
                 return true;
             }
         }
-        match keys::combo_now(key, mods) {
-            Some(c) => {
-                self.run(c);
-                true
+        match keys::meaning(key, mods) {
+            Some(Press::Shell(c)) => self.run(c),
+            Some(Press::Action(a)) => {
+                if let Some(c) = crate::shortcuts::coordinator() {
+                    c.perform(a);
+                }
             }
-            None => false,
+            None => return false,
         }
+        true
     }
 
     fn released(&self, key: gdk::Key) {

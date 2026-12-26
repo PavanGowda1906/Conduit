@@ -24,6 +24,19 @@ pub struct Sheet {
     swipes: gtk::Label,
 }
 
+/// The user's own keys, or that there are none: so it can be found out that Settings has it.
+fn own_keys(b: &gtk::Box, a: crate::shortcuts::ShortcutAction) {
+    match keys::own_keys(a) {
+        Some(k) => fill(b, &[k]),
+        None => {
+            fill(b, &[]);
+            let none = line("Not set", &["pc-muted", "pc-small"]);
+            none.set_tooltip_text(Some("Settings › Keyboard Shortcuts"));
+            b.append(&none);
+        }
+    }
+}
+
 /// Keys of one or two chords.
 fn chords(all: &[Vec<String>]) -> gtk::Box {
     let b = row(4);
@@ -113,6 +126,11 @@ impl Sheet {
                     crate::shortcuts::follow(&right, a, |b, _| fill(b, &keys::shown(s)));
                 }
                 b.append(&entry(s.text, &right));
+            }
+            for (_, a, text) in keys::OWN_ONLY.into_iter().filter(|(o, ..)| *o == g) {
+                let right = chords(&[]);
+                crate::shortcuts::follow(&right, a, move |b, _| own_keys(b, a));
+                b.append(&entry(text, &right));
             }
             sides[usize::from(matches!(g, Group::Phone | Group::Computer))].append(&b);
         }

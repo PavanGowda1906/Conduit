@@ -1694,6 +1694,15 @@ impl PcMode {
         }
     }
 
+    /// What PC Mode's own window does itself, for the shortcut called `name`.
+    pub fn run_in_window(&self, combo: crate::pcmode::Combo, name: &str) {
+        let window = self.window.borrow().clone().filter(|_| self.embedded.get());
+        match window {
+            Some(c) => c.run(combo),
+            None => self.notify(&format!("{name} works in Conduit's own PC Mode window, not over scrcpy's")),
+        }
+    }
+
     /// Opens or closes a panel of PC Mode's own window, for the shortcut called `name`.
     pub fn toggle_panel(&self, p: Panel, name: &str) {
         let window = self.window.borrow().clone().filter(|_| self.embedded.get());

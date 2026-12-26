@@ -78,7 +78,7 @@ pub use model::{AppsState, Unread};
 pub use shell::Panel;
 #[cfg(test)]
 pub use keys::combo;
-pub use keys::shortcut_key;
+pub use keys::{of_action, shortcut_key, Combo};
 #[cfg(test)]
 pub use {shell::Shell, shots::{bench_shell, sample_apps}};
 pub use style::BAR_HEIGHT;
