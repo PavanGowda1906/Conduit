@@ -440,6 +440,49 @@ async fn bridge_streams_hold_the_route_until_they_stop() {
     r.h.disconnect();
 }
 
+/// The network cable went in: the session moves by connecting again, but never under anything
+/// that runs on it.
+#[tokio::test]
+async fn a_redial_waits_until_nothing_would_be_cut() {
+    let r = rig(UsbPresence::Absent, true, |c| c.ping_interval = Duration::from_millis(100)).await;
+    r.h.connect();
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    assert_eq!(r.h.lan_local_ip(), Some(std::net::Ipv4Addr::LOCALHOST.into()));
+    let first = r.h.session_epoch();
+
+    r.h.set_route_hold(true);
+    let transfer = r.h.busy_guard();
+    r.h.redial_when_idle();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.h.set_route_hold(false);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(r.h.session_epoch(), first, "a mirror, then a transfer, keep the session");
+
+    drop(transfer);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while r.h.session_epoch() == first {
+        assert!(tokio::time::Instant::now() < deadline, "never connected again");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    wait_route(&r.h, lan(r.lan_port), Duration::from_secs(3)).await;
+    let second = r.h.session_epoch();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(r.h.session_epoch(), second, "once, not over and over");
+    r.h.disconnect();
+}
+
+#[tokio::test]
+async fn a_redial_leaves_usb_alone() {
+    let r = rig(UsbPresence::Present("PHONE0001".into()), true, |c| c.ping_interval = Duration::from_millis(100)).await;
+    r.h.connect();
+    wait_route(&r.h, TransportRoute::UsbLoopback, Duration::from_secs(3)).await;
+    let epoch = r.h.session_epoch();
+    r.h.redial_when_idle();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!((r.h.session_epoch(), r.h.lan_local_ip()), (epoch, None));
+    r.h.disconnect();
+}
+
 #[tokio::test]
 async fn disconnect_is_honoured_during_an_upgrade() {
     let r = rig(UsbPresence::Absent, true, |_| {}).await;

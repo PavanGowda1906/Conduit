@@ -592,6 +592,23 @@ impl ConduitClient {
         self.handle.set_lan_endpoints(parsed).map_err(ConduitError::from)
     }
 
+    /// The network cable (interface index) new connections to the phone try first, before the way
+    /// the system chooses. A live session stays where it is; see `redial_when_idle`.
+    pub fn set_cable_interface(&self, index: Option<u32>) {
+        self.handle.set_cable(index.and_then(std::num::NonZeroU32::new));
+    }
+
+    /// Moves a live LAN session to the network as it is now (it connects again) as soon as no
+    /// transfer, stream or call would be cut.
+    pub fn redial_when_idle(&self) {
+        self.handle.redial_when_idle();
+    }
+
+    /// This computer's own address on the live LAN session, to tell cable from Wi-Fi.
+    pub fn lan_local_address(&self) -> Option<String> {
+        self.handle.lan_local_ip().map(|ip| ip.to_string())
+    }
+
     pub fn set_transport_mode(&self, mode: TransportMode) {
         self.handle.set_transport_mode(mode.into());
     }

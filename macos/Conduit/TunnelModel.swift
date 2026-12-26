@@ -158,6 +158,7 @@ final class TunnelModel {
                                                          policy: UsbPhonePolicy(rule))
                 c.setTransportMode(mode: transportMode)
                 c.setRouteHold(hold: routeHold)
+                c.setCableInterface(index: networkCable.map { if_nametoindex($0.interface) })
                 if !pendingEndpoints.isEmpty {
                     try? c.setLanEndpoints(endpoints: pendingEndpoints)
                 }
@@ -211,6 +212,25 @@ final class TunnelModel {
     }
 
     private var routeHold = false
+
+    /// The network cable Conduit may use (`LanHostInspector.networkCable`); nil leaves the way to macOS.
+    private(set) var networkCable: CableChoice.Service?
+
+    /// New connections try `next` first. A live session on another network moves to it as soon as
+    /// no window, stream or transfer would be cut; one on a cable that is gone is noticed by
+    /// `networkPathChanged`.
+    func setNetworkCable(_ next: CableChoice.Service?) {
+        guard next != networkCable else { return }
+        networkCable = next
+        // The name of the interface only, never an address.
+        Self.log.info("network cable: \(next?.interface ?? "none", privacy: .public)")
+        client?.setCableInterface(index: next.map { if_nametoindex($0.interface) })
+        if let next, isWifiRoute, client?.lanLocalAddress() != next.address { redialWhenIdle() }
+    }
+
+    func redialWhenIdle() {
+        client?.redialWhenIdle()
+    }
 
     /// R-06: the Mac woke; see `ConduitClient.probeNow`.
     func probeNow() {
@@ -305,11 +325,13 @@ final class TunnelModel {
             Self.log.info("state: \(String(describing: snapshot.state), privacy: .public)")
         }
         state = snapshot.state
+        // Connecting again can end with the same route over another network of this Mac.
+        let newSession = snapshot.epoch != sessionEpoch
         sessionEpoch = snapshot.epoch
         if snapshot.peer != peer { setPeer(snapshot.peer) }
         let route: ActiveRoute = snapshot.state == .active ? snapshot.route : .disconnected
         if snapshot.state != .active { latency.set(nil) }
-        if route != activeRoute { applyRoute(route) }
+        if route != activeRoute || (newSession && isWifiRoute) { applyRoute(route) }
         updateConnectionProblem(snapshot.problem)
         updateLatencyProbe()
         let edges = sessionEdges.observe(active: snapshot.state == .active,
@@ -332,7 +354,7 @@ final class TunnelModel {
         Self.log.info("route: \(kind, privacy: .public)")
         activeRoute = newRoute
         if case .wifi(let host, _) = newRoute {
-            routeInterface = LanHostInspector.interface(reaching: host)
+            routeInterface = interfaceCarrying(host)
         } else {
             routeInterface = nil
         }
@@ -348,6 +370,11 @@ final class TunnelModel {
         peerDescription = info.map { "\($0.deviceModel) (Android API \($0.sdkInt))" }
     }
 
+    /// From the session's own address, which also answers for a phone behind the router.
+    private func interfaceCarrying(_ host: String) -> String? {
+        client?.lanLocalAddress().flatMap(LanHostInspector.interface(having:)) ?? LanHostInspector.interface(reaching: host)
+    }
+
     private func updateRouteMedium() {
         routeMedium = LanEndpointHelpers.routeMedium(interface: routeInterface,
                                                      wifiInterfaceNames: LanHostInspector.cachedWifiInterfaceNames())
@@ -358,7 +385,10 @@ final class TunnelModel {
     func networkPathChanged() {
         LanHostInspector.invalidateWifiInterfaceNames()
         if case .wifi(let host, _) = activeRoute {
-            routeInterface = LanHostInspector.interface(reaching: host)
+            // This Mac no longer has the address the session runs on (Wi-Fi off or turned into an
+            // access point, a cable pulled): ask now instead of waiting for the ping timeout.
+            if let own = client?.lanLocalAddress(), LanHostInspector.interface(having: own) == nil { probeNow() }
+            routeInterface = interfaceCarrying(host)
         }
         let medium = routeMedium
         updateRouteMedium()

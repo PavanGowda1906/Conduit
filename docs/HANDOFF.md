@@ -1055,6 +1055,24 @@ routers and the phone was hop 3 (vivo Office Kit used that same address; Conduit
 connection there). The TTL-2-only probe could never offer it. Now TTL 2-4 (anywhere-link plan, Phase 0,
 `docs/design/2026-12-13-anywhere-link-plan.md`). Tests: `LanUpstreamHelpersTests` (15).
 
+#### The phone over this Mac's network cable (2026-12-26)
+
+Settings › Use the Network Cable (`DefaultsKey.useNetworkCable`, default **off**; Mac only so far). With Ethernet and
+Wi-Fi on the same router macOS sends everything over Wi-Fi; Conduit ties its own sockets to the cable, nothing else on
+the Mac changes.
+
+| Part | Where | Rule |
+|---|---|---|
+| Which cable | `CableChoice.pick`, `LanHostInspector.networkCable` | Wired, with a router, and on the Wi-Fi's network (`NetworkSignature`: router address + hardware address); or macOS's own first choice; or the only network (Wi-Fi off or an access point). Any other cable is left alone (F-19) |
+| Dialling | `conduit-transport/src/dial.rs` (`Cable`, `IP_BOUND_IF` through `socket2`) | Cable first, the usual way 125 ms later or at once when the cable fails. The session and the adb bridge read the same `Cable` at each dial; USB, pairing and loopback never |
+| A live session | `redial_when_idle` | Moves by connecting again, never under a mirror, stream, transfer or call. The bridge follows when no phone window or sound runs |
+| Address gone | `TunnelModel.networkPathChanged` | The Mac lost the address the session runs on: a 2 s probe instead of the ping timeout |
+
+Live on the V2437 behind the router, 100 Mbit adapter, Release: session and bridge both from the cable's address, pill
+"Ethernet". Ping 1.5 ms (Wi-Fi 3.6), 32 KB there and back 5.3 ms (7.4), bulk through the bridge 9.8 MB/s (16-17). Not
+seen yet: Wi-Fi turned into an access point under a running mirror; pulling the cable. The Linux app has no setting
+for it (the core works there; `linux/` only needs the choice and the row).
+
 ### 10.7d Full features behind the router: shared 5555 and auto-arm (2026-12-12)
 
 Layout as in 10.7c: the phone's only USB-C port feeds the Ethernet adapter, so it is a USB host and the Mac has no

@@ -549,6 +549,12 @@ struct SettingsView: View {
         }
     }
 
+    private var networkCableSubtitle: String {
+        let tunnel = env.tunnel
+        return CableChoice.subtitle(on: env.lanDiscovery.useNetworkCable, cable: tunnel.networkCable?.interface,
+                                    routeInterface: tunnel.routeInterface, connectedOverLan: tunnel.isWifiRoute)
+    }
+
     private var connectionModeSubtitle: String {
         switch env.tunnel.transportMode {
         case .auto: return "USB when plugged in, otherwise encrypted Wi-Fi"
@@ -796,6 +802,16 @@ struct SettingsView: View {
                     isOn: Binding(
                         get: { env.lanDiscovery.findPhoneBehindRouter },
                         set: { env.lanDiscovery.setFindPhoneBehindRouter($0) }
+                    )
+                )
+                preferenceRow(
+                    "Use the Network Cable",
+                    subtitle: networkCableSubtitle,
+                    icon: "lan",
+                    position: .middle,
+                    isOn: Binding(
+                        get: { env.lanDiscovery.useNetworkCable },
+                        set: { env.lanDiscovery.setUseNetworkCable($0) }
                     )
                 )
                 preferenceRow(

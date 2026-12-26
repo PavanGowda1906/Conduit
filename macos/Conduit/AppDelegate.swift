@@ -982,6 +982,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         wirelessScrcpy.update(
             tunnelActive: model.state == .active,
             wifiHost: host,
+            via: model.routeInterface,
             usbSerial: model.usbAdbAttached ? AdbTarget.shared.serial : nil,
             peerKnown: model.peer != nil
         )

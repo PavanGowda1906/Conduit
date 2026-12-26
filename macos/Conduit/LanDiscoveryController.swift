@@ -103,6 +103,11 @@ enum LanHostInspector {
         return out
     }
 
+    /// The Mac interface that has this address, if any.
+    static func interface(having address: String) -> String? {
+        localSubnets().first { $0.ip == address }?.name
+    }
+
     /// The Mac interface that reaches `host` directly, if any.
     static func interface(reaching host: String) -> String? {
         LanEndpointHelpers.interfaceContaining(host: host, in: localSubnets())
@@ -163,6 +168,21 @@ enum LanHostInspector {
         }
 
         return nil
+    }
+
+    /// The network cable Conduit may use for the phone (see `CableChoice`). Asks configd: a
+    /// millisecond or so.
+    static func networkCable() -> CableChoice.Service? {
+        guard let store = SCDynamicStoreCreate(nil, "com.conduit.mac.cable" as CFString, nil, nil) else { return nil }
+        let keys = SCDynamicStoreCopyKeyList(store, "State:/Network/Service/[^/]+/IPv4" as CFString) as? [String] ?? []
+        let services = keys.compactMap { key -> CableChoice.Service? in
+            guard let d = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any],
+                  let name = d["InterfaceName"] as? String, let router = d["Router"] as? String,
+                  let address = (d["Addresses"] as? [String])?.first else { return nil }
+            return .init(interface: name, address: address, router: router, signature: d["NetworkSignature"] as? String)
+        }
+        let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
+        return CableChoice.pick(services: services, primary: global?["PrimaryInterface"] as? String, wifi: cachedWifiInterfaceNames())
     }
 
     /// This Mac's IPv4 default router, whatever interface carries it.
@@ -539,6 +559,8 @@ final class LanDiscoveryController: ObservableObject {
     /// Opt-in: look for the phone behind this Mac's router (up to three routers deep). Off by
     /// default: on other networks those hops are somebody else's routers.
     @Published private(set) var findPhoneBehindRouter: Bool
+    /// Opt-in: reach the phone over this Mac's network cable while Wi-Fi stays macOS's first choice.
+    @Published private(set) var useNetworkCable: Bool
     /// The private hops found behind the router, nearest first; the phone is the one that accepts
     /// the Conduit port (and then passes the v3 handshake). Dropped when the Mac's default gateway
     /// changes (a different network), kept per hop when a probe simply gets no answer.
@@ -598,6 +620,34 @@ final class LanDiscoveryController: ObservableObject {
     init(tunnel: TunnelModel) {
         self.tunnel = tunnel
         self.findPhoneBehindRouter = UserDefaults.standard.bool(forKey: DefaultsKey.findPhoneBehindRouter.rawValue)
+        self.useNetworkCable = UserDefaults.standard.bool(forKey: DefaultsKey.useNetworkCable.rawValue)
+        // Before the first connection, or that one goes over Wi-Fi.
+        if useNetworkCable { tunnel.setNetworkCable(LanHostInspector.networkCable()) }
+    }
+
+    // MARK: Network cable
+
+    func setUseNetworkCable(_ on: Bool) {
+        guard on != useNetworkCable else { return }
+        useNetworkCable = on
+        UserDefaults.standard.set(on, forKey: DefaultsKey.useNetworkCable.rawValue)
+        guard !on else { return refreshCable() }
+        tunnel.setNetworkCable(nil)
+        tunnel.redialWhenIdle()
+        onChange?()
+    }
+
+    /// A cable that went in is used from now on; one that is gone no longer is.
+    private func refreshCable() {
+        guard useNetworkCable else { return }
+        dnssdQueue.async { [weak self] in
+            let cable = LanHostInspector.networkCable()
+            Task { @MainActor [weak self] in
+                guard let self, self.useNetworkCable, cable != self.tunnel.networkCable else { return }
+                self.tunnel.setNetworkCable(cable)
+                self.onChange?()
+            }
+        }
     }
 
     func start() {
@@ -917,6 +967,7 @@ final class LanDiscoveryController: ObservableObject {
                 self.wifiGatewayHost = gateway
                 self.dropUpstreamHopIfGatewayChanged(defaultGateway)
                 self.tunnel.networkPathChanged()
+                self.refreshCable()
                 if self.pairedPeerId != nil {
                     self.pushCurrentCandidates()
                     // The path often changes before DHCP has set the address and router: read
@@ -925,6 +976,7 @@ final class LanDiscoveryController: ObservableObject {
                     self.gatewayRecheck = Task { [weak self] in
                         try? await Task.sleep(for: .seconds(2))
                         guard !Task.isCancelled else { return }
+                        self?.refreshCable()
                         self?.refreshGatewayAndPush()
                         self?.probeUpstreamHop()
                     }

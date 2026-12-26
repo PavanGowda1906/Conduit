@@ -21,6 +21,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case findPhoneBehindRouter = "conduit.lan.findPhoneBehindRouter"
     /// Peer id of the phone last found there (`LanEndpointHelpers.hopsForPhone`).
     case phoneBehindRouter = "conduit.lan.phoneBehindRouter"
+    /// Connect to the phone over this Mac's network cable even while Wi-Fi is macOS's first choice (default off).
+    case useNetworkCable = "conduit.lan.useNetworkCable"
     // Wireless scrcpy
     case wirelessArmedSerialNo = "conduit.wirelessScrcpy.armedSerialNo"
     case wirelessArmedPort = "conduit.wirelessScrcpy.armedPort"

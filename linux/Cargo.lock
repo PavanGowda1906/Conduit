@@ -420,6 +420,7 @@ name = "conduit-transport"
 version = "0.1.0"
 dependencies = [
  "conduit-protocol",
+ "socket2 0.6.7",
  "thiserror",
  "tokio",
  "zeroize",

@@ -158,6 +158,7 @@
 		8BBAD31E566A01B599DD5F5E /* HandoffHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22662E24254F91E79402D13B /* HandoffHelpers.swift */; };
 		8C0CC93DE5BF5FD914F0059F /* FileSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = B124BF80BABFA6012611D4FB /* FileSearch.swift */; };
 		8E286E6C3A03A7132756F57E /* CommandSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 515C12CDE6865C66241495C7 /* CommandSearch.swift */; };
+		8EFCBD0656374B65059D48C3 /* CableChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE192EAA25C98B3027A4092B /* CableChoice.swift */; };
 		8F40202A1704214293D46196 /* WirelessMediaController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B99416A62C4528189A542DD2 /* WirelessMediaController.swift */; };
 		909748C1FA14CDD571D85133 /* PixelPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09CFEE1CF8C5DC3C496F763 /* PixelPalette.swift */; };
 		9191E3A137B5876FBB064CE1 /* RecentClipsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAA2E1C119CC8AF599703379 /* RecentClipsSheet.swift */; };
@@ -520,6 +521,7 @@
 		D99ABD3B757782E1098D9902 /* MountManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountManager.swift; sourceTree = "<group>"; };
 		DA87EC57AC4117FF53140682 /* PixelComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelComponents.swift; sourceTree = "<group>"; };
 		DDCEDEC0A90903F7E6ADB8D5 /* MirrorCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorCameraView.swift; sourceTree = "<group>"; };
+		DE192EAA25C98B3027A4092B /* CableChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CableChoice.swift; sourceTree = "<group>"; };
 		E095484D8E15ADBCA970CD63 /* StreamMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamMeter.swift; sourceTree = "<group>"; };
 		E122ADB2500334A8C50F9B1D /* ConduitWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConduitWindowController.swift; sourceTree = "<group>"; };
 		E197CB8B7566144CB5C194B6 /* DesktopDisplayPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopDisplayPlanner.swift; sourceTree = "<group>"; };
@@ -663,6 +665,7 @@
 				4FE329A4F9EEDA3FEF019BB5 /* AppListOrder.swift */,
 				45658C0D7962C2BF049C20A8 /* AppWindows.swift */,
 				3A542A49100E64A93ABEFFA4 /* AutoConnect.swift */,
+				DE192EAA25C98B3027A4092B /* CableChoice.swift */,
 				4BC11C378663A645FFBE2280 /* CallMenu.swift */,
 				BD03DE9B66ED9CE4316A5827 /* CameraRecording.swift */,
 				411FFCB7F6EBAC1A3F88EE73 /* ClipboardSync.swift */,
@@ -1312,6 +1315,7 @@
 				6BFE5215CB491EB25FFE7DAF /* AppListOrder.swift in Sources */,
 				252E63074E9F9B86E552802E /* AppWindows.swift in Sources */,
 				022010FF9A045C26F9781E2A /* AutoConnect.swift in Sources */,
+				8EFCBD0656374B65059D48C3 /* CableChoice.swift in Sources */,
 				244EF8AAF10CDD200E28C7DE /* CallMenu.swift in Sources */,
 				35879E67E905B53009B35FF7 /* CameraRecording.swift in Sources */,
 				F4456ADAA71B48EC284A63C9 /* ClipHistory.swift in Sources */,

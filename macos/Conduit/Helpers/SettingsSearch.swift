@@ -35,6 +35,7 @@ public enum SettingsSearch {
         entry(.preferences, "Open at Login", "autostart startup boot start background"),
         entry(.preferences, "Pair Automatically over USB", "cable plug in zero click"),
         entry(.preferences, "Find Phone Behind a Router", "tether ethernet hop network"),
+        entry(.preferences, "Use the Network Cable", "ethernet lan wired adapter wifi wi-fi hotspot access point"),
         entry(.preferences, "Auto-Sync Clipboard", "copy paste clips"),
         entry(.preferences, "Floating Alerts", "notifications toasts pop-up popup banner"),
         entry(.preferences, "Call Alerts", "calls ringing answer decline end phone"),

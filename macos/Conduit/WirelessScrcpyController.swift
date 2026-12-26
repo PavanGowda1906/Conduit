@@ -59,6 +59,9 @@ final class WirelessScrcpyController: ObservableObject {
     private var wifiHost: String?
     private var usbSerial: String?
     private var connectedHost: String?
+    /// The Mac interface the phone session runs over, now and when the bridge was started.
+    private var via: String?
+    private var connectedVia: String?
     /// No automatic reconnect before this, after a failure.
     private var retryAfter = Date.distantPast
     private var lastActivity = Date()
@@ -183,12 +186,13 @@ final class WirelessScrcpyController: ObservableObject {
     }
 
     /// Tunnel state from `TunnelModel`: `wifiHost` is nil unless the route is Wi-Fi/LAN.
-    func update(tunnelActive: Bool, wifiHost: String?, usbSerial: String?, peerKnown: Bool) {
+    func update(tunnelActive: Bool, wifiHost: String?, via: String?, usbSerial: String?, peerKnown: Bool) {
         let changed = tunnelActive != self.tunnelActive || wifiHost != self.wifiHost || usbSerial != self.usbSerial
             || peerKnown != self.peerKnown
         self.tunnelActive = tunnelActive
         self.peerKnown = peerKnown
         self.wifiHost = wifiHost
+        self.via = via
         self.usbSerial = usbSerial
         autoArmTriedSerial = WirelessScrcpy.autoArmGuard(tried: autoArmTriedSerial, usbSerial: usbSerial, busy: busy != nil)
         if !tunnelActive {
@@ -550,7 +554,10 @@ final class WirelessScrcpyController: ObservableObject {
         let wanted = tunnelActive && wifiHost != nil && usbSerial == nil && info.supported
             && info.enabled && info.armedPort != nil && armedSerialNo != nil
         if bridgeSerial != nil {
-            if !wanted || wifiHost != connectedHost {
+            // The session moved to another network of this Mac (Wi-Fi to cable): the bridge
+            // follows once no phone window or sound runs through it.
+            let moved = via != nil && via != connectedVia && activityProbe?() != true
+            if !wanted || wifiHost != connectedHost || moved {
                 // teardownBridge holds `busy` and re-runs reconcile when it is done (F-25).
                 Task { await teardownBridge() }
             }
@@ -563,6 +570,7 @@ final class WirelessScrcpyController: ObservableObject {
     }
 
     private func connectBridge(_ client: ConduitClient, host: String) async throws {
+        let startedVia = via
         let port = try await client.startAdbBridge()
         let serial = WirelessScrcpy.bridgeSerial(localPort: port)
         Self.lastBridgeSerial = serial
@@ -616,6 +624,7 @@ final class WirelessScrcpyController: ObservableObject {
         if let armedSerialNo { onSerialReported?(armedSerialNo) }
         bridgeSerial = serial
         connectedHost = host
+        connectedVia = startedVia
         AdbTarget.shared.bridgeSerial = serial
         // Cable-free phone -> Mac clipboard sync runs through the verified bridge.
         try? client.setAdbBridgeSerial(serial: serial)

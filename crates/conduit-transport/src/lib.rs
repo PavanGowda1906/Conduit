@@ -9,6 +9,7 @@ pub mod bridge;
 mod clipboard;
 pub mod handoff;
 mod config;
+mod dial;
 mod error;
 mod hooks;
 mod io;
@@ -39,6 +40,7 @@ pub use clipboard::{
 };
 pub use config::{LanEndpoint, SessionSecret, TransportConfig, TransportMode, TransportRoute, DEFAULT_RPC_TIMEOUT};
 pub use bridge::{is_bridge_serial, is_reserved_local_port, BridgeConfig, BridgeError, BridgeHandle, SendWindow};
+pub use dial::Cable;
 pub use error::TransportError;
 pub use hooks::{AdbCliHooks, AdbHooks, HookError, HookFuture, NoopHooks};
 pub use manager::{BusyGuard, TransportHandle, PROBE_TIMEOUT};
