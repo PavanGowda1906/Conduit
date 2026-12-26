@@ -72,6 +72,7 @@ protocol QuickSettingsActions: AnyObject {
     func setWallpaper(_ wallpaper: PcModeWallpaper)
     func toggleDesktopIcons()
     func toggleGameMode()
+    func toggleTrueMouse()
 }
 
 /// State the Quick Settings panel renders. Values are only assigned when they change; controls
@@ -107,6 +108,8 @@ final class QuickSettingsModel: ObservableObject {
     @Published var wallpaper: PcModeWallpaper?
     /// nil: it draws no icons.
     @Published var desktopIcons: Bool?
+    /// nil: this scrcpy can't.
+    @Published var trueMouse: Bool?
     @Published var gameMode = false
     /// Why Game Mode can't be switched on; nil: it can.
     @Published var gameModeProblem: String?
@@ -368,6 +371,12 @@ struct QuickSettingsPanelView: View {
                                     help: model.desktopIcons == nil ? "Update the Conduit app on the phone to have app icons on the desktop"
                                         : "App icons on the desktop") {
                     model.actions?.toggleDesktopIcons()
+                }
+                if let on = model.trueMouse {
+                    QuickSettingsToggle(icon: "mouse", title: "True Mouse", isOn: on,
+                                        help: on ? "Dragging selects text" : "Dragging scrolls, as a finger does. Turn on to select text instead") {
+                        model.actions?.toggleTrueMouse()
+                    }
                 }
                 QuickSettingsToggle(icon: "sports_esports", title: "Game Mode", isOn: model.gameMode,
                                     isEnabled: model.gameMode || model.gameModeProblem == nil,

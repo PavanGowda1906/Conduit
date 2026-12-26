@@ -15,6 +15,15 @@ enum ScrcpySessionKey: Hashable, Sendable {
     case sound
 }
 
+/// What `TrueMouseHelper` needs to know of a window.
+struct ScrcpyMouseWindow {
+    /// 0: the phone's own screen.
+    let display: Int
+    let serial: String
+    let gate: String
+    let exit: ProcessExitSignal
+}
+
 /// One-shot exit signal that any number of tasks can await with a timeout. Completed from the
 /// `Process.terminationHandler` (a background thread).
 final class ProcessExitSignal: @unchecked Sendable {
@@ -193,6 +202,11 @@ final class ScrcpySessionManager {
     var wantsPictureDelay: () -> Bool = { false }
     var onPictureDelay: ((ScrcpySessionKey, _ ms: Int) -> Void)?
     var reportsPictureDelay: Bool { scrcpyExecutable?.reportsPictureDelay ?? false }
+    /// A window whose client can send the mouse to the helper on the phone, once its display is known
+    /// (`TrueMouseController`).
+    var onMouseWindow: ((ScrcpySessionKey, ScrcpyMouseWindow) -> Void)?
+    var onTrueMouseStuck: ((ScrcpySessionKey) -> Void)?
+    var sendsTrueMouse: Bool { scrcpyExecutable?.sendsTrueMouse ?? false }
     /// The client's answer to `setGameMode`.
     var onGameMode: ((ScrcpySessionKey, _ on: Bool) -> Void)?
     private static let log = Logger(subsystem: "com.conduit.mac", category: "scrcpy")
@@ -240,6 +254,8 @@ final class ScrcpySessionManager {
         var hasPluggedInKeyboard = false
         /// Switched on while it ran, as the client answered.
         var isInGameMode = false
+        /// Where its client looks for the pipe to the mouse helper, and the phone it runs on.
+        var mouse: (gate: String, serial: String)?
     }
 
     /// How a session stopped by `stopAndWait` ended.
@@ -286,6 +302,8 @@ final class ScrcpySessionManager {
         var reportsPictureDelay: Bool = false
         /// True when it also has `scrcpy-game-mode.patch`.
         var switchesGameMode: Bool = false
+        /// True when it also has `scrcpy-true-mouse.patch`.
+        var sendsTrueMouse: Bool = false
     }
 
     private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
@@ -310,7 +328,8 @@ final class ScrcpySessionManager {
                                     reportsDoubleClick: has(ScrcpyNotice.doubleClickMarker),
                                     hasServerFilePerSession: has("/data/local/tmp/conduit-scrcpy-"),
                                     reportsPictureDelay: has(ScrcpyNotice.pictureDelayVariable),
-                                    switchesGameMode: has(ScrcpyNotice.gameModeMarker))
+                                    switchesGameMode: has(ScrcpyNotice.gameModeMarker),
+                                    sendsTrueMouse: has(TrueMouseCommand.variable))
         }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
@@ -527,6 +546,14 @@ final class ScrcpySessionManager {
         }
         var env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
         if key == .screen, overBridge, reportsPictureDelay, wantsPictureDelay() { env[ScrcpyNotice.pictureDelayVariable] = "1" }
+        // Always, so that it can be switched on later. Game Mode has a mouse of its own.
+        var mouse: (gate: String, serial: String)?
+        if sendsTrueMouse, key != .camera, key != .sound, !config.input.gameMode, let serial = config.serial,
+           ScrcpyCommandBuilder.isValidSerial(serial) {
+            let gate = TrueMouseHelper.newGate()
+            mouse = (gate, serial)
+            env[TrueMouseCommand.variable] = gate
+        }
         let proc: ScrcpyProcess
         do {
             proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, linesAtOnce: config.reportsFrames, onDisplay: { [weak self] p, info in
@@ -548,6 +575,7 @@ final class ScrcpySessionManager {
                             self.sessions[key]?.isInGameMode = on
                             self.onGameMode?(key, on)
                             self.onChange?()
+                        case .trueMouseStuck: self.onTrueMouseStuck?(key)
                         }
                     }
                 }
@@ -568,7 +596,8 @@ final class ScrcpySessionManager {
                                 forwardsPhoneSound: config.forwardsPhoneSound, leavesSoundToStream: leavesSoundToStream,
                                 requested: requested, onDisplay: onDisplay, usesSoftwareEncoder: config.videoEncoder != nil,
                                 input: config.input, quarterTurns: config.quarterTurns,
-                                hasPluggedInKeyboard: args.contains("--keyboard=\(ScrcpyKeyboardMode.uhid.rawValue)"))
+                                hasPluggedInKeyboard: args.contains("--keyboard=\(ScrcpyKeyboardMode.uhid.rawValue)"),
+                                mouse: mouse)
         // F-56: scrcpy may have exited before this registration; its exit callback then found no
         // session and did nothing, which left a zombie entry. Settle it now.
         if proc.exit.exitStatus != nil {
@@ -583,6 +612,7 @@ final class ScrcpySessionManager {
             if recording { finalizeInBackground(proc) } else { proc.process.terminate() }
         } else if key != .sound {
             onStarted?(key, config.input)
+            if case .screen(let o) = config.mode, !o.flexDisplay { offerMouse(key, display: 0) }
             let pid = proc.pid
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(350))
@@ -814,7 +844,13 @@ final class ScrcpySessionManager {
     private func displayReported(_ key: ScrcpySessionKey, _ proc: ScrcpyProcess, _ info: VirtualDisplayInfo) {
         guard let s = sessions[key], s.process === proc, !s.stopping else { return }
         displayHandlers.removeValue(forKey: key)?(info)
+        offerMouse(key, display: info.displayId)
         onChange?()
+    }
+
+    private func offerMouse(_ key: ScrcpySessionKey, display: Int) {
+        guard let s = sessions[key], let mouse = s.mouse else { return }
+        onMouseWindow?(key, ScrcpyMouseWindow(display: display, serial: mouse.serial, gate: mouse.gate, exit: s.process.exit))
     }
 
     private func exited(_ key: ScrcpySessionKey, _ proc: ScrcpyProcess) {

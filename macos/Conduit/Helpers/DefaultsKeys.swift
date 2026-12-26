@@ -46,6 +46,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case streamMeter = "conduit.stream.meter"
     /// Bool, off by default (`LinkQualityController`).
     case mirrorFollowsLink = "conduit.mirror.followsLink"
+    /// Bool, off by default (`TrueMouseController`).
+    case mirrorTrueMouse = "conduit.mirror.trueMouse"
     /// Calls as a panel, on Home and in the menu bar menu. On until switched off.
     case callAlerts = "conduit.calls.alerts"
     /// The Mirror starts when its page opens.
@@ -64,6 +66,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case pcModeWallpaper = "conduit.pcMode.wallpaper"
     /// Bool, on by default: app icons on the desktop.
     case pcModeDesktopIcons = "conduit.pcMode.desktopIcons"
+    /// Bool, off by default (`TrueMouseController`).
+    case pcModeTrueMouse = "conduit.pcMode.trueMouse"
     /// Legacy location of the restore journal; read once and moved to `RecoveryJournalFile`.
     case pcModeLegacySettingsJournal = "conduit.pcMode.settingsJournal"
     // Remote PC

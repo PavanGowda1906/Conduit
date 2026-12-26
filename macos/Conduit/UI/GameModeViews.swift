@@ -65,6 +65,7 @@ struct MirrorPreferencesSection: View {
     @ObservedObject var gameMode: GameModeController
     @ObservedObject var meter: StreamMeterController
     @ObservedObject var link: LinkQualityController
+    @ObservedObject var mouse: TrueMouseController
     @AppStorage(DefaultsKey.mirrorStartOnOpen.rawValue) private var startsOnOpen = false
     @Environment(\.pixelPalette) private var palette
 
@@ -82,6 +83,10 @@ struct MirrorPreferencesSection: View {
                     row("Follow the Connection", subtitle: "Over Wi-Fi the Mirror gets a lighter picture while the connection can't keep up, and the better one later. Each time its window closes and opens again. Counts from the next start",
                         icon: "wifi", position: .middle, isOn: $link.isWanted)
                 }
+                if mouse.isAvailable {
+                    row("Mouse Instead of Touch", subtitle: "Dragging selects text, as with a mouse at the phone. Off: dragging scrolls, as a finger does",
+                        icon: "mouse", position: .middle, isOn: $mouse.isWantedInMirror)
+                }
                 row("Show Stream Numbers", subtitle: "Frame rate, bit rate and route of a running Mirror or PC Mode, on Mirror & Camera. The frame rate counts from the next start",
                     icon: "speed", position: .last, isOn: $meter.isWanted)
             }
@@ -89,6 +94,29 @@ struct MirrorPreferencesSection: View {
     }
 
     private func row(_ title: String, subtitle: String, icon: String, position: PixelSegmentPosition, isOn: Binding<Bool>) -> some View {
+        SettingsSwitchRow(title: title, subtitle: subtitle, icon: icon, position: position, isOn: isOn)
+    }
+}
+
+/// In Settings › PC Mode.
+struct TrueMouseRow: View {
+    @ObservedObject var mouse: TrueMouseController
+
+    var body: some View {
+        SettingsSwitchRow(title: "True Mouse", subtitle: "Dragging selects text in PC Mode, App Windows and Flex Display, and apps see Ctrl and Shift with a click. Off: dragging scrolls, as a finger does",
+                          icon: "mouse", position: .middle, isOn: $mouse.isWantedInPcMode)
+    }
+}
+
+private struct SettingsSwitchRow: View {
+    let title: String
+    let subtitle: String
+    let icon: String
+    let position: PixelSegmentPosition
+    let isOn: Binding<Bool>
+    @Environment(\.pixelPalette) private var palette
+
+    var body: some View {
         PixelGroupRow(position: position) {
             HStack(spacing: 14) {
                 ZStack {

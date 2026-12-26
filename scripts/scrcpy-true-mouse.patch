@@ -1,0 +1,416 @@
+Conduit: the free pointer as a true mouse, through Conduit's own helper on the phone
+(linux/crates/conduit-mirror/helper), for as long as $CONDUIT_TRUE_MOUSE names a pipe to it. scrcpy's server
+makes a finger of every left click and drag. Without that pipe nothing changes.
+Applies after scrcpy-game-mode.patch.
+diff --git a/app/meson.build b/app/meson.build
+--- a/app/meson.build
++++ b/app/meson.build
+@@ -26,6 +26,7 @@
+     'src/keyboard_sdk.c',
+     'src/mouse_capture.c',
+     'src/mouse_sdk.c',
++    'src/true_mouse.c',
+     'src/opengl.c',
+     'src/options.c',
+     'src/packet_merger.c',
+diff --git a/app/src/input_manager.c b/app/src/input_manager.c
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -11,6 +11,7 @@
+ #include "input_events.h"
+ #include "screen.h"
+ #include "shortcut_mod.h"
++#include "true_mouse.h"
+ #include "util/log.h"
+ #include "util/sdl.h"
+ 
+@@ -1022,7 +1023,9 @@
+     }
+ 
+     bool change_vfinger = event->button == SDL_BUTTON_LEFT &&
+-            ((down && !im->vfinger_down && (ctrl_pressed || shift_pressed)) ||
++            // Conduit: apps know themselves what Ctrl+click of a true mouse is
++            ((down && !im->vfinger_down && (ctrl_pressed || shift_pressed)
++                && !sc_true_mouse_is_on()) ||
+              (!down && im->vfinger_down));
+     bool use_finger = im->vfinger_down || change_vfinger;
+ 
+@@ -1280,6 +1283,9 @@
+         case SDL_EVENT_MOUSE_WHEEL:
+             sc_input_manager_process_mouse_wheel(im, &event->wheel);
+             break;
++        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
++            sc_true_mouse_leave();
++            break;
+         case SDL_EVENT_MOUSE_BUTTON_DOWN:
+         case SDL_EVENT_MOUSE_BUTTON_UP:
+             sc_input_manager_process_mouse_button(im, &event->button);
+diff --git a/app/src/mouse_sdk.c b/app/src/mouse_sdk.c
+--- a/app/src/mouse_sdk.c
++++ b/app/src/mouse_sdk.c
+@@ -2,11 +2,13 @@
+ 
+ #include <assert.h>
+ #include <stdint.h>
++#include <SDL3/SDL_keyboard.h>
+ 
+ #include "android/input.h"
+ #include "control_msg.h"
+ #include "controller.h"
+ #include "input_events.h"
++#include "true_mouse.h"
+ #include "util/log.h"
+ 
+ /** Downcast mouse processor to sc_mouse_sdk */
+@@ -33,6 +35,42 @@
+     return buttons;
+ }
+ 
++// Conduit: what is held on this keyboard, for the true mouse
++static uint32_t
++sc_true_mouse_meta(void) {
++    static const struct {
++        SDL_Keymod mod;
++        uint32_t meta;
++    } keys[] = {
++        {SDL_KMOD_LSHIFT, AMETA_SHIFT_ON | AMETA_SHIFT_LEFT_ON},
++        {SDL_KMOD_RSHIFT, AMETA_SHIFT_ON | AMETA_SHIFT_RIGHT_ON},
++        {SDL_KMOD_LCTRL, AMETA_CTRL_ON | AMETA_CTRL_LEFT_ON},
++        {SDL_KMOD_RCTRL, AMETA_CTRL_ON | AMETA_CTRL_RIGHT_ON},
++        {SDL_KMOD_LALT, AMETA_ALT_ON | AMETA_ALT_LEFT_ON},
++        {SDL_KMOD_RALT, AMETA_ALT_ON | AMETA_ALT_RIGHT_ON},
++        {SDL_KMOD_LGUI, AMETA_META_ON | AMETA_META_LEFT_ON},
++        {SDL_KMOD_RGUI, AMETA_META_ON | AMETA_META_RIGHT_ON},
++    };
++    SDL_Keymod mod = SDL_GetModState();
++    uint32_t meta = 0;
++    for (size_t i = 0; i < ARRAY_LEN(keys); ++i) {
++        if (mod & keys[i].mod) {
++            meta |= keys[i].meta;
++        }
++    }
++    return meta;
++}
++
++static float
++part_x(struct sc_position p) {
++    return (float) p.point.x / p.screen_size.width;
++}
++
++static float
++part_y(struct sc_position p) {
++    return (float) p.point.y / p.screen_size.height;
++}
++
+ static enum android_motionevent_action
+ convert_mouse_action(enum sc_action action) {
+     if (action == SC_ACTION_DOWN) {
+@@ -60,6 +98,13 @@
+                                     const struct sc_mouse_motion_event *event) {
+     struct sc_mouse_sdk *m = DOWNCAST(mp);
+ 
++    if (event->pointer_id == SC_POINTER_ID_MOUSE
++            && sc_true_mouse_motion(part_x(event->position),
++                                    part_y(event->position),
++                                    sc_true_mouse_meta())) {
++        return;
++    }
++
+     if (!m->mouse_hover && !event->buttons_state) {
+         // Do not send motion events when no click is pressed
+         return;
+@@ -87,6 +132,15 @@
+                                     const struct sc_mouse_click_event *event) {
+     struct sc_mouse_sdk *m = DOWNCAST(mp);
+ 
++    if (event->pointer_id == SC_POINTER_ID_MOUSE
++            && sc_true_mouse_click(event->action == SC_ACTION_DOWN,
++                                   convert_mouse_buttons(event->button),
++                                   part_x(event->position),
++                                   part_y(event->position),
++                                   sc_true_mouse_meta())) {
++        return;
++    }
++
+     struct sc_control_msg msg = {
+         .type = SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT,
+         .inject_touch_event = {
+@@ -109,6 +163,12 @@
+                                    const struct sc_mouse_scroll_event *event) {
+     struct sc_mouse_sdk *m = DOWNCAST(mp);
+ 
++    if (sc_true_mouse_scroll(part_x(event->position), part_y(event->position),
++                             sc_true_mouse_meta(), event->hscroll,
++                             event->vscroll)) {
++        return;
++    }
++
+     struct sc_control_msg msg = {
+         .type = SC_CONTROL_MSG_TYPE_INJECT_SCROLL_EVENT,
+         .inject_scroll_event = {
+diff --git a/app/src/scrcpy.c b/app/src/scrcpy.c
+--- a/app/src/scrcpy.c
++++ b/app/src/scrcpy.c
+@@ -36,6 +36,7 @@
+ #include "sdl_hints.h"
+ #include "server.h"
+ #include "shortcut_mod.h"
++#include "true_mouse.h"
+ #include "uhid/gamepad_uhid.h"
+ #include "uhid/keyboard_uhid.h"
+ #include "uhid/mouse_uhid.h"
+@@ -257,6 +258,7 @@
+     } else if (on && !is_on) {
+         if (sc_mouse_uhid_init(&sc_game_mode.mouse, sc_power_controller)) {
+             sc_input_manager_release_buttons(im);
++            sc_true_mouse_leave();
+             sc_game_mode.mp = im->mp;
+             sc_game_mode.bindings = im->mouse_bindings;
+             sc_game_mode.shortcut_mods = im->sdl_shortcut_mods;
+diff --git a/app/src/true_mouse.c b/app/src/true_mouse.c
+new file mode 100644
+--- /dev/null
++++ b/app/src/true_mouse.c
+@@ -0,0 +1,202 @@
++#include "true_mouse.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
++enum kind {
++    KIND_PRESS = 1,
++    KIND_RELEASE = 2,
++    KIND_MOVE = 3,
++    KIND_SCROLL = 4,
++    KIND_LEAVE = 5,
++};
++
++// All big endian: type, button, u16 0, f32 x, f32 y, i32 meta, f32 h, f32 v
++#define RECORD_SIZE 24
++#define RETRY_MS 250
++
++static struct {
++    int fd; // 0 while there is no helper
++    int64_t next_try;
++    uint32_t held; // pressed through the helper
++    uint32_t others; // pressed through scrcpy
++    uint32_t lost; // the helper went with these held: the rest goes nowhere
++    bool hovers;
++} tm;
++
++static int64_t
++now_ms(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (int64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++static void
++stop(void) {
++    close(tm.fd);
++    tm.fd = 0;
++    tm.lost = tm.held;
++    tm.held = 0;
++    tm.hovers = false;
++}
++
++static bool
++start(void) {
++    int64_t now = now_ms();
++    const char *path = getenv("CONDUIT_TRUE_MOUSE");
++    if (!path || now < tm.next_try) {
++        return false;
++    }
++    tm.next_try = now + RETRY_MS;
++    int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
++    if (fd <= 0) {
++        return false;
++    }
++    struct stat st;
++    bool ok = !fstat(fd, &st) && S_ISFIFO(st.st_mode);
++#ifdef F_SETNOSIGPIPE
++    // A helper that is gone must not end scrcpy
++    ok = ok && fcntl(fd, F_SETNOSIGPIPE, 1) != -1;
++#else
++    ok = false;
++#endif
++    if (!ok) {
++        close(fd);
++        return false;
++    }
++    tm.fd = fd;
++    return true;
++}
++
++static void
++put_u32(uint8_t *to, uint32_t v) {
++    to[0] = v >> 24;
++    to[1] = v >> 16;
++    to[2] = v >> 8;
++    to[3] = v;
++}
++
++static void
++put_float(uint8_t *to, float v, float min, float max) {
++    // Also NaN
++    v = v >= min ? (v <= max ? v : max) : (v < min ? min : 0);
++    uint32_t bits;
++    memcpy(&bits, &v, sizeof(bits));
++    put_u32(to, bits);
++}
++
++static void
++send_record(enum kind kind, uint32_t button, float x, float y, uint32_t meta,
++            float h, float v) {
++    uint8_t r[RECORD_SIZE] = {kind, button};
++    put_float(&r[4], x, 0, 1);
++    put_float(&r[8], y, 0, 1);
++    put_u32(&r[12], meta);
++    put_float(&r[16], h, -64, 64);
++    put_float(&r[20], v, -64, 64);
++
++    // A record is far below PIPE_BUF: all of it or nothing
++    ssize_t w = write(tm.fd, r, sizeof(r));
++    if (w < 0 && errno == EAGAIN) {
++        if (kind == KIND_MOVE || kind == KIND_SCROLL) {
++            return; // the next one says where it is
++        }
++        struct pollfd p = {.fd = tm.fd, .events = POLLOUT};
++        poll(&p, 1, 100);
++        w = write(tm.fd, r, sizeof(r));
++    }
++    if (w != sizeof(r)) {
++        bool gone = w < 0 && errno == EPIPE;
++        stop();
++        if (!gone) {
++            // Conduit ends the helper, which then lets go of what it holds
++            puts("INFO: Conduit: true mouse stuck");
++            fflush(stdout); // a pipe is fully buffered
++        }
++    }
++}
++
++bool
++sc_true_mouse_is_on(void) {
++    return !tm.others && !tm.lost && (tm.fd || start());
++}
++
++bool
++sc_true_mouse_click(bool down, uint32_t button, float x, float y,
++                    uint32_t meta) {
++    if (tm.lost) {
++        // Every button has to come up once before the next gesture
++        if (down) {
++            tm.lost |= button;
++        } else {
++            tm.lost &= ~button;
++        }
++        return true;
++    }
++    if (down) {
++        if (!sc_true_mouse_is_on()) {
++            tm.others |= button;
++            return false;
++        }
++        if (!(tm.held & button)) {
++            tm.held |= button;
++            tm.hovers = false;
++            send_record(KIND_PRESS, button, x, y, meta, 0, 0);
++        }
++        return true;
++    }
++    if (!(tm.held & button)) {
++        tm.others &= ~button;
++        return false;
++    }
++    tm.held &= ~button;
++    tm.hovers = !tm.held;
++    send_record(KIND_RELEASE, button, x, y, meta, 0, 0);
++    return true;
++}
++
++bool
++sc_true_mouse_motion(float x, float y, uint32_t meta) {
++    if (tm.lost) {
++        return true;
++    }
++    if (!sc_true_mouse_is_on()) {
++        return false;
++    }
++    if (!tm.held) {
++        if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) {
++            sc_true_mouse_leave();
++            return true;
++        }
++        tm.hovers = true;
++    }
++    send_record(KIND_MOVE, 0, x, y, meta, 0, 0);
++    return true;
++}
++
++bool
++sc_true_mouse_scroll(float x, float y, uint32_t meta, float h, float v) {
++    if (tm.lost) {
++        return true;
++    }
++    if (!sc_true_mouse_is_on()) {
++        return false;
++    }
++    send_record(KIND_SCROLL, 0, x, y, meta, h, v);
++    return true;
++}
++
++void
++sc_true_mouse_leave(void) {
++    if (tm.fd && tm.hovers) {
++        tm.hovers = false;
++        send_record(KIND_LEAVE, 0, 0, 0, 0, 0, 0);
++    }
++}
+diff --git a/app/src/true_mouse.h b/app/src/true_mouse.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/true_mouse.h
+@@ -0,0 +1,35 @@
++// Conduit: the free pointer as a true mouse. scrcpy's server makes a finger of
++// every left click and drag, and its mouse events know no Ctrl or Shift.
++// Conduit's own helper on the phone injects what a real mouse would send
++// (linux/crates/conduit-mirror/helper in Conduit's source). Conduit starts it and
++// gives it a pipe as its input; that pipe appears at $CONDUIT_TRUE_MOUSE once the
++// helper is ready. Without it, or once it is gone, the mouse is scrcpy's.
++//
++// Every function returns false where the event is for scrcpy. A press and its
++// release always go the same way.
++#ifndef SC_TRUE_MOUSE_H
++#define SC_TRUE_MOUSE_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++// The next press goes to the helper
++bool
++sc_true_mouse_is_on(void);
++
++// x and y are parts of the picture, buttons and meta those of Android
++bool
++sc_true_mouse_click(bool down, uint32_t button, float x, float y,
++                    uint32_t meta);
++
++bool
++sc_true_mouse_motion(float x, float y, uint32_t meta);
++
++bool
++sc_true_mouse_scroll(float x, float y, uint32_t meta, float h, float v);
++
++// The pointer left the picture
++void
++sc_true_mouse_leave(void);
++
++#endif

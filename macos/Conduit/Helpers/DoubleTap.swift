@@ -324,6 +324,8 @@ public enum ScrcpyNotice: Equatable, Sendable {
     /// A running window has its mouse for Game Mode, or its ordinary one again
     /// (`scripts/scrcpy-game-mode.patch`). Also the answer when it could not.
     case gameMode(on: Bool)
+    /// The mouse helper on the phone takes no more events (`scripts/scrcpy-true-mouse.patch`).
+    case trueMouseStuck
 
     /// Also found in the client binary, to tell a client that reports double-clicks.
     public static let doubleClickMarker = "Conduit: double click"
@@ -341,6 +343,7 @@ public enum ScrcpyNotice: Equatable, Sendable {
         if let frames = FrameLine.parse(line) { return .frames(frames) }
         if line == "INFO: \(gameModeMarker)on" { return .gameMode(on: true) }
         if line == "INFO: \(gameModeMarker)off" { return .gameMode(on: false) }
+        if line == "INFO: Conduit: true mouse stuck" { return .trueMouseStuck }
         if line.hasPrefix("INFO: Conduit: pictures "), line.hasSuffix(" ms late") {
             return Int(line.dropFirst(24).dropLast(8)).flatMap { $0 >= 0 ? .picturesLate($0) : nil }
         }

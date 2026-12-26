@@ -25,6 +25,7 @@ final class AppEnvironment: ObservableObject {
     let gameMode: GameModeController
     let streamMeter: StreamMeterController
     let linkQuality: LinkQualityController
+    let trueMouse: TrueMouseController
     let screenRecording: ScreenRecordingController
     /// Turns the phone's panel off / on during a running Mirror (scrcpy's own display power).
     /// Set by AppDelegate; false when no patched mirror runs.
@@ -112,6 +113,8 @@ final class AppEnvironment: ObservableObject {
         gameMode = GameModeController(scrcpy: scrcpy)
         streamMeter = StreamMeterController(scrcpy: scrcpy)
         linkQuality = LinkQualityController(scrcpy: scrcpy, gameMode: gameMode)
+        trueMouse = TrueMouseController(scrcpy: scrcpy)
+        trueMouse.announce = { [weak gameMode] in gameMode?.announce($0, $1) }
         screenRecording = ScreenRecordingController(scrcpy: scrcpy, gameMode: gameMode, camera: cameraRecording)
         gameMode.phoneSdk = { [weak tunnel] in tunnel?.peer.map { Int($0.sdkInt) } }
         self.pcMode = pcMode

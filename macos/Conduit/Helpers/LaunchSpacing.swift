@@ -15,7 +15,8 @@ extension Dictionary where Value == Bool {
 public enum LeftoverServerFiles {
     /// By when a file arrived: adb gives it the date it had on the Mac. Five minutes, because another computer
     /// may be starting a session of its own.
-    public static let sweep = "find /data/local/tmp -maxdepth 1 -name 'conduit-scrcpy-*.jar' -cmin +5 -delete"
+    public static let sweep = "find /data/local/tmp -maxdepth 1 -name 'conduit-scrcpy-*.jar' -cmin +5 -delete; "
+        + "find /data/local/tmp -maxdepth 1 -name 'conduit-mouse-*.jar' -cmin +5 -delete"
 }
 
 /// Keeps starts apart, in the order they were asked for.

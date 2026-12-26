@@ -1544,7 +1544,7 @@ lost in the phone's shell, so an empty list is sent as `none`. Linux never asks 
 
 **What only Conduit's own scrcpy can do on the Mac** is looked up in the binary, by a text of the patch
 (`ScrcpySessionManager.locateScrcpy`): screen power, double click, a server file per session, picture delay, Game Mode
-while it runs. With another scrcpy those switches are hidden or say why.
+while it runs, the true mouse. `release.yml` checks that all of them are there. With another scrcpy those switches are hidden or say why.
 - *Picture delay* (`scripts/scrcpy-picture-delay.patch`, only with `CONDUIT_PICTURE_DELAY` set): one line a second with
   how much later than the best ones pictures came, measured like `LinkMonitor` on Linux. `LinkAdapt` and `LinkFollower`
   (`Scrcpy/LinkQuality.swift`) are the port of `embed/adapt.rs` and `lighter`; keep the numbers equal. Off by default:
@@ -1553,6 +1553,12 @@ while it runs. With another scrcpy those switches are hidden or say why.
   without it. Only where the window's keyboard is a UHID device already: a phone that refuses such devices ends scrcpy,
   and PC Mode's apps with it. In PC Mode and Flex Display from Android 15 on, as before the mouse would move on the
   phone's own screen.
+- *True Mouse / Mouse Instead of Touch* (`scripts/scrcpy-true-mouse.patch`, `TrueMouseController`, `TrueMouseHelper`,
+  `Helpers/{TrueMouse,PipedProcess}`): the Linux app's helper on the phone, the same jar. The client writes its 24-byte
+  records to a named pipe that is the input of our `adb shell`. The pipe gets the name in `CONDUIT_TRUE_MOUSE` only when
+  the helper has said `ready`, so the client needs no other signal. A press and its release always go the same way, and
+  whatever goes wrong leaves the mouse with scrcpy. Off by default, and unlike on Linux it can be switched while a
+  window is open.
 
 **The released Mac app has that scrcpy inside.** `scripts/build-scrcpy.sh --standalone` links SDL, FFmpeg (LGPL), dav1d
 and libusb statically with scrcpy's own dependency scripts (sources pinned by SHA-256) and fails if the result needs a

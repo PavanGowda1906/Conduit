@@ -66,6 +66,7 @@ pages per app, never two. The Mac app is the model for both the flow and the Pix
 | Search bar for every command (Ctrl+K; ⌘K on the Mac) | n/a | built 2026-12-25 (`Helpers/CommandSearch`, `CommandCenter`, `UI/CommandBarView`) |
 | Recent clips, in memory only | ready | built 2026-12-25 as a sheet from Home's Clipboard card in both apps (`Helpers/ClipHistory`, `RecentClips`; Linux `ui/recent_clips.rs`) |
 | Photos page (exists only in the switched-off Linux look) | ready | both apps show the phone's photos as a grid under Files › Photos; no page of its own |
+| Mouse instead of touch (dragging selects text) | the Linux app's helper | built 2026-12-26 (`TrueMouseController`, `scripts/scrcpy-true-mouse.patch`); the client's records are tested against the helper's rules, not tried with a phone yet |
 | Picture quality that follows the link, stream numbers | n/a | stream numbers built 2026-12-25 (`StreamMeterController`); quality 2026-12-26 for the Mirror over Wi-Fi (`Scrcpy/LinkQuality`, `LinkQualityController`, `scripts/scrcpy-picture-delay.patch`). Off by default, as each step closes and reopens the window. Not tried with a phone yet |
 
 Checked by name in the source, not yet by using both apps side by side. Each row is confirmed when its turn comes.

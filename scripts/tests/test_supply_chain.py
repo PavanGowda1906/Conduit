@@ -7,10 +7,13 @@ behavioural runs that need no network, no device and no build tools:
 
 Run: python3 -m unittest discover -s scripts/tests
 """
+import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -245,6 +248,108 @@ int main(void) {
         # Nothing stays down on the phone.
         self.assertIn("sc_input_manager_release_buttons(im);", on)
         self.assertIn("sc_input_manager_release_keys(im);", off)
+
+    @unittest.skipUnless(sys.platform == "darwin", "the Mac's client")
+    def test_true_mouse_patch_speaks_the_helpers_language(self):
+        """The C code of the patch against a pipe, by the rules of `Strokes.valid` in the phone's helper."""
+        patch = read("scripts", "scrcpy-true-mouse.patch")
+        script = read("scripts", "build-scrcpy.sh")
+        order = [script.index(f'"$ROOT/scripts/scrcpy-{n}.patch"') for n in ("game-mode", "true-mouse")]
+        self.assertEqual(order, sorted(order))
+
+        def new_file(name):
+            body = patch.split(f"+++ b/app/src/{name}\n", 1)[1].split("\ndiff --git", 1)[0]
+            return "\n".join(l[1:] for l in body.splitlines() if l.startswith("+")) + "\n"
+
+        program = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <math.h>
+#include "true_mouse.h"
+static void say(const char *what, bool yes) { fprintf(stderr, "%s=%d ", what, yes); }
+int main(int argc, char **argv) {
+    if (argc == 2) {
+        // Nobody reads: clicks wait a little, then they are scrcpy's again.
+        for (int i = 0; i < 100000 && sc_true_mouse_is_on(); ++i) sc_true_mouse_click(!(i % 2), 1, 0, 0, 0);
+        sc_true_mouse_click(false, 1, 0, 0, 0);
+        say("stuck", !sc_true_mouse_click(true, 1, 0, 0, 0));
+        return 0;
+    }
+    // Before the helper is ready everything is scrcpy's, also the rest of a gesture that began then.
+    say("early", sc_true_mouse_motion(0.5f, 0.5f, 0) || sc_true_mouse_click(true, 1, 0.5f, 0.5f, 0));
+    if (rename(argv[1], argv[2])) return 1;
+    usleep(300000);
+    say("begun", sc_true_mouse_motion(0.5f, 0.5f, 0) || sc_true_mouse_click(false, 1, 0.5f, 0.5f, 0));
+    say("ready", sc_true_mouse_is_on());
+    sc_true_mouse_motion(0.25f, 0.5f, 0);
+    sc_true_mouse_click(true, 1, 0.25f, 0.5f, 0x3000);
+    sc_true_mouse_click(true, 1, 0.25f, 0.5f, 0x3000);
+    sc_true_mouse_motion(1.5f, NAN, 0x3000);
+    sc_true_mouse_click(false, 1, 1, 0, 0);
+    sc_true_mouse_scroll(1, 0, 0, 0.5f, -100);
+    sc_true_mouse_motion(1.5f, 0.5f, 0);
+    sc_true_mouse_leave();
+    // The helper goes while a button is held: this does not end the program, and the click goes nowhere.
+    sc_true_mouse_click(true, 2, 0, 0, 0);
+    fflush(stderr);
+    puts("go"); fflush(stdout);
+    getchar();
+    say("drag", sc_true_mouse_motion(0, 0, 0));
+    say("rest", sc_true_mouse_motion(0, 0, 0) && sc_true_mouse_click(false, 2, 0, 0, 0));
+    say("after", sc_true_mouse_click(true, 1, 0, 0, 0));
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (("true_mouse.h", new_file("true_mouse.h")), ("true_mouse.c", new_file("true_mouse.c")),
+                               ("main.c", program)):
+                with open(os.path.join(tmp, name), "w") as f:
+                    f.write(text)
+            binary, soon, gate = (os.path.join(tmp, n) for n in ("mouse", "soon", "gate"))
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-o", binary, "main.c", "true_mouse.c"],
+                           cwd=tmp, check=True, timeout=60)
+            os.mkfifo(soon, 0o600)
+            reader = os.open(soon, os.O_RDONLY | os.O_NONBLOCK)
+            p = subprocess.Popen([binary, soon, gate], env={"CONDUIT_TRUE_MOUSE": gate}, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(p.stdout.readline(), "go\n")
+            data = os.read(reader, 65536)
+            os.close(reader)
+            out, err = p.communicate("\n", timeout=10)
+            self.assertEqual(p.returncode, 0)
+            self.assertEqual(out, "")
+            # The app sees by itself when the helper is gone; only a stuck one has to be reported.
+            full = os.path.join(tmp, "full")
+            os.mkfifo(full, 0o600)
+            reader = os.open(full, os.O_RDONLY | os.O_NONBLOCK)
+            stuck = subprocess.run([binary, full], env={"CONDUIT_TRUE_MOUSE": full}, capture_output=True, text=True, timeout=30)
+            os.close(reader)
+            self.assertEqual((stuck.stdout, stuck.stderr), ("INFO: Conduit: true mouse stuck\n", "stuck=1 "))
+        self.assertEqual(err.split(), ["early=0", "begun=0", "ready=1", "drag=1", "rest=1", "after=0"])
+        self.assertEqual(len(data) % 24, 0)
+        records = [struct.unpack(">BBHffiff", data[i:i + 24]) for i in range(0, len(data), 24)]
+        for kind, button, zero, x, y, meta, h, v in records:
+            pressed = kind in (1, 2)
+            self.assertTrue(1 <= kind <= 6 and zero == 0 and 0 <= x <= 1 and 0 <= y <= 1)
+            self.assertTrue(button in (1, 2, 4, 8, 16) if pressed else button == 0)
+            self.assertTrue(abs(h) <= 64 and abs(v) <= 64 if kind == 4 else h == v == 0)
+        self.assertEqual(records, [
+            (3, 0, 0, 0.25, 0.5, 0, 0, 0),
+            (1, 1, 0, 0.25, 0.5, 0x3000, 0, 0),
+            (3, 0, 0, 1, 0, 0x3000, 0, 0),
+            (2, 1, 0, 1, 0, 0, 0, 0),
+            (4, 0, 0, 1, 0, 0, 0.5, -64),
+            (5, 0, 0, 0, 0, 0, 0, 0),
+            (1, 2, 0, 0, 0, 0, 0, 0),
+        ])
+
+    def test_both_apps_have_the_same_mouse_helper(self):
+        helper = os.path.join(ROOT, "linux", "crates", "conduit-mirror", "helper", "conduit-mouse.jar")
+        with open(helper, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        self.assertEqual(digest, read("linux", "crates", "conduit-mirror", "helper", "conduit-mouse.jar.sha256").strip())
+        self.assertIn("../linux/crates/conduit-mirror/helper/conduit-mouse.jar", read("macos", "project.yml"))
 
     def test_perf_baseline_sizes_survives_an_empty_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
