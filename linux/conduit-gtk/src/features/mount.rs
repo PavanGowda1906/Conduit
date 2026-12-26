@@ -187,8 +187,8 @@ impl MountManager {
                         }
                     }
                     Err(e) => {
-                        log::warn!("fuse: mount failed");
-                        *this.error.borrow_mut() = Some(e.to_string());
+                        log::warn!("fuse: mount failed ({})", kind(&e));
+                        *this.error.borrow_mut() = Some(words(&e).to_owned());
                         this.set_status(MountStatus::Unmounted);
                     }
                 }
@@ -206,7 +206,8 @@ impl MountManager {
             move |r| {
                 let Some(this) = weak.upgrade() else { return };
                 if let Err(e) = r {
-                    *this.error.borrow_mut() = Some(e.to_string());
+                    log::warn!("fuse: unmount failed ({})", kind(&e));
+                    *this.error.borrow_mut() = Some(words(&e).to_owned());
                 }
                 this.set_status(MountStatus::Unmounted);
             },
@@ -221,8 +222,47 @@ impl MountManager {
     }
 }
 
+/// What went wrong, for the log: never a path or the helper's own words, which hold one.
+fn kind(e: &MountError) -> String {
+    match e {
+        MountError::Io { context, source } => format!("{context}: {:?}", source.kind()),
+        other => other.to_string(),
+    }
+}
+
+/// What went wrong and what helps.
+fn words(e: &MountError) -> &'static str {
+    use std::io::ErrorKind::{PermissionDenied, ResourceBusy};
+    match e {
+        MountError::NoFuseDevice => "This system can't show the phone as a folder right now (no /dev/fuse). After a system update, restart the computer",
+        MountError::NoFusermount => "Install the fuse3 package to see the phone as a folder",
+        MountError::NoRuntimeDir => "This session has no private place for the phone's folder (XDG_RUNTIME_DIR is not set)",
+        MountError::NotADirectory => "A file is where the phone's folder belongs. Move it away and try again",
+        MountError::Io { context: "unmount", source } if source.kind() == ResourceBusy => {
+            "A program still uses the phone's folder. It goes away when that program lets go"
+        }
+        MountError::Io { context: "unmount", .. } => "The phone's folder didn't close properly. Try again",
+        MountError::Io { source, .. } if source.kind() == PermissionDenied => "This system doesn't let you show the phone as a folder",
+        MountError::Io { .. } => "The phone couldn't be shown as a folder. Try again",
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_mount_never_shows_the_helpers_own_words() {
+        use super::{kind, words, MountError};
+        use std::io::{Error, ErrorKind};
+        let io = |context, k| MountError::Io { context, source: Error::new(k, "fusermount3: mount failed: /run/user/1000/x") };
+        assert!(words(&MountError::NoFusermount).contains("fuse3"));
+        assert!(words(&io("unmount", ErrorKind::ResourceBusy)).contains("still uses"));
+        for (c, k) in [("mount", ErrorKind::Other), ("mount", ErrorKind::PermissionDenied), ("unmount", ErrorKind::Other)] {
+            let e = io(c, k);
+            assert!(!words(&e).contains("fusermount") && !kind(&e).contains("/run"), "{}", kind(&e));
+            assert_eq!(kind(&e), format!("{c}: {k:?}"));
+        }
+    }
+
     use super::*;
 
     #[test]

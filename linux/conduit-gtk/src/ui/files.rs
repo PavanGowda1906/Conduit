@@ -1585,7 +1585,7 @@ impl Page {
         self.open_btn.set_visible(at.is_some());
         self.open_btn.set_tooltip_text(at.map(|at| format!("Open {at} in the file manager")).as_deref());
         self.mount_error.0.set_visible(error.is_some());
-        self.mount_error.1.set_text(&error.map(|e| format!("Couldn't mount the phone: {e}")).unwrap_or_default());
+        self.mount_error.1.set_text(&error.unwrap_or_default());
     }
 
     fn toggle_mount(self: &Rc<Self>) {

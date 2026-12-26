@@ -1218,7 +1218,7 @@ button.np-btn.np-play { background-color: @cg_lens_accent; color: @cg_on_accent;
 button.np-btn.np-play:hover { background-color: @cg_accent_hover; }
 .np-art button.np-btn.np-play { background-color: white; color: black; }
 .np-art button.np-btn.np-play:hover { background-color: alpha(white, 0.88); }
-.np-item.np-word { font-size: 13px; font-weight: 700; }
+.np-item.np-word { font-size: 12px; font-weight: 500; }
 button.np-item.np-word, menubutton.np-item.np-word > button { padding: 0 12px; }
 button.np-item.np-on, menubutton.np-item.np-on > button { background-color: alpha(@cg_lens_accent, 0.22); color: @cg_lens_accent; }
 .np-art button.np-item.np-on, .np-art menubutton.np-item.np-on > button { background-color: alpha(white, 0.92); color: black; }
