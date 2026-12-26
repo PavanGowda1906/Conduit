@@ -1559,7 +1559,7 @@ while it runs, the true mouse. `release.yml` checks that all of them are there. 
   the helper has said `ready`, so the client needs no other signal. A press and its release always go the same way, and
   whatever goes wrong leaves the mouse with scrcpy. Off by default, and unlike on Linux it can be switched while a
   window is open.
-  Not tried on a phone yet, each fixed after a review: double-click a word, hold, drag and let go beside the picture; Shift+right-click with
+  Tried in PC Mode on the V2437 (2026-12-26): selecting text, and letting go beside the picture. Not yet, each fixed after a review: Shift+right-click with
   Shift let go first; a click on the black bars in full screen; Flex Display with a rotation lock (stays touch); the switch off and on after
   the helper was lost; no message about the mouse when only the cable was pulled.
 
