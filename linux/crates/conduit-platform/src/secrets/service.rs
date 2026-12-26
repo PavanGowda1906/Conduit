@@ -31,6 +31,28 @@ const PROMPT_IFACE: &str = "org.freedesktop.Secret.Prompt";
 /// How long an unlock prompt may stay open before it is dismissed.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The keyring's own window is open and waits for its password.
+static ASKING: AtomicBool = AtomicBool::new(false);
+
+pub fn is_asking() -> bool {
+    ASKING.load(Ordering::Relaxed)
+}
+
+struct Asking;
+
+impl Asking {
+    fn start() -> Self {
+        ASKING.store(true, Ordering::Relaxed);
+        Asking
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        ASKING.store(false, Ordering::Relaxed);
+    }
+}
+
 /// How long a service that has yet to be started may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// It did not start in that time. Every store asks anew, and waiting each time held up the connection to the phone;
@@ -166,8 +188,10 @@ impl SecretServiceClient {
         }
         let mut completed = proxy.receive_signal("Completed").await?;
         // Empty window id: the service picks its own placement.
+        let asking = Asking::start();
         proxy.call_method("Prompt", &"").await?;
         let answer = tokio::time::timeout(PROMPT_TIMEOUT, completed.next()).await;
+        drop(asking);
         let result = match answer {
             Ok(Some(msg)) => {
                 let (dismissed, _result): (bool, OwnedValue) = msg.body().deserialize()?;

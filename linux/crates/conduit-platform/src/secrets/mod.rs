@@ -37,6 +37,7 @@ pub use payload::CodecError;
 use service::SecretServiceClient;
 
 pub(crate) use service::is_available;
+pub use service::is_asking;
 
 /// File name of the fallback secret inside [`crate::paths::data_dir`].
 pub const FALLBACK_FILE: &str = "paired-device.bin";

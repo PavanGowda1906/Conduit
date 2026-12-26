@@ -58,6 +58,8 @@ const KEY_KEYRING_QUIET: &str = "keyring_quiet";
 /// it only after [`STEADY_STARTS`]: a keyring that only runs sometimes would take them along.
 const KEY_KEYRING_STARTS: &str = "keyring_starts";
 const STEADY_STARTS: u64 = 3;
+/// The keyring's window is often behind this one: Conduit says that it waits for it.
+const KEYRING_ASKS_AFTER: Duration = Duration::from_millis(1_500);
 /// Shortest and longest wait between two looks at a keyring that says something changed.
 const KEYRING_AGAIN_MIN: Duration = Duration::from_secs(3);
 const KEYRING_AGAIN_MAX: Duration = Duration::from_secs(60);
@@ -207,6 +209,14 @@ fn load_phones(ctx: &Ctx, why: Load) {
         Load::Keyring => true,
         Load::Asked => false,
     };
+    if !quiet {
+        let ctx = ctx.clone();
+        glib::timeout_add_local_once(KEYRING_ASKS_AFTER, move || {
+            if LOADING.with(Cell::get) && conduit_platform::secrets::is_asking() {
+                ctx.state.update(Changes::PAIRING | Changes::SESSION, |d| d.keyring_asks = true);
+            }
+        });
+    }
     let seen = ROSTER_GEN.with(Cell::get);
     let ctx2 = ctx.clone();
     ctx.hub.spawn(
@@ -243,6 +253,7 @@ fn phones_read(ctx: &Ctx, why: Load, backend: SecretBackend, listed: StoredPhone
     ctx.state.update(Changes::PAIRING | Changes::SESSION | Changes::CAPS, move |d| {
         d.secret_location = Some(location);
         d.keyring = shown;
+        d.keyring_asks = false;
         d.settle_keyring();
     });
     adopt_phones(ctx, phones);

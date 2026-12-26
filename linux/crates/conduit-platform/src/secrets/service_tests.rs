@@ -11,7 +11,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::Connection;
 use zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use super::service::{self, SecretServiceClient, SecretValue, BUS_NAME};
+use super::service::{self, is_asking, SecretServiceClient, SecretValue, BUS_NAME};
 use super::{KeyringTrouble, PairedDevice, SecretError, SecretStore};
 
 /// A bus of its own; ends with the test.
@@ -67,6 +67,8 @@ impl Drop for Bus {
 struct Keyring {
     locked: bool,
     prompts: usize,
+    /// `is_asking` was true during the prompt.
+    told: bool,
     payload: Vec<u8>,
 }
 
@@ -104,7 +106,11 @@ struct Prompt(Shared);
 #[zbus::interface(name = "org.freedesktop.Secret.Prompt")]
 impl Prompt {
     async fn prompt(&self, _window: String, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        self.0.lock().unwrap().prompts += 1;
+        {
+            let mut k = self.0.lock().unwrap();
+            k.prompts += 1;
+            k.told = is_asking();
+        }
         let _ = Self::completed(&emitter, true, OwnedValue::try_from(Value::from("")).unwrap()).await;
     }
 
@@ -155,7 +161,7 @@ async fn a_keyring_that_is_missing_locked_and_opened_later() {
 
     // It comes up, locked.
     let device = PairedDevice { secret: zeroize::Zeroizing::new(vec![5; 32]), peer_id: "a".into(), name: "A".into(), last_lan_host: None };
-    let keyring: Shared = Arc::new(Mutex::new(Keyring { locked: true, prompts: 0, payload: device.encode().unwrap().to_vec() }));
+    let keyring: Shared = Arc::new(Mutex::new(Keyring { locked: true, prompts: 0, told: false, payload: device.encode().unwrap().to_vec() }));
     let server = serve(&bus, &keyring).await;
     tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("told that it is there");
     let prompts = || keyring.lock().unwrap().prompts;
@@ -172,6 +178,8 @@ async fn a_keyring_that_is_missing_locked_and_opened_later() {
     assert!(s.load_phone("a").await.is_err());
     assert!(s.tidy(Some("a"), true).await.failed.is_some());
     assert_eq!(prompts(), 1);
+    assert!(keyring.lock().unwrap().told, "the app can say that the keyring asks");
+    assert!(!is_asking());
 
     // The user unlocks it in their keyring manager.
     while events.try_recv().is_ok() {}

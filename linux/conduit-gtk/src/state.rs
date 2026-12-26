@@ -130,6 +130,8 @@ pub struct StateData {
     /// Why some paired phone's key can't be read. Never "not paired": `paired` then holds the
     /// phone, or an unnamed one when the keyring is locked and not even the names are known.
     pub keyring: Option<KeyringTrouble>,
+    /// The keyring asks for its password right now, in a window of its own.
+    pub keyring_asks: bool,
     pub pairing: PairingActivity,
     pub caps: Option<conduit_platform::caps::Capabilities>,
     pub permissions: Option<PermissionsState>,
@@ -171,6 +173,7 @@ impl Default for StateData {
             paired: None,
             secret_location: None,
             keyring: None,
+            keyring_asks: false,
             pairing: PairingActivity::Idle,
             caps: None,
             permissions: None,

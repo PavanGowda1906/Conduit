@@ -251,13 +251,21 @@ pub fn notices(d: &StateData, alerts_blocked: bool) -> Vec<Notice> {
     out
 }
 
+fn loading_line(d: &StateData) -> &'static str {
+    if d.keyring_asks {
+        "Your keyring is locked. Enter its password in the window that asks for it, maybe behind this one."
+    } else {
+        "Reading this computer's pairing…"
+    }
+}
+
 /// What the link is doing while it is not up (`None` when there is nothing to say). The phone
 /// pill in the window header names the phone, its route and its state on every page.
 pub fn link_line(d: &StateData, now_ms: i64) -> Option<String> {
     let name = d.phone_name();
     match phase(d) {
         Phase::Live | Phase::NotPaired => None,
-        Phase::Loading => Some("Reading this computer's pairing…".to_owned()),
+        Phase::Loading => Some(loading_line(d).to_owned()),
         Phase::Connecting if d.had_session => Some(format!("Reconnecting to {name}")),
         Phase::Connecting => Some(match d.active_phone() {
             Some(p) if p.nearby || p.on_cable => format!("Found {name}, connecting…"),
@@ -358,7 +366,7 @@ pub fn head_view(d: &StateData, now_ms: i64) -> HeadView {
         _ => d.phone_name(),
     };
     let status = match ph {
-        Phase::Loading => "Reading this computer's pairing…".to_owned(),
+        Phase::Loading => loading_line(d).to_owned(),
         Phase::NotPaired if d.usb.state == UsbPhoneState::Present => {
             "A phone with Conduit is plugged in. Pair it once and it connects by itself.".to_owned()
         }
@@ -1841,6 +1849,10 @@ mod tests {
     fn phases_follow_state() {
         let mut d = StateData::default();
         assert_eq!(phase(&d), Phase::Loading);
+        assert!(head_view(&d, 0).status.starts_with("Reading"));
+        d.keyring_asks = true;
+        assert!(head_view(&d, 0).status.contains("Enter its password"));
+        assert_eq!(link_line(&d, 0), Some(head_view(&d, 0).status));
         d.paired = Some(None);
         assert_eq!(phase(&d), Phase::NotPaired);
         let mut d = paired();
