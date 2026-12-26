@@ -64,7 +64,7 @@ impl Capabilities {
             caps.session_bus = true;
             caps.notification_daemon = dbus::name_available(&conn, crate::notify::BUS_NAME).await;
             caps.tray_host = dbus::name_has_owner(&conn, TRAY_WATCHER).await;
-            caps.secret_service = dbus::name_available(&conn, crate::secrets::BUS_NAME).await;
+            caps.secret_service = crate::secrets::is_available(&conn).await;
         }
 
         caps.fuse = Path::new("/dev/fuse").exists()

@@ -261,7 +261,10 @@ fn probe_capabilities(c: &Rc<Controller>) {
         let Some(c) = weak.upgrade() else { return };
         let tray_host = caps.tray_host;
         let daemon = caps.notification_daemon;
-        c.ctx.state.update(Changes::CAPS, move |d| d.caps = Some(caps));
+        c.ctx.state.update(Changes::CAPS, move |d| {
+            d.caps = Some(caps);
+            d.settle_keyring();
+        });
         if tray_host {
             c.start_tray();
         }

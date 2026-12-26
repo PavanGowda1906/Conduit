@@ -282,6 +282,13 @@ impl StateData {
         }
     }
 
+    /// A keyring that is installed counts only when the keys are in it.
+    pub fn settle_keyring(&mut self) {
+        if let (Some(caps), Some(at)) = (&mut self.caps, self.secret_location) {
+            caps.secret_service = at == SecretLocation::SecretService;
+        }
+    }
+
     /// Why the active phone can't be connected although it is paired: its key is out of reach.
     pub fn needs_keyring(&self) -> Option<&KeyringTrouble> {
         let blocked = !self.client_alive && self.is_paired() && self.active_phone().is_none_or(|p| p.no_key);
@@ -1031,6 +1038,20 @@ pub(crate) mod tests {
         assert!(!is_dialable_lan_host("127.0.0.1"));
         assert!(!is_dialable_lan_host("8.8.8.8"));
         assert!(!is_dialable_lan_host("nonsense"));
+    }
+
+    #[test]
+    fn a_keyring_counts_when_the_keys_are_in_it() {
+        let caps = conduit_platform::caps::Capabilities { secret_service: true, ..Default::default() };
+        let mut d = StateData { caps: Some(caps), ..Default::default() };
+        let mut after = |at| {
+            d.secret_location = at;
+            d.settle_keyring();
+            d.caps.as_ref().is_some_and(|c| c.secret_service)
+        };
+        assert!(after(None));
+        assert!(!after(Some(SecretLocation::File)));
+        assert!(after(Some(SecretLocation::SecretService)));
     }
 
     #[test]

@@ -793,7 +793,7 @@ impl Handoff {
                         this.set_status("Link sent. Tap the notification on your phone to open it");
                         sent_it();
                     }
-                    Err(e) => this.set_status(format!("Link not sent: {}", handoff_error(&e))),
+                    Err(e) => this.set_status(link_not_sent(&e)),
                 }
             },
         );
@@ -873,6 +873,14 @@ fn sent_line(n: usize, sent: usize, failure: Option<String>, open_error: Option<
             Some(e) => format!("{there}. {}", handoff_error(e)),
         },
         (None, k) => format!("Sent {k} files to Download/Conduit on the phone"),
+    }
+}
+
+fn link_not_sent(e: &ConduitError) -> String {
+    match e {
+        // No file is involved: this phone app knows no links yet.
+        ConduitError::NotFound | ConduitError::Remote { status: 404 } => "Update Conduit on the phone to send links".to_owned(),
+        _ => format!("Link not sent: {}", handoff_error(e)),
     }
 }
 
@@ -1049,6 +1057,8 @@ mod tests {
         );
         assert_eq!(handoff_error(&ConduitError::Remote { status: 507 }), "The phone is out of storage");
         assert_eq!(handoff_error(&ConduitError::NotConnected), "Phone not connected");
+        assert_eq!(link_not_sent(&ConduitError::Remote { status: 404 }), "Update Conduit on the phone to send links");
+        assert_eq!(link_not_sent(&ConduitError::NotConnected), "Link not sent: Phone not connected");
     }
 
     #[test]

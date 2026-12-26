@@ -734,7 +734,6 @@ toastoverlay.cg-toasts > toast {
   background-image: none;
   color: @cg_ink;
   box-shadow: inset 0 1px @cg_rim, inset 0 -1px @cg_shade, 0 18px 40px -10px @cg_lens_shadow, 0 1px 2px @cg_lens_shadow;
-  font-family: "Google Sans Flex", "Plus Jakarta Sans", sans-serif;
 }
 toastoverlay.cg-toasts.cg-over-dock > toast { margin-bottom: 88px; }
 toastoverlay.cg-toasts > toast .heading { font-weight: 600; color: @cg_ink_strong; }

@@ -188,6 +188,10 @@ final class HandoffController: ObservableObject {
             setStatus("Link sent. Tap the notification on your phone to open it")
             activity?.record(.link(url, incoming: false))
             return true
+        } catch ConduitError.Remote(status: 404) {
+            // No file is involved: this phone app knows no links yet.
+            setStatus("Update Conduit on the phone to send links")
+            return false
         } catch {
             setStatus(Self.message(for: error))
             return false

@@ -21,6 +21,11 @@ impl Bus {
     /// `dir`: for the socket. The configuration names no service folder: the bus must not start
     /// the keyring that is installed here.
     fn start(dir: &std::path::Path) -> Option<Bus> {
+        Self::start_with(dir, "")
+    }
+
+    /// `more`: further lines of the configuration.
+    fn start_with(dir: &std::path::Path, more: &str) -> Option<Bus> {
         let config = dir.join("bus.conf");
         std::fs::write(
             &config,
@@ -29,7 +34,7 @@ impl Bus {
                  \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\"><busconfig><type>session</type>\
                  <listen>unix:path={}/bus</listen><auth>EXTERNAL</auth><policy context=\"default\">\
                  <allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/>\
-                 </policy></busconfig>",
+                 </policy>{more}</busconfig>",
                 dir.display()
             ),
         )
@@ -181,4 +186,24 @@ async fn a_keyring_that_is_missing_locked_and_opened_later() {
 
     drop(events);
     tokio::time::timeout(Duration::from_secs(5), watcher).await.expect("the watcher ends").unwrap().unwrap();
+}
+
+/// A keyring that is installed but does not come up holds up the first store only, and is used once it is there.
+#[tokio::test]
+async fn a_keyring_that_does_not_start_is_waited_for_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("k.service"), format!("[D-BUS Service]\nName={BUS_NAME}\nExec=/bin/sleep 30\n")).unwrap();
+    let Some(bus) = Bus::start_with(dir.path(), &format!("<servicedir>{}</servicedir>", dir.path().display())) else {
+        return; // no dbus-daemon here
+    };
+    let ask = || async {
+        let from = std::time::Instant::now();
+        (SecretServiceClient::connect(bus.connect().await).await.is_ok(), from.elapsed())
+    };
+    let (ok, first) = ask().await;
+    assert!(!ok && first >= Duration::from_millis(500), "{first:?}");
+    let (ok, second) = ask().await;
+    assert!(!ok && second < Duration::from_millis(400), "{second:?}");
+    let _service = serve(&bus, &Shared::default()).await;
+    assert!(ask().await.0);
 }

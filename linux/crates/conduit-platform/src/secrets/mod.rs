@@ -36,8 +36,7 @@ use zeroize::Zeroizing;
 pub use payload::CodecError;
 use service::SecretServiceClient;
 
-/// Well-known bus name of the Secret Service.
-pub(crate) const BUS_NAME: &str = service::BUS_NAME;
+pub(crate) use service::is_available;
 
 /// File name of the fallback secret inside [`crate::paths::data_dir`].
 pub const FALLBACK_FILE: &str = "paired-device.bin";

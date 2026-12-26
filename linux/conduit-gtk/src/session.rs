@@ -240,9 +240,10 @@ fn phones_read(ctx: &Ctx, why: Load, backend: SecretBackend, listed: StoredPhone
     let (phones, no_key, trouble) = with_known(&ctx.settings.borrow(), listed);
     ROSTER.with(|r| r.borrow_mut().no_key = no_key);
     let shown = trouble.clone();
-    ctx.state.update(Changes::PAIRING | Changes::SESSION, move |d| {
+    ctx.state.update(Changes::PAIRING | Changes::SESSION | Changes::CAPS, move |d| {
         d.secret_location = Some(location);
         d.keyring = shown;
+        d.settle_keyring();
     });
     adopt_phones(ctx, phones);
     watch_keyring(ctx);

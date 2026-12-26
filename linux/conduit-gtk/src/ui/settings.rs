@@ -726,6 +726,12 @@ pub struct Capability {
     pub detail: String,
 }
 
+/// The release this is, as its download is named. A build of one's own has the crate's version.
+pub const VERSION: &str = match option_env!("CONDUIT_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 /// The capability report, in display order.
 pub fn capabilities(c: &Capabilities) -> Vec<Capability> {
     let clip_ok = if c.wayland { c.wl_clipboard } else { c.xclip };
@@ -2545,7 +2551,7 @@ fn about_card(ctx: &Ctx) -> gtk::Widget {
         v
     };
     cell("APPLICATION", "Conduit v2");
-    cell("VERSION", env!("CARGO_PKG_VERSION"));
+    cell("VERSION", VERSION);
     cell("TRANSPORT", "USB loopback · encrypted LAN (v3 PFS)");
     let peer = cell("CONNECTED PEER", "Not connected");
     let mut child = cells.first_child();

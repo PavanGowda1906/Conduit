@@ -556,7 +556,7 @@ fn about(col: &gtk::Box) {
     let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
     words.set_valign(gtk::Align::Center);
     words.append(&mac::title("Conduit"));
-    words.append(&mac::muted(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
+    words.append(&mac::muted(&format!("Version {}", shared::VERSION)));
     line.append(&words);
     card.append(&line);
     col.append(&card);
