@@ -330,7 +330,13 @@ impl Camera {
             let ok = r.is_ok();
             match r {
                 // A floating window of the picture's shape, centred.
-                Ok(pid) if show => super::float_scrcpy_window(&c.ctx, window_title::CAMERA, pid, None, shape),
+                Ok(pid) if show => {
+                    let ctx = c.ctx.clone();
+                    let place = move |pid| super::float_scrcpy_window(&ctx, window_title::CAMERA, pid, None, shape);
+                    if let Some(o) = c.owner.upgrade() {
+                        o.opened(SessionKey::Camera, pid, place);
+                    }
+                }
                 Ok(_) => {}
                 Err(e) => *c.last_error.borrow_mut() = Some(format!("The camera did not start: {e}")),
             }

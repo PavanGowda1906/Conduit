@@ -161,6 +161,16 @@ pub struct DemoClip {
 }
 
 /// What the running sessions do with the phone's sound.
+/// Android's own encoder, when the video chip of the phone in use is known not to work. For scrcpy's own windows,
+/// which share what the picture in the app learned.
+pub fn software_encoder(ctx: &Ctx) -> Option<String> {
+    host::Host::software_encoder(&host::AppHost(ctx.clone()))
+}
+
+pub fn set_software_encoder(ctx: &Ctx, name: Option<&str>) {
+    host::Host::set_software_encoder(&host::AppHost(ctx.clone()), name);
+}
+
 pub fn sound_uses() -> Vec<crate::features::phone_sound::SoundUse> {
     sessions().iter().map(|s| s.sound_use()).collect()
 }

@@ -45,6 +45,7 @@ pub mod camera;
 pub mod command;
 pub mod config;
 pub mod double_tap;
+pub mod encoder;
 pub mod error;
 pub mod guard;
 pub mod keyboard_layout;

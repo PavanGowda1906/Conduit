@@ -277,7 +277,12 @@ impl AppWindows {
                     match r {
                         Ok(pid) => {
                             if let Some(h) = hypr {
-                                this.track(&package, pid, title, h, want);
+                                let (weak, app) = (Rc::downgrade(&this), package.clone());
+                                this.scrcpy().opened(SessionKey::App(package), pid, move |pid| {
+                                    if let Some(this) = weak.upgrade() {
+                                        this.track(&app, pid, title.clone(), h.clone(), want);
+                                    }
+                                });
                             }
                         }
                         Err(e) => this.ctx.toast(&format!("The app window did not open: {e}")),

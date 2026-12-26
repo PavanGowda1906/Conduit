@@ -39,7 +39,7 @@ use conduit_scrcpy::config::{route, window_title};
 use conduit_scrcpy::guard::FreeformSettingsGuard;
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::{
-    arguments, ScrcpyConfig, ScrcpyMode, SessionEvent, SessionKey, SessionManager,
+    arguments, encoder, ScrcpyConfig, ScrcpyMode, SessionEvent, SessionKey, SessionManager,
 };
 use gtk::glib;
 use gtk::prelude::*;
@@ -188,6 +188,8 @@ pub struct Scrcpy {
     sounds: RefCell<HashMap<SessionKey, SoundUse>>,
     /// Why a session ended on its own (window closed, phone gone, launch failed), per kind.
     exits: RefCell<HashMap<SessionKey, String>>,
+    /// Told the process of a window's next start, when it starts again by itself.
+    restarts: RefCell<HashMap<SessionKey, Rc<dyn Fn(u32)>>>,
     pub changed: Listeners,
     /// The in-app viewer's change hook is installed (once).
     video_hooked: Cell<bool>,
@@ -207,6 +209,7 @@ impl Scrcpy {
             running: RefCell::new(HashMap::new()),
             sounds: RefCell::default(),
             exits: RefCell::new(HashMap::new()),
+            restarts: RefCell::default(),
             changed: Listeners::default(),
             video_hooked: Cell::new(false),
             wireless: wireless::Wireless::new(ctx, me.clone()),
@@ -416,6 +419,14 @@ impl Scrcpy {
         self.exits.borrow().get(key).cloned()
     }
 
+    /// `opened` places `key`'s window, whose process is `pid`; again when it starts again by itself.
+    pub fn opened(&self, key: SessionKey, pid: u32, opened: impl Fn(u32) + 'static) {
+        opened(pid);
+        if self.is_running(&key) {
+            self.restarts.borrow_mut().insert(key, Rc::new(opened));
+        }
+    }
+
     /// Starts `config` under `key` on `serial`, tuned for its route. `done` gets the pid or a
     /// message for the user.
     pub fn start_session(
@@ -444,6 +455,9 @@ impl Scrcpy {
             Ok(a) => a,
             Err(e) => return done(Err(format!("Invalid scrcpy options: {e}"))),
         };
+        let argv = crate::embed::software_encoder(&self.ctx)
+            .and_then(|name| encoder::apply(&argv, &name, key.has_own_display()))
+            .unwrap_or(argv);
         self.exits.borrow_mut().remove(&key);
         // One that is open already keeps what it has.
         self.sounds.borrow_mut().entry(key.clone()).or_insert(sound);
@@ -553,6 +567,21 @@ impl Scrcpy {
                     crate::mirror::window_panel(&self.ctx, PanelNews::Switched { on });
                 }
             }
+            SessionEvent::SoftwareEncoder { key, name } => {
+                let pid = self.manager.borrow().as_ref().and_then(|(_, _, m)| m.pid(&key));
+                match name {
+                    None => crate::embed::set_software_encoder(&self.ctx, None),
+                    // Closed meanwhile: maybe because another phone is in use now.
+                    Some(name) => {
+                        let Some(pid) = pid else { return };
+                        crate::embed::set_software_encoder(&self.ctx, Some(&name));
+                        let opened = self.restarts.borrow().get(&key).cloned();
+                        if let Some(opened) = opened {
+                            opened(pid);
+                        }
+                    }
+                }
+            }
             SessionEvent::DisplayId { key, info } => {
                 match &key {
                     SessionKey::Desktop => self.pcmode.display_ready(info),
@@ -573,6 +602,7 @@ impl Scrcpy {
                     return;
                 }
                 let serial = self.running.borrow_mut().remove(&key);
+                self.restarts.borrow_mut().remove(&key);
                 self.sound_over(&key);
                 if let (SessionKey::App(package), false) = (&key, requested) {
                     crate::features::start(&self.ctx).app_windows.ended(package, code, summary.as_deref());
@@ -691,14 +721,17 @@ impl Scrcpy {
         let (ctx, weak, phone) = (self.ctx.clone(), self.me.clone(), serial.clone());
         self.start_session(SessionKey::Screen, config, serial, move |r| match r {
             Ok(pid) => {
-                if weak.upgrade().is_some_and(|s| s.is_running(&SessionKey::Screen)) {
-                    crate::mirror::window_panel(&ctx, PanelNews::Started(phone));
-                }
-                let c = ctx.clone();
-                float_scrcpy_window_then(&ctx, window_title::MIRROR, pid, Some(size), aspect, move || {
-                    if on_top {
-                        crate::mirror::keep_on_top(&c, window_title::MIRROR, pid);
+                let Some(s) = weak.upgrade() else { return };
+                s.opened(SessionKey::Screen, pid, move |pid| {
+                    if weak.upgrade().is_some_and(|s| s.is_running(&SessionKey::Screen)) {
+                        crate::mirror::window_panel(&ctx, PanelNews::Started(phone.clone()));
                     }
+                    let c = ctx.clone();
+                    float_scrcpy_window_then(&ctx, window_title::MIRROR, pid, Some(size), aspect, move || {
+                        if on_top {
+                            crate::mirror::keep_on_top(&c, window_title::MIRROR, pid);
+                        }
+                    });
                 });
             }
             Err(e) => ctx.toast(&format!("Mirror did not start: {e}")),

@@ -1044,6 +1044,11 @@ impl PcMode {
         self.external.display_ready(info);
     }
 
+    /// The scrcpy window's process, also when it started again by itself.
+    pub fn window_opened(&self, pid: u32) {
+        self.external.opened(pid);
+    }
+
     /// The scrcpy process is gone.
     pub fn session_exited(&self, requested: bool) {
         self.external.exited(requested);
