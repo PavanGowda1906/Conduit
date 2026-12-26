@@ -1,0 +1,9 @@
+# Keep dpkg-source's default exclusions (VCS files) and also leave out build outputs.
+tar-ignore
+tar-ignore = "target"
+tar-ignore = "linux/target"
+tar-ignore = "android/build"
+tar-ignore = "android/app/build"
+tar-ignore = "android/.gradle"
+tar-ignore = "macos/.build"
+tar-ignore = "debian/cargo-home"

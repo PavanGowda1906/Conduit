@@ -69,6 +69,7 @@ fn apps() -> Vec<AppEntry> {
             version_name: "1".into(),
             is_system: true,
             last_update_ms: 1,
+            category: None,
         },
         AppEntry {
             package: "com.spotify.music".into(),
@@ -76,6 +77,7 @@ fn apps() -> Vec<AppEntry> {
             version_name: "9.0".into(),
             is_system: false,
             last_update_ms: 2,
+            category: None,
         },
     ]
 }

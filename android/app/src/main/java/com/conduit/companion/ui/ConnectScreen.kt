@@ -48,18 +48,18 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
     fun confirmBridgeOff() = feedback.ask(
         ConfirmRequest(
             "wifi_tethering", "Turn off Wireless scrcpy?",
-            "Your Mac's scrcpy windows and clipboard sync over Wi-Fi stop right away, and your Mac can't turn it back on. To use it again, turn it on here, then arm it from Conduit on your Mac with the cable plugged in.",
+            "Your computer's scrcpy windows and clipboard sync over Wi-Fi stop right away, and your computer can't turn it back on. To use it again, turn it on here, then arm it from Conduit on your computer with the cable plugged in.",
             DialogAction("Turn off", PillRole.Destructive, actions::turnOffWirelessScrcpy),
         ),
     )
     fun confirmUnpair() = feedback.ask(
         ConfirmRequest(
-            "link_off", "Unpair ${status.macName ?: "this Mac"}?",
-            "The encryption key is deleted on this phone. You'll need to scan the Mac's QR code again to reconnect over Wi-Fi.",
+            "link_off", "Unpair ${status.computerName ?: "this computer"}?",
+            "The encryption key is deleted on this phone. You'll need to scan the computer's QR code again to reconnect over Wi-Fi.",
             DialogAction("Unpair", PillRole.Destructive, actions::unpair),
         ),
     )
-    ScreenHeader("Connect", "Pair with your Mac and choose how it reaches this phone.") {
+    ScreenHeader("Connect", "Pair with your computer and choose how it reaches this phone.") {
         Box {
             PixelIconButton("more_vert", "More pairing options") { menuOpen = true }
             PixelMenu(
@@ -84,14 +84,14 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
     // Pairing
     PixelCard(radius = 28.dp, padding = PaddingValues(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            CircleBadge("laptop_mac", highlighted = status.paired, size = 44.dp)
+            CircleBadge("desktop_windows", highlighted = status.paired, size = 44.dp)
             Column(Modifier.weight(1f)) {
                 PixelText(
-                    if (status.paired) status.macName ?: "Paired Mac" else "No Mac paired",
+                    if (status.paired) status.computerName ?: "Paired computer" else "No computer paired",
                     PixelType.titleLarge, p.onSurface, maxLines = 1,
                 )
                 PixelText(
-                    status.peerId?.let { "Paired · ID ${shortId(it)}" } ?: "Scan the QR code from Conduit on your Mac",
+                    status.peerId?.let { "Paired · ID ${shortId(it)}" } ?: "Scan the QR code from Conduit on your computer",
                     PixelType.bodySmall, p.onSurfaceVariant, maxLines = 1,
                 )
             }
@@ -118,7 +118,7 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
                 PixelPillButton("Cancel pairing", icon = "close", role = PillRole.Tonal, fillWidth = true, onClick = actions::cancelPairing)
             } else {
                 PixelPillButton(
-                    if (status.paired) "Pair again with QR" else "Scan Mac QR",
+                    if (status.paired) "Pair again with QR" else "Scan QR code",
                     icon = "qr_code_scanner",
                     role = if (status.paired) PillRole.Tonal else PillRole.Primary,
                     height = 52.dp, fillWidth = true, onClick = actions::scanQr,
@@ -133,11 +133,11 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
         PixelSegmentedGroup {
             PixelToggleRow(
                 SegmentPosition.First, "wifi", "Encrypted Wi-Fi & Hotspot",
-                "Your Mac can connect over shared Wi-Fi or this phone's hotspot, without a cable.",
+                "Your computer can connect over shared Wi-Fi or this phone's hotspot, without a cable.",
                 checked = status.wirelessEnabled,
                 onCheckedChange = actions::setWireless,
                 enabled = status.paired || status.wirelessEnabled,
-                onDisabledClick = { feedback.showHint("Pair with your Mac first, then Wi-Fi can be turned on.") },
+                onDisabledClick = { feedback.showHint("Pair with your computer first, then Wi-Fi can be turned on.") },
             )
             PixelGroupRow(SegmentPosition.Last) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -168,13 +168,13 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
                 // Off by this phone's switch: only this phone turns it back on (F-18).
                 enabled = status.bridgeEnabled || status.bridgeUserRevoked,
                 onDisabledClick = {
-                    feedback.showHint("Turn it on from Conduit on your Mac (Settings › Wireless scrcpy) with the cable plugged in.")
+                    feedback.showHint("Turn it on from Conduit on your computer (Settings › Wireless scrcpy) with the cable plugged in.")
                 },
             )
             PixelGroupRow(SegmentPosition.Last) {
                 PixelText(
-                    "Turning it off here immediately drops active and new bridge connections from your Mac. " +
-                        "adb's TCP port stays open until your Mac disarms it (adb usb) or this phone restarts.",
+                    "Turning it off here immediately drops active and new bridge connections from your computer. " +
+                        "adb's TCP port stays open until your computer disarms it (adb usb) or this phone restarts.",
                     PixelType.bodySmall, p.onSurfaceVariant,
                 )
             }
@@ -185,19 +185,20 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
 private fun bridgeLine(status: CompanionStatus): String {
     val port = status.bridgeArmedPort
     return when {
-        !status.bridgeEnabled && status.bridgeUserRevoked -> "Off on this phone. Your Mac can't turn it on until you do."
-        !status.bridgeEnabled -> "Off. Your Mac can turn it on while plugged in."
-        port == null -> "On · waiting for your Mac to arm it over USB (needed once after every restart)."
-        status.bridgeSessions > 0 -> "On · forwarding to adb on port $port · your Mac is connected"
+        !status.bridgeEnabled && status.bridgeUserRevoked -> "Off on this phone. Your computer can't turn it on until you do."
+        !status.bridgeEnabled -> "Off. Your computer can turn it on while plugged in."
+        port == null -> "On · waiting for your computer to arm it over USB (needed once after every restart)."
+        status.bridgeSessions > 0 -> "On · forwarding to adb on port $port · your computer is connected"
         else -> "On · forwarding to adb on port $port"
     }
 }
 
 private fun wirelessLine(status: CompanionStatus): String = when {
-    !status.wirelessEnabled -> "Off: your Mac connects over USB only (127.0.0.1:${CompanionService.PORT})."
-    !status.paired -> "Pair with your Mac before Wi-Fi connections are accepted."
+    !status.wirelessEnabled -> "Off: your computer connects over USB only (127.0.0.1:${CompanionService.PORT})."
+    !status.paired -> "Pair with your computer before Wi-Fi connections are accepted."
     status.link == LinkState.ServiceStopped -> "Turn Conduit on to listen on Wi-Fi."
-    status.link == LinkState.Paused -> "Paused: your Mac can't connect until you tap Reconnect on Home."
+    status.link == LinkState.Paused -> status.pauseMinutes?.let { "Paused: your computer can reconnect in $it min." }
+        ?: "Paused: your computer can't connect until you tap Reconnect on Home."
     status.lanListening -> "Listening on port ${CompanionService.PORT} as ${NsdAdvertiser.SERVICE_TYPE.trimEnd('.')}."
     else -> "Waiting for a Wi-Fi or hotspot address."
 }
@@ -248,7 +249,7 @@ private fun PairingCodeBox(state: PairingServerState.Listening, actions: Compani
                     modifier = Modifier.clearAndSetSemantics { contentDescription = A11yText.countdown(remaining) },
                 )
             }
-            PixelText("Paste this code in Conduit on your Mac", PixelType.labelMedium, p.onSurfaceVariant)
+            PixelText("Paste this code in Conduit on your computer", PixelType.labelMedium, p.onSurfaceVariant)
         }
         SelectionContainer {
             PixelText(state.uri, PixelType.bodySmall.copy(fontFamily = FontFamily.Monospace), p.onSurface)
@@ -283,7 +284,7 @@ private fun PairingEvent(status: CompanionStatus) {
                 PixelIcon("check_circle", tint = p.primary, filled = true)
                 PixelText("Paired with ${s.peerName}", PixelType.titleMedium, p.onSurface, maxLines = 1)
             }
-            PixelText("Confirm this security code matches your Mac", PixelType.labelMedium, p.onSurfaceVariant)
+            PixelText("Confirm this security code matches your computer", PixelType.labelMedium, p.onSurfaceVariant)
             SasCode(s.sasCode)
         }
         else -> {

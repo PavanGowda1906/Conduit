@@ -21,7 +21,7 @@ import androidx.compose.runtime.State
 /** Where the companion UI takes its colors from. */
 enum class ThemeSource(val label: String) {
     /** The palette the Mac is painting with right now (sent over `theme.set`). */
-    MatchMac("Match Mac"),
+    MatchMac("Match computer"),
     /** This phone's Material You palette (Android 12+). */
     MaterialYou("Material You"),
     PixelBlue("Pixel Blue"),
@@ -122,12 +122,12 @@ fun resolveTheme(context: Context, prefs: ThemePrefs, systemDark: Boolean): Reso
         ThemeSource.MatchMac -> {
             val mac = MacThemeStore.current
             if (mac != null) {
-                ResolvedTheme(PixelPalette.fromMac(mac), "Using ${mac.name} from your Mac.")
+                ResolvedTheme(PixelPalette.fromMac(mac), "Using ${mac.name} from your computer.")
             } else {
                 val fallback = materialYou()
                 ResolvedTheme(
                     fallback ?: pixelBlue(),
-                    "Connect to your Mac once to pick up its theme. Using ${if (fallback != null) "Material You" else "Pixel Blue"} until then.",
+                    "Connect to your computer once to pick up its theme. Using ${if (fallback != null) "Material You" else "Pixel Blue"} until then.",
                 )
             }
         }

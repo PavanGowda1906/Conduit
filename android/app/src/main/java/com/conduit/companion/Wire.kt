@@ -76,6 +76,8 @@ class WireReader(body: ByteArray) {
     }
 
     /** Everything not read yet (an RPC body after its method name). */
+    fun hasRemaining(): Boolean = buf.hasRemaining()
+
     fun rest(): ByteArray = ByteArray(buf.remaining()).also { buf.get(it) }
 
     fun finish() {

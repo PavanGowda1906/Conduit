@@ -1,0 +1,20 @@
+[package]
+name = "conduit-fuse"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The phone's shared storage as a FUSE mount over conduit-vfs"
+
+[dependencies]
+thiserror.workspace = true
+log.workspace = true
+tokio.workspace = true
+conduit-protocol.workspace = true
+conduit-vfs.workspace = true
+# Default features: the pure-Rust mount through fusermount3, no libfuse headers needed.
+fuser = "0.21"
+libc = "0.2"
+
+[dev-dependencies]
+conduit-vfs = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util"] }

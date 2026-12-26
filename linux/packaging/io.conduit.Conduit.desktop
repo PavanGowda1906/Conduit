@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Conduit
+GenericName=Phone Companion
+Comment=Notifications, clipboard, files, mirroring and PC Mode with your Android phone, locally
+Exec=conduit
+Icon=io.conduit.Conduit
+Terminal=false
+Categories=Utility;
+Keywords=android;phone;adb;scrcpy;mirror;clipboard;notifications;files;
+StartupNotify=true
+StartupWMClass=io.conduit.Conduit
+SingleMainWindow=true

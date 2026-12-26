@@ -17,6 +17,7 @@ pub mod lan;
 pub mod media;
 pub mod notif;
 pub mod pairing;
+pub mod remote_pc;
 pub mod rpc;
 pub mod share;
 pub mod stream;

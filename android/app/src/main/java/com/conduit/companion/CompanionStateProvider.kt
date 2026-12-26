@@ -27,7 +27,7 @@ class CompanionStateProvider : ContentProvider() {
         val ctx = context ?: return MatrixCursor(arrayOf(COLUMN))
         val state = when {
             CompanionPrefs.isUserDisabled(ctx) -> "off"
-            CompanionPrefs.loadPaused(ctx) -> "paused"
+            CompanionPrefs.isPaused(ctx) -> "paused"
             else -> "on"
         }
         return MatrixCursor(arrayOf(COLUMN)).apply { addRow(arrayOf(state)) }

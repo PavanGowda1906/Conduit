@@ -5,6 +5,7 @@
 //! - `Present(serial)` only after the phone has been continuously attached in state `device` for
 //!   [`PRESENT_HOLD`] (a wobbly cable or an `unauthorized` prompt never triggers a switch);
 //! - `Absent` immediately when it goes away, so an unplugged session fails over to Wi-Fi at once;
+//! - `Several` when more than one phone with the companion is attached: none of them is chosen;
 //! - `Unknown` when adb is missing or not running, in which case the manager behaves as before
 //!   (it simply tries USB).
 //!
@@ -40,6 +41,8 @@ pub enum UsbPresence {
     Absent,
     /// The paired phone's adb serial.
     Present(String),
+    /// This many phones with the companion are attached: adb selects none of them.
+    Several(usize),
 }
 
 impl UsbPresence {
@@ -91,6 +94,14 @@ pub fn pick_phone(candidates: &[String], verified: &HashMap<String, bool>) -> Op
         return None;
     }
     Some(first.clone())
+}
+
+fn presence_of(candidates: &[String], verified: &HashMap<String, bool>) -> UsbPresence {
+    match candidates.iter().filter(|s| verified.get(*s).copied().unwrap_or(false)).count() {
+        0 => UsbPresence::Absent,
+        1 => pick_phone(candidates, verified).map_or(UsbPresence::Absent, UsbPresence::Present),
+        n => UsbPresence::Several(n),
+    }
 }
 
 /// Turns raw observations into the debounced presence: `Absent` / `Unknown` pass through at
@@ -292,10 +303,7 @@ async fn track_stream<R, V, Fut>(
                 in_flight.insert(handle.id(), s);
             }
         }
-        let next = match pick_phone(&candidates, verified) {
-            Some(s) => UsbPresence::Present(s),
-            None => UsbPresence::Absent,
-        };
+        let next = presence_of(&candidates, verified);
         raw.send_if_modified(|cur| {
             if *cur == next {
                 false
@@ -400,6 +408,7 @@ mod tests {
         let two = vec![PHONE.to_string(), "OTHER".to_string()];
         v.insert("OTHER".to_string(), true);
         assert_eq!(pick_phone(&two, &v), None, "two paired phones: never guess");
+        assert_eq!(presence_of(&two, &v), UsbPresence::Several(2));
         v.insert("OTHER".to_string(), false);
         assert_eq!(pick_phone(&two, &v), Some(PHONE.to_string()));
     }

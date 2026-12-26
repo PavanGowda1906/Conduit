@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 Conduit contributors -->
+<component type="desktop-application">
+  <id>io.conduit.Conduit</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Conduit</name>
+  <summary>Use your Android phone from your desktop, locally</summary>
+
+  <developer id="io.conduit">
+    <name>Conduit contributors</name>
+  </developer>
+
+  <description>
+    <p>
+      Conduit connects your Linux desktop to your own Android phone over USB or an encrypted, paired Wi-Fi link.
+      It needs no account and talks to no server: everything stays between your computer and your phone.
+    </p>
+    <ul>
+      <li>Phone notifications as desktop notifications, with quick replies and one-click code copy</li>
+      <li>Clipboard sync in both directions</li>
+      <li>Phone storage in your file manager through a FUSE mount</li>
+      <li>Screen mirroring, single app windows and a desktop-style PC Mode, powered by scrcpy</li>
+      <li>The phone camera as a webcam when v4l2loopback is installed</li>
+      <li>Developer-grade ADB utilities underneath</li>
+    </ul>
+    <p>
+      An Android companion app is required on the phone. Conduit collects no telemetry and never logs the content
+      of notifications, clipboard entries or files.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.conduit.Conduit.desktop</launchable>
+  <provides>
+    <binary>conduit</binary>
+  </provides>
+
+  <url type="homepage">https://github.com/PavanGowda1906/Conduit</url>
+  <url type="bugtracker">https://github.com/PavanGowda1906/Conduit/issues</url>
+  <url type="vcs-browser">https://github.com/PavanGowda1906/Conduit</url>
+
+  <categories>
+    <category>Utility</category>
+  </categories>
+
+  <keywords>
+    <keyword>android</keyword>
+    <keyword>phone</keyword>
+    <keyword>scrcpy</keyword>
+    <keyword>mirror</keyword>
+    <keyword>clipboard</keyword>
+  </keywords>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <content_rating type="oars-1.1"/>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#e8eaed</color>
+    <color type="primary" scheme_preference="dark">#202124</color>
+  </branding>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-18">
+      <description>
+        <p>First Linux preview: GTK4 and libadwaita desktop app for Arch Linux.</p>
+      </description>
+    </release>
+  </releases>
+</component>

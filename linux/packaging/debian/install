@@ -1,0 +1,10 @@
+linux/target/release/conduit usr/bin
+linux/packaging/io.conduit.Conduit.desktop usr/share/applications
+linux/packaging/io.conduit.Conduit.metainfo.xml usr/share/metainfo
+linux/packaging/io.conduit.Conduit-autostart.desktop usr/share/conduit
+linux/packaging/icons/hicolor usr/share/icons
+macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf usr/share/conduit/fonts
+macos/Conduit/Resources/Fonts/PlusJakartaSans.ttf usr/share/conduit/fonts
+linux/conduit-gtk/data/fonts/GoogleSansFlex.ttf usr/share/conduit/fonts
+linux/conduit-gtk/data/fonts/GoogleSansCode.ttf usr/share/conduit/fonts
+linux/conduit-gtk/data/fonts/InterVariable.ttf usr/share/conduit/fonts

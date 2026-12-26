@@ -135,7 +135,7 @@ class QrPairViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 main.post {
                     submitGate.block(rawUri)
-                    state = state.failed(text(R.string.qr_pair_failed, e.message?.take(120) ?: "Unable to connect to Mac"))
+                    state = state.failed(text(R.string.qr_pair_failed, e.message?.take(120) ?: "Unable to connect to the computer"))
                 }
             }
         }

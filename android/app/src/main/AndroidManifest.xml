@@ -17,6 +17,10 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Listen again after a phone restart, so the paired computer finds the phone without the app
+         being opened. Only with Wireless Mode on and never after "turned off by you". -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!-- Optional on-demand QR scanner camera for pairing; manual code paste works without it. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -85,6 +89,12 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.SECONDARY_HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <!-- Tells the computer that this version draws a plain desktop (DesktopStyleReceiver).
+                 Asked with `cmd package resolve-activity`; nobody starts it this way. -->
+            <intent-filter>
+                <action android:name="com.conduit.companion.action.DESKTOP_STYLE" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
@@ -207,6 +217,31 @@
             android:authorities="${applicationId}.clip"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <!-- System broadcasts only (BootReceiver checks the action). -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- "Reconnect" on the ongoing notification; only Conduit's own PendingIntent reaches it. -->
+        <receiver
+            android:name=".ReconnectReceiver"
+            android:exported="false" />
+
+        <!-- The look of the PC Mode desktop, from the computer over adb (DUMP: not from other apps). -->
+        <receiver
+            android:name=".DesktopStyleReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.conduit.companion.action.DESKTOP_STYLE" />
+            </intent-filter>
+        </receiver>
 
         <!-- Exported but guarded by DUMP (adb shell, system, or an app granted it over adb), so the
              Mac can run `am start-foreground-service` while other apps cannot start it. -->
