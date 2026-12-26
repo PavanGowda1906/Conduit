@@ -11,17 +11,18 @@ use conduit_scrcpy::phone_tiler::BatchResult;
 use conduit_scrcpy::shell::{self, NavigationKey, RaiseTarget};
 use conduit_scrcpy::tasks::{
     parse_launcher_component, pc_mode_tasks, snapshot, DisplayWindowingMode, PhoneTask, PixelRect,
-    TaskActivityType,
+    TaskActivityType, TaskWindowingMode,
 };
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What the display of a new session can do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DesktopSetup {
-    /// Apps can be windows. `false`: no per-display windowing mode (before Android 13), so they open
-    /// full screen.
+    /// The display opens apps as windows. `false`: no per-display windowing mode (before Android 13), so
+    /// each app is asked to be a window when it starts; the task list says whether it became one.
     pub freeform: bool,
     /// The desktop is a plain picture in the given colours.
     pub styled: bool,
@@ -33,11 +34,14 @@ pub struct TaskClient {
     adb: Adb,
     serial: Serial,
     launchers: Arc<Mutex<HashMap<String, String>>>,
+    /// Before Android 13 no app may open another one on scrcpy's display, so the trampoline can't: the
+    /// phone drops its start without a word (seen on Android 11).
+    by_shell: Arc<AtomicBool>,
 }
 
 impl TaskClient {
     pub fn new(adb: Adb, serial: Serial) -> TaskClient {
-        TaskClient { adb, serial, launchers: Arc::default() }
+        TaskClient { adb, serial, launchers: Arc::default(), by_shell: Arc::default() }
     }
 
     async fn run(&self, cmd: &shell::ShellCommand, timeout: Duration) -> Result<String, PhoneError> {
@@ -69,6 +73,7 @@ impl TaskClient {
             Err(PhoneError::Refused(line)) if line.starts_with("Unknown command") => false,
             Err(e) => return Err(e),
         };
+        self.by_shell.store(!freeform, Ordering::Relaxed);
         // A desktop in other colours is no reason to do without one.
         let styled = self.style_desktop(display, colors).await.unwrap_or(false);
         self.run(&shell::start_desktop(display)?, phone::DEFAULT_TIMEOUT).await?;
@@ -175,11 +180,35 @@ impl TaskClient {
         self.run(&shell::key(key, display)?, Duration::from_secs(3)).await.map(|_| ())
     }
 
-    /// Opens `package` through Conduit's trampoline as a freeform window at `bounds` or cascaded.
+    /// Opens `package` as a freeform window at `bounds` or cascaded: through Conduit's trampoline, or by
+    /// the shell itself on a phone that refuses the trampoline.
     pub async fn launch(&self, package: &str, display: u32, bounds: Option<PixelRect>) -> Result<(), PhoneError> {
+        if self.by_shell.load(Ordering::Relaxed) {
+            return self.launch_by_shell(package, display, bounds).await;
+        }
         self.run(&shell::launch_with_bounds(package, display, bounds.as_ref())?, phone::DEFAULT_TIMEOUT)
             .await
             .map(|_| ())
+    }
+
+    async fn launch_by_shell(&self, package: &str, display: u32, bounds: Option<PixelRect>) -> Result<(), PhoneError> {
+        let Some(component) = self.launcher(package).await? else {
+            return Err(PhoneError::Failed("The app has no window to open".into()));
+        };
+        self.run(&shell::launch_window(&component, display)?, phone::DEFAULT_TIMEOUT).await?;
+        for wait in [0, 150, 400, 900] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let all = self.snapshot().await?;
+            let windows = pc_mode_tasks::windows(&all, display);
+            let Some(w) = windows.iter().find(|w| w.package() == package) else { continue };
+            // An app that stays full screen has no place to go to.
+            let place = bounds.or_else(|| pc_mode_tasks::cascade(&all, display, windows.len() - 1));
+            return match place.filter(|b| w.windowing_mode != Some(TaskWindowingMode::Fullscreen) && *b != w.bounds) {
+                Some(b) => self.resize(&[(w.task_id, b)]).await,
+                None => Ok(()),
+            };
+        }
+        Err(PhoneError::Failed("The phone did not open it on this display".into()))
     }
 
     /// One batched `task resize`.
@@ -235,6 +264,15 @@ fn visible_windows(all: &[PhoneTask], display: u32, except: Option<u32>) -> Vec<
     w
 }
 
+/// Whether apps are windows on a display that can't be told to open them so; `None` without one to look at.
+pub fn windows_float(windows: &[PhoneTask]) -> Option<bool> {
+    let has = |m| windows.iter().any(|w| w.windowing_mode == Some(m));
+    if has(TaskWindowingMode::Freeform) {
+        return Some(true);
+    }
+    has(TaskWindowingMode::Fullscreen).then_some(false)
+}
+
 /// The packages in `now` that `before` had no window of.
 pub fn new_packages(before: &[PhoneTask], now: &[PhoneTask]) -> Vec<String> {
     let known: BTreeSet<&str> = before.iter().map(PhoneTask::package).collect();
@@ -287,6 +325,8 @@ mod tests {
 case "$4" in
 "cmd activity stack list"*) echo snapshot >> {d}/log; cat {d}/tasks; echo @@CONDUIT-TASK-MODES@@ ;;
 *resolve-activity*) echo resolve >> {d}/log; echo "com.example.app${{4##*app}}/.Main" ;;
+*set-display-windowing-mode*) if [ -f {d}/old ]; then echo "Unknown command: set-display-windowing-mode"; fi ;;
+*start-activity*) echo "$4" >> {d}/log; if [ -f {d}/next ]; then mv {d}/next {d}/tasks; fi ;;
 *) echo "$4" >> {d}/log ;;
 esac
 "#
@@ -306,13 +346,26 @@ esac
 
         /// Windows top first: id, bounds, visible.
         fn show(&self, windows: &[(u32, &str, bool)]) {
+            std::fs::write(self.dir.join("tasks"), Phone::list(windows)).expect("tasks");
+        }
+
+        /// What the phone shows once something was started; the desktop is below.
+        fn after_start(&self, windows: &[(u32, &str, bool)]) {
+            let desktop = format!(
+                "RootTask id=99 bounds=[0,0][1280,768] displayId={D} userId=0\n  taskId=99: {} bounds=[0,0][1280,768] userId=0 visible=true\n",
+                pc_mode_tasks::DESKTOP_COMPONENT
+            );
+            std::fs::write(self.dir.join("next"), Phone::list(windows) + &desktop).expect("next");
+        }
+
+        fn list(windows: &[(u32, &str, bool)]) -> String {
             let mut out = String::new();
             for (id, bounds, visible) in windows {
                 out += &format!(
                     "RootTask id={id} bounds={bounds} displayId={D} userId=0\n  taskId={id}: com.example.app{id}/com.example.app{id}.Main bounds={bounds} userId=0 visible={visible}\n"
                 );
             }
-            std::fs::write(self.dir.join("tasks"), out).expect("tasks");
+            out
         }
 
         fn log(&self) -> Vec<String> {
@@ -361,6 +414,42 @@ esac
     }
 
     #[tokio::test]
+    async fn an_old_phone_opens_apps_by_shell_and_puts_the_window_in_its_place() {
+        let p = Phone::new("old");
+        p.show(&[]);
+        std::fs::write(p.dir.join("old"), "").expect("old");
+        assert!(!p.client.prepare_desktop(D, None).await.expect("desktop").freeform);
+        p.log();
+
+        p.after_start(&[(1, "[0,0][1280,768]", true)]);
+        p.client.launch("com.example.app1", D, None).await.expect("open");
+        let log = p.log();
+        let start = log.iter().find(|l| l.contains("start-activity")).expect("start");
+        assert!(start.contains("com.example.app1/.Main --windowingMode 5"), "{start}");
+        assert!(!log.iter().any(|l| l.contains("DesktopLaunchActivity")), "{log:?}");
+        assert!(log.last().expect("place").contains("task resize 1 154 46 794 599"), "{log:?}");
+
+        // The place of the layout wins, and a window that is there already is left alone.
+        p.after_start(&[(2, "[0,0][1280,768]", true), (1, "[154,46][794,599]", true)]);
+        let half = PixelRect::new(0, 0, 640, 768);
+        p.client.launch("com.example.app2", D, half).await.expect("open");
+        assert!(p.log().last().expect("place").contains("task resize 2 0 0 640 768"));
+        p.after_start(&[(3, "[0,0][640,768]", true)]);
+        p.client.launch("com.example.app3", D, half).await.expect("open");
+        assert_eq!(p.log().last().map(String::as_str), Some("snapshot"));
+
+        // The phone said yes and opened nothing here.
+        p.after_start(&[]);
+        assert!(p.client.launch("com.example.app4", D, None).await.is_err());
+
+        // A phone that opens windows by itself keeps the way through its own app.
+        std::fs::remove_file(p.dir.join("old")).expect("new");
+        assert!(p.client.prepare_desktop(D, None).await.expect("desktop").freeform);
+        p.client.launch("com.example.app1", D, None).await.expect("open");
+        assert!(p.log().last().expect("start").contains("DesktopLaunchActivity"));
+    }
+
+    #[tokio::test]
     async fn minimize_brings_the_others_back_where_they_are() {
         let p = Phone::new("minimize");
         p.show(&[(1, "[0,0][500,500]", true), (2, "[10,10][600,600]", true), (3, "[5,5][90,90]", false)]);
@@ -371,6 +460,19 @@ esac
         assert!(!cmd.contains("resize 1 ") && !cmd.contains("resize 3 "), "{cmd}");
         p.client.restore_desktop(D, false, &Frames::new()).await.expect("desktop");
         assert!(!p.log().last().expect("command").contains("resize"));
+    }
+
+    #[tokio::test]
+    async fn one_window_proves_that_windows_float() {
+        let p = Phone::new("float");
+        p.show(&[(1, "[0,0][1280,768]", true), (2, "[0,0][1280,768]", true)]);
+        let mut w = [p.window(1).await, p.window(2).await];
+        assert_eq!(windows_float(&w), None, "the modes were not read");
+        w[0].windowing_mode = Some(TaskWindowingMode::Fullscreen);
+        assert_eq!(windows_float(&w), Some(false));
+        w[1].windowing_mode = Some(TaskWindowingMode::Freeform);
+        assert_eq!(windows_float(&w), Some(true));
+        assert_eq!(windows_float(&[]), None);
     }
 
     #[test]

@@ -311,6 +311,25 @@ public enum PcModeTasks {
             }
             .sorted { $0.zOrder < $1.zOrder }
     }
+
+    /// Where window number `index` opens on `display`: half its width and 72 % of its height, each a
+    /// little further down and right (DesktopWindowBounds.kt). `nil` without Conduit's desktop, whose
+    /// size is the display's.
+    public static func cascade(in tasks: [PhoneTask], display: Int, index: Int) -> PixelRect? {
+        guard let desktop = tasks.first(where: { $0.component == desktopComponent && $0.displayId == display }) else { return nil }
+        let w = Double(desktop.bounds.width), h = Double(desktop.bounds.height)
+        let width = max(w * 0.5, min(w, 480)), height = max(h * 0.72, min(h, 480))
+        let step = Double(index % 6) * h * 0.04
+        let left = Int(max(0, min(w * 0.12 + step, w - width)).rounded())
+        let top = Int(max(0, min(h * 0.06 + step, h - height)).rounded())
+        return PixelRect(left: left, top: top, right: left + Int(width.rounded()), bottom: top + Int(height.rounded()))
+    }
+
+    /// Whether apps are windows on a display that can't be told to open them so; `nil` without one to look at.
+    public static func windowsFloat(_ windows: [PhoneTask]) -> Bool? {
+        if windows.contains(where: { $0.windowingMode == .freeform }) { return true }
+        return windows.contains { $0.windowingMode == .fullscreen } ? false : nil
+    }
 }
 
 /// `[server] INFO: New display: 1920x1080/160 (id=37)`, printed by the scrcpy server.

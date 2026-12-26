@@ -117,6 +117,12 @@ import Testing
         ])
     }
 
+    @Test func launchWindowAsksForAWindowWithTheIntentOfTheRaises() throws {
+        #expect(try PhoneShellCommand.launchWindow(component: "com.a.b/.Main", display: 8)
+            == PhoneShellCommand.focusLauncher(component: "com.a.b/.Main", display: 8) + ["--windowingMode", "5"])
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.launchWindow(component: "evil;x", display: 8) }
+    }
+
     @Test func launchWithBoundsAndFocusLauncherRejectBadInput() throws {
         for bad in ["com.a;b", "com", "com..a", "com.a/.B", "1com.a", "com.a b", "com.a$(id)", ""] {
             #expect(throws: PhoneShellCommand.Failure.self, "\(bad)") {

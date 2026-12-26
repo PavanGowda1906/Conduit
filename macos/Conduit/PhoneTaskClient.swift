@@ -60,6 +60,9 @@ enum PhoneShell {
 /// main actor.
 actor PhoneTaskClient {
     private var launcherCache: [String: String] = [:]
+    /// Before Android 13 no app may open another one on scrcpy's display, so the trampoline can't: the
+    /// phone drops its start without a word (seen on Android 11).
+    private var launchesByShell = false
 
     /// Stack list plus windowing modes in one round trip.
     func snapshot(serial: String) async throws -> [PhoneTask] {
@@ -84,10 +87,31 @@ actor PhoneTaskClient {
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.focus(component: component, display: display))
     }
 
-    /// Opens `package` through Conduit's trampoline as a freeform window at `bounds` (or the
-    /// phone's cascade position).
+    /// Opens `package` as a freeform window at `bounds` (or a cascade position): through Conduit's
+    /// trampoline, or by the shell itself on a phone that refuses the trampoline.
     func launchWithBounds(serial: String, package: String, display: Int, bounds: PixelRect?) async throws {
+        if launchesByShell {
+            return try await launchByShell(serial: serial, package: package, display: display, bounds: bounds)
+        }
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launchWithBounds(package: package, display: display, bounds: bounds))
+    }
+
+    private func launchByShell(serial: String, package: String, display: Int, bounds: PixelRect?) async throws {
+        let component = try await launcherComponent(serial: serial, package: package)
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launchWindow(component: component, display: display))
+        for wait in [0, 150, 400, 900] {
+            try await Task.sleep(for: .milliseconds(wait))
+            let all = try await snapshot(serial: serial)
+            let windows = PcModeTasks.windows(in: all, display: display)
+            guard let window = windows.first(where: { $0.package == package }) else { continue }
+            // An app that stays full screen has no place to go to.
+            let place = bounds ?? PcModeTasks.cascade(in: all, display: display, index: windows.count - 1)
+            if let place, window.windowingMode != .fullscreen, place != window.bounds {
+                try await resize(serial: serial, entries: [(window.taskId, place)])
+            }
+            return
+        }
+        throw PhoneShellError.failed("The phone did not open it on this display")
     }
 
     /// Brings `package`'s window to the front with its launcher intent. Returns `false` (and sends
@@ -214,6 +238,7 @@ actor PhoneTaskClient {
         } catch let error as PhoneShellError where error.isUnknownCommand {
             freeform = false
         }
+        launchesByShell = !freeform
         // Before it starts, so it opens in its colours. Without them it is still a desktop.
         let answer = try? await PhoneShell.run(serial: serial, PhoneShellCommand.findDesktopStyle, checkRefusal: false)
         let styled = answer?.split(whereSeparator: \.isNewline)

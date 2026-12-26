@@ -852,7 +852,8 @@ const PIXEL: &str = r#"
 .cg-on-glass, .px-card.cg-on-glass { background-color: transparent; box-shadow: none; }
 .px-circle.px-big { background-color: @cg_card; }
 .px-warn { color: @cg_error; }
-progressbar.px-bar > trough { min-height: 6px; border-radius: 999px; border: none; background-color: @cg_tile; }
+/* Adwaita wants 150 px, which pushed Home out of a window shared with the phone. */
+progressbar.px-bar > trough { min-width: 0; min-height: 6px; border-radius: 999px; border: none; background-color: @cg_tile; }
 progressbar.px-bar > trough > progress { min-height: 6px; border-radius: 999px; border: none; background-image: none; background-color: @cg_lens_accent; }
 progressbar.px-bar.px-full > trough > progress { background-color: @cg_error; }
 .px-count { padding: 4px 10px; border-radius: 999px; background-color: @cg_card; color: @cg_accent_ink; font-size: 12px; font-weight: 600; }

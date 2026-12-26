@@ -70,6 +70,13 @@ public enum PhoneShellCommand {
              "-c", "android.intent.category.LAUNCHER", "-n", componentArg(component)]
     }
 
+    /// Opens an app as a window without the trampoline, with the intent the raises use, so Android finds
+    /// the same task again. The window is as large as the display until it is resized.
+    public static func launchWindow(component: String, display: Int) throws -> [String] {
+        try focusLauncher(component: component, display: display)
+            + ["--windowingMode", String(DisplayWindowingMode.freeform.rawValue)]
+    }
+
     /// Opens `package` through Conduit's trampoline on `display`, as a freeform window at `bounds`
     /// (all four edges, non-negative) or at the phone's cascade position when `bounds` is `nil`.
     /// The extras are the ones DesktopLaunchRequest.kt reads on the phone.

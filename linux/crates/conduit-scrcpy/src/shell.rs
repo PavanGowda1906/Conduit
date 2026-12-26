@@ -307,6 +307,15 @@ pub fn focus_launcher(component: &str, display: u32) -> Result<ShellCommand, She
     ]))
 }
 
+/// Opens an app as a window without the trampoline, with the intent the raises use, so Android finds
+/// the same task again. The window is as large as the display until it is resized.
+pub fn launch_window(component: &str, display: u32) -> Result<ShellCommand, ShellError> {
+    let mut c = focus_launcher(component, display)?;
+    c.push("--windowingMode");
+    c.push(DisplayWindowingMode::Freeform.value().to_string());
+    Ok(c)
+}
+
 /// Opens `package` through Conduit's trampoline on `display`, as a freeform window at `bounds`
 /// (non-negative) or at the phone's cascade position. Extras match DesktopLaunchRequest.kt.
 pub fn launch_with_bounds(
@@ -889,6 +898,11 @@ mod tests {
             launch_with_bounds("com.a.b", 3, Some(&rect(10, 20, 300, 400))).map(|c| c.render()),
             Ok("cmd activity start-activity --display 3 -n com.conduit.companion/.DesktopLaunchActivity --es conduit.package com.a.b --ei conduit.left 10 --ei conduit.top 20 --ei conduit.right 300 --ei conduit.bottom 400".into())
         );
+        assert_eq!(
+            launch_window("com.a.b/.Main", 2).map(|c| c.render()),
+            Ok("cmd activity start-activity --display 2 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.a.b/.Main --windowingMode 5".into())
+        );
+        assert!(launch_window("evil;x", 2).is_err());
         assert!(launch_with_bounds("com.a.b", 3, Some(&rect(-1, 0, 10, 10))).is_err());
         assert!(launch_with_bounds("evil;x", 3, None).is_err());
         assert_eq!(

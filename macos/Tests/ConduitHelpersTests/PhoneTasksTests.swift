@@ -69,6 +69,28 @@ enum Fixture {
         #expect(PcModeTasks.windows(in: tasks, display: 0).map(\.package) == ["com.example.chat"])
     }
 
+    @Test func windowsOpenInACascadeOnTheDesktop() throws {
+        func task(_ component: String, _ mode: TaskWindowingMode?) throws -> PhoneTask {
+            PhoneTask(taskId: 1, rootTaskId: 1, displayId: 8, component: component,
+                      bounds: try #require(PixelRect(left: 0, top: 0, right: 1280, bottom: 768)),
+                      isVisible: true, zOrder: 0, windowingMode: mode)
+        }
+        let desktop = try task(PcModeTasks.desktopComponent, .fullscreen)
+        #expect(PcModeTasks.cascade(in: [desktop], display: 8, index: 0) == PixelRect(left: 154, top: 46, right: 794, bottom: 599))
+        #expect(PcModeTasks.cascade(in: [desktop], display: 8, index: 6) == PcModeTasks.cascade(in: [desktop], display: 8, index: 0))
+        for index in 0..<6 {
+            let place = try #require(PcModeTasks.cascade(in: [desktop], display: 8, index: index))
+            #expect(place.right <= 1280 && place.bottom <= 768)
+        }
+        #expect(PcModeTasks.cascade(in: [desktop], display: 9, index: 0) == nil)
+
+        let full = try task("com.a.b/.Main", .fullscreen)
+        #expect(PcModeTasks.windowsFloat([]) == nil)
+        #expect(PcModeTasks.windowsFloat([try task("com.a.b/.Main", nil)]) == nil)
+        #expect(PcModeTasks.windowsFloat([full]) == false)
+        #expect(PcModeTasks.windowsFloat([full, try task("com.c.d/.Main", .freeform)]) == true)
+    }
+
     @Test func launchTrampolineIsNeverAWindow() throws {
         // The trampoline task on top of display 91 for one poll, before it finishes. It has no
         // dumpsys detail, so only the component filter keeps it out.

@@ -371,6 +371,20 @@ pub mod pc_mode_tasks {
             .any(|t| matches!(t.root_activity_type, None | Some(TaskActivityType::Home)))
     }
 
+    /// Where window number `index` opens on `display`: half its width and 72 % of its height, each a
+    /// little further down and right (DesktopWindowBounds.kt). `None` without Conduit's desktop, whose
+    /// size is the display's.
+    pub fn cascade(all: &[PhoneTask], display: u32, index: usize) -> Option<PixelRect> {
+        let desktop = all.iter().find(|t| t.component == DESKTOP_COMPONENT && t.display_id == display)?;
+        let (w, h) = (f64::from(desktop.bounds.width()), f64::from(desktop.bounds.height()));
+        let width = (w * 0.5).max(w.min(480.0));
+        let height = (h * 0.72).max(h.min(480.0));
+        let step = (index % 6) as f64 * h * 0.04;
+        let left = (w * 0.12 + step).min(w - width).max(0.0).round() as i32;
+        let top = (h * 0.06 + step).min(h - height).max(0.0).round() as i32;
+        PixelRect::new(left, top, left + width.round() as i32, top + height.round() as i32)
+    }
+
     /// `task` is the window on top of its display already, desktop included: raising it again
     /// would only restack the others and restart its activity.
     pub fn is_on_top(all: &[PhoneTask], display: u32, task: u32) -> bool {
