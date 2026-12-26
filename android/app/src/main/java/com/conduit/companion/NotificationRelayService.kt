@@ -71,7 +71,7 @@ class NotificationRelayService : NotificationListenerService() {
     }
 
     private fun relayable(sbn: StatusBarNotification) = NotificationFilter.shouldRelay(
-        sbn.key, sbn.packageName, sbn.id, sbn.notification.flags, packageName, CompanionService.NOTIFICATION_ID,
+        sbn.key, sbn.packageName, sbn.notification.flags, packageName,
     )
 
     private fun ref(sbn: StatusBarNotification) = NotificationRef(sbn.key, sbn.packageName, sbn.id, sbn.tag)

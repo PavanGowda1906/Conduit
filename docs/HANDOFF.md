@@ -535,7 +535,7 @@ The trace below is the original 2026-12-05 read-only analysis.
      `Updated` otherwise. `onNotificationRemoved` (62-65): 1-arg overload only, `Removed` only if known. No
      `onNotificationRankingUpdate`, no `RankingMap` use.
    - Filter `NotificationFilter.shouldRelay` (`NotificationModel.kt` 89-95): drops group summaries
-     (`FLAG_GROUP_SUMMARY = 0x200`, line 90), Conduit's own service row, and empty/oversized keys. Other apps'
+     (`FLAG_GROUP_SUMMARY = 0x200`, line 90), everything of Conduit's own, and empty/oversized keys. Other apps'
      ongoing / foreground-service / media rows are relayed (flagged).
    - Text (`toRecord`, lines 76-77): `EXTRA_TITLE_BIG ?: EXTRA_TITLE` and `EXTRA_BIG_TEXT ?: EXTRA_TEXT` only.
      **No `MessagingStyle` / `EXTRA_MESSAGES` / `EXTRA_TEXT_LINES` / `EXTRA_CONVERSATION_TITLE` /
@@ -1796,7 +1796,8 @@ one row per feature and is the one to keep current. What matters most (2026-12-2
 
 - **One real phone so far on Linux** (Galaxy J6, Android 11, with Fedora 44 and KDE in a virtual machine, 2026-12-26).
   Works: pairing, Wi-Fi and USB with the change between them, the files folder both ways, the clipboard, alerts with
-  Dismiss, a link to the phone, the mirror with its buttons, screenshot, recording, rotation and the dark phone screen,
+  Dismiss, a link to the phone, Screenshot Handoff, the phone's sound alone, app details and Force Stop, a phone app
+  update over Wi-Fi that reconnects by itself, the mirror with its buttons, screenshot, recording, rotation and the dark phone screen,
   PC Mode with windows and tiling. Not tried with a phone: App Windows (Fedora has no scrcpy), the camera of a phone
   where it works, the webcam, calls, Bluetooth, GNOME, real graphics hardware. Checks to run: TESTING.md section 3.
 - **Without FUSE there is no phone in the file manager:** the app says how to install `fuse3`. A WebDAV fallback was

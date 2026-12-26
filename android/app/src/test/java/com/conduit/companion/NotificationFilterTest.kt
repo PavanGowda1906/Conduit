@@ -11,7 +11,7 @@ class NotificationFilterTest {
     private val serviceId = CompanionService.NOTIFICATION_ID
 
     private fun relay(pkg: String, id: Int, flags: Int, key: String = "0|$pkg|$id|null|1") =
-        NotificationFilter.shouldRelay(key, pkg, id, flags, own, serviceId)
+        NotificationFilter.shouldRelay(key, pkg, flags, own)
 
     @Test
     fun dropsGroupSummaries() {
@@ -21,10 +21,12 @@ class NotificationFilterTest {
     }
 
     @Test
-    fun dropsOwnServiceRowOnly() {
+    fun dropsEverythingOfConduitsOwn() {
         assertFalse(relay(own, serviceId, NotificationFilter.FLAG_ONGOING_EVENT))
         assertFalse(relay(own, serviceId, 0))
         assertFalse(relay(own, 99, NotificationFilter.FLAG_ONGOING_EVENT))
+        // "Open link from your computer", "Tap to start the camera": the computer caused them.
+        assertFalse(relay(own, 99, 0))
         // Other apps' ongoing rows are relayed (the Mac decides not to alert for them).
         assertTrue(relay("com.spotify.music", 1, NotificationFilter.FLAG_ONGOING_EVENT))
     }
