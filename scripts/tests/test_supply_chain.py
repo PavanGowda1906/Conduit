@@ -61,9 +61,12 @@ class WorkflowPinning(unittest.TestCase):
             self.assertIsNotNone(block, name)
             return block.group(1)
 
-        for name in ("android", "macos"):
-            self.assertIn("needs: [version]", job(name), name)
+        for name, needs in (("android", "version"), ("scrcpy", "version"), ("macos", "version, scrcpy")):
+            self.assertIn(f"needs: [{needs}]", job(name), name)
             self.assertNotIn("contents: write", job(name), name)
+        # It collects every artifact; these are parts of the Mac app, not downloads.
+        self.assertIn("rm -f scrcpy-*.tar", job("publish"))
+        self.assertIn("build-scrcpy.sh --standalone", job("scrcpy"))
         publish = job("publish")
         self.assertIn("if: needs.version.outputs.publish == 'true'", publish)
         self.assertIn("contents: write", publish)

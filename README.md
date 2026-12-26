@@ -36,8 +36,7 @@ The full feature inventory, protocol reference and known issues are in [`docs/HA
 Prebuilt builds are on the [Releases](../../releases) page:
 
 - **`Conduit-macOS-<version>.dmg`**: open it and drag Conduit to Applications. It runs on Apple silicon and Intel
-  Macs with macOS 13 or later. Install `adb` (`brew install android-platform-tools`) and, for mirroring, `scrcpy`
-  (`brew install scrcpy`).
+  Macs with macOS 13 or later. Install `adb` (`brew install android-platform-tools`); mirroring is inside.
 
   The app is signed ad hoc and isn't notarized, so Gatekeeper blocks the first launch:
   - **macOS 15 or later:** open Conduit once and dismiss the warning, then go to **System Settings > Privacy &
@@ -127,7 +126,9 @@ have one, otherwise ad hoc). An app built with `CODE_SIGNING_ALLOWED=NO` and not
 macOS Local Network privacy, so Wi-Fi connections fail. `scripts/build-scrcpy.sh` (called by `run-macos.sh`)
 builds a patched scrcpy for runtime camera rotation from a pinned upstream commit and bundles the
 `scrcpy-server` only if its SHA-256 matches the pinned release asset; it falls back to Homebrew scrcpy if the
-build tools are missing, and stops with an error on a commit or checksum mismatch.
+build tools are missing, and stops with an error on a commit or checksum mismatch. Releases use its
+`--standalone` build, which has its libraries (SDL, FFmpeg, dav1d, libusb) linked in; their licences and those of
+scrcpy are in `Conduit.app/Contents/Resources/scrcpy-licenses`.
 
 ### First connection
 
@@ -164,8 +165,7 @@ Limits of the CI-built artifacts:
 - The APK is signed with the CI runner's throwaway debug key. It won't install over a locally built companion;
   uninstall that first, which drops pairing.
 - The macOS app is not notarized. First launch: see [Download](#download) (Privacy & Security > Open Anyway on
-  macOS 15 and later). Because it is signed ad hoc, macOS may ask again for Local Network and Keychain access. The patched scrcpy helper isn't bundled, so mirroring uses
-  Homebrew `scrcpy`.
+  macOS 15 and later). Because it is signed ad hoc, macOS may ask again for Local Network and Keychain access.
 
 ## Linux
 

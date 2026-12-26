@@ -39,7 +39,18 @@
 #
 # scripts/run-macos.sh copies both into Conduit.app/Contents/Resources so the camera
 # preview can rotate in place instead of closing and reopening the scrcpy window.
+#
+# --standalone (release.yml): a client that needs nothing but macOS itself. scrcpy's own scripts build
+# SDL, FFmpeg (LGPL), dav1d and libusb from sources with pinned SHA-256 sums and link them statically.
+# Needs wget, cmake, nasm, autoconf, automake and libtool too. Every failure is an error then.
 set -euo pipefail
+
+STANDALONE=""
+case "${1:-}" in
+  "") ;;
+  --standalone) STANDALONE=1 ;;
+  *) echo "usage: $0 [--standalone]" >&2; exit 2 ;;
+esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/macos/.build/scrcpy"
@@ -64,7 +75,7 @@ SERVER_SHA256="764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"
 
 warn() { echo "warning: $*" >&2; }
 # Not built: drop any earlier staged helper so run-macos.sh cannot bundle a stale one.
-fallback() { warn "$*; using Homebrew scrcpy"; rm -rf "$OUT"; exit 0; }
+fallback() { [ -z "$STANDALONE" ] || die "$*"; warn "$*; using Homebrew scrcpy"; rm -rf "$OUT"; exit 0; }
 # Verification failure: never fall back silently.
 die() { echo "error: $*" >&2; rm -rf "$OUT"; exit 1; }
 
@@ -80,8 +91,8 @@ fi
 
 BREW_PREFIX="$(brew --prefix)"
 unset PKG_CONFIG_PATH
-PKG_CONFIG_PATH="$BREW_PREFIX/lib/pkgconfig:$BREW_PREFIX/opt/ffmpeg/lib/pkgconfig:$BREW_PREFIX/opt/sdl3/lib/pkgconfig:$BREW_PREFIX/opt/libusb/lib/pkgconfig"
-export PKG_CONFIG_PATH
+[ -n "$STANDALONE" ] || PKG_CONFIG_PATH="$BREW_PREFIX/lib/pkgconfig:$BREW_PREFIX/opt/ffmpeg/lib/pkgconfig:$BREW_PREFIX/opt/sdl3/lib/pkgconfig:$BREW_PREFIX/opt/libusb/lib/pkgconfig"
+[ -n "$STANDALONE" ] || export PKG_CONFIG_PATH
 
 if [ ! -d "$SRC/.git" ] || [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)" != "$COMMIT" ]; then
   echo "== scrcpy source $VERSION ($COMMIT)"
@@ -105,7 +116,21 @@ rm -rf "$SRC/build-conduit"
 LOG="$(mktemp -t conduit-scrcpy-build)"
 DL=""
 trap 'rm -f "$LOG"; [ -z "$DL" ] || rm -rf "$DL"' EXIT
-if ! meson setup "$SRC/build-conduit" "$SRC" -Dbuildtype=release >"$LOG" 2>&1; then
+OPTIONS=(-Dbuildtype=release)
+if [ -n "$STANDALONE" ]; then
+  for dep in sdl dav1d ffmpeg libusb; do
+    echo "== $dep"
+    if ! bash "$SRC/app/deps/$dep.sh" macos native static >"$LOG" 2>&1; then
+      tail -60 "$LOG" >&2
+      die "could not build $dep"
+    fi
+  done
+  DEPS="$SRC/app/deps/work/install/macos-native-static"
+  # Never what the system or Homebrew has.
+  export PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig"
+  OPTIONS+=(-Dstatic=true -Dcompile_server=false -Db_lto=true --strip "-Dc_args=-I$DEPS/include" "-Dc_link_args=-L$DEPS/lib")
+fi
+if ! meson setup "$SRC/build-conduit" "$SRC" "${OPTIONS[@]}" >"$LOG" 2>&1; then
   tail -40 "$LOG" >&2
   die "meson setup failed"
 fi
@@ -141,6 +166,11 @@ if [ -z "$SERVER" ]; then
   SERVER="$DL/scrcpy-server"
 fi
 
+if [ -n "$STANDALONE" ]; then
+  OTHERS="$(otool -L "$SRC/build-conduit/app/scrcpy" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib|/System/Library)/' || true)"
+  [ -z "$OTHERS" ] || die "the client needs libraries that are not part of macOS: $OTHERS"
+fi
+
 rm -rf "$OUT"
 mkdir -p "$OUT"
 cp "$SRC/build-conduit/app/scrcpy" "$OUT/scrcpy-conduit"
@@ -150,4 +180,20 @@ cp "$SERVER" "$OUT/scrcpy-server"
 # Window icons: the client has no install prefix, so Conduit points SCRCPY_ICON_DIR at these.
 mkdir -p "$OUT/scrcpy-icons"
 cp "$SRC/app/data/scrcpy.png" "$SRC/app/data/disconnected.png" "$OUT/scrcpy-icons/"
+if [ -n "$STANDALONE" ]; then
+  LICENSES="$OUT/scrcpy-licenses"
+  mkdir -p "$LICENSES"
+  cp "$SRC/LICENSE" "$LICENSES/scrcpy.txt"
+  cp "$SRC"/app/deps/work/sources/sdl-*/LICENSE.txt "$LICENSES/SDL.txt"
+  cp "$SRC"/app/deps/work/sources/ffmpeg-*/COPYING.LGPLv2.1 "$LICENSES/FFmpeg.txt"
+  cp "$SRC"/app/deps/work/sources/dav1d-*/COPYING "$LICENSES/dav1d.txt"
+  cp "$SRC"/app/deps/work/sources/libusb-*/COPYING "$LICENSES/libusb.txt"
+  cat >"$LICENSES/README.txt" <<TEXT
+scrcpy-conduit is scrcpy $VERSION (https://github.com/Genymobile/scrcpy, commit $COMMIT), changed by
+Conduit. The changes are scripts/scrcpy-*.patch in Conduit's source, and scripts/build-scrcpy.sh
+--standalone builds the program from them, with SDL, FFmpeg, dav1d and libusb linked in. Which versions
+of those, and where their sources come from: app/deps/*.sh in scrcpy's source.
+scrcpy-server is the file scrcpy publishes for that version, unchanged.
+TEXT
+fi
 echo "Staged $OUT/scrcpy-conduit (scrcpy $VERSION $COMMIT, server SHA-256 verified)"
