@@ -29,7 +29,7 @@ struct GameModeRow: View {
 
     private var subtitle: String {
         guard gameMode.isOn else {
-            return "For games: the pointer is locked in the window, mouse and keyboard act as if plugged into the phone. A running mirror may start again"
+            return "For games that take a mouse and keyboard; many take only touch or a controller. Both act as if plugged into the phone, and the pointer is locked in the window. A running mirror may start again"
         }
         if let problem = gameMode.problem(with: options) { return problem }
         guard let combo = ShortcutStore.shared.combo(for: .mirrorGameMode) else { return GameModeController.howToLeave }

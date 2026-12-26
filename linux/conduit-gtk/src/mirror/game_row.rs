@@ -14,7 +14,7 @@ use std::rc::Rc;
 /// Android ties a mouse and keyboard of this kind to a separate display from this version on (Android 15).
 const SEPARATE_DISPLAY_SDK: u32 = 35;
 const FOR_GAMES: &str =
-    "For games: the pointer is locked in the window, mouse and keyboard act as if plugged into the phone";
+    "For games that take a mouse and keyboard; many take only touch or a controller. Both act as if plugged into the phone, and the pointer is locked in the window";
 const HOW_TO_LEAVE: &str = "Press the Super key to free the pointer. Click the picture to go on.";
 
 /// What the row depends on.

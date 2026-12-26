@@ -381,7 +381,7 @@ struct QuickSettingsPanelView: View {
                 QuickSettingsToggle(icon: "sports_esports", title: "Game Mode", isOn: model.gameMode,
                                     isEnabled: model.gameMode || model.gameModeProblem == nil,
                                     help: model.gameMode ? GameModeController.howToLeave
-                                        : model.gameModeProblem ?? "The pointer is locked in the window; mouse and keyboard act as if plugged into the phone") {
+                                        : model.gameModeProblem ?? "For games that take a mouse and keyboard: both act as if plugged into the phone, and the pointer is locked in the window") {
                     model.actions?.toggleGameMode()
                 }
             }
