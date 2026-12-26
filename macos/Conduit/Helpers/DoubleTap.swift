@@ -314,6 +314,8 @@ public enum ScrcpyNotice: Equatable, Sendable {
     case encoderFailed
     /// The phone does not have the encoder it was asked for, as after a system update.
     case encoderMissing
+    /// The phone has no encoder for the sound, which ends the session.
+    case soundEncoderMissing
     /// The phone does not let adb create mouse, keyboard or controller devices, which ends the session.
     case devicesRefused
     /// Pictures shown in the last second (`--print-fps`).
@@ -339,6 +341,7 @@ public enum ScrcpyNotice: Equatable, Sendable {
         if line.hasPrefix("[server] ERROR: Capture/encoding error") { return .encoderFailed }
         if ["encoder '", "encoder type for "].contains(where: { line.hasPrefix("[server] ERROR: Video " + $0) })
             || line.hasPrefix("[server] ERROR: Could not create video encoder") { return .encoderMissing }
+        if line.contains("Failed to initialize audio/") { return .soundEncoderMissing }
         if line.hasPrefix("java.io.IOException: android.system.ErrnoException: open failed: ") { return .devicesRefused }
         if let frames = FrameLine.parse(line) { return .frames(frames) }
         if line == "INFO: \(gameModeMarker)on" { return .gameMode(on: true) }

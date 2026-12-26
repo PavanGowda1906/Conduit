@@ -82,6 +82,8 @@ pub enum Behaviour {
     ExitsAtStart { status: i32, stderr: String },
     /// Its video chip does not work: no picture without `video_encoder=`.
     BrokenEncoder,
+    /// Has no Opus encoder: the server dies of it a moment after the start.
+    NoOpus,
     /// Keeps running after the client disconnected, like a hung server.
     IgnoresDisconnect,
 }
@@ -341,7 +343,9 @@ fn adb_script(dir: &Path, port: u16, serial: &str, config: &FakeConfig) -> Strin
         }
         _ => format!(
             "{broken}sleep {delay}; exec 3<>exit; echo \"$*\" > params; echo x >> starts; while read -r status <&3; do case \"$status\" in \"say \"*) echo \"${{status#say }}\" ;; *) break ;; esac; done; rm -f server; exit \"$status\"",
-            broken = if config.behaviour == Behaviour::BrokenEncoder {
+            broken = if config.behaviour == Behaviour::NoOpus {
+                r#"case "$*" in *audio_codec=raw*|*audio=false*) ;; *) (sleep 0.3; echo "[server] ERROR: Exception on thread Thread[audio-encoder,5,main]" >&2; echo "java.lang.IllegalArgumentException: Failed to initialize audio/opus, error 0xfffffffe" >&2; sleep 0.1; echo 1 > exit) & ;; esac; "#
+            } else if config.behaviour == Behaviour::BrokenEncoder {
                 r#"case "$*" in *video_encoder=*) ;; *) (sleep 0.3; for n in 1 2 3; do echo "[server] ERROR: Capture/encoding error: java.lang.IllegalStateException: null" >&2; done) & ;; esac; "#
             } else {
                 ""

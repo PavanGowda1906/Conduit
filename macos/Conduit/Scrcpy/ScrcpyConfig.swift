@@ -535,6 +535,8 @@ public struct ScrcpyConfig: Equatable, Sendable {
     public var wifiTuning: ScrcpyWifiTuning?
     /// Android's own H.264 encoder, for a phone whose video chip does not work; `nil`: the phone's choice.
     public var videoEncoder: String?
+    /// For a phone without an Opus encoder: the sound goes uncompressed, or as AAC into a recording.
+    public var avoidsOpus = false
     /// Game Mode and controllers (`ScrcpyInput.wanted`).
     public var input = ScrcpyInput()
     /// Where the Mirror's window opens; `nil`: scrcpy's choice.

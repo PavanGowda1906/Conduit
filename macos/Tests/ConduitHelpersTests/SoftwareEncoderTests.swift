@@ -32,6 +32,12 @@ import Testing
         #expect(ScrcpyNotice.parse(line: "[server] INFO: Retrying with -m1600...") == nil)
     }
 
+    @Test func aMissingSoundEncoderIsNoticed() {
+        #expect(ScrcpyNotice.parse(line: "java.lang.IllegalArgumentException: Failed to initialize audio/opus, error 0xfffffffe")
+            == .soundEncoderMissing)
+        #expect(ScrcpyNotice.parse(line: "java.lang.IllegalArgumentException: Failed to initialize video/avc, error 0xfffffffe") == nil)
+    }
+
     /// Only these say that a remembered encoder is no good. Any other failed start keeps it: trying the
     /// broken one again costs seconds and restarts the phone's media service. Linux: `blames_the_encoder`.
     @Test func aMissingEncoderIsToldFromOtherFailures() {

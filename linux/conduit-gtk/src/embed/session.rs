@@ -35,6 +35,10 @@ use zeroize::Zeroizing;
 
 use crate::video::lock;
 
+/// A phone without an encoder for compressed sound was here. Uncompressed sound works with every phone, so
+/// nobody needs to find that out twice.
+static RAW_SOUND: AtomicBool = AtomicBool::new(false);
+
 /// Milliseconds before each new try after a lost connection; then it is over.
 const RETRY_DELAYS: [u64; 5] = if cfg!(test) { [10, 20, 20, 20, 20] } else { [300, 600, 1200, 2500, 4000] };
 /// How long to wait for any route (a cable, the bridge) after the connection was lost.
@@ -1125,6 +1129,9 @@ impl Session {
         view.begin(video_codec(codec), true);
         let input = view.input();
         let mut options = options.tuned_for(&route.serial);
+        if matches!(options.audio, AudioChoice::Auto) && RAW_SOUND.load(Ordering::Relaxed) {
+            options.audio = AudioChoice::Codec(AudioCodec::RawS16Le);
+        }
         let launched = match &options.source {
             VideoSource::NewDisplay(d) if d.flexible => d.size,
             _ => None,
@@ -1287,6 +1294,13 @@ impl Session {
                         log::info!("embedded display: this phone's video chip fails, going on with Android's own encoder");
                         self.find_encoder.set(true);
                         return self.restart();
+                    }
+                    EndReason::SoundEncoderMissing => {
+                        log::info!("embedded display: this phone can't compress its sound, going on without that");
+                        if !RAW_SOUND.swap(true, Ordering::Relaxed) {
+                            return self.restart();
+                        }
+                        (Ended::Failed("The phone could not send its sound.".into()), true)
                     }
                     EndReason::Disconnected => (Ended::Disconnected, true),
                     EndReason::ServerFailed(text) => (

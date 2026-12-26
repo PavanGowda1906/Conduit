@@ -24,6 +24,9 @@ public enum ScrcpyCommandBuilder {
         }
         try appendInput(config, to: &args)
         if let name = config.videoEncoder, config.mode != .sound { try useSoftwareEncoder(name, limits: config.softwareLimits, in: &args) }
+        if config.avoidsOpus, !args.contains(where: { $0 == "--no-audio" || $0.hasPrefix("--audio-codec=") }) {
+            args.append("--audio-codec=" + (config.recordPath == nil ? "raw" : "aac"))
+        }
         if let title = config.windowTitle.map(sanitizedTitle), !title.isEmpty {
             args.append("--window-title=\(title)")
         }

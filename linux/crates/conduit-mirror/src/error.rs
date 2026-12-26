@@ -59,6 +59,9 @@ pub enum EndReason {
     ServerFailed(Option<String>),
     /// The phone's video chip does not work. Start again with [`crate::SessionOptions::software_encoder`].
     EncoderFailed,
+    /// The phone has no encoder for compressed sound, which ends the server. Start again with
+    /// [`crate::AudioCodec::RawS16Le`].
+    SoundEncoderMissing,
     /// The stream could not be understood.
     Protocol(&'static str),
     /// The consumer's video or audio callback panicked.

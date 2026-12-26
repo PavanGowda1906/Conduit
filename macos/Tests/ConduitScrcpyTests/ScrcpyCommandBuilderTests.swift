@@ -698,6 +698,26 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertTrue(ScrcpyCommandBuilder.isValidSerial("127.0.0.1:51234"))
     }
 
+    // MARK: Sound without Opus
+
+    func testAPhoneWithoutOpusSendsItsSoundAnotherWay() throws {
+        func codecs(_ c: ScrcpyConfig) throws -> [String] {
+            try ScrcpyCommandBuilder.arguments(for: c).filter { $0.hasPrefix("--audio-codec=") }
+        }
+        var c = ScrcpyConfig(mode: .screen(ScrcpyScreenOptions()))
+        XCTAssertEqual(try codecs(c), [])
+        c.avoidsOpus = true
+        XCTAssertEqual(try codecs(c), ["--audio-codec=raw"])
+        c.mode = .screen(ScrcpyScreenOptions(recordPath: "/tmp/a.mkv"))
+        XCTAssertEqual(try codecs(c), ["--audio-codec=aac"])
+        c.mode = .screen(ScrcpyScreenOptions(recordPath: "/tmp/a.mp4"))
+        XCTAssertEqual(try codecs(c), ["--audio-codec=aac"])
+        c.mode = .screen(ScrcpyScreenOptions(audioEnabled: false))
+        XCTAssertEqual(try codecs(c), [])
+        c.mode = .sound
+        XCTAssertEqual(try codecs(c), ["--audio-codec=raw"])
+    }
+
     // MARK: Software encoder
 
     func testASoftwareEncoderReplacesCodecSizeAndRate() throws {

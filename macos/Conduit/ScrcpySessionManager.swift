@@ -87,14 +87,17 @@ final class OutputTail: @unchecked Sendable {
         lock.unlock()
     }
 
+    private var text: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    var lines: [String] { text.split(whereSeparator: \.isNewline).map(String.init) }
+
     /// Last `ERROR:` line if any, otherwise the last non-empty line (the bundled client's icon
     /// warnings are ignored).
-    var summary: String? {
-        lock.lock()
-        let text = String(decoding: data, as: UTF8.self)
-        lock.unlock()
-        return ScrcpyLog.summary(of: text)
-    }
+    var summary: String? { ScrcpyLog.summary(of: text) }
 }
 
 /// Finds scrcpy's `New display: WxH/dpi (id=N)` line in its stdout / stderr. Only that one parsed
@@ -247,6 +250,7 @@ final class ScrcpySessionManager {
         var startedAt = ProcessInfo.processInfo.systemUptime
         var encoderFailures = 0
         var usesSoftwareEncoder = false
+        var avoidsOpus = false
         var input = ScrcpyInput()
         /// How far the view was turned, clockwise.
         var quarterTurns = 0
@@ -515,6 +519,7 @@ final class ScrcpySessionManager {
         if config.videoEncoder == nil, key != .sound, let phone = SessionSecretStore.roster.inUse?.peerId {
             config.videoEncoder = Self.encoderMemory.name(for: phone, at: Date())
         }
+        if Self.phoneLacksOpus { config.avoidsOpus = true }
         config.input = inputFor(config.mode)
         // Only the bundled client is known to have the options and to go with a terminal.
         config.reportsFrames = (key == .screen || key == .desktop) && supportsRuntimeRotation && reportsFrames()
@@ -576,6 +581,7 @@ final class ScrcpySessionManager {
                         case .panel(let on): self.onPanelReport?(key, on)
                         case .doubleClick: self.onDoubleClick?(key)
                         case .encoderFailed: self.encoderFailed(key, p)
+                        case .soundEncoderMissing: self.soundEncoderMissing(key, s)
                         case .encoderMissing: if s.usesSoftwareEncoder { Self.forgetSoftwareEncoder() }
                         case .devicesRefused: self.devicesRefused(key, s)
                         case .frames(let count): self.onFrames?(key, count)
@@ -604,6 +610,7 @@ final class ScrcpySessionManager {
         sessions[key] = Session(process: proc, stopping: cancelled, isRecording: recording, overBridge: overBridge,
                                 forwardsPhoneSound: config.forwardsPhoneSound, leavesSoundToStream: leavesSoundToStream,
                                 requested: requested, onDisplay: onDisplay, usesSoftwareEncoder: config.videoEncoder != nil,
+                                avoidsOpus: config.avoidsOpus,
                                 input: config.input, quarterTurns: config.quarterTurns,
                                 hasPluggedInKeyboard: args.contains("--keyboard=\(ScrcpyKeyboardMode.uhid.rawValue)"),
                                 mouse: mouse)
@@ -732,6 +739,34 @@ final class ScrcpySessionManager {
         onRestart?(key)
         onChange?()
         Task { await startWithSoftwareEncoder(key, after: s) }
+    }
+
+    /// A phone without an Opus encoder was here. The other ways work with every phone, so nobody needs to
+    /// find that out twice.
+    private static var phoneLacksOpus = false
+
+    /// The server is about to end because of it: once more, without Opus.
+    private func soundEncoderMissing(_ key: ScrcpySessionKey, _ session: Session) {
+        guard !session.avoidsOpus else { return }
+        Self.phoneLacksOpus = true
+        Self.log.notice("this phone has no Opus encoder; going on without it")
+        sessions[key]?.stopping = true
+        launching[key] = false
+        onRestart?(key)
+        onChange?()
+        Task {
+            _ = await Self.end(session.process, recording: false, timeout: .seconds(2))
+            if sessions[key]?.process === session.process { sessions[key] = nil }
+            guard launching.removeValue(forKey: key) == false else {
+                onChange?()
+                return
+            }
+            do {
+                try await start(key, config: session.requested, onDisplay: session.onDisplay)
+            } catch {
+                giveUp(key, error.localizedDescription)
+            }
+        }
     }
 
     private func startWithSoftwareEncoder(_ key: ScrcpySessionKey, after failed: Session) async {
@@ -880,8 +915,12 @@ final class ScrcpySessionManager {
             }
             return
         }
-        sessions[key] = nil
         let status = proc.exit.exitStatus ?? -1
+        // The end can be faster than the line that explains it.
+        if status != 0, !s.avoidsOpus, proc.stderrTail.lines.contains(where: { ScrcpyNotice.parse(line: $0) == .soundEncoderMissing }) {
+            return soundEncoderMissing(key, s)
+        }
+        sessions[key] = nil
         let summary = proc.stderrTail.summary
         if status != 0 {
             if s.usesSoftwareEncoder, s.encoderFailures > 0,

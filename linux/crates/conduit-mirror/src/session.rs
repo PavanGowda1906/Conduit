@@ -406,6 +406,7 @@ fn reason_kind(r: &EndReason) -> &'static str {
         EndReason::Disconnected => "disconnected",
         EndReason::ServerFailed(_) => "server failed",
         EndReason::EncoderFailed => "encoder failed",
+        EndReason::SoundEncoderMissing => "no sound encoder",
         EndReason::Protocol(_) => "protocol",
         EndReason::SinkFailed => "viewer failed",
     }
@@ -721,6 +722,8 @@ struct LogFacts {
     other: Option<String>,
     version_mismatch: bool,
     encoder_failures: u32,
+    /// Android's words when the phone lacks the encoder the sound needs.
+    sound_encoder_missing: bool,
 }
 
 impl LogState {
@@ -738,6 +741,7 @@ impl LogState {
 
     fn line(&self, line: &str, stderr: bool) {
         let mut f = self.facts();
+        f.sound_encoder_missing |= line.contains("Failed to initialize audio/");
         if let Some((_, message)) = line.split_once("[server] ERROR: ") {
             f.version_mismatch |= message.contains("does not match the client");
             if message.starts_with(encoder::ENCODING_ERROR) {
@@ -769,6 +773,7 @@ impl LogState {
     /// adb; without one the connection broke.
     fn reason(&self, status: Option<i32>, stream_failed: bool) -> EndReason {
         match status {
+            Some(s) if s != ADB_LOST && self.facts().sound_encoder_missing => EndReason::SoundEncoderMissing,
             Some(s) if s != ADB_LOST => EndReason::ServerFailed(self.summary()),
             _ if stream_failed => EndReason::ServerFailed(self.summary()),
             _ => EndReason::Disconnected,
@@ -854,6 +859,9 @@ mod tests {
         assert_eq!(log.reason(None, true), EndReason::ServerFailed(None));
         log.line("[server] ERROR: Video socket send timeout", true);
         assert_eq!(log.reason(Some(1), false), EndReason::ServerFailed(Some("Video socket send timeout".into())));
+        log.line("java.lang.IllegalArgumentException: Failed to initialize audio/opus, error 0xfffffffe", true);
+        assert_eq!(log.reason(None, false), EndReason::Disconnected);
+        assert_eq!(log.reason(Some(1), false), EndReason::SoundEncoderMissing);
     }
 
     #[test]

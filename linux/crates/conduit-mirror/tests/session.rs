@@ -278,6 +278,25 @@ async fn the_server_tells_when_it_switched_the_panel() {
     assert_eq!((sink.ended(), phone.leftovers()), (vec![EndReason::Stopped], vec![]));
 }
 
+/// Over Wi-Fi the sound is compressed. A phone that can't do that says so, and gets uncompressed sound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_sound_encoder_is_told_and_done_without() {
+    let config = FakeConfig { behaviour: Behaviour::NoOpus, bridge: true, ..FakeConfig::default() };
+    let phone = FakePhone::start(config).await.unwrap();
+    let sink = Arc::new(Recorder::default());
+    let session = connect(&phone, SessionOptions::default(), &sink).await.unwrap();
+    until("the end", || !sink.ended().is_empty()).await;
+    assert_eq!(sink.ended(), [EndReason::SoundEncoderMissing]);
+    session.stop().await;
+
+    let sink = Arc::new(Recorder::default());
+    let raw = SessionOptions { audio: AudioChoice::Codec(AudioCodec::RawS16Le), ..SessionOptions::default() };
+    let session = connect(&phone, raw, &sink).await.unwrap();
+    until("a picture", || frames(&sink) > 3).await;
+    session.stop().await;
+    assert_eq!(sink.ended(), [EndReason::Stopped]);
+}
+
 /// The video chip of the phone does not work: the session says so at once, and Android's own encoder does it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broken_encoder_is_told_and_replaced() {
