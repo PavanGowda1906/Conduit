@@ -32,7 +32,7 @@ const PROMPT_IFACE: &str = "org.freedesktop.Secret.Prompt";
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long a service that has yet to be started may take to answer.
-const START_TIMEOUT: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(10) };
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// It did not start in that time. Every store asks anew, and waiting each time held up the connection to the phone;
 /// from now on only a service that is there is asked.
 static DID_NOT_START: AtomicBool = AtomicBool::new(false);
@@ -106,12 +106,16 @@ impl SecretServiceClient {
     /// Connects to the session bus and opens a `plain` session. Fails when no Secret Service is
     /// running or activatable.
     pub(crate) async fn connect(conn: Connection) -> Result<Self, SecretError> {
+        Self::connect_within(START_TIMEOUT, conn).await
+    }
+
+    pub(super) async fn connect_within(limit: Duration, conn: Connection) -> Result<Self, SecretError> {
         if !is_available(&conn).await {
             return Err(SecretError::Unavailable);
         }
         let service = dbus::proxy(&conn, BUS_NAME, SERVICE_PATH, SERVICE_IFACE).await?;
         let (_output, session): (OwnedValue, OwnedObjectPath) =
-            tokio::time::timeout(START_TIMEOUT, service.call("OpenSession", &("plain", Value::from(""))))
+            tokio::time::timeout(limit, service.call("OpenSession", &("plain", Value::from(""))))
                 .await
                 .map_err(|_| {
                     DID_NOT_START.store(true, Ordering::Relaxed);

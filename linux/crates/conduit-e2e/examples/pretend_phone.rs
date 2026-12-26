@@ -3,8 +3,8 @@
 //!
 //! `pretend_phone CONFIG_DIR DATA_DIR ADDRESS` pairs that throwaway profile of the app with itself (`CONFIG_DIR` and
 //! `DATA_DIR` are the app's own folders in it), listens on `ADDRESS:27777` and takes orders on stdin:
-//! `notify ID TITLE|TEXT`, `battery PERCENT`, `ring`, `call`, `hang-up`, `copy TEXT`, `drop`, `gone SECONDS`, `calls`,
-//! `state`, `quit`.
+//! `notify ID TITLE|TEXT`, `battery PERCENT`, `ring`, `call`, `hang-up`, `copy TEXT`, `plain-player`,
+//! `slow MILLISECONDS`, `drop`, `gone SECONDS`, `forget` (the pairing), `calls`, `state`, `quit`.
 //! Everything it holds is made up here. It prints method names, counts and lengths.
 
 use std::io::BufRead;
@@ -24,15 +24,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [config, data, address] = args.as_slice() else { return Err("CONFIG_DIR DATA_DIR ADDRESS".into()) };
     pair(Path::new(config), Path::new(data), address)?;
-    let mut phone = Some(start(address)?);
+    let mut phone = Some(start(address, SECRET)?);
     println!("ready");
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         let (order, rest) = line.split_once(' ').unwrap_or((&line, ""));
-        if order == "gone" {
+        if order == "gone" || order == "forget" {
             drop(phone.take());
-            std::thread::sleep(Duration::from_secs(rest.parse()?));
-            phone = Some(start(address)?);
+            let forgot = order == "forget";
+            std::thread::sleep(Duration::from_secs(if forgot { 0 } else { rest.parse()? }));
+            phone = Some(start(address, if forgot { b"the key of another pairing" } else { SECRET })?);
             println!("back");
             continue;
         }
@@ -57,6 +58,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .to_push()?,
             ),
+            "slow" => p.with_state(|s| s.read_delay = Duration::from_millis(rest.parse().unwrap_or(0))),
+            // Another music app: no buttons of its own, so the desktop offers a heart.
+            "plain-player" => {
+                let player = p.with_state(|s| {
+                    s.player.as_mut().map(|v| {
+                        v.buttons.clear();
+                        v.clone()
+                    })
+                });
+                p.push(TelemetryPush::Player(player.ok_or("no player")?).to_push()?);
+            }
             "copy" => {
                 p.with_state(|s| s.clipboard = rest.to_owned());
             }
@@ -72,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "state" => p.with_state(|s| {
                 println!(
-                    "sessions {} wrong keys {} notifications {} dismissed {} replies {:?} actions {} clipboard {} playing {} ringing {}",
+                    "sessions {} wrong keys {} notifications {} dismissed {} replies {:?} actions {} clipboard {} playing {} ringing {} rating {:?}",
                     p.authenticated_sessions(),
                     p.auth_failures(),
                     s.notifications.len(),
@@ -82,6 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     s.clipboard.len(),
                     s.media.is_playing,
                     s.is_ringing,
+                    s.player.as_ref().map(|p| p.rating).unwrap_or_default(),
                 );
             }),
             "quit" => break,
@@ -114,8 +127,8 @@ fn pair(config: &Path, data: &Path, address: &str) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-fn start(address: &str) -> Result<MockPhone, Box<dyn std::error::Error>> {
-    let phone = MockPhone::start_on(&format!("{address}:27777"), NAME, SECRET)?;
+fn start(address: &str, secret: &[u8]) -> Result<MockPhone, Box<dyn std::error::Error>> {
+    let phone = MockPhone::start_on(&format!("{address}:27777"), NAME, secret)?;
     let app = |package: &str, label: &str, category| AppEntry {
         package: package.into(),
         label: label.into(),

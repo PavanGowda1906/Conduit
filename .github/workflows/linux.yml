@@ -51,7 +51,8 @@ jobs:
             pkg-config libgtk-4-dev libadwaita-1-dev libfuse3-dev fuse3 \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
-            desktop-file-utils appstream shellcheck
+            desktop-file-utils appstream shellcheck dbus
+          dbus-daemon --version | head -n 1  # the keyring tests pass over themselves without it
 
       - name: Rust toolchain
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -78,7 +79,8 @@ jobs:
       - name: System packages
         run: |
           pacman -Syu --noconfirm --needed \
-            git rust pkgconf gtk4 libadwaita gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav fuse3 desktop-file-utils appstream shellcheck
+            git rust pkgconf gtk4 libadwaita gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav fuse3 desktop-file-utils appstream shellcheck dbus
+          dbus-daemon --version | head -n 1  # the keyring tests pass over themselves without it
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

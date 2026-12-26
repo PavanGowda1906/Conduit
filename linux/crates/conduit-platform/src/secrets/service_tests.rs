@@ -194,16 +194,15 @@ async fn a_keyring_that_does_not_start_is_waited_for_once() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("k.service"), format!("[D-BUS Service]\nName={BUS_NAME}\nExec=/bin/sleep 30\n")).unwrap();
     let Some(bus) = Bus::start_with(dir.path(), &format!("<servicedir>{}</servicedir>", dir.path().display())) else {
-        return; // no dbus-daemon here
+        eprintln!("skipped: dbus-daemon is not installed");
+        return;
     };
-    let ask = || async {
-        let from = std::time::Instant::now();
-        (SecretServiceClient::connect(bus.connect().await).await.is_ok(), from.elapsed())
-    };
-    let (ok, first) = ask().await;
-    assert!(!ok && first >= Duration::from_millis(500), "{first:?}");
-    let (ok, second) = ask().await;
-    assert!(!ok && second < Duration::from_millis(400), "{second:?}");
+    let on = &bus;
+    let ask = |limit| async move { SecretServiceClient::connect_within(limit, on.connect().await).await.is_ok() };
+    assert!(!ask(Duration::from_millis(500)).await);
+    // It would take this long to give up, were it asked.
+    let long = Duration::from_secs(60);
+    assert!(!tokio::time::timeout(Duration::from_secs(20), ask(long)).await.expect("not waited for again"));
     let _service = serve(&bus, &Shared::default()).await;
-    assert!(ask().await.0);
+    assert!(ask(long).await);
 }

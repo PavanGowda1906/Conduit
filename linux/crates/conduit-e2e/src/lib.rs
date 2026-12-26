@@ -66,6 +66,8 @@ pub struct PhoneState {
     pub apps: Option<Vec<AppEntry>>,
     pub lan: Option<LanStatus>,
     pub is_ringing: bool,
+    /// How long the phone takes for each piece of a file.
+    pub read_delay: Duration,
     /// `(key, text)` of every `notif.reply`, in order.
     pub replies: Vec<(String, String)>,
     /// `(key, action index)` of every `notif.action`.
@@ -552,6 +554,8 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
         }
         METHOD_VFS_STAT => mem.stat(&decode_path_request(b).map_err(bad)?).await.map_err(e)?.encode().map_err(bad)?,
         METHOD_VFS_READ => {
+            let delay = lock(&shared.state).read_delay;
+            tokio::time::sleep(delay).await;
             let r = ReadRequest::decode(b).map_err(bad)?;
             mem.read(&r.path, r.offset, r.length).await.map_err(e)?.encode().map_err(bad)?
         }
