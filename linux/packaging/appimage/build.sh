@@ -27,7 +27,7 @@ pacman -U --noconfirm "$pkg"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-wget -qO quick-sharun "https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/$rev/useful-tools/quick-sharun.sh"
+wget -q --tries=6 --waitretry=20 --retry-on-http-error=429,500,502,503,504 -O quick-sharun "https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/$rev/useful-tools/quick-sharun.sh"
 echo "$sum  quick-sharun" | sha256sum -c -
 chmod +x quick-sharun
 
