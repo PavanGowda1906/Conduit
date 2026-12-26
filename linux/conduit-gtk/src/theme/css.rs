@@ -127,7 +127,6 @@ const SHAPES: &str = r#"
 list.boxed-list, .boxed-list { border-radius: 24px; box-shadow: none; border: none; }
 button.suggested-action, button.destructive-action, button.pill { border-radius: 999px; }
 dialog.alert .response-area button { border-radius: 999px; }
-dialog.alert entry { border-radius: 999px; min-height: 40px; padding: 0 14px; }
 switch { border-radius: 999px; }
 switch:checked { background-color: @accent_bg_color; }
 switch:checked > slider { background-color: @accent_fg_color; }

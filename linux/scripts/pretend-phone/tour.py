@@ -37,6 +37,7 @@ for file, size in (("notes.txt", 15), ("big.bin", 30 << 20)):
     click(f"Download {file}"); wait(1.2); click("Save"); say(f"download {file}", until(lambda: saved(size), 30)); wait(0.8)
 files = lambda: [name(n) for n, st in walk(app()) if n.get_role_name() == "list item"]
 def named(button, text, done): click(button); wait(1); fill(text); wait(0.3); answer(done); wait(1.2)
+choose("Files", "notes.txt"); wait(0.6); click("Rename"); wait(1.2); say("renaming keeps the ending", selected() == "notes"); picture("rename"); answer("Cancel"); wait(0.6)
 named("New Folder", "Trip", "Create"); say("a new folder", "Trip" in files())
 named("Rename", "notes.txt", "Rename"); say("no second one of a name", "Trip" in files() and has("already exists"))
 named("Rename", "Journey", "Rename"); say("renamed", "Journey" in files() and "Trip" not in files())

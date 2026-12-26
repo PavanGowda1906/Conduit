@@ -137,6 +137,7 @@ async fn serve(bus: &Bus, keyring: &Shared) -> Connection {
 async fn a_keyring_that_is_missing_locked_and_opened_later() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(bus) = Bus::start(tmp.path()) else {
+        assert!(std::env::var_os("CI").is_none(), "these tests have to run on GitHub, and dbus-daemon is missing");
         eprintln!("skipped: dbus-daemon is not installed");
         return;
     };
@@ -194,6 +195,7 @@ async fn a_keyring_that_does_not_start_is_waited_for_once() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("k.service"), format!("[D-BUS Service]\nName={BUS_NAME}\nExec=/bin/sleep 30\n")).unwrap();
     let Some(bus) = Bus::start_with(dir.path(), &format!("<servicedir>{}</servicedir>", dir.path().display())) else {
+        assert!(std::env::var_os("CI").is_none(), "these tests have to run on GitHub, and dbus-daemon is missing");
         eprintln!("skipped: dbus-daemon is not installed");
         return;
     };

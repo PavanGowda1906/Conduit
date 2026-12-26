@@ -700,14 +700,19 @@ pub(crate) fn ask_name(ctx: &Ctx, heading: &str, initial: &str, verb: &str, done
         }
     });
     let stem = split_name(initial).0.chars().count() as i32;
-    let e = entry.clone();
-    dialog.connect_map(move |_| {
-        let e = e.clone();
+    dialog.set_focus(Some(&entry));
+    // The dialog gives the field the focus when it is ready, and that selects everything.
+    let (e, first) = (entry.downgrade(), initial.to_owned());
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_enter(move |_| {
+        let (e, first) = (e.clone(), first.clone());
         glib::idle_add_local_once(move || {
-            e.grab_focus();
-            e.select_region(0, stem);
+            if let Some(e) = e.upgrade().filter(|e| e.text() == first) {
+                e.select_region(0, stem);
+            }
         });
     });
+    entry.add_controller(focus);
     let window = ctx.window();
     ctx.hub.for_this_phone().when(async move { dialog.choose_future(window.as_ref()).await }, move |answer| {
         if answer == "ok" {

@@ -87,7 +87,8 @@ pub(crate) fn step_aside(f: Rect, dock: Option<gtk::Widget>, overlay: &gtk::Over
         Some(Rect::new(f64::from(b.x()), f64::from(overlay.height()) - y - h, f64::from(b.width()), h))
     };
     let f = placement::avoiding(f, place(dock), GAP, above, bounds);
-    placement::avoiding(f, place(BUTTONS.with(glib::WeakRef::upgrade)), GAP, above, bounds)
+    // Below them is the dock.
+    placement::avoiding(f, place(BUTTONS.with(glib::WeakRef::upgrade)), GAP, true, bounds)
 }
 
 /// Puts the panel over the window's pages, clear of the dock.

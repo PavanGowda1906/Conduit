@@ -109,6 +109,12 @@ def fill(text):
     """The text field of a dialog."""
     e = [n for n, st in walk(app()) if st.contains(Atspi.StateType.EDITABLE)]
     return "ok" if e and Atspi.EditableText.set_text_contents(e[-1].get_editable_text_iface(), text) else "!! no text field"
+def selected():
+    """What a dialog's text field has selected."""
+    e = [n for n, st in walk(app()) if st.contains(Atspi.StateType.EDITABLE)][-1].get_text_iface()
+    if not Atspi.Text.get_n_selections(e): return ""
+    r = Atspi.Text.get_selection(e, 0)
+    return Atspi.Text.get_text(e, r.start_offset, r.end_offset)
 def recent(*paths):
     """Files the desktop's chooser offers at once."""
     d = (os.environ.get("XDG_DATA_HOME") or os.environ["HOME"] + "/.local/share"); os.makedirs(d, exist_ok=True)

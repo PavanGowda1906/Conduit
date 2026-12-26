@@ -249,6 +249,7 @@ window.cg-glass-window entry, window.cg-glass-window spinbutton {
   box-shadow: inset 0 1px 2px @cg_shade;
   color: @cg_ink;
 }
+window.cg-glass-window dialog.alert entry { border-radius: 999px; padding: 0 14px; }
 "#;
 
 const SHAPES: &str = r#"

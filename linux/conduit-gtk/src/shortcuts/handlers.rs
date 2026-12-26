@@ -289,7 +289,7 @@ pub fn toggle_mount(ctx: &Ctx) {
         MountStatus::Unmounted => {
             mount.mount();
             match mount.error() {
-                Some(e) if mount.status() == MountStatus::Unmounted => ctx.toasts.tell(&format!("Phone files not mounted: {e}")),
+                Some(e) if mount.status() == MountStatus::Unmounted => ctx.toasts.tell(&e),
                 _ => ctx.toasts.tell("Mounting phone files…"),
             }
         }

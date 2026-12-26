@@ -243,7 +243,7 @@ fn words(e: &MountError) -> &'static str {
         }
         MountError::Io { context: "unmount", .. } => "The phone's folder didn't close properly. Try again",
         MountError::Io { source, .. } if source.kind() == PermissionDenied => "This system doesn't let you show the phone as a folder",
-        MountError::Io { .. } => "The phone couldn't be shown as a folder. Try again",
+        MountError::Io { .. } => "The phone couldn't be shown as a folder on this system",
     }
 }
 

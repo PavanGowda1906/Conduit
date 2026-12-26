@@ -168,6 +168,7 @@ impl ItemButton {
                 b.set_child(Some(&child));
             }
             toggle_class(&self.widget, "np-word", matches!(face, Face::Word(_)));
+            toggle_class(&self.widget, "np-letter", matches!(&face, Face::Word(w) if w.chars().count() == 1));
             self.face.replace(Some(face));
         }
         toggle_class(&self.widget, "np-on", on);
@@ -1219,6 +1220,7 @@ button.np-btn.np-play:hover { background-color: @cg_accent_hover; }
 .np-art button.np-btn.np-play { background-color: white; color: black; }
 .np-art button.np-btn.np-play:hover { background-color: alpha(white, 0.88); }
 .np-item.np-word { font-size: 12px; font-weight: 500; }
+.np-item.np-letter { font-size: 14px; font-weight: 600; }
 button.np-item.np-word, menubutton.np-item.np-word > button { padding: 0 12px; }
 button.np-item.np-on, menubutton.np-item.np-on > button { background-color: alpha(@cg_lens_accent, 0.22); color: @cg_lens_accent; }
 .np-art button.np-item.np-on, .np-art menubutton.np-item.np-on > button { background-color: alpha(white, 0.92); color: black; }
