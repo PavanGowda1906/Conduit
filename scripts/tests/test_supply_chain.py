@@ -46,6 +46,12 @@ class WorkflowPinning(unittest.TestCase):
             for ref in refs:
                 self.assertRegex(ref, pinned, f"{name}: {ref}")
 
+    def test_python_packages_come_with_their_checksum(self):
+        for name in self.workflow_files():
+            for line in read(".github", "workflows", name).splitlines():
+                if re.search(r"\bpip3?[\"']? install\b", line):
+                    self.assertIn("--require-hashes", line, name)
+
     def test_release_restores_no_build_cache(self):
         release = read(".github", "workflows", "release.yml")
         self.assertNotIn("rust-cache", release)
