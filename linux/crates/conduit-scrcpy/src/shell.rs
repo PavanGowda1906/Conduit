@@ -19,6 +19,18 @@ use crate::tasks::{snapshot, DisplayWindowingMode, PixelRect};
 
 /// Apps page details sheet and App Windows: `dumpsys package`, sizes, force stop, clear cache.
 pub mod apps;
+mod levels;
+mod double_tap;
+pub mod phone_setup;
+mod screen;
+pub use double_tap::{give_back_double_tap, hold_double_tap, home_in_front, read_double_tap};
+pub use levels::{
+    adaptive_brightness_get, adaptive_brightness_on, adaptive_was_on, brightness_get, set_brightness, set_media_volume, set_media_volume_legacy, MAX_BRIGHTNESS,
+};
+pub use screen::{
+    display_power_off, display_power_on_legacy, display_power_reset, light_screen, wake_up,
+    DISPLAY_POWER_TIMEOUT, LIGHT_SCREEN_TIMEOUT,
+};
 
 /// A builder refused a value.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -124,12 +136,16 @@ pub enum GlobalSetting {
     /// Forces system decorations (and vivo's launcher) onto every public display. vivo's launcher
     /// crash-loops on such a display larger than 1080p, so PC Mode turns this off.
     ForceDesktopModeOnExternalDisplays,
+    /// Developer options' "Force activities to be resizable": apps that refuse to be resized open as
+    /// windows too.
+    ForceResizableActivities,
 }
 
 impl GlobalSetting {
-    pub const ALL: [GlobalSetting; 2] = [
+    pub const ALL: [GlobalSetting; 3] = [
         GlobalSetting::EnableFreeformSupport,
         GlobalSetting::ForceDesktopModeOnExternalDisplays,
+        GlobalSetting::ForceResizableActivities,
     ];
 
     pub fn key(self) -> &'static str {
@@ -138,6 +154,7 @@ impl GlobalSetting {
             GlobalSetting::ForceDesktopModeOnExternalDisplays => {
                 "force_desktop_mode_on_external_displays"
             }
+            GlobalSetting::ForceResizableActivities => "force_resizable_activities",
         }
     }
 
@@ -232,10 +249,10 @@ fn edges(b: &PixelRect) -> [String; 4] {
 
 // MARK: Tasks
 
-/// Root and task lines of `stack list`, the marker, then the root and child `Task{` lines of `dumpsys`.
+/// Root (`Stack` on Android 11) and task lines of `stack list`, the marker, then the root and child `Task{` lines of `dumpsys`.
 pub fn task_snapshot() -> ShellCommand {
     const LINE: &str = concat!(
-        "cmd activity stack list | grep -E '^RootTask |^ +taskId='; echo @@CONDUIT-TASK-MODES@@;",
+        "cmd activity stack list | grep -E '^(RootTask|Stack) |^ +taskId='; echo @@CONDUIT-TASK-MODES@@;",
         " dumpsys activity activities | grep -E '^Display #|^ {2,4}[*] Task[{]'"
     );
     debug_assert!(LINE.contains(snapshot::MARKER));
@@ -288,6 +305,15 @@ pub fn focus_launcher(component: &str, display: u32) -> Result<ShellCommand, She
         "-n".into(),
         component_arg(component)?,
     ]))
+}
+
+/// Opens an app as a window without the trampoline, with the intent the raises use, so Android finds
+/// the same task again. The window is as large as the display until it is resized.
+pub fn launch_window(component: &str, display: u32) -> Result<ShellCommand, ShellError> {
+    let mut c = focus_launcher(component, display)?;
+    c.push("--windowingMode");
+    c.push(DisplayWindowingMode::Freeform.value().to_string());
+    Ok(c)
 }
 
 /// Opens `package` through Conduit's trampoline on `display`, as a freeform window at `bounds`
@@ -360,11 +386,16 @@ pub fn find_desktop_style() -> ShellCommand {
 /// On this display only the picture in these colours, without clock and label. A desktop that is there
 /// redraws itself, and no window moves; one that starts later has it from the beginning. Only the shell
 /// may send it (`android.permission.DUMP`).
-pub fn style_desktop(display: u32, colors: [u32; 5]) -> Result<ShellCommand, ShellError> {
-    let colors = colors.map(|c| format!("{:06x}", c & 0xFF_FFFF)).join(",");
+///
+/// The phone remembers one look for one display, so `None` sends one for a display that does not exist:
+/// this one then has the phone's own picture, with its clock.
+pub fn style_desktop(display: u32, colors: Option<[u32; 5]>) -> Result<ShellCommand, ShellError> {
+    let own = display_arg(display)?;
+    let display = if colors.is_some() { own } else { i32::MAX.to_string() };
+    let colors = colors.unwrap_or_default().map(|c| format!("{:06x}", c & 0xFF_FFFF)).join(",");
     let words = ["cmd", "activity", "broadcast", "-a", DESKTOP_STYLE_ACTION, "-p", COMPANION_PACKAGE, "--ei", "display"];
     let mut c = ShellCommand::words(words);
-    c.push(display_arg(display)?);
+    c.push(display);
     c.push("--es");
     c.push("colors");
     c.push(colors);
@@ -539,19 +570,6 @@ pub fn screencap_main_display_exec_out() -> Vec<String> {
     vec!["exec-out".into(), "screencap".into(), "-p".into()]
 }
 
-pub fn display_power_off() -> ShellCommand {
-    ShellCommand::words(["cmd", "display", "power-off", "0"])
-}
-
-/// Android 16 replaced `power-on` with `power-reset`.
-pub fn display_power_reset() -> ShellCommand {
-    ShellCommand::words(["cmd", "display", "power-reset", "0"])
-}
-
-pub fn display_power_on_legacy() -> ShellCommand {
-    ShellCommand::words(["cmd", "display", "power-on", "0"])
-}
-
 // MARK: Settings, volume, identity
 
 pub fn get_global(setting: GlobalSetting) -> ShellCommand {
@@ -598,6 +616,16 @@ pub fn serial_number() -> ShellCommand {
 
 pub fn tcp_port() -> ShellCommand {
     ShellCommand::words(["getprop", "service.adb.tcp.port"])
+}
+
+/// The port adbd listens on by itself after a restart of the phone.
+pub fn kept_tcp_port() -> ShellCommand {
+    ShellCommand::words(["getprop", "persist.adb.tcp.port"])
+}
+
+/// The shared port, or none.
+pub fn set_kept_tcp_port(keep: bool) -> ShellCommand {
+    ShellCommand::words(["setprop", "persist.adb.tcp.port", if keep { "5555" } else { "0" }])
 }
 
 pub fn media_volume_get() -> ShellCommand {
@@ -870,6 +898,11 @@ mod tests {
             launch_with_bounds("com.a.b", 3, Some(&rect(10, 20, 300, 400))).map(|c| c.render()),
             Ok("cmd activity start-activity --display 3 -n com.conduit.companion/.DesktopLaunchActivity --es conduit.package com.a.b --ei conduit.left 10 --ei conduit.top 20 --ei conduit.right 300 --ei conduit.bottom 400".into())
         );
+        assert_eq!(
+            launch_window("com.a.b/.Main", 2).map(|c| c.render()),
+            Ok("cmd activity start-activity --display 2 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.a.b/.Main --windowingMode 5".into())
+        );
+        assert!(launch_window("evil;x", 2).is_err());
         assert!(launch_with_bounds("com.a.b", 3, Some(&rect(-1, 0, 10, 10))).is_err());
         assert!(launch_with_bounds("evil;x", 3, None).is_err());
         assert_eq!(
@@ -930,11 +963,14 @@ mod tests {
     #[test]
     fn the_desktop_takes_colours() {
         assert_eq!(
-            style_desktop(9, [0x0E2238, 1, 0xFF00_0002, 3, 4]).map(|c| c.render()),
+            style_desktop(9, Some([0x0E2238, 1, 0xFF00_0002, 3, 4])).map(|c| c.render()),
             Ok("cmd activity broadcast -a com.conduit.companion.action.DESKTOP_STYLE -p com.conduit.companion \
                 --ei display 9 --es colors 0e2238,000001,000002,000003,000004"
                 .into())
         );
+        // Back to the phone's own: a look for a display nobody has.
+        assert!(style_desktop(9, None).is_ok_and(|c| c.render().contains("--ei display 2147483647 --es colors 000000,")));
+        assert!(style_desktop(u32::MAX, None).is_err());
         assert_eq!(
             find_desktop_style().render(),
             "cmd package resolve-activity --brief -a com.conduit.companion.action.DESKTOP_STYLE -p com.conduit.companion"
@@ -956,8 +992,6 @@ mod tests {
             insert_global(GlobalSetting::EnableFreeformSupport, 1).map(|c| c.render()),
             Ok("content insert --uri content://settings/global --bind name:s:enable_freeform_support --bind value:s:1".into())
         );
-        assert_eq!(display_power_off().render(), "cmd display power-off 0");
-        assert_eq!(display_power_reset().render(), "cmd display power-reset 0");
         assert_eq!(serial_number().argv(), Some(vec!["getprop", "ro.serialno"]));
         assert!(task_snapshot().render().contains(snapshot::MARKER));
         assert_eq!(task_snapshot().argv(), None);

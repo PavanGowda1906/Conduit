@@ -1,5 +1,5 @@
-//! The small line of numbers over a running picture: pictures per second, delay, bit rate and route. Off until
-//! the user turns it on in Settings. One label, written once a second while it is on screen.
+//! The small line of numbers over a running picture, and in the head of its card: pictures per second, delay, bit
+//! rate and route. Off until the user turns it on in Settings. A label, written once a second while it is on screen.
 
 use super::Session;
 use crate::scrcpy_ui::StreamRoute;
@@ -70,6 +70,24 @@ pub fn new(ctx: &Ctx, read: impl Fn() -> Option<Reading> + 'static) -> gtk::Labe
     label.set_margin_start(12);
     label.set_margin_top(12);
     label.set_can_target(false);
+    follow(&label, ctx, read);
+    label
+}
+
+/// The same numbers as a line under a card's words (the Mac's `StreamNumbersLine`).
+pub fn on_card(ctx: &Ctx, read: impl Fn() -> Option<Reading> + 'static) -> gtk::Label {
+    let label = gtk::Label::new(None);
+    for c in ["cg-caption", "cg-numeric", "cg-accent-ink"] {
+        label.add_css_class(c);
+    }
+    label.set_xalign(0.0);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.set_tooltip_text(Some("Pictures per second, delay, bit rate and route, measured on this computer"));
+    follow(&label, ctx, read);
+    label
+}
+
+fn follow(label: &gtk::Label, ctx: &Ctx, read: impl Fn() -> Option<Reading> + 'static) {
     label.set_visible(false);
     let (ctx, read, running) = (ctx.clone(), Rc::new(read), Rc::new(Cell::new(false)));
     label.connect_parent_notify(move |label| {
@@ -96,7 +114,6 @@ pub fn new(ctx: &Ctx, read: impl Fn() -> Option<Reading> + 'static) -> gtk::Labe
             });
         });
     });
-    label
 }
 
 #[cfg(test)]

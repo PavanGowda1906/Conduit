@@ -1,0 +1,89 @@
+import AppKit
+import ConduitHelpers
+
+/// The rows of the menu bar menu that are only there when there is something to do: a call, the phone
+/// controlling this Mac, and the other phones.
+@MainActor
+final class StatusMenuExtras: NSObject {
+    private let environment: AppEnvironment
+    private let controlledItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private lazy var stopControlItem = item("Stop Remote Control", #selector(stopControl))
+    private lazy var stopRecordingItem = item("● Stop Screen Recording", #selector(stopRecording))
+    private let callItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private lazy var answerItem = item("Answer Call", #selector(answerCall))
+    private lazy var endItem = item("End Call", #selector(endCall))
+    private let phonesItem = NSMenuItem(title: "Switch Phone", action: nil, keyEquivalent: "")
+    /// What the submenu was built from: rebuilt only when that changes, also while it is open.
+    private var shownPhones: [String] = []
+
+    init(environment: AppEnvironment) {
+        self.environment = environment
+        super.init()
+        phonesItem.submenu = NSMenu(title: "Switch Phone")
+    }
+
+    /// Under the status line.
+    var liveItems: [NSMenuItem] { [controlledItem, stopControlItem, stopRecordingItem, callItem, answerItem, endItem] }
+    /// Under Connect and Connection Mode.
+    var phoneItems: [NSMenuItem] { [phonesItem] }
+
+    func refresh() {
+        let env = environment
+        let controlled = env.remotePc.controlling
+        controlledItem.title = "Controlled by \(env.phoneName ?? "your phone")"
+        controlledItem.isHidden = !controlled
+        stopControlItem.isHidden = !controlled
+        stopRecordingItem.isHidden = env.screenRecording.phase != .recording
+
+        let call = CallMenu(env.tunnel.state == .active && CallMenu.isWanted() ? env.telemetry.call : nil)
+        for (item, title) in [(callItem, call.title), (answerItem, call.answer), (endItem, call.end)] {
+            item.title = title ?? ""
+            item.isHidden = title == nil
+        }
+        refreshPhones()
+    }
+
+    private func refreshPhones() {
+        let phones = environment.phones.phones
+        phonesItem.isHidden = phones.count < 2
+        phonesItem.isEnabled = !environment.pairing.isBusy
+        let shown = phones.map { "\($0.peerId)|\($0.isInUse)|\(PhoneSwitching.menuTitle($0))" }
+        guard shown != shownPhones, let menu = phonesItem.submenu else { return }
+        shownPhones = shown
+        menu.removeAllItems()
+        for phone in phones {
+            let row = item(phone.isInUse ? phone.name : PhoneSwitching.menuTitle(phone), #selector(usePhone(_:)))
+            row.representedObject = phone.peerId
+            row.state = phone.isInUse ? .on : .off
+            menu.addItem(row)
+        }
+    }
+
+    private func item(_ title: String, _ action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func stopControl() { environment.remotePc.stopHere() }
+    @objc private func stopRecording() { environment.screenRecording.stop() }
+    @objc private func answerCall() { environment.telemetry.answerCall() }
+    @objc private func endCall() { environment.telemetry.endCall() }
+    @objc private func usePhone(_ sender: NSMenuItem) {
+        guard let peerId = sender.representedObject as? String else { return }
+        environment.phones.use(peerId)
+    }
+}
+
+extension CallMenu {
+    init(_ call: CallInfo?) {
+        let phase: Phase
+        switch call?.phase {
+        case .ringing?: phase = .ringing
+        case .offHook?: phase = .talking
+        case .idle?, nil: phase = .idle
+        }
+        self.init(phase: phase, isIncoming: call?.isIncoming ?? false, canControl: call?.canControl ?? false,
+                  isShared: call.map { $0.supported && $0.permissionGranted && $0.enabled } ?? false)
+    }
+}

@@ -17,6 +17,18 @@ final class PhoneMediaModel: ObservableObject {
     var isPlaying: Bool { media?.isPlaying == true }
 }
 
+extension MediaInfo {
+    /// There is something to show: a stopped session arrives as an empty record, not as nothing.
+    var isPresent: Bool { available && !title.isEmpty }
+}
+
+/// Whether there is something to show in Now Playing. Home's layout depends only on this, so a new
+/// track never re-renders the dashboard.
+@MainActor
+final class PhoneMediaPresence: ObservableObject {
+    @Published fileprivate(set) var hasMedia = false
+}
+
 /// Main-actor view of live phone telemetry (battery, Now Playing, calls, ring), fed by the Rust
 /// telemetry stream. Media metadata is held in memory only: never logged, never persisted.
 @MainActor
@@ -26,6 +38,9 @@ final class TelemetryStore {
     /// appearing or going away do.
     let batteryModel = PhoneBatteryModel()
     let mediaModel = PhoneMediaModel()
+    let mediaPresence = PhoneMediaPresence()
+    /// The playing app's own controls; the media card observes it.
+    let player = PhonePlayer()
     var battery: BatteryInfo? { batteryModel.battery }
     var media: MediaInfo? { mediaModel.media }
     private(set) var call: CallInfo?
@@ -42,10 +57,13 @@ final class TelemetryStore {
     /// Track whose artwork was last requested, so a track without art is asked for only once.
     private var artworkRequestedFor: String?
     private var artworkTask: Task<Void, Never>?
+    private var errorExpiry: Task<Void, Never>?
 
     func attach(_ client: ConduitClient) {
         subscription?.cancel()
         self.client = client
+        player.attach(client)
+        player.onResult = { [weak self] error in self?.setError(error.map(Self.message(for:))) }
         // R-03: an ordered stream drained by one main-actor task.
         subscription = FfiSubscription(
             FfiStream<TelemetryUpdate>(),
@@ -61,6 +79,7 @@ final class TelemetryStore {
         artworkTask?.cancel()
         artworkTask = nil
         client = nil
+        player.attach(nil)
         // The feed's final `.offline` push may never arrive now: apply it here.
         handle(.offline)
     }
@@ -81,6 +100,9 @@ final class TelemetryStore {
         case .media(let m):
             kind = .media
             setMedia(m)
+        case .player(let p):
+            kind = .player
+            player.receive(p)
         case .call(let c):
             kind = .call
             call = c
@@ -94,6 +116,7 @@ final class TelemetryStore {
             kind = .offline
             setBattery(nil)
             setMedia(nil)
+            player.reset()
             artworkRequestedFor = nil
             artworkTask?.cancel()
             artworkTask = nil
@@ -144,6 +167,8 @@ final class TelemetryStore {
     private func publishMedia(_ m: MediaInfo?) {
         guard mediaModel.media != m else { return }
         mediaModel.media = m
+        let present = m?.isPresent == true
+        if mediaPresence.hasMedia != present { mediaPresence.hasMedia = present }
         onMediaChange?()
     }
 
@@ -155,6 +180,7 @@ final class TelemetryStore {
         if next.artworkJpeg == nil, let prev = media, Self.trackKey(prev) == Self.trackKey(next) {
             next.artworkJpeg = prev.artworkJpeg
         }
+        if let prev = media, Self.trackKey(prev) != Self.trackKey(next) { player.trackChanged() }
         publishMedia(next)
         guard next.available, next.artworkJpeg == nil else { return }
         let key = Self.trackKey(next)
@@ -169,7 +195,8 @@ final class TelemetryStore {
         artworkTask = Task { [weak self] in
             // Let a burst of pushes for one track change settle before asking.
             try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled else { return }
+            // A companion with player controls sends the picture by itself, and a sharper one.
+            guard !Task.isCancelled, self?.player.isSupported == false else { return }
             guard let info = try? await client.getTelemetry(includeArtwork: true) else { return }
             let m = info.media
             guard let self, !Task.isCancelled, Self.trackKey(m) == key else { return }
@@ -207,18 +234,23 @@ final class TelemetryStore {
 
     func prev() { send { try await $0.mediaControl(action: .prev) } }
 
-    func answerCall() { send { try await $0.callControl(action: .answer) } }
+    /// `done` gets why it did not work, or nil.
+    func answerCall(done: ((String?) -> Void)? = nil) { controlCall(.answer, done) }
 
-    func endCall() { send { try await $0.callControl(action: .end) } }
+    func endCall(done: ((String?) -> Void)? = nil) { controlCall(.end, done) }
+
+    private func controlCall(_ action: CallAction, _ done: ((String?) -> Void)?) {
+        send({ try await $0.callControl(action: action) }, refused: "Call control is off in Conduit on the phone", done: done)
+    }
 
     func refreshWithArtwork() {
         guard let client else { return }
         Task { [weak self] in
             do {
-                let info = try await client.getTelemetry(includeArtwork: true)
+                let info = try await client.getTelemetry(includeArtwork: self?.player.isSupported == false)
                 guard let self else { return }
                 self.setBattery(info.battery)
-                self.publishMedia(info.media)
+                self.setMedia(info.media)
                 self.call = info.call
                 self.isRinging = info.isRingingPhone
                 self.lastError = nil
@@ -236,19 +268,35 @@ final class TelemetryStore {
         }
     }
 
-    private func send(_ op: @escaping @Sendable (ConduitClient) async throws -> Void) {
-        guard let client else { return }
+    private func send(_ op: @escaping @Sendable (ConduitClient) async throws -> Void, refused: String? = nil,
+                      done: ((String?) -> Void)? = nil) {
+        guard let client else {
+            done?("Phone not connected")
+            return
+        }
         Task { [weak self] in
             do {
                 try await op(client)
                 self?.setError(nil)
+                done?(nil)
             } catch {
-                self?.setError(Self.message(for: error))
+                var message = Self.message(for: error)
+                if let refused, case .Remote(status: 403)? = error as? ConduitError { message = refused }
+                self?.setError(message)
+                done?(message)
             }
         }
     }
 
+    /// Each is about one click, so it goes by itself after a while.
     private func setError(_ message: String?) {
+        errorExpiry?.cancel()
+        errorExpiry = message == nil ? nil : Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if !Task.isCancelled { self?.setError(nil) }
+        }
+        // A volume drag succeeds many times a second.
+        guard lastError != message else { return }
         lastError = message
         onChange?()
     }
@@ -260,7 +308,9 @@ final class TelemetryStore {
         case .Timeout: return "Phone did not answer"
         case .Remote(let status):
             switch status {
+            case 403: return "This phone needs USB or Wireless scrcpy for the volume"
             case 404: return "No active media on the phone"
+            case 409: return "The phone cannot do that right now"
             case 503: return "Notification access is off on the phone"
             default: return "Phone error \(status)"
             }

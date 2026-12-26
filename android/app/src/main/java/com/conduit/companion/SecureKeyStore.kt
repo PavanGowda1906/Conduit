@@ -127,8 +127,8 @@ class SecureKeyStore(
     private val encFile = File(dir, ENCRYPTED_FILE_NAME)
     private val legacyFile = File(dir, LEGACY_FILE_NAME)
 
-    /** A pairing is stored. Looks at the file only: no Keystore work, and no proof it still decrypts. */
-    fun exists(): Boolean = encFile.isFile || legacyFile.isFile
+    /** A pairing is on disk (no Keystore decrypt; safe for boot-time checks). */
+    fun hasStoredCredentials(): Boolean = synchronized(lock) { encFile.isFile || legacyFile.isFile }
 
     fun load(): StoredCredentials? = synchronized(lock) {
         if (encFile.isFile) {
@@ -143,6 +143,10 @@ class SecureKeyStore(
             } catch (_: GeneralSecurityException) {
                 null
             } catch (_: IOException) {
+                null
+            } catch (_: RuntimeException) {
+                // Keystore failures can also surface unchecked (ProviderException, a busy
+                // keystore2): report "unreadable" so the listener retries instead of dying.
                 null
             }
             if (creds != null) {

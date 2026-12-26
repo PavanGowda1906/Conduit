@@ -53,7 +53,8 @@ use conduit_scrcpy::phone_tiler::{PhoneTiler, TileCommand, TileStep};
 use conduit_scrcpy::quick::{LinkContext, QuickMessage};
 use conduit_scrcpy::shell::NavigationKey;
 use conduit_scrcpy::system::SystemToggle;
-use conduit_scrcpy::tasks::{pc_mode_tasks, PhoneTask};
+use conduit_scrcpy::tasks::pc_mode_tasks::{self, OldPhone, OldPhoneNews};
+use conduit_scrcpy::tasks::PhoneTask;
 use conduit_scrcpy::tile::{TileLayout, TileSnap};
 use gtk::glib;
 use adw::prelude::*;
@@ -70,7 +71,7 @@ pub mod tiling;
 pub mod display;
 #[path = "desktop_model.rs"]
 pub mod desktop_model;
-use crate::pcmode::{AppsState, Controller, Panel};
+use crate::pcmode::{AppsState, Controller, Panel, Unread};
 use desktop_model::{DesktopIcon, DesktopPrefs, Wallpaper};
 
 /// H.264: every encoder and decoder takes it, and where it is decoded in software (scrcpy) it
@@ -90,6 +91,9 @@ const QUIT_LIMIT: Duration = Duration::from_secs(10);
 const ACTION_LIMIT: Duration = Duration::from_secs(2);
 /// Most apps opened again after a lost connection.
 const REOPEN: usize = 6;
+const CAME_FULL_SCREEN: &str =
+    "This app was already open on the phone, so it fills the screen. Close it and open it again to get a window.";
+const FULL_SCREEN_ONLY: &str = "This phone opens apps full screen in PC Mode. Apps as windows are sure to work from Android 13.";
 
 /// Stream options for a plan; the bit rate follows its pixels and the route.
 pub fn desktop_options(plan: &DesktopDisplayPlan, s: &PcModeSettings, route: route::Route) -> DesktopOptions {
@@ -244,6 +248,10 @@ pub struct PcMode {
     session_gen: Cell<u64>,
     queue: RefCell<Option<Rc<ActionQueue>>>,
     slides: [SlideState; 2],
+    /// Switches whose change is on its way, and what to set after it.
+    switching: RefCell<HashMap<SystemToggle, Option<bool>>>,
+    /// The notifications seen in PC Mode; it outlives the window.
+    unread: RefCell<Unread>,
     cadence: Cell<PollCadence>,
     /// Ends the wait before the next read of the window list.
     wake: RefCell<Option<async_channel::Sender<()>>>,
@@ -254,6 +262,8 @@ pub struct PcMode {
     desktop_ready: Cell<bool>,
     /// The desktop of a new display is being set up: until then the phone may show anything there.
     preparing: Cell<bool>,
+    /// Set when the display can't be told to open windows (before Android 13).
+    old_phone: RefCell<Option<OldPhone>>,
     /// The app on the phone draws the desktop in the user's colours.
     styled: Cell<bool>,
     /// What else is on the display (see [`pc_mode_tasks::others`]).
@@ -348,6 +358,8 @@ impl PcMode {
             session_gen: Cell::new(0),
             queue: RefCell::new(None),
             slides: Default::default(),
+            switching: RefCell::default(),
+            unread: RefCell::default(),
             cadence: Cell::new(PollCadence::new(false)),
             wake: RefCell::new(None),
             emptied: Cell::new(false),
@@ -355,6 +367,7 @@ impl PcMode {
             action_error_shown: Cell::new(false),
             desktop_ready: Cell::new(false),
             preparing: Cell::new(false),
+            old_phone: RefCell::default(),
             styled: Cell::new(false),
             others: RefCell::default(),
             desktop_watch: Cell::new(DesktopWatch::default()),
@@ -381,6 +394,7 @@ impl PcMode {
             starting: Cell::new(None),
             start_count: Cell::new(0),
         });
+        p.phone_tiler.borrow_mut().set_auto_tile(p.prefs.borrow().auto_tile);
         p.start_tiler();
         p
     }
@@ -591,16 +605,13 @@ impl PcMode {
         self.apps_state.set(AppsState::Loading);
         let me = self.me.clone();
         self.ctx.hub.call(
-            |c| async move { c.list_apps(false).await },
+            // The phone's own apps too: Settings, Files, Camera, Clock.
+            |c| async move { c.list_apps(true).await },
             move |r| {
                 let Some(p) = me.upgrade().filter(|p| p.apps_from.get() == generation) else { return };
                 let loaded = r.is_ok();
-                if let Ok(mut list) = r {
-                    list.retain(|a| conduit_scrcpy::names::is_valid_package(&a.package));
-                    list.sort_by_key(|a| a.label.to_lowercase());
-                    *p.apps.borrow_mut() = list;
-                    p.apps_gen.set(p.apps_gen.get() + 1);
-                    p.load_icons();
+                if let Ok(list) = r {
+                    p.took_apps(list);
                 } else {
                     log::info!("PC Mode: the app list did not load");
                 }
@@ -612,6 +623,14 @@ impl PcMode {
                 }
             },
         );
+    }
+
+    fn took_apps(&self, mut list: Vec<AppInfo>) {
+        list.retain(|a| conduit_scrcpy::names::is_valid_package(&a.package));
+        list.sort_by_key(|a| a.label.to_lowercase());
+        *self.apps.borrow_mut() = list;
+        self.apps_gen.set(self.apps_gen.get() + 1);
+        self.load_icons();
     }
 
     /// Launcher icons: the Apps section's disk cache first (read only), then the phone for the
@@ -718,7 +737,15 @@ impl PcMode {
 
     /// The plan for the current settings: on the chosen monitor, or in PC Mode's window as it is.
     pub fn preview_plan(&self) -> Option<DesktopDisplayPlan> {
-        let s = self.settings.borrow().clone();
+        self.plan_with(self.settings())
+    }
+
+    /// The plan "Match Screen" gives with the other settings as they are.
+    pub fn match_plan(&self) -> Option<DesktopDisplayPlan> {
+        self.plan_with(PcModeSettings { resolution: Resolution::MatchScreen, ..self.settings() })
+    }
+
+    fn plan_with(&self, s: PcModeSettings) -> Option<DesktopDisplayPlan> {
         let screen = self.screen()?;
         let plan = planner::plan(s.resolution, s.density, s.style, &screen, planner::ENCODER_LIMIT)?;
         if self.fallback.borrow().is_some() || s.resolution != Resolution::MatchScreen {
@@ -742,6 +769,11 @@ impl PcMode {
     pub fn match_screen(&self) {
         let s = PcModeSettings { resolution: Resolution::MatchScreen, ..self.settings() };
         self.set_settings(s);
+    }
+
+    /// For the line of numbers on the card. Nothing for a desktop in a scrcpy window.
+    pub fn reading(&self) -> Option<crate::embed::meter::Reading> {
+        self.window.borrow().as_ref().and_then(|c| c.reading())
     }
 
     pub fn plan(&self) -> Option<DesktopDisplayPlan> {
@@ -835,10 +867,8 @@ impl PcMode {
         if let Some(why) = self.no_viewer.borrow().clone() {
             return Viewer::Scrcpy(why);
         }
-        let Some(program) = self.ctx.scrcpy_program() else {
-            return Viewer::Nothing("scrcpy is not installed.".into());
-        };
-        let found = self.ctx.hub.run(async move { conduit_mirror::ServerInstall::discover(&program).await }).await;
+        let program = self.ctx.scrcpy_program();
+        let found = self.ctx.hub.run(async move { conduit_mirror::ServerInstall::find(program.as_deref()).await }).await;
         match found {
             Some(Ok(_)) => Viewer::Window,
             Some(Err(e)) if e.should_use_external_window() => Viewer::Scrcpy(crate::embed::sentence(&e.to_string())),
@@ -1021,6 +1051,11 @@ impl PcMode {
         self.external.display_ready(info);
     }
 
+    /// The scrcpy window's process, also when it started again by itself.
+    pub fn window_opened(&self, pid: u32) {
+        self.external.opened(pid);
+    }
+
     /// The scrcpy process is gone.
     pub fn session_exited(&self, requested: bool) {
         self.external.exited(requested);
@@ -1083,9 +1118,7 @@ impl PcMode {
                     p.desktop_ready.set(true);
                     p.styled.set(styled);
                     p.phone_tiler.borrow_mut().set_freeform(freeform);
-                    if !freeform {
-                        *p.last_error.borrow_mut() = Some("This phone's Android version can't show apps as windows on the PC Mode display, so they open full screen. Free-form windows need Android 13 or later.".into());
-                    }
+                    *p.old_phone.borrow_mut() = (!freeform).then(OldPhone::default);
                     // The one that was on top last, so it is on top again.
                     let reopen = p.reopen.take();
                     for package in reopen.iter().rev() {
@@ -1403,6 +1436,7 @@ impl PcMode {
         let moved = *self.others.borrow() != others;
         *self.others.borrow_mut() = others;
         let changed = *self.windows.borrow() != next || moved;
+        self.follow_old_phone(&all, display);
         let step = self.phone_tiler.borrow_mut().observe(&next, started, Instant::now());
         if changed {
             *self.windows.borrow_mut() = next;
@@ -1426,6 +1460,24 @@ impl PcMode {
             PollResult::Changed
         } else {
             PollResult::Same
+        }
+    }
+
+    /// On a phone that can't switch a whole display to windows, its apps show whether they are some.
+    fn follow_old_phone(&self, all: &[PhoneTask], display: u32) {
+        let news = self.old_phone.borrow_mut().as_mut().map(|p| p.polled(all, display)).unwrap_or_default();
+        for n in news {
+            match n {
+                OldPhoneNews::Windows => {
+                    self.phone_tiler.borrow_mut().set_freeform(true);
+                    let mut error = self.last_error.borrow_mut();
+                    if error.as_deref() == Some(FULL_SCREEN_ONLY) {
+                        *error = None;
+                    }
+                }
+                OldPhoneNews::FullScreenOnly => *self.last_error.borrow_mut() = Some(FULL_SCREEN_ONLY.into()),
+                OldPhoneNews::CameFullScreen => self.notify(CAME_FULL_SCREEN),
+            }
         }
     }
 
@@ -1540,6 +1592,39 @@ impl PcMode {
         });
     }
 
+    /// Opens the app of a notification, or says that it has no window of its own, like the phone's
+    /// download service. An app that is newer than the list is asked for first.
+    pub fn open_from_notification(&self, package: String, app: String) {
+        if self.apps.borrow().iter().any(|a| a.package == package) {
+            return self.open_if_it_can(&package, &app, Some(true));
+        }
+        let (me, generation) = (self.me.clone(), self.ctx.hub.generation());
+        self.ctx.hub.call(
+            |c| async move { c.list_apps(true).await },
+            move |r| {
+                let Some(p) = me.upgrade().filter(|p| p.ctx.hub.generation() == generation) else { return };
+                let listed = r.ok().map(|list| {
+                    let found = list.iter().any(|a| a.package == package);
+                    if found && p.apps_from.get() == generation {
+                        p.took_apps(list);
+                        p.emit();
+                    }
+                    found
+                });
+                p.open_if_it_can(&package, &app, listed);
+            },
+        );
+    }
+
+    fn open_if_it_can(&self, package: &str, app: &str, listed: Option<bool>) {
+        let has_window = self.windows.borrow().iter().any(|w| w.package() == package);
+        if desktop_model::can_open(package, listed, has_window) {
+            self.launch_app(package);
+        } else {
+            self.notify(&format!("{app} has no window to open"));
+        }
+    }
+
     /// Opens an app at its place in the layout (or where its last window was). An app with a
     /// window gets that window brought forward: launching it again would move it.
     pub fn launch_app(&self, package: &str) {
@@ -1555,6 +1640,9 @@ impl PcMode {
     }
 
     fn open_app(&self, package: &str) {
+        if let Some(p) = self.old_phone.borrow_mut().as_mut() {
+            p.opening(package);
+        }
         let bounds = self.phone_tiler.borrow().launch_bounds(package);
         let pkg = package.to_owned();
         self.perform(Some(ActionSlot::Launch(package.to_owned())), "Could not open the app", move |c, d| async move {
@@ -1638,6 +1726,24 @@ impl PcMode {
         }
     }
 
+    /// What PC Mode's own window does itself, for the shortcut called `name`.
+    pub fn run_in_window(&self, combo: crate::pcmode::Combo, name: &str) {
+        let window = self.window.borrow().clone().filter(|_| self.embedded.get());
+        match window {
+            Some(c) => c.run(combo),
+            None => self.notify(&format!("{name} works in Conduit's own PC Mode window, not over scrcpy's")),
+        }
+    }
+
+    /// Opens or closes a panel of PC Mode's own window, for the shortcut called `name`.
+    pub fn toggle_panel(&self, p: Panel, name: &str) {
+        let window = self.window.borrow().clone().filter(|_| self.embedded.get());
+        match window {
+            Some(c) => c.toggle_panel(p),
+            None => self.notify(&format!("{name} opens in Conduit's own PC Mode window, not over scrcpy's")),
+        }
+    }
+
     // ---- Quick Settings ---------------------------------------------------------------------
 
     fn quick_target(&self) -> Option<(Arc<conduit_scrcpy::quick::PhoneQuickActions>, Serial)> {
@@ -1691,8 +1797,17 @@ impl PcMode {
     /// The phone's own screen off (journaled first) while PC Mode keeps streaming, or back on.
     pub fn toggle_screen_off(&self) {
         let Some((q, serial)) = self.quick_target() else { return };
+        // A mirror that runs too may have darkened the panel; no display power command lights that.
+        if q.is_screen_off() && !q.is_powered_off() && crate::mirror::light_if_dark() {
+            return;
+        }
         let me = self.me.clone();
+        let lights = q.is_screen_off();
         self.ctx.hub.spawn(async move { q.toggle_screen_off(&serial, false).await }, move |r| {
+            // Both may have been dark: the panel can only be lit once it has power.
+            if lights && r.is_ok() {
+                crate::mirror::light_if_dark();
+            }
             if let Some(p) = me.upgrade() {
                 p.show(r.map_err(|e| format!("Could not change the phone screen: {}", error_text(&e))));
                 p.emit();
@@ -1715,8 +1830,9 @@ impl PcMode {
                 }
                 // Through the clipboard sync so its echo guard records the write and Auto-Sync
                 // does not send the screenshot straight back to the phone.
-                crate::features::start(&ctx).clipboard.copy_image("image/png", png);
-                notify_weak(&me, "Screenshot copied");
+                crate::features::start(&ctx).clipboard.copy_image_then("image/png", png, move |there| {
+                    notify_weak(&me, if there { "Screenshot copied" } else { crate::shortcuts::handlers::NOT_COPIED });
+                });
             }
             Ok(None) => {}
             Err(e) => notify_weak(&me, &format!("Could not capture the PC Mode screen: {}", error_text(&e))),
@@ -1724,13 +1840,22 @@ impl PcMode {
     }
 
     pub fn cycle_ringer(&self) {
-        let Some((q, serial)) = self.quick_target() else { return };
+        let Some((q, serial)) = self.quick_target() else { return self.asked_failed(None) };
         let me = self.me.clone();
         self.ctx.hub.spawn(async move { within(ANSWER, q.cycle_ringer(&serial)).await }, move |r| {
-            if let Some(p) = me.upgrade() {
-                p.show(r.map_err(|e| format!("Could not change the ringer: {}", error_text(&e))));
+            let Some(p) = me.upgrade() else { return };
+            if r.is_err() {
+                p.asked_failed(None);
             }
+            p.show(r.map_err(|e| format!("The ringer did not change: {}", error_text(&e))));
         });
+    }
+
+    /// PC Mode's window shows a switch (`None`: the ringer) as asked for; the change did not happen.
+    fn asked_failed(&self, what: Option<SystemToggle>) {
+        if let Some(c) = self.window.borrow().as_ref() {
+            c.asked_failed(what);
+        }
     }
 
     /// How this computer reaches the phone, for the Wi-Fi / airplane rule.
@@ -1740,10 +1865,8 @@ impl PcMode {
                 conduit_ffi::ActiveRoute::Wifi { host, .. } => Some(host.clone()),
                 _ => None,
             };
-            let mut hosts = d.lan_hosts.clone();
-            if let Some(lan) = &d.phone_lan {
-                hosts.extend(lan.hosts.iter().cloned());
-            }
+            // Not the dial list: that always has the gateway in it.
+            let hosts = d.phone_lan.as_ref().map(|l| l.hosts.clone()).unwrap_or_default();
             (route, hosts, d.paired_summary().and_then(|p| p.last_lan_host.clone()))
         });
         let gateway = conduit_platform::lan::default_gateway().map(|g| g.to_string());
@@ -1758,33 +1881,19 @@ impl PcMode {
         }
     }
 
-    /// Flips a phone toggle. Turning Wi-Fi or airplane mode in the direction that cuts the link
+    /// Sets a phone switch. Turning Wi-Fi or airplane mode in the direction that cuts the link
     /// asks first over a Wi-Fi link and is refused on the phone's own hotspot.
-    pub fn toggle_system(&self, toggle: SystemToggle) {
-        let Some((q, serial)) = self.quick_target() else { return };
-        let me = self.me.clone();
-        let s2 = serial.clone();
-        self.ctx.hub.spawn(async move { within(ANSWER, q.system_state(&s2)).await }, move |r| {
-            let Some(p) = me.upgrade() else { return };
-            let state = match r {
-                Ok(s) => s,
-                Err(e) => return p.notify(&format!("Could not read the phone's settings: {}", error_text(&e))),
-            };
-            let Some(current) = state.get(toggle) else {
-                return p.notify(&format!("The phone did not report {}", toggle.title()));
-            };
-            let on = !current;
-            let link = p.link_context(&serial);
-            match link_decision(toggle, on, link) {
-                LinkDecision::Apply => p.apply_toggle(toggle, on, serial),
-                LinkDecision::Refuse => p.notify(&format!(
-                    "{} stays {}: this computer is on the phone's Mobile Hotspot, and the change would cut it off.",
-                    toggle.title(),
-                    if on { "off" } else { "on" }
-                )),
-                LinkDecision::Confirm => p.confirm_toggle(toggle, on, serial),
-            }
-        });
+    pub fn set_toggle(&self, toggle: SystemToggle, on: bool) {
+        let Some(serial) = self.session_serial() else { return };
+        match link_decision(toggle, on, self.link_context(&serial)) {
+            LinkDecision::Apply => self.apply_toggle(toggle, on, serial),
+            LinkDecision::Refuse => self.notify(&format!(
+                "{} stays {}: this computer is on the phone's Mobile Hotspot, and the change would cut it off.",
+                toggle.title(),
+                if on { "off" } else { "on" }
+            )),
+            LinkDecision::Confirm => self.confirm_toggle(toggle, on, serial),
+        }
     }
 
     fn confirm_toggle(&self, toggle: SystemToggle, on: bool, serial: Serial) {
@@ -1818,30 +1927,49 @@ impl PcMode {
         dialog.present(parent.as_ref());
     }
 
+    /// One change of a switch is on its way at a time; of those asked for meanwhile only the last counts.
     fn apply_toggle(&self, toggle: SystemToggle, on: bool, serial: Serial) {
         let Some(adb) = self.ctx.adb() else { return };
+        if let Some(c) = self.window.borrow().as_ref() {
+            c.asked(toggle, on);
+        }
+        if let Some(next) = self.switching.borrow_mut().get_mut(&toggle) {
+            *next = Some(on);
+            return;
+        }
+        self.switching.borrow_mut().insert(toggle, None);
         let me = self.me.clone();
+        let s2 = serial.clone();
         self.ctx.hub.spawn(
             async move {
                 // Bluetooth and airplane mode answer only once the radios have switched.
                 conduit_scrcpy::phone::run(
                     &adb,
-                    &serial,
+                    &s2,
                     &conduit_scrcpy::shell::system_set(toggle, on),
                     Duration::from_secs(10),
                     conduit_scrcpy::phone::RefusalCheck::On,
                 )
                 .await
             },
-            move |r| match r {
-                Ok(_) => {
-                    notify_weak(&me, &format!("{} {}", toggle.title(), if on { "on" } else { "off" }));
-                    if let Some(p) = me.upgrade() {
+            move |r| {
+                let Some(p) = me.upgrade() else { return };
+                let next = p.switching.borrow_mut().remove(&toggle).flatten().filter(|n| *n != on);
+                match r {
+                    Ok(_) => match next {
+                        Some(on) => p.apply_toggle(toggle, on, serial),
+                        None => {
+                            p.notify(&format!("{} {}", toggle.title(), if on { "on" } else { "off" }));
+                            p.quick_changed();
+                            p.emit();
+                        }
+                    },
+                    Err(e) => {
+                        p.asked_failed(Some(toggle));
+                        p.notify(&format!("{} did not change: {}", toggle.title(), error_text(&e)));
                         p.quick_changed();
-                        p.emit();
                     }
                 }
-                Err(e) => notify_weak(&me, &format!("Could not change {}: {}", toggle.title(), error_text(&e))),
             },
         );
     }
@@ -1917,6 +2045,12 @@ impl PcMode {
         self.update_prefs(|p| p.capture_keys = on);
     }
 
+    /// With it off, windows keep their places until a layout is chosen again.
+    pub fn set_auto_tile(&self, on: bool) {
+        self.phone_tiler.borrow_mut().set_auto_tile(on);
+        self.update_prefs(|p| p.auto_tile = on);
+    }
+
     pub fn set_hint_seen(&self) {
         self.update_prefs(|p| p.hint_seen = true);
     }
@@ -1971,6 +2105,34 @@ impl PcMode {
         }
     }
 
+    /// How many of the alerts shown in PC Mode are new, for its bell.
+    pub fn unread(&self) -> &RefCell<Unread> {
+        &self.unread
+    }
+
+    /// Reads the phone's switches alone; `None` when it did not answer.
+    pub fn system_state(&self, done: impl FnOnce(Option<conduit_scrcpy::system::SystemState>) + 'static) {
+        let Some((q, serial)) = self.quick_target() else { return done(None) };
+        self.ctx.hub.spawn(async move { within(ANSWER, q.system_state(&serial)).await.ok() }, done);
+    }
+
+    /// Reads one level of the phone; `None` when it did not tell it.
+    pub fn read_level(&self, volume: bool, done: impl FnOnce(QuickState) + 'static) {
+        let Some((q, serial)) = self.quick_target() else { return done(QuickState::default()) };
+        self.ctx.hub.spawn(
+            async move {
+                let mut s = QuickState::default();
+                if volume {
+                    s.volume = within(ANSWER, q.media_volume(&serial)).await.ok().flatten();
+                } else {
+                    s.brightness = within(ANSWER, q.brightness(&serial)).await.ok().flatten();
+                }
+                s
+            },
+            done,
+        );
+    }
+
     /// Reads the phone's toggles, media volume and brightness, then calls `done` on the main
     /// loop (each part `None` when it could not be read).
     pub fn quick_state(&self, done: impl FnOnce(QuickState) + 'static) {
@@ -2006,7 +2168,7 @@ impl PcMode {
         self.slide(Slide::Volume, level, 0);
     }
 
-    /// Phone screen brightness at `level` of `max` (the slider; adaptive brightness goes off).
+    /// Phone screen brightness at `level` of `max` (the slider; adaptive brightness goes off until the end).
     pub fn set_brightness(&self, level: u32, max: u32) {
         self.slide(Slide::Brightness, level, max);
     }
@@ -2022,19 +2184,24 @@ impl PcMode {
         let me = self.me.clone();
         self.ctx.hub.spawn(
             async move {
-                let volume = i32::try_from(level).unwrap_or(0);
                 match what {
-                    Slide::Volume => within(ANSWER, q.set_media_volume(&serial, volume)).await.map(|_| ()),
-                    Slide::Brightness => within(ANSWER, q.set_brightness(&serial, level, max)).await,
+                    Slide::Volume => within(ANSWER, q.set_media_volume(&serial, level)).await,
+                    Slide::Brightness => within(ANSWER, q.set_brightness(&serial, level, max)).await.map(|()| None),
                 }
             },
             move |r| {
                 let Some(p) = me.upgrade() else { return };
                 let (_, next) = p.slides[what as usize].replace((false, None));
                 match r {
-                    Ok(()) => {
+                    Ok(took) => {
                         if let Some((level, max)) = next {
-                            p.slide(what, level, max);
+                            return p.slide(what, level, max);
+                        }
+                        let window = p.window.borrow().clone();
+                        match (window, what, took) {
+                            (Some(c), Slide::Volume, Some(v)) => c.volume_is(v),
+                            (Some(c), Slide::Brightness, _) => c.brightness_is(level),
+                            _ => {}
                         }
                     }
                     Err(e) => {
@@ -2043,7 +2210,12 @@ impl PcMode {
                             // Moved on meanwhile: the last position still counts.
                             Some((level, max)) => p.slide(what, level, max),
                             // The slider shows what was asked; the phone knows better.
-                            None => p.quick_changed(),
+                            None => {
+                                let window = p.window.borrow().clone();
+                                if let Some(c) = window {
+                                    c.level_failed(matches!(what, Slide::Volume));
+                                }
+                            }
                         }
                     }
                 }
@@ -2138,11 +2310,13 @@ impl SessionHost for Host {
 }
 
 /// Puts the phone's settings back over the route the session began on; when that is gone, over the one
-/// it moved to (the journal belongs to the phone, not to the route).
+/// it moved to (the journal belongs to the phone, not to the route). The phone is woken first.
 pub async fn restore_over(guard: &FreeformSettingsGuard, first: &Serial, now: Option<&Serial>) -> SettingsRestoreOutcome {
+    guard.wake(first).await;
     let outcome = guard.restore(first).await;
     match now {
         Some(s) if outcome == SettingsRestoreOutcome::Unreachable && s != first => {
+            guard.wake(s).await;
             guard.recover(s).await.unwrap_or(outcome)
         }
         _ => outcome,

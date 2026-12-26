@@ -1,0 +1,22 @@
+Stack id=252 bounds=[0,0][1146,1080] displayId=6 userId=0
+  taskId=252: com.android.deskclock/com.android.deskclock.DeskClock bounds=[0,0][1146,1080] userId=0 visible=true topActivity=ComponentInfo{com.android.deskclock/com.android.deskclock.DeskClock}
+Stack id=251 bounds=[1155,0][1920,1080] displayId=6 userId=0
+  taskId=251: com.android.settings/com.android.settings.Settings bounds=[1155,0][1920,1080] userId=0 visible=true topActivity=ComponentInfo{com.android.settings/com.android.settings.Settings}
+Stack id=248 bounds=[0,0][1920,1080] displayId=6 userId=0
+  taskId=249: com.conduit.companion/com.conduit.companion.DesktopActivity bounds=[0,0][1920,1080] userId=0 visible=true topActivity=ComponentInfo{com.conduit.companion/com.conduit.companion.DesktopActivity}
+Stack id=1 bounds=[0,0][720,1480] displayId=0 userId=0
+  taskId=203: com.android.launcher3/com.arrow.launcher.CustomLauncher bounds=[0,0][720,1480] userId=0 visible=true topActivity=ComponentInfo{com.android.launcher3/com.arrow.launcher.CustomLauncher}
+Stack id=238 bounds=[0,0][720,1480] displayId=0 userId=0
+  taskId=238: com.conduit.companion/com.conduit.companion.MainActivity bounds=[0,0][720,1480] userId=0 visible=false topActivity=ComponentInfo{com.conduit.companion/com.conduit.companion.MainActivity}
+Stack id=3 bounds=[0,0][720,738] displayId=0 userId=0
+  taskId=3: unknown bounds=[0,0][720,738] userId=0 visible=false
+Stack id=4 bounds=[0,758][720,1480] displayId=0 userId=0
+  taskId=4: unknown bounds=[0,758][720,1480] userId=0 visible=false
+@@CONDUIT-TASK-MODES@@
+Display #0 (activities from top to bottom):
+    * Task{b0b9ea8 #203 visible=true type=home mode=fullscreen translucent=false I=com.android.launcher3/com.arrow.launcher.CustomLauncher U=0 StackId=1 sz=1}
+    * Task{c11edf3 #238 visible=false type=standard mode=fullscreen translucent=true A=10193:com.conduit.companion U=0 StackId=238 sz=1}
+Display #6 (activities from top to bottom):
+    * Task{a7ed394 #252 visible=true type=standard mode=freeform translucent=false A=10149:com.android.deskclock U=0 StackId=252 sz=1}
+    * Task{d6eaf77 #251 visible=true type=standard mode=freeform translucent=false A=1000:com.android.settings.root U=0 StackId=251 sz=1}
+    * Task{82826c8 #249 visible=true type=home mode=fullscreen translucent=false A=10193:com.conduit.companion.desktop U=0 StackId=248 sz=1}

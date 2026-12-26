@@ -30,6 +30,11 @@ final class TunnelModel {
     /// True while the paired phone is on USB (authorized, companion installed, stable 1.5 s),
     /// pushed by the Rust `adb track-devices` watcher: no polling.
     private(set) var usbAdbAttached = false
+    /// Whose phone is on the cable. Any phone with Conduit shows up here, also one that is not
+    /// the phone in use; adb only ever addresses `AdbTarget`.
+    private(set) var cable: UsbCableState = .unknown
+    /// The phone in use authenticated over the cable: this serial is certainly its own.
+    var onCableProven: ((String) -> Void)?
     /// Counts phone sessions; it changes without leaving `.active` when Auto mode moves a
     /// Wi-Fi session onto USB. Per-session phone state must be set up again when it does.
     private(set) var sessionEpoch: UInt64 = 0
@@ -42,6 +47,8 @@ final class TunnelModel {
     /// LAN addresses the tunnel will dial, in order.
     var lanEndpointHosts: [String] { pendingEndpoints.map(\.host) }
     var onChange: (() -> Void)?
+    /// The paired phone left USB (cable pulled, or adb lost it).
+    var onUsbDetached: (() -> Void)?
     /// Typed session transitions (R-02 / R-04), delivered after `onChange` for the same
     /// snapshot: started, replaced (new epoch without leaving Active), ended, and the phone's
     /// `sys.hello` arriving. Stores act on these instead of guessing edges from `onChange`.
@@ -55,6 +62,8 @@ final class TunnelModel {
     var onLanRouteConnected: ((String) -> Void)?
 
     private var client: ConduitClient?
+    /// A tunnel client exists (it needs a stored key; it owns the paired phone's USB watcher).
+    var hasClient: Bool { client != nil }
     /// The one session subscription (R-02): state, route, epoch, peer and problem together.
     private var sessionSubscription: FfiSubscription?
     private var pendingEndpoints: [LanEndpoint] = []
@@ -144,9 +153,12 @@ final class TunnelModel {
             if client == nil {
                 guard let secret = cached else { throw SessionSecretStore.StoreError.missing(SessionSecretStore.fileURL) }
                 let adb = Self.locateADB()
-                let c = try ConduitClient(secret: secret, port: Self.companionPort, adbPath: adb, adbSerial: nil)
+                let rule = SessionSecretStore.roster.usbRule
+                let c = try ConduitClient.forPairedPhone(secret: secret, port: Self.companionPort, adbPath: adb,
+                                                         policy: UsbPhonePolicy(rule))
                 c.setTransportMode(mode: transportMode)
                 c.setRouteHold(hold: routeHold)
+                c.setCableInterface(index: networkCable.map { if_nametoindex($0.interface) })
                 if !pendingEndpoints.isEmpty {
                     try? c.setLanEndpoints(endpoints: pendingEndpoints)
                 }
@@ -159,9 +171,9 @@ final class TunnelModel {
                     handle: { [weak self] snapshot in self?.apply(snapshot) }
                 )
                 usbSubscription = FfiSubscription(
-                    FfiStream<UsbPhonePresence>(),
-                    subscribe: { c.subscribeUsbPresence(listener: $0).cancel },
-                    handle: { [weak self] presence in self?.applyUsbPresence(presence) }
+                    FfiStream<UsbCableInfo>(),
+                    subscribe: { c.watchUsbCable(listener: $0).cancel },
+                    handle: { [weak self] info in self?.applyCable(UsbCableState(info)) }
                 )
             }
             lastError = nil
@@ -201,6 +213,25 @@ final class TunnelModel {
 
     private var routeHold = false
 
+    /// The network cable Conduit may use (`LanHostInspector.networkCable`); nil leaves the way to macOS.
+    private(set) var networkCable: CableChoice.Service?
+
+    /// New connections try `next` first. A live session on another network moves to it as soon as
+    /// no window, stream or transfer would be cut; one on a cable that is gone is noticed by
+    /// `networkPathChanged`.
+    func setNetworkCable(_ next: CableChoice.Service?) {
+        guard next != networkCable else { return }
+        networkCable = next
+        // The name of the interface only, never an address.
+        Self.log.info("network cable: \(next?.interface ?? "none", privacy: .public)")
+        client?.setCableInterface(index: next.map { if_nametoindex($0.interface) })
+        if let next, isWifiRoute, client?.lanLocalAddress() != next.address { redialWhenIdle() }
+    }
+
+    func redialWhenIdle() {
+        client?.redialWhenIdle()
+    }
+
     /// R-06: the Mac woke; see `ConduitClient.probeNow`.
     func probeNow() {
         client?.probeNow()
@@ -220,6 +251,10 @@ final class TunnelModel {
         sessionSubscription = nil
         usbSubscription?.cancel()
         usbSubscription = nil
+        // The next client may be another phone's: nothing may reach this one through it.
+        cable = .unknown
+        usbAdbAttached = false
+        AdbTarget.shared.serial = nil
         // Releases the runtime's work, the adb watcher, WebDAV and the bridge now, instead of
         // whenever the last store drops its reference (R-01).
         let hadClient = client != nil
@@ -290,11 +325,13 @@ final class TunnelModel {
             Self.log.info("state: \(String(describing: snapshot.state), privacy: .public)")
         }
         state = snapshot.state
+        // Connecting again can end with the same route over another network of this Mac.
+        let newSession = snapshot.epoch != sessionEpoch
         sessionEpoch = snapshot.epoch
         if snapshot.peer != peer { setPeer(snapshot.peer) }
         let route: ActiveRoute = snapshot.state == .active ? snapshot.route : .disconnected
         if snapshot.state != .active { latency.set(nil) }
-        if route != activeRoute { applyRoute(route) }
+        if route != activeRoute || (newSession && isWifiRoute) { applyRoute(route) }
         updateConnectionProblem(snapshot.problem)
         updateLatencyProbe()
         let edges = sessionEdges.observe(active: snapshot.state == .active,
@@ -317,7 +354,7 @@ final class TunnelModel {
         Self.log.info("route: \(kind, privacy: .public)")
         activeRoute = newRoute
         if case .wifi(let host, _) = newRoute {
-            routeInterface = LanHostInspector.interface(reaching: host)
+            routeInterface = interfaceCarrying(host)
         } else {
             routeInterface = nil
         }
@@ -333,6 +370,11 @@ final class TunnelModel {
         peerDescription = info.map { "\($0.deviceModel) (Android API \($0.sdkInt))" }
     }
 
+    /// From the session's own address, which also answers for a phone behind the router.
+    private func interfaceCarrying(_ host: String) -> String? {
+        client?.lanLocalAddress().flatMap(LanHostInspector.interface(having:)) ?? LanHostInspector.interface(reaching: host)
+    }
+
     private func updateRouteMedium() {
         routeMedium = LanEndpointHelpers.routeMedium(interface: routeInterface,
                                                      wifiInterfaceNames: LanHostInspector.cachedWifiInterfaceNames())
@@ -343,7 +385,10 @@ final class TunnelModel {
     func networkPathChanged() {
         LanHostInspector.invalidateWifiInterfaceNames()
         if case .wifi(let host, _) = activeRoute {
-            routeInterface = LanHostInspector.interface(reaching: host)
+            // This Mac no longer has the address the session runs on (Wi-Fi off or turned into an
+            // access point, a cable pulled): ask now instead of waiting for the ping timeout.
+            if let own = client?.lanLocalAddress(), LanHostInspector.interface(having: own) == nil { probeNow() }
+            routeInterface = interfaceCarrying(host)
         }
         let medium = routeMedium
         updateRouteMedium()
@@ -369,6 +414,11 @@ final class TunnelModel {
     /// `EHOSTUNREACH` means "blocked by Local Network privacy" only when the address is on a
     /// network the Mac is actually connected to; a saved address from another network is just gone.
     private func describeCurrent(_ p: ConnectionProblem) -> String {
+        // With several phones the "no" can come from another one, at an address this one had or
+        // might have (a hotspot, the way out to the internet), while this one just isn't there.
+        if p == .authRejected, SessionSecretStore.roster.phones.count > 1 {
+            return "This phone isn't answering. Check that Conduit is on there and both use the same network. If it was reset or paired elsewhere, pair it again."
+        }
         guard p == .localNetworkBlocked else { return Self.describe(p, mode: transportMode) }
         if localNetworkBlocked {
             return Self.describe(.localNetworkBlocked, mode: transportMode)
@@ -407,7 +457,7 @@ final class TunnelModel {
         case .connectionRefused:
             return "Your phone refused the connection. Open Conduit on the phone and turn on Encrypted Wi-Fi."
         case .authRejected:
-            return "Your phone rejected this Mac's key. Pair again via QR."
+            return "Your phone rejected this Mac's key. Plug it in with USB to pair again automatically, or pair via QR."
         case .pausedOnPhone:
             return "You disconnected this Mac on the phone. Tap Reconnect in Conduit on the phone and it reconnects by itself."
         case .turnedOffOnPhone:
@@ -416,8 +466,9 @@ final class TunnelModel {
             return mode == .usbOnly
                 ? "No phone on USB. Plug it in, or switch Connection Mode to Auto."
                 : "Phone isn't on USB and no Wi-Fi address is known yet. Plug in USB or pair via QR."
-        case .other(let message):
-            return message
+        case .other:
+            // The cause is in the log ("connection problem"); it says nothing to a person.
+            return "The connection to your phone broke off. Conduit tries again by itself."
         }
     }
 
@@ -451,22 +502,46 @@ final class TunnelModel {
 
     // MARK: USB presence
 
-    private func applyUsbPresence(_ presence: UsbPhonePresence) {
+    private func applyCable(_ next: UsbCableState) {
         // Unknown means adb is restarting: keep the last answer so USB features (Mirror, PC
         // Mode) are not switched off for those seconds.
-        guard presence.state != .unknown else { return }
-        AdbTarget.shared.serial = presence.serial
-        let attached = presence.state == .present
-        guard attached != usbAdbAttached else { return }
-        usbAdbAttached = attached
-        Self.log.info("usb phone: \(attached ? "attached" : "detached", privacy: .public)")
+        guard next != .unknown else { return }
+        let plugged = next.serial != nil && next.serial != cable.serial
+        let changed = next != cable
+        cable = next
+        let serial = SessionSecretStore.roster.addressable(next)
+        AdbTarget.shared.serial = serial
+        if case .mine(let proven) = next { onCableProven?(proven) }
         // Plugging the cable in connects a paired Mac that sits disconnected, even after a
         // manual Disconnect: the cable is the user asking for it. While reconnecting, the
-        // tunnel itself retries at once.
-        if attached, state == .disconnected, client != nil {
-            client?.connect()
+        // tunnel itself retries at once. Another phone on the cable asks for nothing.
+        if plugged, state == .disconnected, let client {
+            switch next {
+            case .mine, .unproven: client.connect()
+            default: break
+            }
+        }
+        let attached = serial != nil
+        if attached != usbAdbAttached {
+            usbAdbAttached = attached
+            Self.log.info("usb phone: \(attached ? "attached" : "detached", privacy: .public)")
+            if !attached { onUsbDetached?() }
+        } else if !changed {
+            return
         }
         onChange?()
+    }
+
+    /// A phone was paired, unpaired or recognised: the live client learns the serials again.
+    func updateUsbRule() {
+        client?.setUsbPhonePolicy(policy: UsbPhonePolicy(SessionSecretStore.roster.usbRule))
+        applyCable(cable)
+    }
+
+    /// File transfers that a switch to another phone would cut off.
+    func activeTransferCount() async -> Int {
+        guard let client else { return 0 }
+        return await Task.detached(priority: .userInitiated) { client.vfsActiveTransfers().count }.value
     }
 
     // MARK: Transport mode persistence
@@ -494,6 +569,6 @@ final class TunnelModel {
     nonisolated static func locateADB() -> String? {
         let candidates = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb",
                           NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb"]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        return ToolPath.adb.find(candidates)
     }
 }

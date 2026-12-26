@@ -17,7 +17,9 @@ use super::adb_input::{self, keycode, AdbInput, Cmd};
 use super::geometry::{Gesture, GestureKind, VideoGeometry};
 use super::policy::{unwanted_action, Finger, KeyframeThrottle, LinkMonitor, RateControl, StartGate, UnwantedAction};
 use crate::embed::adapt::{Adapt, Step};
+use crate::mirror::last_take::LastTake;
 use super::recorder::{Recorder, Spec, Unit};
+use crate::scrcpy_ui::mirror_prefs;
 use crate::scrcpy_ui::prefs::{self, CameraQuality, CameraView};
 use crate::state::Changes;
 use crate::ui::Ctx;
@@ -72,6 +74,7 @@ struct Take {
     path: PathBuf,
     format: conduit_scrcpy::config::RecordFormat,
     started: Instant,
+    camera: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -481,8 +484,22 @@ impl WirelessVideo {
             input
         };
         video::lock(&self.feed).input = input;
-        if !on {
+        if on {
+            self.record_unseen();
+        } else {
             self.request_keyframe();
+        }
+    }
+
+    /// A recording that waits for the first picture begins with the stream when no picture is made,
+    /// because nobody can see it.
+    fn record_unseen(&self) {
+        let now = {
+            let mut i = self.inner.borrow_mut();
+            i.paused && i.phase == Phase::Streaming && i.stream_id.is_some() && std::mem::take(&mut i.record_when_live)
+        };
+        if now {
+            self.start_recording();
         }
     }
 
@@ -505,13 +522,15 @@ impl WirelessVideo {
     /// What the in-app mirror asks the phone for with the current settings.
     pub fn mirror_quality(&self) -> super::MirrorQuality {
         let st = self.ctx.settings.borrow();
-        super::mirror_quality(
+        let mut q = super::mirror_quality(
             prefs::preset_from_key(&st.mirror_preset),
             st.mirror_bit_rate_mbps,
-            st.mirror_fps,
+            mirror_prefs::basic_fps(&st),
             !self.over_wifi(),
             self.link_limit(),
-        )
+        );
+        q.max_edge = mirror_prefs::basic_edge(&st, q.max_edge);
+        q
     }
 
     /// The upright picture size, e.g. "1600×720", once a picture arrived.
@@ -751,12 +770,14 @@ impl WirelessVideo {
     /// What the saved settings ask of the phone's screen over this link.
     fn wanted_mirror(&self) -> WirelessMirrorConfig {
         let st = self.ctx.settings.borrow();
-        super::mirror_config(
+        let mut c = super::mirror_config(
             prefs::preset_from_key(&st.mirror_preset),
             st.mirror_bit_rate_mbps,
-            st.mirror_fps,
+            mirror_prefs::basic_fps(&st),
             !self.over_wifi(),
-        )
+        );
+        c.max_edge = mirror_prefs::basic_edge(&st, c.max_edge);
+        c
     }
 
     /// The saved settings changed: the mirror starts again when that asks for another stream (a
@@ -1015,6 +1036,7 @@ impl WirelessVideo {
             self.end_locally(None);
         } else {
             self.refresh();
+            self.record_unseen();
         }
     }
 
@@ -1351,7 +1373,7 @@ impl WirelessVideo {
                             *video::lock(&this.recorder) = Some((stream_id, Arc::clone(&recorder)));
                             {
                                 let mut i = this.inner.borrow_mut();
-                                i.take = Some(Take { path, format, started: Instant::now() });
+                                i.take = Some(Take { path, format, started: Instant::now(), camera });
                                 i.throttle.reset();
                             }
                             // The file starts at a key frame.
@@ -1394,6 +1416,7 @@ impl WirelessVideo {
         let weak = self.me.clone();
         let path = take.path.clone();
         let format = take.format;
+        let watched = take.started.elapsed().as_secs_f64();
         self.ctx.hub.spawn_blocking(
             move || {
                 recorder.finish();
@@ -1401,10 +1424,13 @@ impl WirelessVideo {
                 if check == crate::scrcpy_ui::recording::RecordingCheck::Empty {
                     let _ = std::fs::remove_file(&path);
                 }
-                check
+                (check, LastTake::of(&path, check, watched))
             },
-            move |check| {
+            move |(check, last)| {
                 let Some(this) = weak.upgrade() else { return };
+                if let (true, Some(last), Some(s)) = (take.camera, last, crate::scrcpy_ui::existing()) {
+                    s.camera.keep_last(last);
+                }
                 this.ctx.toast(&crate::scrcpy_ui::recording::saved_line(&take.path, check));
                 {
                     let mut i = this.inner.borrow_mut();

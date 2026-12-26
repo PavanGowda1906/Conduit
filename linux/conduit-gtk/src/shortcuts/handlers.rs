@@ -2,10 +2,9 @@
 //! handler half of `ShortcutCoordinator.swift`).
 //!
 //! [`route`] is the table, pure and exhaustive: each action is a coordinator built-in
-//! (navigation, Open Settings, Show / Hide Window), a feature handler registered here, or
-//! [`Route::Unsupported`] with the missing piece named (the coordinator then says "not available
-//! yet" in a toast). [`install`] registers a handler for every [`Route::Feature`] action and keeps
-//! the coordinator's active global scope in step with the Mirror and PC Mode sessions.
+//! (navigation, Open Settings, Show / Hide Window) or a feature handler registered here.
+//! [`install`] registers a handler for every [`Route::Feature`] action and keeps the
+//! coordinator's active global scope in step with the Mirror and PC Mode sessions.
 //!
 //! Phone commands go through the scrcpy controller's [`PhoneQuickActions`] and PC Mode's public
 //! API, so every one targets the paired phone only (USB serial, else the verified bridge serial)
@@ -28,6 +27,8 @@ use super::catalog::{ShortcutAction, ShortcutScope};
 use super::coordinator::ShortcutCoordinator;
 use super::cycle;
 use crate::features::mount::MountStatus;
+use crate::mirror::{Control, StageMode};
+use crate::pcmode::Panel;
 use crate::scrcpy_ui::{self, tasks::error_text, Scrcpy};
 use crate::ui::{Ctx, SurfaceCommand};
 
@@ -38,33 +39,28 @@ pub enum Route {
     BuiltIn,
     /// A handler registered by [`install`].
     Feature,
-    /// No feature API exists yet; the text names what is missing (for docs and tests).
-    Unsupported(&'static str),
 }
 
 /// The action -> handler table.
 pub fn route(action: ShortcutAction) -> Route {
     use ShortcutAction::*;
     match action {
-        ShowHome | ShowFiles | ShowApps | ShowAlerts | ShowMirror | ShowSettings | OpenSettings | ToggleWindow => {
+        ShowHome | ShowFiles | ShowApps | ShowAlerts | ShowMirror | ShowActivity | ShowSettings | OpenSettings | ToggleWindow => {
             Route::BuiltIn
         }
-        FocusSearch | RefreshView => Route::Feature,
-        ToggleMirror | ToggleCamera | ToggleCameraRecording | TogglePcMode | ToggleClipboardSync | ToggleMount
-        | TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth
+        FocusSearch | OpenCommands | RefreshView => Route::Feature,
+        ToggleMirror | ToggleCamera | ToggleCameraRecording | ToggleScreenRecording | TogglePcMode | ToggleClipboardSync
+        | ToggleMount | TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth
         | ToggleDoNotDisturb | CycleRinger | ToggleLocation => Route::Feature,
         // Run by whoever connected the surface (`Ctx::connect_surface`), else an honest message.
         MirrorFullscreen | MirrorStats | MirrorKeyboardCapture | PhoneSwitcher | Phone1 | Phone2 | Phone3
         | Phone4 | Phone5 | Phone6 | Phone7 | Phone8 | Phone9 => Route::Feature,
         MirrorBack | MirrorHome | MirrorRecents | MirrorVolumeUp | MirrorVolumeDown | MirrorScreenOff
-        | MirrorScreenshot | MirrorStop => Route::Feature,
-        MirrorRotate => Route::Unsupported("scrcpy has no rotate control outside its own window"),
+        | MirrorScreenshot | MirrorRotate | MirrorGameMode | MirrorStop => Route::Feature,
         PcSnapLeft | PcSnapRight | PcMonocle | PcLayout1 | PcLayout2 | PcLayout3 | PcLayout4 | PcLayout5
         | PcFocusNext | PcFocusPrevious | PcCloseWindow | PcToggleAppDrawer | PcMinimizeWindow | PcBack
-        | PcHome | PcOverview | PcScreenshot | PcScreenOff | PcStop => Route::Feature,
-        PcQuickSettings | PcNotifications => {
-            Route::Unsupported("no vetted shell builder expands the phone's status bar")
-        }
+        | PcHome | PcOverview | PcQuickSettings | PcNotifications | PcScreenshot | PcScreenOff | PcStop
+        | PcShortcutList | PcVolumeUp | PcVolumeDown | PcMute | PcBrightnessUp | PcBrightnessDown => Route::Feature,
     }
 }
 
@@ -140,14 +136,17 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
         return;
     }
     match action {
-        FocusSearch => focus_search(ctx),
-        RefreshView => refresh(ctx),
+        FocusSearch => crate::ui::page_keys::focus_search(ctx),
+        OpenCommands => open_commands(ctx),
+        RefreshView => crate::ui::page_keys::refresh(ctx),
         ToggleMirror => scrcpy_ui::get(ctx).toggle_mirror(),
         ToggleCamera => scrcpy_ui::get(ctx).camera.toggle(),
         ToggleCameraRecording => scrcpy_ui::get(ctx).camera.toggle_recording(),
+        ToggleScreenRecording => crate::mirror::toggle_screen_recording(ctx),
         TogglePcMode => toggle_pc_mode(ctx),
         ToggleClipboardSync => toggle_clipboard_sync(ctx),
         ToggleMount => toggle_mount(ctx),
+        MirrorScreenshot if mirror_button(ctx, Control::Screenshot) => {}
         TakeScreenshot | MirrorScreenshot => phone_screenshot(ctx),
         TogglePhoneScreenOff | MirrorScreenOff => phone_screen_off(ctx),
         ToggleWifi => system_toggle(ctx, SystemToggle::Wifi),
@@ -156,11 +155,18 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
         ToggleDoNotDisturb => system_toggle(ctx, SystemToggle::DoNotDisturb),
         ToggleLocation => system_toggle(ctx, SystemToggle::Location),
         CycleRinger => cycle_ringer(ctx),
+        MirrorBack if mirror_button(ctx, Control::Back) => {}
+        MirrorHome if mirror_button(ctx, Control::Home) => {}
+        MirrorRecents if mirror_button(ctx, Control::Recents) => {}
+        MirrorVolumeUp if mirror_button(ctx, Control::VolumeUp) => {}
+        MirrorVolumeDown if mirror_button(ctx, Control::VolumeDown) => {}
         MirrorBack => phone_key(ctx, NavigationKey::Back),
         MirrorHome => phone_key(ctx, NavigationKey::Home),
         MirrorRecents => phone_key(ctx, NavigationKey::AppSwitch),
         MirrorVolumeUp => phone_volume(ctx, true),
         MirrorVolumeDown => phone_volume(ctx, false),
+        MirrorRotate => mirror_control(ctx, Control::Rotate),
+        MirrorGameMode => mirror_control(ctx, Control::GameMode),
         MirrorStop => {
             let s = scrcpy_ui::get(ctx);
             if s.is_running(&SessionKey::Screen) {
@@ -211,6 +217,17 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
             }
         }
         PcOverview => pc_overview(ctx),
+        PcQuickSettings | PcNotifications => {
+            if let Some(s) = pc_running(ctx) {
+                let panel = if action == PcQuickSettings { Panel::Quick } else { Panel::Notifications };
+                s.pcmode.toggle_panel(panel, action.title());
+            }
+        }
+        PcShortcutList | PcVolumeUp | PcVolumeDown | PcMute | PcBrightnessUp | PcBrightnessDown => {
+            if let (Some(s), Some(c)) = (pc_running(ctx), crate::pcmode::of_action(action)) {
+                s.pcmode.run_in_window(c, action.title());
+            }
+        }
         PcScreenshot => {
             if let Some(s) = pc_running(ctx) {
                 s.pcmode.screenshot();
@@ -226,40 +243,30 @@ fn perform(ctx: &Ctx, action: ShortcutAction) {
                 s.pcmode.stop();
             }
         }
-        _ => ctx.toast(&format!("{} is not available yet", action.title())),
+        _ => ctx.toasts.tell(&format!("{} is not available yet", action.title())),
     }
 }
 
 // ---- App ---------------------------------------------------------------------------------------
 
-/// Opens the window and its Ctrl+K command bar (the app's search).
-fn focus_search(ctx: &Ctx) {
+/// Search Everything: opens the window with the search, or closes the search.
+fn open_commands(ctx: &Ctx) {
     if ctx.window().is_none() {
         ctx.app.activate();
     }
     let Some(w) = ctx.window() else { return };
     w.present();
-    let _ = WidgetExt::activate_action(&w, "win.open-commands", None);
+    let _ = WidgetExt::activate_action(&w, "win.toggle-commands", None);
 }
 
-/// Re-reads the phone's network and permission state, and PC Mode's window list.
-fn refresh(ctx: &Ctx) {
-    if ctx.state.with(|d| d.is_active()) {
-        crate::session::refresh_phone_info(ctx);
-    }
-    if let Some(s) = scrcpy_ui::existing() {
-        s.pcmode.refresh_soon();
-    }
-}
-
-fn toggle_pc_mode(ctx: &Ctx) {
+pub fn toggle_pc_mode(ctx: &Ctx) {
     let s = scrcpy_ui::get(ctx);
     let was_active = s.pcmode.is_active();
     s.pcmode.toggle();
     // A refused start sets the PC Mode card's error; say it here, as that page may be closed.
     if !was_active && !s.pcmode.is_active() {
         if let Some(e) = s.pcmode.last_error() {
-            ctx.toast(&e);
+            ctx.toasts.tell(&e);
         }
     }
 }
@@ -269,24 +276,47 @@ fn toggle_clipboard_sync(ctx: &Ctx) {
     let on = !ctx.settings.borrow().clipboard_autosync;
     ctx.update_settings(move |s| s.clipboard_autosync = on);
     ctx.hub.set_clipboard_autosync(on);
-    ctx.toast(if on { "Clipboard sync on" } else { "Clipboard sync paused" });
+    ctx.toasts.tell(if on { "Clipboard sync on" } else { "Clipboard sync paused" });
 }
 
-fn toggle_mount(ctx: &Ctx) {
+pub fn toggle_mount(ctx: &Ctx) {
     let mount = Rc::clone(&crate::features::start(ctx).mount);
     match mount.status() {
         MountStatus::Mounted(_) => {
             mount.unmount_by_user();
-            ctx.toast("Phone files unmounted");
+            ctx.toasts.tell("Phone files unmounted");
         }
         MountStatus::Unmounted => {
             mount.mount();
             match mount.error() {
-                Some(e) if mount.status() == MountStatus::Unmounted => ctx.toast(&format!("Phone files not mounted: {e}")),
-                _ => ctx.toast("Mounting phone files…"),
+                Some(e) if mount.status() == MountStatus::Unmounted => ctx.toasts.tell(&e),
+                _ => ctx.toasts.tell("Mounting phone files…"),
             }
         }
         MountStatus::Mounting | MountStatus::Unmounting => {}
+    }
+}
+
+// ---- Mirror ------------------------------------------------------------------------------------
+
+/// Presses the button in Conduit's own mirror, which may show another display than the phone's own (Flex Display).
+/// False: it does not run, so the phone's own screen is meant.
+fn mirror_button(ctx: &Ctx, control: Control) -> bool {
+    match crate::mirror::press_on_mirror(control) {
+        Some(Ok(())) => true,
+        Some(Err(why)) => {
+            ctx.toasts.tell(&format!("{} is unavailable. {why}", control.title(StageMode::Screen, false)));
+            true
+        }
+        None => false,
+    }
+}
+
+/// What the button of the same name beside the phone's picture does, or why it can't.
+fn mirror_control(ctx: &Ctx, control: Control) {
+    if let Err(why) = crate::mirror::press(control) {
+        let name = if control == Control::Rotate { "Rotate" } else { "Game Mode" };
+        ctx.toasts.tell(&format!("{name} is unavailable. {why}"));
     }
 }
 
@@ -297,7 +327,7 @@ fn toggle_mount(ctx: &Ctx) {
 fn quick_target(ctx: &Ctx) -> Option<(Rc<Scrcpy>, Arc<PhoneQuickActions>, Serial)> {
     let s = scrcpy_ui::get(ctx);
     if let Some(why) = s.blocker() {
-        ctx.toast(&why);
+        ctx.toasts.tell(&why);
         return None;
     }
     let serial = s.stream_target()?;
@@ -307,9 +337,9 @@ fn quick_target(ctx: &Ctx) -> Option<(Rc<Scrcpy>, Arc<PhoneQuickActions>, Serial
 
 fn show(ctx: &Ctx, r: Result<QuickMessage, String>) {
     match r {
-        Ok(m) if m.detail.is_empty() => ctx.toast(&m.title),
-        Ok(m) => ctx.toast(&format!("{}. {}", m.title, m.detail)),
-        Err(e) => ctx.toast(&e),
+        Ok(m) if m.detail.is_empty() => ctx.toasts.tell(&m.title),
+        Ok(m) => ctx.toasts.tell(&format!("{}. {}", m.title, m.detail)),
+        Err(e) => ctx.toasts.tell(&e),
     }
 }
 
@@ -318,7 +348,7 @@ fn phone_key(ctx: &Ctx, key: NavigationKey) {
     let c = ctx.clone();
     ctx.hub.spawn(async move { q.send_key(&serial, key, 0).await }, move |r| {
         if let Err(e) = r {
-            c.toast(&format!("{} did not reach the phone: {}", key.title(), error_text(&e)));
+            c.toasts.tell(&format!("{} did not reach the phone: {}", key.title(), error_text(&e)));
         }
     });
 }
@@ -332,18 +362,22 @@ fn phone_volume(ctx: &Ctx, up: bool) {
             q.media_volume(&serial).await
         },
         move |r| match r {
-            Ok(Some(v)) => c.toast(&format!("Media volume {} of {}", v.level, v.max)),
+            Ok(Some(v)) => c.toasts.tell(&format!("Media volume {} of {}", v.level, v.max)),
             Ok(None) => {}
-            Err(e) => c.toast(&format!("Volume did not reach the phone: {}", error_text(&e))),
+            Err(e) => c.toasts.tell(&format!("Volume did not reach the phone: {}", error_text(&e))),
         },
     );
 }
 
 fn phone_screen_off(ctx: &Ctx) {
     // The full view switches the panel itself and restores it at its end.
-    if crate::mirror::toggle_screen_off() {
-        return;
+    if !crate::mirror::toggle_screen_off() {
+        switch_screen_by_command(ctx);
     }
+}
+
+/// The phone's display by its power command: without the full view, or when it went off that way.
+pub(crate) fn switch_screen_by_command(ctx: &Ctx) {
     let Some((s, q, serial)) = quick_target(ctx) else { return };
     let mirroring = s.mirror_running();
     let c = ctx.clone();
@@ -351,6 +385,9 @@ fn phone_screen_off(ctx: &Ctx) {
         show(&c, r.map_err(|e| format!("Could not change the phone screen: {}", error_text(&e))));
     });
 }
+
+/// The picture arrived, but this computer's clipboard did not take it.
+pub const NOT_COPIED: &str = "The screenshot could not be copied";
 
 /// A PNG of the phone's own screen, copied to this computer's clipboard (memory only).
 fn phone_screenshot(ctx: &Ctx) {
@@ -360,15 +397,16 @@ fn phone_screenshot(ctx: &Ctx) {
         Ok(Some(mut png)) => {
             if gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&png[..])).is_err() {
                 png.fill(0);
-                c.toast("The phone did not return a usable image");
+                c.toasts.tell("The phone did not return a usable image");
                 return;
             }
             // Through the clipboard sync so its echo guard keeps Auto-Sync from sending it back.
-            crate::features::start(&c).clipboard.copy_image("image/png", png);
-            c.toast("Screenshot copied");
+            crate::features::start(&c).clipboard.copy_image_then("image/png", png, move |there| {
+                c.toasts.tell(if there { "Screenshot copied" } else { NOT_COPIED });
+            });
         }
         Ok(None) => {}
-        Err(e) => c.toast(&format!("Could not capture the phone screen: {}", error_text(&e))),
+        Err(e) => c.toasts.tell(&format!("Could not capture the phone screen: {}", error_text(&e))),
     });
 }
 
@@ -415,7 +453,7 @@ fn pc_overview(ctx: &Ctx) {
     let c = ctx.clone();
     ctx.hub.spawn(async move { q.send_key(&serial, NavigationKey::AppSwitch, d.display_id).await }, move |r| {
         if let Err(e) = r {
-            c.toast(&format!("Overview did not reach the phone: {}", error_text(&e)));
+            c.toasts.tell(&format!("Overview did not reach the phone: {}", error_text(&e)));
         }
     });
 }
@@ -429,30 +467,10 @@ mod tests {
 
     #[test]
     fn every_action_has_a_route_and_builtins_match_the_coordinator() {
-        let mut unsupported = Vec::new();
         for a in ShortcutAction::ALL {
             match route(a) {
                 Route::BuiltIn => assert!(coordinator::is_builtin(a), "{} is not a coordinator built-in", a.id()),
                 Route::Feature => assert!(!coordinator::is_builtin(a), "{} would shadow a built-in", a.id()),
-                Route::Unsupported(why) => {
-                    assert!(!coordinator::is_builtin(a));
-                    assert!(!why.is_empty());
-                    unsupported.push(a);
-                }
-            }
-        }
-        // Grows only with a reason; shrinks as feature APIs land.
-        assert_eq!(
-            unsupported,
-            vec![ShortcutAction::MirrorRotate, ShortcutAction::PcQuickSettings, ShortcutAction::PcNotifications]
-        );
-    }
-
-    #[test]
-    fn every_action_with_a_default_key_does_something() {
-        for a in ShortcutAction::ALL {
-            if a.default_combo().is_some() {
-                assert!(!matches!(route(a), Route::Unsupported(_)), "{} ships a key but no handler", a.id());
             }
         }
     }
@@ -463,7 +481,8 @@ mod tests {
         for a in [
             FocusSearch, RefreshView, ToggleMirror, MirrorBack, MirrorHome, MirrorRecents, MirrorStop, PcSnapLeft,
             PcSnapRight, PcMonocle, PcLayout1, PcLayout5, PcFocusNext, PcFocusPrevious, PcCloseWindow,
-            PcToggleAppDrawer, ToggleCamera, ToggleCameraRecording, ToggleMount, ToggleClipboardSync, CycleRinger,
+            PcToggleAppDrawer, ToggleCamera, ToggleCameraRecording, ToggleScreenRecording, ToggleMount, ToggleClipboardSync, CycleRinger,
+            OpenCommands, MirrorRotate, MirrorGameMode, PcQuickSettings, PcNotifications,
         ] {
             assert_eq!(route(a), Route::Feature, "{}", a.id());
         }

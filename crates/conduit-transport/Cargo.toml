@@ -9,6 +9,8 @@ zeroize.workspace = true
 conduit-protocol.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+# Already in the tree through tokio; ties a socket to an interface without unsafe code.
+socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -19,6 +19,20 @@ final class AppEnvironment: ObservableObject {
     let wirelessScrcpy: WirelessScrcpyController
     let telemetry: TelemetryStore
     let scrcpy: ScrcpySessionManager
+    /// Several phones: the list, names, and what happens when the one in use is gone. Not forwarded.
+    let phones: PhoneSwitchController
+    /// Neither is forwarded into `objectWillChange`: their rows and lines observe them.
+    let gameMode: GameModeController
+    let streamMeter: StreamMeterController
+    let linkQuality: LinkQualityController
+    let trueMouse: TrueMouseController
+    let screenRecording: ScreenRecordingController
+    /// Turns the phone's panel off / on during a running Mirror (scrcpy's own display power).
+    /// Set by AppDelegate; false when no patched mirror runs.
+    var setMirrorPanel: ((_ off: Bool) -> Bool)?
+    /// Opens an app on the running PC Mode desktop. Set by AppDelegate.
+    var openInPcMode: ((_ package: String) -> Void)?
+    var canOpenInPcMode: Bool { openInPcMode != nil && pcMode.displayId != nil }
     let pcMode: PcModeController
     let appWindows: AppWindowController
     let camera: CameraController
@@ -26,23 +40,38 @@ final class AppEnvironment: ObservableObject {
     /// Phase changes reach the rest of the UI through `notifyChanged()`.
     let cameraRecording: CameraRecordingController
     let appCatalog: AppCatalogStore
+    /// The Apps page's order, pins and sizes.
+    let appLibrary = AppLibrary()
     let fileBrowser: FileBrowserStore
     /// The phone's flashlight while no camera preview holds the lens (Mirror tab Torch tile).
     let flashlight: PhoneFlashlightController
+    /// The phone controls this Mac (Settings, off by default).
+    let remotePc: RemotePcController
+    /// Not forwarded into `objectWillChange`: the output button observes it.
+    let phoneSound: PhoneSoundController
     let theme: PixelThemeStore
+    /// Now Playing's pictures. Not forwarded into `objectWillChange`: the card and the windows'
+    /// ambient background observe it.
+    let nowPlayingArt = NowPlayingArtStore()
     /// The Activity tab's feed. Not forwarded into `objectWillChange`: only that tab observes it.
     let activity: ActivityStore
+    /// Open at Login and zero-click USB pairing (Settings rows).
+    let autoConnect: AutoConnectController
     /// Menu bar shortcuts to the Workspace (section, Focus Search, shortcut recording).
     let commands = WorkspaceCommands()
 
     private var fileBrowserCancellable: AnyCancellable?
     private var flashlightCancellable: AnyCancellable?
+    private var remotePcCancellable: AnyCancellable?
     private var themeCancellable: AnyCancellable?
+    private var themeSourceCancellable: AnyCancellable?
+    private var themeSeedCancellable: AnyCancellable?
     private var pairingCancellable: AnyCancellable?
     private var lanCancellable: AnyCancellable?
     private var handoffCancellable: AnyCancellable?
     private var wirelessCancellable: AnyCancellable?
     private var wirelessScrcpyCancellable: AnyCancellable?
+    private var autoConnectCancellable: AnyCancellable?
 
     init(tunnel: TunnelModel,
          pairing: PairingController,
@@ -63,8 +92,11 @@ final class AppEnvironment: ObservableObject {
          appCatalog: AppCatalogStore,
          fileBrowser: FileBrowserStore,
          flashlight: PhoneFlashlightController,
+         remotePc: RemotePcController,
+         phoneSound: PhoneSoundController,
          theme: PixelThemeStore,
-         activity: ActivityStore) {
+         activity: ActivityStore,
+         autoConnect: AutoConnectController) {
         self.tunnel = tunnel
         self.pairing = pairing
         self.lanDiscovery = lanDiscovery
@@ -77,6 +109,14 @@ final class AppEnvironment: ObservableObject {
         self.wirelessScrcpy = wirelessScrcpy
         self.telemetry = telemetry
         self.scrcpy = scrcpy
+        phones = PhoneSwitchController(tunnel: tunnel, pairing: pairing, lanDiscovery: lanDiscovery)
+        gameMode = GameModeController(scrcpy: scrcpy)
+        streamMeter = StreamMeterController(scrcpy: scrcpy)
+        linkQuality = LinkQualityController(scrcpy: scrcpy, gameMode: gameMode)
+        trueMouse = TrueMouseController(scrcpy: scrcpy)
+        trueMouse.announce = { [weak gameMode] in gameMode?.announce($0, $1) }
+        screenRecording = ScreenRecordingController(scrcpy: scrcpy, gameMode: gameMode, camera: cameraRecording)
+        gameMode.phoneSdk = { [weak tunnel] in tunnel?.peer.map { Int($0.sdkInt) } }
         self.pcMode = pcMode
         self.appWindows = appWindows
         self.camera = camera
@@ -84,8 +124,11 @@ final class AppEnvironment: ObservableObject {
         self.appCatalog = appCatalog
         self.fileBrowser = fileBrowser
         self.flashlight = flashlight
+        self.remotePc = remotePc
+        self.phoneSound = phoneSound
         self.theme = theme
         self.activity = activity
+        self.autoConnect = autoConnect
 
         fileBrowserCancellable = fileBrowser.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -93,8 +136,18 @@ final class AppEnvironment: ObservableObject {
         flashlightCancellable = flashlight.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        remotePcCancellable = remotePc.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         themeCancellable = theme.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        // Following Now Playing was switched on or off: `$` fires before the value lands.
+        themeSourceCancellable = theme.$dynamicSource.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.nowPlayingChanged()
+        }
+        themeSeedCancellable = nowPlayingArt.$ambient.dropFirst().sink { [weak self] art in
+            self?.theme.setArtworkSeed(art?.seed)
         }
         pairingCancellable = pairing.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -111,7 +164,17 @@ final class AppEnvironment: ObservableObject {
         wirelessScrcpyCancellable = wirelessScrcpy.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        autoConnectCancellable = autoConnect.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        screenRecording.scrcpyReachesPhone = { [weak self] in self?.streamRoute.isScrcpy ?? false }
+        screenRecording.mirrorsWithoutScrcpy = { [weak self] in self?.wireless.isActive(.mirror) ?? false }
         cameraRecording.canRecord = { [weak self] in self?.canRecordCamera ?? false }
+    }
+
+    /// A new track, play state, artwork or theme source.
+    func nowPlayingChanged() {
+        nowPlayingArt.update(media: telemetry.media, followsNowPlaying: theme.dynamicSource == .nowPlaying)
     }
 
     /// USB scrcpy, then stock scrcpy through the encrypted Wi-Fi bridge, then the encrypted
@@ -122,7 +185,8 @@ final class AppEnvironment: ObservableObject {
             wifiRoute: tunnel.isWifiRoute,
             usbAdbAttached: tunnel.usbAdbAttached,
             scrcpyAvailable: scrcpy.isAvailable,
-            bridgeReady: wirelessScrcpy.isReady
+            bridgeReady: wirelessScrcpy.isReady,
+            bridgeHint: wirelessScrcpy.routeHint
         )
     }
 
@@ -133,6 +197,15 @@ final class AppEnvironment: ObservableObject {
 
     /// adb reaches the phone (USB or the verified bridge): app launches and scrcpy work.
     var adbReachable: Bool { tunnel.usbAdbAttached || wirelessScrcpy.isReady }
+
+    /// The phone in use: the user's name for it, else what it says it is. Nil while nothing is connected,
+    /// except with several phones, where it matters which one is meant.
+    var phoneName: String? {
+        guard let phone = pairing.phones.first(where: { $0.peerId == pairing.pairedPeerId }) else { return tunnel.deviceModel }
+        let several = pairing.phones.count > 1
+        if phone.nickname != nil || several, several || tunnel.state == .active { return pairing.name(of: phone.peerId) }
+        return tunnel.deviceModel
+    }
 
     var isMirroring: Bool { scrcpy.isRunning(.screen) || wireless.isActive(.mirror) }
     var isCameraRunning: Bool { camera.isRunning || wireless.isActive(.camera) }

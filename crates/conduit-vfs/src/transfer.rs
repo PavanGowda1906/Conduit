@@ -228,17 +228,23 @@ fn part_path(local: &Path, attempt: u64) -> PathBuf {
 
 /// Creates a fresh partial file for `local` (F-46): a unique name, so two downloads to the same
 /// place never share one, and `create_new` (`O_EXCL`), which never follows a symlink planted at
-/// that name and never truncates someone else's file.
-async fn create_part(local: &Path) -> Result<(PathBuf, tokio::fs::File), VfsError> {
-    for attempt in 0..8 {
-        let part = part_path(local, attempt);
-        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&part).await {
-            Ok(file) => return Ok((part, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
+/// that name and never truncates someone else's file. The guard removes the file on any failure,
+/// also when the caller is cancelled while the file is being made: it comes from where that happens.
+async fn create_part(local: &Path) -> Result<(PathBuf, tokio::fs::File, RemoveOnDrop), VfsError> {
+    let local = local.to_owned();
+    let made = tokio::task::spawn_blocking(move || {
+        for attempt in 0..8 {
+            let part = part_path(&local, attempt);
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+                Ok(file) => return Ok((part.clone(), file, RemoveOnDrop::new(part))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
         }
-    }
-    Err(VfsError::Conflict)
+        Err(VfsError::Conflict)
+    });
+    let (part, file, guard) = made.await.map_err(std::io::Error::from)??;
+    Ok((part, tokio::fs::File::from_std(file), guard))
 }
 
 /// Copies phone `remote` to Mac `local` (replacing it). Data lands in a hidden
@@ -272,9 +278,7 @@ async fn download_inner(
     }
     let size = entry.size;
     let mut progress = history.begin(TransferDirection::ToMac, &remote, size);
-    let (part, mut file) = create_part(local).await?;
-    // Removes the partial file on any failure, including the caller being cancelled.
-    let mut part_guard = RemoveOnDrop::new(part.clone());
+    let (part, mut file, mut part_guard) = create_part(local).await?;
     let b: &dyn VfsBackend = &*backend;
     let path = remote.as_str();
     let result = async {
@@ -712,8 +716,8 @@ mod tests {
     async fn partial_files_are_unique_and_never_follow_symlinks() {
         let dir = tmpdir("part");
         let local = dir.join("x.bin");
-        let (a, fa) = create_part(&local).await.expect("first");
-        let (b, fb) = create_part(&local).await.expect("second");
+        let (a, fa, _a) = create_part(&local).await.expect("first");
+        let (b, fb, _b) = create_part(&local).await.expect("second");
         assert_ne!(a, b);
         assert!(a.file_name().expect("name").to_string_lossy().starts_with(".x.bin."));
         drop((fa, fb));
@@ -727,6 +731,24 @@ mod tests {
             assert_eq!(opened.expect_err("O_EXCL").kind(), std::io::ErrorKind::AlreadyExists);
             assert_eq!(std::fs::read(&victim).expect("read"), b"keep");
         }
+    }
+
+    /// Cancelled just as the partial file is made: it goes as well.
+    #[tokio::test]
+    async fn a_download_cancelled_at_its_first_step_leaves_no_file() {
+        let dir = tmpdir("cancel-part");
+        for i in 0..200 {
+            let local = dir.join(format!("{i}.bin"));
+            // Asked once, then dropped.
+            let _ = tokio::time::timeout(std::time::Duration::ZERO, create_part(&local)).await;
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !no_parts(&dir) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("nothing left behind");
     }
 
     #[tokio::test]

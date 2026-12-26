@@ -1,0 +1,114 @@
+import ConduitHelpers
+import Foundation
+import os
+
+/// Settings › "Set up your phone": what Conduit needs on the phone, checked over adb (USB, or the
+/// verified encrypted bridge) and granted with one click, each read back (rule 9). Replaces the
+/// Developer-options and Special-app-access homework. Logs counts only.
+@MainActor
+final class PhoneSetupController: ObservableObject {
+    @Published private(set) var granted: [PhoneSetup.Grant: Bool] = [:]
+    @Published private(set) var busy = false
+    @Published private(set) var message: String?
+    /// adb reaches the phone (USB or bridge) right now.
+    @Published private(set) var reachable = false
+
+    private static let log = Logger(subsystem: "com.conduit.mac", category: "phoneSetup")
+
+    var missing: [PhoneSetup.Grant] { PhoneSetup.Grant.allCases.filter { granted[$0] == false } }
+
+    /// The phone the answers are about.
+    private var checked: String?
+
+    /// Also when another phone, or none, is there: nothing said about the last one counts.
+    func refresh() {
+        guard !busy else { return }
+        if checked != AdbTarget.shared.streamingSerial {
+            checked = AdbTarget.shared.streamingSerial
+            granted = [:]
+            message = nil
+        }
+        guard let serial = AdbTarget.shared.streamingSerial, let adb = TunnelModel.locateADB() else {
+            reachable = false
+            granted = [:]
+            return
+        }
+        busy = true
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                Self.checkAll(PhoneSetup.Grant.allCases, adb: adb, serial: serial, allowBridge: true)
+            }.value
+            guard let self else { return }
+            self.busy = false
+            guard serial == AdbTarget.shared.streamingSerial else { return self.refresh() }
+            self.reachable = !result.isEmpty
+            self.granted = result
+        }
+    }
+
+    /// Grants everything missing, including the two that need consent (this click is it).
+    func setUpEverything() {
+        guard !busy, let serial = AdbTarget.shared.streamingSerial, let adb = TunnelModel.locateADB() else { return }
+        busy = true
+        message = nil
+        Task { [weak self] in
+            let after: [PhoneSetup.Grant: Bool] = await Task.detached(priority: .userInitiated) {
+                await Self.grant(PhoneSetup.Grant.allCases, adb: adb, serial: serial, allowBridge: true)
+            }.value
+            guard let self else { return }
+            self.busy = false
+            guard serial == AdbTarget.shared.streamingSerial else { return self.refresh() }
+            self.reachable = !after.isEmpty
+            self.granted = after
+            let left = PhoneSetup.Grant.allCases.filter { after[$0] == false }
+            Self.log.info("phone setup (user): \(after.count - left.count, privacy: .public) of \(after.count, privacy: .public) in place")
+            self.message = after.isEmpty ? "The phone went away. Connect it and try again." : left.isEmpty
+                ? "Your phone is set up. Nothing else to do on the phone."
+                : "Android refused: \(left.map(\.rawValue).joined(separator: ", ")). Open Conduit on the phone to allow it there."
+        }
+    }
+
+    /// Grants what is missing of `wanted` and reads everything back. Empty when the phone is gone.
+    nonisolated static func grant(_ wanted: [PhoneSetup.Grant], adb: String, serial: String,
+                                  allowBridge: Bool) async -> [PhoneSetup.Grant: Bool] {
+        for grant in needed(wanted, adb: adb, serial: serial, allowBridge: allowBridge) {
+            guard let current = check(grant, adb: adb, serial: serial, allowBridge: allowBridge), !current.granted,
+                  let args = PhoneSetup.grantArguments(grant, serial: serial, allowBridge: allowBridge, current: current.output)
+            else { continue }
+            _ = await ProcessRunner.run(adb, args, options: .init(timeout: 10))
+        }
+        return checkAll(wanted, adb: adb, serial: serial, allowBridge: allowBridge)
+    }
+
+    nonisolated private static func checkAll(_ wanted: [PhoneSetup.Grant], adb: String, serial: String,
+                                             allowBridge: Bool) -> [PhoneSetup.Grant: Bool] {
+        let asked = needed(wanted, adb: adb, serial: serial, allowBridge: allowBridge)
+        var answers: [PhoneSetup.Grant: Bool] = [:]
+        for grant in asked { answers[grant] = check(grant, adb: adb, serial: serial, allowBridge: allowBridge)?.granted }
+        let stillThere = answers.count == asked.count || system(adb: adb, serial: serial, allowBridge: allowBridge) != nil
+        return PhoneSetup.result(asked: asked, answers: answers, stillThere: stillThere)
+    }
+
+    /// Those of `wanted` this phone's Android knows; none when it does not answer.
+    nonisolated private static func needed(_ wanted: [PhoneSetup.Grant], adb: String, serial: String,
+                                           allowBridge: Bool) -> [PhoneSetup.Grant] {
+        guard let system = system(adb: adb, serial: serial, allowBridge: allowBridge) else { return [] }
+        return PhoneSetup.needed(sdk: system.sdk, xiaomi: system.xiaomi).filter(wanted.contains)
+    }
+
+    nonisolated private static func system(adb: String, serial: String, allowBridge: Bool) -> (sdk: Int, xiaomi: Bool)? {
+        guard let args = PhoneSetup.systemArguments(serial: serial, allowBridge: allowBridge),
+              let r = ProcessRunner.runBlocking(adb, args, options: .init(timeout: 10, outputLimit: 256)), r.succeeded
+        else { return nil }
+        return PhoneSetup.system(r.outputString)
+    }
+
+    nonisolated private static func check(_ grant: PhoneSetup.Grant, adb: String, serial: String,
+                                          allowBridge: Bool) -> (granted: Bool, output: String)? {
+        guard let args = PhoneSetup.checkArguments(grant, serial: serial, allowBridge: allowBridge),
+              let r = ProcessRunner.runBlocking(adb, args, options: .init(timeout: 10, outputLimit: 512 * 1024, errorLimit: 4096)),
+              let granted = PhoneSetup.state(grant, succeeded: r.succeeded, output: r.outputString, error: r.errorString)
+        else { return nil }
+        return (granted, r.outputString)
+    }
+}

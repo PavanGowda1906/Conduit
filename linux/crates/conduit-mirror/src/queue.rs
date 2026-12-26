@@ -52,6 +52,8 @@ struct State {
     /// with the first one the server decides, for the whole session, which display they all belong to. It
     /// waits one second for a virtual display; after that every device acts on the phone's own screen.
     size: Option<VideoSize>,
+    /// A lens is shown: it takes no input, and nothing else has a light.
+    camera: bool,
     /// Nothing new is accepted; the writer sends the rest and ends.
     finishing: bool,
     closed: bool,
@@ -75,11 +77,17 @@ pub struct MirrorControl {
 
 impl MirrorControl {
     /// `flex`: the session mirrors a flexible virtual display.
+    #[cfg(test)]
     pub(crate) fn new(flex: bool) -> MirrorControl {
+        MirrorControl::of(flex, false)
+    }
+
+    /// `flex`: a flexible virtual display. `camera`: a lens, which takes no input.
+    pub(crate) fn of(flex: bool, camera: bool) -> MirrorControl {
         MirrorControl {
             shared: Arc::new(Shared {
                 mouse: TrueMouse::default(),
-                state: Mutex::default(),
+                state: Mutex::new(State { camera, ..State::default() }),
                 ready: Notify::new(),
                 sequence: AtomicU64::new(1),
                 flex,
@@ -102,6 +110,11 @@ impl MirrorControl {
             self.shared.ready.notify_one();
         }
         queued
+    }
+
+    /// Switches the light of a running camera.
+    pub fn camera_torch(&self, on: bool) -> bool {
+        self.send(ControlMessage::CameraTorch(on))
     }
 
     /// The mouse goes to the phone as a true one, with its left button and with Ctrl and Shift.
@@ -452,7 +465,7 @@ impl State {
     /// Queues a device's creation, or leaves it to [`State::display_is_there`].
     fn create(&mut self, message: impl FnOnce() -> ControlMessage) -> bool {
         if self.size.is_none() {
-            return !self.closed && !self.finishing;
+            return !self.closed && !self.finishing && !self.camera;
         }
         self.enqueue(message())
     }
@@ -489,6 +502,15 @@ impl State {
 
     fn enqueue(&mut self, mut message: ControlMessage) -> bool {
         if self.closed || self.finishing || self.messages.len() >= HARD_LIMIT {
+            return false;
+        }
+        // The server ends the session on a message its source has no use for.
+        let fits = match message {
+            ControlMessage::ResetVideo => true,
+            ControlMessage::CameraTorch(_) => self.camera,
+            _ => !self.camera,
+        };
+        if !fits {
             return false;
         }
         self.fit(&mut message);
@@ -722,6 +744,17 @@ mod tests {
         assert_eq!(c.waiting(), [ControlMessage::Scroll { position: at(5, 5), h: 0.0, v: 2.5, buttons: 0 }]);
         c.scroll(at(5, 5), 0.0, 15.0, 0);
         assert_eq!(c.waiting().len(), 2, "never past what one message can carry");
+    }
+
+    #[test]
+    fn a_camera_takes_its_light_and_no_input() {
+        assert!(!MirrorControl::new(false).camera_torch(true), "the phone's screen has no light");
+        let c = MirrorControl::of(false, true);
+        assert!(!c.tap_key(4, 0) && !c.scroll(at(5, 5), 0.0, 1.0, 0) && !c.type_text("x"));
+        assert!(!c.attach_keyboard() && !c.attach_mouse() && !c.attach_gamepad(0));
+        assert!(!c.send(ControlMessage::DisplayPower(false)));
+        assert!(c.camera_torch(true) && c.send(ControlMessage::ResetVideo));
+        assert_eq!(c.waiting(), [ControlMessage::CameraTorch(true), ControlMessage::ResetVideo]);
     }
 
     #[test]

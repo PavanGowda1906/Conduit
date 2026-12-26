@@ -2,14 +2,16 @@
 //! and a few guards refuse what CLAUDE.md forbids before anything is spawned:
 //!
 //! - without a serial only host-level commands run (`devices`, `version`, `start-server`, and `connect` /
-//!   `disconnect` of Conduit's own `127.0.0.1:<port>` bridge);
+//!   `disconnect` of Conduit's own `127.0.0.1:<port>` bridge). The phone's own encrypted Wireless debugging port has
+//!   its own door, [`Adb::wireless_debugging`];
 //! - the arguments can't carry their own selector or global option (`-s`, `-t`, `-H`, …);
-//! - nothing addresses TCP port 5555 (Shizuku), and `tcpip` only arms a port in 49152-65535;
+//! - `tcpip` only arms the shared port 5555 (Shizuku uses it too), and nothing else addresses that port;
 //! - `shell` / `exec-out` arguments passed through [`Adb::run`] or [`Adb::spawn`] must be plain words (no
 //!   whitespace or shell metacharacters); anything richer goes through [`Adb::shell`] with a [`ShellLine`] from
 //!   the vetted builders.
 
 use std::fmt;
+use std::net::Ipv4Addr;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -21,8 +23,6 @@ use crate::{AdbError, AdbPath, DeviceEntry, Serial, COMPANION_PACKAGE};
 const DEVICES_TIMEOUT: Duration = Duration::from_secs(5);
 /// Deadline for each `pm path` companion check.
 const PM_PATH_TIMEOUT: Duration = Duration::from_secs(5);
-/// The port range wireless arming (`adb tcpip`) may use; never Shizuku's 5555.
-const TCPIP_PORTS: std::ops::RangeInclusive<u16> = 49152..=65535;
 
 /// One finished adb invocation. Every chunk of stdout and stderr is kept, in memory only. `Debug` prints sizes,
 /// never content (phone output may hold clipboard or notification text).
@@ -118,6 +118,18 @@ impl Adb {
         run_captured(self.path.as_ref(), &argv, timeout).await
     }
 
+    /// `adb connect` (or `disconnect`) to the phone's paired, TLS Wireless debugging at a private `<ipv4>:<port>`:
+    /// the one direct network connection the rules allow, only to arm the shared port with no cable. The caller
+    /// found it by the phone's serial number, checks `ro.serialno` and disconnects right after.
+    pub async fn wireless_debugging(&self, target: &Serial, connect: bool) -> Result<AdbOutput, AdbError> {
+        let private = target.wifi_adb_host().and_then(|h| h.parse::<Ipv4Addr>().ok()).is_some_and(|ip| ip.is_private());
+        if !private {
+            return Err(AdbError::InvalidSerial);
+        }
+        let argv = [if connect { "connect" } else { "disconnect" }.to_owned(), target.as_str().to_owned()];
+        run_captured(self.path.as_ref(), &argv, Duration::from_secs(10)).await
+    }
+
     /// `adb devices -l`, parsed. Host-level, so no serial.
     pub async fn devices(&self) -> Result<Vec<DeviceEntry>, AdbError> {
         let out = self.run(None, &["devices", "-l"], DEVICES_TIMEOUT).await?.check()?;
@@ -184,8 +196,10 @@ pub(crate) fn build_argv(serial: Option<&Serial>, args: &[&str]) -> Result<Vec<S
     if first.starts_with('-') {
         return Err(AdbError::Refused("adb options in the arguments; pass the serial instead"));
     }
-    if args.iter().any(|a| touches_shizuku_port(a)) {
-        return Err(AdbError::Refused("TCP port 5555 belongs to Shizuku"));
+    // The one command that may name it: it makes adbd listen there, for Shizuku and Conduit alike.
+    let arms_shared_port = serial.is_some() && matches!(args, ["tcpip", _]);
+    if !arms_shared_port && args.iter().any(|a| touches_shizuku_port(a)) {
+        return Err(AdbError::Refused("TCP port 5555 is only reached through the bridge"));
     }
     match serial {
         None => check_host_command(args)?,
@@ -220,11 +234,9 @@ fn check_host_command(args: &[&str]) -> Result<(), AdbError> {
 
 fn check_device_command(args: &[&str]) -> Result<(), AdbError> {
     match args {
-        ["tcpip", port] => match port.parse::<u16>() {
-            Ok(p) if TCPIP_PORTS.contains(&p) && !port.starts_with('0') => Ok(()),
-            _ => Err(AdbError::Refused("tcpip port must be in 49152-65535")),
-        },
-        ["tcpip", ..] => Err(AdbError::Refused("tcpip takes one port")),
+        ["tcpip", port] if *port == SHIZUKU_PORT.to_string() => Ok(()),
+        // adbd listens on one TCP port: any other would take it away from Shizuku.
+        ["tcpip", ..] => Err(AdbError::Refused("tcpip takes only the shared port 5555")),
         ["devices", ..] | ["kill-server"] | ["connect" | "disconnect", ..] | ["start-server"] => {
             Err(AdbError::Refused("host command given a serial"))
         }
@@ -263,8 +275,7 @@ mod tests {
         let b = Serial::bridge(51234).unwrap();
         assert_eq!(build_argv(Some(&b), &["get-state"]).unwrap(), ["-s", "127.0.0.1:51234", "get-state"]);
         let w = Serial::wifi_adb("192.168.1.20:41235").unwrap();
-        assert_eq!(build_argv(Some(&w), &["tcpip", "50000"]).unwrap(), ["-s", "192.168.1.20:41235", "tcpip", "50000"]);
-        assert!(matches!(build_argv(Some(&w), &["tcpip", "5555"]), Err(AdbError::Refused(_))));
+        assert_eq!(build_argv(Some(&w), &["tcpip", "5555"]).unwrap(), ["-s", "192.168.1.20:41235", "tcpip", "5555"]);
     }
 
     #[test]
@@ -280,7 +291,7 @@ mod tests {
             &["disconnect"],
             &["connect", "192.168.1.20:41235"],
             &["kill-server"],
-            &["tcpip", "50000"],
+            &["tcpip", "5555"],
         ] {
             assert!(matches!(build_argv(None, bad), Err(AdbError::Refused(_))), "{bad:?}");
         }
@@ -295,10 +306,9 @@ mod tests {
     }
 
     #[test]
-    fn port_5555_is_never_touched() {
+    fn port_5555_is_only_ever_armed() {
         for bad in [
-            &["tcpip", "5555"][..],
-            &["forward", "tcp:5555", "tcp:5555"],
+            &["forward", "tcp:5555", "tcp:5555"][..],
             &["connect", "127.0.0.1:5555"],
             &["disconnect", "10.0.0.2:5555"],
         ] {
@@ -308,10 +318,10 @@ mod tests {
     }
 
     #[test]
-    fn tcpip_port_range() {
-        assert!(build_argv(Some(&usb()), &["tcpip", "49152"]).is_ok());
-        assert!(build_argv(Some(&usb()), &["tcpip", "65535"]).is_ok());
-        for bad in ["49151", "1234", "65536", "049152", "x"] {
+    fn tcpip_takes_only_the_shared_port() {
+        assert!(build_argv(Some(&usb()), &["tcpip", "5555"]).is_ok());
+        // Any other port would take adbd away from Shizuku.
+        for bad in ["49152", "50000", "65535", "5556", "5037", "05555", "x", ""] {
             assert!(build_argv(Some(&usb()), &["tcpip", bad]).is_err(), "{bad}");
         }
     }
@@ -445,6 +455,24 @@ printf '%s' "$*""#,
         let out = child.wait_with_output().await.unwrap();
         assert_eq!(out.stdout, b"-s 10AD0B1C2D logcat -v brief");
         assert!(matches!(adb.spawn(&usb(), &["shell", "a;b"]), Err(AdbError::Refused(_))));
+    }
+
+    #[tokio::test]
+    async fn only_a_private_wireless_debugging_port_is_dialled_directly() {
+        let t = TempDir::new("wireless-debugging");
+        let adb = fake_adb(&t, "", "");
+        let phone = Serial::wifi_adb("192.168.1.20:41235").unwrap();
+        for connect in [true, false] {
+            assert!(adb.wireless_debugging(&phone, connect).await.is_ok());
+        }
+        assert_eq!(log_lines(&t), ["connect 192.168.1.20:41235", "disconnect 192.168.1.20:41235"]);
+        // 5555 never even becomes such a serial; a public address, a name, the cable and the bridge are refused.
+        assert!(Serial::wifi_adb("192.168.1.20:5555").is_err());
+        let name = Serial::wifi_adb("adb-A1-x._adb-tls-connect._tcp").unwrap();
+        for bad in [Serial::wifi_adb("8.8.8.8:41235").unwrap(), name, usb(), Serial::bridge(50123).unwrap()] {
+            assert_eq!(adb.wireless_debugging(&bad, true).await, Err(AdbError::InvalidSerial), "{bad:?}");
+        }
+        assert_eq!(log_lines(&t).len(), 2);
     }
 
     #[tokio::test]

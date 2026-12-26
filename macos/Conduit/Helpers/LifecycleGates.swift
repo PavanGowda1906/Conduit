@@ -153,9 +153,6 @@ public enum BusyClaim {
 
 /// QR pairing rules on the Mac (F-01).
 public enum QrPairingPolicy {
-    /// Only a Mac that is already paired asks before showing a new code; a first pairing adds no click.
-    public static func needsReplaceConfirmation(isPaired: Bool) -> Bool { isPaired }
-
     /// A pairing result may be stored only while its attempt is still the current one and the
     /// user has not cancelled. Passing this check is the commit point.
     public static func mayStore(resultGeneration: UInt64, currentGeneration: UInt64, cancelledByUser: Bool) -> Bool {

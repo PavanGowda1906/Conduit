@@ -7,6 +7,7 @@ pub mod adb_bridge;
 pub mod aead;
 pub mod apps_camera;
 pub mod auth;
+pub mod ble;
 pub mod clipboard;
 pub mod device;
 pub mod ecdh;
@@ -17,6 +18,7 @@ pub mod lan;
 pub mod media;
 pub mod notif;
 pub mod pairing;
+pub mod player;
 pub mod remote_pc;
 pub mod rpc;
 pub mod share;
@@ -59,13 +61,15 @@ pub use pairing::{
     PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_MAX_PAYLOAD, PAIRING_PROTOCOL_VERSION,
     PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
 };
+pub use player::{PlayerAction, PlayerArtwork, PlayerButton, PlayerCommand, PlayerState, Rating, RatingKind};
 pub use vfs::{FileEntry, MediaCategory, StorageSummary};
 pub use rpc::{
-    HelloInfo, PeerFeatures, Push, RpcRequest, RpcResponse, CAP_ADB_BRIDGE, CAP_SESSION_ROLES,
+    HelloInfo, PeerFeatures, Push, RpcRequest, RpcResponse, CAP_ADB_BRIDGE, CAP_KEYBOARD, CAP_LIVE_INPUT, CAP_PLAYER,
+    CAP_SESSION_ROLES,
     METHOD_SYS_HELLO,
 };
 pub use lan::{LanStatus, MAX_LAN_HOSTS, METHOD_SYS_LAN};
-pub use adb_bridge::{is_valid_armed_port, AdbBridgeStatus, ARMED_PORT_MAX, ARMED_PORT_MIN};
+pub use adb_bridge::{is_valid_armed_port, AdbBridgeStatus, ARMED_PORT_MAX, ARMED_PORT_MIN, SHARED_ADB_PORT};
 pub use share::{
     decode_open_file, decode_open_url, decode_release_shared, encode_open_file, encode_open_url,
     encode_release_shared, is_allowed_share_url, is_open_file_path, is_safe_share_name, ReadSharedRequest,
@@ -73,8 +77,9 @@ pub use share::{
 };
 pub use media::{
     CameraConfig, CameraLens, CameraUpdate, InputEvent, InputKind, MediaChunk, MediaKind, MediaPhase, StreamState,
-    MediaStopReason, MirrorConfig, StartReply, MAX_MEDIA_AU_BYTES, MEDIA_FLAG_CONFIG, MEDIA_FLAG_EOS, MEDIA_FLAG_KEY,
-    MEDIA_HEADER_LEN, ROTATION_FOLLOW_GRAVITY,
+    decode_text_input, encode_text_input, EditAction, KeyPress, MediaStopReason, MirrorConfig, ScrollEvent, StartReply,
+    TouchAction, TouchEvent, TouchPoint, MAX_MEDIA_AU_BYTES,
+    MAX_TOUCH_POINTS, MEDIA_FLAG_CONFIG, MEDIA_FLAG_EOS, MEDIA_FLAG_KEY, MEDIA_HEADER_LEN, ROTATION_FOLLOW_GRAVITY,
 };
 pub use stream::{
     StreamCloseReason, StreamMessage, StreamOp, INITIAL_STREAM_WINDOW, MAX_STREAM_CHUNK,

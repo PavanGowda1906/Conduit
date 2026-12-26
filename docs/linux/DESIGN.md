@@ -6,6 +6,11 @@ from the pointer, adapts its tint to what is behind it, and moves on springs. It
 *physics* of Apple's Liquid Glass, never its assets: no SF fonts, SF Symbols, Apple chrome, icons
 or branding. Type is Google Sans Flex / Google Sans Code; symbols are Material Symbols Rounded.
 
+Since 2026-12-25 Lens is the **Liquid Glass** choice of the Look setting. The default is **Pixel**: the same pages with
+the Mac app's solid surfaces, sizes and type (Plus Jakarta Sans). Layout, text and behaviour are the same in both; the
+building blocks are in `design/widgets/pixel.rs`, their classes (`px-*`) in the `PIXEL` part of `design/css.rs`. A
+slider (`GlassTokens::tinted`) goes from Clear to Tinted; the contrast solver still has the last word.
+
 Look at everything at once:
 
 ```sh
@@ -33,7 +38,8 @@ and symbols, and the Ctrl+K command bar.
 | Depth | Light, not lines: a wide soft outer shadow per elevation (0-3), the bottom inner shade and the top glow. No hard borders. | `tokens::ELEVATION` |
 | Merging | Glide indicators stretch toward their target while moving (liquid "reach"), which reads as merging. True metaball merging of separate slabs is not implemented. | `widgets/glide.rs` |
 
-Glass levels (from Settings or `CONDUIT_GLASS_MODE=auto|on|reduced|off`) decide what is drawn:
+The look (from Settings, or `CONDUIT_GLASS_MODE=on|off` and `CONDUIT_GLASS_TINT=0..1`) and the desktop decide what is
+drawn:
 
 | Level | Window plane (`PlaneMode`) | Slabs |
 |---|---|---|

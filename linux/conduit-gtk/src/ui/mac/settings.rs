@@ -119,11 +119,11 @@ impl Group {
             return Group::ALL.into_iter().find(|g| g.title() == e.place);
         }
         Some(match id {
-            "hero" => Group::Connection,
+            "hero" | "idle_disarm" | "phone_setup" => Group::Connection,
             "font" => Group::Look,
             "keyboard" => Group::Shortcuts,
             "alerts" => Group::Notifications,
-            "mirroring" => Group::Mirror,
+            "mirroring" | "mirror" | "game_controllers" => Group::Mirror,
             "pcmode" => Group::PcMode,
             "startup" => Group::General,
             _ => return None,
@@ -150,9 +150,12 @@ const INDEX: &[Entry] = &[
     entry(LOOK, "pane_buttons", "Phone buttons", "back home recents hover always toolbar"),
     entry(LOOK, "pane_on_top", "Keep its own window on top", "phone above others"),
     entry(LOOK, "appearance", "Appearance", "dark light automatic theme colour color night"),
+    entry(LOOK, "home_player", "Now Playing on Home", "music player media tall side top artwork"),
     entry(LOOK, "reduce_motion", "Reduce motion", "animation effects accessibility"),
     entry(CONNECTION, "phone", "Your phones", "paired device rename unpair forget switch add pair qr code"),
     entry(CONNECTION, "auto_switch_phone", "Switch automatically", "nearby other phone"),
+    entry(CONNECTION, "auto_pair_over_usb", "Pair automatically over USB", "cable plug in zero click trust"),
+    entry(CONNECTION, "find_phone_behind_router", "Find phone behind a router", "tether ethernet network extender hop"),
     entry(CONNECTION, "connection", "Connection mode", "usb cable wi-fi wifi wireless automatic transport route"),
     entry(CONNECTION, "link_facts", "Link and encryption", "keys pairing keyring latency address wi-fi wifi android version model"),
     entry(CONNECTION, "wireless", "Wireless scrcpy", "adb arm disarm bridge wi-fi wifi"),
@@ -528,8 +531,9 @@ mod tests {
         for id in PANELS.into_iter().chain(OLD.iter().map(|e| e.id)) {
             assert!(Group::of(id).is_some(), "{id}");
         }
-        // Only the interface font is gone: the new look has one.
-        for e in OLD.iter().filter(|e| e.id != "font") {
+        // The interface font is gone (the new look has one); Idle Auto-Disarm is on the Mirror page only, and
+        // that look has no "Set up your phone" and no "Game Controllers".
+        for e in OLD.iter().filter(|e| !["font", "idle_disarm", "phone_setup", "game_controllers"].contains(&e.id)) {
             assert!(INDEX.iter().any(|n| n.id == e.id), "{} is missing", e.id);
         }
         assert_eq!(Group::of("nothing"), None);

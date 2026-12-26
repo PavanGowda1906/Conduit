@@ -32,11 +32,52 @@ fn folders_come_first_in_every_order() {
 }
 
 #[test]
+fn numbers_in_names_count() {
+    let mut v = ["IMG_10.jpg", "img_2.jpg", "IMG_1.jpg", "Notes 12", "notes 3"].map(|n| fi(n, false)).to_vec();
+    sort_items(&mut v, SortBy::Name, false);
+    assert_eq!(names(&v), ["IMG_1.jpg", "img_2.jpg", "IMG_10.jpg", "notes 3", "Notes 12"]);
+    sort_items(&mut v, SortBy::Name, true);
+    assert_eq!(names(&v), ["Notes 12", "notes 3", "IMG_10.jpg", "img_2.jpg", "IMG_1.jpg"]);
+    // Equal dates and sizes: by name, the same way.
+    sort_items(&mut v, SortBy::Date, true);
+    assert_eq!(names(&v)[..3], ["IMG_1.jpg", "img_2.jpg", "IMG_10.jpg"]);
+    let mut found = ["scan 10.pdf", "scan 9.pdf"].map(|n| fi(n, false)).to_vec();
+    rank_matches(&mut found, "scan");
+    assert_eq!(names(&found), ["scan 9.pdf", "scan 10.pdf"]);
+}
+
+#[test]
+fn folders_start_as_rows_and_all_media_as_tiles() {
+    assert_eq!(Place::root().default_view(), View::List);
+    assert!((0..KINDS.len()).all(|k| Place::Kind(k).default_view() == View::Grid));
+    let mut extra = serde_json::Map::new();
+    assert_eq!(View::stored(&extra, KEY_MEDIA_VIEW), None);
+    for v in [View::List, View::Grid] {
+        extra.insert(KEY_MEDIA_VIEW.to_owned(), v.id().into());
+        assert_eq!(View::stored(&extra, KEY_MEDIA_VIEW), Some(v));
+    }
+    extra.insert(KEY_MEDIA_VIEW.to_owned(), 7.into());
+    assert_eq!(View::stored(&extra, KEY_MEDIA_VIEW), None);
+}
+
+#[test]
 fn local_filter_is_case_insensitive() {
     let v = vec![fi("Photo.JPG", false), fi("notes.txt", false)];
     assert_eq!(filter_items(&v, "photo").len(), 1);
     assert_eq!(filter_items(&v, "  ").len(), 2);
     assert!(filter_items(&v, "zzz").is_empty());
+}
+
+#[test]
+fn the_best_match_comes_first() {
+    let ranks = ["Report", "report.pdf", "Reports 2025.zip", "my report.txt", "xreport.txt", "other.txt"].map(|n| match_rank(n, " report "));
+    assert_eq!(ranks, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(match_rank("a-report-report", "report"), 3);
+    assert_eq!(match_rank("a", " "), 5);
+    let mut v = vec![fi("deep/x/report.pdf", false), fi("old report.txt", false), fi("report.pdf", false)];
+    v[0].name = "report.pdf".into();
+    rank_matches(&mut v, "report");
+    assert_eq!(v.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(), ["/report.pdf", "/deep/x/report.pdf", "/old report.txt"]);
 }
 
 #[test]
@@ -158,6 +199,21 @@ fn transfers_with_a_mock_phone() {
     assert_eq!(o.failed, 0);
     assert!(file("/Download/a.txt").as_deref() == Some(b"new"));
 
+    // Two of one name in one batch, from different folders: nobody was asked about them.
+    for (d, on) in [("s", OnConflict::Skip), ("r", OnConflict::Replace)] {
+        let paths = ["x", "y"].map(|f| local.0.join(d).join(f).join("p.jpg")).to_vec();
+        for p in &paths {
+            std::fs::create_dir_all(p.parent().expect("folder")).expect("dirs");
+            std::fs::write(p, p.parent().and_then(|f| f.file_name()).expect("name").as_encoded_bytes()).expect("file");
+        }
+        phone.vfs().put_file(&format!("/{d}/seed"), b"").expect("seed");
+        let (c, dir) = (Arc::clone(&client), format!("/{d}"));
+        let o = block_on_timeout(30, async move { run_upload(c, dir, sources(paths).await, HashSet::new(), on, Arc::default()).await });
+        assert_eq!(o.map(|o| (o.done, o.skipped, o.failed)).expect("in time"), (2, 0, 0));
+        assert!(file(&format!("/{d}/p.jpg")).as_deref() == Some(b"x"));
+        assert!(file(&format!("/{d}/p (2).jpg")).as_deref() == Some(b"y"));
+    }
+
     let down = ScratchDir::new("pages-down").expect("scratch");
     let set = Reserved::default();
     let (c, root, held) = (Arc::clone(&client), Some(down.0.clone()), Arc::clone(&set));
@@ -185,10 +241,25 @@ fn local_folders_are_walked_whole() {
     std::fs::write(root.join("a.txt"), b"x").expect("file");
     std::fs::write(root.join("sub/deep/b.txt"), b"x").expect("file");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
-    let (dirs, mut files) = rt.block_on(walk_local(&root, "/Download/x"));
+    let Tree { dirs, mut files, gap } = rt.block_on(walk_local(&root, "/Download/x"));
     files.sort();
+    assert_eq!(gap, None);
     assert_eq!(dirs, ["/Download/x", "/Download/x/sub", "/Download/x/sub/deep"]);
     assert_eq!(files.iter().map(|f| f.1.as_str()).collect::<Vec<_>>(), ["/Download/x/a.txt", "/Download/x/sub/deep/b.txt"]);
+    std::os::unix::fs::symlink(&root, root.join("loop")).expect("link");
+    let tree = rt.block_on(walk_local(&root, "/Download/x"));
+    assert_eq!((tree.files.len(), tree.gap.as_deref()), (2, Some(LINKS_LEFT)));
+    let closed = |mode| std::fs::set_permissions(root.join("sub/deep"), std::os::unix::fs::PermissionsExt::from_mode(mode)).expect("mode");
+    closed(0);
+    let tree = rt.block_on(walk_local(&root, "/Download/x"));
+    // Nothing is closed to root, and builds in a container run as root.
+    let is_root = std::fs::read_dir(root.join("sub/deep")).is_ok();
+    closed(0o700);
+    if !is_root {
+        assert_eq!((tree.files.len(), tree.gap.as_deref()), (1, Some(UNREAD)));
+    }
+    let o = Outcome { done: 1, error: Some(UNREAD.into()), ..Outcome::default() };
+    assert_eq!(o.text("uploaded"), "1 file uploaded. A folder in it can't be read on this computer");
     std::fs::remove_dir_all(&root).expect("clean");
 }
 
@@ -219,14 +290,8 @@ fn errors_read_plainly() {
 #[test]
 fn the_breakdown_names_real_kinds() {
     let names: Vec<&str> = BREAKDOWN.iter().map(|k| KINDS[*k].label).collect();
-    assert_eq!(names, ["Photos", "Videos", "Audio", "Documents"]);
+    assert_eq!(names, ["Images", "Videos", "Audio", "Documents"]);
     assert_eq!(KINDS[WHATSAPP].cat, MediaCategory::WhatsApp);
-}
-
-#[test]
-fn readout_splits_number_and_unit() {
-    assert_eq!(split_amount("168.4 GB"), ("168.4".to_owned(), "GB".to_owned()));
-    assert_eq!(split_amount("12"), ("12".to_owned(), String::new()));
 }
 
 #[test]

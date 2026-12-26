@@ -16,3 +16,6 @@ tokio.workspace = true
 [dev-dependencies]
 # The FUSE test mounts the client's VFS (skipped honestly when /dev/fuse or fusermount3 is unusable).
 conduit-fuse.workspace = true
+# `examples/pretend_phone.rs` pairs a throwaway profile of the app with itself.
+conduit-platform.workspace = true
+serde_json.workspace = true

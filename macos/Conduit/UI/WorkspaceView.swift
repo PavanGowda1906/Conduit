@@ -1,37 +1,12 @@
+import ConduitHelpers
 import SwiftUI
 
 /// PixelOS Material 3 Expressive workspace shell: full-bleed single-seed Monet canvas with a
 /// floating capsule navigation bar and companion status pill pinned above the bottom edge.
 struct WorkspaceView: View {
     @EnvironmentObject private var env: AppEnvironment
-    @Environment(\.colorScheme) private var systemColorScheme
-    @ObservedObject private var display = DisplayRefreshObserver.shared
 
-    enum Section: String, CaseIterable, Identifiable {
-        case home = "Home"
-        case files = "Files"
-        case apps = "Apps"
-        case alerts = "Alerts"
-        case activity = "Activity"
-        case mirror = "Mirror & Camera"
-        case settings = "Settings"
-
-        var id: String { rawValue }
-
-        var icon: String {
-            switch self {
-            case .home: return "home"
-            case .files: return "folder"
-            case .apps: return "apps"
-            case .alerts: return "notifications"
-            case .activity: return "history"
-            case .mirror: return "photo_camera"
-            case .settings: return "settings"
-            }
-        }
-
-        var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
-    }
+    typealias Section = WorkspaceSection
 
     @State private var selection: Section
     /// +1 when moving to a destination further right in the pill, -1 when moving left.
@@ -42,19 +17,8 @@ struct WorkspaceView: View {
         _selection = State(initialValue: initialSection)
     }
 
-    private var activePalette: PixelPalette {
-        env.theme.palette(forSystemColorScheme: systemColorScheme)
-    }
-
-    private var preferredScheme: ColorScheme? {
-        env.theme.preferredColorScheme
-    }
-
     var body: some View {
-        let palette = activePalette
         ZStack(alignment: .bottom) {
-            palette.surface.ignoresSafeArea()
-
             ZStack {
                 sectionContent(selection)
                     .id(selection)
@@ -67,26 +31,12 @@ struct WorkspaceView: View {
                 alertCount: env.notifications.alerting.count,
                 onSelect: select
             )
+            .modifier(SolidSurfaces())
             .padding(.bottom, 18)
-        }
-        .background(palette.surface)
-        .environment(\.pixelPalette, palette)
-        .environment(\.pixelMotion, PixelMotionContext(
-            isWindowVisible: display.isWindowVisible,
-            reduceMotion: display.reduceMotion
-        ))
-        // Monet seed swatches and "Dynamic from Now Playing" hue shifts cross-fade every surface.
-        .animation(PixelMotion.defaultEffects, value: palette)
-        .preferredColorScheme(preferredScheme)
-        .onChange(of: env.theme.dynamicSource) { source in
-            if source == .nowPlaying {
-                env.theme.updateFromMedia(isPlaying: env.telemetry.isPlaying, artworkJpeg: env.telemetry.media?.artworkJpeg)
-            }
+
+            CommandBarHost(commands: env.commands)
         }
         .onAppear {
-            PixelFonts.registerIfNeeded()
-            env.theme.applyWindowAppearances()
-            PixelKeyboardModality.shared.installIfNeeded()
             env.commands.sectionDidAppear(selection)
             // A Go menu shortcut that opened the window.
             if let section = env.commands.takePendingSection() { select(section) }
@@ -101,7 +51,8 @@ struct WorkspaceView: View {
     private func sectionContent(_ section: Section) -> some View {
         switch section {
         case .home:
-            HomeView(onOpenFiles: { select(.files) }, onOpenAlerts: { select(.alerts) })
+            HomeView(onOpenFiles: { select(.files) }, onOpenAlerts: { select(.alerts) },
+                     onOpenSettings: { env.commands.openSettings() })
         case .files:
             FilesView()
         case .apps:
@@ -112,8 +63,6 @@ struct WorkspaceView: View {
             ActivityView(store: env.activity)
         case .mirror:
             MirrorCameraView()
-        case .settings:
-            SettingsView()
         }
     }
 
@@ -132,6 +81,19 @@ struct WorkspaceView: View {
         navDirection = target.order >= selection.order ? 1 : -1
         withAnimation(PixelMotion.slowSpatial) {
             selection = target
+        }
+    }
+}
+
+extension WorkspaceSection {
+    var icon: String {
+        switch self {
+        case .home: return "home"
+        case .files: return "folder"
+        case .apps: return "apps"
+        case .alerts: return "notifications"
+        case .mirror: return "photo_camera"
+        case .activity: return "history"
         }
     }
 }

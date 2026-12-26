@@ -7,14 +7,18 @@
 //!
 //! Floating alerts are shown by the shell (`session::handle_event` -> `Toasts::alert`, which
 //! honours the Floating Alerts setting and routes daemon actions and inline replies back to the
-//! phone). Redaction for sensitive apps happens in the core (`set_hide_sensitive_apps`).
+//! phone). Redaction for sensitive apps happens in the core (`set_hide_sensitive_apps`); switching it
+//! covers what is listed already and reads the list again ([`shelf`]).
 //! One-time codes are registered with the clipboard as private so Auto-Sync never sends them.
 //!
 //! Privacy: content is never logged or persisted; logs carry counts only.
 
+mod shelf;
+
 use crate::client::{error_text, HubEvent};
 use crate::features::clipboard::ClipboardSync;
 use crate::features::{policy, Observers};
+use crate::state::Changes;
 use crate::ui::Ctx;
 use conduit_ffi::{
     ConduitError, NotificationActionItem, NotificationEvent, NotificationItem,
@@ -22,13 +26,14 @@ use conduit_ffi::{
 };
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
+use shelf::AlertShelf;
 use std::rc::Rc;
 use std::time::Duration;
 
 /// A dropped feed is shown as "not live" only after this long (macOS `NotificationFeedHealth`).
 pub const STALE_GRACE_MS: i64 = 5_000;
-const TEST_KEY_PREFIX: &str = "conduit.test.";
+pub const TEST_KEY_PREFIX: &str = "conduit.test.";
 /// Most removed alerts kept in the session history (memory only, never written to disk).
 pub const MAX_HISTORY: usize = 100;
 /// The settings key (`Settings::extra`) holding the package names whose banners are muted.
@@ -71,14 +76,34 @@ pub fn write_muted(extra: &mut serde_json::Map<String, serde_json::Value>, packa
 pub struct HistoryEntry {
     pub item: NotificationItem,
     pub removed_ms: i64,
+    /// It arrived while "Hide Sensitive Apps" was on, so its app is known not to be one of them or
+    /// its content is already hidden.
+    pub checked: bool,
 }
 
-/// Pushes `entry` to the front of `history`, replacing an older copy of the same key, and keeps at
-/// most [`MAX_HISTORY`] entries (pure, for tests).
-pub fn push_history(history: &mut VecDeque<HistoryEntry>, entry: HistoryEntry) {
-    history.retain(|h| h.item.key != entry.item.key);
-    history.push_front(entry);
-    history.truncate(MAX_HISTORY);
+/// How a sentence about several alerts starts.
+const NOT_CLEARED: &str = "Some alerts weren't cleared";
+
+/// What the answer to a dismissal comes to: an alert that is no longer on the phone is what was
+/// wanted (pure, for tests).
+pub fn settled(r: Result<(), ConduitError>) -> Result<(), ConduitError> {
+    match r {
+        Err(ConduitError::NotFound | ConduitError::Remote { status: 404 }) => Ok(()),
+        other => other,
+    }
+}
+
+/// Why something about one alert went wrong, as the Mac words it (pure, for tests).
+pub fn alert_error(e: &ConduitError) -> String {
+    match e {
+        ConduitError::NotFound | ConduitError::Remote { status: 404 } => "No longer on the phone",
+        ConduitError::PermissionDenied { .. } => "Not allowed on the phone",
+        ConduitError::Remote { status: 409 } => "This notification can't be dismissed",
+        ConduitError::Remote { status: 410 } => "The app cancelled this action",
+        ConduitError::Remote { status: 503 } => "Notification access is off on the phone",
+        other => return error_text(other),
+    }
+    .to_owned()
 }
 
 /// Why the list is not live.
@@ -89,43 +114,38 @@ pub enum Staleness {
     ListenerOff,
 }
 
-/// The feed's health line (pure, for tests). `None` while live or still inside the grace period.
-pub fn stale_banner(stale: Option<(Staleness, i64)>, now_ms: i64) -> Option<String> {
-    let (reason, since) = stale?;
-    if now_ms - since < STALE_GRACE_MS {
-        return None;
-    }
-    Some(match reason {
-        Staleness::Disconnected => {
-            "Not live: the phone is disconnected. These are the last known alerts.".to_owned()
-        }
-        Staleness::SyncFailed => {
-            "Not live: the phone's notification list couldn't be read. Retrying…".to_owned()
-        }
-        Staleness::ListenerOff => {
-            "Not live: Conduit's notification access is off on the phone.".to_owned()
-        }
-    })
+/// The feed's health line (pure, for tests). `None` while live or still inside the grace period. `time` words the
+/// moment it went stale.
+pub fn stale_banner(stale: Option<(Staleness, i64)>, now_ms: i64, time: impl Fn(i64) -> String) -> Option<String> {
+    let (reason, since) = stale.filter(|(_, since)| now_ms - since >= STALE_GRACE_MS)?;
+    let why = match reason {
+        Staleness::Disconnected => "the phone is disconnected",
+        Staleness::SyncFailed => "couldn't read the phone's notifications; retrying",
+        Staleness::ListenerOff => "Conduit's notification access is not connected on the phone",
+    };
+    Some(format!("Not live: {why}. Showing notifications as of {}.", time(since)))
 }
 
-/// The summary line above the list (pure).
+/// The summary line above the list (pure): why the list is not live, else what the listener says.
 pub fn status_line(
+    stale: Option<(Staleness, i64)>,
+    now_ms: i64,
     listener_bound: Option<bool>,
     count: usize,
     access_granted: Option<bool>,
 ) -> String {
-    match listener_bound {
-        None => "Waiting for the phone".to_owned(),
-        Some(true) => match count {
-            0 => "No phone notifications".to_owned(),
-            1 => "1 phone notification".to_owned(),
-            n => format!("{n} phone notifications"),
-        },
-        Some(false) if access_granted == Some(false) => {
-            "Notification access is not granted on the phone".to_owned()
+    let words = match (stale.filter(|(_, since)| now_ms - since >= STALE_GRACE_MS), listener_bound) {
+        (Some((Staleness::Disconnected, _)), _) => "not live (phone disconnected)".to_owned(),
+        (Some((Staleness::ListenerOff, _)), _) if access_granted != Some(false) => {
+            "not live (listener not connected on phone)".to_owned()
         }
-        Some(false) => "The phone's notification listener is not connected".to_owned(),
-    }
+        (Some((Staleness::SyncFailed, _)), _) => "not live (retrying)".to_owned(),
+        (_, None) => "waiting for phone".to_owned(),
+        (_, Some(true)) => format!("{count} active"),
+        (_, Some(false)) if access_granted == Some(false) => "access not granted on phone".to_owned(),
+        (_, Some(false)) => "listener not connected on phone".to_owned(),
+    };
+    format!("Phone notifications: {words}")
 }
 
 /// The one-time code to offer for `item`: the core's, else a fresh extraction (never for
@@ -176,6 +196,20 @@ pub fn mask_code(code: &str) -> String {
             }
         })
         .collect()
+}
+
+/// A one-time code as the pages draw it: as it came (the Mac shows it in its button), masked only while
+/// Privacy Blur is on.
+pub fn drawn_code(code: &str, private: bool) -> String {
+    if private { mask_code(code) } else { code.to_owned() }
+}
+
+/// An alert's title or text by the same rule.
+pub fn drawn_text(text: &str, code: Option<&str>, private: bool) -> String {
+    match code {
+        Some(c) if private => mask_code_in(text, c),
+        _ => text.to_owned(),
+    }
 }
 
 /// `text` with every occurrence of `code` masked by [`mask_code`]. An occurrence may carry a
@@ -319,13 +353,16 @@ pub fn sample_items(now_ms: i64) -> Vec<NotificationItem> {
 pub struct NotificationStore {
     ctx: Ctx,
     clipboard: Rc<ClipboardSync>,
-    active: RefCell<HashMap<String, NotificationItem>>,
+    /// What is on the phone now, and what left it during this session (memory only).
+    shelf: RefCell<AlertShelf>,
+    /// "Hide Sensitive Apps" as it was last seen.
+    hiding: Cell<bool>,
+    /// The newest reading of the list after that switch; older ones may not land.
+    reading: Cell<u64>,
     listener_bound: Cell<Option<bool>>,
     stale: Cell<Option<(Staleness, i64)>>,
     grace_timer: RefCell<Option<glib::SourceId>>,
     last_error: RefCell<Option<String>>,
-    /// Alerts removed during this session, newest first (memory only).
-    history: RefCell<VecDeque<HistoryEntry>>,
     /// App icons by package: `None` once known to be unavailable.
     icons: RefCell<HashMap<String, Option<gdk::Texture>>>,
     icon_queue: RefCell<HashSet<String>>,
@@ -340,12 +377,13 @@ impl NotificationStore {
         let this = Rc::new(Self {
             ctx: ctx.clone(),
             clipboard,
-            active: RefCell::new(HashMap::new()),
+            shelf: RefCell::default(),
+            hiding: Cell::new(ctx.settings.borrow().hide_sensitive_apps),
+            reading: Cell::new(0),
             listener_bound: Cell::new(None),
             stale: Cell::new(None),
             grace_timer: RefCell::new(None),
             last_error: RefCell::new(None),
-            history: RefCell::new(VecDeque::new()),
             icons: RefCell::new(HashMap::new()),
             icon_queue: RefCell::new(HashSet::new()),
             icon_timer: Cell::new(false),
@@ -358,7 +396,7 @@ impl NotificationStore {
             match ev {
                 HubEvent::Notification(e) => this.handle(e),
                 HubEvent::ClientChanged(false) => {
-                    if !this.active.borrow().is_empty() {
+                    if this.count() > 0 {
                         this.mark_stale(Staleness::Disconnected);
                     }
                     this.listener_bound.set(None);
@@ -368,14 +406,55 @@ impl NotificationStore {
                 _ => {}
             }
         });
+        // Whoever changed it: the page, Settings or the menu of the status icon.
+        let weak = Rc::downgrade(&this);
+        ctx.state.listen(move |_, ch| {
+            if let Some(this) = weak.upgrade().filter(|_| ch.contains(Changes::SETTINGS)) {
+                let now = this.ctx.settings.borrow().hide_sensitive_apps;
+                this.follow_hiding(now);
+            }
+        });
         this
+    }
+
+    /// "Hide Sensitive Apps" may have changed. Switched on, it also holds for what is listed: that is
+    /// covered at once and its bubbles close. Both ways the phone's list is read again, which opens
+    /// the rows that need not be hidden.
+    fn follow_hiding(self: &Rc<Self>, hiding: bool) {
+        if self.hiding.replace(hiding) == hiding {
+            return;
+        }
+        // The answer below has to be read with the new choice.
+        self.ctx.hub.set_hide_sensitive_apps(hiding);
+        if hiding {
+            let covered = self.shelf.borrow_mut().cover_unchecked();
+            for key in covered {
+                self.ctx.toasts.retract(&key);
+            }
+        }
+        let reading = self.reading.get() + 1;
+        self.reading.set(reading);
+        let weak = Rc::downgrade(self);
+        self.ctx.hub.call(
+            |c| async move { c.list_notifications().await },
+            move |r| {
+                let Some(this) = weak.upgrade().filter(|t| t.reading.get() == reading) else { return };
+                if let Ok(list) = r {
+                    if list.listener_bound {
+                        this.shelf.borrow_mut().show_again(list.items, hiding);
+                        this.changed.notify();
+                    }
+                }
+            },
+        );
+        self.changed.notify();
     }
 
     /// Another phone is the active one: this phone's alerts are not that phone's.
     fn forget_phone(&self) {
         self.ctx.toasts.retract_all();
-        self.active.borrow_mut().clear();
-        self.history.borrow_mut().clear();
+        self.shelf.take();
+        self.reading.set(self.reading.get() + 1);
         self.stale.set(None);
         if let Some(id) = self.grace_timer.borrow_mut().take() {
             id.remove();
@@ -390,40 +469,15 @@ impl NotificationStore {
                 self.upsert(item.clone())
             }
             NotificationEvent::Removed { key } => {
-                let gone = self.active.borrow_mut().remove(key);
-                if let Some(item) = gone {
-                    self.remember(item);
-                }
+                self.shelf.borrow_mut().retire(key, policy::now_ms());
             }
             NotificationEvent::Synced { list } => {
                 self.listener_bound.set(Some(list.listener_bound));
                 if list.listener_bound {
-                    // Alerts that vanished while the feed was away go to the session history.
-                    let fresh: HashSet<&str> = list.items.iter().map(|i| i.key.as_str()).collect();
-                    let gone: Vec<NotificationItem> = self
-                        .active
-                        .borrow()
-                        .values()
-                        .filter(|i| !is_local_key(&i.key) && !fresh.contains(i.key.as_str()))
-                        .cloned()
-                        .collect();
-                    for item in gone {
-                        self.remember(item);
+                    for code in list.items.iter().filter_map(otp_for) {
+                        self.clipboard.mark_private(&code);
                     }
-                    let mut map = HashMap::with_capacity(list.items.len());
-                    for item in &list.items {
-                        if let Some(code) = otp_for(item) {
-                            self.clipboard.mark_private(&code);
-                        }
-                        map.insert(item.key.clone(), item.clone());
-                    }
-                    // Keep local test alerts across a re-sync.
-                    for (k, v) in self.active.borrow().iter() {
-                        if k.starts_with(TEST_KEY_PREFIX) {
-                            map.insert(k.clone(), v.clone());
-                        }
-                    }
-                    *self.active.borrow_mut() = map;
+                    self.shelf.borrow_mut().sync(&list.items, self.hiding.get(), policy::now_ms());
                     self.stale.set(None);
                     if let Some(id) = self.grace_timer.borrow_mut().take() {
                         id.remove();
@@ -446,27 +500,25 @@ impl NotificationStore {
         self.changed.notify();
     }
 
-    /// Keeps a removed alert in the session history (never ongoing rows or local test alerts).
-    fn remember(&self, item: NotificationItem) {
-        if item.is_ongoing || is_local_key(&item.key) {
-            return;
-        }
-        push_history(&mut self.history.borrow_mut(), HistoryEntry { item, removed_ms: policy::now_ms() });
-    }
-
     /// Alerts removed this session, newest first (memory only).
     pub fn history(&self) -> Vec<HistoryEntry> {
-        self.history.borrow().iter().cloned().collect()
+        self.shelf.borrow().earlier().iter().cloned().collect()
     }
 
     /// Forgets the session history.
     pub fn clear_history(&self) {
-        self.history.borrow_mut().clear();
+        self.shelf.borrow_mut().forget_earlier();
         self.changed.notify();
     }
 
-    /// Mutes or unmutes floating alerts from `package` (the list still shows them).
+    /// Mutes or unmutes floating alerts from `package` (the list still shows them). Muting closes the
+    /// ones that are up.
     pub fn set_muted(&self, package: &str, muted: bool) {
+        if muted {
+            for key in self.keys(|i| i.package == package && !is_local_key(&i.key)) {
+                self.ctx.toasts.retract(&key);
+            }
+        }
         let package = package.to_owned();
         self.ctx.update_settings(move |s| write_muted(&mut s.extra, &package, muted));
         self.changed.notify();
@@ -570,7 +622,18 @@ impl NotificationStore {
         if let Some(code) = otp_for(&item) {
             self.clipboard.mark_private(&code);
         }
-        self.active.borrow_mut().insert(item.key.clone(), item);
+        self.shelf.borrow_mut().keep(item, self.hiding.get());
+    }
+
+    /// Keys of the listed alerts that `wanted` picks.
+    fn keys(&self, wanted: impl Fn(&NotificationItem) -> bool) -> Vec<String> {
+        self.shelf.borrow().active().values().filter(|i| wanted(i)).map(|i| i.key.clone()).collect()
+    }
+
+    /// It is no longer on the phone: its bubble closes and it moves to Earlier.
+    fn retire(&self, key: &str) {
+        self.ctx.toasts.retract(key);
+        self.shelf.borrow_mut().retire(key, policy::now_ms());
     }
 
     /// Starts (or keeps) the stale clock and re-renders once the grace period has passed.
@@ -598,7 +661,7 @@ impl NotificationStore {
 
     /// Alerting rows and quiet (ongoing / silent) rows, newest first.
     pub fn sections(&self) -> (Vec<NotificationItem>, Vec<NotificationItem>) {
-        let items: Vec<NotificationItem> = self.active.borrow().values().cloned().collect();
+        let items: Vec<NotificationItem> = self.shelf.borrow().active().values().cloned().collect();
         policy::split_sections(items, is_quiet, |i| i.post_time_ms, |i| i.key.clone())
     }
 
@@ -608,7 +671,7 @@ impl NotificationStore {
     }
 
     pub fn count(&self) -> usize {
-        self.active.borrow().len()
+        self.shelf.borrow().active().len()
     }
 
     pub fn status_line(&self) -> String {
@@ -616,11 +679,11 @@ impl NotificationStore {
             .ctx
             .state
             .with(|d| d.permissions.map(|p| p.notification_listener_granted));
-        status_line(self.listener_bound.get(), self.count(), granted)
+        status_line(self.stale.get(), policy::now_ms(), self.listener_bound.get(), self.count(), granted)
     }
 
     pub fn stale_banner(&self) -> Option<String> {
-        stale_banner(self.stale.get(), policy::now_ms())
+        stale_banner(self.stale.get(), policy::now_ms(), crate::ui::home::clock)
     }
 
     /// Whether the phone reported that its listener is unbound and access is missing.
@@ -629,16 +692,26 @@ impl NotificationStore {
             .ctx
             .state
             .with(|d| d.permissions.map(|p| p.notification_listener_granted));
-        self.listener_bound.get() == Some(false) || granted == Some(false)
+        // A bound listener proves that access is on, even if the last permissions answer is older.
+        self.listener_bound.get().map_or(granted == Some(false), |bound| !bound)
     }
 
     pub fn last_error(&self) -> Option<String> {
         self.last_error.borrow().clone()
     }
 
-    fn fail(&self, what: &str, e: &ConduitError) {
-        *self.last_error.borrow_mut() = Some(format!("{what}: {}", error_text(e)));
+    /// Why the rows are not the phone's as they are now; `None` while they are live.
+    pub fn not_live(&self) -> Option<String> {
+        let stale = self.stale.get().is_some_and(|(_, since)| policy::now_ms() - since >= STALE_GRACE_MS);
+        (stale || self.listener_bound.get() != Some(true)).then(|| self.status_line())
+    }
+
+    /// Keeps the reason, and gives it to whoever shows it next to the alert.
+    fn fail(&self, what: &str, e: &ConduitError) -> String {
+        let why = format!("{what}: {}", alert_error(e));
+        *self.last_error.borrow_mut() = Some(why.clone());
         self.changed.notify();
+        why
     }
 
     fn is_test(key: &str) -> bool {
@@ -647,136 +720,112 @@ impl NotificationStore {
 
     /// Runs the phone action `index` of `key`.
     pub fn invoke(self: &Rc<Self>, key: &str, index: u8) {
+        self.invoke_then(key, index, |_| {});
+    }
+
+    /// `done` gets why it did not work, or `None`. The same for the others that end in `_then`.
+    pub fn invoke_then(self: &Rc<Self>, key: &str, index: u8, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
-            return self
-                .ctx
-                .toast("Test alert: actions run on the phone for real alerts");
+            self.ctx.toast("Test alert: actions run on the phone for real alerts");
+            return done(None);
         }
         let key = key.to_owned();
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move { c.invoke_notification_action(key, index).await },
-            move |r| {
-                if let (Some(this), Err(e)) = (weak.upgrade(), r) {
-                    this.fail("Action failed", &e);
-                }
-            },
+            move |r| done(weak.upgrade().zip(r.err()).map(|(this, e)| this.fail("Action failed", &e))),
         );
     }
 
     /// Sends `text` as the inline reply to `key`. `done(true)` on success.
     pub fn reply(self: &Rc<Self>, key: &str, text: String, done: impl FnOnce(bool) + 'static) {
+        self.reply_then(key, text, |why| done(why.is_none()));
+    }
+
+    pub fn reply_then(self: &Rc<Self>, key: &str, text: String, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
             self.ctx
                 .toast("Test alert: replies go to the phone for real alerts");
-            return done(true);
+            return done(None);
         }
         let key = key.to_owned();
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move { c.reply_notification(key, text).await },
-            move |r| {
-                let ok = r.is_ok();
-                if let (Some(this), Err(e)) = (weak.upgrade(), r) {
-                    this.fail("Reply not sent", &e);
-                }
-                done(ok);
-            },
+            move |r| done(weak.upgrade().zip(r.err()).map(|(this, e)| this.fail("Reply not sent", &e))),
         );
     }
 
     /// Dismisses `key` on the phone (test alerts locally).
     pub fn dismiss(self: &Rc<Self>, key: &str) {
+        self.dismiss_then(key, |_| {});
+    }
+
+    pub fn dismiss_then(self: &Rc<Self>, key: &str, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
-            self.active.borrow_mut().remove(key);
+            self.shelf.borrow_mut().remove(key);
             self.ctx.toasts.retract(key);
-            return self.changed.notify();
+            self.changed.notify();
+            return done(None);
         }
-        let key = key.to_owned();
-        let weak = Rc::downgrade(self);
-        self.ctx.hub.call(
-            {
-                let key = key.clone();
-                move |c| async move { c.dismiss_notification(key).await }
-            },
-            move |r| {
-                let Some(this) = weak.upgrade() else { return };
-                match r {
-                    Ok(()) => {
-                        let gone = this.active.borrow_mut().remove(&key);
-                        if let Some(item) = gone {
-                            this.remember(item);
-                        }
-                        this.last_error.borrow_mut().take();
-                        this.changed.notify();
-                    }
-                    Err(e) => this.fail("Couldn't dismiss", &e),
-                }
-            },
-        );
+        self.dismiss_all(vec![key.to_owned()], "Couldn't dismiss", done);
     }
 
     /// Dismisses every clearable (not ongoing) alert; test alerts are dropped locally.
     pub fn clear_all(self: &Rc<Self>) {
-        let keys: Vec<String> = {
-            let mut active = self.active.borrow_mut();
-            active.retain(|k, _| !Self::is_test(k));
-            active
-                .values()
-                .filter(|i| !i.is_ongoing)
-                .map(|i| i.key.clone())
-                .collect()
-        };
+        self.clear_all_then(|_| {});
+    }
+
+    pub fn clear_all_then(self: &Rc<Self>, done: impl FnOnce(Option<String>) + 'static) {
+        for key in self.keys(|i| is_local_key(&i.key)) {
+            self.ctx.toasts.retract(&key);
+        }
+        self.shelf.borrow_mut().drop_tests();
         self.changed.notify();
+        self.dismiss_all(self.keys(|i| !i.is_ongoing), NOT_CLEARED, done);
+    }
+
+    /// Dismisses every clearable alert of one app on the phone.
+    pub fn dismiss_app(self: &Rc<Self>, package: &str) {
+        self.dismiss_all(self.keys(|i| i.package == package && !i.is_ongoing && !is_local_key(&i.key)), NOT_CLEARED, |_| {});
+    }
+
+    /// Dismisses `keys` on the phone; `what` starts the sentence about the first thing that went wrong.
+    fn dismiss_all(self: &Rc<Self>, keys: Vec<String>, what: &'static str, done: impl FnOnce(Option<String>) + 'static) {
         if keys.is_empty() {
-            return;
+            return done(None);
         }
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move {
-                let mut done = Vec::new();
+                let mut cleared = Vec::new();
                 let mut first_err = None;
                 for k in keys {
-                    match c.dismiss_notification(k.clone()).await {
-                        Ok(()) => done.push(k),
+                    match settled(c.dismiss_notification(k.clone()).await) {
+                        Ok(()) => cleared.push(k),
                         Err(e) => {
                             first_err.get_or_insert(e);
                         }
                     }
                 }
-                Ok::<_, ConduitError>((done, first_err))
+                Ok::<_, ConduitError>((cleared, first_err))
             },
             move |r| {
                 let Some(this) = weak.upgrade() else { return };
-                if let Ok((done, err)) = r {
-                    let gone: Vec<NotificationItem> = {
-                        let mut active = this.active.borrow_mut();
-                        done.iter().filter_map(|k| active.remove(k)).collect()
-                    };
-                    for item in gone {
-                        this.remember(item);
-                    }
-                    if let Some(e) = err {
-                        this.fail("Some alerts weren't cleared", &e);
-                    }
-                    this.changed.notify();
+                let (cleared, err) = r.unwrap_or_else(|e| (Vec::new(), Some(e)));
+                for key in &cleared {
+                    this.retire(key);
                 }
+                done(match err {
+                    Some(e) => Some(this.fail(what, &e)),
+                    None => {
+                        this.last_error.borrow_mut().take();
+                        this.changed.notify();
+                        None
+                    }
+                });
             },
         );
-    }
-
-    /// Dismisses every clearable alert of one app on the phone.
-    pub fn dismiss_app(self: &Rc<Self>, package: &str) {
-        let keys: Vec<String> = self
-            .active
-            .borrow()
-            .values()
-            .filter(|i| i.package == package && !i.is_ongoing)
-            .map(|i| i.key.clone())
-            .collect();
-        for k in keys {
-            self.dismiss(&k);
-        }
     }
 
     /// Clears the last action error (the page's banner close button).
@@ -845,26 +894,40 @@ mod tests {
 
     #[test]
     fn banner_waits_for_the_grace_period() {
-        assert_eq!(stale_banner(None, 10_000), None);
+        let banner = |stale, now| stale_banner(stale, now, |_| "11:47 PM".to_owned());
+        assert_eq!(banner(None, 10_000), None);
+        assert_eq!(banner(Some((Staleness::Disconnected, 10_000)), 12_000), None);
         assert_eq!(
-            stale_banner(Some((Staleness::Disconnected, 10_000)), 12_000),
-            None
+            banner(Some((Staleness::Disconnected, 10_000)), 40_000).as_deref(),
+            Some("Not live: the phone is disconnected. Showing notifications as of 11:47 PM.")
         );
-        assert!(
-            stale_banner(Some((Staleness::Disconnected, 10_000)), 16_000)
-                .is_some_and(|s| s.contains("disconnected"))
-        );
-        assert!(stale_banner(Some((Staleness::ListenerOff, 0)), 6_000)
-            .is_some_and(|s| s.contains("access")));
+        assert!(banner(Some((Staleness::ListenerOff, 0)), 10_000)
+            .is_some_and(|s| s.starts_with("Not live: Conduit's notification access")));
     }
 
     #[test]
     fn status_lines() {
-        assert_eq!(status_line(None, 0, None), "Waiting for the phone");
-        assert_eq!(status_line(Some(true), 1, None), "1 phone notification");
-        assert_eq!(status_line(Some(true), 3, None), "3 phone notifications");
-        assert!(status_line(Some(false), 0, Some(false)).contains("not granted"));
-        assert!(status_line(Some(false), 0, Some(true)).contains("not connected"));
+        let live = |bound, count, granted| status_line(None, 0, bound, count, granted);
+        assert_eq!(live(None, 0, None), "Phone notifications: waiting for phone");
+        assert_eq!(live(Some(true), 0, None), "Phone notifications: 0 active");
+        assert_eq!(live(Some(true), 3, None), "Phone notifications: 3 active");
+        assert_eq!(live(Some(false), 0, Some(false)), "Phone notifications: access not granted on phone");
+        assert_eq!(live(Some(false), 0, Some(true)), "Phone notifications: listener not connected on phone");
+        let stale = |why, now| status_line(Some((why, 0)), now, Some(true), 2, Some(true));
+        assert_eq!(stale(Staleness::Disconnected, 4_900), "Phone notifications: 2 active", "a quick failover is never shown");
+        assert_eq!(stale(Staleness::Disconnected, 30_000), "Phone notifications: not live (phone disconnected)");
+        assert_eq!(stale(Staleness::SyncFailed, 21_000), "Phone notifications: not live (retrying)");
+        assert_eq!(stale(Staleness::ListenerOff, 21_000), "Phone notifications: not live (listener not connected on phone)");
+    }
+
+    #[test]
+    fn codes_are_drawn_as_they_came_unless_privacy_blur_is_on() {
+        let (text, code) = ("Your code is 482913.", "482913");
+        assert_eq!(format!("Copy {}", drawn_code(code, false)), "Copy 482913");
+        assert_eq!(drawn_text(text, Some(code), false), text);
+        assert_eq!(drawn_code(code, true), "48••••");
+        assert_eq!(drawn_text(text, Some(code), true), "Your code is 48••••.");
+        assert_eq!(drawn_text("Lunch at 1?", None, true), "Lunch at 1?");
     }
 
     #[test]
@@ -916,21 +979,19 @@ mod tests {
     }
 
     #[test]
-    fn history_is_capped_newest_first_and_unique() {
-        let mut h = VecDeque::new();
-        for n in 0..(MAX_HISTORY + 5) {
-            let mut i = item(None, false);
-            i.key = format!("k{n}");
-            push_history(&mut h, HistoryEntry { item: i, removed_ms: n as i64 });
-        }
-        assert_eq!(h.len(), MAX_HISTORY);
-        assert_eq!(h.front().map(|e| e.item.key.as_str()), Some("k104"));
-        let mut again = item(None, false);
-        again.key = "k50".into();
-        push_history(&mut h, HistoryEntry { item: again, removed_ms: 999 });
-        assert_eq!(h.len(), MAX_HISTORY);
-        assert_eq!(h.iter().filter(|e| e.item.key == "k50").count(), 1);
-        assert_eq!(h.front().map(|e| e.removed_ms), Some(999));
+    fn an_alert_that_is_already_gone_counts_as_dismissed() {
+        assert!(settled(Ok(())).is_ok());
+        assert!(settled(Err(ConduitError::NotFound)).is_ok());
+        assert!(settled(Err(ConduitError::Remote { status: 404 })).is_ok());
+        assert!(settled(Err(ConduitError::Remote { status: 409 })).is_err());
+        assert!(settled(Err(ConduitError::Timeout)).is_err());
+    }
+
+    #[test]
+    fn errors_about_an_alert_read_plainly() {
+        assert_eq!(alert_error(&ConduitError::Remote { status: 404 }), "No longer on the phone");
+        assert_eq!(alert_error(&ConduitError::Remote { status: 409 }), "This notification can't be dismissed");
+        assert_eq!(alert_error(&ConduitError::NotConnected), "Phone not connected");
     }
 
     #[test]

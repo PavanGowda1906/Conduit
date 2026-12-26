@@ -13,6 +13,7 @@ use crate::design::mac;
 use crate::design::widgets::text;
 use crate::embed::{Input, InputOptions, Placement};
 use crate::scrcpy_ui::floating;
+use crate::scrcpy_ui::prefs::MirrorSwitch;
 use crate::ui::{Ctx, SurfaceCommand};
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -80,6 +81,12 @@ pub(super) fn install(ctx: &Ctx, mirror: &Mirror) {
             Placement { x: m.rect.x, y: m.rect.y, width: m.rect.w, height: m.rect.h, turn: m.turn }
         })
     };
+    let weak = Rc::downgrade(&mirror.double_tap);
+    input.set_on_double_click(move || {
+        if let Some(d) = weak.upgrade() {
+            d.double_clicked();
+        }
+    });
 
     let body = gtk::Overlay::new();
     body.add_css_class("cm-pane");
@@ -156,6 +163,7 @@ pub(super) fn install(ctx: &Ctx, mirror: &Mirror) {
             p.controller().set_game(p.input.game().is_on());
         }
     });
+    page.input.game().keep_for_next();
     mirror.env.scan_webcams();
     PANE.with(|p| *p.borrow_mut() = Some(Rc::clone(&page)));
     page.refresh();
@@ -174,6 +182,10 @@ impl Pane {
                 f(&p, v);
             }
         })
+    }
+
+    pub(super) fn game(&self) -> &Rc<crate::embed::game::Game> {
+        self.input.game()
     }
 
     pub(super) fn stage(&self) -> &Rc<Stage> {
@@ -214,7 +226,8 @@ impl Pane {
             lens: self.on(|p, i| p.controller().lens(i)),
             webcam: self.on(|p, i| p.mirror.env.feed_webcam(i)),
             rescan_webcams: self.on(|p, ()| p.mirror.env.scan_webcams()),
-            picture_px: Rc::new(|_| {}),
+            // A flexible display follows its view; the others keep their size.
+            picture_px: self.on(|p, (w, h)| p.controller().session().resize_display(w, h)),
             hide: self.on(|p, ()| p.toggle()),
         }
     }
@@ -227,7 +240,11 @@ impl Pane {
         self.stage.set_picture(c.picture().as_ref());
         let typing = m.toggles.keyboard && c.takes_input();
         self.input.set_typing(typing);
-        self.hold_system_keys(typing && m.toggles.capture);
+        let every_key = typing && m.toggles.capture;
+        self.hold_system_keys(every_key);
+        if let Some(c) = crate::shortcuts::coordinator() {
+            c.set_keys_to_phone(every_key && self.body.is_mapped());
+        }
         // Full screen is for a picture; without one the user gets the page back.
         let running = m.phase.is_running();
         if self.was_running.replace(running) && !running {
@@ -244,7 +261,7 @@ impl Pane {
         if quiet != self.quiet.borrow().is_some() {
             self.quiet.replace(quiet.then(quiet_glass));
         }
-        if m.phase == Phase::Live && c.takes_input() {
+        if m.phase == Phase::Live && c.takes_input() && !m.flexible {
             if let Some((w, h)) = m.stats.size {
                 self.mirror.env.learn_aspect(w, h);
             }
@@ -510,10 +527,14 @@ impl Pane {
                 ),
                 {
                     let ctx = self.ctx.clone();
-                    let on_top = mac::enabled() && place::get(&ctx).on_top;
+                    let on_top = if mac::enabled() {
+                        place::get(&ctx).on_top
+                    } else {
+                        MirrorSwitch::AlwaysOnTop.read(&ctx.settings.borrow().extra)
+                    };
                     move |placed| {
                         if placed && on_top {
-                            room::keep_on_top(&ctx, TITLE);
+                            room::keep_on_top(&ctx, TITLE, std::process::id());
                         }
                     }
                 },

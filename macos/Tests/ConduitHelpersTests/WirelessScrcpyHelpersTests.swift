@@ -3,15 +3,15 @@ import Foundation
 import Testing
 
 @Suite struct WirelessScrcpyHelpersTests {
-    @Test func armedPortsStayInTheDynamicRange() {
-        #expect(!WirelessScrcpy.isValidArmedPort(5555))
-        #expect(!WirelessScrcpy.isValidArmedPort(27777))
-        #expect(!WirelessScrcpy.isValidArmedPort(49151))
+    /// 5555 is shared with Shizuku (approved 2026-12-12); the dynamic range stays valid for older arms.
+    @Test func armedPortsAreTheSharedPortOrTheDynamicRange() {
+        #expect(WirelessScrcpy.isValidArmedPort(WirelessScrcpy.sharedPort))
+        #expect(WirelessScrcpy.sharedPort == 5555)
+        for bad: UInt16 in [0, 5037, 5554, 5556, 27777, 49151] {
+            #expect(!WirelessScrcpy.isValidArmedPort(bad), "\(bad)")
+        }
         #expect(WirelessScrcpy.isValidArmedPort(49152))
         #expect(WirelessScrcpy.isValidArmedPort(65535))
-        for _ in 0..<500 {
-            #expect(WirelessScrcpy.isValidArmedPort(WirelessScrcpy.randomArmedPort()))
-        }
     }
 
     @Test func bridgeSerialsAreLoopbackOnly() {
@@ -49,12 +49,139 @@ import Testing
         #expect(!WirelessScrcpy.didRestartInUsbMode("error: no devices/emulators found"))
     }
 
-    /// Re-arm 5555 (or nothing) onto a fresh random port; reuse an existing dynamic-range port so
-    /// arming twice never restarts adbd (which blinks USB tethering).
-    @Test func armPlanReusesHighPortsAndReplaces5555() {
-        #expect(WirelessScrcpy.armPlan(currentTcpPort: nil, freshPort: 50001) == .rearm(50001))
-        #expect(WirelessScrcpy.armPlan(currentTcpPort: 5555, freshPort: 50001) == .rearm(50001))
-        #expect(WirelessScrcpy.armPlan(currentTcpPort: 64946, freshPort: 50001) == .reuse(64946))
+    /// Arm the shared port; reuse it when adbd already listens there (no adbd restart). An older
+    /// Conduit's random port moves to the shared one so Shizuku can start too.
+    @Test func armPlanTargetsTheSharedPort() {
+        #expect(WirelessScrcpy.armPlan(currentTcpPort: nil) == .rearm(5555))
+        #expect(WirelessScrcpy.armPlan(currentTcpPort: 5555) == .reuse(5555))
+        #expect(WirelessScrcpy.armPlan(currentTcpPort: 64946) == .rearm(5555))
+    }
+
+    /// Disarm never closes the shared port (Shizuku needs it); a port Conduit owned alone closes.
+    @Test func disarmLeavesTheSharedPortOpen() {
+        #expect(!WirelessScrcpy.disarmClosesPort(5555))
+        #expect(WirelessScrcpy.disarmClosesPort(64946))
+        #expect(WirelessScrcpy.disarmClosesPort(nil))
+    }
+
+    @Test func readsThePersistedPort() {
+        #expect(WirelessScrcpy.persistedPortHolds("5555\n"))
+        #expect(!WirelessScrcpy.persistedPortHolds("\n"))
+        #expect(!WirelessScrcpy.persistedPortHolds("0"))
+        #expect(!WirelessScrcpy.persistedPortHolds("64946"))
+    }
+
+    @Test func autoArmsOncePerPlugInUnlessAlreadyArmed() {
+        func arm(_ autoArm: Bool = true, tunnel: Bool = true, supported: Bool = true, usb: String? = "S1",
+                 tried: Bool = false, enabled: Bool = false, port: UInt16? = nil) -> Bool {
+            WirelessScrcpy.shouldAutoArm(autoArm: autoArm, tunnelActive: tunnel, supported: supported, usbSerial: usb,
+                                         alreadyTriedThisPlug: tried, enabled: enabled, armedPort: port)
+        }
+        #expect(arm())                                   // switched off by a re-pairing: arm
+        #expect(arm(enabled: true))                      // on, but the phone restarted (no port)
+        #expect(arm(enabled: true, port: 64946))         // an older random port: move to 5555
+        #expect(!arm(enabled: true, port: 5555))         // already armed on the shared port
+        #expect(!arm(false))                             // the user turned Wireless scrcpy off
+        #expect(!arm(tried: true))                       // once per plug-in
+        #expect(!arm(usb: nil))
+        #expect(!arm(tunnel: false))
+        #expect(!arm(supported: false))
+    }
+
+    /// `adb tcpip` restarts adbd mid-arm and the phone reads as unplugged: the guard must survive
+    /// that, or a failure after the restart would re-arm (and restart adbd) in a loop.
+    @Test func theArmsOwnAdbdRestartKeepsTheOncePerPlugGuard() {
+        // Mid-arm: the watcher briefly reports no USB phone.
+        #expect(WirelessScrcpy.autoArmGuard(tried: "S1", usbSerial: nil, busy: true) == "S1")
+        // The arm failed after the restart; the phone is back: still tried, so no second arm.
+        let afterFailure = WirelessScrcpy.autoArmGuard(tried: "S1", usbSerial: "S1", busy: false)
+        #expect(!WirelessScrcpy.shouldAutoArm(autoArm: true, tunnelActive: true, supported: true, usbSerial: "S1",
+                                              alreadyTriedThisPlug: afterFailure == "S1", enabled: true, armedPort: nil))
+        // A real unplug (nothing running) clears it; the next plug-in arms again.
+        #expect(WirelessScrcpy.autoArmGuard(tried: "S1", usbSerial: nil, busy: false) == nil)
+    }
+
+    @Test func readsTheSerialFromTheWirelessDebuggingInstance() {
+        #expect(WirelessScrcpy.serialFromTlsInstance("adb-TESTSERIAL01-ABC123") == "TESTSERIAL01")
+        #expect(WirelessScrcpy.serialFromTlsInstance("adb-R5CT-12AB-a1b2c3") == "R5CT-12AB")
+        for bad in ["", "adb-", "adb--x", "adb-NODASH", "foo-SERIAL-x", "adb-bad serial-x", "adb-a;b-x"] {
+            #expect(WirelessScrcpy.serialFromTlsInstance(bad) == nil, "\(bad)")
+        }
+    }
+
+    @Test func parsesDnsSdBrowseAndLookup() {
+        let browse = """
+        Browsing for _adb-tls-connect._tcp.local.
+        DATE: ---Sat 12 Dec 2026---
+        18:42:01.975  ...STARTING...
+        Timestamp     A/R    Flags  if Domain               Service Type         Instance Name
+        18:42:01.975  Add        2  11 local.               _adb-tls-connect._tcp. adb-TESTSERIAL01-ABC123
+        18:42:09.001  Rmv        0  11 local.               _adb-tls-connect._tcp. adb-OLD-AAAAAA
+        18:42:10.001  Add        2  11 local.               _adb-tls-connect._tcp. bad;name
+        """
+        #expect(WirelessScrcpy.parseTlsBrowse(browse) == ["adb-TESTSERIAL01-ABC123"])
+        #expect(WirelessScrcpy.serialFromTlsInstance(WirelessScrcpy.parseTlsBrowse(browse)[0]) == "TESTSERIAL01")
+        let lookup = """
+        Lookup adb-TESTSERIAL01-ABC123._adb-tls-connect._tcp.local.
+        18:49:06.123  adb-TESTSERIAL01-ABC123._adb-tls-connect._tcp.local. can be reached at Android.local.:39509 (interface 11)
+        """
+        #expect(WirelessScrcpy.parseTlsLookupPort(lookup) == 39509)
+        #expect(WirelessScrcpy.parseTlsLookupPort("Lookup x\n") == nil)
+        #expect(WirelessScrcpy.parseTlsLookupPort("x can be reached at host.local.:0 (interface 11)") == nil)
+    }
+
+    @Test func rearmsOverWirelessDebuggingWithBackoff() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func go(usb: Bool = false, port: UInt16? = nil, known: Bool = true, wifi: Bool = true, searching: Bool = false,
+                next: Date = .distantPast, now: Date = Date(timeIntervalSince1970: 1_000_000), enabled: Bool = true,
+                macArmed: Bool = true, userDisarmed: Bool = false) -> Bool {
+            WirelessScrcpy.shouldRearmViaWirelessDebugging(autoArm: true, tunnelActive: true, onWifi: wifi, supported: true,
+                                                           enabled: enabled, armedPort: port, knownPhone: known,
+                                                           macArmed: macArmed, userDisarmed: userDisarmed,
+                                                           usbPresent: usb, searching: searching,
+                                                           nextTryAt: next, now: now)
+        }
+        #expect(go())
+        // Switch on, no port held (turned off and on away from the cable): armed over Wi-Fi too.
+        #expect(go(macArmed: false))
+        // The user pressed Disarm: never re-armed behind their back.
+        #expect(!go(macArmed: false, userDisarmed: true))
+        // Armed, but adbd no longer serves the port (someone ran `adb usb`): repaired too.
+        #expect(WirelessScrcpy.shouldRearmViaWirelessDebugging(
+            autoArm: true, tunnelActive: true, onWifi: true, supported: true, enabled: true, armedPort: 5555,
+            bridgeBroken: true, knownPhone: true, macArmed: true, usbPresent: false, searching: false,
+            nextTryAt: .distantPast, now: Date()))
+        #expect(!go(usb: true))          // on the cable: the USB auto-arm does it
+        #expect(!go(port: 5555))         // still armed
+        #expect(!go(known: false))       // never armed from this Mac: no serial to match
+        #expect(!go(wifi: false))
+        #expect(!go(searching: true))
+        #expect(!go(enabled: false))     // the phone's switch is off
+        #expect(!go(next: t0.addingTimeInterval(30), now: t0))
+        #expect(go(next: t0, now: t0))
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 0) == 10)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 1) == 10)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 2) == 30)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 3) == 120)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 4) == 300)
+        #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 9) == 600)
+    }
+
+    @Test func rearmsWithoutTheCableOnlyWhenThePortPersists() {
+        func go(persistent: Bool = true, wifi: Bool = true, port: UInt16? = nil, known: Bool = true,
+                tried: Bool = false, enabled: Bool = true, autoArm: Bool = true) -> Bool {
+            WirelessScrcpy.shouldRearmWithoutCable(autoArm: autoArm, tunnelActive: true, onWifi: wifi, supported: true,
+                                                   enabled: enabled, armedPort: port, knownPhone: known,
+                                                   persistent: persistent, alreadyTriedThisConnection: tried)
+        }
+        #expect(go())
+        #expect(!go(persistent: false))   // adbd won't be listening after the reboot
+        #expect(!go(wifi: false))          // on the cable: auto-arm handles it
+        #expect(!go(port: 5555))           // still armed
+        #expect(!go(known: false))         // never armed from this Mac
+        #expect(!go(tried: true))
+        #expect(!go(enabled: false))       // the phone's switch is off
+        #expect(!go(autoArm: false))
     }
 
     @Test func idleAutoDisarmIsOffByDefaultAndTimed() {
@@ -77,14 +204,31 @@ import Testing
         #expect(route(usb: true, wifi: true, bridge: true) == .usbScrcpy)
         #expect(route(usb: false, wifi: false, bridge: true) == .usbScrcpy)
         #expect(route(usb: false, wifi: true, bridge: true) == .bridgeScrcpy)
-        #expect(route(usb: false, wifi: true, bridge: false) == .wirelessH264)
+        #expect(route(usb: false, wifi: true, bridge: false) == .unavailable(PhoneStreamRoute.bridgeNeededHint))
         // Without scrcpy installed, Wi-Fi falls back to the native stream rather than failing.
-        #expect(route(usb: false, wifi: true, bridge: true, scrcpy: false) == .wirelessH264)
+        #expect(route(usb: false, wifi: true, bridge: true, scrcpy: false) == .unavailable("scrcpy missing"))
         #expect(PhoneStreamRoute.choose(tunnelActive: false, wifiRoute: false, usbAdbAttached: false,
                                         scrcpyAvailable: true, bridgeReady: true) == .unavailable("Connect your phone"))
         #expect(PhoneStreamRoute.bridgeScrcpy.isScrcpy)
         #expect(PhoneStreamRoute.usbScrcpy.isScrcpy)
         #expect(!PhoneStreamRoute.wirelessH264.isScrcpy)
         #expect(PhoneStreamRoute.bridgeScrcpy.subtitle == "Encrypted Wi-Fi scrcpy")
+    }
+
+    @Test func parsesTheWirelessDebuggingHostAndItsIPv4() {
+        let lookup = """
+        Lookup adb-TESTSERIAL01-ABC123._adb-tls-connect._tcp.local.
+        18:49:06.123  adb-TESTSERIAL01-ABC123._adb-tls-connect._tcp.local. can be reached at Android.local.:39509 (interface 11)
+        """
+        #expect(WirelessScrcpy.parseTlsLookupHost(lookup) == "Android.local.")
+        #expect(WirelessScrcpy.parseTlsLookupHost("x can be reached at a;b.local.:1 (interface 1)") == nil)
+        let addr = """
+        Timestamp     A/R  Flags         IF  Hostname                               Address                                      TTL
+        10:23:14.896  Add  40000002      11  Android.local.                         192.168.0.20                                 120
+        10:23:14.897  Add  40000002      11  Android.local.                         192.168.0.20                                 120
+        10:23:14.898  Rmv  40000002      11  Android.local.                         192.168.0.9                                  120
+        """
+        #expect(WirelessScrcpy.parseAddrInfoIPv4(addr) == ["192.168.0.20"])
+        #expect(WirelessScrcpy.parseAddrInfoIPv4("nothing") == [])
     }
 }

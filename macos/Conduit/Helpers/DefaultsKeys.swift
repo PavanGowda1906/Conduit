@@ -9,17 +9,82 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case transportMode = "conduit.transportMode"
     case lastLanHost = "conduit.pairing.lastLanHost"
     case lastLanHostPeer = "conduit.pairing.lastLanHostPeer"
+    /// Every paired phone and which one is in use (`PhoneRoster`, no secrets).
+    case pairedPhones = "conduit.pairing.phones"
+    /// Zero-click pairing when an adb-authorized phone is plugged in (default on).
+    case autoPairOverUsb = "conduit.pairing.autoPairOverUsb"
+    /// Switch to another paired phone when the one in use is gone (default off).
+    case switchPhoneAutomatically = "conduit.phones.switchAutomatically"
+    /// Set once the first launch made its Open at Login decision (`LoginItemPolicy`).
+    case loginItemDecided = "conduit.loginItem.decided"
+    /// Look for the phone one hop past this Mac's router, when the phone tethers it (default off).
+    case findPhoneBehindRouter = "conduit.lan.findPhoneBehindRouter"
+    /// Peer id of the phone last found there (`LanEndpointHelpers.hopsForPhone`).
+    case phoneBehindRouter = "conduit.lan.phoneBehindRouter"
+    /// Connect to the phone over this Mac's network cable even while Wi-Fi is macOS's first choice (default off).
+    case useNetworkCable = "conduit.lan.useNetworkCable"
     // Wireless scrcpy
     case wirelessArmedSerialNo = "conduit.wirelessScrcpy.armedSerialNo"
     case wirelessArmedPort = "conduit.wirelessScrcpy.armedPort"
     case wirelessLastBridgeSerial = "conduit.wirelessScrcpy.lastBridgeSerial"
     case wirelessIdleAutoDisarm = "conduit.wirelessScrcpy.idleAutoDisarm"
+    /// Arm by itself whenever the phone is plugged in (default on; off once the user turns Wireless scrcpy off).
+    case wirelessAutoArm = "conduit.wirelessScrcpy.autoArm"
+    /// The phone accepted `persist.adb.tcp.port`, so adbd listens on the shared port after a reboot.
+    case wirelessPortPersistent = "conduit.wirelessScrcpy.portPersistent"
+    case wirelessUserDisarmed = "conduit.wirelessScrcpy.userDisarmed"
+    // Mirror
+    /// A mirror left the phone's panel dark and it has not been lit again yet (crash, lost link).
+    case mirrorPanelDark = "conduit.mirror.panelDark"
+    /// Serial numbers of phones whose double-tap setting the Mirror switched off and has not yet
+    /// confirmed back on (`DoubleTapTakeover`).
+    case mirrorDoubleTapHeld = "conduit.mirror.doubleTapHeld"
+    /// Preset, quality and switches of the Mirror page (`SavedMirrorChoices`).
+    case mirrorOptions = "conduit.mirror.options"
+    /// Phones whose own video encoder does not work (`SoftwareEncoderMemory`).
+    case mirrorSoftwareEncoder = "conduit.mirror.softwareEncoder"
+    /// Controllers at this Mac also reach the phone. Stored only once switched off.
+    case mirrorGamepads = "conduit.mirror.gamepads"
+    case streamMeter = "conduit.stream.meter"
+    /// Bool, off by default (`LinkQualityController`).
+    case mirrorFollowsLink = "conduit.mirror.followsLink"
+    /// Bool, off by default (`TrueMouseController`).
+    case mirrorTrueMouse = "conduit.mirror.trueMouse"
+    /// Calls as a panel, on Home and in the menu bar menu. On until switched off.
+    case callAlerts = "conduit.calls.alerts"
+    /// The Mirror starts when its page opens.
+    case mirrorStartOnOpen = "conduit.mirror.startOnOpen"
+    /// Lens, angle, shape and zoom (`SavedCameraChoices`).
+    case cameraOptions = "conduit.camera.options"
+    /// `CameraQuality`.
+    case cameraQuality = "conduit.camera.quality"
     // PC Mode
     case pcModeOptions = "conduit.pcMode.options"
     case pcModeAutoTile = "conduit.pcMode.autoTile"
     case pcModePinnedPackages = "conduit.pcMode.pinnedPackages"
+    /// `RecentApps`: package names.
+    case pcModeRecentPackages = "conduit.pcMode.recentPackages"
+    /// `PcModeWallpaper`.
+    case pcModeWallpaper = "conduit.pcMode.wallpaper"
+    /// Bool, on by default: app icons on the desktop.
+    case pcModeDesktopIcons = "conduit.pcMode.desktopIcons"
+    /// Bool, off by default (`TrueMouseController`).
+    case pcModeTrueMouse = "conduit.pcMode.trueMouse"
     /// Legacy location of the restore journal; read once and moved to `RecoveryJournalFile`.
     case pcModeLegacySettingsJournal = "conduit.pcMode.settingsJournal"
+    // Remote PC
+    /// Peer ids of the phones that may control this Mac (`RemotePcAllowed`; none by default).
+    case remotePcAllowed = "conduit.remotePc.allowed"
+    // Apps and Alerts pages: package names only
+    /// Peer id -> pinned packages (`PackagesByPhone`).
+    case appsPinned = "conduit.apps.pinned"
+    /// Peer id -> packages opened from Conduit, newest first (`PackagesByPhone`).
+    case appsRecent = "conduit.apps.recent"
+    /// `AppSort`.
+    case appsSort = "conduit.apps.sort"
+    /// Apps whose alerts never pop up on this Mac (`MutedApps`).
+    case alertsMuted = "conduit.alerts.muted"
+    case alertsByApp = "conduit.alerts.byApp"
     // Features (older bare keys kept as they are)
     case clipboardAutoSync = "clipboardAutoSync"
     case floatingAlerts = "floatingAlertsEnabled"
@@ -29,7 +94,16 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case shortcuts = "conduit.shortcuts.v1"
     case cameraRecording = "conduit.cameraRecording.v1"
     case transferPanelAnchor = "TransferPanel.anchor"
+    // Files
+    /// Folders as a list or as tiles, and the same for the media tabs: `FilesLayout`.
+    case filesLayout = "conduit.files.layout"
+    case filesMediaLayout = "conduit.files.mediaLayout"
+    // Paths the user typed for tools on this Mac (`ToolPath`)
+    case toolAdbPath = "conduit.tools.adbPath"
+    case toolScrcpyPath = "conduit.tools.scrcpyPath"
     // Theme
+    /// `InterfaceFont`.
+    case interfaceFont = "conduit.look.interfaceFont"
     case themeLegacyPreset = "pixelMonetPreset"
     case themeLegacyDynamicMedia = "pixelDynamicFromNowPlaying"
     case themeAppearance = "pixelAppearancePreference"
@@ -37,6 +111,12 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case themeDynamicSource = "pixelThemeDynamicSource"
     case themeAccent = "pixelThemeAccent"
     case themePhoneTones = "pixelThemeLastPhoneTones"
+    /// Pixel or Liquid Glass surfaces: `AppLook`.
+    case look = "conduit.look"
+    /// The Glass slider, 0 (Clear) to 1 (Tinted): `GlassTint`.
+    case lookGlassTint = "conduit.look.glassTint"
+    /// Home's player: `PlayerStyle`.
+    case homePlayerStyle = "conduit.home.playerStyle"
 }
 
 /// Recovery state written atomically to its own file (R-46): `Application Support/Conduit/<name>`,

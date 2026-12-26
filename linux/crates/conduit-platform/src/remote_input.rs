@@ -13,9 +13,11 @@
 //!    desktop's layout types for US key positions; no absolute pointer.
 //! 3. **ydotool** ([`Ydotool`]): when `ydotool` and a running `ydotoold` are present. Slowest.
 //!
-//! The xdg-desktop-portal RemoteDesktop interface is not used: `xdg-desktop-portal-hyprland`
-//! does not implement it, and on the desktops that do (GNOME, KDE) it is reported as missing
-//! rather than half-supported.
+//! Where none of these is there already, the desktop's own remote control ([`remote_desktop`]) does
+//! it: GNOME and KDE, without a change to any system file. It comes last because it asks the user.
+//!
+//! The screen: `grim` where the compositor serves it ([`grim_served`]), else the desktop's own
+//! screen sharing ([`screencast`]).
 //!
 //! Privacy: typed text and key codes are keystrokes. They are never logged or written anywhere;
 //! errors name the backend and the failing step only. Text sent to ydotool goes over stdin,
@@ -30,6 +32,15 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::caps::find_in_path;
+
+pub mod remote_desktop;
+pub mod screencast;
+
+mod portal;
+#[cfg(test)]
+mod pretend;
+
+pub use portal::PortalError;
 
 /// Modifier bits (same values as the wire format).
 pub mod mods {
@@ -110,6 +121,9 @@ pub enum InputAction {
     /// `code` is a Linux evdev key code; `mods` ([`mods`]) are held around it.
     Key { code: u16, press: Press, mods: u8 },
     Text(String),
+    /// Release everything that is held down. Only for the desktop's own remote control: whoever uses an
+    /// [`Injector`] keeps the [`Held`] itself.
+    LetGo,
 }
 
 impl std::fmt::Debug for InputAction {
@@ -121,6 +135,7 @@ impl std::fmt::Debug for InputAction {
             Self::Scroll { .. } => f.write_str("Scroll"),
             Self::Key { press, .. } => write!(f, "Key(<redacted>, {press:?})"),
             Self::Text(t) => write!(f, "Text(<{} bytes>)", t.len()),
+            Self::LetGo => f.write_str("LetGo"),
         }
     }
 }
@@ -152,6 +167,72 @@ pub trait Injector: Send {
     fn apply(&mut self, action: &InputAction) -> Result<(), InjectError>;
 }
 
+/// Something that stays down until it is let go. No `Debug`: it names keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pressed {
+    Button(Button),
+    Key(u16),
+    /// A character by its X11 number.
+    Symbol(i32),
+}
+
+/// What is held down on this computer for the phone. When control ends it has to come up again: the
+/// phone can't say so any more.
+#[derive(Default)]
+pub struct Held(Vec<Pressed>);
+
+impl Held {
+    fn set(&mut self, what: Pressed, down: bool) {
+        self.0.retain(|p| *p != what);
+        if down {
+            self.0.push(what);
+        }
+    }
+
+    fn has(&self, what: Pressed) -> bool {
+        self.0.contains(&what)
+    }
+
+    /// Everything, the last one first; from now on nothing counts as held.
+    fn take(&mut self) -> Vec<Pressed> {
+        let mut all = std::mem::take(&mut self.0);
+        all.reverse();
+        all
+    }
+
+    /// The modifiers among it ([`mods`]).
+    fn mods(&self) -> u8 {
+        self.0.iter().fold(0, |m, p| if let Pressed::Key(k) = p { m | mod_bit_of_key(*k) } else { m })
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Notes what `action` leaves down or lets go.
+    pub fn note(&mut self, action: &InputAction) {
+        let (what, press) = match action {
+            InputAction::Button { button, press } => (Pressed::Button(*button), *press),
+            InputAction::Key { code, press, .. } => (Pressed::Key(*code), *press),
+            _ => return,
+        };
+        self.set(what, press == Press::Down);
+    }
+
+    /// Lets go of everything through `injector`.
+    pub fn let_go(&mut self, injector: &mut dyn Injector) {
+        for what in self.take() {
+            let up = match what {
+                Pressed::Button(button) => InputAction::Button { button, press: Press::Up },
+                Pressed::Key(code) => InputAction::Key { code, press: Press::Up, mods: 0 },
+                Pressed::Symbol(_) => continue,
+            };
+            let _ = injector.apply(&up);
+        }
+    }
+}
+
 /// Outcome of [`open_injector`], for the Settings row and the phone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputReport {
@@ -161,7 +242,7 @@ pub struct InputReport {
     pub detail: String,
 }
 
-/// Opens the first working input backend (see the module docs for the order).
+/// Opens the first working input backend that asks nobody (see the module docs for the order).
 pub fn open_injector() -> (Option<Box<dyn Injector>>, InputReport) {
     let mut notes: Vec<String> = Vec::new();
     if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
@@ -424,6 +505,9 @@ const WL_DISPLAY: u32 = 1;
 const VIRTUAL_POINTER_MANAGER: &str = "zwlr_virtual_pointer_manager_v1";
 const VIRTUAL_KEYBOARD_MANAGER: &str = "zwp_virtual_keyboard_manager_v1";
 
+/// What a compositor offers: name, interface, version.
+type Globals = Vec<(u32, String, u32)>;
+
 /// A minimal Wayland client holding one virtual pointer and one virtual keyboard.
 pub struct WaylandVirtual {
     sock: UnixStream,
@@ -439,7 +523,8 @@ pub struct WaylandVirtual {
 }
 
 impl WaylandVirtual {
-    pub fn open() -> Result<Self, InjectError> {
+    /// A connection, its registry, and what the compositor offers.
+    fn connect() -> Result<(Self, u32, Globals), InjectError> {
         let path = wayland_socket_path().ok_or_else(|| InjectError::Protocol("WAYLAND_DISPLAY is not set".into()))?;
         let sock = UnixStream::connect(&path).map_err(|source| InjectError::Io {
             backend: "Wayland",
@@ -460,7 +545,7 @@ impl WaylandVirtual {
         };
         let registry = w.new_id();
         w.send(&wl_message(WL_DISPLAY, 1, &[Arg::U(registry)]))?;
-        let mut globals: Vec<(u32, String, u32)> = Vec::new();
+        let mut globals = Globals::new();
         w.roundtrip(|obj, op, body| {
             if obj == registry && op == 0 {
                 if let (Some(name), Some((iface, off))) = (wl_u32(body, 0), wl_read_string(body, 4)) {
@@ -469,6 +554,11 @@ impl WaylandVirtual {
                 }
             }
         })?;
+        Ok((w, registry, globals))
+    }
+
+    pub fn open() -> Result<Self, InjectError> {
+        let (mut w, registry, globals) = Self::connect()?;
         let find = |iface: &str| globals.iter().find(|g| g.1 == iface).map(|g| (g.0, g.2));
         let seat = match find("wl_seat") {
             Some((name, _)) => Some(w.bind(registry, name, "wl_seat", 1)?),
@@ -798,6 +888,7 @@ impl Injector for WaylandVirtual {
                 }
             }
             InputAction::Text(t) => self.type_text(t),
+            InputAction::LetGo => Ok(()),
         }
     }
 }
@@ -1006,6 +1097,7 @@ impl Injector for Uinput {
                     }
                 }
             }
+            InputAction::LetGo => Ok(()),
             InputAction::Text(t) => {
                 for c in t.chars() {
                     if let Some((code, shift)) = us_key_for(c) {
@@ -1125,6 +1217,7 @@ impl Injector for Ydotool {
             }
             // `--file -` reads the text from stdin, so it never shows up in a process list.
             InputAction::Text(t) => self.run(["type", "--file", "-"], Some(t.as_bytes())),
+            InputAction::LetGo => Ok(()),
         }
     }
 }
@@ -1316,6 +1409,17 @@ pub fn screen_capture_tool() -> Option<PathBuf> {
     find_in_path("grim")
 }
 
+/// Whether the compositor lets `grim` take pictures. `None`: it could not be asked. Takes none.
+pub fn grim_served() -> Option<bool> {
+    let (_, _, globals) = WaylandVirtual::connect().ok()?;
+    Some(serves_grim(|name| globals.iter().any(|g| g.1 == name)))
+}
+
+fn serves_grim(offers: impl Fn(&str) -> bool) -> bool {
+    offers("zwlr_screencopy_manager_v1")
+        || offers("ext_image_copy_capture_manager_v1") && offers("ext_output_image_capture_source_manager_v1")
+}
+
 /// Captures the whole desktop layout as a JPEG with `grim`, scaled by `scale` (0.05..=1).
 /// Blocking: run on a worker thread.
 pub fn capture_jpeg(grim: &Path, scale: f64, quality: u8) -> Result<Vec<u8>, String> {
@@ -1428,6 +1532,62 @@ mod tests {
         assert_eq!(next_scale(0.5, 1290, 700, 1280), 0.5);
         assert_eq!(next_scale(0.5, 0, 0, 1280), 0.5);
         assert_eq!(next_scale(1.0, 100, 100, 5000), 1.0);
+    }
+
+    #[test]
+    fn grim_needs_a_compositor_that_serves_it() {
+        let offers = |have: &'static [&'static str]| serves_grim(|n| have.contains(&n));
+        assert!(offers(&["wl_seat", "zwlr_screencopy_manager_v1"]));
+        assert!(offers(&["ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1"]));
+        assert!(!offers(&["wl_seat", "xdg_wm_base"]), "GNOME and KDE");
+    }
+
+    /// Notes only what comes up; that is all these tests look at.
+    #[derive(Default)]
+    struct Ups(Vec<u16>);
+
+    impl Injector for Ups {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+
+        fn caps(&self) -> InputCaps {
+            InputCaps::default()
+        }
+
+        fn apply(&mut self, action: &InputAction) -> Result<(), InjectError> {
+            match action {
+                InputAction::Key { code, press: Press::Up, .. } => self.0.push(*code),
+                InputAction::Button { button, press: Press::Up } => self.0.push(button.code()),
+                _ => panic!("not a release"),
+            }
+            Err(InjectError::Unsupported("one that fails does not stop the others"))
+        }
+    }
+
+    #[test]
+    fn everything_held_comes_up_again() {
+        let key = |code, press| InputAction::Key { code, press, mods: mods::CTRL };
+        let mut held = Held::default();
+        for a in [
+            key(keys::LEFTCTRL, Press::Down),
+            key(30, Press::Down),
+            // Down twice, as a key that repeats.
+            key(30, Press::Down),
+            InputAction::Button { button: Button::Left, press: Press::Down },
+            key(31, Press::Tap),
+            key(48, Press::Down),
+            key(48, Press::Up),
+            InputAction::Move { dx: 1.0, dy: 1.0 },
+        ] {
+            held.note(&a);
+        }
+        assert_eq!(held.mods(), mods::CTRL);
+        let mut ups = Ups::default();
+        held.let_go(&mut ups);
+        assert_eq!(ups.0, [BTN_LEFT, 30, keys::LEFTCTRL], "the last one first, each once");
+        held.let_go(&mut ups);
+        assert_eq!(ups.0.len(), 3, "and only once");
     }
 
     #[test]

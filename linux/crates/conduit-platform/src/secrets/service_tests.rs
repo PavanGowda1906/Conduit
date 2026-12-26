@@ -11,7 +11,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::Connection;
 use zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use super::service::{self, SecretServiceClient, SecretValue, BUS_NAME};
+use super::service::{self, is_asking, SecretServiceClient, SecretValue, BUS_NAME};
 use super::{KeyringTrouble, PairedDevice, SecretError, SecretStore};
 
 /// A bus of its own; ends with the test.
@@ -21,6 +21,11 @@ impl Bus {
     /// `dir`: for the socket. The configuration names no service folder: the bus must not start
     /// the keyring that is installed here.
     fn start(dir: &std::path::Path) -> Option<Bus> {
+        Self::start_with(dir, "")
+    }
+
+    /// `more`: further lines of the configuration.
+    fn start_with(dir: &std::path::Path, more: &str) -> Option<Bus> {
         let config = dir.join("bus.conf");
         std::fs::write(
             &config,
@@ -29,7 +34,7 @@ impl Bus {
                  \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\"><busconfig><type>session</type>\
                  <listen>unix:path={}/bus</listen><auth>EXTERNAL</auth><policy context=\"default\">\
                  <allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/>\
-                 </policy></busconfig>",
+                 </policy>{more}</busconfig>",
                 dir.display()
             ),
         )
@@ -62,6 +67,8 @@ impl Drop for Bus {
 struct Keyring {
     locked: bool,
     prompts: usize,
+    /// `is_asking` was true during the prompt.
+    told: bool,
     payload: Vec<u8>,
 }
 
@@ -99,7 +106,11 @@ struct Prompt(Shared);
 #[zbus::interface(name = "org.freedesktop.Secret.Prompt")]
 impl Prompt {
     async fn prompt(&self, _window: String, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        self.0.lock().unwrap().prompts += 1;
+        {
+            let mut k = self.0.lock().unwrap();
+            k.prompts += 1;
+            k.told = is_asking();
+        }
         let _ = Self::completed(&emitter, true, OwnedValue::try_from(Value::from("")).unwrap()).await;
     }
 
@@ -132,6 +143,7 @@ async fn serve(bus: &Bus, keyring: &Shared) -> Connection {
 async fn a_keyring_that_is_missing_locked_and_opened_later() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(bus) = Bus::start(tmp.path()) else {
+        assert!(std::env::var_os("CI").is_none(), "these tests have to run on GitHub, and dbus-daemon is missing");
         eprintln!("skipped: dbus-daemon is not installed");
         return;
     };
@@ -149,7 +161,7 @@ async fn a_keyring_that_is_missing_locked_and_opened_later() {
 
     // It comes up, locked.
     let device = PairedDevice { secret: zeroize::Zeroizing::new(vec![5; 32]), peer_id: "a".into(), name: "A".into(), last_lan_host: None };
-    let keyring: Shared = Arc::new(Mutex::new(Keyring { locked: true, prompts: 0, payload: device.encode().unwrap().to_vec() }));
+    let keyring: Shared = Arc::new(Mutex::new(Keyring { locked: true, prompts: 0, told: false, payload: device.encode().unwrap().to_vec() }));
     let server = serve(&bus, &keyring).await;
     tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("told that it is there");
     let prompts = || keyring.lock().unwrap().prompts;
@@ -166,6 +178,8 @@ async fn a_keyring_that_is_missing_locked_and_opened_later() {
     assert!(s.load_phone("a").await.is_err());
     assert!(s.tidy(Some("a"), true).await.failed.is_some());
     assert_eq!(prompts(), 1);
+    assert!(keyring.lock().unwrap().told, "the app can say that the keyring asks");
+    assert!(!is_asking());
 
     // The user unlocks it in their keyring manager.
     while events.try_recv().is_ok() {}
@@ -181,4 +195,24 @@ async fn a_keyring_that_is_missing_locked_and_opened_later() {
 
     drop(events);
     tokio::time::timeout(Duration::from_secs(5), watcher).await.expect("the watcher ends").unwrap().unwrap();
+}
+
+/// A keyring that is installed but does not come up holds up the first store only, and is used once it is there.
+#[tokio::test]
+async fn a_keyring_that_does_not_start_is_waited_for_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("k.service"), format!("[D-BUS Service]\nName={BUS_NAME}\nExec=/bin/sleep 30\n")).unwrap();
+    let Some(bus) = Bus::start_with(dir.path(), &format!("<servicedir>{}</servicedir>", dir.path().display())) else {
+        assert!(std::env::var_os("CI").is_none(), "these tests have to run on GitHub, and dbus-daemon is missing");
+        eprintln!("skipped: dbus-daemon is not installed");
+        return;
+    };
+    let on = &bus;
+    let ask = |limit| async move { SecretServiceClient::connect_within(limit, on.connect().await).await.is_ok() };
+    assert!(!ask(Duration::from_millis(500)).await);
+    // It would take this long to give up, were it asked.
+    let long = Duration::from_secs(60);
+    assert!(!tokio::time::timeout(Duration::from_secs(20), ask(long)).await.expect("not waited for again"));
+    let _service = serve(&bus, &Shared::default()).await;
+    assert!(ask(long).await);
 }

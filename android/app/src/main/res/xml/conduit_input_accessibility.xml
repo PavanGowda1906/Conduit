@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Gestures only: no window content, no events, no key filtering. -->
+<!-- Gestures, plus typing into the focused text field (flagInputMethodEditor, Android 13+).
+     No window content, no events, no key filtering. Typed text is never logged or stored. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault"
+    android:accessibilityFlags="flagDefault|flagInputMethodEditor"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="false"
     android:description="@string/input_service_description"

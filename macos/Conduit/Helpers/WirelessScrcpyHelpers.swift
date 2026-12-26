@@ -3,20 +3,17 @@ import Foundation
 /// Pure helpers for Wireless scrcpy over the encrypted ADB bridge (Slice 8.3). No I/O: the app
 /// target runs adb and feeds its output here, so every parsing and policy rule is unit-tested.
 public enum WirelessScrcpy {
-    /// `adb tcpip` is armed only in the IANA dynamic range, never on 5555.
+    /// adbd's conventional TCP port, shared with Shizuku (approved 2026-12-12). adbd listens on
+    /// one TCP port only, so arming this one lets a single cable plug-in after a phone reboot
+    /// serve both. Conduit never moves adbd off it, and its disarm leaves it open.
+    public static let sharedPort: UInt16 = 5555
+
+    /// The dynamic range older builds armed in; still accepted so an existing arm keeps working.
     public static let armedPortRange: ClosedRange<UInt16> = 49152...65535
 
+    /// `sharedPort` or the dynamic range: never adb's server port or the emulator ports.
     public static func isValidArmedPort(_ port: UInt16) -> Bool {
-        armedPortRange.contains(port)
-    }
-
-    public static func randomArmedPort<G: RandomNumberGenerator>(using rng: inout G) -> UInt16 {
-        UInt16.random(in: armedPortRange, using: &rng)
-    }
-
-    public static func randomArmedPort() -> UInt16 {
-        var rng = SystemRandomNumberGenerator()
-        return randomArmedPort(using: &rng)
+        port == sharedPort || armedPortRange.contains(port)
     }
 
     /// The adb serial of the bridge proxy: always loopback, never the phone's LAN address.
@@ -80,16 +77,151 @@ public enum WirelessScrcpy {
 
     /// What to do about the adbd TCP port when arming.
     public enum ArmPlan: Equatable, Sendable {
-        /// adbd already listens on a dynamic-range port: reuse it and skip the adbd restart
-        /// (which would blink USB tethering and drop USB adb sessions).
+        /// adbd already listens on the shared port: reuse it and skip the adbd restart (which
+        /// would drop USB adb sessions and any Shizuku start in progress).
         case reuse(UInt16)
-        /// Nothing armed, or a well-known port such as 5555: re-arm on a fresh random port.
+        /// Nothing armed, or another port (an older Conduit's random one): move adbd to the
+        /// shared port.
         case rearm(UInt16)
     }
 
-    public static func armPlan(currentTcpPort: UInt16?, freshPort: UInt16) -> ArmPlan {
-        if let current = currentTcpPort, isValidArmedPort(current) { return .reuse(current) }
-        return .rearm(freshPort)
+    public static func armPlan(currentTcpPort: UInt16?) -> ArmPlan {
+        currentTcpPort == sharedPort ? .reuse(sharedPort) : .rearm(sharedPort)
+    }
+
+    /// Disarming runs `adb usb` (closing adbd's TCP port) only for a port Conduit owns alone.
+    /// The shared port stays open for Shizuku; the phone just stops forwarding to it.
+    public static func disarmClosesPort(_ armed: UInt16?) -> Bool {
+        guard let armed else { return true }
+        return armed != sharedPort
+    }
+
+    /// `getprop persist.adb.tcp.port` after setting it: adbd then listens on the shared port again
+    /// after a reboot, and the Mac can re-arm without the cable.
+    public static func persistedPortHolds(_ output: String) -> Bool {
+        parseTcpPort(output) == sharedPort
+    }
+
+    /// Arm by itself when the phone is plugged in (one try per plug-in): the user wants Wireless
+    /// scrcpy (`autoArm`), the phone supports it, and it is not already armed on the shared port.
+    /// The phone's own kill switch still refuses (409), and that is reported, not retried.
+    public static func shouldAutoArm(autoArm: Bool, tunnelActive: Bool, supported: Bool, usbSerial: String?,
+                                     alreadyTriedThisPlug: Bool, enabled: Bool, armedPort: UInt16?) -> Bool {
+        guard autoArm, tunnelActive, supported, usbSerial != nil, !alreadyTriedThisPlug else { return false }
+        return !(enabled && armedPort == sharedPort)
+    }
+
+    /// The once-per-plug guard after a USB change. Arming restarts adbd, which reads as an unplug
+    /// for a moment: while an operation runs the guard is kept, so a failure after the restart can
+    /// never start a re-arm loop. A real unplug (nothing running) clears it.
+    public static func autoArmGuard(tried: String?, usbSerial: String?, busy: Bool) -> String? {
+        (usbSerial == nil && !busy) ? nil : tried
+    }
+
+    /// adbd names its Wireless debugging service `adb-<serial>-<suffix>`: the serial, validated,
+    /// or nil. The Mac only ever connects to the instance carrying the phone it armed before.
+    public static func serialFromTlsInstance(_ name: String) -> String? {
+        guard name.hasPrefix("adb-") else { return nil }
+        let body = name.dropFirst(4)
+        guard let dash = body.lastIndex(of: "-"), dash > body.startIndex else { return nil }
+        return parseSerialNo(String(body[..<dash]))
+    }
+
+    /// Instance names from `dns-sd -B _adb-tls-connect._tcp` output ("Add" rows only), each
+    /// limited to the characters adbd uses, so it is safe to pass back to `dns-sd -L` as an argument.
+    public static func parseTlsBrowse(_ output: String) -> [String] {
+        output.split(whereSeparator: \.isNewline).compactMap { line in
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.contains("Add"), fields.contains(where: { $0.hasPrefix("_adb-tls-connect._tcp") }),
+                  let name = fields.last.map(String.init),
+                  !name.isEmpty, name.count <= 63,
+                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") })
+            else { return nil }
+            return name
+        }
+    }
+
+    /// The port in `dns-sd -L` output (`… can be reached at <host>:<port> (interface …)`).
+    public static func parseTlsLookupPort(_ output: String) -> UInt16? {
+        for line in output.split(whereSeparator: \.isNewline) {
+            guard let range = line.range(of: "can be reached at ") else { continue }
+            let target = line[range.upperBound...].split(separator: " ").first.map(String.init) ?? ""
+            guard let colon = target.lastIndex(of: ":"), let port = UInt16(target[target.index(after: colon)...]),
+                  port != 0 else { continue }
+            return port
+        }
+        return nil
+    }
+
+    /// The target host of a `dns-sd -L` answer (`Android.local.`), for resolving the phone's own
+    /// Wireless debugging address when the tunnel runs over another subnet. Hostname characters only.
+    public static func parseTlsLookupHost(_ output: String) -> String? {
+        for line in output.split(whereSeparator: \.isNewline) {
+            guard let range = line.range(of: "can be reached at ") else { continue }
+            let target = line[range.upperBound...].split(separator: " ").first.map(String.init) ?? ""
+            guard let colon = target.lastIndex(of: ":") else { continue }
+            let host = String(target[..<colon])
+            guard !host.isEmpty, host.count <= 255,
+                  host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "." || $0 == "_") })
+            else { continue }
+            return host
+        }
+        return nil
+    }
+
+    /// The IPv4 addresses in a `dns-sd -G v4 <host>` answer, in order.
+    public static func parseAddrInfoIPv4(_ output: String) -> [String] {
+        var out: [String] = []
+        for line in output.split(whereSeparator: \.isNewline) where line.contains(" Add ") {
+            for field in line.split(separator: " ") {
+                let parts = field.split(separator: ".")
+                guard parts.count == 4, parts.allSatisfy({ UInt8($0) != nil }) else { continue }
+                let ip = String(field)
+                if !out.contains(ip) { out.append(ip) }
+            }
+        }
+        return out
+    }
+
+    /// Re-arm the shared port over Wireless debugging after a phone restart (10.7e): no cable, the
+    /// phone on Wi-Fi, this Mac armed it before, and not before `nextTryAt`.
+    ///
+    /// Wait after the n-th search in a row that found nothing: 10 s, 30 s, 2 min, 5 min, then 10 min,
+    /// so a phone without Wireless debugging costs one `dns-sd` run every 10 minutes, not every
+    /// minute. The first wait is short: the phone turns Wireless debugging on only once the LAN
+    /// session is up (`AdbWifiKeeper`), so the search that starts with the session often misses.
+    public static func wirelessDebuggingBackoff(misses: Int) -> TimeInterval {
+        let steps: [TimeInterval] = [10, 30, 120, 300, 600]
+        return steps[min(max(misses, 1), steps.count) - 1]
+    }
+
+    /// `macArmed`: this Mac still holds its armed port, so the phone lost it by restarting.
+    /// `userDisarmed`: the user pressed Disarm (or idle auto-disarm ran) and has not armed or turned
+    /// the switch on since; nothing re-arms behind their back then. With the switch on and no such
+    /// Disarm, the phone is armed over Wireless debugging even if this Mac never held a port (the
+    /// switch was turned off and on away from the cable): the same network is enough, no cable.
+    public static func shouldRearmViaWirelessDebugging(autoArm: Bool, tunnelActive: Bool, onWifi: Bool, supported: Bool,
+                                                       enabled: Bool, armedPort: UInt16?, bridgeBroken: Bool = false,
+                                                       knownPhone: Bool, macArmed: Bool, userDisarmed: Bool = false,
+                                                       usbPresent: Bool, searching: Bool, nextTryAt: Date,
+                                                       now: Date) -> Bool {
+        // The phone lost its port (restart), or still names one adbd no longer serves (`adb usb`,
+        // another tool moved adbd): both are repaired the same way.
+        autoArm && tunnelActive && onWifi && supported && enabled && (armedPort == nil || bridgeBroken)
+            && knownPhone && (macArmed || !userDisarmed) && !usbPresent && !searching && now >= nextTryAt
+    }
+
+    /// The bridge is armed but failed this many connects in a row: adbd moved off the port.
+    public static let bridgeBrokenAfterFailures = 2
+
+    /// Re-arm with no cable after a phone restart, when this Mac saw the shared port made
+    /// persistent (adbd listens on it again after boot). One try per connection; a failed bridge
+    /// connect then clears `persistent`.
+    public static func shouldRearmWithoutCable(autoArm: Bool, tunnelActive: Bool, onWifi: Bool, supported: Bool,
+                                               enabled: Bool, armedPort: UInt16?, knownPhone: Bool,
+                                               persistent: Bool, alreadyTriedThisConnection: Bool) -> Bool {
+        autoArm && tunnelActive && onWifi && supported && enabled && armedPort == nil && knownPhone
+            && persistent && !alreadyTriedThisConnection
     }
 }
 

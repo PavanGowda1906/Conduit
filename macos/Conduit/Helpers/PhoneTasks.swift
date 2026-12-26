@@ -152,7 +152,7 @@ public enum PhoneTaskParser {
         var rootsPerDisplay: [Int: Int] = [:]
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = raw.drop(while: { $0 == " " })
-            if line.hasPrefix("RootTask ") {
+            if isRoot(line) {
                 root = nil
                 let fields = keyValues(line)
                 guard let id = fields["id"].flatMap({ Int($0) }),
@@ -173,7 +173,7 @@ public enum PhoneTaskParser {
         var count = 0
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = raw.drop(while: { $0 == " " })
-            guard line.hasPrefix("RootTask ") else { continue }
+            guard isRoot(line) else { continue }
             let fields = keyValues(line)
             if fields["id"].flatMap({ Int($0) }) != nil, fields["displayId"].flatMap({ Int($0) }) != nil { count += 1 }
         }
@@ -225,6 +225,11 @@ public enum PhoneTaskParser {
     }
 
     // MARK: Helpers
+
+    /// Android 12 renamed `Stack` to `RootTask`; the fields are the same.
+    private static func isRoot(_ line: Substring) -> Bool {
+        line.hasPrefix("RootTask ") || line.hasPrefix("Stack ")
+    }
 
     private static func parseTaskLine(_ line: Substring, root: (id: Int, display: Int, order: Int)) -> PhoneTask? {
         let body = line.dropFirst("taskId=".count)
@@ -305,6 +310,63 @@ public enum PcModeTasks {
                 return mode == .freeform || mode == .fullscreen
             }
             .sorted { $0.zOrder < $1.zOrder }
+    }
+
+    /// Where window number `index` opens on `display`: half its width and 72 % of its height, each a
+    /// little further down and right (DesktopWindowBounds.kt). `nil` without Conduit's desktop, whose
+    /// size is the display's.
+    public static func cascade(in tasks: [PhoneTask], display: Int, index: Int) -> PixelRect? {
+        guard let desktop = tasks.first(where: { $0.component == desktopComponent && $0.displayId == display }) else { return nil }
+        let w = Double(desktop.bounds.width), h = Double(desktop.bounds.height)
+        let width = max(w * 0.5, min(w, 480)), height = max(h * 0.72, min(h, 480))
+        let step = Double(index % 6) * h * 0.04
+        let left = Int(max(0, min(w * 0.12 + step, w - width)).rounded())
+        let top = Int(max(0, min(h * 0.06 + step, h - height)).rounded())
+        return PixelRect(left: left, top: top, right: left + Int(width.rounded()), bottom: top + Int(height.rounded()))
+    }
+}
+
+/// Follows the apps on a phone whose display can't be told to open windows (before Android 13). Each one is
+/// asked to be a window when it starts; only the list of windows tells what became of it.
+public struct OldPhoneWindows: Equatable, Sendable {
+    public enum News: Equatable, Sendable {
+        /// Apps are windows after all.
+        case windows
+        /// Apps stay full screen.
+        case fullScreenOnly
+        /// An app that was open on the phone came over as it was: Android makes no window of it.
+        case cameFullScreen
+    }
+
+    private var onPhone: Set<String> = []
+    /// Apps that were open on the phone's own screen, and whether that was said.
+    private var cameOver: [String: Bool] = [:]
+    private var windows: Bool?
+
+    public init() {}
+
+    /// The user opens `package`.
+    public mutating func opening(_ package: String) {
+        cameOver[package] = onPhone.contains(package) ? false : nil
+    }
+
+    public mutating func polled(_ all: [PhoneTask], display: Int) -> [News] {
+        onPhone = Set(PcModeTasks.windows(in: all, display: 0).map(\.package))
+        let here = PcModeTasks.windows(in: all, display: display)
+        var news: [News] = []
+        let full = here.filter { $0.windowingMode == .fullscreen }.map(\.package)
+        for package in full where cameOver[package] == false {
+            cameOver[package] = true
+            news.append(.cameFullScreen)
+        }
+        if here.contains(where: { $0.windowingMode == .freeform }), windows != true {
+            windows = true
+            news.append(.windows)
+        } else if windows == nil, full.contains(where: { cameOver[$0] == nil }) {
+            windows = false
+            news.append(.fullScreenOnly)
+        }
+        return news
     }
 }
 

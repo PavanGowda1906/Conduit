@@ -82,12 +82,12 @@ impl ConduitClient {
         Ok(AdbBridgeInfo::new(self.handle.peer_supports_adb_bridge(), Some(s)))
     }
 
-    /// Tells the phone which `adb tcpip` port to forward to (49152-65535). `Remote(409)` while
-    /// the switch is off.
+    /// Tells the phone which `adb tcpip` port to forward to (5555, shared with Shizuku, or
+    /// 49152-65535). `Remote(409)` while the switch is off.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn adb_bridge_arm(&self, port: u16) -> Result<AdbBridgeInfo, ConduitError> {
         if !is_valid_armed_port(port) {
-            return Err(ConduitError::InvalidArgument { reason: "armed port must be 49152-65535".into() });
+            return Err(ConduitError::InvalidArgument { reason: "armed port must be 5555 or 49152-65535".into() });
         }
         let s = self.handle.adb_bridge_arm(port).await?;
         Ok(AdbBridgeInfo::new(self.handle.peer_supports_adb_bridge(), Some(s)))

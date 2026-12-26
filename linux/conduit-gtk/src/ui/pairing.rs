@@ -10,26 +10,22 @@
 //!   `Zeroizing` buffer inside that task and is never held by GTK widgets.
 //! * The pairing URI holds a one-time token: it is shown and copied on request, never logged.
 //!
-//! # Look (Lens)
+//! # Look
 //!
-//! Both dialogs carry their own [`AmbientLayer`], so their glass refracts a backdrop of their
-//! own whatever the window behind them does. The QR dialog is a two-column composition: a step
-//! rail, a display headline and the actions on the left; on the right the hero, a plain glass
-//! tile (this computer shows the code, so the tile is not drawn as a phone) that presents the
-//! QR code on a white card and a sans tabular-figure countdown, then the verification digits (SAS) in
-//! Google Sans Code under a check orb that springs in. Problems replace the code with an honest
-//! orb and a way out (try again, or pair over USB with a code). Below 800 sp the hero shrinks,
-//! below 700 sp the columns stack. The few classes this needs that the design system does not
-//! have (`cg-pair-*`) live in a small provider at the bottom of this file.
+//! Both windows are the Mac app's (`PairingQRPanel.swift`): one narrow column with a head, the
+//! networks as chips, the code on a white card (its contrast must not follow the theme) with the time
+//! left under it, then the security code to compare. Problems say what to do and offer a way out: try
+//! again, or pair with a code. The few classes the design system does not have (`cg-pair-*`) live in a
+//! small provider at the bottom of this file.
 
 use crate::client::error_text;
-use crate::design::material::GlassSurface;
-use crate::design::tokens::{concentric, shape, space, MONO_STACK};
-use crate::design::widgets::lens::{action_pill, link_button, PillKind};
+use crate::design::icon::sym;
+use crate::design::tokens::{shape, space, MONO_STACK};
+use crate::design::widgets::pixel::{self, PillButton, Role};
 use crate::design::widgets::set_accessible_label;
-use crate::design::{icon, mac, motion, AmbientLayer, GlassVariant};
+use crate::design::{icon, mac, motion, AmbientLayer};
 use crate::session;
-use crate::state::{route_badge, Changes, PairedSummary, PairingActivity};
+use crate::state::{Changes, PairedSummary, PairingActivity};
 use crate::ui::mac::glyph;
 use crate::ui::Ctx;
 use conduit_ffi::{
@@ -50,24 +46,12 @@ use zeroize::Zeroizing;
 const QR_TTL_SECS: u32 = 120;
 const ADB_FORWARD_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// QR picture side at full size and in the compact layout (px).
+/// Width of both windows, and the space at their sides.
+const WIDTH: i32 = 440;
+const SIDE_PAD: i32 = 24;
+/// The white card, and the code on it with its quiet zone (px).
+const CARD: i32 = 280;
 const QR_SIDE: i32 = 236;
-const QR_SIDE_COMPACT: i32 = 176;
-/// Corner radius of the hero tile (a glass tile, not a phone).
-const TILE_RADIUS: f32 = shape::XL_INCREASED;
-/// Padding of the hero slab and of the white QR card inside it.
-const SLAB_PAD: i32 = 22;
-const CARD_PAD: i32 = 14;
-/// Dialog width below which the hero shrinks, and below which the columns stack (sp).
-/// The two-column compact layout needs about 670 px (copy column with its action row, the
-/// gap, the compact hero and the margins), so it stacks below 700 sp: a narrower side-by-side
-/// layout made the content wider than the dialog ("ConduitAmbientLayer exceeds AdwDialog
-/// width").
-const COMPACT_SP: f64 = 800.0;
-const STACKED_SP: f64 = 700.0;
-/// The success orb and the accent bead inside it (px).
-const ORB: i32 = 100;
-const BEAD: i32 = 64;
 
 thread_local! {
     /// The open QR flow: the one strong owner while its dialog is shown (cleared on close).
@@ -133,6 +117,49 @@ pub fn sas_spoken(sas: &str) -> String {
     format!("Verification code {}", chars.join(" "))
 }
 
+const COMPARE: &str = "Confirm this security code matches your phone. If it differs, unpair it and pair again.";
+
+/// The security code's digits, in groups of three.
+fn fill_sas(row: &gtk::Box, sas: &str) {
+    while let Some(c) = row.first_child() {
+        row.remove(&c);
+    }
+    for (gi, group) in sas_groups(sas).iter().enumerate() {
+        let g = gtk::Box::new(gtk::Orientation::Horizontal, space::XXS);
+        for ch in group.chars() {
+            let d = gtk::Label::new(Some(&ch.to_string()));
+            d.add_css_class("cg-pair-digit");
+            d.set_xalign(0.5);
+            g.append(&d);
+        }
+        if gi > 0 {
+            g.set_margin_start(space::XXS);
+        }
+        row.append(&g);
+    }
+    set_accessible_label(row, &sas_spoken(sas), false);
+}
+
+/// Paired with a typed code: the security code stays until the user has compared it, then `then`.
+fn compare_code(ctx: &Ctx, name: &str, sas: &str, then: impl FnOnce() + 'static) {
+    install_css();
+    let alert = adw::AlertDialog::new(Some(&format!("Paired with {name}")), Some(COMPARE));
+    let digits = gtk::Box::new(gtk::Orientation::Horizontal, space::XXS);
+    digits.set_halign(gtk::Align::Center);
+    fill_sas(&digits, sas);
+    alert.set_extra_child(Some(&digits));
+    alert.add_response("ok", "OK");
+    alert.set_default_response(Some("ok"));
+    alert.set_close_response("ok");
+    let then = RefCell::new(Some(then));
+    alert.connect_response(None, move |_, _| {
+        if let Some(then) = then.take() {
+            then();
+        }
+    });
+    alert.present(ctx.front_window().as_ref());
+}
+
 fn texture_for(uri: &str) -> Option<gdk::MemoryTexture> {
     let (px, side) = qr_rgb(uri, 8)?;
     let side_i = i32::try_from(side).ok()?;
@@ -160,19 +187,20 @@ fn text(s: &str, classes: &[&str]) -> gtk::Label {
     l
 }
 
-/// A glass pill whose label can change after it is built ("Copy code" -> "Copied").
-fn glass_pill(symbol: &str, label: &str) -> (gtk::Button, gtk::Label) {
-    let b = gtk::Button::new();
-    b.add_css_class("cg-action");
-    b.add_css_class("cg-glassy");
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    row.set_halign(gtk::Align::Center);
-    row.append(&icon(symbol, 18, false));
-    let l = gtk::Label::new(Some(label));
-    row.append(&l);
-    b.set_child(Some(&row));
-    set_accessible_label(&b, label, false);
-    (b, l)
+/// A label in the middle of the column.
+fn centred(s: &str, classes: &[&str]) -> gtk::Label {
+    let l = text(s, classes);
+    l.set_xalign(0.5);
+    l.set_justify(gtk::Justification::Center);
+    l
+}
+
+/// A pill as wide as its place.
+fn wide(symbol: &str, label: &str, role: Role) -> PillButton {
+    let b = PillButton::new(symbol, label, role);
+    b.button.set_hexpand(true);
+    b.button.add_css_class("cg-pair-wide");
+    b
 }
 
 /// Where the flow is.
@@ -185,7 +213,7 @@ enum Step {
 
 const STEP_TITLES: [&str; 3] = ["Scan", "Compare", "Connected"];
 
-/// Three numbered dots joined by hairlines: done steps turn into accent checks, the current
+/// The second look's steps, three numbered dots joined by hairlines: done steps turn into accent checks, the current
 /// one is a solid accent dot, a failed one an error dot.
 struct StepRail {
     root: gtk::Box,
@@ -213,15 +241,14 @@ impl StepRail {
             let item = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             dot.add_css_class("cg-pair-dot");
-            let side = if mac::enabled() { 22 } else { 26 };
+            let side = 22;
             dot.set_size_request(side, side);
             dot.set_valign(gtk::Align::Center);
             let num = gtk::Label::new(Some(&(i + 1).to_string()));
             num.add_css_class("cg-pair-dot-num");
             num.set_xalign(0.5);
             num.set_size_request(side, side);
-            let check = glyph::plain(crate::design::icon::sym::CHECK, if mac::enabled() { 14 } else { 16 }, true);
-            let side = if mac::enabled() { 22 } else { 26 };
+            let check = glyph::plain(sym::CHECK, 14, true);
             check.set_size_request(side, side);
             check.set_visible(false);
             dot.append(&num);
@@ -280,27 +307,44 @@ impl StepRail {
     }
 }
 
-/// The dialog frame shared by both flows: an ambient backdrop, a flat header bar with only the
-/// close button, and a scrolling body with the Lens page margins.
-fn dialog_frame(title: &str, width: i32) -> (adw::Dialog, gtk::Box) {
+/// The window both flows share: the ambient backdrop, only a close button on top, the head, and a
+/// scrolling column.
+fn dialog_frame(name: &str, symbol: &str, line: &str) -> (adw::Dialog, gtk::Box) {
     install_css();
     let dialog = adw::Dialog::new();
-    dialog.set_title(title);
-    dialog.set_content_width(width);
-    // Breakpoints need a minimum size; below it the dialog scrolls.
+    dialog.set_title(name);
+    dialog.set_content_width(WIDTH);
+    // Below this it scrolls.
     dialog.set_width_request(340);
     dialog.set_height_request(420);
     dialog.add_css_class("cg-pair-dialog");
     let toolbar = adw::ToolbarView::new();
     toolbar.set_top_bar_style(adw::ToolbarStyle::Flat);
+    toolbar.set_extend_content_to_top_edge(true);
     let header = adw::HeaderBar::new();
     header.set_show_title(false);
     toolbar.add_top_bar(&header);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    body.set_margin_top(space::XS);
-    body.set_margin_bottom(space::XL + space::XS);
-    body.set_margin_start(space::XXL);
-    body.set_margin_end(space::XXL);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    body.set_margin_top(30);
+    body.set_margin_bottom(24);
+    body.set_margin_start(SIDE_PAD);
+    body.set_margin_end(SIDE_PAD);
+
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    // The close button is beside it.
+    head.set_margin_end(36);
+    let (circle, _) = pixel::circle(symbol, 42, 22, true);
+    circle.add_css_class("cg-pair-mark");
+    head.append(&circle);
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    words.set_valign(gtk::Align::Center);
+    let title = text(name, &["cg-title", "cg-ink"]);
+    title.set_accessible_role(gtk::AccessibleRole::Heading);
+    words.append(&title);
+    words.append(&text(line, &["cg-label", "cg-ink-muted"]));
+    head.append(&words);
+    body.append(&head);
+
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
     scroll.set_propagate_natural_height(true);
@@ -308,6 +352,15 @@ fn dialog_frame(title: &str, width: i32) -> (adw::Dialog, gtk::Box) {
     toolbar.set_content(Some(&scroll));
     dialog.set_child(Some(&AmbientLayer::wrap(&toolbar)));
     (dialog, body)
+}
+
+fn closes(b: &gtk::Button, d: &adw::Dialog) {
+    let d = d.downgrade();
+    b.connect_clicked(move |_| {
+        if let Some(d) = d.upgrade() {
+            d.close();
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -346,9 +399,9 @@ enum Problem {
 impl Problem {
     fn symbol(self) -> &'static str {
         match self {
-            Problem::NoNetwork => crate::design::icon::sym::WIFI_OFF,
+            Problem::NoNetwork => sym::WIFI_OFF,
             Problem::Expired => "timer_off",
-            Problem::Failed => crate::design::icon::sym::LINK_OFF,
+            Problem::Failed => sym::LINK_OFF,
         }
     }
 
@@ -376,7 +429,8 @@ fn firewall_text(fw: Firewall) -> String {
 
 struct QrView {
     dialog: adw::Dialog,
-    rail: StepRail,
+    /// Only the second look shows the steps.
+    rail: Option<StepRail>,
     title: gtk::Label,
     lead: gtk::Label,
     /// Network chooser row (hidden once paired).
@@ -402,21 +456,14 @@ struct QrView {
     same_question: gtk::Label,
     same_yes: gtk::Button,
     same_no: gtk::Button,
-    footnote: gtk::Box,
-    // The hero slab.
-    slab: Option<GlassSurface>,
+    footnote: Option<gtk::Box>,
+    /// `loading`, `qr`, `sas`, `problem`.
     stack: gtk::Stack,
     picture: gtk::Picture,
     countdown: gtk::Label,
-    /// The success mark; the new look has it still.
-    orb: Option<GlassSurface>,
-    bead: gtk::Box,
-    orb_glyph: gtk::Widget,
-    /// The running success spring (held so it plays to the end).
-    orb_anim: RefCell<Option<adw::SpringAnimation>>,
     sas: gtk::Box,
     problem_orb_glyph: gtk::Widget,
-    problem_caption: gtk::Label,
+    problem_caption: Option<gtk::Label>,
 }
 
 struct QrFlow {
@@ -425,6 +472,8 @@ struct QrFlow {
     generation: Cell<u64>,
     cancelled: Cell<bool>,
     session: RefCell<Option<Arc<PairingSessionHandle>>>,
+    /// Looks for a phone that can't reach this computer, while the code is shown.
+    finder: RefCell<Option<conduit_platform::bluetooth::Finder>>,
     /// The pairing URI while the code is shown (wiped on replace and when the dialog closes).
     uri: RefCell<Option<Zeroizing<String>>>,
     interfaces: RefCell<Vec<LocalInterfaceEndpoint>>,
@@ -445,6 +494,7 @@ fn open_qr(ctx: &Ctx, again: Option<String>) {
         generation: Cell::new(0),
         cancelled: Cell::new(false),
         session: RefCell::new(None),
+        finder: RefCell::new(None),
         uri: RefCell::new(None),
         interfaces: RefCell::new(Vec::new()),
         host_name: RefCell::new(String::new()),
@@ -517,7 +567,7 @@ fn open_qr(ctx: &Ctx, again: Option<String>) {
                 return;
             }
             if d.session.state == ConnState::Active {
-                let badge = route_badge(d.session.state, &d.session.route, d.latency_ms).unwrap_or_default();
+                let badge = d.route_badge().unwrap_or_default();
                 f.view.set_connection(&format!("Connected · {badge}"), true);
                 f.awaiting_connect.set(false);
             } else if let Some(p) = d.problem_text() {
@@ -529,157 +579,8 @@ fn open_qr(ctx: &Ctx, again: Option<String>) {
         flow.listener.set(Some(id));
     }
 
-    flow.view.dialog.present(ctx.window().as_ref());
+    flow.view.dialog.present(ctx.front_window().as_ref());
     flow.load_interfaces();
-}
-
-/// The hero slab's parts.
-struct Hero {
-    slab: GlassSurface,
-    ghost: gtk::Box,
-    stack: gtk::Stack,
-    picture: gtk::Picture,
-    countdown: gtk::Label,
-    orb: GlassSurface,
-    bead: gtk::Box,
-    orb_glyph: gtk::Widget,
-    sas: gtk::Box,
-    problem_orb_glyph: gtk::Widget,
-    problem_caption: gtk::Label,
-}
-
-/// The hero glass tile and its pages (`loading`, `qr`, `sas`, `problem`).
-fn build_hero() -> Hero {
-    let stack = gtk::Stack::new();
-    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    stack.set_transition_duration(motion::PAGE_FADE_MS);
-    stack.set_vhomogeneous(true);
-    stack.set_hhomogeneous(true);
-
-    // A plain glass tile: this computer shows the code, so nothing here suggests a phone.
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-
-    // loading: the card's footprint with a spinner, so nothing jumps when the code lands.
-    let loading = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let ghost = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    ghost.add_css_class("cg-pair-wait");
-    ghost.set_size_request(QR_SIDE + 2 * CARD_PAD, QR_SIDE + 2 * CARD_PAD);
-    ghost.set_halign(gtk::Align::Center);
-    let spinner = gtk::Spinner::new();
-    spinner.set_spinning(true);
-    spinner.set_size_request(32, 32);
-    spinner.set_vexpand(true);
-    spinner.set_valign(gtk::Align::Center);
-    ghost.append(&spinner);
-    loading.append(&ghost);
-    let prep = text("Preparing a one-time code…", &["cg-label", "cg-ink-muted"]);
-    prep.set_xalign(0.5);
-    prep.set_justify(gtk::Justification::Center);
-    prep.set_margin_top(space::L + space::XS);
-    loading.append(&prep);
-    stack.add_named(&loading, Some("loading"));
-
-    // qr: the white card, then the countdown.
-    let qr = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    card.add_css_class("cg-pair-card");
-    card.set_halign(gtk::Align::Center);
-    let picture = gtk::Picture::new();
-    picture.set_size_request(QR_SIDE, QR_SIDE);
-    picture.set_can_shrink(true);
-    picture.set_content_fit(gtk::ContentFit::Contain);
-    picture.set_halign(gtk::Align::Center);
-    picture.add_css_class("conduit-qr");
-    picture.set_alternative_text(Some("Pairing QR code"));
-    card.append(&picture);
-    qr.append(&card);
-    let timer = gtk::Box::new(gtk::Orientation::Horizontal, space::XS);
-    timer.set_halign(gtk::Align::Center);
-    timer.set_margin_top(space::L);
-    let countdown = gtk::Label::new(Some(&countdown_text(QR_TTL_SECS)));
-    // Sans with tabular figures (not the code face), no tracking around the colon.
-    countdown.add_css_class("cg-pair-timer");
-    countdown.add_css_class("cg-ink-strong");
-    countdown.set_valign(gtk::Align::Baseline);
-    let left = gtk::Label::new(Some("left on this code"));
-    left.add_css_class("cg-label");
-    left.add_css_class("cg-ink-muted");
-    left.set_valign(gtk::Align::Baseline);
-    timer.append(&countdown);
-    timer.append(&left);
-    qr.append(&timer);
-    stack.add_named(&qr, Some("qr"));
-
-    // sas: the check orb springs in over the verification digits.
-    let sas_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    sas_page.set_valign(gtk::Align::Center);
-    // A solid accent bead seen through a clear glass orb.
-    let orb_glyph = icon(crate::design::icon::sym::CHECK, 36, true);
-    let bead = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    bead.add_css_class("cg-pair-bead");
-    bead.set_size_request(BEAD, BEAD);
-    bead.append(&orb_glyph);
-    crate::design::widgets::lens::centre_in_tile(&bead, &orb_glyph);
-    bead.set_halign(gtk::Align::Center);
-    bead.set_valign(gtk::Align::Center);
-    let orb = GlassSurface::with_child(&bead);
-    orb.set_variant(GlassVariant::Clear);
-    orb.set_radius(shape::FULL);
-    orb.set_size_request(ORB, ORB);
-    orb.set_halign(gtk::Align::Center);
-    orb.set_valign(gtk::Align::Center);
-    // A fixed-height well so the orb's spring never moves the digits.
-    let well = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    well.set_size_request(-1, 112);
-    well.set_valign(gtk::Align::Center);
-    orb.set_vexpand(true);
-    well.append(&orb);
-    sas_page.append(&well);
-    let sas_caption = text("Verification code", &["cg-label", "cg-ink-muted"]);
-    sas_caption.set_xalign(0.5);
-    sas_caption.set_margin_top(space::L);
-    sas_page.append(&sas_caption);
-    let sas = gtk::Box::new(gtk::Orientation::Horizontal, space::S);
-    sas.add_css_class("cg-pair-sas");
-    sas.set_halign(gtk::Align::Center);
-    sas.set_margin_top(space::S);
-    sas.set_accessible_role(gtk::AccessibleRole::Img);
-    sas_page.append(&sas);
-    let sas_note = text("Match these on your phone", &["cg-caption", "cg-ink-faint"]);
-    sas_note.set_xalign(0.5);
-    sas_note.set_justify(gtk::Justification::Center);
-    sas_note.set_margin_top(space::M);
-    sas_page.append(&sas_note);
-    stack.add_named(&sas_page, Some("sas"));
-
-    // problem: an honest orb where the code was.
-    let problem = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    problem.set_valign(gtk::Align::Center);
-    let problem_orb_glyph = icon(Problem::Failed.symbol(), 36, false);
-    problem_orb_glyph.set_halign(gtk::Align::Center);
-    problem_orb_glyph.set_valign(gtk::Align::Center);
-    problem_orb_glyph.add_css_class("cg-ink-body");
-    let porb = GlassSurface::with_child(&problem_orb_glyph);
-    porb.set_radius(shape::FULL);
-    porb.set_size_request(88, 88);
-    porb.set_halign(gtk::Align::Center);
-    problem.append(&porb);
-    let problem_caption = text("", &["cg-label", "cg-ink-muted"]);
-    problem_caption.set_xalign(0.5);
-    problem_caption.set_justify(gtk::Justification::Center);
-    problem_caption.set_margin_top(space::M);
-    problem.append(&problem_caption);
-    stack.add_named(&problem, Some("problem"));
-
-    column.append(&stack);
-    let slab = GlassSurface::with_child(&column);
-    slab.set_radius(TILE_RADIUS);
-    slab.set_padding(SLAB_PAD, SLAB_PAD, space::XL, SLAB_PAD);
-    slab.set_elevation(3);
-    slab.set_variant(GlassVariant::Clear);
-    slab.set_valign(gtk::Align::Center);
-    slab.set_halign(gtk::Align::Center);
-    Hero { slab, ghost, stack, picture, countdown, orb, bead, orb_glyph, sas, problem_orb_glyph, problem_caption }
 }
 
 fn build_qr_view() -> QrView {
@@ -696,203 +597,192 @@ fn build_qr_parts() -> (QrView, Vec<adw::Breakpoint>) {
     if mac::enabled() {
         return sheet::qr();
     }
-    let (dialog, body) = dialog_frame("Pair via QR", 880);
+    let (dialog, body) = dialog_frame("Pair via QR", "qr_code_2", "Encrypted, straight to this computer");
 
-    let split = gtk::Box::new(gtk::Orientation::Horizontal, space::XXL + space::S);
-    body.append(&split);
-
-    // Left: rail, headline, lead, network, actions, footnote.
-    let copy_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    copy_col.set_hexpand(true);
-    copy_col.set_valign(gtk::Align::Center);
-    copy_col.set_size_request(240, -1);
-    let rail = StepRail::new();
-    copy_col.append(&rail.root);
-    let title = text("Pair your phone", &["cg-display", "cg-ink-strong"]);
-    title.set_margin_top(space::L + space::XS);
-    title.set_accessible_role(gtk::AccessibleRole::Heading);
-    copy_col.append(&title);
-    let lead = text(QR_LEAD, &["cg-body-large", "cg-ink-body"]);
-    lead.set_margin_top(space::S + 2);
-    lead.set_max_width_chars(40);
-    copy_col.append(&lead);
-
-    let network_row = gtk::Box::new(gtk::Orientation::Horizontal, space::S);
-    network_row.set_margin_top(space::L);
-    let net_icon = icon(crate::design::icon::sym::WIFI, 20, false);
-    net_icon.add_css_class("cg-ink-muted");
-    network_row.append(&net_icon);
-    let net_label = text("Network", &["cg-label", "cg-ink-muted"]);
-    net_label.set_wrap(false);
-    network_row.append(&net_label);
+    // ---- The networks: the dropdown holds the choice, the chips show it ----
     let ifaces = gtk::DropDown::from_strings(&[]);
-    ifaces.set_tooltip_text(Some("Network the phone must be on"));
-    ifaces.update_property(&[gtk::accessible::Property::Label("Network the phone must be on")]);
-    ifaces.add_css_class("cg-pair-network");
-    ifaces.set_hexpand(true);
-    ifaces.set_halign(gtk::Align::Start);
-    network_row.append(&ifaces);
-    copy_col.append(&network_row);
+    let network_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let chips = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let strip = gtk::ScrolledWindow::new();
+    strip.set_vscrollbar_policy(gtk::PolicyType::Never);
+    strip.set_hscrollbar_policy(gtk::PolicyType::External);
+    strip.set_hexpand(true);
+    strip.set_child(Some(&chips));
+    network_row.append(&strip);
+    body.append(&network_row);
+    ifaces.connect_model_notify(move |dd| show_networks(dd, &chips));
 
-    let firewall_note = text("", &["cg-label", "cg-ink-muted"]);
-    firewall_note.set_margin_top(space::S);
-    firewall_note.set_max_width_chars(44);
+    // ---- What the flow says; each state shows these words in its own place ----
+    let title = gtk::Label::new(None);
+    let lead = gtk::Label::new(Some(QR_LEAD));
+    let says = |from: &gtk::Label, l: gtk::Label| {
+        from.bind_property("label", &l, "label").sync_create().build();
+        l
+    };
+
+    let stack = gtk::Stack::new();
+    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    stack.set_transition_duration(motion::PAGE_FADE_MS);
+    stack.set_vhomogeneous(false);
+    stack.set_interpolate_size(true);
+    let page = |name: &str| {
+        let b = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        stack.add_named(&b, Some(name));
+        b
+    };
+    let card = || {
+        let c = gtk::CenterBox::new();
+        c.add_css_class("cg-pair-card");
+        c.set_size_request(CARD, CARD);
+        c.set_halign(gtk::Align::Center);
+        // Rounds the picture too; the code has its own white margin.
+        c.set_overflow(gtk::Overflow::Hidden);
+        c
+    };
+
+    let loading = page("loading");
+    let wait = card();
+    let spinner = gtk::Spinner::new();
+    spinner.set_spinning(true);
+    spinner.set_size_request(32, 32);
+    spinner.set_hexpand(true);
+    spinner.set_halign(gtk::Align::Center);
+    wait.set_center_widget(Some(&spinner));
+    loading.append(&wait);
+    loading.append(&centred("Making a one-time code…", &["cg-body", "cg-ink-muted"]));
+
+    let code = page("qr");
+    let picture = gtk::Picture::new();
+    picture.set_size_request(QR_SIDE, QR_SIDE);
+    picture.set_can_shrink(true);
+    picture.set_content_fit(gtk::ContentFit::Contain);
+    picture.set_halign(gtk::Align::Center);
+    picture.set_alternative_text(Some("Pairing QR code"));
+    let white = card();
+    white.set_center_widget(Some(&picture));
+    code.append(&white);
+    let timer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    timer.add_css_class("cg-pair-timer");
+    timer.set_halign(gtk::Align::Center);
+    timer.append(&icon("schedule", 14, true));
+    let countdown = gtk::Label::new(Some(&countdown_text(QR_TTL_SECS)));
+    countdown.add_css_class("cg-numeric");
+    timer.append(&countdown);
+    code.append(&timer);
+    code.append(&says(&lead, centred("", &["cg-body", "cg-ink-muted"])));
+
+    let numbers = page("sas");
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    panel.add_css_class("px-card");
+    panel.add_css_class("cg-pair-panel");
+    let who = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    who.set_halign(gtk::Align::Center);
+    let check = icon("check_circle", 20, true);
+    check.add_css_class("px-ink-accent");
+    who.append(&check);
+    let name = says(&title, text("", &["cg-section-title", "cg-ink"]));
+    name.set_wrap(false);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    who.append(&name);
+    panel.append(&who);
+    panel.append(&says(&lead, centred("", &["cg-label", "cg-ink-muted"])));
+    let sas = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    sas.set_halign(gtk::Align::Center);
+    sas.set_accessible_role(gtk::AccessibleRole::Img);
+    panel.append(&sas);
+    numbers.append(&pixel::card(&panel, 28.0));
+
+    let wrong = page("problem");
+    let banner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    banner.add_css_class("px-banner");
+    let problem_orb_glyph = icon(Problem::Failed.symbol(), 20, true);
+    problem_orb_glyph.set_valign(gtk::Align::Start);
+    banner.append(&problem_orb_glyph);
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    words.set_hexpand(true);
+    words.append(&says(&title, text("", &["cg-row-title"])));
+    words.append(&says(&lead, text("", &["cg-body"])));
+    banner.append(&words);
+    wrong.append(&banner);
+    body.append(&stack);
+
+    let firewall_note = text("", &["cg-label", "cg-ink", "px-banner", "px-note"]);
     firewall_note.set_selectable(true);
     firewall_note.set_visible(false);
-    copy_col.append(&firewall_note);
+    body.append(&firewall_note);
 
-    // Listening actions.
-    let listen_actions = gtk::Box::new(gtk::Orientation::Horizontal, space::S);
-    listen_actions.set_margin_top(space::L + space::XS);
-    let (copy, copy_label) = glass_pill(crate::design::icon::sym::COPY, "Copy code");
-    copy.set_sensitive(false);
-    listen_actions.append(&copy);
-    let usb_link = link_button("Pair over USB instead");
-    usb_link.set_valign(gtk::Align::Center);
+    // ---- What to do ----
+    let pair_of = |a: &gtk::Button, b: &gtk::Button| {
+        let r = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        r.set_homogeneous(true);
+        r.append(a);
+        r.append(b);
+        r
+    };
+    let listen_actions = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let copy = wide(sym::COPY, "Copy Code", Role::Tonal);
+    copy.button.set_sensitive(false);
+    let cancel = wide(sym::CLOSE, "Cancel", Role::Surface).button;
+    closes(&cancel, &dialog);
+    listen_actions.append(&pair_of(&copy.button, &cancel));
+    let usb_link = pixel::link("Pair via code or USB cable", false);
+    usb_link.set_halign(gtk::Align::Center);
     listen_actions.append(&usb_link);
-    copy_col.append(&listen_actions);
+    body.append(&listen_actions);
 
-    // Problem actions.
-    let problem_actions = gtk::Box::new(gtk::Orientation::Horizontal, space::S);
-    problem_actions.set_margin_top(space::L + space::XS);
-    let retry = action_pill(Some("refresh"), "Try Again", PillKind::Primary);
-    // Activates `qr.retry` (installed once the interfaces are known). Not an action-name
-    // binding: the button must look ready whenever it is shown.
+    let problem_actions = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let retry = wide("refresh", "Retry", Role::Primary).button;
+    // `qr.retry` is installed once the networks are known. Not an action-name binding: the button
+    // must look ready whenever it is shown.
     retry.connect_clicked(|b| {
         let _ = b.activate_action("qr.retry", None);
     });
     problem_actions.append(&retry);
-    let (usb_alt, _) = glass_pill(crate::design::icon::sym::USB, "Pair over USB");
-    problem_actions.append(&usb_alt);
+    let usb_alt = wide("key", "Pair via Code", Role::Tonal).button;
+    let leave = wide(sym::CLOSE, "Close", Role::Surface).button;
+    closes(&leave, &dialog);
+    problem_actions.append(&pair_of(&usb_alt, &leave));
     problem_actions.set_visible(false);
-    copy_col.append(&problem_actions);
+    body.append(&problem_actions);
 
-    // Paired: status line and Done.
-    let done_actions = gtk::Box::new(gtk::Orientation::Vertical, space::L);
-    done_actions.set_margin_top(space::L);
-    let status_row = gtk::Box::new(gtk::Orientation::Horizontal, space::S - 2);
-    status_row.add_css_class("cg-status-pill");
-    status_row.set_halign(gtk::Align::Start);
+    let done_actions = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    let state = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    state.add_css_class("cg-pair-state");
     let done_dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     done_dot.add_css_class("cg-dot");
-    done_dot.add_css_class("cg-connecting");
     done_dot.set_valign(gtk::Align::Center);
-    let done_status = gtk::Label::new(Some("Connecting…"));
-    done_status.add_css_class("cg-label");
-    done_status.set_wrap(true);
-    done_status.set_xalign(0.0);
-    status_row.append(&done_dot);
-    status_row.append(&done_status);
-    done_actions.append(&status_row);
-    let same_box = gtk::Box::new(gtk::Orientation::Vertical, space::S);
-    let same_question = text("", &["cg-label", "cg-ink-strong"]);
-    same_question.set_max_width_chars(40);
+    state.append(&done_dot);
+    let done_status = text("Connecting…", &["cg-row-title", "cg-ink"]);
+    done_status.set_hexpand(true);
+    state.append(&done_status);
+    done_actions.append(&state);
+    let same_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let same_question = text("", &["cg-row-title", "cg-ink"]);
     same_box.append(&same_question);
-    let same_body = text(SAME_PHONE_BODY, &["cg-caption", "cg-ink-muted"]);
-    same_body.set_max_width_chars(44);
-    same_box.append(&same_body);
-    let same_row = gtk::Box::new(gtk::Orientation::Horizontal, space::S);
-    same_row.set_margin_top(space::XS);
-    let same_yes = action_pill(None, "Same phone", PillKind::Glass);
-    let same_no = action_pill(None, "Another phone", PillKind::Glass);
-    same_row.append(&same_yes);
-    same_row.append(&same_no);
-    same_box.append(&same_row);
+    same_box.append(&text(SAME_PHONE_BODY, &["cg-label", "cg-ink-muted"]));
+    let same_yes = wide("", "Same Phone", Role::Tonal).button;
+    let same_no = wide("", "Another Phone", Role::Tonal).button;
+    same_box.append(&pair_of(&same_yes, &same_no));
     same_box.set_visible(false);
     done_actions.append(&same_box);
-    let done = action_pill(None, "Done", PillKind::Primary);
-    done.set_halign(gtk::Align::Start);
-    done.set_size_request(140, -1);
-    {
-        let d = dialog.downgrade();
-        done.connect_clicked(move |_| {
-            if let Some(d) = d.upgrade() {
-                d.close();
-            }
-        });
-    }
+    let done = wide(sym::CHECK, "Done", Role::Primary).button;
+    closes(&done, &dialog);
     done_actions.append(&done);
     done_actions.set_visible(false);
-    copy_col.append(&done_actions);
-
-    let footnote = gtk::Box::new(gtk::Orientation::Horizontal, space::XS);
-    footnote.set_margin_top(space::XL);
-    let shield = icon(crate::design::icon::sym::SHIELD, 16, false);
-    shield.add_css_class("cg-ink-faint");
-    shield.set_valign(gtk::Align::Start);
-    footnote.append(&shield);
-    let fine = text(
-        "The code works once. Keys are made on this computer and your phone and never leave them.",
-        &["cg-caption", "cg-ink-faint"],
-    );
-    fine.set_max_width_chars(44);
-    footnote.append(&fine);
-    copy_col.append(&footnote);
-
-    split.append(&copy_col);
-
-    let Hero { slab, ghost, stack, picture, countdown, orb, bead, orb_glyph, sas, problem_orb_glyph, problem_caption } =
-        build_hero();
-    split.append(&slab);
-
-    // Compact: a smaller hero and headline. Stacked: one column, the hero first.
-    let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        COMPACT_SP,
-        adw::LengthUnit::Sp,
-    ));
-    compact.add_setter(&picture, "width-request", Some(&QR_SIDE_COMPACT.to_value()));
-    compact.add_setter(&picture, "height-request", Some(&QR_SIDE_COMPACT.to_value()));
-    compact.add_setter(&ghost, "width-request", Some(&(QR_SIDE_COMPACT + 2 * CARD_PAD).to_value()));
-    compact.add_setter(&ghost, "height-request", Some(&(QR_SIDE_COMPACT + 2 * CARD_PAD).to_value()));
-    compact.add_setter(&split, "spacing", Some(&(space::L + space::XXS).to_value()));
-    compact.add_setter(&body, "margin-start", Some(&(space::L + space::XXS).to_value()));
-    compact.add_setter(&body, "margin-end", Some(&(space::L + space::XXS).to_value()));
-    compact.add_setter(
-        &title,
-        "css-classes",
-        Some(&vec!["cg-headline".to_owned(), "cg-ink-strong".to_owned()].to_value()),
-    );
-    let stacked = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        STACKED_SP,
-        adw::LengthUnit::Sp,
-    ));
-    stacked.add_setter(&picture, "width-request", Some(&QR_SIDE_COMPACT.to_value()));
-    stacked.add_setter(&picture, "height-request", Some(&QR_SIDE_COMPACT.to_value()));
-    stacked.add_setter(&ghost, "width-request", Some(&(QR_SIDE_COMPACT + 2 * CARD_PAD).to_value()));
-    stacked.add_setter(&ghost, "height-request", Some(&(QR_SIDE_COMPACT + 2 * CARD_PAD).to_value()));
-    stacked.add_setter(&split, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
-    stacked.add_setter(&split, "spacing", Some(&space::L.to_value()));
-    stacked.add_setter(&body, "margin-start", Some(&(space::L).to_value()));
-    stacked.add_setter(&body, "margin-end", Some(&(space::L).to_value()));
-    stacked.add_setter(
-        &title,
-        "css-classes",
-        Some(&vec!["cg-headline".to_owned(), "cg-ink-strong".to_owned()].to_value()),
-    );
-    // Wide: larger verification digits (compact sizes are the default so the first,
-    // pre-breakpoint layout never needs more width than a narrow dialog has).
-    let wide = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MinWidth,
-        COMPACT_SP + 1.0,
-        adw::LengthUnit::Sp,
-    ));
-    wide.add_setter(&sas, "css-classes", Some(&vec!["cg-pair-sas".to_owned(), "cg-large".to_owned()].to_value()));
-    let breakpoints = vec![compact, stacked, wide];
+    body.append(&done_actions);
 
     (
         QrView {
             dialog,
-            rail,
+            rail: None,
             title,
             lead,
             network_row,
             ifaces,
             firewall_note,
             listen_actions,
-            copy,
-            copy_label,
+            copy: copy.button,
+            copy_label: copy.label,
             usb_link,
             problem_actions,
             usb_alt,
@@ -903,30 +793,65 @@ fn build_qr_parts() -> (QrView, Vec<adw::Breakpoint>) {
             same_question,
             same_yes,
             same_no,
-            footnote,
-            slab: Some(slab),
+            footnote: None,
             stack,
             picture,
             countdown,
-            orb: Some(orb),
-            bead,
-            orb_glyph,
-            orb_anim: RefCell::new(None),
             sas,
             problem_orb_glyph,
-            problem_caption,
+            problem_caption: None,
         },
-        breakpoints,
+        Vec::new(),
     )
 }
 
+/// One chip for every network of `dd`; a click chooses it.
+fn show_networks(dd: &gtk::DropDown, chips: &gtk::Box) {
+    while let Some(c) = chips.first_child() {
+        chips.remove(&c);
+    }
+    let Some(names) = dd.model().and_downcast::<gtk::StringList>() else { return };
+    let mut first: Option<gtk::ToggleButton> = None;
+    for i in 0..names.n_items() {
+        let name = names.string(i).unwrap_or_default();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let symbol = if name.starts_with("Wi-Fi") { sym::WIFI } else { sym::LAN };
+        row.append(&icon(symbol, 15, true));
+        row.append(&gtk::Label::new(Some(&name)));
+        let chip = gtk::ToggleButton::builder().child(&row).build();
+        chip.add_css_class("cg-chip");
+        chip.set_tooltip_text(Some("Network the phone must be on"));
+        set_accessible_label(&chip, &name, false);
+        chip.set_active(i == dd.selected());
+        match &first {
+            Some(f) => chip.set_group(Some(f)),
+            None => first = Some(chip.clone()),
+        }
+        let dd = dd.downgrade();
+        chip.connect_toggled(move |c| {
+            if let Some(dd) = dd.upgrade().filter(|_| c.is_active()) {
+                dd.set_selected(i);
+            }
+        });
+        chips.append(&chip);
+    }
+}
+
 impl QrView {
+    fn set_step(&self, step: Step, failed: bool) {
+        if let Some(r) = &self.rail {
+            r.set(step, failed);
+        }
+    }
+
     fn show_actions(&self, which: &str) {
         self.listen_actions.set_visible(which == "listen");
         self.problem_actions.set_visible(which == "problem");
         self.done_actions.set_visible(which == "done");
         self.network_row.set_visible(which != "done");
-        self.footnote.set_visible(which != "done");
+        if let Some(f) = &self.footnote {
+            f.set_visible(which != "done");
+        }
         self.firewall_note.set_visible(which != "done" && !self.firewall_note.text().is_empty());
     }
 
@@ -939,7 +864,7 @@ impl QrView {
 
     /// A new code is being made.
     fn show_loading(&self) {
-        self.rail.set(Step::Scan, false);
+        self.set_step(Step::Scan, false);
         self.title.set_text("Pair your phone");
         self.lead.set_text(QR_LEAD);
         self.copy.set_sensitive(false);
@@ -950,11 +875,11 @@ impl QrView {
     /// The code is up and the phone may scan it.
     fn show_code(&self, texture: &gdk::MemoryTexture) {
         self.picture.set_paintable(Some(texture));
-        self.rail.set(Step::Scan, false);
+        self.set_step(Step::Scan, false);
         self.title.set_text("Pair your phone");
         self.lead.set_text(QR_LEAD);
-        self.copy_label.set_text("Copy code");
-        set_accessible_label(&self.copy, "Copy code", false);
+        self.copy_label.set_text("Copy Code");
+        set_accessible_label(&self.copy, "Copy Code", false);
         self.copy.set_sensitive(true);
         self.show_actions("listen");
         self.stack.set_visible_child_name("qr");
@@ -964,37 +889,22 @@ impl QrView {
         self.countdown.set_text(&countdown_text(secs));
         self.countdown
             .update_property(&[gtk::accessible::Property::Label(&format!("Code expires in {}", countdown_text(secs)))]);
+        if let Some(pill) = self.countdown.parent() {
+            pixel::toggle_class(&pill, "cg-soon", secs <= 15);
+        }
     }
 
-    /// Paired: the SAS on the hero, the orb springs in.
+    /// Paired: the code to compare.
     fn show_paired(&self, name: &str, sas: &str) {
-        self.rail.set(Step::Compare, false);
+        self.set_step(Step::Compare, false);
         self.title.set_text(&format!("Paired with {name}"));
-        self.lead.set_text("Check the phone shows the same code. If it differs, unpair it and pair again.");
+        self.lead.set_text(COMPARE);
         self.ifaces.set_sensitive(false);
         self.set_connection("Connecting…", false);
         self.show_actions("done");
 
-        while let Some(c) = self.sas.first_child() {
-            self.sas.remove(&c);
-        }
-        let groups = sas_groups(sas);
-        for (gi, group) in groups.iter().enumerate() {
-            let g = gtk::Box::new(gtk::Orientation::Horizontal, space::XXS);
-            for ch in group.chars() {
-                let d = gtk::Label::new(Some(&ch.to_string()));
-                d.add_css_class("cg-pair-digit");
-                d.set_xalign(0.5);
-                g.append(&d);
-            }
-            if gi > 0 {
-                g.set_margin_start(space::XXS);
-            }
-            self.sas.append(&g);
-        }
-        set_accessible_label(&self.sas, &sas_spoken(sas), false);
+        fill_sas(&self.sas, sas);
         self.stack.set_visible_child_name("sas");
-        self.pop_orb();
         let mut i = 0;
         let mut child = self.sas.first_child();
         while let Some(c) = child {
@@ -1002,51 +912,6 @@ impl QrView {
             i += 1;
             child = c.next_sibling();
         }
-    }
-
-    /// The success spring: the orb grows from a bead with a little overshoot and its check
-    /// fills in; the slab's corners breathe with it.
-    fn pop_orb(&self) {
-        const FROM: f64 = 20.0;
-        let side = f64::from(ORB);
-        let Some(orb_w) = &self.orb else { return };
-        let bead_of = move |v: f64| (v * f64::from(BEAD) / side).max(1.0).round() as i32;
-        if let Some(a) = self.orb_anim.take() {
-            a.skip();
-        }
-        if !motion::enabled(orb_w) {
-            orb_w.set_size_request(ORB, ORB);
-            self.bead.set_size_request(BEAD, BEAD);
-            icon::set_fill(&self.orb_glyph, 1.0);
-            return;
-        }
-        let orb = orb_w.downgrade();
-        let bead = self.bead.downgrade();
-        let glyph = self.orb_glyph.downgrade();
-        orb_w.set_size_request(FROM as i32, FROM as i32);
-        self.bead.set_size_request(bead_of(FROM), bead_of(FROM));
-        let anim = motion::spring(orb_w, FROM, side, motion::FAST_SPATIAL, move |v| {
-            let s = v.max(1.0).round() as i32;
-            if let Some(o) = orb.upgrade() {
-                o.set_size_request(s, s);
-            }
-            if let Some(b) = bead.upgrade() {
-                b.set_size_request(bead_of(v), bead_of(v));
-            }
-            if let Some(g) = glyph.upgrade() {
-                icon::set_fill(&g, ((v - FROM) / (side - FROM)).clamp(0.0, 1.0));
-            }
-        });
-        self.orb_anim.replace(Some(anim));
-        // The slab's corners tighten and spring back with the orb (Liquid morph).
-        let Some(slab) = &self.slab else { return };
-        slab.set_radius(TILE_RADIUS - 10.0);
-        let slab = slab.downgrade();
-        glib::timeout_add_local_once(Duration::from_millis(160), move || {
-            if let Some(s) = slab.upgrade() {
-                s.set_radius(TILE_RADIUS);
-            }
-        });
     }
 
     /// Asks whether the phone just paired is `name`, which is in the list already.
@@ -1067,7 +932,7 @@ impl QrView {
         if connected {
             self.done_dot.remove_css_class("cg-connecting");
             self.done_dot.add_css_class("cg-route-usb");
-            self.rail.set(Step::Connected, false);
+            self.set_step(Step::Connected, false);
         } else {
             self.done_dot.remove_css_class("cg-route-usb");
             self.done_dot.add_css_class("cg-connecting");
@@ -1075,15 +940,17 @@ impl QrView {
     }
 
     fn show_problem(&self, problem: Problem, msg: &str) {
-        self.rail.set(Step::Scan, true);
+        self.set_step(Step::Scan, true);
         self.title.set_text(problem.title());
         self.lead.set_text(msg);
         glyph::set(&self.problem_orb_glyph, problem.symbol());
-        self.problem_caption.set_text(match problem {
-            Problem::NoNetwork => "No code without a network",
-            Problem::Expired => "This code can’t be scanned now",
-            Problem::Failed => "No code on screen",
-        });
+        if let Some(c) = &self.problem_caption {
+            c.set_text(match problem {
+                Problem::NoNetwork => "No code without a network",
+                Problem::Expired => "This code can’t be scanned now",
+                Problem::Failed => "No code on screen",
+            });
+        }
         self.copy.set_sensitive(false);
         self.show_actions("problem");
         // With no interface there is nothing to choose between.
@@ -1142,6 +1009,7 @@ impl QrFlow {
     fn bump(&self) -> u64 {
         let g = self.generation.get().wrapping_add(1);
         self.generation.set(g);
+        self.finder.replace(None);
         if let Some(s) = self.session.borrow_mut().take() {
             s.cancel();
         }
@@ -1186,6 +1054,7 @@ impl QrFlow {
             self.show_error(Problem::Failed, "Couldn't draw the QR code. Use Copy code or Pair via Code instead.");
             return;
         };
+        self.finder.replace(crate::by_bluetooth::find_for_pairing(&self.ctx, &uri, Arc::clone(&handle)));
         *self.uri.borrow_mut() = Some(uri);
         *self.session.borrow_mut() = Some(Arc::clone(&handle));
         self.view.show_code(&texture);
@@ -1219,6 +1088,7 @@ impl QrFlow {
             return;
         }
         *self.session.borrow_mut() = None;
+        self.finder.replace(None);
         let (dev, sas, remote_host) = match r {
             Ok(v) => v,
             Err(e) => {
@@ -1359,80 +1229,27 @@ fn build_code_view() -> CodeView {
     if mac::enabled() {
         return sheet::code();
     }
-    let (dialog, body) = dialog_frame("Pair via Code", 560);
+    let (dialog, body) = dialog_frame("Pair via Code", "key", "Without the camera, or over a USB cable");
 
-    let head = gtk::Box::new(gtk::Orientation::Horizontal, space::M + 2);
-    let glyph = icon(crate::design::icon::sym::USB, 28, false);
-    glyph.set_halign(gtk::Align::Center);
-    glyph.set_valign(gtk::Align::Center);
-    glyph.add_css_class("cg-accent-ink");
-    let orb = GlassSurface::with_child(&glyph);
-    orb.set_variant(GlassVariant::Accent);
-    orb.set_radius(shape::L_INCREASED);
-    orb.set_size_request(60, 60);
-    orb.set_valign(gtk::Align::Center);
-    head.append(&orb);
-    let title = text("Pair with a code", &["cg-headline", "cg-ink-strong"]);
-    title.set_accessible_role(gtk::AccessibleRole::Heading);
-    title.set_valign(gtk::Align::Center);
-    head.append(&title);
-    body.append(&head);
-
-    let lead = text(
-        "For when the phone can’t scan the QR code, or to pair over a USB cable without Wi-Fi.",
-        &["cg-body-large", "cg-ink-body"],
-    );
-    lead.set_margin_top(space::M + 2);
-    body.append(&lead);
-
-    let steps = gtk::Box::new(gtk::Orientation::Vertical, space::S);
-    steps.set_margin_top(space::L);
-    for (i, (where_, what)) in CODE_STEPS.iter().enumerate() {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, space::S + 2);
-        let dot = gtk::Label::new(Some(&(i + 1).to_string()));
-        dot.add_css_class("cg-pair-dot");
-        dot.add_css_class("cg-pair-dot-num");
-        dot.add_css_class("cg-soft");
-        dot.set_size_request(26, 26);
-        dot.set_valign(gtk::Align::Start);
-        row.append(&dot);
-        let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        col.set_valign(gtk::Align::Center);
-        let w = text(where_, &["cg-row-title", "cg-ink-strong"]);
-        let d = text(what, &["cg-body", "cg-ink-body"]);
-        col.append(&w);
-        col.append(&d);
-        row.append(&col);
-        steps.append(&row);
+    let steps = pixel::group();
+    for (symbol, (place, what)) in ["smartphone", sym::USB, sym::DESKTOP].into_iter().zip(CODE_STEPS) {
+        steps.append(&pixel::row(symbol, place, what));
     }
+    pixel::mark_ends(&steps);
     body.append(&steps);
 
-    // The code field: a tinted glass slab with the entry and Pair inside it.
-    let field_row = gtk::Box::new(gtk::Orientation::Horizontal, space::XS);
     let entry = gtk::Entry::new();
     entry.set_placeholder_text(Some("conduit://pair?…"));
     entry.set_hexpand(true);
     entry.add_css_class("cg-pair-entry");
     entry.set_input_hints(gtk::InputHints::NO_SPELLCHECK | gtk::InputHints::NO_EMOJI);
     entry.update_property(&[gtk::accessible::Property::Label("Pairing code")]);
-    entry.set_valign(gtk::Align::Center);
-    field_row.append(&entry);
-    let pair = action_pill(Some(crate::design::icon::sym::LINK), "Pair", PillKind::Primary);
-    pair.set_valign(gtk::Align::Center);
-    field_row.append(&pair);
-    let field = GlassSurface::with_child(&field_row);
-    field.set_variant(GlassVariant::Tinted);
-    field.set_radius(shape::L_INCREASED + 4.0);
-    field.set_padding(6, 6, 6, space::M);
     let field_ring = gtk::Box::new(gtk::Orientation::Vertical, 0);
     field_ring.add_css_class("cg-pair-field-ring");
-    field_ring.set_margin_top(space::XL - 4);
-    field_ring.append(&field);
+    field_ring.append(&entry);
     body.append(&field_ring);
 
-    let status = gtk::Box::new(gtk::Orientation::Horizontal, space::XS);
-    status.set_margin_top(space::M);
-    status.set_margin_start(space::XS);
+    let status = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let status_icon = icon("error", 18, true);
     status_icon.add_css_class("cg-pair-error");
     status_icon.set_valign(gtk::Align::Start);
@@ -1447,20 +1264,17 @@ fn build_code_view() -> CodeView {
     status.set_visible(false);
     body.append(&status);
 
-    let fine = gtk::Box::new(gtk::Orientation::Horizontal, space::XS);
-    fine.set_margin_top(space::L);
-    let shield = icon(crate::design::icon::sym::SHIELD, 16, false);
-    shield.add_css_class("cg-ink-faint");
-    shield.set_valign(gtk::Align::Start);
-    fine.append(&shield);
-    fine.append(&text(
-        "The code is single-use and leaves this window as soon as pairing starts.",
-        &["cg-caption", "cg-ink-faint"],
-    ));
-    body.append(&fine);
-
-    // Pair stays off until the field holds something that looks like a pairing code.
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    buttons.set_homogeneous(true);
+    let pair = wide(sym::LINK, "Pair", Role::Primary).button;
+    // Off until the field holds something that looks like a pairing code.
     pair.set_sensitive(false);
+    let cancel = wide(sym::CLOSE, "Cancel", Role::Surface).button;
+    closes(&cancel, &dialog);
+    buttons.append(&pair);
+    buttons.append(&cancel);
+    body.append(&buttons);
+    body.append(&centred("The code works once and leaves this window as soon as pairing starts.", &["cg-caption", "cg-ink-muted"]));
 
     CodeView { dialog, entry, field_ring, pair, status, status_icon, status_spinner, status_label }
 }
@@ -1504,15 +1318,6 @@ mod sheet {
         d.set_height_request(300);
         d.add_css_class("mac-dialog");
         (d, title, body, foot)
-    }
-
-    fn closes(b: &gtk::Button, d: &adw::Dialog) {
-        let d = d.downgrade();
-        b.connect_clicked(move |_| {
-            if let Some(d) = d.upgrade() {
-                d.close();
-            }
-        });
     }
 
     fn wrap(l: gtk::Label) -> gtk::Label {
@@ -1703,7 +1508,7 @@ mod sheet {
         (
             QrView {
                 dialog,
-                rail,
+                rail: Some(rail),
                 title,
                 lead,
                 network_row,
@@ -1722,18 +1527,13 @@ mod sheet {
                 same_question,
                 same_yes,
                 same_no,
-                footnote,
-                slab: None,
+                footnote: Some(footnote),
                 stack,
                 picture,
                 countdown,
-                orb: None,
-                bead,
-                orb_glyph,
-                orb_anim: RefCell::new(None),
                 sas,
                 problem_orb_glyph,
-                problem_caption,
+                problem_caption: Some(problem_caption),
             },
             vec![stacked],
         )
@@ -1859,15 +1659,17 @@ pub fn present_code(ctx: &Ctx) {
                 }
                 match r {
                     Ok((summary, serial, sas)) => {
-                        ctx2.toast(&format!("Paired. Code {sas}"));
                         if let Some(v) = v.as_ref() {
                             v.dialog.close();
                         }
-                        let peer = summary.peer_id.clone();
+                        let (peer, phone) = (summary.peer_id.clone(), summary.name.clone());
                         let found = session::after_pairing(&ctx2, summary, serial, None);
-                        if let session::SamePhone::Ask { peer: old, name } = found {
-                            ask_same_phone(&ctx2, old, &name, peer);
-                        }
+                        let c = ctx2.clone();
+                        compare_code(&ctx2, &phone, &sas, move || {
+                            if let session::SamePhone::Ask { peer: old, name } = found {
+                                ask_same_phone(&c, old, &name, peer);
+                            }
+                        });
                     }
                     Err(msg) => {
                         ctx2.state.update(Changes::PAIRING, |d| d.pairing = PairingActivity::Idle);
@@ -1903,7 +1705,7 @@ pub fn present_code(ctx: &Ctx) {
             }
         });
     }
-    view.dialog.present(ctx.window().as_ref());
+    view.dialog.present(ctx.front_window().as_ref());
     view.entry.grab_focus();
 }
 
@@ -1971,11 +1773,11 @@ pub fn confirm_unpair(ctx: &Ctx, peer: &str) {
             session::unpair(&ctx2, &peer);
         }
     });
-    alert.present(ctx.window().as_ref());
+    alert.present(ctx.front_window().as_ref());
 }
 
 /// After pairing with a code: is it the phone that is already in the list?
-fn ask_same_phone(ctx: &Ctx, old: String, old_name: &str, new: String) {
+pub fn ask_same_phone(ctx: &Ctx, old: String, old_name: &str, new: String) {
     let alert = adw::AlertDialog::new(Some(&same_phone_question(old_name)), Some(SAME_PHONE_BODY));
     alert.add_response("other", "Another Phone");
     alert.add_response("same", "Same Phone");
@@ -1984,10 +1786,10 @@ fn ask_same_phone(ctx: &Ctx, old: String, old_name: &str, new: String) {
     let ctx2 = ctx.clone();
     alert.connect_response(None, move |_, r| {
         if r == "same" {
-            session::same_phone_confirmed(&ctx2, &old, &new);
+            session::same_phone_takes_over(&ctx2, &old, &new);
         }
     });
-    alert.present(ctx.window().as_ref());
+    alert.present(ctx.front_window().as_ref());
 }
 
 fn same_phone_question(old_name: &str) -> String {
@@ -2011,12 +1813,11 @@ dialog.cg-pair-dialog {{ color: @cg_ink; }}
 dialog.cg-pair-dialog.floating sheet {{ border-radius: {sheet}px; }}
 .cg-pair-rail {{ min-height: 32px; }}
 .cg-pair-dot {{
-  min-width: 26px; min-height: 26px; border-radius: 999px;
+  min-width: 22px; min-height: 22px; border-radius: 999px;
   background-color: @cg_tile; color: @cg_ink_muted;
   box-shadow: inset 0 1px @cg_rim_soft;
 }}
 .cg-pair-dot-num {{ font-feature-settings: "tnum"; font-size: 13px; font-weight: 600; }}
-.cg-pair-dot.cg-soft {{ background-color: @cg_accent_soft; color: @cg_accent_soft_ink; box-shadow: inset 0 0 0 1px @cg_accent_line; }}
 .cg-pair-dot.cg-current {{ background-color: @cg_lens_accent; color: @cg_on_accent; box-shadow: inset 0 1px alpha(white, 0.5), 0 0 0 4px @cg_accent_soft; }}
 .cg-pair-dot.cg-done {{ background-color: @cg_accent_soft; color: @cg_accent_soft_ink; box-shadow: inset 0 0 0 1px @cg_accent_line; }}
 .cg-pair-dot.cg-failed {{ background-color: @cg_error; color: @cg_base; box-shadow: 0 0 0 4px alpha(@cg_error, 0.18); }}
@@ -2025,37 +1826,26 @@ dialog.cg-pair-dialog.floating sheet {{ border-radius: {sheet}px; }}
 .cg-pair-step.cg-done {{ color: @cg_ink_body; }}
 .cg-pair-line {{ min-height: 2px; border-radius: 1px; background-color: alpha(@cg_ink, 0.16); }}
 .cg-pair-line.cg-done {{ background-color: @cg_lens_accent; }}
-.cg-pair-timer {{
-  font-feature-settings: "tnum"; font-size: 30px; line-height: 34px;
-  font-weight: 600; letter-spacing: 0;
-}}
-.cg-pair-card {{
-  background-color: #ffffff; border-radius: {card}px; padding: {CARD_PAD}px;
-  box-shadow: 0 1px alpha(white, 0.6), 0 14px 34px -10px alpha(black, 0.45);
-}}
-.cg-pair-wait {{ border-radius: {card}px; background-color: @cg_tile; box-shadow: inset 0 1px @cg_rim_soft; }}
+.cg-pair-mark {{ min-width: 42px; min-height: 42px; background-color: @cg_lens_accent; color: @cg_on_accent; }}
+.cg-pair-card {{ background-color: #ffffff; color: alpha(black, 0.6); border-radius: 20px; box-shadow: 0 6px 18px alpha(black, 0.22); }}
+.cg-pair-timer {{ padding: 5px 12px; border-radius: 999px; background-color: @cg_lens_accent; color: @cg_on_accent; font-size: 12px; font-weight: 600; }}
+.cg-pair-timer.cg-soon {{ background-color: @cg_error_bg; color: @cg_error_fg; }}
+.cg-pair-panel {{ padding: 22px 12px; border-radius: 28px; }}
 .cg-pair-digit {{
-  font-family: {MONO_STACK}; font-feature-settings: "tnum"; font-size: 28px; font-weight: 600;
-  min-width: 30px; min-height: 48px; border-radius: 11px;
-  background-color: @cg_tile; color: @cg_ink_strong;
-  box-shadow: inset 0 1px @cg_rim, inset 0 -1px @cg_shade;
+  font-feature-settings: "tnum"; font-size: 28px; font-weight: 700; min-width: 38px; min-height: 52px;
+  border-radius: 14px; background-color: @cg_lens_accent; color: @cg_on_accent;
 }}
-.cg-pair-sas.cg-large .cg-pair-digit {{ font-size: 34px; min-width: 38px; min-height: 56px; border-radius: 12px; }}
-.cg-pair-bead {{
-  border-radius: 999px; background-color: @cg_lens_accent; color: @cg_on_accent;
-  box-shadow: inset 0 1px alpha(white, 0.55), inset 0 -2px 4px alpha(black, 0.12), 0 10px 24px alpha(@cg_lens_accent, 0.35);
-}}
-.cg-pair-bead .cg-symbol {{ color: @cg_on_accent; }}
+.cg-pair-state {{ padding: 12px 16px; border-radius: 999px; background-color: @cg_tile; }}
+button.px-btn.cg-pair-wide {{ min-height: 40px; }}
 .cg-pair-error {{ color: @cg_error; }}
 .cg-pair-entry, .cg-pair-entry:focus-within {{
-  font-family: {MONO_STACK}; font-size: 14px;
+  font-family: {MONO_STACK}; font-size: 14px; padding: 0 14px;
   background-color: transparent; box-shadow: none; border: none; outline: none; min-height: 44px;
 }}
-.cg-pair-field-ring {{ border-radius: 24px; }}
+.cg-pair-field-ring {{ border-radius: 22px; background-color: @cg_card; }}
+.cg-pair-field-ring:focus-within {{ box-shadow: 0 0 0 2px @cg_lens_accent; }}
 .cg-pair-field-ring.cg-error {{ box-shadow: 0 0 0 2px alpha(@cg_error, 0.75); }}
-dropdown.cg-pair-network > button {{ border-radius: 14px; min-height: 40px; background-color: @cg_tile; box-shadow: inset 0 1px @cg_rim_soft; }}
 "#,
-        card = concentric(TILE_RADIUS, SLAB_PAD as f32, 12.0),
         sheet = shape::WINDOW,
     )
 }
@@ -2266,7 +2056,7 @@ mod tests {
             let win = adw::Window::new();
             crate::design::style_window(&win);
             let page = crate::design::widgets::surface::EmptyState::new(
-                crate::design::icon::sym::LINK_OFF,
+                sym::LINK_OFF,
                 "No phone connected",
                 "Pair a phone to see it here.",
                 None,

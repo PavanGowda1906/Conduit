@@ -75,5 +75,7 @@ override_dh_dwz:
 override_dh_clean:
 	dh_clean -Xvendor/
 
+# linux/target/dist holds scrcpy's phone-side file, fetched before the build like vendor/ (debian/install takes it).
 override_dh_auto_clean:
-	rm -rf linux/target debian/cargo-home
+	rm -rf debian/cargo-home
+	if [ -d linux/target ]; then find linux/target -mindepth 1 -maxdepth 1 ! -name dist -exec rm -rf {} +; fi

@@ -6,6 +6,46 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         try ScrcpyCommandBuilder.arguments(for: ScrcpyConfig(mode: mode, serial: serial, windowTitle: title))
     }
 
+    // MARK: Sound alone
+
+    func testSoundAlone() throws {
+        let expected = ["--no-video", "--no-window", "--no-control", "--require-audio", "--audio-codec=raw", "--audio-buffer=200"]
+        XCTAssertEqual(try args(.sound), expected)
+        // Nothing of the picture's Wi-Fi tuning, and no keyboard, which needs the control channel.
+        XCTAssertEqual(try bridged(.sound).filter { !$0.hasPrefix("--serial") && !$0.hasPrefix("--window-title") }, expected)
+    }
+
+    func testWhatForwardsThePhonesSound() {
+        func forwards(_ mode: ScrcpyMode) -> Bool { ScrcpyConfig(mode: mode).forwardsPhoneSound }
+        XCTAssertTrue(forwards(.sound))
+        XCTAssertTrue(forwards(.screen(ScrcpyScreenOptions())))
+        XCTAssertTrue(forwards(.desktop(ScrcpyDesktopOptions())))
+        XCTAssertTrue(forwards(.appWindow(.conduitDefault(package: "com.a.b"))))
+        // The microphone, which leaves the phone's own sound alone.
+        XCTAssertFalse(forwards(.camera(ScrcpyCameraOptions(audioEnabled: true))))
+    }
+
+    /// Two windows that both play it are heard twice.
+    func testAWindowWithoutThePhonesSound() throws {
+        for mode in [ScrcpyMode.screen(ScrcpyScreenOptions()), .desktop(ScrcpyDesktopOptions()),
+                     .appWindow(.conduitDefault(package: "com.a.b"))] {
+            let config = ScrcpyConfig(mode: mode)
+            XCTAssertFalse(try ScrcpyCommandBuilder.arguments(for: config).contains("--no-audio"))
+            let quiet = config.withoutPhoneSound()
+            XCTAssertFalse(quiet.forwardsPhoneSound)
+            let a = try ScrcpyCommandBuilder.arguments(for: quiet.tunedForBridge())
+            XCTAssertTrue(a.contains("--no-audio"))
+            XCTAssertFalse(a.contains { $0.hasPrefix("--audio-buffer") })
+        }
+        // A recording keeps its sound.
+        let take = ScrcpyConfig(mode: .screen(ScrcpyScreenOptions(recordPath: take)))
+        XCTAssertEqual(take.withoutPhoneSound(), take)
+    }
+
+    func testAnAppWindowOverWiFiHasTheWiFiAudioBuffer() throws {
+        XCTAssertTrue(try bridged(.appWindow(.conduitDefault(package: "com.a.b"))).contains("--audio-buffer=150"))
+    }
+
     // MARK: Screen
 
     func testBalancedPresetScreenMirror() throws {
@@ -293,7 +333,7 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertTrue(quiet.contains("--audio-source=mic"))
         XCTAssertFalse(quiet.contains { $0.hasPrefix("--audio-buffer") })
         let playing = try bridged(.camera(ScrcpyCameraOptions(audioEnabled: true, recordPath: take, recordAudio: true)))
-        XCTAssertTrue(playing.contains("--audio-buffer=80"))
+        XCTAssertTrue(playing.contains("--audio-buffer=150"))
     }
 
     func testCameraOptionsRecordingHelpers() {
@@ -345,6 +385,14 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertFalse(a.contains("--display-ime-policy=hide"), "K3 lost typed text")
     }
 
+    /// Apps tab › Open in Landscape Window: a display as wide as the phone is tall, the rest as above.
+    func testLandscapeAppWindow() throws {
+        let landscape = try args(.appWindow(.landscape(package: "com.spotify.music", width: 2408, height: 1080)))
+        let normal = try args(.appWindow(.conduitDefault(package: "com.spotify.music")))
+        XCTAssertEqual(landscape.first, "--new-display=2408x1080")
+        XCTAssertEqual(landscape.dropFirst(), normal.dropFirst())
+    }
+
     func testAppWindowRejectsInvalidMouseBind() {
         var o = ScrcpyAppWindowOptions.conduitDefault(package: "com.a.b")
         for bad in ["", "++++:", "++b", "++++:bhsn:++++", "xxxx", "++++ --no-control"] {
@@ -362,7 +410,6 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertEqual(a.filter { $0.hasPrefix("--keyboard") }, ["--keyboard=uhid"])
         XCTAssertTrue(a.contains("--video-buffer=50"))
         XCTAssertTrue(a.contains("--display-ime-policy=local"))
-        XCTAssertFalse(a.contains { $0.hasPrefix("--audio-buffer") })
     }
 
     // MARK: Conduit window titles
@@ -439,20 +486,20 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
             "--serial=127.0.0.1:51234",
             "--max-size=1600", "--max-fps=60", "--video-bit-rate=6000000", "--video-codec=h264",
             "--render-driver=metal",
-            "--keyboard=uhid", "--video-buffer=50", "--audio-buffer=80",
+            "--keyboard=uhid", "--video-buffer=50", "--audio-buffer=150",
             "--window-title=Phone",
         ])
     }
 
-    /// A preset the user chose keeps its codec on Wi-Fi, but its bit rate and size are capped (A3).
+    /// A preset the user chose stays as it is on Wi-Fi, up to the Mirror's bit rate cap (A3).
     func testBridgeKeepsAChosenPresetWithinTheCaps() throws {
         let sharp = try bridged(.screen(.preset(.sharp)))
         XCTAssertTrue(sharp.contains("--video-codec=h265"))
-        XCTAssertEqual(sharp.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
-        XCTAssertEqual(sharp.filter { $0.hasPrefix("--max-size") }, ["--max-size=1600"])
+        XCTAssertEqual(sharp.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=16000000"])
+        XCTAssertFalse(sharp.contains { $0.hasPrefix("--max-size") })
         var custom = ScrcpyScreenOptions.preset(.balanced)
-        custom.bitRate = 12_000_000
-        XCTAssertEqual(try bridged(.screen(custom)).filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        custom.bitRate = 40_000_000
+        XCTAssertEqual(try bridged(.screen(custom)).filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=16000000"])
         let low = try bridged(.screen(.preset(.lowLatency)))
         XCTAssertTrue(low.contains("--video-bit-rate=4000000"))
         XCTAssertTrue(low.contains("--max-size=1280"))
@@ -495,14 +542,44 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: nil, isBridgeSerial: isBridge), .usb)
     }
 
-    /// Bridge Mirror: 8 Mbit/s and 1600 px caps, a 50 ms buffer; native resolution becomes 1600.
-    func testBridgeMirrorIsCappedInSizeAndBitRate() throws {
+    /// Network cables on both ends: the picture as on USB up to 16 Mbit/s, the buffers of the bridge.
+    func testCableKeepsTheChosenPictureAndTheBuffers() throws {
+        let isBridge: (String) -> Bool = { $0.hasPrefix("127.0.0.1:") }
+        XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: "127.0.0.1:51234", isBridgeSerial: isBridge, wired: true), .cable)
+        XCTAssertEqual(ScrcpyRouteTuning.route(forSerial: "0123456789ABCDEF", isBridgeSerial: isBridge, wired: true), .usb)
+
+        let mirror = try ScrcpyCommandBuilder.arguments(for: tuned(.screen(.preset(.balanced)), route: .cable))
+        for a in ["--max-size=1920", "--video-bit-rate=8000000", "--video-buffer=50"] { XCTAssertTrue(mirror.contains(a), a) }
+        let desktop = try ScrcpyCommandBuilder.arguments(for: tuned(.desktop(pcModeOptions()), route: .cable))
+        XCTAssertTrue(desktop.contains("--video-bit-rate=16000000"))
+        XCTAssertEqual(desktop.filter { $0.hasPrefix("--video-buffer") },
+                       try ScrcpyCommandBuilder.arguments(for: tuned(.desktop(pcModeOptions()), route: .bridge)).filter { $0.hasPrefix("--video-buffer") })
+        let once = tuned(.desktop(pcModeOptions()), route: .cable)
+        XCTAssertEqual(ScrcpyRouteTuning.apply(once, route: .cable), once)
+    }
+
+    func testTheSliderSaysWhatTheMirrorReallyGets() {
+        var o = ScrcpyScreenOptions.preset(.balanced)
+        XCTAssertNil(ScrcpyRouteTuning.bitRateNote(o, route: .usb))
+        XCTAssertNil(ScrcpyRouteTuning.bitRateNote(o, route: .cable))
+        XCTAssertTrue(ScrcpyRouteTuning.bitRateNote(o, route: .bridge)?.contains("6 Mbps over Wi-Fi") == true)
+        o.bitRate = 12_000_000
+        XCTAssertNil(ScrcpyRouteTuning.bitRateNote(o, route: .bridge))
+        o.bitRate = 24_000_000
+        XCTAssertNil(ScrcpyRouteTuning.bitRateNote(o, route: .usb))
+        for route in [ScrcpyRouteTuning.Route.bridge, .cable] {
+            XCTAssertTrue(ScrcpyRouteTuning.bitRateNote(o, route: route)?.contains("16 Mbps without USB") == true)
+        }
+    }
+
+    /// Bridge Mirror: 16 Mbit/s at most, a 50 ms buffer, the phone's own resolution.
+    func testBridgeMirrorIsCappedInBitRate() throws {
         var o = ScrcpyScreenOptions.preset(.sharp)
         o.maxSize = nil
         o.bitRate = nil
         let a = try ScrcpyCommandBuilder.arguments(for: tuned(.screen(o), route: .bridge))
-        XCTAssertEqual(a.filter { $0.hasPrefix("--max-size") }, ["--max-size=1600"])
-        XCTAssertEqual(a.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=8000000"])
+        XCTAssertFalse(a.contains { $0.hasPrefix("--max-size") })
+        XCTAssertEqual(a.filter { $0.hasPrefix("--video-bit-rate") }, ["--video-bit-rate=16000000"])
         XCTAssertEqual(a.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=50"])
     }
 
@@ -575,7 +652,7 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         let a = try bridged(.desktop(ScrcpyDesktopOptions()))
         XCTAssertEqual(a.filter { $0.hasPrefix("--video-buffer") }, ["--video-buffer=100"])
         XCTAssertTrue(a.contains("--keyboard=uhid"))
-        XCTAssertTrue(a.contains("--audio-buffer=80"))
+        XCTAssertTrue(a.contains("--audio-buffer=150"))
     }
 
     /// PC Mode's own uhid keyboard is not repeated by the tuning, and 16 Mbit/s drops to 8 on Wi-Fi.
@@ -588,11 +665,10 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertTrue(low.contains("--video-bit-rate=4000000"))
     }
 
-    func testBridgeAppWindowGetsKeyboardButNoAudioBuffer() throws {
+    func testBridgeAppWindowGetsKeyboardAndVideoBuffer() throws {
         let a = try bridged(.appWindow(ScrcpyAppWindowOptions(package: "com.spotify.music")))
         XCTAssertTrue(a.contains("--keyboard=uhid"))
         XCTAssertTrue(a.contains("--video-buffer=50"))
-        XCTAssertFalse(a.contains { $0.hasPrefix("--audio-buffer") })
     }
 
     /// The camera source has no input, so no keyboard flag.
@@ -620,5 +696,54 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
 
     func testBridgeSerialIsAcceptedByTheBuilder() {
         XCTAssertTrue(ScrcpyCommandBuilder.isValidSerial("127.0.0.1:51234"))
+    }
+
+    // MARK: Sound without Opus
+
+    func testAPhoneWithoutOpusSendsItsSoundAnotherWay() throws {
+        func codecs(_ c: ScrcpyConfig) throws -> [String] {
+            try ScrcpyCommandBuilder.arguments(for: c).filter { $0.hasPrefix("--audio-codec=") }
+        }
+        var c = ScrcpyConfig(mode: .screen(ScrcpyScreenOptions()))
+        XCTAssertEqual(try codecs(c), [])
+        c.avoidsOpus = true
+        XCTAssertEqual(try codecs(c), ["--audio-codec=raw"])
+        c.mode = .screen(ScrcpyScreenOptions(recordPath: "/tmp/a.mkv"))
+        XCTAssertEqual(try codecs(c), ["--audio-codec=aac"])
+        c.mode = .screen(ScrcpyScreenOptions(recordPath: "/tmp/a.mp4"))
+        XCTAssertEqual(try codecs(c), ["--audio-codec=aac"])
+        c.mode = .screen(ScrcpyScreenOptions(audioEnabled: false))
+        XCTAssertEqual(try codecs(c), [])
+        c.mode = .sound
+        XCTAssertEqual(try codecs(c), ["--audio-codec=raw"])
+    }
+
+    // MARK: Software encoder
+
+    func testASoftwareEncoderReplacesCodecSizeAndRate() throws {
+        var c = ScrcpyConfig(mode: .screen(ScrcpyScreenOptions(maxSize: 1920, maxFPS: 60, codec: .h265)))
+        let before = try ScrcpyCommandBuilder.arguments(for: c)
+        c.videoEncoder = "OMX.google.h264.encoder"
+        let args = try ScrcpyCommandBuilder.arguments(for: c)
+        XCTAssertTrue(args.filter { $0.hasPrefix("--video-codec=") } == ["--video-codec=h264"])
+        XCTAssertTrue(args.filter { $0.hasPrefix("--video-encoder=") } == ["--video-encoder=OMX.google.h264.encoder"])
+        XCTAssertTrue(args.filter { $0.hasPrefix("--max-size=") } == ["--max-size=1024"])
+        XCTAssertTrue(args.filter { $0.hasPrefix("--max-fps=") } == ["--max-fps=60"])
+        XCTAssertTrue(!before.contains { $0.hasPrefix("--video-encoder") })
+        // Smaller wishes stay.
+        c.mode = .screen(ScrcpyScreenOptions(maxSize: 800, maxFPS: 24))
+        let small = try ScrcpyCommandBuilder.arguments(for: c)
+        XCTAssertTrue(small.contains("--max-size=800") && small.contains("--max-fps=24"))
+        // PC Mode keeps its display; only the picture is smaller. Its small text needs the size more than the rate.
+        c.mode = .desktop(ScrcpyDesktopOptions(width: 1920, height: 1080, dpi: 240, codec: .h264, maxFPS: 60))
+        let desktop = try ScrcpyCommandBuilder.arguments(for: c)
+        XCTAssertTrue(desktop.contains("--new-display=1920x1080/240") && desktop.contains("--max-size=1280")
+            && desktop.contains("--max-fps=30"))
+        XCTAssertTrue(desktop.filter { $0.hasPrefix("--video-codec=") }.count == 1)
+        c.mode = .sound
+        XCTAssertTrue(try !ScrcpyCommandBuilder.arguments(for: c).contains { $0.hasPrefix("--video-") })
+        c.mode = .screen(ScrcpyScreenOptions())
+        c.videoEncoder = "x --record=/tmp/a"
+        XCTAssertThrowsError(try ScrcpyCommandBuilder.arguments(for: c))
     }
 }

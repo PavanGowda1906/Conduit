@@ -77,6 +77,26 @@ public enum PhoneSystemToggle: String, Sendable, CaseIterable {
     public func needsLinkConfirmation(turningOn on: Bool, phoneHotspot: Bool, wirelessSession: Bool) -> Bool {
         cutsWirelessLink(turningOn: on, phoneHotspot: phoneHotspot) && (wirelessSession || phoneHotspot)
     }
+
+    /// What a request may do on the current link.
+    public enum LinkDecision: Equatable, Sendable {
+        case apply
+        /// Over a Wi-Fi link: ask first.
+        case confirm
+        /// This Mac is on the phone's hotspot.
+        case refuse
+    }
+
+    public func linkDecision(turningOn on: Bool, phoneHotspot: Bool, wirelessSession: Bool) -> LinkDecision {
+        guard needsLinkConfirmation(turningOn: on, phoneHotspot: phoneHotspot, wirelessSession: wirelessSession) else { return .apply }
+        return phoneHotspot ? .refuse : .confirm
+    }
+
+    /// Why a change was refused.
+    public func hotspotRefusal(turningOn on: Bool) -> String {
+        "\(self == .airplane ? "Airplane mode" : title) stays \(on ? "off" : "on"): this Mac is on the phone's Mobile Hotspot, "
+            + "and the change would cut it off."
+    }
 }
 
 /// What the phone reported. `nil` fields were missing or unreadable.

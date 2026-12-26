@@ -27,6 +27,9 @@ use crate::ui::Ctx;
 use conduit_adb::{Adb, Serial};
 use conduit_platform::hyprland::{Dispatch, DispatchSyntax, Geometry, Hyprland, WindowAddress};
 use conduit_scrcpy::config::window_title;
+use conduit_scrcpy::phone::{self, RefusalCheck};
+use conduit_scrcpy::tasks::{DisplayWindowingMode, TaskWindowingMode};
+use conduit_scrcpy::{shell, PhoneError};
 use conduit_scrcpy::{AppWindowOptions, ScrcpyConfig, ScrcpyMode, SessionKey};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -88,6 +91,48 @@ struct Prepared {
     rule: Option<String>,
 }
 
+/// Why the app does not fill its window, from the phone's answer about `display`; `None` when it does.
+fn windowing_problem(reply: &str, display: u32) -> Option<String> {
+    let mode = match DisplayWindowingMode::parse_reply(reply).filter(|(_, d)| *d == display) {
+        Some((TaskWindowingMode::Fullscreen, _)) => return None,
+        Some((TaskWindowingMode::Undefined, _)) => "undefined",
+        Some((TaskWindowingMode::Pinned, _)) => "pinned",
+        Some((TaskWindowingMode::Freeform, _)) => "freeform",
+        Some((TaskWindowingMode::MultiWindow, _)) => "multi-window",
+        None => return Some("the phone did not report the display's window mode".into()),
+    };
+    Some(format!("the phone kept the display {mode}"))
+}
+
+/// Phones with freeform windows on give a new display that mode, and the app opens as a small window in its
+/// window. Sets the display to fullscreen, then reads back what the phone made of it.
+async fn make_fullscreen(adb: &Adb, serial: &Serial, display: u32) -> Option<String> {
+    let run = async {
+        let set = shell::set_display_windowing_mode(display, DisplayWindowingMode::Fullscreen)?;
+        phone::run(adb, serial, &set, phone::DEFAULT_TIMEOUT, RefusalCheck::On).await?;
+        let get = shell::get_display_windowing_mode(display)?;
+        phone::run(adb, serial, &get, phone::DEFAULT_TIMEOUT, RefusalCheck::On).await
+    };
+    match run.await {
+        Ok(reply) => windowing_problem(&reply, display),
+        // Such an old Android has no freeform displays either.
+        Err(PhoneError::Refused(line)) if line.starts_with("Unknown command") => None,
+        Err(e) => Some(crate::scrcpy_ui::tasks::error_text(&e)),
+    }
+}
+
+/// What to say when a window closed by itself; `None` when the user closed it.
+fn closed_line(label: &str, code: Option<i32>, summary: Option<&str>) -> Option<String> {
+    let status = match code {
+        Some(0) => return None,
+        Some(c) => format!("scrcpy exited with status {c}"),
+        None => "scrcpy was stopped by a signal".into(),
+    };
+    let levels = ["[server] ERROR: ", "[server] WARN: ", "[server] INFO: ", "ERROR: ", "WARN: ", "INFO: "];
+    let why = summary.map(|s| levels.iter().find_map(|l| s.strip_prefix(l)).unwrap_or(s).trim()).filter(|s| !s.is_empty());
+    Some(format!("{label} closed: {}", why.unwrap_or(&status)))
+}
+
 pub struct AppWindows {
     ctx: Ctx,
     /// Whether this service already listens to the scrcpy controller's changes.
@@ -97,6 +142,8 @@ pub struct AppWindows {
     phone_size: RefCell<HashMap<String, (u32, u32)>>,
     /// Packages whose window is being prepared or started.
     launching: RefCell<HashSet<String>>,
+    /// The names of the apps with a window, for what is said about them.
+    labels: RefCell<HashMap<String, String>>,
     /// Hyprland window addresses of open App Windows (for "Show window").
     addresses: RefCell<HashMap<String, WindowAddress>>,
     /// A connected Hyprland, once found.
@@ -113,6 +160,7 @@ impl AppWindows {
             changed: Observers::default(),
             phone_size: RefCell::new(HashMap::new()),
             launching: RefCell::new(HashSet::new()),
+            labels: RefCell::default(),
             addresses: RefCell::new(HashMap::new()),
             hypr: RefCell::new(None),
             rules: RefCell::new(HashSet::new()),
@@ -184,7 +232,7 @@ impl AppWindows {
         if self.is_launching(package) {
             return;
         }
-        if let Some(why) = scrcpy.blocker() {
+        if let Some(why) = scrcpy.scrcpy_blocker() {
             return self.ctx.toast(&why);
         }
         let Some(serial) = scrcpy.stream_target() else { return };
@@ -196,6 +244,7 @@ impl AppWindows {
         let hypr = self.hypr.borrow().clone();
         let installed = self.rules.borrow().clone();
         self.launching.borrow_mut().insert(package.to_owned());
+        self.labels.borrow_mut().insert(package.to_owned(), label.to_owned());
         self.changed.notify();
 
         let (weak, phone) = (Rc::downgrade(self), self.ctx.hub.for_this_phone());
@@ -228,7 +277,12 @@ impl AppWindows {
                     match r {
                         Ok(pid) => {
                             if let Some(h) = hypr {
-                                this.track(&package, pid, title, h, want);
+                                let (weak, app) = (Rc::downgrade(&this), package.clone());
+                                this.scrcpy().opened(SessionKey::App(package), pid, move |pid| {
+                                    if let Some(this) = weak.upgrade() {
+                                        this.track(&app, pid, title.clone(), h.clone(), want);
+                                    }
+                                });
                             }
                         }
                         Err(e) => this.ctx.toast(&format!("The app window did not open: {e}")),
@@ -274,6 +328,31 @@ impl AppWindows {
         );
     }
 
+    fn label(&self, package: &str) -> String {
+        self.labels.borrow().get(package).filter(|l| !l.trim().is_empty()).cloned().unwrap_or_else(|| package.to_owned())
+    }
+
+    /// The window's display is on the phone.
+    pub fn display_ready(self: &Rc<Self>, package: &str, display: u32, serial: Serial) {
+        let Some(adb) = self.ctx.adb() else { return };
+        let (weak, key) = (Rc::downgrade(self), SessionKey::App(package.to_owned()));
+        self.ctx.hub.spawn(async move { make_fullscreen(&adb, &serial, display).await }, move |problem| {
+            let (Some(this), Some(why)) = (weak.upgrade(), problem) else { return };
+            // Closed, or opened again on another display meanwhile.
+            let SessionKey::App(package) = &key else { return };
+            if crate::scrcpy_ui::existing().and_then(|s| s.display_of(&key)) == Some(display) {
+                this.ctx.toast(&format!("{} may show as a small window inside its window: {why}", this.label(package)));
+            }
+        });
+    }
+
+    /// The window is gone without Conduit having closed it.
+    pub fn ended(&self, package: &str, code: Option<i32>, summary: Option<&str>) {
+        if let Some(line) = closed_line(&self.label(package), code, summary) {
+            self.ctx.toast(&line);
+        }
+    }
+
     /// Closes `package`'s window.
     pub fn close_window(self: &Rc<Self>, package: &str) {
         self.scrcpy().stop(SessionKey::App(package.to_owned()));
@@ -294,17 +373,22 @@ impl AppWindows {
 
     /// Opens `package` on the phone's own screen through adb.
     pub fn open_on_phone(&self, package: &str) {
+        let ctx = self.ctx.clone();
+        self.open_on_phone_or(package, move |why| ctx.toast(&why));
+    }
+
+    /// The same, with `refused` told why it did not work (an alert's button, with no window in front).
+    pub fn open_on_phone_or(&self, package: &str, refused: impl Fn(String) + 'static) {
         let Some(args) = launch_args(package) else {
-            return self.ctx.toast("Invalid app identifier");
+            return refused("Invalid app identifier".to_owned());
         };
         let Some(adb) = self.ctx.adb() else {
-            return self.ctx.toast("adb was not found; install android-tools");
+            return refused("adb was not found; install android-tools".to_owned());
         };
         // USB, or the armed encrypted Wi-Fi bridge (same target as Mirror and App Windows).
         let Some(serial) = crate::scrcpy_ui::get(&self.ctx).stream_target() else {
-            return self.ctx.toast("Opening apps on the phone needs USB, or Wireless scrcpy armed for Wi-Fi");
+            return refused("Opening apps on the phone needs USB, or Wireless scrcpy armed for Wi-Fi".to_owned());
         };
-        let ctx = self.ctx.clone();
         self.ctx.hub.spawn(
             async move {
                 let argv: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -312,8 +396,8 @@ impl AppWindows {
             },
             move |r| match r {
                 Ok(true) => {}
-                Ok(false) => ctx.toast("The phone couldn't open the app"),
-                Err(e) => ctx.toast(&format!("Couldn't open the app on the phone: {e}")),
+                Ok(false) => refused("The phone couldn't open the app".to_owned()),
+                Err(e) => refused(format!("Couldn't open the app on the phone: {e}")),
             },
         );
     }
@@ -427,6 +511,25 @@ mod tests {
         assert!(launch_args("com.example;reboot").is_none());
         assert!(launch_args("").is_none());
         assert!(launch_args("-p").is_none());
+    }
+
+    #[test]
+    fn a_window_that_closed_by_itself_says_why() {
+        assert_eq!(closed_line("Notes", Some(0), Some("INFO: anything")), None, "the user closed it");
+        assert_eq!(closed_line("Notes", Some(2), Some("WARN: Device disconnected")).as_deref(), Some("Notes closed: Device disconnected"));
+        assert_eq!(closed_line("Notes", Some(1), Some("[server] ERROR: No such app")).as_deref(), Some("Notes closed: No such app"));
+        assert_eq!(closed_line("Notes", Some(1), None).as_deref(), Some("Notes closed: scrcpy exited with status 1"));
+        assert_eq!(closed_line("Notes", None, Some(" ")).as_deref(), Some("Notes closed: scrcpy was stopped by a signal"));
+    }
+
+    #[test]
+    fn the_display_is_read_back() {
+        let reply = |mode: &str, d: u32| format!("display windowing mode={mode} for displayId={d}\n");
+        assert_eq!(windowing_problem(&reply("fullscreen", 12), 12), None);
+        assert_eq!(windowing_problem(&reply("freeform", 12), 12).as_deref(), Some("the phone kept the display freeform"));
+        for junk in [reply("fullscreen", 0), String::new(), "Error: x".into()] {
+            assert_eq!(windowing_problem(&junk, 12).as_deref(), Some("the phone did not report the display's window mode"));
+        }
     }
 
     #[test]

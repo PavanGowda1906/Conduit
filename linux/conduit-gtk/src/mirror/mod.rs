@@ -17,7 +17,16 @@
 //! dock.rs        shares the window between the pages and the pane
 //! room.rs        makes a floating window wider for the pane
 //! page.rs        the pane: stage, own window, full screen, drops, keys
-//! hub.rs         the Mirror section's page: start and settings
+//! hub.rs         the Mirror & Camera page: its cards, what to know first, where to scroll
+//! cards.rs       the screen's and the camera's card: start and settings
+//! parts.rs       what the cards are made of (PC Mode's too)
+//! no_adb.rs      the button that starts the basic view by hand
+//! game_row.rs    Game Mode among the screen's switches
+//! last_take.rs   the last camera recording: Open, Reveal
+//! shaped_camera.rs  the camera in a chosen shape, over adb
+//! physical.rs    how the phone is held while the camera runs
+//! panel.rs       the phone's own panel: off, confirmed, lit again
+//! double_tap.rs  a double-tap on the phone's home switches only that (vivo)
 //! controller.rs  what runs: picks the source, follows every change, builds the model
 //! env.rs         the app behind it: routes, settings, files; the basic view
 //! ```
@@ -33,33 +42,45 @@
 //! * Unknown numbers are `None`, never 0.
 
 pub(crate) mod captures;
+mod cards;
 mod controller;
+mod double_tap;
 #[cfg(feature = "demo")]
 pub mod demo;
 pub mod dock;
 mod env;
+mod game_row;
 mod hub;
 mod info;
+pub(crate) mod last_take;
 mod mac;
 pub mod input_map;
 pub mod layout;
 pub mod model;
+mod no_adb;
 mod page;
+mod panel;
+pub(crate) mod parts;
 // The shell and the Settings page of the new look call these; the old look has no caller.
 #[allow(dead_code)]
+mod physical;
 pub mod place;
 pub mod popovers;
 pub mod quality;
 pub mod rail;
 mod room;
+pub use room::keep_on_top;
 pub mod screen;
+mod shaped_camera;
 pub mod stage;
+mod window_rows;
 
-pub use model::{Phase, StageMode};
-pub use hub::build;
+pub use model::{Control, Phase, StageMode};
+pub use hub::{build, show_part};
 pub use stage::Stage;
 
 use controller::Controller;
+use double_tap::{AdbPhone, DoubleTap};
 use crate::scrcpy_ui::{self, Scrcpy};
 use crate::ui::Ctx;
 use conduit_scrcpy::SessionKey;
@@ -75,6 +96,9 @@ struct Mirror {
     env: Rc<AppEnv>,
     scrcpy: Rc<Scrcpy>,
     controller: Rc<Controller>,
+    double_tap: Rc<DoubleTap>,
+    /// `None` in a demo.
+    tunnel: Option<Rc<AppTunnel>>,
 }
 
 thread_local!(static MIRROR: RefCell<Option<Mirror>> = const { RefCell::new(None) });
@@ -94,22 +118,28 @@ fn get(ctx: &Ctx) -> Mirror {
     let sample = demo::parts(&env, ctx);
     #[cfg(not(feature = "demo"))]
     let sample = None;
-    let controller = match sample {
-        Some((e, t, s)) => Controller::new(e, t, s),
-        None => Controller::new(env.clone(), AppTunnel::new(ctx, Rc::clone(&video)), crate::embed::Session::new(ctx)),
+    let (controller, tunnel) = match sample {
+        Some((e, t, s)) => (Controller::new(e, t, s), None),
+        None => {
+            let t = AppTunnel::new(ctx, Rc::clone(&video), Rc::clone(env.physical()));
+            (Controller::new(env.clone(), t.clone(), crate::embed::Session::new(ctx)), Some(t))
+        }
     };
     // Whatever changed, the controller looks again once the main loop is idle: the caller may be in
     // the middle of its change.
     let pending = Rc::new(Cell::new(false));
     let follow = {
-        let weak = Rc::downgrade(&controller);
+        let (weak, env) = (Rc::downgrade(&controller), Rc::downgrade(&env));
         move || {
             if pending.replace(true) {
                 return;
             }
-            let (weak, pending) = (weak.clone(), Rc::clone(&pending));
+            let (weak, env, pending) = (weak.clone(), env.clone(), Rc::clone(&pending));
             glib::idle_add_local_once(move || {
                 pending.set(false);
+                if let Some(e) = env.upgrade() {
+                    e.follow_phone();
+                }
                 if let Some(c) = weak.upgrade() {
                     c.follow();
                 }
@@ -120,16 +150,18 @@ fn get(ctx: &Ctx) -> Mirror {
     video.connect_changed(follow.clone());
     ctx.state.listen(move |_, _| follow());
     // The tray, Home and the shortcuts ask `Scrcpy::mirror_running`.
-    let running = Cell::new(false);
+    let running = Cell::new((false, false));
     let (weak, s) = (Rc::downgrade(&controller), Rc::clone(&scrcpy));
     controller.connect_changed(move || {
-        let on = weak.upgrade().is_some_and(|c| c.screen_running());
+        let on = weak.upgrade().map_or((false, false), |c| (c.screen_running(), c.records_screen()));
         if running.replace(on) != on {
             let s = Rc::clone(&s);
             glib::idle_add_local_once(move || s.changed.emit());
         }
     });
-    let m = Mirror { env, scrcpy, controller };
+    let double_tap =
+        DoubleTap::new(Rc::clone(controller.panel()), Rc::clone(controller.session()), AdbPhone::new(ctx, &scrcpy));
+    let m = Mirror { env, scrcpy, controller, double_tap, tunnel };
     MIRROR.with(|slot| *slot.borrow_mut() = Some(m.clone()));
     page::install(ctx, &m);
     m
@@ -138,6 +170,88 @@ fn get(ctx: &Ctx) -> Mirror {
 /// The phone's screen is shown or on its way (in the app, or in a scrcpy window it opened).
 pub fn is_screen_running() -> bool {
     existing().is_some_and(|m| m.controller.screen_running())
+}
+
+/// The phone's screen is being recorded, on whatever page the user is.
+pub fn is_recording_screen() -> bool {
+    existing().is_some_and(|m| m.controller.records_screen())
+}
+
+/// Records the phone's screen, or ends that: the tray, the shortcut and the command search.
+pub fn toggle_screen_recording(ctx: &Ctx) {
+    let m = get(ctx);
+    let runs = m.controller.screen_running();
+    match m.controller.toggle_screen_recording() {
+        Ok(()) if !runs && m.controller.screen_running() => present(ctx),
+        Ok(()) => {}
+        Err(why) => ctx.toast(&why),
+    }
+}
+
+/// A shortcut for the button `c` beside the phone's picture. `None`: Conduit's own mirror does not run, or can't do
+/// that, so the phone's own screen is meant. Flex Display shows another display than that one.
+pub fn press_on_mirror(c: Control) -> Option<Result<(), String>> {
+    let m = existing().filter(|m| m.controller.screen_running() && m.controller.mode() == StageMode::Screen)?;
+    let other_display = m.controller.model().flexible;
+    if c == Control::Screenshot && !other_display {
+        // The phone's own is sharper than a picture of the stream.
+        return None;
+    }
+    let pressed = press(c);
+    (pressed.is_ok() || other_display).then_some(pressed)
+}
+
+// ---- The camera in a chosen shape ---------------------------------------------------------------------
+
+/// The camera in the app that runs in a chosen shape.
+pub fn shaped_camera() -> Option<Rc<shaped_camera::ShapedCamera>> {
+    let t = existing()?.tunnel?;
+    let on = t.shaped().is_on();
+    on.then(|| Rc::clone(t.shaped()))
+}
+
+pub fn shaped_camera_on() -> bool {
+    shaped_camera().is_some()
+}
+
+/// The angle for a camera that starts now, so its picture is upright the way the phone is held as far as that is
+/// known, else held upright.
+pub fn camera_angle(front: bool) -> u16 {
+    let (sensors, held) = existing().and_then(|m| m.tunnel).map_or((None, 0), |t| t.how_it_is_held());
+    physical::capture_angle(front, sensors, held)
+}
+
+/// Why a shape can't be had in the app now.
+fn why_no_shape() -> Option<String> {
+    existing()?.tunnel?.why_no_shape()
+}
+
+/// Why a recording of the camera in the app has no sound.
+fn why_silent() -> Option<String> {
+    existing()?.tunnel?.why_silent()
+}
+
+/// One camera makes room for the other: nothing can be recorded for a moment.
+pub fn camera_changes_over() -> bool {
+    existing().and_then(|m| m.tunnel).is_some_and(|t| t.is_handing())
+}
+
+/// Records the phone app's camera with the phone's microphone, which takes the one over adb. False: it can't be had,
+/// or isn't wanted.
+pub fn record_with_sound() -> bool {
+    existing().and_then(|m| m.tunnel).is_some_and(|t| t.record_with_sound())
+}
+
+/// The camera's saved settings changed. True: the shaped camera has them, no other one runs.
+pub fn camera_settings_changed() -> bool {
+    existing().and_then(|m| m.tunnel).is_some_and(|t| t.camera_settings_changed())
+}
+
+/// The shape changed, or whether the camera is a webcam.
+pub fn camera_shape_changed() {
+    if let Some(t) = existing().and_then(|m| m.tunnel) {
+        t.camera_shape_changed();
+    }
 }
 
 /// The page Phone of the new look.
@@ -193,8 +307,9 @@ pub fn page_shown(ctx: &Ctx, page_key: &str) {
 pub fn finish_recordings() -> impl std::future::Future<Output = ()> + Send + 'static {
     let screen = MIRROR.with(|m| m.borrow().as_ref().and_then(|m| m.controller.recording_for_quit()));
     let basic = crate::wireless_video::existing().and_then(|v| v.recording_for_quit());
+    let shaped = existing().and_then(|m| m.tunnel).and_then(|t| t.shaped().recording_for_quit());
     async move {
-        let files = [screen, basic].into_iter().flatten().map(|r| tokio::task::spawn_blocking(move || r.finish()));
+        let files = [screen, basic, shaped].into_iter().flatten().map(|r| tokio::task::spawn_blocking(move || r.finish()));
         for f in files.collect::<Vec<_>>() {
             if f.await.is_err() {
                 log::warn!("a recording could not be finished");
@@ -241,7 +356,17 @@ pub fn toggle_camera(ctx: &Ctx) {
 
 /// Starts the camera in the app and records as soon as it streams.
 pub fn record_camera(ctx: &Ctx) {
+    let tunnel = get(ctx).tunnel;
+    if let Some(t) = &tunnel {
+        t.want_sound();
+    }
     toggle_camera(ctx);
+    if let Some(c) = shaped_camera() {
+        return c.record_when_live();
+    }
+    if let Some(t) = &tunnel {
+        t.forget_sound();
+    }
     let v = crate::wireless_video::get(ctx);
     if v.is_active(conduit_ffi::WirelessStreamKind::Camera) {
         v.record_when_live();
@@ -254,9 +379,96 @@ pub fn stop_screen() {
     }
 }
 
+/// Presses the button of `c` beside the phone's picture, or says why it can't be pressed now.
+pub fn press(c: Control) -> Result<(), String> {
+    let Some(m) = existing() else { return Err("Nothing is mirrored right now.".into()) };
+    let model = m.controller.model();
+    let here = rail::items(model.mode).contains(&rail::Item::Button(c));
+    if here && model.enabled(c) {
+        m.controller.press(c);
+        return Ok(());
+    }
+    Err(match model.caps.why_blocked(c) {
+        Some(why) => why.to_owned(),
+        None if m.scrcpy.is_running(&SessionKey::Screen) => "The phone is in scrcpy's own window, not in Conduit's.".into(),
+        None => "There is no picture of the phone's screen right now.".into(),
+    })
+}
+
 /// Switches the phone's panel through the running full view. False: it doesn't run.
 pub fn toggle_screen_off() -> bool {
     existing().is_some_and(|m| m.controller.toggle_screen_off())
+}
+
+// ---- The phone's own panel --------------------------------------------------------------------------
+
+/// The scrcpy window's part of what the full view reports by itself.
+pub fn window_panel(ctx: &Ctx, news: crate::embed::PanelNews) {
+    get(ctx).controller.panel().news(news);
+}
+
+/// The phone is in reach, maybe again: lights a panel that an earlier mirror left dark, and gives vivo's
+/// double-tap back.
+pub fn recover_panel(ctx: &Ctx) {
+    if env::panel_dark(ctx) {
+        get(ctx).controller.panel().recover_if_needed();
+    }
+    let held = !double_tap::held(&ctx.settings.borrow().extra).is_empty();
+    if held {
+        get(ctx).double_tap.recover();
+    }
+}
+
+/// Lights a panel that the running mirror darkened; false when it did not.
+pub fn light_if_dark() -> bool {
+    existing().is_some_and(|m| m.controller.panel().light_if_dark())
+}
+
+/// For a phone that is being left: resolves once its dark panel is lit and its double-tap is back.
+/// `None`: there is nothing to put right.
+pub fn panel_lit() -> Option<impl std::future::Future<Output = ()> + 'static> {
+    let m = existing()?;
+    let (lit, tap) = (m.controller.panel().lit(), m.double_tap.given_back());
+    (lit.is_some() || tap.is_some()).then_some(async move {
+        let both = (futures_util::future::OptionFuture::from(lit), futures_util::future::OptionFuture::from(tap));
+        futures_util::future::join(both.0, both.1).await;
+    })
+}
+
+/// The longest the end of the app waits for the phone's screen.
+const QUIT_LIGHT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// A mirror that closes with the app leaves the phone lit; one that only sleeps is woken, and vivo's
+/// double-tap is given back. For `GApplication::shutdown`, before any session ends: it blocks for four
+/// seconds at most.
+pub fn light_for_quit(ctx: &Ctx) {
+    let Some(m) = existing() else { return };
+    let (held, phone) = (m.double_tap.close(), m.controller.panel().close());
+    let (Some(phone), Some(adb)) = (phone, ctx.adb()) else { return };
+    let mut settings = ctx.settings.borrow().clone();
+    let dark = env::panel_dark(ctx);
+    let lit = ctx.hub.runtime().block_on(async move {
+        let mut extra = settings.extra.clone();
+        let light = conduit_scrcpy::screen_power::light(&adb, &phone, true);
+        let light = tokio::time::timeout(QUIT_LIGHT, light);
+        let give_back = async {
+            let Some(held) = held else { return false };
+            let work = double_tap::give_back_for_quit(&adb, &held, &mut extra);
+            tokio::time::timeout(QUIT_LIGHT, work).await.unwrap_or(false)
+        };
+        let (lit, given_back) = tokio::join!(light, give_back);
+        let lit = matches!(lit, Ok(Ok(())));
+        // What did not happen stays on record, and the next start does it.
+        if lit && dark {
+            env::write_panel_dark(&mut extra, false);
+        }
+        if given_back || (lit && dark) {
+            settings.extra = extra;
+            let _ = tokio::task::spawn_blocking(move || settings.save()).await;
+        }
+        lit
+    });
+    log::info!("phone screen lit at quit: {lit}");
 }
 
 /// Material Symbols without a better place, checked against the bundled font.

@@ -1,29 +1,37 @@
 //! The quality popover: one choice for most people, the three numbers behind it for the rest.
 
 use super::model::{camera_detail, preset_detail, Cb, Quality, QualityEdit, StageActions, StageMode, StageModel};
-use super::popovers::{column, heading, own, wrapped, Choices, OptionRow, Panel};
+use super::popovers::{column, heading, label_row, own, wrapped, Choices, OptionRow, Panel, Slider};
 use super::glyph;
 use crate::design::widgets::{set_accessible_label, text};
 use crate::scrcpy_ui::prefs::CameraQuality;
 use adw::prelude::*;
 use conduit_scrcpy::config::{Preset, VideoCodec};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
-const CODECS: [(VideoCodec, &str); 2] = [(VideoCodec::H264, "H.264"), (VideoCodec::H265, "H.265")];
+pub(super) const CODECS: [(VideoCodec, &str); 2] = [(VideoCodec::H264, "H.264"), (VideoCodec::H265, "H.265")];
+
+pub(super) const RATE: &str = "Bit rate";
+pub(super) const RATE_NAME: &str = "Bit rate in megabits per second";
+
+pub(super) fn rate_words(v: f64) -> String {
+    format!("{v:.0} Mbit/s")
+}
+
+/// Lowest, highest and step of the bit rate slider.
+pub(super) fn rate_range(q: &Quality) -> (f64, f64, f64) {
+    (f64::from(q.mbps_range.0), f64::from(q.mbps_range.1), 1.0)
+}
 
 /// The advanced values: frame rate, bit rate, codec.
 struct Advanced {
     root: gtk::Revealer,
     fps_box: gtk::Box,
     fps: RefCell<Option<(Vec<u32>, Choices)>>,
-    rate: gtk::Scale,
-    rate_value: gtk::Label,
+    rate: Slider,
     codec: Choices,
     codec_row: gtk::Box,
-    quiet: Rc<Cell<bool>>,
-    /// The user's new bit rate, until the thumb rests.
-    pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
     edit: Cb<QualityEdit>,
 }
 
@@ -34,16 +42,6 @@ pub struct QualityPanel {
     presets: Vec<(QualityEdit, OptionRow)>,
     advanced: Option<Advanced>,
     note: gtk::Label,
-}
-
-fn label_row(name: &str) -> (gtk::Box, gtk::Label) {
-    let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let l = text(name, &["cg-label", "cg-ink-body"]);
-    l.set_hexpand(true);
-    let v = text("", &["cg-label", "cg-ink-strong", "cm-tnum"]);
-    b.append(&l);
-    b.append(&v);
-    (b, v)
 }
 
 impl QualityPanel {
@@ -101,12 +99,6 @@ impl QualityPanel {
     }
 }
 
-/// Where the bit rate slider goes when the model says `saved`: nowhere while the user's own new value
-/// is still on its way, or when the thumb is there already.
-fn rate_to_show(saved: u32, pending: bool, thumb: f64) -> Option<u32> {
-    (!pending && thumb.round() != f64::from(saved)).then_some(saved)
-}
-
 impl Advanced {
     fn new(q: &Quality, edit: Cb<QualityEdit>) -> Advanced {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -116,52 +108,23 @@ impl Advanced {
         fps_head.set_margin_top(8);
         let fps_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         fps_box.set_margin_top(8);
-        let (rate_head, rate_value) = label_row("Bit rate");
-        rate_head.set_margin_top(18);
-        let (lo, hi) = q.mbps_range;
-        let rate = gtk::Scale::with_range(gtk::Orientation::Horizontal, f64::from(lo), f64::from(hi.max(lo + 1)), 1.0);
-        rate.add_css_class(own("cm-scale", "mac-slider"));
-        rate.set_draw_value(false);
-        rate.set_margin_top(2);
-        set_accessible_label(&rate, "Bit rate in megabits per second", false);
+        let f = Rc::clone(&edit);
+        let rate = Slider::new(RATE, RATE_NAME, rate_range(q), rate_words, move |v| f(QualityEdit::Mbps(v as u32)));
+        rate.root.set_margin_top(18);
         let codec_row = gtk::Box::new(gtk::Orientation::Vertical, 8);
         codec_row.set_margin_top(14);
         codec_row.append(&label_row("Codec").0);
         let f = Rc::clone(&edit);
         let codec = Choices::new(&CODECS.map(|c| c.1.to_owned()), "Codec", move |i| f(QualityEdit::Codec(CODECS[i.min(1)].0)));
         codec_row.append(&codec.root);
-        for w in [fps_head.upcast_ref::<gtk::Widget>(), fps_box.upcast_ref(), rate_head.upcast_ref(), rate.upcast_ref(), codec_row.upcast_ref()] {
+        for w in [fps_head.upcast_ref::<gtk::Widget>(), fps_box.upcast_ref(), rate.root.upcast_ref(), codec_row.upcast_ref()] {
             body.append(w);
         }
         let root = gtk::Revealer::new();
         root.set_transition_type(gtk::RevealerTransitionType::SlideDown);
         root.set_transition_duration(200);
         root.set_child(Some(&body));
-        let quiet = Rc::new(Cell::new(false));
-        // The label follows the thumb; the stream only changes when it comes to rest.
-        let pending: Rc<RefCell<Option<gtk::glib::SourceId>>> = Rc::default();
-        // The label starts with the slider's lowest value, which may be the right one.
-        rate_value.set_text(&format!("{} Mbit/s", rate.value().round()));
-        {
-            let (q, f, v) = (Rc::clone(&quiet), Rc::clone(&edit), rate_value.clone());
-            let pending = Rc::clone(&pending);
-            rate.connect_value_changed(move |s| {
-                let mbps = s.value().round().max(1.0) as u32;
-                v.set_text(&format!("{mbps} Mbit/s"));
-                if q.get() {
-                    return;
-                }
-                if let Some(id) = pending.take() {
-                    id.remove();
-                }
-                let (f, slot) = (Rc::clone(&f), Rc::clone(&pending));
-                pending.replace(Some(gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
-                    slot.take();
-                    f(QualityEdit::Mbps(mbps));
-                })));
-            });
-        }
-        Advanced { root, fps_box, fps: RefCell::new(None), rate, rate_value, codec, codec_row, quiet, pending, edit }
+        Advanced { root, fps_box, fps: RefCell::new(None), rate, codec, codec_row, edit }
     }
 
     fn update(&self, q: &Quality) {
@@ -181,14 +144,9 @@ impl Advanced {
             *fps = Some((q.fps_choices.clone(), row));
         }
         if let Some((choices, row)) = &*fps {
-            row.set(choices.iter().position(|v| *v == q.fps));
+            row.set(choices.iter().position(|v| *v == q.fps && !q.auto_fps));
         }
-        self.quiet.set(true);
-        if let Some(mbps) = rate_to_show(q.mbps, self.pending.borrow().is_some(), self.rate.value()) {
-            self.rate.set_value(f64::from(mbps));
-            self.rate_value.set_text(&format!("{mbps} Mbit/s"));
-        }
-        self.quiet.set(false);
+        self.rate.set(f64::from(q.mbps));
         self.codec.set(CODECS.iter().position(|c| c.0 == q.codec));
         self.codec_row.set_visible(q.codec_choice);
     }
@@ -213,17 +171,5 @@ impl Panel for QualityPanel {
         }
         self.note.set_text(q.note.as_deref().unwrap_or(""));
         self.note.set_visible(q.note.is_some());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_bit_rate_slider_stays_under_the_pointer() {
-        assert_eq!(rate_to_show(8, true, 17.0), None, "the user is dragging");
-        assert_eq!(rate_to_show(8, false, 17.0), Some(8));
-        assert_eq!(rate_to_show(8, false, 8.3), None);
     }
 }

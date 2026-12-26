@@ -35,6 +35,9 @@ targets:
         buildPhase: resources
       - path: Conduit/Resources/Assets.xcassets
         buildPhase: resources
+      # The mouse helper that runs on the phone: one source and one build for both apps.
+      - path: ../linux/crates/conduit-mirror/helper/conduit-mouse.jar
+        buildPhase: resources
     dependencies:
       - target: ConduitScrcpy
       - target: ConduitHelpers

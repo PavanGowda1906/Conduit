@@ -32,13 +32,14 @@ depends=(
   'gst-plugin-va'     # Intel and AMD GPU decoding
   # Runtime tools, always run with argument vectors (never a shell):
   'android-tools'   # adb
-  'scrcpy'          # mirroring, App Windows, PC Mode, camera
+  'scrcpy'          # App Windows, camera
   'wl-clipboard'    # clipboard sync on Wayland
   'fuse3'           # fusermount3 for the phone files mount
 )
 makedepends=('cargo' 'git' 'pkgconf')
 optdepends=(
   'xclip: clipboard sync on X11 sessions'
+  'gst-plugin-pipewire: the phone sees this screen (Remote PC) on GNOME and KDE'
   'v4l2loopback-dkms: use the phone camera as a webcam'
   'gnome-keyring: Secret Service store for the pairing secret'
   'kwallet: Secret Service store for the pairing secret on KDE'
@@ -51,8 +52,13 @@ conflicts=("$_pkgname")
 # needed and can break the final link.
 options=('!lto')
 # The release workflow builds the exact commit of its checkout: CONDUIT_GIT_URL=file:///... CONDUIT_GIT_REF=commit=<sha>.
-source=("$_pkgname::git+${CONDUIT_GIT_URL:-$url.git}#${CONDUIT_GIT_REF:-branch=$_branch}")
-sha256sums=('SKIP')
+# scrcpy's own release file for the mirror inside the app, which knows scrcpy up to 5.2 and Arch ships newer ones
+# (version and checksum as in linux/scripts/fetch-scrcpy-server.sh).
+_scrcpy=5.0.1
+source=("$_pkgname::git+${CONDUIT_GIT_URL:-$url.git}#${CONDUIT_GIT_REF:-branch=$_branch}"
+        "scrcpy-server-$_scrcpy::https://github.com/Genymobile/scrcpy/releases/download/v$_scrcpy/scrcpy-server-v$_scrcpy")
+sha256sums=('SKIP'
+            '764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536')
 
 pkgver() {
   cd "$_pkgname"
@@ -70,6 +76,7 @@ prepare() {
 build() {
   cd "$_pkgname"
   export RUSTUP_TOOLCHAIN=stable
+  export CONDUIT_VERSION="${CONDUIT_VERSION:-$pkgver}" # what About shows
   cargo build --release --frozen --manifest-path linux/Cargo.toml
 }
 
@@ -77,6 +84,10 @@ check() {
   cd "$_pkgname"
   export RUSTUP_TOOLCHAIN=stable
   # Unit tests only: nothing here talks to a phone, D-Bus secrets or the clipboard.
+  # Built on its own and lightly: link-time optimisation of the test program takes more than 16 GB of memory,
+  # and package() installs what build() left in linux/target.
+  export CARGO_TARGET_DIR="$PWD/linux/target/check" RUSTFLAGS=
+  export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
   cargo test --release --frozen --manifest-path linux/Cargo.toml
 }
 
@@ -93,6 +104,8 @@ package() {
   while IFS= read -r -d '' icon; do
     install -Dm644 "$icon" "$pkgdir/usr/share/icons/${icon#linux/packaging/icons/}"
   done < <(find linux/packaging/icons/hicolor -type f -print0)
+
+  install -Dm644 "$srcdir/scrcpy-server-$_scrcpy" "$pkgdir/usr/share/conduit/scrcpy-server-$_scrcpy"
 
   # Fonts the app loads for its own process (design/fonts.rs looks in /usr/share/conduit/fonts).
   install -Dm644 -t "$pkgdir/usr/share/conduit/fonts" \

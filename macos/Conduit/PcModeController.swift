@@ -38,6 +38,26 @@ final class PcModeController {
             onChange?()
         }
     }
+    /// The desktop's picture. A running one changes at once.
+    var wallpaper = UserDefaults.standard.string(forKey: DefaultsKey.pcModeWallpaper.rawValue)
+        .flatMap(PcModeWallpaper.init) ?? .clock {
+        didSet {
+            UserDefaults.standard.set(wallpaper.rawValue, forKey: DefaultsKey.pcModeWallpaper.rawValue)
+            onChange?()
+            // The same one again as well: the phone may have missed it.
+            guard phase.display != nil else { return }
+            let picture = wallpaper
+            perform("Could not change the wallpaper") { tasks, serial, display in
+                try await tasks.style(serial: serial, display: display, picture)
+            }
+        }
+    }
+    /// App icons on the desktop.
+    let desktopIcons: PcModeDesktopIcons
+    /// The phone app of this session can draw other pictures than its first.
+    private(set) var canChangeWallpaper = false
+    /// The settings guard knows whether adaptive brightness was on; the session's end turns it on again.
+    var adaptiveNoted = false
     var onChange: (() -> Void)?
     /// A taskbar, tiling or Quick Settings action failed: the taskbar shows `message` as a toast,
     /// so a failed click never looks like a dead one.
@@ -47,8 +67,8 @@ final class PcModeController {
     var onWindowsChanged: (([PhoneTask], Date) -> Void)?
 
     private let scrcpy: ScrcpySessionManager
-    private let tasks = PhoneTaskClient()
-    private let freeform = FreeformSettingsGuard.shared
+    private let tasks: PhoneTaskClient
+    let freeform = FreeformSettingsGuard.shared
     private var serial: String?
     /// The running session's display id (also known while stopping).
     private var lastDisplayId: Int?
@@ -65,6 +85,8 @@ final class PcModeController {
     /// restore waits for it, so it sees the journal flag a request in flight sets.
     private let screenOffQueue = SerialTaskQueue()
     private var screenOffRequest = 0
+    /// Screen Off powered the display down; only a display power command undoes that.
+    private var displayPoweredOff = false
     /// Window actions (focus, minimize, resize, launch, ...) reach the phone in click order. A new
     /// queue per session: stopping cancels the old one, so queued actions never reach a destroyed
     /// display or the next session (R-32).
@@ -75,6 +97,10 @@ final class PcModeController {
     private var launchToken: UInt64 = 0
     /// The desktop was started as the display's home; from then on polls check it stays that way.
     private var desktopReady = false
+    /// Set when the display can't be told to open windows (before Android 13).
+    private var oldPhone: OldPhoneWindows?
+    private static let keepUnlocked = "Keep the phone unlocked: its lock screen covers PC Mode too."
+    private static let fullScreenOnly = "This phone opens apps full screen in PC Mode. Apps as windows are sure to work from Android 13. " + keepUnlocked
     private var desktopUnhealthyPolls = 0
     private var desktopRepair: Task<Void, Never>?
     private var lastDesktopRepair: Date?
@@ -83,12 +109,19 @@ final class PcModeController {
     /// as soon as it is asked for; a failed request puts it back.
     /// Shared with the Mirror shortcut (R-33): one flag, one journal.
     var isScreenOff: Bool { PhoneScreenPower.shared.isOff }
+    /// Lights the panel if the Mirror darkened it. Set by AppDelegate.
+    var lightMirrorPanel: (() -> Bool)?
     /// Largest screenshot Conduit takes from the phone (the clipboard's own cap).
     nonisolated static let maxScreenshotBytes = 16 * 1024 * 1024
 
     init(scrcpy: ScrcpySessionManager) {
         self.scrcpy = scrcpy
         settings = Self.loadSettings()
+        let tasks = PhoneTaskClient()
+        self.tasks = tasks
+        desktopIcons = PcModeDesktopIcons(tasks: tasks)
+        desktopIcons.onChange = { [weak self] in self?.onChange?() }
+        desktopIcons.onError = { [weak self] in self?.onActionError?($0) }
     }
 
     var isActive: Bool { phase.isActive }
@@ -284,6 +317,7 @@ final class PcModeController {
 
     /// Opens `package` as a freeform window through the trampoline, at `bounds` or cascaded.
     func launch(package: String, bounds: PixelRect?) {
+        oldPhone?.opening(package)
         perform("Could not open the app") { tasks, serial, display in
             try await tasks.launchWithBounds(serial: serial, package: package, display: display, bounds: bounds)
         }
@@ -371,6 +405,11 @@ final class PcModeController {
             completion?(nil)
             return
         }
+        // A Mirror that runs too may have darkened the panel; no display power command lights that.
+        if !on, !displayPoweredOff, lightMirrorPanel?() == true {
+            completion?(nil)
+            return
+        }
         PhoneScreenPower.shared.isOff = on
         screenOffRequest += 1
         let request = screenOffRequest
@@ -383,7 +422,13 @@ final class PcModeController {
             }
             var failure: String?
             do {
+                if on { self?.displayPoweredOff = true }
                 try await PhoneScreenPower.apply(off: on, serial: serial)
+                if !on {
+                    self?.displayPoweredOff = false
+                    // Both may have been dark: the panel can only be lit once it has power.
+                    _ = self?.lightMirrorPanel?()
+                }
             } catch {
                 failure = "\(on ? "Could not turn the phone screen off" : "Could not turn the phone screen on"): \(error.localizedDescription)"
             }
@@ -443,14 +488,6 @@ final class PcModeController {
         guard let serial = sessionSerial else { return nil }
         guard let out = try? await PhoneShell.run(serial: serial, PhoneShellCommand.mediaVolumeGet, timeout: 3) else { return nil }
         return MediaVolume.parse(out)
-    }
-
-    /// One volume key press (`input keyevent 24` / `25`; `--set` has no effect on Bluetooth A2DP,
-    /// G9), then the new level. Throws when the key did not reach the phone.
-    func stepVolume(up: Bool) async throws -> MediaVolume? {
-        guard let serial = sessionSerial else { throw PhoneShellError.failed("PC Mode is not running") }
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.volumeKey(up: up), timeout: 3)
-        return await volumeLevel()
     }
 
     // MARK: Quick Settings (phone system controls)
@@ -568,6 +605,18 @@ final class PcModeController {
         }
     }
 
+    /// scrcpy starts again with another video encoder: the display and its windows are gone, and
+    /// `displayReady` comes once more.
+    func displayRestarting() {
+        guard phase.isActive, phase != .stopping else { return }
+        stopPolling()
+        desktopReady = false
+        desktopIcons.end()
+        windows = []
+        transition(.restarting)
+        armLaunchDeadline()
+    }
+
     private func disarmLaunchDeadline() {
         launchDeadline?.cancel()
         launchDeadline = nil
@@ -579,13 +628,22 @@ final class PcModeController {
         disarmLaunchDeadline()
         lastDisplayId = info.displayId
         transition(.displayReady(info))
+        let picture = wallpaper
         startPolling(serial: serial, display: info.displayId)
         Task {
             do {
-                let freeform = try await tasks.prepareDesktop(serial: serial, display: info.displayId)
-                if phase.display?.displayId == info.displayId { desktopReady = true }
+                let (freeform, styled) = try await tasks.prepareDesktop(serial: serial, display: info.displayId,
+                                                                        wallpaper: picture)
+                if phase.display?.displayId == info.displayId {
+                    desktopReady = true
+                    canChangeWallpaper = styled
+                    // The phone app opens its icons itself, which such a phone refuses.
+                    if freeform { desktopIcons.begin(serial: serial, display: info.displayId) }
+                    onChange?()
+                }
+                oldPhone = freeform ? nil : OldPhoneWindows()
                 if !freeform {
-                    lastError = "This phone's Android version can't show apps as windows on the PC Mode display, so they open full screen. Free-form windows need Android 13 or later."
+                    lastError = Self.keepUnlocked
                     onChange?()
                 }
             } catch {
@@ -599,6 +657,7 @@ final class PcModeController {
     private func teardown() async {
         stopPolling()
         cancelQueuedActions()
+        desktopIcons.end()
         desktopReady = false
         // A repair in flight must not start the desktop again after it was closed below.
         await desktopRepair?.value
@@ -618,6 +677,9 @@ final class PcModeController {
         await screenOffQueue.waitUntilIdle()
         var outcome = SettingsRestoreOutcome.clean
         if let serial {
+            // Leaving PC Mode never leaves the phone asleep (a double-tap or the power button). The
+            // restore's display power command then waits until that wake has settled.
+            await PhoneScreenPower.wake(serial: serial)
             outcome = await freeform.restore(serial: serial)
             try? await tasks.removeDesktops(serial: serial, display: 0)
         }
@@ -640,9 +702,12 @@ final class PcModeController {
             actionErrorShown = false
             // The session's restore turned the display back on (journal), whoever turned it off.
             PhoneScreenPower.shared.isOff = false
+            displayPoweredOff = false
             desktopReady = false
+            desktopIcons.end()
             desktopUnhealthyPolls = 0
             lastDesktopRepair = nil
+            adaptiveNoted = false
         }
         onChange?()
     }
@@ -713,8 +778,21 @@ final class PcModeController {
             windows = next
             changed = true
         }
+        for news in oldPhone?.polled(all, display: display) ?? [] {
+            switch news {
+            case .windows:
+                if lastError == Self.fullScreenOnly { lastError = nil }
+                changed = true
+            case .fullScreenOnly:
+                lastError = Self.fullScreenOnly
+                changed = true
+            case .cameFullScreen:
+                onActionError?("This app was already open on the phone, so it fills the screen. Close it and open it again to get a window.")
+            }
+        }
         if changed { onChange?() }
         onWindowsChanged?(windows, startedAt)
+        desktopIcons.windowsAre(windows)
         if !emptiedThisPoll { checkDesktop(all, display: display) }
     }
 

@@ -6,7 +6,16 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
-    @State private var confirmingUnpair = false
+    @AppStorage(DefaultsKey.homePlayerStyle.rawValue) private var savedPlayerStyle: String?
+    /// The phone in use when the question was asked.
+    @State private var unpairingInUse: String?
+    @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
+    @State private var searchQuery = ""
+    /// The row the search jumped to, marked for a moment.
+    @State private var foundRow: String?
+    /// The phone (not in use) the user is asked about.
+    @State private var unpairing: PairedPhone?
+    @StateObject private var phoneSetup = PhoneSetupController()
 
     private static let localNetworkSettingsURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
@@ -20,36 +29,48 @@ struct SettingsView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    headerBar
-                    pairingSection
-                    wirelessScrcpySection
-                    ThemeStudioCard()
-                    permissionsSection
-                    preferencesSection
-                    pcModeSection
-                    KeyboardShortcutsSection()
-                    toolsSection
-                    aboutCard
+                    headerBar { jump(to: $0, proxy) }
+                    pairingSection.id(SettingsPart.phones)
+                    phoneSetupSection.id(SettingsPart.phoneSetup)
+                    remotePcSection.id(SettingsPart.controlPc)
+                    wirelessScrcpySection.id(SettingsPart.wirelessMirroring)
+                    ThemeStudioCard().id(SettingsPart.look)
+                    permissionsSection.id(SettingsPart.permissions)
+                    preferencesSection.id(SettingsPart.preferences)
+                    MirrorPreferencesSection(gameMode: env.gameMode, meter: env.streamMeter, link: env.linkQuality, mouse: env.trueMouse).id(SettingsPart.mirror)
+                    pcModeSection.id(SettingsPart.pcMode)
+                    KeyboardShortcutsSection().id(SettingsPart.shortcuts)
+                    ThisMacSection().id(SettingsPart.tools)
+                    aboutCard.id(SettingsPart.about)
                 }
                 .padding(.horizontal, 28)
                 .padding(.top, 20)
-                .padding(.bottom, PixelLayout.floatingNavClearance)
+                .padding(.bottom, 28)
             }
             // Focus Search (⌘F) jumps to the shortcut editor's search field.
             .onReceive(env.commands.requests) { request in
-                guard request == .focusSearch else { return }
+                guard request == .focusSearch(.settings) else { return }
                 withAnimation(PixelMotion.defaultSpatial) {
                     proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
                 }
             }
+            // The command search (⌘K) jumps to a part.
+            .onReceive(env.commands.settingsRequests) { _ in
+                guard let part = env.commands.takePendingSettingsPart() else { return }
+                withAnimation(PixelMotion.defaultSpatial) { proxy.scrollTo(part, anchor: .top) }
+            }
             .onAppear {
-                // A ⌘F that opened the Workspace (A2); the shortcut search takes the focus itself.
-                guard env.commands.hasPendingFocusSearch else { return }
+                if let part = env.commands.takePendingSettingsPart() {
+                    DispatchQueue.main.async { proxy.scrollTo(part, anchor: .top) }
+                }
+                // A ⌘F asked for before this view existed (A2); the shortcut search takes the focus itself.
+                guard env.commands.hasPendingFocusSearch(in: .settings) else { return }
                 DispatchQueue.main.async {
                     proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
                 }
             }
         }
+        .environment(\.settingsFound, foundRow)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             // R-43: asked once per session (Refresh and the session start ask again).
@@ -62,14 +83,39 @@ struct SettingsView: View {
     // MARK: - Header
 
     @ViewBuilder
-    private var headerBar: some View {
+    private func headerBar(_ pick: @escaping (SettingsEntry) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Settings")
-                .font(PixelTypography.headlineMedium)
-                .foregroundStyle(palette.onSurface)
+            HStack {
+                Text("Settings")
+                    .font(PixelTypography.headlineMedium)
+                    .foregroundStyle(palette.onSurface)
+                Spacer()
+                SettingsSearchField(query: $searchQuery, pick: pick)
+            }
             Text("Pairing & wireless, wallpaper & style, phone permissions, continuity toggles, keyboard shortcuts & local tools")
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurfaceVariant)
+            if !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                SettingsSearchResults(query: searchQuery, pick: pick)
+                    .padding(.top, 10)
+            }
+        }
+    }
+
+    /// To the part first: the row may not be there right now.
+    private func jump(to entry: SettingsEntry, _ proxy: ScrollViewProxy) {
+        searchQuery = ""
+        // After the results are gone, so the target is measured where it will be.
+        DispatchQueue.main.async {
+            withAnimation(PixelMotion.defaultSpatial) {
+                proxy.scrollTo(entry.part, anchor: .top)
+                proxy.scrollTo(entry.id, anchor: .center)
+            }
+            foundRow = entry.id
+            Task {
+                try? await Task.sleep(for: .milliseconds(1600))
+                if foundRow == entry.id { foundRow = nil }
+            }
         }
     }
 
@@ -88,7 +134,8 @@ struct SettingsView: View {
                     HStack(spacing: 14) {
                         circularBadge("smartphone", highlighted: pairing.isPaired)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(pairing.isPaired ? (pairing.pairedDeviceName ?? "Paired phone") : "No phone paired")
+                            Text(pairing.isPaired ? (pairing.pairedDeviceName ?? "Paired phone")
+                                 : pairing.isMetadataLoaded ? "No phone paired" : "Reading this Mac's pairing…")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
                             if let peerId = pairing.pairedPeerId {
@@ -98,7 +145,9 @@ struct SettingsView: View {
                                     detailLabel("Last LAN", pairing.lastLanHost ?? "None yet")
                                 }
                             } else {
-                                Text("Pair via QR to connect over encrypted Wi-Fi or USB")
+                                Text(pairing.isWaitingForKeychain
+                                     ? "macOS is asking for your password: choose Always Allow"
+                                     : "Plug in your phone with USB to pair automatically, or pair via QR over Wi-Fi")
                                     .font(PixelTypography.bodyMedium)
                                     .foregroundStyle(palette.onSurfaceVariant)
                             }
@@ -108,10 +157,23 @@ struct SettingsView: View {
                             if let route = env.tunnel.routeBadge {
                                 statusChip(route, positive: true, isError: false)
                             } else {
-                                statusChip(pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Paired" : "Not paired"),
+                                statusChip(pairing.isPairing ? "Pairing…" : (pairing.isPaired ? "Paired" : pairing.isMetadataLoaded ? "Not paired" : "Waiting"),
                                            positive: false, isError: false)
                             }
                         }
+                        if let phone = env.phones.phones.first(where: \.isInUse) { PhoneMoreMenu(phone: phone, showsUnpair: false) }
+                    }
+                }
+                .settingsRow("Rename a phone")
+
+                ForEach(pairing.otherPhones) { phone in
+                    PixelGroupRow(position: .middle) { otherPhoneRow(phone) }
+                }
+                if !pairing.otherPhones.isEmpty {
+                    Observing(env.phones) { phones in
+                        preferenceRow("Switch Automatically", subtitle: "When this phone is gone and another one is nearby",
+                                      icon: "swap_vert", position: .middle,
+                                      isOn: Binding(get: { phones.switchesAutomatically }, set: { phones.switchesAutomatically = $0 }))
                     }
                 }
 
@@ -130,6 +192,7 @@ struct SettingsView: View {
                         transportModePicker
                     }
                 }
+                .settingsRow("Connection Mode")
 
                 if env.lanDiscovery.localNetworkDenied || env.tunnel.localNetworkBlocked {
                     PixelGroupRow(position: .middle, baseColor: palette.errorContainer) {
@@ -157,24 +220,24 @@ struct SettingsView: View {
 
                 PixelGroupRow(position: .last) {
                     HStack(spacing: 10) {
-                        PixelPillButton(pairing.isPairing ? "QR Pairing Open" : "Pair via QR",
+                        PixelPillButton(pairing.isPairing ? "QR Pairing Open" : (pairing.isPaired ? "Pair Another via QR" : "Pair via QR"),
                                         icon: "qr_code_2", role: .primary, height: 38) {
                             pairing.presentQrPairing()
                         }
-                        PixelPillButton(pairing.isPaired ? "Rotate via Code" : "Pair via Code",
-                                        icon: "key", role: .tonal, height: 38) {
+                        PixelPillButton("Pair via Code", icon: "key", role: .tonal, height: 38) {
                             pairing.requestPairViaCode()
                         }
                         .disabled(pairing.isPairing)
                         Spacer()
                         if pairing.isPaired {
                             PixelPillButton("Unpair", icon: "link_off", role: .destructive, height: 38) {
-                                confirmingUnpair = true
+                                unpairingInUse = pairing.pairedPeerId
                             }
-                            .disabled(pairing.isPairing)
+                            .disabled(pairing.isPairing || pairing.isSwitching)
                         }
                     }
                 }
+                .settingsRow("Pair via QR")
             }
             if let err = pairing.lastError, !err.isEmpty {
                 Text(err)
@@ -183,11 +246,193 @@ struct SettingsView: View {
                     .padding(.horizontal, 4)
             }
         }
-        .alert("Unpair \(pairing.pairedDeviceName ?? "phone")?", isPresented: $confirmingUnpair) {
-            Button("Unpair", role: .destructive) { pairing.unpair() }
+        .alert("Unpair \(unpairingInUse.map { pairing.name(of: $0) } ?? "phone")?",
+               isPresented: Binding(get: { unpairingInUse != nil }, set: { if !$0 { unpairingInUse = nil } }),
+               presenting: unpairingInUse) { peerId in
+            Button("Unpair", role: .destructive) { pairing.unpair(peerId) }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Removes the stored session key from Keychain and disconnects the tunnel.")
+        } message: { _ in
+            Text("Removes this phone's session key from Keychain and disconnects it. Other paired phones stay paired.")
+        }
+        .alert("Unpair \(unpairing.map { pairing.name(of: $0.peerId) } ?? "phone")?",
+               isPresented: Binding(get: { unpairing != nil }, set: { if !$0 { unpairing = nil } }),
+               presenting: unpairing) { phone in
+            Button("Unpair", role: .destructive) { pairing.unpair(other: phone.peerId) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Removes that phone's session key from Keychain. The phone in use stays connected.")
+        }
+    }
+
+    /// A paired phone that is not in use.
+    private func otherPhoneRow(_ phone: PairedPhone) -> some View {
+        let pairing = env.pairing
+        return HStack(spacing: 14) {
+            circularBadge("smartphone", highlighted: false)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pairing.name(of: phone.peerId))
+                    .font(PixelTypography.titleMedium)
+                    .foregroundStyle(palette.onSurface)
+                Text(otherPhoneStatus(phone))
+                    .font(PixelTypography.bodyMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
+            }
+            Spacer()
+            if let entry = env.phones.others.first(where: { $0.peerId == phone.peerId }) { PhoneMoreMenu(phone: entry, showsUnpair: false) }
+            PixelPillButton("Unpair", icon: "link_off", role: .surface, height: 34) { unpairing = phone }
+                .disabled(pairing.isBusy)
+            PixelPillButton(pairing.isSwitching ? "Switching…" : "Use This Phone", icon: "swap_vert", role: .tonal, height: 34) {
+                Task { await pairing.switchPhone(to: phone.peerId) }
+            }
+            .disabled(pairing.isBusy)
+        }
+    }
+
+    private func otherPhoneStatus(_ phone: PairedPhone) -> String {
+        if SessionSecretStore.roster.owner(of: env.tunnel.cable) == .stored(phone.peerId) { return "Paired · on the USB cable" }
+        if env.lanDiscovery.nearbyPhones.contains(phone.peerId) { return "Paired · nearby" }
+        guard let seen = phone.lastSeen else { return "Paired" }
+        return "Paired · last used \(seen.formatted(.relative(presentation: .named)))"
+    }
+
+    // MARK: - Phone setup
+
+    /// Everything Android would otherwise send the user into Developer options or Special app
+    /// access for, granted over adb with one click and read back.
+    @ViewBuilder
+    private var phoneSetupSection: some View {
+        let s = phoneSetup
+        VStack(alignment: .leading, spacing: 10) {
+            Text("SET UP YOUR PHONE")
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
+
+            PixelSegmentedGroup {
+                PixelGroupRow(position: .first) {
+                    HStack(spacing: 14) {
+                        circularBadge("smartphone", highlighted: s.reachable && s.missing.isEmpty)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Phone permissions")
+                                .font(PixelTypography.titleMedium)
+                                .foregroundStyle(palette.onSurface)
+                            Text(phoneSetupDetail(s))
+                                .font(PixelTypography.bodyMedium)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
+                        Spacer()
+                        statusChip(s.busy ? "Checking…" : (!s.reachable ? "Phone offline"
+                                   : (s.missing.isEmpty ? "All set" : "\(s.missing.count) to do")),
+                                   positive: s.reachable && s.missing.isEmpty, isError: false)
+                    }
+                }
+                ForEach(PhoneSetup.Grant.allCases) { grant in
+                    if let ok = s.granted[grant] {
+                        PixelGroupRow(position: .middle) {
+                            HStack(spacing: 10) {
+                                Text(ok ? "✓" : "•")
+                                    .font(PixelTypography.titleMedium)
+                                    .foregroundStyle(ok ? palette.primary : palette.onSurfaceVariant)
+                                Text(grant.rawValue)
+                                    .font(PixelTypography.bodyMedium)
+                                    .foregroundStyle(palette.onSurface)
+                                Spacer()
+                                if grant.needsExplicitConsent && !ok {
+                                    Text("Remote control")
+                                        .font(PixelTypography.labelSmall)
+                                        .foregroundStyle(palette.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                PixelGroupRow(position: .last) {
+                    HStack(spacing: 10) {
+                        PixelPillButton("Set up everything", icon: "auto_awesome", role: .primary, height: 38) {
+                            s.setUpEverything()
+                        }
+                        .disabled(s.busy || !s.reachable || s.missing.isEmpty)
+                        .help("Grants what is missing over the encrypted link and checks each one: notifications, files, background, Bluetooth finder, screen wake, Wireless debugging keeper, and remote control (mirror without a tap, control and typing from the Mac).")
+                        PixelPillButton("Check again", icon: "refresh", role: .tonal, height: 38) {
+                            s.refresh()
+                        }
+                        .disabled(s.busy)
+                        Spacer()
+                    }
+                }
+            }
+            if let m = s.message {
+                Text(m)
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .onAppear { phoneSetup.refresh() }
+        .onChange(of: AdbTarget.shared.streamingSerial) { _ in phoneSetup.refresh() }
+    }
+
+    private func phoneSetupDetail(_ s: PhoneSetupController) -> String {
+        if !s.reachable {
+            return "Connect the phone (USB, or Wi-Fi with Wireless scrcpy on) to check what it still needs."
+        }
+        if s.missing.isEmpty { return "Everything Conduit needs is allowed. Nothing to do in the phone's settings." }
+        return "No digging through the phone's settings: Conduit can allow these for you, then checks each one."
+    }
+
+    // MARK: - Remote PC
+
+    /// The phone as this Mac's touchpad and keyboard. Off until the user allows the phone in use.
+    @ViewBuilder
+    private var remotePcSection: some View {
+        let r = env.remotePc
+        let on = r.isAllowed
+        VStack(alignment: .leading, spacing: 10) {
+            Text("CONTROL THIS MAC")
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
+
+            PixelSegmentedGroup {
+                preferenceRow(
+                    "Allow this phone to control this Mac",
+                    subtitle: "Touchpad, keyboard, media keys and a view of this screen on the phone, under Control PC in its Conduit app",
+                    icon: "touch_app",
+                    position: on ? .first : .single,
+                    isOn: Binding(get: { on }, set: { r.setAllowed($0) })
+                )
+                .disabled(env.pairing.pairedPeerId == nil)
+                if on {
+                    macPermissionRow("Pointer and keyboard", granted: r.canControl, icon: "keyboard", position: .middle,
+                                     missing: "macOS asks once: switch Conduit on under Accessibility") { r.requestControl() }
+                    macPermissionRow("This Mac's screen", granted: r.canShow, icon: "screen_share", position: .last,
+                                     missing: r.askedToShow
+                                         ? "Switched on already? Quit Conduit and open it again"
+                                         : "macOS asks once: switch Conduit on under Screen Recording") { r.requestShow() }
+                }
+            }
+        }
+        .onAppear { r.refreshPermissions() }
+    }
+
+    private func macPermissionRow(_ title: String, granted: Bool, icon: String, position: PixelSegmentPosition,
+                                  missing: String, allow: @escaping () -> Void) -> some View {
+        PixelGroupRow(position: position) {
+            HStack(spacing: 14) {
+                circularBadge(icon, highlighted: granted)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(PixelTypography.titleMedium)
+                        .foregroundStyle(palette.onSurface)
+                    Text(granted ? "Allowed on this Mac" : missing)
+                        .font(PixelTypography.bodyMedium)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
+                Spacer()
+                if granted {
+                    statusChip("Allowed", positive: true, isError: false)
+                } else {
+                    PixelPillButton("Allow…", icon: "shield", role: .primary, height: 38, action: allow)
+                }
+            }
         }
     }
 
@@ -196,6 +441,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var wirelessScrcpySection: some View {
         let w = env.wirelessScrcpy
+        let status = w.status
         VStack(alignment: .leading, spacing: 10) {
             Text("WIRELESS SCRCPY")
                 .font(PixelTypography.labelSmall)
@@ -209,32 +455,33 @@ struct SettingsView: View {
                             Text("Wireless scrcpy")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
-                            Text(w.statusDetail)
+                            Text(status.detail)
                                 .font(PixelTypography.bodyMedium)
                                 .foregroundStyle(palette.onSurfaceVariant)
                         }
                         Spacer()
-                        statusChip(w.statusLabel, positive: w.statusIsPositive, isError: w.lastError != nil)
+                        statusChip(status.label, positive: w.statusIsPositive, isError: w.lastError != nil)
                         PixelSwitch(isOn: Binding(
                             get: { w.isEnabled },
                             set: { w.setEnabled($0) }
                         ))
-                        .disabled(!w.canToggle)
+                        .disabled(!status.canToggle)
                     }
                 }
+                .settingsRow("Wireless scrcpy")
 
                 PixelGroupRow(position: .middle) {
                     HStack(spacing: 10) {
-                        PixelPillButton(w.needsRearm ? "Re-arm via USB" : "Arm via USB", icon: "usb", role: .primary, height: 38) {
+                        PixelPillButton(status.armLabel, icon: status.armsOverWifi ? "wifi" : "usb", role: .primary, height: 38) {
                             w.arm()
                         }
-                        .disabled(!w.canArm)
-                        .help("Moves adb to a random port in 49152–65535 and tells the phone to forward only to it. Needs the cable plugged in.")
-                        PixelPillButton("Disarm (adb usb)", icon: "link_off", role: .tonal, height: 38) {
+                        .disabled(!status.canArm)
+                        .help("Turns on adb on port 5555 (shared with Shizuku) and tells the phone to forward only to it. Over USB when plugged in, otherwise through the phone's Wireless debugging on this network.")
+                        PixelPillButton("Disarm", icon: "link_off", role: .tonal, height: 38) {
                             w.disarm()
                         }
-                        .disabled(!w.canDisarm)
-                        .help("Closes the phone's adb port. Works over Wi-Fi without the cable.")
+                        .disabled(!status.canDisarm)
+                        .help(WirelessScrcpyStatus.disarmHelp)
                         Spacer()
                         if let serial = w.bridgeSerial {
                             detailLabel("adb", serial)
@@ -249,7 +496,7 @@ struct SettingsView: View {
                             Text("Idle Auto-Disarm")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
-                            Text("Close the adb port after no scrcpy use. Re-arming needs the cable.")
+                            Text("Stop the encrypted bridge after no scrcpy use. adb stays on port 5555 for Shizuku; plugging the phone in re-arms.")
                                 .font(PixelTypography.bodyMedium)
                                 .foregroundStyle(palette.onSurfaceVariant)
                         }
@@ -266,6 +513,7 @@ struct SettingsView: View {
                         )
                     }
                 }
+                .settingsRow("Idle Auto-Disarm")
             }
 
             if let err = w.lastError {
@@ -279,11 +527,32 @@ struct SettingsView: View {
                     .foregroundStyle(palette.onSurfaceVariant)
                     .padding(.horizontal, 4)
             }
-            Text("All scrcpy traffic stays inside the encrypted Conduit tunnel. While armed, the phone's adb port is open on every network it joins until you disarm or it restarts; other devices can only ask the phone to approve them for USB debugging.")
+            Text("All scrcpy traffic stays inside the encrypted Conduit tunnel. Once armed, the phone's adb port 5555 (shared with Shizuku) stays open on every network it joins until it restarts; other devices can only ask the phone to approve them for USB debugging. After a phone restart, plug it into this Mac for a few seconds and it re-arms by itself.")
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.onSurfaceVariant)
                 .padding(.horizontal, 4)
         }
+    }
+
+    private var behindRouterSubtitle: String {
+        let lan = env.lanDiscovery
+        guard lan.findPhoneBehindRouter else {
+            return "For a phone that tethers your router (Ethernet or USB). Leave off on networks you don't own"
+        }
+        if case .wifi(let host, _) = env.tunnel.activeRoute, lan.upstreamHopHosts.contains(host) {
+            return "Phone found behind the router at \(host)"
+        }
+        switch lan.upstreamHopHosts.count {
+        case 0: return "Looking behind this Mac's router…"
+        case 1: return "Trying 1 address behind this Mac's router…"
+        case let n: return "Trying \(n) addresses behind this Mac's router…"
+        }
+    }
+
+    private var networkCableSubtitle: String {
+        let tunnel = env.tunnel
+        return CableChoice.subtitle(on: env.lanDiscovery.useNetworkCable, cable: tunnel.networkCable?.interface,
+                                    routeInterface: tunnel.routeInterface, connectedOverLan: tunnel.isWifiRoute)
     }
 
     private var connectionModeSubtitle: String {
@@ -359,11 +628,13 @@ struct SettingsView: View {
                         subtitle: "Read posted alerts and verification codes from phone",
                         icon: "notifications_active",
                         granted: perms.notificationListenerGranted,
-                        position: .first
+                        position: .first,
+                        grant: .notificationAccess
                     )
                     permissionRow(
                         "Notification Listener Bound",
-                        subtitle: "Android listener service actively bound to Conduit",
+                        subtitle: perms.notificationListenerBound || !perms.notificationListenerGranted
+                            ? "Android listener service actively bound to Conduit" : PhoneSetup.listenerHint,
                         icon: "link",
                         granted: perms.notificationListenerBound,
                         position: .middle
@@ -373,14 +644,16 @@ struct SettingsView: View {
                         subtitle: "Show local companion foreground service status",
                         icon: "chat",
                         granted: perms.postNotificationsGranted,
-                        position: .middle
+                        position: .middle,
+                        grant: .postNotifications
                     )
                     permissionRow(
                         "All Files Access",
                         subtitle: "Browse, upload, and mount shared storage over WebDAV",
                         icon: "folder_shared",
                         granted: perms.allFilesAccess,
-                        position: .middle
+                        position: .middle,
+                        grant: .allFilesAccess
                     )
                 } else {
                     PixelGroupRow(position: .first) {
@@ -405,7 +678,8 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private func permissionRow(_ title: String, subtitle: String, icon: String, granted: Bool, position: PixelSegmentPosition) -> some View {
+    private func permissionRow(_ title: String, subtitle: String, icon: String, granted: Bool, position: PixelSegmentPosition,
+                               grant: PhoneSetup.Grant? = nil) -> some View {
         PixelGroupRow(position: position) {
             HStack(spacing: 14) {
                 circularBadge(icon, highlighted: granted)
@@ -414,12 +688,14 @@ struct SettingsView: View {
                     Text(title)
                         .font(PixelTypography.titleMedium)
                         .foregroundStyle(palette.onSurface)
-                    Text(subtitle)
+                    Text(granted ? subtitle : grant?.onPhone ?? subtitle)
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
 
                 Spacer()
+
+                if !granted, let grant { PermissionFixButton(title: title, grant: grant) }
 
                 HStack(spacing: 5) {
                     PixelIcon(granted ? "check_circle" : "warning", size: 15, isFilled: true)
@@ -432,6 +708,7 @@ struct SettingsView: View {
                 .background(granted ? palette.primaryContainer : palette.errorContainer, in: Capsule())
             }
         }
+        .settingsRow(title)
     }
 
     @ViewBuilder
@@ -468,6 +745,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .settingsRow("Call Awareness")
     }
 
     @ViewBuilder
@@ -491,11 +769,56 @@ struct SettingsView: View {
                 .foregroundStyle(palette.onSurfaceVariant)
 
             PixelSegmentedGroup {
+                playerStyleRow.settingsRow("Now Playing on Home")
+                InterfaceFontRow(position: .middle)
+                preferenceRow(
+                    "Open at Login",
+                    subtitle: env.autoConnect.launchAtLoginNeedsApproval
+                        ? "Allow Conduit in System Settings › General › Login Items"
+                        : "Start quietly in the menu bar and reconnect to your phone by itself",
+                    icon: "power_settings_new",
+                    position: .middle,
+                    isOn: Binding(
+                        get: { env.autoConnect.launchAtLogin },
+                        set: { env.autoConnect.setLaunchAtLogin($0) }
+                    )
+                )
+                preferenceRow(
+                    "Pair Automatically over USB",
+                    subtitle: env.autoConnect.lastAutoPairSummary
+                        ?? "Plugging in your phone pairs it with no QR code (USB debugging must allow this Mac)",
+                    icon: "usb",
+                    position: .middle,
+                    isOn: Binding(
+                        get: { env.autoConnect.autoPairOverUsb },
+                        set: { env.autoConnect.setAutoPairOverUsb($0) }
+                    )
+                )
+                preferenceRow(
+                    "Find Phone Behind a Router",
+                    subtitle: behindRouterSubtitle,
+                    icon: "router",
+                    position: .middle,
+                    isOn: Binding(
+                        get: { env.lanDiscovery.findPhoneBehindRouter },
+                        set: { env.lanDiscovery.setFindPhoneBehindRouter($0) }
+                    )
+                )
+                preferenceRow(
+                    "Use the Network Cable",
+                    subtitle: networkCableSubtitle,
+                    icon: "lan",
+                    position: .middle,
+                    isOn: Binding(
+                        get: { env.lanDiscovery.useNetworkCable },
+                        set: { env.lanDiscovery.setUseNetworkCable($0) }
+                    )
+                )
                 preferenceRow(
                     "Auto-Sync Clipboard",
                     subtitle: "Duplex sync between Mac and phone while connected",
                     icon: "content_paste",
-                    position: .first,
+                    position: .middle,
                     isOn: Binding(
                         get: { env.clipboard.autoSyncEnabled },
                         set: { env.clipboard.autoSyncEnabled = $0 }
@@ -511,6 +834,10 @@ struct SettingsView: View {
                         set: { env.notifications.floatingAlertsEnabled = $0 }
                     )
                 )
+                preferenceRow("Call Alerts", subtitle: "A panel while a call rings, and calls on Home and in the menu bar menu, with Answer, Decline and End. The phone never shares who is calling",
+                              icon: "call", position: .middle, isOn: $showsCalls)
+                    // A panel that is up goes at once.
+                    .onChange(of: showsCalls) { _ in env.telemetry.onChange?() }
                 preferenceRow(
                     "Hide Sensitive Apps",
                     subtitle: "Redact banking, wallet, authenticator, and password-manager alerts",
@@ -545,6 +872,33 @@ struct SettingsView: View {
         }
     }
 
+    private var playerStyleRow: some View {
+        PixelGroupRow(position: .first) {
+            HStack(spacing: 14) {
+                circularBadge("music_note", highlighted: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Now Playing on Home")
+                        .font(PixelTypography.titleMedium)
+                        .foregroundStyle(palette.onSurface)
+                    Text("Horizontal: across the top. Vertical: a tall card at the side.")
+                        .font(PixelTypography.bodyMedium)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
+                Spacer()
+                PixelSegmentedButtons(
+                    [PixelSegment(PlayerStyle.horizontal, "Horizontal"), PixelSegment(PlayerStyle.vertical, "Vertical")],
+                    selection: Binding(
+                        get: { PlayerStyle(saved: savedPlayerStyle) },
+                        set: { savedPlayerStyle = $0.rawValue }
+                    ),
+                    fillWidth: false,
+                    height: 34,
+                    trackColor: palette.surfaceContainerLow
+                )
+            }
+        }
+    }
+
     // MARK: - PC Mode
 
     @ViewBuilder
@@ -565,6 +919,7 @@ struct SettingsView: View {
                         set: { env.pcMode.settings.moveAppsToPhoneOnClose = $0 }
                     )
                 )
+                if env.trueMouse.isAvailable { TrueMouseRow(mouse: env.trueMouse) }
                 PixelGroupRow(position: .last) {
                     HStack(spacing: 14) {
                         circularBadge("mouse", highlighted: true)
@@ -589,6 +944,7 @@ struct SettingsView: View {
                         )
                     }
                 }
+                .settingsRow("Right-Click")
             }
         }
     }
@@ -619,44 +975,7 @@ struct SettingsView: View {
                 PixelSwitch(isOn: isOn)
             }
         }
-    }
-
-    // MARK: - Local Tools
-
-    @ViewBuilder
-    private var toolsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("LOCAL TOOLS")
-                .font(PixelTypography.labelSmall)
-                .foregroundStyle(palette.onSurfaceVariant)
-
-            PixelSegmentedGroup {
-                toolRow("scrcpy", path: env.scrcpy.scrcpyPath, missingLabel: "Not found (brew install scrcpy)", icon: "screen_share", position: .first)
-                toolRow("adb", path: env.scrcpy.adbPath, missingLabel: "Not found", icon: "usb", position: .last)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func toolRow(_ name: String, path: String?, missingLabel: String, icon: String, position: PixelSegmentPosition) -> some View {
-        PixelGroupRow(position: position) {
-            HStack(spacing: 14) {
-                circularBadge(icon, highlighted: path != nil)
-                Text(name)
-                    .font(PixelTypography.titleMedium)
-                    .foregroundStyle(palette.onSurface)
-                Spacer()
-                HStack(spacing: 6) {
-                    PixelIcon(path != nil ? "check_circle" : "warning", size: 15, isFilled: true)
-                        .foregroundStyle(path != nil ? palette.primaryContainer : palette.error)
-                    Text(path ?? missingLabel)
-                        .font(PixelTypography.labelMedium)
-                        .foregroundStyle(path != nil ? palette.onSurfaceVariant : palette.error)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-        }
+        .settingsRow(title)
     }
 
     // MARK: - About Conduit

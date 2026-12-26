@@ -27,6 +27,9 @@ pub enum HookError {
     /// The phone's user disconnected this Mac and has not tapped Reconnect yet.
     #[error("the phone paused connections")]
     PhonePaused,
+    /// The companion did not offer what was asked (an older build without USB pairing).
+    #[error("the Conduit app on the phone is too old for this; update it")]
+    Unsupported,
 }
 
 /// What the companion reports through its shell-only `content://<package>.state/state` provider.

@@ -2,49 +2,69 @@ import ConduitHelpers
 import ConduitScrcpy
 import SwiftUI
 
-/// PixelOS Home dashboard: device hero header, 2×3 Quick Controls grid + Screenshot Handoff,
-/// real storage summary, Pixel Media Player with squiggly indicator, and Recent Alerts stack.
+/// PixelOS Home dashboard: the phone's name and state, Now Playing (across the top or tall at the
+/// side, `PlayerStyle`), six Quick Controls, Recent Alerts, and the Screenshot Handoff, Clipboard
+/// and Storage cards.
 struct HomeView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
 
     var onOpenFiles: () -> Void = {}
     var onOpenAlerts: () -> Void = {}
+    var onOpenSettings: () -> Void = {}
 
     @State private var copiedAlertKeys: Set<String> = []
     @State private var showingSendSheet = false
     @State private var dropTargeted = false
+    @State private var showsMoreControls = false
+    @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
+    @AppStorage(DefaultsKey.homePlayerStyle.rawValue) private var savedPlayerStyle: String?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                topStatusBar
-                deviceHeroHeader
+            VStack(alignment: .leading, spacing: HomeArrangement.sectionSpacing) {
+                headerBar
 
-                if let err = env.tunnel.lastError ?? env.telemetry.lastError, !err.isEmpty {
+                if let err = env.tunnel.lastError ?? env.telemetry.lastError ?? env.phoneSound.problem, !err.isEmpty {
                     statusBanner(err)
                 }
 
-                if let call = env.telemetry.call, call.enabled, call.phase != .idle {
+                ForEach(HomeNotice.all(isConnected: env.tunnel.state == .active, cable: env.tunnel.cable,
+                                       alertsBlocked: env.notifications.accessIsOff,
+                                       allFilesAccess: env.notifications.permissions?.allFilesAccess)) { notice in
+                    HomeNoticeRow(notice: notice) { env.commands.showSettings(.permissions) }
+                }
+
+                if showsCalls, let call = env.telemetry.call, call.enabled, call.phase != .idle {
                     callCard(call)
                 }
 
-                GeometryReader { proxy in
-                    // Keep two-column layout on standard desktop widths (>= 860pt inside detail pane)
-                    Color.clear.frame(height: 0)
-                        .preference(key: HomeWidthKey.self, value: proxy.size.width)
+                // Only whether something plays changes the layout (Task 11): not every track.
+                Observing(env.telemetry.mediaPresence) { presence in
+                    dashboard(HomeArrangement(style: PlayerStyle(saved: savedPlayerStyle), width: containerWidth,
+                                              hasMedia: presence.hasMedia))
                 }
-                .frame(height: 0)
-
-                dashboardColumns
+            }
+            // Behind the content, not a row in it: a zero-height row would double the spacing.
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: HomeWidthKey.self, value: proxy.size.width)
+                }
             }
             .padding(.horizontal, 28)
-            .padding(.top, 20)
+            .padding(.top, HomeArrangement.topPadding)
             .padding(.bottom, PixelLayout.floatingNavClearance)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onPreferenceChange(HomeWidthKey.self) { width in
             if width > 0 { containerWidth = width }
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { viewportHeight = proxy.size.height }
+                    .onChange(of: proxy.size.height) { viewportHeight = $0 }
+            }
         }
         .onDrop(of: [.fileURL, .url, .plainText], isTargeted: $dropTargeted) { providers in
             env.handoff.handleDrop(providers)
@@ -66,6 +86,7 @@ struct HomeView: View {
         .sheet(isPresented: $showingSendSheet) {
             SendToPhoneSheet()
                 .environmentObject(env)
+                .modifier(SolidInGlass())
         }
         .onAppear {
             env.fileBrowser.loadStorageSummaryIfStale()
@@ -75,56 +96,106 @@ struct HomeView: View {
         }
     }
 
-    @State private var containerWidth: CGFloat = 960
+    @State private var containerWidth: CGFloat = 1064
+    @State private var viewportHeight: CGFloat = 712
 
-    private var dashboardColumns: some View {
-        Group {
-            if containerWidth >= 820 {
-                HStack(alignment: .top, spacing: 22) {
-                    leftColumn
-                        .frame(maxWidth: .infinity)
-                    rightColumn
-                        .frame(width: min(max(containerWidth * 0.40, 320), 420))
+    @ViewBuilder
+    private func dashboard(_ home: HomeArrangement) -> some View {
+        // A real stack, not a `Group`: a group hands the animation to each child, and then a player
+        // that appears or goes is not animated.
+        VStack(alignment: .leading, spacing: HomeArrangement.sectionSpacing) {
+            if let side = home.sideWidth {
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: HomeArrangement.sectionSpacing) {
+                        quickControlsSection(columns: home.tileColumns)
+                        VStack(spacing: HomeArrangement.tileSpacing) {
+                            handoffCard
+                            clipboardCard
+                            storageCard
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    VStack(alignment: .leading, spacing: HomeArrangement.sectionSpacing) {
+                        if home.player == .side {
+                            // As tall as the column beside it, if that fits above the pill.
+                            nowPlayingCard(isTall: true)
+                                .frame(maxHeight: HomeArrangement.tallPlayerHeight(viewport: viewportHeight))
+                        } else {
+                            nothingPlayingRow
+                            recentAlerts(home.alerts)
+                        }
+                    }
+                    .frame(width: side)
                 }
+                // Both columns get the height of the taller one.
+                .fixedSize(horizontal: false, vertical: true)
+                if home.alerts != .side { recentAlerts(home.alerts) }
             } else {
-                VStack(alignment: .leading, spacing: 22) {
-                    leftColumn
-                    rightColumn
+                if home.player == .top {
+                    nowPlayingCard(isTall: false)
+                        .frame(height: HomeArrangement.playerHeight(viewport: viewportHeight))
+                } else {
+                    nothingPlayingRow
+                }
+                quickControlsSection(columns: home.tileColumns)
+                recentAlerts(home.alerts)
+                if home.alerts == .stack {
+                    handoffCard
+                    clipboardCard
+                    storageCard
+                } else {
+                    HStack(spacing: HomeArrangement.tileSpacing) {
+                        handoffCard
+                        clipboardCard
+                        storageCard
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
+        // Not the whole arrangement: it follows the window's width, which is not to be animated.
+        .animation(PixelMotion.defaultSpatial, value: home.player)
     }
 
-    // MARK: - Top Bar & Device Hero
+    private func nowPlayingCard(isTall: Bool) -> some View {
+        NowPlayingCard(
+            model: env.telemetry.mediaModel, player: env.telemetry.player, art: env.nowPlayingArt,
+            sound: env.phoneSound, phoneName: phoneName, isTall: isTall,
+            sourceLabel: mediaSourceLabel(for:),
+            onPrevious: { env.telemetry.prev() },
+            onPlayPause: { env.telemetry.togglePlayPause() },
+            onNext: { env.telemetry.next() }
+        )
+    }
+
+    private var nothingPlayingRow: some View {
+        let connected = env.tunnel.state == .active
+        // Media is read through the phone's notification access.
+        let blocked = connected && env.notifications.accessIsOff
+        return NothingPlayingRow(
+            message: blocked ? "Notification access is off on the phone."
+                : connected ? "Play something on your phone and it appears here."
+                : "Connect your phone to control its music and videos.",
+            fix: blocked ? ("Open Settings", onOpenSettings) : nil,
+            sound: env.phoneSound, phoneName: phoneName
+        )
+    }
+
+    private var phoneName: String { env.phoneName ?? "Phone" }
+
+    // MARK: - Header
 
     @ViewBuilder
-    private var topStatusBar: some View {
+    private var headerBar: some View {
         let active = env.tunnel.state == .active
-        HStack(spacing: 12) {
-            Text("Conduit")
-                .font(PixelTypography.titleMedium)
-                .foregroundStyle(palette.onSurface)
+        HStack(alignment: .center, spacing: 12) {
+            deviceTitle
 
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(active ? palette.primaryContainer : palette.outline)
-                    .frame(width: 7, height: 7)
-                // Only this label follows the latency figure (Task 11).
-                Observing(env.tunnel.latency) { _ in
-                    let topLine = env.tunnel.routeBadge.map { "Connected · \($0)" } ?? stateLabel(env.tunnel.state)
-                    Text(topLine)
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                        .pixelNumericTransition(value: topLine)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(palette.surfaceContainerHigh, in: Capsule())
+            Spacer(minLength: 12)
 
-            Spacer()
-
-            if !active {
+            // Unknown yet whether a phone is paired: offer neither.
+            if !active, env.pairing.isMetadataLoaded {
                 PixelPillButton(
                     env.pairing.isPairing ? "Pairing…" : "Pair via QR",
                     icon: "qr_code_2",
@@ -148,21 +219,21 @@ struct HomeView: View {
                     env.tunnel.disconnect()
                 }
             }
+
+            SettingsGearButton(action: onOpenSettings)
         }
+        .frame(height: HomeArrangement.headerHeight)
     }
 
     @ViewBuilder
-    private var deviceHeroHeader: some View {
+    private var deviceTitle: some View {
         let active = env.tunnel.state == .active
-        VStack(alignment: .leading, spacing: 6) {
-            Text(env.tunnel.deviceModel ?? "No Device Connected")
-                .font(PixelTypography.displaySmall)
-                .foregroundStyle(palette.onSurface)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 2) {
+            HomePhoneTitle()
 
             HStack(spacing: 10) {
                 Circle()
-                    .fill(active ? palette.primaryContainer : palette.outline)
+                    .fill(active ? palette.primary : palette.outline)
                     .frame(width: 8, height: 8)
 
                 if let desc = env.tunnel.peerDescription, active {
@@ -221,26 +292,16 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Left Column: Quick Controls + Screenshot Handoff + Storage
+    // MARK: - Quick Controls
 
     @ViewBuilder
-    private var leftColumn: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            quickControlsSection
-            screenshotAndClipboardBar
-            storageCard
-        }
-    }
-
-    @ViewBuilder
-    private var quickControlsSection: some View {
+    private func quickControlsSection(columns: Int) -> some View {
         let mounted = env.mounts.mountedURL != nil
         let mirrorRunning = env.isMirroring
         let pcRunning = env.pcMode.isActive
         let camRunning = env.isCameraRunning
         let ringing = env.telemetry.isRinging
-        let activeCount = [mounted, env.clipboard.autoSyncEnabled, mirrorRunning, pcRunning, camRunning, ringing]
-            .filter { $0 }.count
+        let activeCount = [mounted, mirrorRunning, pcRunning, camRunning, ringing].filter { $0 }.count
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -252,9 +313,18 @@ struct HomeView: View {
                     .font(PixelTypography.numeric(12, weight: .medium))
                     .foregroundStyle(palette.onSurfaceVariant)
                     .pixelNumericTransition(value: activeCount)
+                Text("·")
+                    .foregroundStyle(palette.outline)
+                Button(showsMoreControls ? "Less" : "More") {
+                    withAnimation(PixelMotion.defaultSpatial) { showsMoreControls.toggle() }
+                }
+                .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(4)))
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.primary)
             }
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: HomeArrangement.tileSpacing), count: columns),
+                      spacing: HomeArrangement.tileSpacing) {
                 PixelQuickTile(
                     title: mounted ? "Mounted in Finder" : "Mount in Finder",
                     subtitle: mountSubtitle,
@@ -264,15 +334,6 @@ struct HomeView: View {
                     if mounted { env.mounts.unmount() } else { env.mounts.mount() }
                 }
                 .disabled(env.mounts.isBusy || (!mounted && env.tunnel.state != .active))
-
-                PixelQuickTile(
-                    title: "Auto-Sync Clipboard",
-                    subtitle: clipboardSubtitle,
-                    icon: "content_paste",
-                    isActive: env.clipboard.autoSyncEnabled
-                ) {
-                    env.clipboard.autoSyncEnabled.toggle()
-                }
 
                 PixelQuickTile(
                     title: "Mirror Screen",
@@ -324,360 +385,70 @@ struct HomeView: View {
                 }
                 .disabled(!env.handoff.canSend)
             }
+
+            if showsMoreControls { MoreQuickControls(columns: columns) }
         }
     }
 
-    @ViewBuilder
-    private var screenshotAndClipboardBar: some View {
-        PixelSegmentedGroup {
-            PixelGroupRow(position: .first) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(palette.surfaceContainerLow)
-                            .frame(width: 38, height: 38)
-                        PixelIcon("screenshot", size: 19, isFilled: env.screenshotHandoff.enabled)
-                            .foregroundStyle(env.screenshotHandoff.enabled ? palette.primary : palette.onSurfaceVariant)
-                    }
+    // MARK: - Screenshot Handoff, Clipboard and Storage
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Screenshot Handoff")
-                            .font(PixelTypography.labelLarge)
-                            .foregroundStyle(palette.onSurface)
-                        Text(env.screenshotHandoff.enabled
-                             ? (env.screenshotHandoff.autoCopyEnabled ? "Preview & auto-copy on capture" : "Floating preview on capture")
-                             : "Show phone screenshots immediately on Mac")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.onSurfaceVariant)
-                            .lineLimit(1)
-                    }
+    private var handoffCard: some View {
+        let on = env.screenshotHandoff.enabled
+        return HomeCard(icon: "screenshot", isHighlighted: on, title: "Screenshot Handoff",
+                        subtitle: on ? (env.screenshotHandoff.autoCopyEnabled ? "Preview and auto-copy" : "Floating preview")
+                            : "Show phone screenshots here") {
+            PixelSwitch(isOn: Binding(
+                get: { env.screenshotHandoff.enabled },
+                set: { env.screenshotHandoff.setEnabled($0) }
+            ))
+            .accessibilityLabel("Screenshot Handoff")
+        }
+    }
 
-                    Spacer(minLength: 8)
-
-                    PixelSwitch(isOn: Binding(
-                        get: { env.screenshotHandoff.enabled },
-                        set: { env.screenshotHandoff.setEnabled($0) }
-                    ))
+    private var clipboardCard: some View {
+        HomeCard(icon: "content_paste", isHighlighted: false, title: "Clipboard",
+                 subtitle: env.clipboard.statusLine.isEmpty ? "Copy across once" : env.clipboard.statusLine) {
+            HStack(spacing: 8) {
+                HomeIconButton(icon: "arrow_upward", label: "Push", help: "Push: send this Mac's clipboard to the phone") {
+                    env.clipboard.pushToPhone()
+                }
+                HomeIconButton(icon: "arrow_downward", label: "Pull", help: "Pull: copy the phone's clipboard to this Mac") {
+                    env.clipboard.pullFromPhone()
                 }
             }
-
-            PixelGroupRow(position: .last) {
-                HStack(spacing: 10) {
-                    PixelIcon("sync_alt", size: 18)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                    Text("Clipboard Transfer")
-                        .font(PixelTypography.labelMedium)
-                        .foregroundStyle(palette.onSurface)
-
-                    if !env.clipboard.statusLine.isEmpty {
-                        Text("· \(env.clipboard.statusLine)")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.onSurfaceVariant)
-                            .lineLimit(1)
-                    }
-
-                    Spacer()
-
-                    PixelPillButton("Push", icon: "arrow_upward", role: .surface, height: 32) {
-                        env.clipboard.pushToPhone()
-                    }
-                    .disabled(env.tunnel.state != .active)
-
-                    PixelPillButton("Pull", icon: "arrow_downward", role: .surface, height: 32) {
-                        env.clipboard.pullFromPhone()
-                    }
-                    .disabled(env.tunnel.state != .active)
-                }
+            .disabled(env.tunnel.state != .active)
+            HomeIconButton(icon: "history", label: "Recent Clips", help: "Recent Clips: what went over the clipboard in the last hour") {
+                env.commands.sheet = .recentClips
             }
         }
     }
 
     @ViewBuilder
     private var storageCard: some View {
-        PixelCard(radius: 24, padding: 20, surfaceColor: palette.surfaceContainerHigh) {
-            VStack(alignment: .leading, spacing: 16) {
-                if let s = env.fileBrowser.storage {
-                    let progress = FormatHelpers.storageProgress(used: s.usedBytes, total: s.totalBytes)
-
-                    HStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill(palette.surfaceContainerLow)
-                                .frame(width: 40, height: 40)
-                            PixelIcon("storage", size: 20, isFilled: true)
-                                .foregroundStyle(palette.primaryContainer)
-                        }
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(FormatHelpers.formatBytes(s.usedBytes)) of \(FormatHelpers.formatBytes(s.totalBytes)) used")
-                                .font(PixelTypography.numeric(15, weight: .semibold))
-                                .foregroundStyle(palette.onSurface)
-                                .pixelNumericTransition(value: s.usedBytes)
-                            Text("\(FormatHelpers.formatBytes(s.freeBytes)) free")
-                                .font(PixelTypography.numeric(12, weight: .medium))
-                                .foregroundStyle(palette.onSurfaceVariant)
-                                .pixelNumericTransition(value: s.freeBytes)
-                        }
-
-                        Spacer()
-
-                        if !s.allFilesAccess {
-                            Text("All Files Access off")
-                                .font(PixelTypography.labelSmall)
-                                .foregroundStyle(palette.onErrorContainer)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(palette.errorContainer, in: Capsule())
-                        }
-                    }
-
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(palette.surfaceContainerLow)
-                                .frame(height: 12)
-                            Capsule()
-                                .fill(progress > 0.9 ? palette.error : palette.primaryContainer)
-                                .frame(width: max(geo.size.width * progress, 12), height: 12)
-                        }
-                        .animation(PixelMotion.defaultSpatial, value: progress)
-                    }
-                    .frame(height: 12)
-                } else {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill(palette.surfaceContainerLow)
-                                .frame(width: 40, height: 40)
-                            PixelIcon("storage", size: 20)
-                                .foregroundStyle(palette.onSurfaceVariant)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Phone Storage")
-                                .font(PixelTypography.titleMedium)
-                                .foregroundStyle(palette.onSurface)
-                            Text(env.tunnel.state == .active ? "Loading storage summary…" : "Connect your phone to inspect storage")
-                                .font(PixelTypography.bodyMedium)
-                                .foregroundStyle(palette.onSurfaceVariant)
-                        }
+        let storage = env.fileBrowser.storage
+        let accessOff = storage?.allFilesAccess == false
+        HomeCard(
+            icon: "storage", isHighlighted: storage != nil, title: "Storage",
+            subtitle: storage.map { "\(FormatHelpers.formatBytes($0.freeBytes)) free of \(FormatHelpers.formatBytes($0.totalBytes))" }
+                ?? (env.tunnel.state == .active ? "Loading…" : "Connect your phone"),
+            warning: accessOff ? "All Files Access is off" : nil,
+            progress: storage.map { FormatHelpers.storageProgress(used: $0.usedBytes, total: $0.totalBytes) }
+        ) {
+            HStack(spacing: 8) {
+                if env.mounts.mountedURL != nil {
+                    HomeIconButton(icon: "open_in_new", label: "Open in Finder", help: "Open the mounted phone storage in Finder") {
+                        env.mounts.openInFinder()
                     }
                 }
-
-                HStack(spacing: 10) {
-                    if env.mounts.mountedURL != nil {
-                        PixelPillButton("Open in Finder", icon: "folder_open", role: .surface, height: 36) {
-                            env.mounts.openInFinder()
-                        }
-                    } else {
-                        PixelPillButton("Mount in Finder", icon: "folder_shared", role: .surface, height: 36) {
-                            env.mounts.mount()
-                        }
-                        .disabled(env.mounts.isBusy || env.tunnel.state != .active)
-                    }
-
-                    PixelPillButton("Browse Files", icon: "folder", role: .surface, height: 36) {
-                        onOpenFiles()
-                    }
-                }
+                HomeIconButton(icon: "folder", label: "Browse Files", help: "Browse the phone's files", action: onOpenFiles)
             }
         }
     }
 
-    // MARK: - Right Column: Media Player + Recent Alerts
+    // MARK: - Recent Alerts
 
     @ViewBuilder
-    private var rightColumn: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            mediaPlayerCard
-            recentAlertsCard
-        }
-    }
-
-    /// Observes only Now Playing (Task 11): a media push re-renders this card, not the dashboard.
-    private var mediaPlayerCard: some View {
-        Observing(env.telemetry.mediaModel) { model in
-            mediaPlayerCard(model.media)
-        }
-    }
-
-    @ViewBuilder
-    private func mediaPlayerCard(_ media: MediaInfo?) -> some View {
-        let artworkKey = Self.artworkKey(media)
-        let hasActiveMedia = media?.available == true && !(media?.title.isEmpty ?? true)
-        let artworkImage = media?.artworkJpeg.flatMap(NSImage.init(data:))
-
-        ZStack {
-            // Atmospheric blurred artwork scrim (live JPEG only) or calm Monet surface
-            palette.surfaceContainerHigh
-
-            if let artworkImage, hasActiveMedia {
-                Image(nsImage: artworkImage)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .blur(radius: 34)
-                    .id(artworkKey)
-                    .transition(.opacity)
-                    .opacity(palette.isDark ? 0.26 : 0.20)
-                    .overlay(
-                        LinearGradient(
-                            colors: [
-                                palette.surfaceContainerHigh.opacity(0.65),
-                                palette.surfaceContainerHigh.opacity(0.92),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-            } else {
-                Circle()
-                    .fill(palette.primaryContainer.opacity(0.08))
-                    .frame(width: 180, height: 180)
-                    .offset(x: 90, y: -70)
-                    .blur(radius: 28)
-                    .transition(.opacity)
-            }
-
-            VStack(alignment: .leading, spacing: 18) {
-                if let m = media, m.available, !m.title.isEmpty {
-                    HStack {
-                        HStack(spacing: 6) {
-                            PixelIcon("music_note", size: 15, isFilled: true)
-                                .foregroundStyle(palette.primaryContainer)
-                            Text(mediaSourceLabel(for: m.package))
-                                .font(PixelTypography.labelSmall)
-                                .foregroundStyle(palette.onSurface)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(palette.surfaceContainerLow.opacity(0.88), in: Capsule())
-
-                        Spacer()
-
-                        Text(m.isPlaying ? "Playing" : "Paused")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(m.isPlaying ? palette.primary : palette.onSurfaceVariant)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(palette.surfaceContainerLow.opacity(0.88), in: Capsule())
-                    }
-
-                    HStack(spacing: 14) {
-                        if let artworkImage {
-                            Image(nsImage: artworkImage)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .frame(width: 56, height: 56)
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(m.title)
-                                .font(PixelTypography.titleLarge)
-                                .foregroundStyle(palette.onSurface)
-                                .lineLimit(2)
-                            if !m.artist.isEmpty {
-                                Text(m.album.isEmpty ? m.artist : "\(m.artist) — \(m.album)")
-                                    .font(PixelTypography.bodyMedium)
-                                    .foregroundStyle(palette.onSurfaceVariant)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    PixelSquigglyProgress(isPlaying: m.isPlaying)
-
-                    HStack(spacing: 14) {
-                        Spacer()
-
-                        Button { env.telemetry.prev() } label: {
-                            Circle()
-                                .fill(palette.surfaceContainerLow)
-                                .frame(width: 42, height: 42)
-                                .overlay {
-                                    PixelIcon("skip_previous", size: 20, isFilled: true)
-                                        .foregroundStyle(palette.onSurface)
-                                }
-                        }
-                        .buttonStyle(PixelTactileButtonStyle())
-                        .disabled(!m.canPrev)
-                        .opacity(m.canPrev ? 1 : 0.4)
-
-                        Button { env.telemetry.togglePlayPause() } label: {
-                            // Circle (paused) <-> 16pt rounded square (playing). Circular corner
-                            // style keeps the 28pt radius an exact circle so the radius can animate.
-                            RoundedRectangle(cornerRadius: m.isPlaying ? 16 : 28, style: .circular)
-                                .fill(palette.primaryContainer)
-                                .frame(width: 56, height: 56)
-                                .overlay {
-                                    PixelIcon(m.isPlaying ? "pause" : "play_arrow", size: 28, isFilled: true)
-                                        .foregroundStyle(palette.onPrimaryContainer)
-                                        .id(m.isPlaying)
-                                        .transition(.scale(scale: 0.6).combined(with: .opacity))
-                                }
-                        }
-                        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94, haptic: true))
-                        .animation(PixelMotion.fastSpatial, value: m.isPlaying)
-
-                        Button { env.telemetry.next() } label: {
-                            Circle()
-                                .fill(palette.surfaceContainerLow)
-                                .frame(width: 42, height: 42)
-                                .overlay {
-                                    PixelIcon("skip_next", size: 20, isFilled: true)
-                                        .foregroundStyle(palette.onSurface)
-                                }
-                        }
-                        .buttonStyle(PixelTactileButtonStyle())
-                        .disabled(!m.canNext)
-                        .opacity(m.canNext ? 1 : 0.4)
-
-                        Spacer()
-                    }
-                } else {
-                    HStack {
-                        HStack(spacing: 6) {
-                            PixelIcon("music_note", size: 15, isFilled: false)
-                                .foregroundStyle(palette.onSurfaceVariant)
-                            Text("Now Playing")
-                                .font(PixelTypography.labelSmall)
-                                .foregroundStyle(palette.onSurfaceVariant)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(palette.surfaceContainerLow, in: Capsule())
-                        Spacer()
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Nothing playing")
-                            .font(PixelTypography.titleLarge)
-                            .foregroundStyle(palette.onSurface)
-                        Text(env.tunnel.state == .active
-                             ? "Start media playback on your phone to control it here."
-                             : "Connect your phone to see live media controls.")
-                            .font(PixelTypography.bodyMedium)
-                            .foregroundStyle(palette.onSurfaceVariant)
-                    }
-                    .padding(.vertical, 12)
-
-                    PixelSquigglyProgress(isPlaying: false)
-                }
-            }
-            .padding(22)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .animation(PixelMotion.slowEffects, value: artworkKey)
-    }
-
-    /// Changes when the track or its artwork changes, so the blurred scrim cross-fades.
-    private static func artworkKey(_ media: MediaInfo?) -> String {
-        guard let m = media, m.available else { return "" }
-        return "\(m.title)|\(m.artist)|\(m.artworkJpeg?.count ?? 0)"
-    }
-
-    @ViewBuilder
-    private var recentAlertsCard: some View {
+    private func recentAlerts(_ place: HomeArrangement.Alerts) -> some View {
         let items = Array(sortedAlerts.prefix(3))
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -727,13 +498,29 @@ struct HomeView: View {
                     }
                 }
             } else {
-                PixelSegmentedGroup {
-                    ForEach(Array(items.enumerated()), id: \.element.key) { idx, item in
-                        let pos = PixelSegmentPosition.position(index: idx, count: items.count)
-                        PixelGroupRow(position: pos) {
-                            recentAlertRow(item)
+                Group {
+                    if place == .row {
+                        // Side by side, each as tall as the tallest.
+                        HStack(alignment: .top, spacing: HomeArrangement.tileSpacing) {
+                            ForEach(items, id: \.key) { item in
+                                recentAlertRow(item)
+                                    .padding(16)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                    .pixelSurface(palette.surfaceContainerHigh,
+                                                  in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                                    .transition(PixelAlertTransition.card)
+                            }
                         }
-                        .transition(PixelAlertTransition.card)
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        PixelSegmentedGroup {
+                            ForEach(Array(items.enumerated()), id: \.element.key) { idx, item in
+                                PixelGroupRow(position: .position(index: idx, count: items.count)) {
+                                    recentAlertRow(item)
+                                }
+                                .transition(PixelAlertTransition.card)
+                            }
+                        }
                     }
                 }
                 .animation(PixelMotion.defaultSpatial, value: items.map(\.key))
@@ -758,7 +545,7 @@ struct HomeView: View {
                     .frame(width: 36, height: 36)
                 PixelIcon(item.redacted ? "lock" : (item.otp != nil ? "sms" : "notifications_active"),
                           size: 18, isFilled: true)
-                    .foregroundStyle(item.otp != nil ? palette.primaryContainer : palette.onSurfaceVariant)
+                    .foregroundStyle(item.otp != nil ? palette.accent : palette.onSurfaceVariant)
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -886,11 +673,19 @@ struct HomeView: View {
                 PixelPillButton("Open Settings", icon: "open_in_new", role: .surface, height: 32) {
                     NSWorkspace.shared.open(url)
                 }
+            } else if message == env.tunnel.lastError, let title = HomeStep(env).button {
+                PixelPillButton(title, role: .surface, height: 32) {
+                    if HomeStep(env) == .pairAgain, let phone = env.pairing.pairedPeerId {
+                        env.phones.pairAgain(phone)
+                    } else {
+                        env.tunnel.probeNow()
+                    }
+                }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous), tone: .error)
     }
 
     // MARK: - Helpers
@@ -944,6 +739,10 @@ struct HomeView: View {
         case .active:
             return "Connected"
         case .disconnected:
+            if env.pairing.isWaitingForKeychain {
+                return "macOS is asking for your password: choose Always Allow, so Conduit can read its pairing"
+            }
+            if !env.pairing.isMetadataLoaded { return "Reading this Mac's pairing…" }
             if env.pairing.isPaired, let name = env.pairing.pairedDeviceName {
                 return "Paired with \(name) · Connect over encrypted Wi-Fi or USB"
             }
@@ -953,22 +752,17 @@ struct HomeView: View {
         }
     }
 
-    private var clipboardSubtitle: String {
-        if !env.clipboard.statusLine.isEmpty { return env.clipboard.statusLine }
-        return env.clipboard.autoSyncEnabled ? "Duplex sync active" : "Paused"
-    }
-
     private var cameraSubtitle: String {
         if !env.camera.statusLine.isEmpty { return env.camera.statusLine }
         return env.camera.isRunning ? "Webcam active" : "Webcam mode"
     }
 
     private func mediaSourceLabel(for package: String) -> String {
-        if package.isEmpty { return "Now Playing" }
-        if let app = env.appCatalog.apps.first(where: { $0.package == package }) {
-            return app.label
+        // The phone's app list arrives some seconds after the connection.
+        guard let app = env.appCatalog.apps.first(where: { $0.package == package }), !app.label.isEmpty else {
+            return "Now Playing"
         }
-        return package
+        return app.label
     }
 
     private func stateLabel(_ s: ConnState) -> String {
@@ -996,5 +790,116 @@ private struct HomeWidthKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         let next = nextValue()
         if next > 0 { value = next }
+    }
+}
+
+/// One of the three cards under the dashboard: icon, title, one line, and a control.
+private struct HomeCard<Control: View>: View {
+    @Environment(\.pixelPalette) private var palette
+    let icon: String
+    let isHighlighted: Bool
+    let title: String
+    let subtitle: String
+    var warning: String?
+    var progress: Double?
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 12) {
+            PixelIcon(icon, size: 20, isFilled: isHighlighted)
+                .foregroundStyle(isHighlighted ? palette.primary : palette.onSurfaceVariant)
+                .frame(width: 40, height: 40)
+                .background(palette.surfaceContainerLow, in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(PixelTypography.labelLarge)
+                    .foregroundStyle(palette.onSurface)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                // Two lines: these say what to do next ("Open Conduit on the phone, then Pull").
+                Text(subtitle)
+                    .font(PixelTypography.labelSmall)
+                    .foregroundStyle(palette.onSurfaceVariant)
+                    .lineLimit(2)
+                    .help(subtitle)
+                if let warning {
+                    Text(warning)
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.error)
+                        .lineLimit(2)
+                }
+                if let progress { bar(progress) }
+            }
+            Spacer(minLength: 4)
+            control.fixedSize()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 76, maxHeight: .infinity, alignment: .leading)
+        .pixelSurface(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func bar(_ progress: Double) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(palette.surfaceContainerLow)
+                Capsule()
+                    .fill(progress > 0.9 ? palette.error : palette.accent)
+                    .frame(width: max(geo.size.width * progress, 6))
+            }
+            .animation(PixelMotion.defaultSpatial, value: progress)
+        }
+        .frame(height: 6)
+        .padding(.top, 2)
+        .accessibilityLabel("\(Int((progress * 100).rounded())) percent used")
+    }
+}
+
+/// A small round icon button on a card: a word would leave no room for the card's own text.
+private struct HomeIconButton: View {
+    @Environment(\.pixelPalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+    let icon: String
+    let label: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            PixelIcon(icon, size: 18)
+                .foregroundStyle(palette.onSurface)
+                .frame(width: 34, height: 34)
+                .background(hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerLow, in: Circle())
+        }
+        .buttonStyle(PixelTactileButtonStyle(focusShape: .capsule))
+        .opacity(isEnabled ? 1 : 0.4)
+        .onHover { hovering = $0 }
+        .animation(PixelMotion.fastEffects, value: hovering)
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Opens the Settings window, for anyone who does not use ⌘,.
+private struct SettingsGearButton: View {
+    @Environment(\.pixelPalette) private var palette
+    /// The tooltip shows the current shortcut.
+    @ObservedObject private var shortcuts = ShortcutStore.shared
+    @State private var hovering = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            PixelIcon("settings", size: 19, isFilled: hovering)
+                .foregroundStyle(palette.onSurface)
+                .frame(width: 36, height: 36)
+                .pixelSurface(hovering ? palette.surfaceContainerHighest : palette.surfaceContainerHigh, in: Circle(), isControl: true)
+        }
+        .buttonStyle(PixelTactileButtonStyle(focusShape: .capsule))
+        .onHover { hovering = $0 }
+        .animation(PixelMotion.fastEffects, value: hovering)
+        .help(shortcuts.combo(for: .openSettings).map { "Settings (\($0.displayString))" } ?? "Settings")
+        .accessibilityLabel("Settings")
     }
 }

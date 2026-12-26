@@ -4,21 +4,30 @@
 //! `pub fn build(ctx: &Ctx) -> gtk::Widget` and reach the core, state, settings, toasts and the adb
 //! handle only through `Ctx`.
 
+pub mod activity;
 pub mod alerts;
 pub mod apps;
+pub mod commands;
 pub mod files;
 pub mod home;
 pub mod mac;
 pub mod mirror;
+pub mod now_playing;
+pub mod page_keys;
 pub mod pairing;
 pub mod pcmode;
 pub(crate) mod phonefs;
 pub mod phones;
+pub mod recent_clips;
+pub mod screenshot_card;
+pub mod send_sheet;
 pub mod settings;
+pub mod settings_window;
+pub mod transfers;
 pub mod widgets;
 pub mod window;
 
-pub use crate::design::widgets::shell::{BarAction as PageAction, Immersion};
+pub use crate::design::widgets::shell::Immersion;
 
 use crate::client::ClientHub;
 use crate::design::widgets::header::PhonePill;
@@ -34,8 +43,9 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// The pages (Ctrl+1..9, Ctrl+0). Camera, PC Mode, Photos and Clipboard are pages of their own in the
-/// new look; in the old one they open where the same thing is ([`Section::in_old_look`]).
+/// The pages. Those in the pill are [`Section::ALL`] (Ctrl+1..6), in the Mac app's order; Settings is
+/// a window. Camera, PC Mode, Photos and Clipboard are pages of their own in the second look
+/// (`design::mac`), and open where the same thing is here ([`Section::in_old_look`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Home,
@@ -49,11 +59,13 @@ pub enum Section {
     PcMode,
     Photos,
     Clipboard,
+    /// What moved between the phone and this computer in this session.
+    Activity,
 }
 
 impl Section {
-    /// Every page. The first six are [`Section::ALL`], so their numbers never change.
-    pub const EVERY: [Section; 10] = [
+    /// Every page, for numbers and ids.
+    pub const EVERY: [Section; 11] = [
         Section::Home,
         Section::Files,
         Section::Apps,
@@ -64,11 +76,17 @@ impl Section {
         Section::PcMode,
         Section::Photos,
         Section::Clipboard,
+        Section::Activity,
     ];
 
-    /// The pages of the old look.
+    /// The pages of the second look.
+    pub fn second_look() -> impl Iterator<Item = Section> {
+        Self::EVERY.into_iter().filter(|s| *s != Section::Activity)
+    }
+
+    /// The pages in the pill.
     pub const ALL: [Section; 6] =
-        [Section::Home, Section::Files, Section::Apps, Section::Alerts, Section::Mirror, Section::Settings];
+        [Section::Home, Section::Files, Section::Apps, Section::Alerts, Section::Mirror, Section::Activity];
 
     pub fn index(self) -> usize {
         Self::EVERY.iter().position(|s| *s == self).unwrap_or(0)
@@ -90,6 +108,7 @@ impl Section {
             Section::PcMode => "pcmode",
             Section::Photos => "photos",
             Section::Clipboard => "clipboard",
+            Section::Activity => "activity",
         }
     }
 
@@ -108,6 +127,7 @@ impl Section {
             Section::PcMode => "PC Mode",
             Section::Photos => "Photos",
             Section::Clipboard => "Clipboard",
+            Section::Activity => "Activity",
         }
     }
 
@@ -123,6 +143,7 @@ impl Section {
             Section::PcMode => "video-display-symbolic",
             Section::Photos => "image-x-generic-symbolic",
             Section::Clipboard => "edit-paste-symbolic",
+            Section::Activity => "document-open-recent-symbolic",
         }
     }
 
@@ -133,10 +154,11 @@ impl Section {
 
     /// The key that opens it with Ctrl.
     pub fn digit(self) -> usize {
-        (self.index() + 1) % 10
+        let place = Self::ALL.iter().position(|s| *s == self).filter(|_| !crate::design::mac::enabled());
+        place.map_or((self.index() + 1) % 10, |i| i + 1)
     }
 
-    /// Where the old look has the same thing.
+    /// Where this look has the same thing.
     pub fn in_old_look(self) -> Section {
         match self {
             Section::Camera | Section::PcMode => Section::Mirror,
@@ -199,23 +221,6 @@ struct Shell {
     surfaces: RefCell<HashMap<SurfaceCommand, SurfaceHandler>>,
 }
 
-/// What each page puts in the window header (see [`Ctx::set_page_actions`]).
-#[derive(Default)]
-pub struct Footer {
-    actions: RefCell<HashMap<&'static str, Vec<PageAction>>>,
-    notes: RefCell<HashMap<&'static str, String>>,
-    listeners: Listeners<Section>,
-}
-
-impl Footer {
-    fn changed(&self, s: Section) {
-        let fs: Vec<Rc<dyn Fn(Section)>> = self.listeners.borrow().clone();
-        for f in fs {
-            f(s);
-        }
-    }
-}
-
 /// Shared handles for every section. Cheap to clone (all `Rc`).
 #[derive(Clone)]
 pub struct Ctx {
@@ -228,7 +233,6 @@ pub struct Ctx {
     pub adb: Rc<RefCell<Option<conduit_adb::Adb>>>,
     window: Rc<RefCell<glib::WeakRef<adw::ApplicationWindow>>>,
     navigator: Rc<RefCell<Option<Navigator>>>,
-    footer: Rc<Footer>,
     shell: Rc<Shell>,
     save_gen: Arc<AtomicU64>,
 }
@@ -250,7 +254,6 @@ impl Ctx {
             adb: Rc::new(RefCell::new(None)),
             window: Rc::new(RefCell::new(glib::WeakRef::new())),
             navigator: Rc::new(RefCell::new(None)),
-            footer: Rc::new(Footer::default()),
             shell: Rc::new(Shell::default()),
             save_gen: Arc::new(AtomicU64::new(0)),
         }
@@ -282,6 +285,11 @@ impl Ctx {
         self.window.borrow().upgrade()
     }
 
+    /// The window a dialog belongs over: Settings while that is in front, else the main one.
+    pub fn front_window(&self) -> Option<gtk::Window> {
+        self.app.active_window().filter(|w| w.is_visible()).or_else(|| self.window().map(Cast::upcast))
+    }
+
     pub(crate) fn set_window(&self, w: &adw::ApplicationWindow) {
         self.window.borrow().set(Some(w));
     }
@@ -290,11 +298,17 @@ impl Ctx {
         *self.navigator.borrow_mut() = Some(Rc::new(f));
     }
 
-    /// Shows `section` in the main window.
+    /// Shows `section` in the main window, which comes to the front: Settings and the tray are
+    /// outside it, and it may be closed. (Settings opens its own window.)
     pub fn navigate(&self, section: Section) {
         let nav = self.navigator.borrow().clone();
         if let Some(f) = nav {
             f(section);
+        }
+        if section != Section::Settings {
+            if let Some(w) = self.window() {
+                w.present();
+            }
         }
     }
 
@@ -445,46 +459,6 @@ impl Ctx {
         pill.is_some_and(|p| p.open_popover())
     }
 
-    /// The quick actions `section` shows in the dock while it is on screen,
-    /// replacing the shell's defaults for that page. Call again whenever their state changes
-    /// (an identical list is not rebuilt, so calling from a state listener is cheap). An empty
-    /// list shows no page actions; [`Ctx::clear_page_actions`] restores the defaults.
-    pub fn set_page_actions(&self, section: Section, actions: Vec<PageAction>) {
-        self.footer.actions.borrow_mut().insert(section.id(), actions);
-        self.footer.changed(section);
-    }
-
-    /// Back to the shell's default quick actions for `section` (none: the dock pill hides).
-    #[allow(dead_code)] // API for pages
-    pub fn clear_page_actions(&self, section: Section) {
-        self.footer.actions.borrow_mut().remove(section.id());
-        self.footer.changed(section);
-    }
-
-    /// A short note on `section`'s quick actions while it is shown ("128 items",
-    /// "Uploading 2 files"; their tooltip). Never phone content (notification text, codes, clipboard).
-    pub fn set_page_note(&self, section: Section, note: Option<&str>) {
-        match note.map(str::trim).filter(|n| !n.is_empty()) {
-            Some(n) => self.footer.notes.borrow_mut().insert(section.id(), n.to_owned()),
-            None => self.footer.notes.borrow_mut().remove(section.id()),
-        };
-        self.footer.changed(section);
-    }
-
-    /// The actions a page set, if any (`None`: use the shell's defaults).
-    pub(crate) fn page_actions(&self, section: Section) -> Option<Vec<PageAction>> {
-        self.footer.actions.borrow().get(section.id()).cloned()
-    }
-
-    pub(crate) fn page_note(&self, section: Section) -> Option<String> {
-        self.footer.notes.borrow().get(section.id()).cloned()
-    }
-
-    /// Runs `f(section)` when a page changes its actions or note.
-    pub(crate) fn connect_footer_changed(&self, f: impl Fn(Section) + 'static) {
-        self.footer.listeners.borrow_mut().push(Rc::new(f));
-    }
-
     /// A short in-window message (never phone content).
     pub fn toast(&self, text: &str) {
         self.toasts.info(text);
@@ -538,13 +512,14 @@ mod tests {
             assert_eq!(s.index(), i);
             assert_eq!(Section::from_index(i as i32), Some(*s));
             assert_eq!(Section::from_id(s.id()), Some(*s));
-            assert!(Section::ALL.contains(&s.in_old_look()));
+            assert!(Section::ALL.contains(&s.in_old_look()) || *s == Section::Settings);
         }
-        // The first six keep their numbers and shortcuts.
-        assert_eq!(Section::EVERY[..6], Section::ALL);
-        assert_eq!((Section::Home.digit(), Section::Settings.digit(), Section::Clipboard.digit()), (1, 6, 0));
+        // The pill's order is the Mac app's, and so are the keys.
+        assert_eq!(Section::ALL.map(Section::title), ["Home", "Files", "Apps", "Alerts", "Mirror & Camera", "Activity"]);
+        assert_eq!(Section::ALL.map(Section::digit), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(Section::second_look().count(), 10);
         assert_eq!(Section::from_index(-1), None);
-        assert_eq!(Section::from_index(10), None);
+        assert_eq!(Section::from_index(11), None);
     }
 
     #[test]

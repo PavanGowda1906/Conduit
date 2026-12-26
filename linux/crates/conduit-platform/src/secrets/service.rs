@@ -31,8 +31,33 @@ const PROMPT_IFACE: &str = "org.freedesktop.Secret.Prompt";
 /// How long an unlock prompt may stay open before it is dismissed.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The keyring's own window is open and waits for its password.
+static ASKING: AtomicBool = AtomicBool::new(false);
+
+pub fn is_asking() -> bool {
+    ASKING.load(Ordering::Relaxed)
+}
+
+struct Asking;
+
+impl Asking {
+    fn start() -> Self {
+        ASKING.store(true, Ordering::Relaxed);
+        Asking
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        ASKING.store(false, Ordering::Relaxed);
+    }
+}
+
 /// How long a service that has yet to be started may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// It did not start in that time. Every store asks anew, and waiting each time held up the connection to the phone;
+/// from now on only a service that is there is asked.
+static DID_NOT_START: AtomicBool = AtomicBool::new(false);
 /// Quiet time that ends a burst of signals.
 const SETTLE: Duration = Duration::from_millis(300);
 
@@ -85,6 +110,12 @@ fn is_root(path: &OwnedObjectPath) -> bool {
     path.as_str() == "/"
 }
 
+/// A service is there, or can be started as far as is known.
+pub(crate) async fn is_available(conn: &Connection) -> bool {
+    dbus::name_has_owner(conn, BUS_NAME).await
+        || (!DID_NOT_START.load(Ordering::Relaxed) && dbus::name_available(conn, BUS_NAME).await)
+}
+
 pub(crate) struct SecretServiceClient {
     conn: Connection,
     session: OwnedObjectPath,
@@ -97,14 +128,21 @@ impl SecretServiceClient {
     /// Connects to the session bus and opens a `plain` session. Fails when no Secret Service is
     /// running or activatable.
     pub(crate) async fn connect(conn: Connection) -> Result<Self, SecretError> {
-        if !dbus::name_available(&conn, BUS_NAME).await {
+        Self::connect_within(START_TIMEOUT, conn).await
+    }
+
+    pub(super) async fn connect_within(limit: Duration, conn: Connection) -> Result<Self, SecretError> {
+        if !is_available(&conn).await {
             return Err(SecretError::Unavailable);
         }
         let service = dbus::proxy(&conn, BUS_NAME, SERVICE_PATH, SERVICE_IFACE).await?;
         let (_output, session): (OwnedValue, OwnedObjectPath) =
-            tokio::time::timeout(START_TIMEOUT, service.call("OpenSession", &("plain", Value::from(""))))
+            tokio::time::timeout(limit, service.call("OpenSession", &("plain", Value::from(""))))
                 .await
-                .map_err(|_| SecretError::Unavailable)??;
+                .map_err(|_| {
+                    DID_NOT_START.store(true, Ordering::Relaxed);
+                    SecretError::Unavailable
+                })??;
         Ok(SecretServiceClient { conn, session, quiet: AtomicBool::new(false) })
     }
 
@@ -150,8 +188,10 @@ impl SecretServiceClient {
         }
         let mut completed = proxy.receive_signal("Completed").await?;
         // Empty window id: the service picks its own placement.
+        let asking = Asking::start();
         proxy.call_method("Prompt", &"").await?;
         let answer = tokio::time::timeout(PROMPT_TIMEOUT, completed.next()).await;
+        drop(asking);
         let result = match answer {
             Ok(Some(msg)) => {
                 let (dismissed, _result): (bool, OwnedValue) = msg.body().deserialize()?;

@@ -108,6 +108,7 @@ public struct ScrcpyScreenOptions: Equatable, Sendable {
             o.bitRate = 4_000_000
             o.codec = .h264
         case .wifi:
+            // A heavier picture costs the sound its gain: 16 Mbit/s at full size lost four times as much.
             o.maxSize = 1600
             o.maxFPS = 60
             o.bitRate = 6_000_000
@@ -237,6 +238,8 @@ public struct ScrcpyCameraOptions: Equatable, Sendable {
     public var aspectRatio: ScrcpyCameraAspectRatio?
     /// Longest side cap (`--max-size`); keeps high-MP phone cameras within hardware encoder limits.
     public var maxSize: Int?
+    /// Bits per second; nil: scrcpy's default, or the Wi-Fi cap.
+    public var bitRate: Int?
     /// Initial zoom (1.0 = no zoom); `nil` leaves the camera default.
     public var zoom: Double?
     /// Back lens only; ignored for the front camera.
@@ -254,13 +257,14 @@ public struct ScrcpyCameraOptions: Equatable, Sendable {
     /// recording; a recording without it is video only.
     public var recordAudio: Bool
 
-    public init(facing: ScrcpyCameraFacing = .back, aspectRatio: ScrcpyCameraAspectRatio? = nil, maxSize: Int? = nil,
+    public init(facing: ScrcpyCameraFacing = .back, aspectRatio: ScrcpyCameraAspectRatio? = nil, maxSize: Int? = nil, bitRate: Int? = nil,
                 zoom: Double? = nil, torch: Bool = false, captureOrientation: String = "0",
                 renderDriver: ScrcpyRenderDriver = .metal, audioEnabled: Bool = false,
                 recordPath: String? = nil, recordFormat: ScrcpyRecordFormat? = nil, recordAudio: Bool = false) {
         self.facing = facing
         self.aspectRatio = aspectRatio
         self.maxSize = maxSize
+        self.bitRate = bitRate
         self.zoom = zoom
         self.torch = torch
         self.captureOrientation = captureOrientation
@@ -301,6 +305,8 @@ public struct ScrcpyAppWindowOptions: Equatable, Sendable {
     /// `--mouse-bind`, e.g. `++++:bhsn` forwards every click and keeps the shortcuts on Shift.
     public var mouseBind: String?
     public var imePolicy: ScrcpyDisplayImePolicy?
+    /// Plays the phone's whole sound, not this app's alone: Android forwards all of it or nothing.
+    public var audioEnabled = true
 
     public init(package: String, width: Int? = nil, height: Int? = nil, dpi: Int? = nil,
                 renderDriver: ScrcpyRenderDriver = .metal, keyboard: ScrcpyKeyboardMode? = nil,
@@ -322,6 +328,14 @@ public struct ScrcpyAppWindowOptions: Equatable, Sendable {
     /// every button (right-click is BUTTON_SECONDARY; Shift+click keeps Back / Home).
     public static func conduitDefault(package: String) -> ScrcpyAppWindowOptions {
         ScrcpyAppWindowOptions(package: package, keyboard: .uhid, mouse: .sdk, mouseBind: "++++:bhsn", imePolicy: .local)
+    }
+
+    /// The same App Window on a display of its own size; scrcpy takes the density from the phone's.
+    public static func landscape(package: String, width: Int, height: Int) -> ScrcpyAppWindowOptions {
+        var options = conduitDefault(package: package)
+        options.width = width
+        options.height = height
+        return options
     }
 }
 
@@ -395,6 +409,8 @@ public enum ScrcpyMode: Equatable, Sendable {
     case desktop(ScrcpyDesktopOptions)
     case camera(ScrcpyCameraOptions)
     case appWindow(ScrcpyAppWindowOptions)
+    /// The phone's sound alone, uncompressed, without a window.
+    case sound
 }
 
 /// `--keyboard`: `uhid` simulates a real HID keyboard (full key repeat, shortcuts, IME-free
@@ -426,36 +442,58 @@ public struct ScrcpyWifiTuning: Equatable, Sendable {
 
     /// Defaults for the encrypted Wi-Fi bridge.
     public static let bridge = ScrcpyWifiTuning(keyboard: .uhid, videoBufferMs: ScrcpyRouteTuning.bridgeMinVideoBufferMs,
-                                                audioBufferMs: 80, maxBitRate: ScrcpyRouteTuning.bridgeMaxBitRate)
+                                                audioBufferMs: ScrcpyRouteTuning.bridgeAudioBufferMs, maxBitRate: ScrcpyRouteTuning.bridgeMaxBitRate)
 }
 
 /// How a session's picture is tuned for the route it runs on (HANDOFF A3 / 10.3).
 ///
 /// - USB: nothing changes; the flags stay byte-identical.
 /// - Encrypted Wi-Fi bridge, every stream (Mirror, PC Mode, Camera, App Windows): at most
-///   8 Mbit/s and at least a 50 ms video buffer, plus the HID keyboard.
-/// - Mirror only: at most 1600 px on the long side (untouched Balanced also takes the gentler Wi-Fi
-///   preset). PC Mode keeps its virtual display geometry and Camera (Recording) its resolution.
+///   8 Mbit/s (Mirror: 16) and at least a 50 ms video buffer, plus the HID keyboard.
+/// - Mirror: untouched Balanced takes the gentler Wi-Fi preset; a picture the user chose keeps its size.
+/// - The same bridge over network cables on both ends: the buffers stay, Balanced and PC Mode run as on
+///   USB. At most 16 Mbit/s there too: while the phone switches apps, 24 costs the sound three times the
+///   gaps 6 to 16 do (V2437, 100 Mbit adapter, 2026-12-26), and those come from the phone.
 public enum ScrcpyRouteTuning {
     public enum Route: Equatable, Sendable {
         case usb
         case bridge
+        case cable
     }
 
     /// Bit rate cap on the encrypted Wi-Fi bridge.
     public static let bridgeMaxBitRate = 8_000_000
+    /// The Mirror's own cap, for a picture the user chose (Sharp).
+    public static let mirrorBridgeMaxBitRate = 16_000_000
     /// Smallest `--video-buffer` on the bridge.
     public static let bridgeMinVideoBufferMs = 50
-    /// Longest side of a Mirror picture on the bridge.
-    public static let mirrorBridgeMaxSize = 1600
+    /// `--audio-buffer` on the bridge. While the phone starts or switches apps its sound arrives late in
+    /// bursts, and 80 ms ran dry. 200 ms leaves a little less silence, but trails the picture more.
+    public static let bridgeAudioBufferMs = 150
 
-    public static func route(forSerial serial: String?, isBridgeSerial: (String) -> Bool) -> Route {
+    /// - Parameter wired: this Mac and the phone both reach the router over a cable.
+    public static func route(forSerial serial: String?, isBridgeSerial: (String) -> Bool, wired: Bool = false) -> Route {
         guard let serial, isBridgeSerial(serial) else { return .usb }
-        return .bridge
+        return wired ? .cable : .bridge
+    }
+
+    /// The bit rate a Mirror with these options really gets, in bit/s.
+    public static func mirrorBitRate(_ options: ScrcpyScreenOptions, route: Route) -> Int? {
+        guard case .screen(let o) = apply(ScrcpyConfig(mode: .screen(options)), route: route).mode else { return nil }
+        return o.bitRate
+    }
+
+    /// Said below the slider when the Mirror gets less than it shows.
+    public static func bitRateNote(_ options: ScrcpyScreenOptions, route: Route) -> String? {
+        guard let chosen = options.bitRate, let real = mirrorBitRate(options, route: route), real < chosen else { return nil }
+        let mbps = "\(real / 1_000_000) Mbps"
+        return options.isUntouchedBalanced
+            ? "Runs at \(mbps) over Wi-Fi, with a smaller picture. Pick another value to use exactly that"
+            : "Runs at \(mbps) without USB: more makes the phone's sound stutter"
     }
 
     public static func apply(_ config: ScrcpyConfig, route: Route) -> ScrcpyConfig {
-        guard route == .bridge else { return config }
+        guard route != .usb else { return config }
         var c = config
         var tuning = c.wifiTuning ?? .bridge
         tuning.videoBufferMs = max(tuning.videoBufferMs ?? 0, bridgeMinVideoBufferMs)
@@ -463,16 +501,20 @@ public enum ScrcpyRouteTuning {
         c.wifiTuning = tuning
         switch c.mode {
         case .screen(var o):
-            if o.isUntouchedBalanced { o = o.applying(.wifi) }
-            o.bitRate = capped(o.bitRate)
-            o.maxSize = min(o.maxSize ?? mirrorBridgeMaxSize, mirrorBridgeMaxSize)
+            if route == .bridge, o.isUntouchedBalanced { o = o.applying(.wifi) }
+            o.bitRate = min(o.bitRate ?? mirrorBridgeMaxBitRate, mirrorBridgeMaxBitRate)
             c.mode = .screen(o)
         case .desktop(var o):
             // Bit rate only: the virtual display's size and density are PC Mode's layout.
-            o.bitRate = capped(o.bitRate)
+            o.bitRate = route == .cable ? min(o.bitRate ?? mirrorBridgeMaxBitRate, mirrorBridgeMaxBitRate) : capped(o.bitRate)
             c.mode = .desktop(o)
+        case .camera(var o) where o.bitRate != nil:
+            o.bitRate = capped(o.bitRate)
+            c.mode = .camera(o)
         case .camera, .appWindow:
             // Capped through `tuning.maxBitRate`; their resolution is left alone.
+            break
+        case .sound:
             break
         }
         return c
@@ -491,6 +533,28 @@ public struct ScrcpyConfig: Equatable, Sendable {
     public var windowTitle: String?
     /// Set for Wi-Fi bridge sessions; `nil` on USB keeps today's exact flags.
     public var wifiTuning: ScrcpyWifiTuning?
+    /// Android's own H.264 encoder, for a phone whose video chip does not work; `nil`: the phone's choice.
+    public var videoEncoder: String?
+    /// For a phone without an Opus encoder: the sound goes uncompressed, or as AAC into a recording.
+    public var avoidsOpus = false
+    /// Game Mode and controllers (`ScrcpyInput.wanted`).
+    public var input = ScrcpyInput()
+    /// Where the Mirror's window opens; `nil`: scrcpy's choice.
+    public var place: ScrcpyWindowPlace?
+    /// How far the Mirror's view is turned, clockwise.
+    public var quarterTurns = 0
+    /// scrcpy counts the pictures it shows and says so every second.
+    public var reportsFrames = false
+
+    /// What an encoder on the processor is asked for at most. Measured on a Galaxy J6 (2026-12-25) while
+    /// the picture moves: 1280 px at 30 gives 16-20 fps, 1024 px at 60 gives 28-30. A desktop or an app
+    /// window has small text, so there the size counts more.
+    public var softwareLimits: (size: Int, fps: Int) {
+        switch mode {
+        case .screen, .camera, .sound: return (1024, 60)
+        case .desktop, .appWindow: return (1280, 30)
+        }
+    }
 
     public init(mode: ScrcpyMode, serial: String? = nil, windowTitle: String? = nil,
                 wifiTuning: ScrcpyWifiTuning? = nil) {
@@ -505,13 +569,55 @@ public struct ScrcpyConfig: Equatable, Sendable {
         switch mode {
         case .screen(let o): return o.recordPath
         case .camera(let o): return o.recordPath
-        case .desktop, .appWindow: return nil
+        case .desktop, .appWindow, .sound: return nil
         }
     }
 
-    /// Bridge tuning (`ScrcpyRouteTuning`, HANDOFF A3): the jitter buffer and HID keyboard, at most
-    /// 8 Mbit/s on every stream, and a Mirror picture of at most 1600 px (untouched Balanced takes
-    /// the gentler Wi-Fi preset). PC Mode geometry and Camera resolution are never changed.
+    /// Plays the phone's own sound on the Mac, which silences the phone meanwhile. The microphone
+    /// of a camera session is something else.
+    public var forwardsPhoneSound: Bool {
+        switch mode {
+        case .screen(let o): return o.audioEnabled
+        case .desktop(let o): return o.audioEnabled
+        case .appWindow(let o): return o.audioEnabled
+        case .sound: return true
+        case .camera: return false
+        }
+    }
+
+    /// The picture is the display as it is, so a place in one is the same place in the other. Conduit's mouse
+    /// helper on the phone depends on it. A locked picture stays as it is when the display turns.
+    public var picturesTheWholeDisplay: Bool {
+        switch mode {
+        case .screen(let o): return o.rotationLock == .unlocked
+        case .desktop, .appWindow: return true
+        case .camera, .sound: return false
+        }
+    }
+
+    /// For a window beside the sound's own stream: two are heard twice.
+    /// A recording keeps its sound.
+    public func withoutPhoneSound() -> ScrcpyConfig {
+        guard recordPath == nil else { return self }
+        var c = self
+        switch c.mode {
+        case .screen(var o):
+            o.audioEnabled = false
+            c.mode = .screen(o)
+        case .desktop(var o):
+            o.audioEnabled = false
+            c.mode = .desktop(o)
+        case .appWindow(var o):
+            o.audioEnabled = false
+            c.mode = .appWindow(o)
+        case .camera, .sound:
+            break
+        }
+        return c
+    }
+
+    /// Bridge tuning (`ScrcpyRouteTuning`, HANDOFF A3): the jitter buffer, the HID keyboard and the
+    /// bit rate caps. Resolutions and PC Mode geometry are never changed.
     public func tunedForBridge() -> ScrcpyConfig {
         ScrcpyRouteTuning.apply(self, route: .bridge)
     }

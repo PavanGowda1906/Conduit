@@ -1,8 +1,5 @@
 package com.conduit.companion
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
@@ -63,13 +60,6 @@ object RevivalPolicy {
         !running && !userDisabled && paired
 
     /**
-     * After a phone restart or an app update: only Wireless Mode needs it. Over USB the computer
-     * starts the service itself.
-     */
-    fun shouldStartOnBoot(userDisabled: Boolean, paired: Boolean, wireless: Boolean): Boolean =
-        !userDisabled && paired && wireless
-
-    /**
      * Android refused to make the service a foreground service from the background. It may still
      * serve as a plain started service while the system keeps this process up for the bound
      * notification listener; without that it would be stopped within a minute, so it ends now.
@@ -98,19 +88,6 @@ object SessionSocket {
             ParcelFileDescriptor.fromSocket(socket).use {
                 Os.setsockoptInt(it.fileDescriptor, OsConstants.IPPROTO_TCP, TCP_NOTSENT_LOWAT, UNSENT_LIMIT_BYTES)
             }
-        }
-    }
-}
-
-/**
- * Brings Conduit back after a phone restart or an app update, so a paired computer finds the phone
- * on Wi-Fi without the app being opened. Android allows a `connectedDevice` foreground service to
- * start from both broadcasts. Does nothing when the user turned Conduit off.
- */
-class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent?) {
-        when (intent?.action) {
-            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> CompanionService.startAfterBoot(context)
         }
     }
 }

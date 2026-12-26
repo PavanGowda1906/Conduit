@@ -38,7 +38,8 @@ impl Outcome {
         let why = self.error.as_deref().map(|e| format!(": {e}")).unwrap_or_default();
         let mut s = match (self.done, self.failed) {
             (0, 0) => "Nothing to copy".to_owned(),
-            (n, 0) => format!("{} {verb}", files(n)),
+            // Copied, but not all there was.
+            (n, 0) => format!("{} {verb}{}", files(n), self.error.as_deref().map(|e| format!(". {e}")).unwrap_or_default()),
             (0, _) => format!("{} not {verb}{why}", files(total)),
             (n, _) => format!("{} of {} {verb}{why}", group_digits(n), files(total)),
         };
@@ -104,12 +105,28 @@ pub(crate) async fn sources(paths: Vec<PathBuf>) -> Vec<Source> {
     out
 }
 
-/// The folders to make (parents first) and the files to send for one local folder.
-pub(crate) async fn walk_local(root: &Path, remote: &str) -> (Vec<String>, Vec<(PathBuf, String)>) {
+pub(crate) const UNREAD: &str = "A folder in it can't be read on this computer";
+pub(crate) const LINKS_LEFT: &str = "Links in it are not copied";
+
+/// One local folder with everything in it.
+#[derive(Debug, Default)]
+pub(crate) struct Tree {
+    /// Folders to make, parents first.
+    pub(crate) dirs: Vec<String>,
+    pub(crate) files: Vec<(PathBuf, String)>,
+    /// What is missing from it, when something is.
+    pub(crate) gap: Option<String>,
+}
+
+pub(crate) async fn walk_local(root: &Path, remote: &str) -> Tree {
     let (mut dirs, mut files) = (vec![remote.to_owned()], Vec::new());
+    let mut gap = None;
     let mut todo = vec![(root.to_path_buf(), remote.to_owned())];
     while let Some((local, remote)) = todo.pop() {
-        let Ok(mut rd) = tokio::fs::read_dir(&local).await else { continue };
+        let Ok(mut rd) = tokio::fs::read_dir(&local).await else {
+            gap = Some(UNREAD.to_owned());
+            continue;
+        };
         while let Ok(Some(e)) = rd.next_entry().await {
             let Ok(t) = e.file_type().await else { continue };
             let to = policy::join_path(&remote, &e.file_name().to_string_lossy());
@@ -118,13 +135,15 @@ pub(crate) async fn walk_local(root: &Path, remote: &str) -> (Vec<String>, Vec<(
                 todo.push((e.path(), to));
             } else if t.is_file() {
                 files.push((e.path(), to));
+            } else {
+                gap.get_or_insert_with(|| LINKS_LEFT.to_owned());
             }
             if files.len() + dirs.len() >= MAX_ENTRIES {
-                return (dirs, files);
+                return Tree { dirs, files, gap: Some(format!("Only the first {} items fit in one go", group_digits(MAX_ENTRIES))) };
             }
         }
     }
-    (dirs, files)
+    Tree { dirs, files, gap }
 }
 
 pub(crate) async fn run_upload(
@@ -137,19 +156,23 @@ pub(crate) async fn run_upload(
 ) -> Outcome {
     let mut out = Outcome::default();
     let (mut dirs, mut files) = (Vec::new(), Vec::new());
+    // Two things of one name in the same batch: neither was asked about, and both are wanted.
+    let mut ours = HashSet::new();
     for s in sources {
-        let clash = taken.contains(&s.name.to_lowercase());
-        if clash && on == OnConflict::Skip {
+        let twin = ours.contains(&s.name.to_lowercase());
+        if !twin && on == OnConflict::Skip && taken.contains(&s.name.to_lowercase()) {
             out.skipped += 1;
             continue;
         }
-        let name = if on == OnConflict::KeepBoth { free_name(&s.name, &taken) } else { s.name };
+        let name = if twin || on == OnConflict::KeepBoth { free_name(&s.name, &taken) } else { s.name };
         taken.insert(name.to_lowercase());
+        ours.insert(name.to_lowercase());
         let remote = policy::join_path(&dir, &name);
         if s.is_dir {
-            let (d, f) = walk_local(&s.local, &remote).await;
-            dirs.extend(d);
-            files.extend(f);
+            let tree = walk_local(&s.local, &remote).await;
+            dirs.extend(tree.dirs);
+            files.extend(tree.files);
+            out.error = out.error.or(tree.gap);
         } else {
             files.push((s.local, remote));
         }
@@ -264,7 +287,10 @@ pub(crate) async fn run_download(
             };
             let n = page.entries.len();
             for e in page.entries {
-                let Some(r) = reserve(&set, &local, &e.name) else { continue };
+                let Some(r) = reserve(&set, &local, &e.name) else {
+                    out.fail(&no_folder());
+                    continue;
+                };
                 let list = if e.is_dir { &mut todo } else { &mut files };
                 list.push((e.path, r.path.clone()));
                 held.push(r);
@@ -307,7 +333,7 @@ pub(crate) struct Job {
     pub(crate) title: String,
     pub(crate) up: bool,
     pub(crate) progress: Arc<Mutex<Progress>>,
-    pub(crate) abort: tokio::task::AbortHandle,
+    pub(crate) abort: crate::features::transfers::copies::Stop,
 }
 
 pub(crate) mod lazy {

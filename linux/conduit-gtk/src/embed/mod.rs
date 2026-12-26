@@ -43,6 +43,7 @@
 #![allow(dead_code)]
 
 pub mod adapt;
+mod double_click;
 pub mod game;
 mod gamepad;
 pub(crate) mod host;
@@ -56,9 +57,11 @@ mod surface;
 pub mod touchpad;
 
 #[cfg(test)]
-mod compositor;
+pub(crate) mod compositor;
 #[cfg(test)]
 mod game_tests;
+#[cfg(test)]
+pub(crate) use game_tests::in_child;
 #[cfg(test)]
 pub(crate) use session::flows as testing;
 
@@ -69,7 +72,7 @@ pub use game::{FrontApp, Game};
 #[allow(unused_imports)] // API
 pub use input::{ButtonAction, Input, InputOptions, KeyboardMode};
 #[allow(unused_imports)] // API
-pub use session::{sentence, Cause, Ended, Quality, Session, State, Stats};
+pub use session::{sentence, Cause, Ended, PanelNews, Quality, Session, State, Stats};
 #[allow(unused_imports)] // API
 pub use surface::{Fit, Placement, Surface, SurfaceOptions};
 
@@ -155,6 +158,21 @@ pub struct DemoClip {
     pub codec: VideoCodec,
     pub width: u32,
     pub height: u32,
+}
+
+/// What the running sessions do with the phone's sound.
+/// Android's own encoder, when the video chip of the phone in use is known not to work. For scrcpy's own windows,
+/// which share what the picture in the app learned.
+pub fn software_encoder(ctx: &Ctx) -> Option<String> {
+    host::Host::software_encoder(&host::AppHost(ctx.clone()))
+}
+
+pub fn set_software_encoder(ctx: &Ctx, name: Option<&str>) {
+    host::Host::set_software_encoder(&host::AppHost(ctx.clone()), name);
+}
+
+pub fn sound_uses() -> Vec<crate::features::phone_sound::SoundUse> {
+    sessions().iter().map(|s| s.sound_use()).collect()
 }
 
 /// (an embedded session runs, one runs over the Wi-Fi bridge): keeps the bridge armed and its route held.

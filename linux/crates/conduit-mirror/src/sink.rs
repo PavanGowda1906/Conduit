@@ -29,6 +29,8 @@ pub trait MirrorSink: Send + Sync + 'static {
 
     /// The virtual display exists. Only for [`crate::VideoSource::NewDisplay`].
     fn display(&self, _info: VirtualDisplayInfo) {}
+    /// The server switched the phone's own panel, because it was asked to or by itself.
+    fn panel(&self, _on: bool) {}
     /// The phone's clipboard changed (or was asked for). Never log it.
     fn clipboard(&self, _text: Zeroizing<String>) {}
     /// The phone applied the clipboard sent with this sequence number.

@@ -8,7 +8,8 @@ import Foundation
 /// (`ro.serialno`). The journal is replayed when PC Mode stops, after an unexpected exit, at quit,
 /// and on the next launch after a crash. Settings that already have the needed value are never
 /// written and never journaled. Quick Settings' Screen Off is journaled the same way
-/// (`displayPoweredOff`), so the phone's display always comes back on.
+/// (`displayPoweredOff`), so the phone's display always comes back on, and so is adaptive
+/// brightness, which a brightness set from here turns off.
 actor FreeformSettingsGuard {
     enum GuardError: Error, LocalizedError {
         case unexpectedValue
@@ -78,10 +79,18 @@ actor FreeformSettingsGuard {
                 displayOff = true
             }
         }
-        guard !journal.originals.isEmpty else {
-            return .make(phoneReached: true, displayStillOff: displayOff, settingsLeft: 0)
-        }
         var left = journal.originals.count
+        if journal.adaptiveBrightnessOff {
+            do {
+                _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.adaptiveBrightnessOn, timeout: 4)
+                Self.updateJournals { FreeformSettingsPlan.clearingAdaptiveBrightnessOff(phoneSerialNo: serialNo, in: $0) }
+            } catch {
+                left += 1
+            }
+        }
+        guard !journal.originals.isEmpty else {
+            return .make(phoneReached: true, displayStillOff: displayOff, settingsLeft: left)
+        }
         do {
             for (setting, original) in journal.originals {
                 guard try await write(setting, original, serial: serial) else {
@@ -93,7 +102,21 @@ actor FreeformSettingsGuard {
             return .make(phoneReached: true, displayStillOff: displayOff, settingsLeft: left)
         }
         Self.updateJournals { FreeformSettingsPlan.removingOriginals(phoneSerialNo: serialNo, in: $0) }
-        return .make(phoneReached: true, displayStillOff: displayOff, settingsLeft: 0)
+        return .make(phoneReached: true, displayStillOff: displayOff, settingsLeft: left)
+    }
+
+    // MARK: Adaptive brightness
+
+    /// Call it before the first brightness set by hand: adaptive brightness is journaled when it is on.
+    func noteAdaptiveBrightness(serial: String) async throws {
+        let mode = try await PhoneShell.run(serial: serial, PhoneShellCommand.adaptiveBrightnessGet, timeout: 3)
+        guard mode.trimmingCharacters(in: .whitespacesAndNewlines) == "1" else { return }
+        try await markAdaptiveBrightnessOff(serial: serial)
+    }
+
+    func markAdaptiveBrightnessOff(serial: String) async throws {
+        let serialNo = try await phoneSerialNo(serial: serial)
+        Self.updateJournals { FreeformSettingsPlan.markingAdaptiveBrightnessOff(phoneSerialNo: serialNo, in: $0) }
     }
 
     // MARK: Screen Off
@@ -114,9 +137,11 @@ actor FreeformSettingsGuard {
     /// `cmd display power-reset 0`; phones before Android 16 only know `power-on 0` (G9).
     func powerOnDisplay(serial: String) async throws {
         do {
-            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerReset)
-        } catch PhoneShellError.failed {
-            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.displayPowerOnLegacy)
+            try await PhoneScreenPower.run(serial: serial, PhoneShellCommand.displayPowerReset,
+                                           timeout: PhoneShellCommand.displayPowerTimeout)
+        } catch let error as PhoneShellError where error.isUnknownCommand {
+            try await PhoneScreenPower.run(serial: serial, PhoneShellCommand.displayPowerOnLegacy,
+                                           timeout: PhoneShellCommand.displayPowerTimeout)
         }
     }
 
@@ -130,13 +155,20 @@ actor FreeformSettingsGuard {
         let serialNo = id.output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let journal = loadJournals().first(where: { $0.phoneSerialNo == serialNo }) else { return }
         if journal.displayPoweredOff {
-            let accepted = { (command: [String]) -> Bool in
-                guard let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 1) else { return false }
-                return r.succeeded && !isRefusal(r.output)
+            let send = { (command: [String]) -> (ok: Bool, unknown: Bool) in
+                guard let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 8) else { return (false, false) }
+                let refusal = PhoneShellOutput.refusal(in: r.output)
+                return (r.succeeded && refusal == nil, refusal?.hasPrefix("Unknown command") == true)
             }
-            if accepted(PhoneShellCommand.displayPowerReset) || accepted(PhoneShellCommand.displayPowerOnLegacy) {
+            let reset = send(PhoneShellCommand.displayPowerReset)
+            if reset.ok || (reset.unknown && send(PhoneShellCommand.displayPowerOnLegacy).ok) {
                 updateJournals { FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
             }
+        }
+        if journal.adaptiveBrightnessOff,
+           let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + PhoneShellCommand.adaptiveBrightnessOn, timeout: 2),
+           r.succeeded, PhoneShellOutput.refusal(in: r.output) == nil {
+            updateJournals { FreeformSettingsPlan.clearingAdaptiveBrightnessOff(phoneSerialNo: serialNo, in: $0) }
         }
         guard !journal.originals.isEmpty else { return }
         let readBack = { (setting: PhoneShellCommand.GlobalSetting) -> SettingValue? in
@@ -157,11 +189,6 @@ actor FreeformSettingsGuard {
     }
 
     // MARK: Helpers
-
-    /// The same refusal lines `PhoneShell.exec` rejects (`PhoneShellOutput`).
-    nonisolated private static func isRefusal(_ output: String) -> Bool {
-        PhoneShellOutput.refusal(in: output) != nil
-    }
 
     /// The ways to store `value`, tried in order until a read-back matches: `settings put`, then the
     /// settings content provider for phones that ignore shell `put` (OriginOS 7).

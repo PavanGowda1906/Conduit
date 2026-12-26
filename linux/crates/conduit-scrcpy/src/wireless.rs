@@ -2,8 +2,9 @@
 //! Helpers/WirelessScrcpyHelpers.swift) and the adb half of arming / disarming (from
 //! WirelessScrcpyController.swift).
 //!
-//! Shizuku coexistence (CLAUDE.md rule 3): adbd is only ever armed on a random port in
-//! 49152-65535, never 5555; an existing dynamic-range port is reused so adbd is not restarted.
+//! Shizuku coexistence (CLAUDE.md rule 3): adbd listens on one TCP port, so both share 5555. Arming
+//! reuses it when adbd already listens there (no restart) and otherwise moves adbd to it; disarming
+//! leaves it open and only stops the phone's forwarding.
 //! The phone-side bridge calls (`adb_bridge_arm` etc. on `ConduitClient`) are the app's job; it
 //! calls them between these steps exactly as the macOS controller does:
 //!
@@ -13,7 +14,8 @@
 //!    device, checks the port took.
 //! 4. app: start the local bridge proxy; [`connect_bridge`] runs `adb connect 127.0.0.1:<local>`
 //!    and verifies `ro.serialno`, disconnecting on mismatch.
-//! 5. Disarm: [`restore_usb_mode`] (`adb usb`), [`disconnect_bridge`], then the phone call.
+//! 5. Disarm: [`release_port`] (`adb usb` only for a port an older build armed),
+//!    [`disconnect_bridge`], then the phone call.
 //!
 //! Cable-free arming (Android 11+): when the phone's own Wireless debugging entry is in `adb devices`
 //! ([`wifi_adb_candidate`]: same LAN address as the authenticated tunnel, or an mDNS name carrying the
@@ -21,8 +23,6 @@
 //! [`apply_arm_over_wifi`], which cannot wait for the device because `adb tcpip` drops that link). The
 //! bridge's own `ro.serialno` check in step 4 then proves the port took.
 
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
@@ -32,31 +32,22 @@ use crate::error::PhoneError;
 use crate::phone;
 use crate::shell;
 
-/// `adb tcpip` is armed only in the IANA dynamic range, never on 5555.
-pub const ARMED_PORT_RANGE: RangeInclusive<u16> = 49152..=65535;
-/// The port Shizuku and wireless debugging use; never touched.
-pub const SHIZUKU_PORT: u16 = 5555;
+pub mod auto;
 
+/// adbd's usual TCP port, shared with Shizuku. The only one Conduit arms.
+pub const SHARED_PORT: u16 = 5555;
+/// The range older builds armed in; still recognised, so such a port is found and closed.
+pub const OLD_PORT_RANGE: RangeInclusive<u16> = 49152..=65535;
+
+/// What the phone may report as armed: never adb's server port or the emulator ports.
 pub fn is_valid_armed_port(port: u16) -> bool {
-    ARMED_PORT_RANGE.contains(&port) && port != SHIZUKU_PORT
+    port == SHARED_PORT || OLD_PORT_RANGE.contains(&port)
 }
 
-/// Maps any 64-bit value onto the armed range.
-pub fn armed_port_from(random: u64) -> u16 {
-    let span = u64::from(*ARMED_PORT_RANGE.end() - *ARMED_PORT_RANGE.start()) + 1;
-    *ARMED_PORT_RANGE.start() + (random % span) as u16
-}
-
-/// A random armed port from the std hasher's per-process random keys (no extra dependency).
-pub fn random_armed_port() -> u16 {
-    let mut h = RandomState::new().build_hasher();
-    h.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0),
-    );
-    armed_port_from(h.finish())
+/// Only an older build's port is Conduit's alone. Shizuku needs the shared one, and any other
+/// belongs to whoever opened it.
+pub fn disarm_closes_port(port: u16) -> bool {
+    OLD_PORT_RANGE.contains(&port)
 }
 
 /// The adb serial of the bridge proxy: always loopback, never the phone's LAN address.
@@ -132,9 +123,10 @@ pub fn did_restart_in_usb_mode(output: &str) -> bool {
 /// What to do about the adbd TCP port when arming.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmPlan {
-    /// adbd already listens on a dynamic-range port: reuse it and skip the adbd restart.
+    /// adbd already listens on the shared port: reuse it and skip the adbd restart, which would
+    /// also end a Shizuku start in progress.
     Reuse(u16),
-    /// Nothing armed, or a well-known port such as 5555: re-arm on a fresh random port.
+    /// Nothing armed, or another port: move adbd to the shared one.
     Rearm(u16),
 }
 
@@ -146,10 +138,11 @@ impl ArmPlan {
     }
 }
 
-pub fn arm_plan(current_tcp_port: Option<u16>, fresh_port: u16) -> ArmPlan {
-    match current_tcp_port {
-        Some(p) if is_valid_armed_port(p) => ArmPlan::Reuse(p),
-        _ => ArmPlan::Rearm(fresh_port),
+pub fn arm_plan(current_tcp_port: Option<u16>) -> ArmPlan {
+    if current_tcp_port == Some(SHARED_PORT) {
+        ArmPlan::Reuse(SHARED_PORT)
+    } else {
+        ArmPlan::Rearm(SHARED_PORT)
     }
 }
 
@@ -230,7 +223,7 @@ pub async fn apply_arm_over_wifi(adb: &Adb, wifi: &Serial, plan: ArmPlan) -> Res
         ArmPlan::Reuse(p) => return Ok(p),
         ArmPlan::Rearm(p) => p,
     };
-    if !is_valid_armed_port(port) || !wifi.is_wifi_adb() {
+    if port != SHARED_PORT || !wifi.is_wifi_adb() {
         return Err(PhoneError::Failed(format!(
             "Refusing to arm adb on port {port}."
         )));
@@ -272,7 +265,7 @@ pub async fn prepare_arm(adb: &Adb, usb: &Serial) -> Result<ArmPreparation, Phon
         .and_then(|o| parse_tcp_port(&o));
     Ok(ArmPreparation {
         serial_no,
-        plan: arm_plan(current, random_armed_port()),
+        plan: arm_plan(current),
     })
 }
 
@@ -283,8 +276,8 @@ pub async fn apply_arm(adb: &Adb, usb: &Serial, plan: ArmPlan) -> Result<u16, Ph
         ArmPlan::Reuse(p) => return Ok(p),
         ArmPlan::Rearm(p) => p,
     };
-    // Defence in depth: the plan only ever holds dynamic-range ports.
-    if !is_valid_armed_port(port) {
+    // Defence in depth: the plan only ever holds the shared port.
+    if port != SHARED_PORT {
         return Err(PhoneError::Failed(format!(
             "Refusing to arm adb on port {port}."
         )));
@@ -333,8 +326,33 @@ pub async fn wait_for_usb_device(adb: &Adb, usb: &Serial) -> Result<(), PhoneErr
     ))
 }
 
+/// What disarming left behind on the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortAfterDisarm {
+    /// adbd keeps listening on a port that is not Conduit's alone.
+    Shared,
+    /// adbd listens on no TCP port.
+    Closed,
+    /// Unknown, or an older build's port that didn't close.
+    StillOpen,
+}
+
+/// The adb half of disarming: closes adbd's TCP port only when an older build of Conduit opened it.
+/// The phone is asked which port that is; without an answer nothing is changed.
+pub async fn release_port(adb: &Adb, target: &Serial) -> PortAfterDisarm {
+    let Ok(answer) = phone::exec(adb, target, &shell::tcp_port()).await else {
+        return PortAfterDisarm::StillOpen;
+    };
+    match parse_tcp_port(&answer) {
+        None => PortAfterDisarm::Closed,
+        Some(p) if !disarm_closes_port(p) => PortAfterDisarm::Shared,
+        Some(_) if restore_usb_mode(adb, target).await => PortAfterDisarm::Closed,
+        Some(_) => PortAfterDisarm::StillOpen,
+    }
+}
+
 /// `adb -s <target> usb`: closes adbd's TCP port. `true` when adbd confirmed the restart.
-pub async fn restore_usb_mode(adb: &Adb, target: &Serial) -> bool {
+async fn restore_usb_mode(adb: &Adb, target: &Serial) -> bool {
     match adb
         .run(Some(target), &["usb"], Duration::from_secs(10))
         .await
@@ -349,6 +367,47 @@ pub async fn restore_usb_mode(adb: &Adb, target: &Serial) -> bool {
         }
         Err(_) => false,
     }
+}
+
+/// Asks adbd to listen on the shared port again after every restart of the phone, or not to. Best
+/// effort: some phones refuse the property, so the answer is what the phone says afterwards.
+pub async fn keep_port(adb: &Adb, target: &Serial, keep: bool) -> bool {
+    let _ = phone::exec(adb, target, &shell::set_kept_tcp_port(keep)).await;
+    if !keep {
+        return false;
+    }
+    let answer = phone::exec(adb, target, &shell::kept_tcp_port()).await;
+    answer.ok().and_then(|o| parse_tcp_port(&o)) == Some(SHARED_PORT)
+}
+
+/// Connects adb to the phone's Wireless debugging at `<ipv4>:<port>`, for arming only. The caller
+/// checks `ro.serialno` and disconnects again ([`disconnect_wireless_debugging`]).
+pub async fn connect_wireless_debugging(adb: &Adb, target: &Serial) -> Result<(), PhoneError> {
+    let out = adb.wireless_debugging(target, true).await?;
+    if let ConnectResult::Failed(why) = parse_connect(&String::from_utf8_lossy(&out.stdout)) {
+        return Err(PhoneError::Failed(format!(
+            "Couldn't reach the phone's Wireless debugging: {why}"
+        )));
+    }
+    for _ in 0..15 {
+        let state = adb
+            .run(Some(target), &["get-state"], Duration::from_secs(3))
+            .await
+            .ok()
+            .and_then(|o| parse_state(&String::from_utf8_lossy(&o.stdout)));
+        if state.as_deref() == Some("device") {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    Err(PhoneError::Failed(
+        "The phone doesn't know this computer for Wireless debugging yet. Plug it in once and allow it."
+            .into(),
+    ))
+}
+
+pub async fn disconnect_wireless_debugging(adb: &Adb, target: &Serial) {
+    let _ = adb.wireless_debugging(target, false).await;
 }
 
 /// `adb connect 127.0.0.1:<local_port>` through the bridge proxy, then checks that the phone
@@ -407,20 +466,138 @@ mod tests {
     fn ports() {
         assert!(is_valid_armed_port(49152));
         assert!(is_valid_armed_port(65535));
-        assert!(!is_valid_armed_port(5555));
-        assert!(!is_valid_armed_port(49151));
-        for r in [0u64, 1, 16383, 16384, u64::MAX, 123_456_789] {
-            assert!(is_valid_armed_port(armed_port_from(r)));
+        assert!(is_valid_armed_port(5555));
+        for bad in [0, 5037, 5554, 5556, 27777, 49151] {
+            assert!(!is_valid_armed_port(bad), "{bad}");
         }
-        assert_eq!(armed_port_from(0), 49152);
-        assert_eq!(armed_port_from(16383), 65535);
-        for _ in 0..100 {
-            assert!(is_valid_armed_port(random_armed_port()));
+    }
+
+    #[test]
+    fn arming_always_ends_on_the_shared_port() {
+        assert_eq!(arm_plan(Some(5555)), ArmPlan::Reuse(5555), "Shizuku's adbd is not restarted");
+        assert_eq!(arm_plan(None), ArmPlan::Rearm(5555));
+        // An older build's random port, or somebody's own: back to the one everybody shares.
+        assert_eq!(arm_plan(Some(51234)), ArmPlan::Rearm(5555));
+        assert_eq!(arm_plan(Some(5556)), ArmPlan::Rearm(5555));
+    }
+
+    #[test]
+    fn disarming_closes_only_a_port_of_our_own() {
+        assert!(!disarm_closes_port(5555));
+        assert!(!disarm_closes_port(5556));
+        assert!(disarm_closes_port(49152));
+        assert!(disarm_closes_port(51234));
+    }
+
+    /// A fake adb: answers `getprop service.adb.tcp.port` from a file, `tcpip` changes it, `usb`
+    /// clears it, and every command line is recorded.
+    struct FakePhone(std::path::PathBuf);
+
+    impl FakePhone {
+        fn new(name: &str, port: &str) -> FakePhone {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(format!("conduit-arm-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("port"), port).unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+D='{}'
+printf '%s\n' "$*" >> "$D/log"
+case "$1" in connect) echo "connected to $2"; exit 0;; esac
+case "$3 $4" in
+  "get-state "*) echo device;;
+  "shell setprop"*) [ -e "$D/keeps" ] && printf '%s' "${{4##* }}" > "$D/kept";;
+  "tcpip "*) printf '%s' "$4" > "$D/port"; echo "restarting in TCP mode port: $4";;
+  "usb "*) : > "$D/port"; echo "restarting in USB mode";;
+  "shell getprop"*)
+    [ -e "$D/unreadable" ] && {{ echo "error: closed" >&2; exit 1; }}
+    case "$*" in *persist.adb.tcp.port*) cat "$D/kept" 2>/dev/null; echo;; *service.adb.tcp.port*) cat "$D/port"; echo;; *ro.serialno*) echo 10AD0B1C2D;; esac;;
+esac
+"#,
+                dir.display()
+            );
+            std::fs::write(dir.join("adb"), script).unwrap();
+            std::fs::set_permissions(dir.join("adb"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            FakePhone(dir)
         }
-        assert_eq!(arm_plan(Some(5555), 50000), ArmPlan::Rearm(50000));
-        assert_eq!(arm_plan(None, 50000), ArmPlan::Rearm(50000));
-        assert_eq!(arm_plan(Some(51234), 50000), ArmPlan::Reuse(51234));
-        assert_eq!(ArmPlan::Reuse(51234).port(), 51234);
+
+        fn adb(&self) -> Adb {
+            Adb::new(conduit_adb::AdbPath::from_path(self.0.join("adb")).unwrap())
+        }
+
+        fn port(&self) -> String {
+            std::fs::read_to_string(self.0.join("port")).unwrap()
+        }
+
+        fn ran(&self, word: &str) -> usize {
+            let log = std::fs::read_to_string(self.0.join("log")).unwrap_or_default();
+            log.lines().filter(|l| l.split(' ').nth(2) == Some(word)).count()
+        }
+    }
+
+    impl Drop for FakePhone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_runs_shizuku_is_armed_and_disarmed_without_touching_adbd() {
+        let phone = FakePhone::new("shizuku", "5555");
+        let (adb, usb) = (phone.adb(), Serial::parse("10AD0B1C2D").unwrap());
+        let prep = prepare_arm(&adb, &usb).await.unwrap();
+        assert_eq!(prep.serial_no, "10AD0B1C2D");
+        assert_eq!(apply_arm(&adb, &usb, prep.plan).await.unwrap(), 5555);
+        assert_eq!(release_port(&adb, &usb).await, PortAfterDisarm::Shared);
+        assert_eq!(phone.port(), "5555");
+        assert_eq!((phone.ran("tcpip"), phone.ran("usb")), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn an_unarmed_phone_gets_the_shared_port() {
+        let phone = FakePhone::new("fresh", "");
+        let (adb, usb) = (phone.adb(), Serial::parse("10AD0B1C2D").unwrap());
+        let prep = prepare_arm(&adb, &usb).await.unwrap();
+        assert_eq!(apply_arm(&adb, &usb, prep.plan).await.unwrap(), 5555);
+        assert_eq!((phone.port().as_str(), phone.ran("tcpip")), ("5555", 1));
+    }
+
+    #[tokio::test]
+    async fn an_older_builds_port_is_closed_and_an_unreadable_one_is_left_alone() {
+        let phone = FakePhone::new("older", "51234");
+        let (adb, usb) = (phone.adb(), Serial::parse("10AD0B1C2D").unwrap());
+        assert_eq!(release_port(&adb, &usb).await, PortAfterDisarm::Closed);
+        assert_eq!(phone.ran("usb"), 1);
+        // Nothing listens any more: nothing to restart.
+        assert_eq!(release_port(&adb, &usb).await, PortAfterDisarm::Closed);
+        assert_eq!(phone.ran("usb"), 1);
+        std::fs::write(phone.0.join("unreadable"), "").unwrap();
+        assert_eq!(release_port(&adb, &usb).await, PortAfterDisarm::StillOpen);
+        assert_eq!(phone.ran("usb"), 1, "it may be Shizuku's");
+    }
+
+    #[tokio::test]
+    async fn the_port_is_kept_only_when_the_phone_says_so() {
+        let phone = FakePhone::new("kept", "5555");
+        let (adb, usb) = (phone.adb(), Serial::parse("10AD0B1C2D").unwrap());
+        assert!(!keep_port(&adb, &usb, true).await, "the phone refused the property");
+        std::fs::write(phone.0.join("keeps"), "").unwrap();
+        assert!(keep_port(&adb, &usb, true).await);
+        assert!(!keep_port(&adb, &usb, false).await);
+        assert_eq!(std::fs::read_to_string(phone.0.join("kept")).unwrap(), "0");
+    }
+
+    #[tokio::test]
+    async fn wireless_debugging_is_connected_until_the_phone_answers() {
+        let phone = FakePhone::new("tls", "");
+        let target = Serial::wifi_adb("192.168.1.20:41235").unwrap();
+        assert!(connect_wireless_debugging(&phone.adb(), &target).await.is_ok());
+        disconnect_wireless_debugging(&phone.adb(), &target).await;
+        let log = std::fs::read_to_string(phone.0.join("log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.first(), Some(&"connect 192.168.1.20:41235"));
+        assert_eq!(lines.last(), Some(&"disconnect 192.168.1.20:41235"));
     }
 
     #[test]

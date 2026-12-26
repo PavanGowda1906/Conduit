@@ -94,7 +94,9 @@ public enum KeyCode {
     public static let n: UInt32 = 0x2D, m: UInt32 = 0x2E
     /// `1` to `9`, then `0` (kVK_ANSI_5 is 0x17, after kVK_ANSI_6 0x16).
     public static let digits: [UInt32] = [0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D]
-    public static let comma: UInt32 = 0x2B
+    public static let comma: UInt32 = 0x2B, slash: UInt32 = 0x2C
+    public static let equal: UInt32 = 0x18, minus: UInt32 = 0x1B
+    public static let leftBracket: UInt32 = 0x21, rightBracket: UInt32 = 0x1E
     public static let returnKey: UInt32 = 0x24
     public static let tab: UInt32 = 0x30
     public static let space: UInt32 = 0x31
@@ -239,16 +241,19 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     case showAlerts = "nav.alerts"
     case showActivity = "nav.activity"
     case showMirror = "nav.mirror"
-    case showSettings = "nav.settings"
+    // "nav.settings" was Go to Settings, until Settings got its own window. Do not use the id again.
     case openSettings = "nav.preferences"
     case focusSearch = "nav.search"
+    case openCommands = "nav.commands"
     case toggleWorkspace = "nav.workspace"
     case refreshView = "nav.refresh"
+    case showPhones = "nav.phones"
 
     // Actions & Toggles
     case toggleMirror = "action.mirror"
     case toggleCamera = "action.camera"
     case toggleCameraRecording = "action.cameraRecording"
+    case toggleScreenRecording = "action.screenRecording"
     case togglePcMode = "action.pcMode"
     case toggleClipboardSync = "action.clipboardSync"
     case toggleMount = "action.mount"
@@ -270,6 +275,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     case mirrorScreenOff = "mirror.screenOff"
     case mirrorScreenshot = "mirror.screenshot"
     case mirrorRotate = "mirror.rotate"
+    case mirrorGameMode = "mirror.gameMode"
     case mirrorStop = "mirror.stop"
 
     // PC Mode: the original twelve ⌃⌥ shortcuts first, in their old order.
@@ -294,22 +300,32 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     case pcScreenshot = "pc.screenshot"
     case pcScreenOff = "pc.screenOff"
     case pcStop = "pc.stop"
+    case pcSwitchWindows = "pc.switchWindows"
+    case pcShortcutList = "pc.shortcutList"
+    case pcVolumeUp = "pc.volumeUp"
+    case pcVolumeDown = "pc.volumeDown"
+    case pcMute = "pc.mute"
+    case pcBrightnessUp = "pc.brightnessUp"
+    case pcBrightnessDown = "pc.brightnessDown"
+    case pcGameMode = "pc.gameMode"
 
     public var scope: ShortcutScope {
         switch self {
-        case .showHome, .showFiles, .showApps, .showAlerts, .showActivity, .showMirror, .showSettings, .openSettings,
-             .focusSearch, .toggleWorkspace, .refreshView:
+        case .showHome, .showFiles, .showApps, .showAlerts, .showActivity, .showMirror, .openSettings,
+             .focusSearch, .openCommands, .toggleWorkspace, .refreshView, .showPhones:
             return .appNavigation
-        case .toggleMirror, .toggleCamera, .toggleCameraRecording, .togglePcMode, .toggleClipboardSync, .toggleMount,
+        case .toggleMirror, .toggleCamera, .toggleCameraRecording, .toggleScreenRecording, .togglePcMode, .toggleClipboardSync, .toggleMount,
              .takeScreenshot, .togglePhoneScreenOff, .toggleWifi, .toggleMobileData, .toggleBluetooth,
              .toggleDoNotDisturb, .cycleRinger, .toggleLocation:
             return .appActions
         case .mirrorBack, .mirrorHome, .mirrorRecents, .mirrorVolumeUp, .mirrorVolumeDown, .mirrorScreenOff,
-             .mirrorScreenshot, .mirrorRotate, .mirrorStop:
+             .mirrorScreenshot, .mirrorRotate, .mirrorGameMode, .mirrorStop:
             return .mirrorMode
         case .pcSnapLeft, .pcSnapRight, .pcMonocle, .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5,
              .pcFocusNext, .pcFocusPrevious, .pcCloseWindow, .pcToggleAppDrawer, .pcMinimizeWindow, .pcBack,
-             .pcHome, .pcOverview, .pcQuickSettings, .pcNotifications, .pcScreenshot, .pcScreenOff, .pcStop:
+             .pcHome, .pcOverview, .pcQuickSettings, .pcNotifications, .pcScreenshot, .pcScreenOff, .pcStop,
+             .pcSwitchWindows, .pcShortcutList, .pcVolumeUp, .pcVolumeDown, .pcMute, .pcBrightnessUp, .pcBrightnessDown,
+             .pcGameMode:
             return .pcMode
         }
     }
@@ -322,14 +338,16 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showAlerts: return "Go to Alerts"
         case .showActivity: return "Go to Activity"
         case .showMirror: return "Go to Mirror & Camera"
-        case .showSettings: return "Go to Settings"
         case .openSettings: return "Open Settings"
         case .focusSearch: return "Focus Search"
+        case .openCommands: return "Search Everything…"
         case .toggleWorkspace: return "Show / Hide Workspace"
         case .refreshView: return "Refresh Current View"
+        case .showPhones: return "Switch Phone…"
         case .toggleMirror: return "Toggle Mirror"
         case .toggleCamera: return "Toggle Phone Camera"
         case .toggleCameraRecording: return "Toggle Camera Recording"
+        case .toggleScreenRecording: return "Toggle Screen Recording"
         case .togglePcMode: return "Toggle PC Mode"
         case .toggleClipboardSync: return "Toggle Clipboard Sync"
         case .toggleMount: return "Mount / Unmount in Finder"
@@ -349,6 +367,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .mirrorScreenOff: return "Toggle Phone Screen Off"
         case .mirrorScreenshot: return "Screenshot to Clipboard"
         case .mirrorRotate: return "Rotate Mirror View"
+        case .mirrorGameMode, .pcGameMode: return "Toggle Game Mode"
         case .mirrorStop: return "Stop Mirroring"
         case .pcSnapLeft: return "Snap Window Left"
         case .pcSnapRight: return "Snap Window Right"
@@ -368,6 +387,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .pcScreenshot: return "Screenshot to Clipboard"
         case .pcScreenOff: return "Toggle Phone Screen Off"
         case .pcStop: return "Stop PC Mode"
+        case .pcSwitchWindows: return "Switch Windows (Hold to Choose)"
+        case .pcShortcutList: return "List of Shortcuts"
+        case .pcVolumeUp: return "Volume Up"
+        case .pcVolumeDown: return "Volume Down"
+        case .pcMute: return "Sound Off or On"
+        case .pcBrightnessUp: return "Phone Screen Brighter"
+        case .pcBrightnessDown: return "Phone Screen Darker"
         }
     }
 
@@ -380,14 +406,16 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showAlerts: return "notifications"
         case .showActivity: return "history"
         case .showMirror: return "photo_camera"
-        case .showSettings: return "settings"
-        case .openSettings: return "tune"
+        case .openSettings: return "settings"
         case .focusSearch: return "search"
+        case .openCommands: return "manage_search"
         case .toggleWorkspace: return "laptop_mac"
         case .refreshView: return "refresh"
+        case .showPhones: return "smartphone"
         case .toggleMirror: return "screen_share"
         case .toggleCamera: return "videocam"
         case .toggleCameraRecording: return "fiber_manual_record"
+        case .toggleScreenRecording: return "fiber_manual_record"
         case .togglePcMode: return "desktop_windows"
         case .toggleClipboardSync: return "content_paste"
         case .toggleMount: return "folder_shared"
@@ -401,10 +429,15 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .toggleLocation: return "location_on"
         case .mirrorBack, .pcBack: return "arrow_back"
         case .mirrorHome: return "circle"
-        case .mirrorRecents, .pcOverview: return "filter_none"
-        case .mirrorVolumeUp: return "volume_up"
-        case .mirrorVolumeDown: return "volume_down"
+        case .mirrorRecents, .pcOverview, .pcSwitchWindows: return "filter_none"
+        case .pcShortcutList: return "keyboard"
+        case .mirrorVolumeUp, .pcVolumeUp: return "volume_up"
+        case .mirrorVolumeDown, .pcVolumeDown: return "volume_down"
+        case .pcMute: return "volume_off"
+        case .pcBrightnessUp: return "light_mode"
+        case .pcBrightnessDown: return "dark_mode"
         case .mirrorRotate: return "screen_rotation"
+        case .mirrorGameMode, .pcGameMode: return "sports_esports"
         case .mirrorStop, .pcStop: return "stop_circle"
         case .pcSnapLeft: return "chevron_left"
         case .pcSnapRight: return "chevron_right"
@@ -427,19 +460,27 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showFiles: return ["storage", "tab"]
         case .showAlerts: return ["notifications", "tab"]
         case .showActivity: return ["history", "transfers", "handoff", "screenshots", "tab"]
-        case .showHome, .showApps, .showMirror, .showSettings: return ["tab"]
+        case .showHome, .showApps, .showMirror: return ["tab"]
         case .openSettings: return ["preferences"]
+        case .openCommands: return ["command", "palette", "find"]
         case .toggleWorkspace: return ["window", "open"]
+        case .showPhones: return ["rename", "pair again", "device", "list"]
         case .toggleMirror: return ["scrcpy", "screen"]
         case .toggleCameraRecording: return ["record", "video", "capture", "webcam"]
+        case .toggleScreenRecording: return ["record", "video", "capture"]
         case .toggleMount: return ["finder", "webdav", "storage"]
         case .toggleClipboardSync: return ["copy", "paste"]
         case .mirrorRecents, .pcOverview: return ["app switch", "recent apps"]
         case .mirrorRotate: return ["orientation"]
+        case .mirrorGameMode, .pcGameMode: return ["games", "mouse", "pointer", "keyboard"]
         case .toggleDoNotDisturb: return ["dnd", "quick settings"]
         case .toggleWifi, .toggleMobileData, .toggleBluetooth, .cycleRinger, .toggleLocation:
             return ["quick settings"]
         case .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5: return ["tile", "tiling"]
+        case .pcSwitchWindows: return ["tab", "switcher"]
+        case .pcShortcutList: return ["keyboard", "help"]
+        case .pcVolumeUp, .pcVolumeDown, .pcMute: return ["sound", "mute", "level"]
+        case .pcBrightnessUp, .pcBrightnessDown: return ["brightness", "display", "level"]
         default: return []
         }
     }
@@ -449,6 +490,15 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         let layouts: [ShortcutAction] = [.pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5]
         guard let index = layouts.firstIndex(of: self), index < TileLayout.allCases.count else { return nil }
         return TileLayout.allCases[index]
+    }
+
+    /// Seconds between two steps while the keys are held; `nil` for what happens once a press.
+    public var repeatInterval: TimeInterval? {
+        switch self {
+        case .pcSwitchWindows: return 0.16
+        case .pcVolumeUp, .pcVolumeDown, .pcBrightnessUp, .pcBrightnessDown: return 0.08
+        default: return nil
+        }
     }
 
     public static func pcLayout(_ layout: TileLayout) -> ShortcutAction? {
@@ -494,22 +544,24 @@ public enum ShortcutDefaults {
 
     /// Shipped bindings. Actions missing here start unassigned.
     public static let combos: [ShortcutAction: KeyCombo] = [
-        // ⌘1–⌘6 follow the original navigation pill order; Activity came later (⌘7).
+        // ⌘1–⌘6 follow the navigation pill, left to right.
         .showHome: KeyCombo(KeyCode.digits[0], cmd),
         .showFiles: KeyCombo(KeyCode.digits[1], cmd),
         .showApps: KeyCombo(KeyCode.digits[2], cmd),
         .showAlerts: KeyCombo(KeyCode.digits[3], cmd),
         .showMirror: KeyCombo(KeyCode.digits[4], cmd),
-        .showSettings: KeyCombo(KeyCode.digits[5], cmd),
-        .showActivity: KeyCombo(KeyCode.digits[6], cmd),
+        .showActivity: KeyCombo(KeyCode.digits[5], cmd),
         .openSettings: KeyCombo(KeyCode.comma, cmd),
         .focusSearch: KeyCombo(KeyCode.f, cmd),
+        .openCommands: KeyCombo(KeyCode.k, cmd),
         .refreshView: KeyCombo(KeyCode.r, cmd),
+        .showPhones: KeyCombo(KeyCode.p, cmd),
         .toggleMirror: KeyCombo(KeyCode.m, cmd),
         // Mirror Mode: ⌃⌥ letters scrcpy's own ⌘ / ⌥ shortcuts and common window managers leave free.
         .mirrorBack: KeyCombo(KeyCode.b, ctrlOpt),
         .mirrorHome: KeyCombo(KeyCode.h, ctrlOpt),
         .mirrorRecents: KeyCombo(KeyCode.r, ctrlOpt),
+        .mirrorGameMode: KeyCombo(KeyCode.g, ctrlOpt),
         .mirrorStop: KeyCombo(KeyCode.q, ctrlOpt),
         // PC Mode: the original twelve.
         .pcSnapLeft: KeyCombo(KeyCode.leftArrow, ctrlOpt),
@@ -524,6 +576,14 @@ public enum ShortcutDefaults {
         .pcFocusPrevious: KeyCombo(KeyCode.k, ctrlOpt),
         .pcCloseWindow: KeyCombo(KeyCode.w, ctrlOpt),
         .pcToggleAppDrawer: KeyCombo(KeyCode.space, ctrlOpt),
+        .pcSwitchWindows: KeyCombo(KeyCode.tab, ctrlOpt),
+        .pcShortcutList: KeyCombo(KeyCode.slash, ctrlOpt),
+        .pcVolumeUp: KeyCombo(KeyCode.equal, ctrlOpt),
+        .pcVolumeDown: KeyCombo(KeyCode.minus, ctrlOpt),
+        .pcMute: KeyCombo(KeyCode.digits[9], ctrlOpt),
+        .pcBrightnessUp: KeyCombo(KeyCode.rightBracket, ctrlOpt),
+        .pcBrightnessDown: KeyCombo(KeyCode.leftBracket, ctrlOpt),
+        .pcGameMode: KeyCombo(KeyCode.g, ctrlOpt),
     ]
 
     public static func combo(for action: ShortcutAction) -> KeyCombo? {

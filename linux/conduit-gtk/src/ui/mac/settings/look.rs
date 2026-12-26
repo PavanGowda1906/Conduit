@@ -6,6 +6,7 @@ use crate::mirror::place::{self, Buttons, Place, Side};
 use crate::state::Changes;
 use crate::theme::store::Appearance;
 use crate::ui::mac::motion;
+use crate::ui::now_playing::Style;
 use crate::ui::Ctx;
 use gtk::prelude::*;
 use std::rc::Rc;
@@ -122,6 +123,17 @@ pub(super) fn build(ctx: &Ctx, room: &Rc<Room>, open: impl Fn(Group) + 'static) 
     });
     let r = Row::new("Appearance").trailing(&looks.root);
     r.root.set_widget_name("appearance");
+    room.add(&r.line);
+    list.add(&r);
+    let players = Segmented::new(&Style::ALL.map(Style::title), at(&Style::ALL, Style::get(ctx)));
+    let c = ctx.clone();
+    players.connect_changed(move |i| {
+        if let Some(s) = Style::ALL.get(i) {
+            s.set(&c);
+        }
+    });
+    let r = Row::new("Now Playing on Home").subtitle("The tall card needs a wide window.").wrap().trailing(&players.root);
+    r.root.set_widget_name("home_player");
     room.add(&r.line);
     list.add(&r);
     let c = ctx.clone();

@@ -38,6 +38,11 @@ class MediaSessionTest {
         override fun input(owner: Any, event: InputEvent) {
             throw DeviceException(Rpc.STATUS_UNAVAILABLE, "view-only")
         }
+        override fun touch(owner: Any, event: TouchEvent) { calls += "touch:${event.action}" }
+        override fun scroll(owner: Any, event: ScrollEvent) { calls += "scroll:${event.dy}" }
+        override fun key(owner: Any, key: KeyPress) { calls += "key:${key.keycode}" }
+        override fun text(owner: Any, text: String) { calls += "text:${text.length}" }
+        override fun edit(owner: Any, action: EditAction) { calls += "edit:$action" }
         override fun requestKeyframe(owner: Any, streamId: Int) { calls += "kf:$streamId" }
         override fun sessionClosed(owner: Any) { closedOwner = owner }
     }
@@ -113,7 +118,18 @@ class MediaSessionTest {
         assertEquals(200, call(5, MediaWire.METHOD_REQUEST_KEYFRAME, WireWriter().u32(11).bytes()).first)
         assertEquals(400, call(6, MediaWire.METHOD_CAMERA_STOP, byteArrayOf(1)).first)
         assertEquals(200, call(7, MediaWire.METHOD_CAMERA_STOP).first)
-        assertEquals(listOf("camera:1280", "mirror", "kf:11", "camera-stop"), media.calls)
+        // Live pointer and wheel steps reach the backend; malformed ones are a 400.
+        assertEquals(200, call(8, MediaWire.METHOD_TOUCH, WireWriter().u8(1).u8(0).u8(1).u16(9).u16(9).u16(0).bytes()).first)
+        assertEquals(400, call(9, MediaWire.METHOD_TOUCH, WireWriter().u8(3).u8(0).u8(0).bytes()).first)
+        assertEquals(200, call(10, MediaWire.METHOD_SCROLL, WireWriter().u16(1).u16(2).i16(0).i16(-300).bytes()).first)
+        assertEquals(200, call(11, MediaWire.METHOD_KEY, WireWriter().u16(66).u32(1).bytes()).first)
+        assertEquals(200, call(12, MediaWire.METHOD_TEXT, "hi ✓".toByteArray()).first)
+        assertEquals(400, call(13, MediaWire.METHOD_TEXT, byteArrayOf(0xFF.toByte())).first)
+        assertEquals(200, call(14, MediaWire.METHOD_EDIT, byteArrayOf(4)).first)
+        assertEquals(
+            listOf("camera:1280", "mirror", "kf:11", "camera-stop", "touch:Down", "scroll:-300", "key:66", "text:4", "edit:Paste"),
+            media.calls,
+        )
 
         val au = byteArrayOf(0, 0, 0, 1, 0x65, 1, 2, 3)
         assertTrue(media.sink!!.sendChunk(EncodedChunk(11, MediaWire.FLAG_KEY, 99, 1280, 720, 90, au)))

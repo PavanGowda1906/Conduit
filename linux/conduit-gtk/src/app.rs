@@ -14,13 +14,15 @@
 
 use crate::client::ClientHub;
 use crate::session;
-use crate::state::{route_badge, state_label, AppState, Changes, StateData};
+use crate::state::{state_label, AppState, Changes, PairingActivity, StateData};
 use crate::toasts::Toasts;
 use crate::features::calls::CallView;
-use crate::tray::{self, TrayCall, TrayCommand, TrayHandle, TrayStatus};
+use crate::features::choices::{self, Choice};
+use crate::features::mount::MountStatus;
+use crate::shortcuts::handlers;
+use crate::tray::{self, TrayCall, TrayCommand, TrayHandle, TrayMount, TrayStatus, TrayStream};
 use crate::ui::{self, Ctx, Section};
 use conduit_platform::caps::Capabilities;
-use conduit_platform::settings::Settings;
 use gtk::{gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -109,6 +111,7 @@ pub fn run() -> glib::ExitCode {
     });
     app.connect_shutdown(|_| {
         crate::features::forget_clips();
+        crate::features::end_remote_control();
         if let Some(c) = CONTROLLER.with(|c| c.borrow_mut().take()) {
             // What still has to happen on the phone goes through the client (and its ADB bridge).
             if let Some(s) = crate::scrcpy_ui::existing() {
@@ -163,11 +166,12 @@ fn startup(app: &adw::Application) {
         }
     };
     // A small JSON file read once, before any window exists.
-    let settings = Rc::new(RefCell::new(Settings::load()));
+    let settings = Rc::new(RefCell::new(crate::features::open_at_login::load_settings()));
     let state = AppState::new();
     hub.spawn_blocking(ui::settings::refresh_autostart, |()| {});
     let toasts = Toasts::new(app, Rc::clone(&hub), Rc::clone(&settings));
     let ctx = Ctx::new(app, hub, state, settings, toasts);
+    crate::features::open_at_login::apply_at_start(&ctx);
 
     let c = Rc::new(Controller {
         ctx: ctx.clone(),
@@ -257,7 +261,10 @@ fn probe_capabilities(c: &Rc<Controller>) {
         let Some(c) = weak.upgrade() else { return };
         let tray_host = caps.tray_host;
         let daemon = caps.notification_daemon;
-        c.ctx.state.update(Changes::CAPS, move |d| d.caps = Some(caps));
+        c.ctx.state.update(Changes::CAPS, move |d| {
+            d.caps = Some(caps);
+            d.settle_keyring();
+        });
         if tray_host {
             c.start_tray();
         }
@@ -330,7 +337,8 @@ impl Controller {
 
         let weak = Rc::downgrade(self);
         self.ctx.state.listen(move |_d: &StateData, ch: Changes| {
-            if !ch.contains(Changes::SESSION | Changes::PAIRING | Changes::LATENCY | Changes::TELEMETRY | Changes::PHONES) {
+            let shown = Changes::SESSION | Changes::PAIRING | Changes::LATENCY | Changes::TELEMETRY | Changes::PHONES;
+            if !ch.contains(shown | Changes::SETTINGS | Changes::PHONE_INFO | Changes::USB) {
                 return;
             }
             if let Some(c) = weak.upgrade() {
@@ -345,11 +353,15 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(self);
-        crate::features::start(&self.ctx).calls.observers.add(move || {
+        let push = move || {
             if let Some(c) = weak.upgrade() {
                 c.push_tray();
             }
-        });
+        };
+        let f = crate::features::start(&self.ctx);
+        f.calls.observers.add(push.clone());
+        f.remote_pc.observers.add(push.clone());
+        f.mount.changed.add(push);
 
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -372,14 +384,33 @@ impl Controller {
         let tray = self.tray.borrow();
         let Some(t) = tray.as_ref() else { return };
         let mut status = self.ctx.state.with(tray_status_from);
+        let f = crate::features::start(&self.ctx);
+        // The screen and the camera need the encrypted link or an adb route.
+        let video = status.paired && (status.connected || ui::home::adb_available(&self.ctx));
+        status.mirror = TrayStream { on: ui::home::mirror_on(), usable: video };
+        status.camera = TrayStream { on: ui::home::camera_on(), usable: video };
         if let Some(s) = crate::scrcpy_ui::existing() {
             status.recording_line = s.camera.take_progress().map(|(secs, bytes)| tray::recording_line(secs, bytes));
+            status.pc_mode = TrayStream { on: s.pcmode.is_busy(), usable: status.paired && s.blocker().is_none() };
+            status.wireless = tray::wireless_row(&s.wireless.status());
         }
-        status.call = match crate::features::start(&self.ctx).calls.view() {
+        status.mount = match f.mount.status() {
+            MountStatus::Unmounted => TrayMount::Unmounted,
+            MountStatus::Mounting => TrayMount::Mounting,
+            MountStatus::Mounted(_) => TrayMount::Mounted,
+            MountStatus::Unmounting => TrayMount::Unmounting,
+        };
+        {
+            let s = self.ctx.settings.borrow();
+            status.choices = Choice::ALL.into_iter().filter(|c| c.is_on(&s)).collect();
+        }
+        status.call = match f.calls.view() {
             CallView::Idle => TrayCall::None,
             CallView::Ringing { incoming, can_control } => TrayCall::Ringing { incoming, can_control },
             CallView::Ongoing { can_control, .. } => TrayCall::Ongoing { can_control },
         };
+        status.controlled = f.remote_pc.is_controlling();
+        status.screen_recording = crate::mirror::is_recording_screen();
         t.update(status);
     }
 
@@ -388,6 +419,31 @@ impl Controller {
         match cmd {
             TrayCommand::Open => self.present(&app),
             TrayCommand::Connect | TrayCommand::Disconnect => session::toggle_connection(&self.ctx),
+            TrayCommand::Mode(mode) => session::set_transport_mode(&self.ctx, session::mode_from_setting(mode)),
+            TrayCommand::PairCode => {
+                self.present(&app);
+                ui::pairing::present_code(&self.ctx);
+            }
+            TrayCommand::Unpair => {
+                let peer = self.ctx.state.with(|d| d.active_phone().map(|p| p.peer_id.clone()));
+                if let Some(peer) = peer {
+                    self.present(&app);
+                    ui::pairing::confirm_unpair(&self.ctx, &peer);
+                }
+            }
+            TrayCommand::Mount => handlers::toggle_mount(&self.ctx),
+            TrayCommand::PcMode => handlers::toggle_pc_mode(&self.ctx),
+            TrayCommand::Camera => crate::scrcpy_ui::get(&self.ctx).camera.toggle(),
+            TrayCommand::Wireless => {
+                let w = Rc::clone(&crate::scrcpy_ui::get(&self.ctx).wireless);
+                let st = w.status();
+                if st.is_armed() || st.port_may_be_open() {
+                    w.disarm(false);
+                } else {
+                    w.arm();
+                }
+            }
+            TrayCommand::Toggle(c) => choices::toggle(&self.ctx, c),
             TrayCommand::Ring => session::toggle_ring(&self.ctx),
             TrayCommand::Mirror => {
                 // The mirror feature may register `app.mirror-toggle`; otherwise open its section.
@@ -399,13 +455,20 @@ impl Controller {
                 }
             }
             TrayCommand::StartRecording => {
-                crate::scrcpy_ui::get(&self.ctx).camera.start_recording();
+                crate::scrcpy_ui::get(&self.ctx).camera.record_from_tray();
             }
             TrayCommand::StopRecording => {
                 crate::scrcpy_ui::get(&self.ctx).camera.stop_recording();
             }
+            TrayCommand::StopScreenRecording => {
+                // It may have ended since the menu was drawn.
+                if crate::mirror::is_recording_screen() {
+                    crate::mirror::toggle_screen_recording(&self.ctx);
+                }
+            }
             TrayCommand::AnswerCall => crate::features::start(&self.ctx).calls.answer(),
             TrayCommand::EndCall => crate::features::start(&self.ctx).calls.end(),
+            TrayCommand::StopRemoteControl => crate::features::start(&self.ctx).remote_pc.stop_here(),
             TrayCommand::Switch(key) => ui::phones::switch_by_key(&self.ctx, key),
             TrayCommand::AddPhone => {
                 self.present(&app);
@@ -421,8 +484,12 @@ fn tray_status_from(d: &StateData) -> TrayStatus {
     let line = match &d.paired {
         Some(None) => "Not paired".to_owned(),
         None => "Starting…".to_owned(),
-        Some(Some(_)) => match route_badge(d.session.state, &d.session.route, d.latency_ms) {
-            Some(b) => format!("{} · {b}", d.phone_name()),
+        Some(Some(_)) => match d.route_badge() {
+            Some(b) => {
+                let battery = d.telemetry.as_ref().filter(|_| d.is_active()).map(|t| t.battery.level_pct.min(100));
+                let parts = [Some(d.phone_name()), Some(b), battery.map(|p| format!("{p}%"))];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+            }
             None if !d.client_alive => "Not connected".to_owned(),
             None => state_label(d.session.state).to_owned(),
         },
@@ -437,6 +504,10 @@ fn tray_status_from(d: &StateData) -> TrayStatus {
         ringing: d.is_ringing(),
         call: TrayCall::None,
         others: ui::phones::tray_entries(d),
+        wireless_off: d.phone_lan.as_ref().is_some_and(|l| !l.wireless_enabled),
+        mode: session::mode_to_setting(d.transport_mode),
+        pairing: d.pairing != PairingActivity::Idle,
+        ..TrayStatus::default()
     }
 }
 
@@ -469,6 +540,20 @@ mod tests {
         let s = tray_status_from(&d);
         assert!(s.paired && s.connected && s.client_running);
         assert_eq!(s.line, "Phone · USB · 3 ms");
+        assert!(!s.wireless_off, "the phone has not said");
+        // The battery comes last, and only while the phone is connected.
+        d.telemetry = Some(crate::state::tests::telemetry());
+        assert_eq!(tray_status_from(&d).line, "Phone · USB · 3 ms · 50%");
+        d.session.state = ConnState::Reconnecting;
+        assert!(!tray_status_from(&d).line.contains('%'));
+        d.session.state = ConnState::Active;
+        let lan = |on| conduit_ffi::PhoneLanStatus { wireless_enabled: on, listening: on, port: 27777, hosts: vec![] };
+        d.phone_lan = Some(lan(false));
+        assert!(tray_status_from(&d).wireless_off);
+        d.phone_lan = Some(lan(true));
+        d.pairing = PairingActivity::Unpairing;
+        let s = tray_status_from(&d);
+        assert!(s.pairing && !s.wireless_off);
     }
 
     #[test]

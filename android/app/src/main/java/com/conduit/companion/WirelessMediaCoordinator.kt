@@ -8,6 +8,11 @@ interface MediaBackend {
     fun mirrorStart(owner: Any, config: MirrorConfig, sink: MediaSink): ByteArray
     fun mirrorStop(owner: Any)
     fun input(owner: Any, event: InputEvent)
+    fun touch(owner: Any, event: TouchEvent)
+    fun scroll(owner: Any, event: ScrollEvent)
+    fun key(owner: Any, key: KeyPress)
+    fun text(owner: Any, text: String)
+    fun edit(owner: Any, action: EditAction)
     fun requestKeyframe(owner: Any, streamId: Int)
     fun sessionClosed(owner: Any)
 
@@ -19,6 +24,11 @@ interface MediaBackend {
         override fun mirrorStart(owner: Any, config: MirrorConfig, sink: MediaSink): ByteArray = unavailable()
         override fun mirrorStop(owner: Any) = unavailable()
         override fun input(owner: Any, event: InputEvent) = unavailable()
+        override fun touch(owner: Any, event: TouchEvent) = unavailable()
+        override fun scroll(owner: Any, event: ScrollEvent) = unavailable()
+        override fun key(owner: Any, key: KeyPress) = unavailable()
+        override fun text(owner: Any, text: String) = unavailable()
+        override fun edit(owner: Any, action: EditAction) = unavailable()
         override fun requestKeyframe(owner: Any, streamId: Int) = unavailable()
         override fun sessionClosed(owner: Any) = Unit
     }
@@ -88,6 +98,23 @@ interface InputPlatform {
     val available: Boolean
 
     fun dispatch(event: InputEvent): Boolean
+
+    /** Queues a live pointer step; false when it cannot be replayed (service gone). Never blocks. */
+    fun touch(event: TouchEvent): Boolean = false
+
+    /** Queues a wheel step; false when it cannot be replayed. Never blocks. */
+    fun scroll(event: ScrollEvent): Boolean = false
+
+    /** Types into the focused text field, in order with touches; false when it cannot. */
+    fun key(key: KeyPress): Boolean = false
+
+    /** Commits typed text into the focused text field. Never logged. */
+    fun text(text: String): Boolean = false
+
+    fun edit(action: EditAction): Boolean = false
+
+    /** The mirror ended: lift any pointer still held. */
+    fun release() = Unit
 }
 
 /**
@@ -103,6 +130,8 @@ class WirelessMediaCoordinator(
     private val mirror: MirrorStreamPlatform,
     private val input: InputPlatform,
     private val queueFactory: () -> MediaSendQueue = { MediaSendQueue() },
+    /** The phone shows its lock screen (Android hides it from capture: the Mac sees black). */
+    private val phoneLocked: () -> Boolean = { false },
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : MediaBackend {
     private inner class Active(
@@ -153,6 +182,7 @@ class WirelessMediaCoordinator(
             if (phase == MediaPhase.Stopped) {
                 if (detachIfCurrent(this)) {
                     sender.close()
+                    if (kind == MediaKind.Mirror) input.release()
                     sink.sendState(state(MediaPhase.Stopped, reason))
                 }
                 return
@@ -176,6 +206,7 @@ class WirelessMediaCoordinator(
                 torchAvailable = cam?.torchAvailable == true,
                 maxZoomX100 = cam?.maxZoomX100 ?: MediaWire.MIN_ZOOM_X100,
                 lens = cam?.lens ?: CameraLens.Back,
+                phoneLocked = kind == MediaKind.Mirror && phoneLocked(),
             )
         }
     }
@@ -193,6 +224,13 @@ class WirelessMediaCoordinator(
         } else {
             false
         }
+    }
+
+    /** The lock screen came or went: a running mirror tells the Mac, so it can say "unlock". */
+    fun lockChanged() {
+        val a = synchronized(lock) { active } ?: return
+        if (a.kind != MediaKind.Mirror || a.phase == MediaPhase.Stopped) return
+        a.sink.sendState(a.state(a.phase, StopReason.None))
     }
 
     private fun requestKeyframeFor(a: Active) {
@@ -240,6 +278,8 @@ class WirelessMediaCoordinator(
                 MediaKind.Mirror -> mirror.stop(a.id)
             }
         }
+        // Whoever was mirroring is gone, also when the capture is kept for a reconnect.
+        if (a.kind == MediaKind.Mirror) input.release()
         if (notify) a.sink.sendState(a.state(MediaPhase.Stopped, reason))
     }
 
@@ -301,13 +341,42 @@ class WirelessMediaCoordinator(
     }
 
     override fun input(owner: Any, event: InputEvent) {
+        requireMirroring(owner)
+        if (!input.dispatch(event)) throw DeviceException(Rpc.STATUS_INTERNAL, "gesture rejected")
+    }
+
+    override fun touch(owner: Any, event: TouchEvent) {
+        requireMirroring(owner)
+        if (!input.touch(event)) throw DeviceException(Rpc.STATUS_INTERNAL, "gesture rejected")
+    }
+
+    override fun scroll(owner: Any, event: ScrollEvent) {
+        requireMirroring(owner)
+        if (!input.scroll(event)) throw DeviceException(Rpc.STATUS_INTERNAL, "gesture rejected")
+    }
+
+    override fun key(owner: Any, key: KeyPress) {
+        requireMirroring(owner)
+        if (!input.key(key)) throw DeviceException(Rpc.STATUS_INTERNAL, "key rejected")
+    }
+
+    override fun text(owner: Any, text: String) {
+        requireMirroring(owner)
+        if (!input.text(text)) throw DeviceException(Rpc.STATUS_INTERNAL, "text rejected")
+    }
+
+    override fun edit(owner: Any, action: EditAction) {
+        requireMirroring(owner)
+        if (!input.edit(action)) throw DeviceException(Rpc.STATUS_INTERNAL, "edit rejected")
+    }
+
+    /** Input is accepted only from the Mac session that is mirroring the screen right now. */
+    private fun requireMirroring(owner: Any) {
         if (!input.available) throw DeviceException(Rpc.STATUS_UNAVAILABLE, "input control is off on the phone")
         val a = synchronized(lock) { active }
-        // Input is accepted only from the Mac session that is mirroring the screen right now.
         if (a == null || a.owner !== owner || a.kind != MediaKind.Mirror || a.phase != MediaPhase.Streaming) {
             throw DeviceException(Rpc.STATUS_CONFLICT, "not mirroring")
         }
-        if (!input.dispatch(event)) throw DeviceException(Rpc.STATUS_INTERNAL, "gesture rejected")
     }
 
     override fun requestKeyframe(owner: Any, streamId: Int) {

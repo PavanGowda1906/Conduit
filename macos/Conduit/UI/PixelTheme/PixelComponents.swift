@@ -154,6 +154,7 @@ public struct PixelPillButton: View {
     }
 
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
@@ -197,8 +198,7 @@ public struct PixelPillButton: View {
             .frame(maxWidth: fillWidth ? .infinity : nil)
             .frame(height: height)
             .background {
-                Capsule()
-                    .fill(backgroundColor)
+                PixelSurfaceFill(backgroundColor, in: Capsule(), tone: tone, isControl: isEnabled)
                     .animation(PixelMotion.fastEffects, value: hovering)
             }
             .opacity(isEnabled ? 1.0 : 0.45)
@@ -207,10 +207,18 @@ public struct PixelPillButton: View {
         .onHover { hovering = $0 }
     }
 
+    private var tone: PixelSurfaceTone {
+        switch role {
+        case .primary: return .primary
+        case .tonal, .surface: return .neutral
+        case .destructive: return .error
+        }
+    }
+
     private var backgroundColor: Color {
         switch role {
         case .primary:
-            return hovering && isEnabled ? palette.primary : palette.primaryContainer
+            return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
         case .tonal:
             return hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerHigh
         case .surface:
@@ -235,6 +243,7 @@ public struct PixelPillButton: View {
 /// squircle (on) corner morph, outlined <-> filled icon swap, default-effects tonal fill, haptic tap.
 public struct PixelQuickTile: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
@@ -290,13 +299,21 @@ public struct PixelQuickTile: View {
             .frame(height: 68)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                // Tonal fill animates on effects springs; the clip shape morphs on fast spatial.
-                Rectangle()
-                    .fill(tileBackground)
-                    .animation(PixelMotion.fastEffects, value: hovering)
-                    .animation(PixelMotion.defaultEffects, value: isActive)
-                    .clipShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
-                    .animation(PixelMotion.fastSpatial, value: isActive)
+                if glass == nil {
+                    // Tonal fill animates on effects springs; the clip shape morphs on fast spatial.
+                    Rectangle()
+                        .fill(tileBackground)
+                        .animation(PixelMotion.fastEffects, value: hovering)
+                        .animation(PixelMotion.defaultEffects, value: isActive)
+                        .clipShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
+                        .animation(PixelMotion.fastSpatial, value: isActive)
+                } else {
+                    // Glass takes the shape itself: a clip would cut off its edge.
+                    PixelSurfaceFill(tileBackground, in: RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous),
+                                     tone: isActive ? .primary : .neutral, isControl: isEnabled)
+                        .animation(PixelMotion.fastEffects, value: hovering)
+                        .animation(PixelMotion.fastSpatial, value: isActive)
+                }
             }
             .contentShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
             .opacity(isEnabled ? 1.0 : 0.45)
@@ -307,7 +324,7 @@ public struct PixelQuickTile: View {
 
     private var tileBackground: Color {
         if isActive {
-            return hovering && isEnabled ? palette.primary : palette.primaryContainer
+            return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
         }
         return hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerHigh
     }
@@ -340,6 +357,19 @@ public struct PixelSegmentedGroup<Content: View>: View {
         VStack(spacing: 2) {
             content
         }
+        .modifier(GroupGlass())
+    }
+}
+
+/// One glass behind a whole group; its rows are tints on it.
+private struct GroupGlass: ViewModifier {
+    @Environment(\.pixelGlass) private var glass
+    @Environment(\.pixelSurfacePlace) private var place
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.pixelSurfacePlace, glass == nil ? place : .inside)
+            .background { PixelGlassBacking(shape: RoundedRectangle(cornerRadius: 24, style: .continuous)) }
     }
 }
 
@@ -378,14 +408,14 @@ public struct PixelGroupRow<Content: View>: View {
         content
             .padding(paddingInsets)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                PixelUnevenRoundedRectangle(
+            .pixelSurface(
+                hovering && useHighestOnHover ? hovered : resting,
+                in: PixelUnevenRoundedRectangle(
                     topLeading: topR,
                     bottomLeading: botR,
                     bottomTrailing: botR,
                     topTrailing: topR
                 )
-                .fill(hovering && useHighestOnHover ? hovered : resting)
             )
             .onHover { hovering = $0 }
             .animation(PixelMotion.fastEffects, value: hovering)
@@ -396,6 +426,7 @@ public struct PixelGroupRow<Content: View>: View {
 
 public struct PixelSwitch: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @Binding public var isOn: Bool
     @State private var isPressed = false
@@ -425,7 +456,8 @@ public struct PixelSwitch: View {
                         .frame(width: thumbWidth, height: thumbHeight)
 
                     PixelIcon(isOn ? "check" : "close", size: 14, isFilled: false, weight: .bold)
-                        .foregroundStyle(isOn ? palette.primaryContainer : palette.surfaceContainerHighest)
+                        .foregroundStyle(isOn ? palette.primaryContainer
+                            : glass?.theme.surfaceContainerHighest ?? palette.surfaceContainerHighest)
                 }
                 .padding(.horizontal, isOn ? 4 : 6)
             }
@@ -446,6 +478,7 @@ public struct PixelSwitch: View {
 
 public struct PixelSlider: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
 
     @Binding public var value: Double
@@ -490,9 +523,9 @@ public struct PixelSlider: View {
                     }
                 }
 
-                // Vertical pill handle with gap collar
+                // Vertical pill handle with gap collar (never see-through: it hides the track)
                 Capsule()
-                    .fill(palette.surfaceContainer)
+                    .fill(glass?.theme.surfaceContainer ?? palette.surfaceContainer)
                     .frame(width: 12, height: 28)
                     .position(x: thumbX, y: geo.size.height / 2)
 
@@ -541,6 +574,15 @@ public struct PixelSquigglyProgress: View {
     @Environment(\.pixelMotion) private var motion
     public let isPlaying: Bool
     public var progress: Double? = nil
+    /// The unplayed part; the palette's own colour when nil.
+    public var trackColor: Color? = nil
+    public var playedColor: Color? = nil
+    /// The progress at a moment, for one that moves on by itself; nil without a known length.
+    public var progressAt: ((Date) -> Double?)?
+    public var isThumbLarge = false
+
+    /// Room for the thumb at both ends of a line with progress.
+    public static let inset: CGFloat = 7
 
     @State private var amplitudeFrom: Double = 0
     @State private var amplitudeTarget: Double = 0
@@ -553,21 +595,30 @@ public struct PixelSquigglyProgress: View {
     private static let phaseSpeed: Double = 3.4
     private static let amplitudeToken = MotionTokens.slowEffects
 
-    public init(isPlaying: Bool, progress: Double? = nil) {
+    public init(isPlaying: Bool, progress: Double? = nil, trackColor: Color? = nil, playedColor: Color? = nil,
+                progressAt: ((Date) -> Double?)? = nil, isThumbLarge: Bool = false) {
         self.isPlaying = isPlaying
         self.progress = progress
+        self.trackColor = trackColor
+        self.playedColor = playedColor
+        self.progressAt = progressAt
+        self.isThumbLarge = isThumbLarge
     }
 
     public var body: some View {
         let animating = motion.allowsContinuousAnimation && (isPlaying || settling)
-        TimelineView(.animation(minimumInterval: PixelMotion.timelineMinimumInterval, paused: !animating)) { timeline in
+        // Without the wave (Reduce Motion) the line still has to follow the track.
+        let ticking = !animating && isPlaying && motion.isWindowVisible && progressAt != nil
+        TimelineView(.animation(minimumInterval: ticking ? 1 : PixelMotion.timelineMinimumInterval, paused: !animating && !ticking)) { timeline in
             let now = timeline.date
             let amplitude = CGFloat(currentAmplitude(at: now))
             let phase = motion.allowsContinuousAnimation ? now.timeIntervalSinceReferenceDate * Self.phaseSpeed : 0
-            let strokeColor = isPlaying ? palette.primaryContainer : palette.outline
-            let trackColor = palette.outlineVariant.opacity(0.6)
-            let thumbColor = palette.primaryContainer
-            let progress = self.progress
+            let progress = progressAt?(now) ?? self.progress
+            let played = playedColor ?? palette.primaryContainer
+            let strokeColor = isPlaying || progress != nil ? played : (self.trackColor ?? palette.outline)
+            let trackColor = self.trackColor ?? palette.outlineVariant.opacity(0.6)
+            let thumbColor = played
+            let thumbRadius: CGFloat = isThumbLarge ? Self.inset : 5
 
             Canvas { context, size in
                 Self.draw(
@@ -578,7 +629,8 @@ public struct PixelSquigglyProgress: View {
                     progress: progress,
                     strokeColor: strokeColor,
                     trackColor: trackColor,
-                    thumbColor: thumbColor
+                    thumbColor: thumbColor,
+                    thumbRadius: thumbRadius
                 )
             }
         }
@@ -622,18 +674,20 @@ public struct PixelSquigglyProgress: View {
         progress: Double?,
         strokeColor: Color,
         trackColor: Color,
-        thumbColor: Color
+        thumbColor: Color,
+        thumbRadius: CGFloat
     ) {
         let midY = size.height / 2.0
+        let inset = progress == nil ? 0 : Self.inset
         let activeRatio = CGFloat(min(max(progress ?? 1.0, 0.0), 1.0))
-        let activeEndX = max(min(size.width * activeRatio, size.width), 0)
+        let activeEndX = inset + max(size.width - 2 * inset, 0) * activeRatio
         let phaseValue = CGFloat(phase)
 
         // Unplayed flat track (only if a real progress ratio < 1.0 is supplied)
         if activeRatio < 0.999 {
             var rem = Path()
-            rem.move(to: CGPoint(x: activeEndX + 4, y: midY))
-            rem.addLine(to: CGPoint(x: size.width, y: midY))
+            rem.move(to: CGPoint(x: min(activeEndX + 4, size.width - inset), y: midY))
+            rem.addLine(to: CGPoint(x: size.width - inset, y: midY))
             context.stroke(rem, with: .color(trackColor), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
         }
 
@@ -643,8 +697,8 @@ public struct PixelSquigglyProgress: View {
 
         var wave = Path()
         let step: CGFloat = 2.0
-        var x: CGFloat = 0
-        wave.move(to: CGPoint(x: 0, y: y(at: 0)))
+        var x = inset
+        wave.move(to: CGPoint(x: x, y: y(at: x)))
         while x < activeEndX {
             x = min(x + step, activeEndX)
             wave.addLine(to: CGPoint(x: x, y: y(at: x)))
@@ -653,7 +707,7 @@ public struct PixelSquigglyProgress: View {
 
         if progress != nil {
             let thumbY = y(at: activeEndX)
-            let dotRect = CGRect(x: activeEndX - 5, y: thumbY - 5, width: 10, height: 10)
+            let dotRect = CGRect(x: activeEndX - thumbRadius, y: thumbY - thumbRadius, width: 2 * thumbRadius, height: 2 * thumbRadius)
             context.fill(Path(ellipseIn: dotRect), with: .color(thumbColor))
         }
     }
@@ -776,7 +830,7 @@ public struct PixelSegmentedButtons<Value: Hashable>: View {
             }
         }
         .padding(4)
-        .background(trackColor ?? palette.surfaceContainer, in: Capsule())
+        .pixelSurface(trackColor ?? palette.surfaceContainer, in: Capsule())
         .fixedSize(horizontal: !fillWidth, vertical: false)
         .animation(PixelMotion.fastSpatial, value: selection)
     }
@@ -786,6 +840,7 @@ public struct PixelSegmentedButtons<Value: Hashable>: View {
 
 public struct PixelFilterChip: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.pixelGlideGroup) private var glide
     @State private var hovering = false
@@ -852,8 +907,7 @@ public struct PixelFilterChip: View {
             .frame(height: 36)
             .background {
                 ZStack {
-                    Capsule()
-                        .fill(restingBackground)
+                    PixelSurfaceFill(restingBackground, in: Capsule(), isControl: isEnabled)
                         .animation(PixelMotion.fastEffects, value: hovering)
                     if isSelected {
                         selectedFill
@@ -870,7 +924,7 @@ public struct PixelFilterChip: View {
 
     @ViewBuilder
     private var selectedFill: some View {
-        let color = hovering && isEnabled ? palette.primary : palette.primaryContainer
+        let color = hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
         if let glide {
             Capsule()
                 .fill(color)
@@ -889,6 +943,7 @@ public struct PixelFilterChip: View {
 
 public struct PixelFAB: View {
     @Environment(\.pixelPalette) private var palette
+    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
@@ -917,8 +972,8 @@ public struct PixelFAB: View {
             .padding(.horizontal, title == nil ? 0 : 20)
             .frame(minWidth: 56, minHeight: 56)
             .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(bgColor)
+                PixelSurfaceFill(bgColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                                 tone: tonal ? .neutral : .primary, isControl: isEnabled)
                     .animation(PixelMotion.fastEffects, value: hovering)
             }
             .opacity(isEnabled ? 1.0 : 0.45)
@@ -929,9 +984,10 @@ public struct PixelFAB: View {
 
     private var bgColor: Color {
         if tonal {
-            return hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerHigh
+            // It floats over a list whose rows have the usual tone.
+            return hovering && isEnabled ? palette.surfaceContainerLow : palette.surfaceContainerHighest
         }
-        return hovering && isEnabled ? palette.primary : palette.primaryContainer
+        return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
     }
 }
 
@@ -960,7 +1016,7 @@ public struct PixelCard<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
+            .pixelSurface(
                 surfaceColor ?? palette.surfaceContainerHigh,
                 in: RoundedRectangle(cornerRadius: radius, style: .continuous)
             )
@@ -986,7 +1042,7 @@ public struct PixelEmptyState: View {
                     .fill(palette.surfaceContainerHigh)
                     .frame(width: 64, height: 64)
                 PixelIcon(icon, size: 28, isFilled: false, weight: .regular)
-                    .foregroundStyle(palette.primaryContainer)
+                    .foregroundStyle(palette.accent)
             }
             Text(title)
                 .font(PixelTypography.titleMedium)

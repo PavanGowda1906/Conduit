@@ -32,7 +32,7 @@ use std::rc::Rc;
 
 pub(super) fn build_page(ctx: &Ctx, s: Section) -> Rc<Page> {
     match s {
-        Section::Home => home::build(ctx),
+        Section::Home | Section::Activity => home::build(ctx),
         Section::Mirror => phone::build(ctx),
         Section::Camera => camera::build(ctx),
         Section::PcMode => pcmode::build(ctx),

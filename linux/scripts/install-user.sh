@@ -25,6 +25,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -f "$bin_dir/conduit" "$apps/$appid.desktop"
     find "$icons" -name "$appid*" -type f -delete 2>/dev/null || true
     rm -rf "$fonts"
+    rm -f "$data/conduit"/scrcpy-server-*
     refresh_caches
     echo "Removed. Settings (~/.config/conduit) and pairing data were kept."
     exit 0
@@ -53,6 +54,10 @@ install -Dm644 -t "$fonts" \
     "$repo/linux/conduit-gtk/data/fonts/GoogleSansFlex.ttf" \
     "$repo/linux/conduit-gtk/data/fonts/GoogleSansCode.ttf" \
     "$repo/linux/conduit-gtk/data/fonts/InterVariable.ttf"
+
+# The mirror's phone-side file. Without it (no internet) an installed scrcpy 4.0 to 5.2 does the same.
+bash "$repo/linux/scripts/fetch-scrcpy-server.sh" "$data/conduit" \
+    || echo "Could not get scrcpy's phone-side file: mirroring needs scrcpy 4.0 to 5.2 until you run this again." >&2
 
 refresh_caches
 echo "Installed $bin_dir/conduit. Start it from your launcher (Conduit) or run: conduit"

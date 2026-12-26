@@ -20,20 +20,24 @@ uniffi::setup_scaffolding!();
 
 mod adb_bridge;
 mod apps_camera;
+mod ble;
 mod device;
 mod files;
 mod handoff;
 mod media;
 mod pairing;
+mod phones;
 /// Remote PC (phone controls this computer); Rust-only, not exported to Swift.
 pub mod remote_pc;
 mod share;
+mod usb_pair;
 pub use adb_bridge::*;
 pub use apps_camera::*;
 pub use device::*;
 pub use files::*;
 pub use handoff::*;
 pub use pairing::*;
+pub use usb_pair::*;
 // Rust consumers (the Windows app bridge) name these types directly; UniFFI exports are unchanged.
 pub use media::*;
 pub use share::*;
@@ -588,6 +592,23 @@ impl ConduitClient {
         self.handle.set_lan_endpoints(parsed).map_err(ConduitError::from)
     }
 
+    /// The network cable (interface index) new connections to the phone try first, before the way
+    /// the system chooses. A live session stays where it is; see `redial_when_idle`.
+    pub fn set_cable_interface(&self, index: Option<u32>) {
+        self.handle.set_cable(index.and_then(std::num::NonZeroU32::new));
+    }
+
+    /// Moves a live LAN session to the network as it is now (it connects again) as soon as no
+    /// transfer, stream or call would be cut.
+    pub fn redial_when_idle(&self) {
+        self.handle.redial_when_idle();
+    }
+
+    /// This computer's own address on the live LAN session, to tell cable from Wi-Fi.
+    pub fn lan_local_address(&self) -> Option<String> {
+        self.handle.lan_local_ip().map(|ip| ip.to_string())
+    }
+
     pub fn set_transport_mode(&self, mode: TransportMode) {
         self.handle.set_transport_mode(mode.into());
     }
@@ -683,7 +704,7 @@ impl ConduitClient {
     }
 }
 
-/// Rust-only: hosts with several paired phones (Conduit for Linux). One client serves one phone;
+/// Rust-only: hosts with several paired phones (Swift goes through `phones.rs`). One client serves one phone;
 /// `policy` says which USB serials are its own and which belong to the others.
 impl ConduitClient {
     pub fn for_phone(
@@ -823,6 +844,10 @@ impl ConduitClient {
 pub(crate) struct FeedTask(Option<tokio::task::AbortHandle>);
 
 impl FeedTask {
+    pub(crate) fn new(handle: Option<tokio::task::AbortHandle>) -> Self {
+        Self(handle)
+    }
+
     pub(crate) fn abort(&self) {
         if let Some(h) = &self.0 {
             h.abort();

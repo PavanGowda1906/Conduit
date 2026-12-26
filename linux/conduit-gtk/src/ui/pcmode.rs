@@ -1,21 +1,20 @@
-//! The PC Mode page: one Start, the few choices that matter before it, and while the desktop is up
-//! its state with Stop and Show window. When PC Mode cannot start, one line says why and offers the
-//! next step.
+//! PC Mode's card on the Mirror & Camera page, in the order the Mac has it: how it stands, the display
+//! and its choices, and one Start; while the desktop is up its state with Stop and Show window. When
+//! PC Mode cannot start, one line says why and offers the next step.
 //!
 //! Driven by a plain [`Model`] (from the controller, or labelled sample data when `CONDUIT_DEMO=1`);
-//! what the user does goes out through [`Actions`], so the page renders without a phone. The session
+//! what the user does goes out through [`Actions`], so the card renders without a phone. The session
 //! is `crate::scrcpy_ui::pcmode`, its window `crate::pcmode`.
 
 use crate::design::icon::sym;
-use crate::design::material::GlassVariant;
-use crate::design::tokens::{shape, space};
-use crate::design::widgets::controls::pixel_switch;
-use crate::design::widgets::dashboard::{DashboardGrid, Tier, Track};
-use crate::design::widgets::lens::{centre_in_tile, section_title, SegmentedControl};
+use crate::design::tokens::space;
+use crate::design::widgets::pixel::{self, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::design::{self, GlassSurface};
+use crate::mirror::popovers::wrapped;
+use crate::mirror::parts::{self, section, ChipList, Head, SwitchRow};
 use crate::scrcpy_ui::wireless::StatusInputs;
-use crate::scrcpy_ui::{self, pcmode, Scrcpy};
+use crate::scrcpy_ui::{self, pc_sizes, pcmode, Scrcpy};
 use crate::state::{Changes, StateData};
 use crate::ui::Ctx;
 use adw::prelude::*;
@@ -34,28 +33,10 @@ use std::rc::{Rc, Weak};
 
 // MARK: Choices
 
-/// Fixed sizes offered next to "Match screen", with the density of a desktop on a typical monitor.
-const FIXED: [(u32, u32, u32); 4] = [(1280, 800, 120), (1920, 1080, 140), (2560, 1440, 180), (3840, 2160, 240)];
+const STYLES: [DesktopWindowStyle; 2] = [DesktopWindowStyle::FullScreen, DesktopWindowStyle::Windowed];
 const DENSITIES: [DesktopDensity; 3] = [DesktopDensity::Compact, DesktopDensity::Standard, DesktopDensity::Large];
 const QUALITIES: [PictureQuality; 4] =
     [PictureQuality::Light, PictureQuality::Standard, PictureQuality::Sharp, PictureQuality::Game];
-
-/// The sizes to choose from; one set by hand in the settings file is listed too.
-fn sizes(current: Resolution) -> Vec<Resolution> {
-    let mut v = vec![Resolution::MatchScreen];
-    v.extend(FIXED.iter().map(|&(width, height, dpi)| Resolution::Fixed { width, height, dpi }));
-    if !v.contains(&current) {
-        v.push(current);
-    }
-    v
-}
-
-fn size_name(r: Resolution) -> String {
-    match r {
-        Resolution::MatchScreen => "Match screen".to_owned(),
-        Resolution::Fixed { width, height, .. } => format!("{width} × {height}"),
-    }
-}
 
 /// How many sample windows a layout preview shows when there are no live windows.
 fn sample_count(l: Option<TileLayout>) -> usize {
@@ -94,7 +75,14 @@ pub fn preview_frames(layout: Option<TileLayout>, count: usize, w: i32, h: i32, 
 
 // MARK: Model
 
-/// Everything the page shows.
+/// An open window's app: its name, and its icon once that is loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenWindow {
+    pub name: String,
+    pub icon: Option<gdk::Texture>,
+}
+
+/// Everything the card shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
     pub phase: PcModePhase,
@@ -118,9 +106,13 @@ pub struct Model {
     pub oversize: Option<Oversize>,
     /// The running plan, else the plan for the current settings.
     pub plan: Option<DesktopDisplayPlan>,
+    /// What "Match Screen" gives here: width, height, dpi.
+    pub matched: Option<(u32, u32, u32)>,
     pub layout: Option<TileLayout>,
     /// Names of the open windows that are not minimized, the front one first.
     pub windows: Vec<String>,
+    /// Every open window, for the chips.
+    pub open: Vec<OpenWindow>,
     /// Wireless scrcpy's state, to say what a start without a cable still needs.
     pub wireless: StatusInputs,
 }
@@ -148,8 +140,14 @@ impl Model {
             monitors: pcmode::monitors().into_iter().filter_map(|m| Some((m.connector?, m.label))).collect(),
             oversize: p.oversize(),
             plan: p.plan().or_else(|| p.preview_plan()),
+            matched: p.match_plan().map(|p| (p.width, p.height, p.dpi)),
             layout: p.layout(),
             windows: p.windows().iter().filter(|w| w.is_visible).map(|w| p.label_for(w.package())).collect(),
+            open: p
+                .windows()
+                .iter()
+                .map(|w| OpenWindow { name: p.label_for(w.package()), icon: p.icon_for(w.package()) })
+                .collect(),
             wireless: s.wireless.status(),
         }
     }
@@ -182,8 +180,10 @@ impl Model {
                 borderless: true,
                 taskbar_frame: conduit_scrcpy::pcmode::LogicalRect { x: 0.0, y: 1024.0, width: 1920.0, height: 56.0 },
             }),
+            matched: Some((1920, 1024, 120)),
             layout: None,
             windows: Vec::new(),
+            open: Vec::new(),
             wireless: StatusInputs::default(),
         }
     }
@@ -199,7 +199,7 @@ impl Model {
 
 // MARK: Words
 
-/// What a button on the page does.
+/// What a button on the card does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Go {
     Toggle,
@@ -322,7 +322,7 @@ fn link_note(w: &StatusInputs) -> Note {
 
 // MARK: Actions
 
-/// What the page asks for.
+/// What the card asks for.
 pub trait Actions {
     fn go(&self, go: Go);
     fn edit(&self, f: &dyn Fn(&mut PcModeSettings));
@@ -340,7 +340,7 @@ impl Actions for Live {
             Go::Show => s.pcmode.show_window(),
             Go::Restore => s.pcmode.restore_now(),
             Go::Arm => s.wireless.arm(),
-            Go::Wireless => crate::ui::window::show_mirror_page(&self.1, "mirror"),
+            Go::Wireless => crate::ui::window::show_mirror_page(&self.1, "wifi"),
             Go::MatchScreen => s.pcmode.match_screen(),
         }
     }
@@ -356,22 +356,26 @@ impl Actions for Live {
 
 // MARK: Entry point
 
-pub fn build(ctx: &Ctx) -> gtk::Widget {
+/// The card of the Mirror & Camera page.
+pub fn card(ctx: &Ctx) -> GlassSurface {
+    parts::install_css();
     install_css();
     let s = scrcpy_ui::get(ctx);
-    let page = Page::new(Rc::new(Live(Rc::downgrade(&s), ctx.clone())));
+    let card = Card::new(Rc::new(Live(Rc::downgrade(&s), ctx.clone())));
+    let root = card.root.clone();
+    let weak = Rc::downgrade(&s);
+    card.head.append(&crate::embed::meter::on_card(ctx, move || weak.upgrade()?.pcmode.reading()));
     if design::demo::enabled() {
         // Labelled sample content for screenshots; the controller is left alone.
-        page.render(&Model::sample());
-        return page.root.clone().upcast();
+        card.render(&Model::sample());
+        return root;
     }
-    let root = page.root.clone();
     let weak = Rc::downgrade(&s);
     let state = Rc::clone(&ctx.state);
     let render: Rc<dyn Fn()> = Rc::new(move || {
         if let Some(s) = weak.upgrade() {
             let paired = state.with(|d| d.is_paired());
-            page.render(&Model::live(&s, paired));
+            card.render(&Model::live(&s, paired));
         }
     });
     render();
@@ -387,419 +391,247 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     if let Some(display) = gdk::Display::default() {
         display.monitors().connect_items_changed(move |_, _, _, _| render());
     }
-    root.upcast()
+    root
 }
 
-// MARK: Page
+/// The card as a page of its own, for the second look.
+pub fn build(ctx: &Ctx) -> gtk::Widget {
+    alone(&card(ctx)).upcast()
+}
 
-struct Page {
-    root: gtk::ScrolledWindow,
-    actions: Rc<dyn Actions>,
-    /// The controls are being set from the model.
-    syncing: Rc<Cell<bool>>,
-    dot: gtk::Box,
-    status: gtk::Label,
-    main: Pill,
-    second: Pill,
+fn alone(card: &GlassSurface) -> gtk::ScrolledWindow {
+    let clamp = adw::Clamp::builder().maximum_size(720).child(card).build();
+    clamp.set_margin_start(space::PAGE_COMPACT);
+    clamp.set_margin_end(space::PAGE_COMPACT);
+    clamp.set_margin_top(12);
+    clamp.set_margin_bottom(design::tokens::PAGE_BOTTOM);
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&clamp));
+    scroll
+}
+
+// MARK: Card
+
+struct Card {
+    root: GlassSurface,
+    head: Head,
+    main: Action,
+    second: Action,
     note: gtk::Box,
-    note_tile: gtk::Box,
     note_icon: gtk::Widget,
     note_title: gtk::Label,
     note_body: gtk::Label,
-    note_button: gtk::Button,
-    note_go: Rc<Cell<Option<Go>>>,
+    note_button: Action,
     stage: DesktopPreview,
     stage_line: gtk::Label,
-    choices: gtk::Box,
-    monitor_row: gtk::Box,
-    monitor: gtk::DropDown,
-    monitor_ids: RefCell<Vec<String>>,
-    size: gtk::DropDown,
-    sizes: RefCell<Vec<Resolution>>,
+    size: ChipList,
+    sizes: Rc<RefCell<Vec<Resolution>>>,
     match_row: gtk::Box,
     match_text: gtk::Label,
-    scale: Rc<SegmentedControl>,
-    scale_row: gtk::Box,
-    quality: Rc<SegmentedControl>,
-    sound: gtk::Switch,
-    windowed: gtk::Switch,
-    back: gtk::Switch,
-    move_apps: gtk::Switch,
+    density: ChipList,
+    density_box: gtk::Box,
+    window: ChipList,
+    monitor: ChipList,
+    monitor_box: gtk::Box,
+    monitor_ids: Rc<RefCell<Vec<String>>>,
+    quality: ChipList,
+    sound: SwitchRow,
+    back: SwitchRow,
+    move_apps: SwitchRow,
+    open: WindowChips,
+    later: gtk::Label,
 }
 
-/// A pill button whose words and action change with the state.
-struct Pill {
-    button: gtk::Button,
-    label: gtk::Label,
-    icon: gtk::Widget,
+/// A button whose words and action change with the state.
+struct Action {
+    pill: PillButton,
     go: Rc<Cell<Option<Go>>>,
 }
 
-impl Pill {
-    fn new(classes: &[&str], actions: &Rc<dyn Actions>) -> Pill {
-        let button = gtk::Button::new();
-        button.add_css_class("cg-action");
-        for c in classes {
-            button.add_css_class(c);
-        }
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        row.set_halign(gtk::Align::Center);
-        let icon = glyph(sym::DESKTOP, 18);
-        let label = gtk::Label::new(None);
-        row.append(&icon);
-        row.append(&label);
-        button.set_child(Some(&row));
-        let go = on_click(&button, actions);
-        Pill { button, label, icon, go }
+impl Action {
+    fn new(actions: &Rc<dyn Actions>) -> Action {
+        let pill = PillButton::new("", "", Role::Primary);
+        let go = Rc::new(Cell::new(None));
+        let (a, g) = (Rc::clone(actions), Rc::clone(&go));
+        pill.button.connect_clicked(move |_| {
+            if let Some(go) = g.get() {
+                a.go(go);
+            }
+        });
+        Action { pill, go }
     }
 
-    fn set(&self, what: Option<(&str, Go)>) {
-        self.button.set_visible(what.is_some());
+    fn set(&self, what: Option<(&str, Go)>, role: Role) {
+        self.pill.button.set_visible(what.is_some());
         self.go.set(what.map(|w| w.1));
-        let Some((words, go)) = what else { return };
-        self.label.set_text(words);
-        set_accessible_label(&self.button, words, false);
-        let symbol = match (go, words) {
-            (Go::Toggle, "Start PC Mode") => sym::DESKTOP,
-            (Go::Toggle, _) => "stop_circle",
-            (Go::Pair, _) => sym::LINK,
-            (Go::PairCode, _) => sym::KEYBOARD,
-            _ => "open_in_new",
-        };
-        design::icon::set_symbol(&self.icon, symbol);
-    }
-}
-
-/// The button does whatever the returned cell holds.
-fn on_click(b: &gtk::Button, actions: &Rc<dyn Actions>) -> Rc<Cell<Option<Go>>> {
-    let go = Rc::new(Cell::new(None));
-    let (a, g) = (Rc::clone(actions), Rc::clone(&go));
-    b.connect_clicked(move |_| {
-        if let Some(go) = g.get() {
-            a.go(go);
+        if let Some((words, go)) = what {
+            self.pill.set(symbol_of(go, role == Role::Danger), words, role);
         }
-    });
-    go
-}
-
-fn wrapped(s: &str, classes: &[&str]) -> gtk::Label {
-    let l = text(s, classes);
-    l.set_wrap(true);
-    l.set_wrap_mode(pango::WrapMode::WordChar);
-    l
-}
-
-/// One choice: its name (and a short hint) on the left, the control on the right.
-fn choice(name: &str, hint: Option<&str>, control: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    row.add_css_class("pcm-choice");
-    let words = gtk::Box::new(gtk::Orientation::Vertical, 1);
-    words.set_hexpand(true);
-    words.set_valign(gtk::Align::Center);
-    words.append(&wrapped(name, &["cg-row-title", "cg-ink-strong"]));
-    if let Some(h) = hint {
-        words.append(&wrapped(h, &["cg-caption", "cg-ink-muted"]));
-    }
-    row.append(&words);
-    control.set_valign(gtk::Align::Center);
-    control.set_halign(gtk::Align::End);
-    set_accessible_label(control.upcast_ref::<gtk::Widget>(), name, false);
-    row.append(control);
-    row
-}
-
-fn dropdown() -> gtk::DropDown {
-    let d = gtk::DropDown::from_strings(&[]);
-    d.add_css_class("pcm-dropdown");
-    d
-}
-
-fn set_choices(d: &gtk::DropDown, names: &[String]) {
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    d.set_model(Some(&gtk::StringList::new(&names)));
-}
-
-fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
-    if on {
-        w.add_css_class(class);
-    } else {
-        w.remove_css_class(class);
     }
 }
 
-impl Page {
-    fn new(actions: Rc<dyn Actions>) -> Rc<Page> {
-        // What it is, how it stands, and Start.
-        let intro = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        intro.set_valign(gtk::Align::Center);
-        let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
-        status_row.set_margin_bottom(12);
-        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        dot.add_css_class("cg-live-dot");
-        dot.set_size_request(7, 7);
-        dot.set_valign(gtk::Align::Center);
-        let status = wrapped("", &["cg-label", "cg-ink-muted", "pcm-num"]);
-        status_row.append(&dot);
-        status_row.append(&status);
-        intro.append(&status_row);
-        let title = wrapped("PC Mode", &["cg-hero-title", "cg-ink-strong"]);
-        title.set_accessible_role(gtk::AccessibleRole::Heading);
-        intro.append(&title);
-        let lead = wrapped("Your phone's apps on a desktop of their own.", &["cg-body-large", "cg-ink-body"]);
-        lead.set_margin_top(10);
-        intro.append(&lead);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        buttons.set_margin_top(24);
-        let main = Pill::new(&[], &actions);
-        let second = Pill::new(&["cg-glassy"], &actions);
-        buttons.append(&main.button);
-        buttons.append(&second.button);
-        intro.append(&buttons);
+fn symbol_of(go: Go, busy: bool) -> &'static str {
+    match go {
+        Go::Toggle if busy => sym::CLOSE,
+        Go::Toggle => sym::PLAY,
+        Go::Pair => sym::LINK,
+        Go::PairCode => sym::KEYBOARD,
+        Go::Show => "open_in_new",
+        Go::Restore => "restart_alt",
+        Go::Arm | Go::Wireless => sym::WIFI,
+        Go::MatchScreen => sym::DESKTOP,
+    }
+}
+
+impl Card {
+    fn new(actions: Rc<dyn Actions>) -> Card {
+        let (root, col) = parts::card();
+        let head = Head::new(sym::DESKTOP, "PC Mode (Virtual Display)");
 
         // The one thing to know, with its next step.
-        let note = gtk::Box::new(gtk::Orientation::Horizontal, 14);
-        note.set_margin_top(26);
-        let note_tile = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        note_tile.add_css_class("cg-icon-tile");
-        note_tile.set_size_request(40, 40);
-        note_tile.set_valign(gtk::Align::Start);
-        let note_icon = glyph(sym::LINK_OFF, 19);
-        note_tile.append(&note_icon);
-        centre_in_tile(&note_tile, &note_icon);
-        let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        words.set_hexpand(true);
-        words.set_valign(gtk::Align::Center);
-        let note_title = wrapped("", &["cg-row-title", "cg-ink-strong"]);
-        let note_body = wrapped("", &["cg-caption", "cg-ink-muted"]);
-        note_body.set_max_width_chars(46);
-        let note_button = gtk::Button::new();
-        note_button.add_css_class("cg-action");
-        note_button.add_css_class("cg-small");
-        note_button.add_css_class("cg-glassy");
-        note_button.set_halign(gtk::Align::Start);
-        note_button.set_margin_top(10);
-        let note_go = on_click(&note_button, &actions);
-        for w in [note_title.upcast_ref::<gtk::Widget>(), note_body.upcast_ref(), note_button.upcast_ref()] {
+        let note = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        note.add_css_class("px-banner");
+        let note_icon = design::icon(sym::LINK_OFF, 18, true);
+        note_icon.set_valign(gtk::Align::Start);
+        let words = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let note_title = wrapped("", &["cg-row-title"]);
+        let note_body = wrapped("", &["cg-caption"]);
+        let note_button = Action::new(&actions);
+        note_button.pill.button.set_halign(gtk::Align::Start);
+        note_button.pill.button.set_margin_top(6);
+        for w in [note_title.upcast_ref::<gtk::Widget>(), note_body.upcast_ref(), note_button.pill.button.upcast_ref()] {
             words.append(w);
         }
-        note.append(&note_tile);
+        note.append(&note_icon);
         note.append(&words);
-        intro.append(&note);
 
-        // The display as it will be, or as it is.
+        // The display as it will be, or as it is with its open windows.
         let stage = DesktopPreview::new();
-        stage.set_hexpand(true);
         let stage_line = text("", &["pcm-num", "cg-caption", "cg-ink-muted"]);
-        stage_line.set_halign(gtk::Align::Center);
-        let picture = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        picture.set_valign(gtk::Align::Center);
-        picture.append(&stage);
+        stage_line.set_xalign(0.5);
+        let picture = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        picture.append(&adw::Clamp::builder().maximum_size(320).child(&stage).build());
         picture.append(&stage_line);
 
-        // Choices for the next start.
-        let monitor = dropdown();
-        let monitor_row = choice("Monitor", None, &monitor);
-        let size = dropdown();
-        let size_row = choice("Resolution", None, &size);
+        let sizes: Rc<RefCell<Vec<Resolution>>> = Rc::default();
+        let (a, list) = (Rc::clone(&actions), Rc::clone(&sizes));
+        let size = ChipList::new("Display resolution", move |i| {
+            let r = list.borrow().get(i).copied();
+            if let Some(r) = r {
+                a.edit(&|v| v.resolution = r);
+            }
+        });
         let match_text = wrapped("", &["cg-caption", "cg-ink-muted"]);
         match_text.set_hexpand(true);
         match_text.set_valign(gtk::Align::Center);
-        let match_button = gtk::Button::with_label("Match screen");
-        match_button.add_css_class("cg-action");
-        match_button.add_css_class("cg-small");
-        match_button.set_valign(gtk::Align::Center);
-        on_click(&match_button, &actions).set(Some(Go::MatchScreen));
-        let match_row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        match_row.add_css_class("pcm-match");
+        let match_button = Action::new(&actions);
+        match_button.set(Some(("Match screen", Go::MatchScreen)), Role::Surface);
+        let match_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         match_row.append(&match_text);
-        match_row.append(&match_button);
-        let scale = SegmentedControl::new(&["Small", "Medium", "Large"], 1);
-        let scale_row = choice("Text and icons", None, &scale.root);
-        let quality = SegmentedControl::new(&["Light", "Standard", "Sharp", "Game"], 1);
-        let quality_row = choice("Picture quality", None, &quality.root);
-        let sound = pixel_switch();
-        let windowed = pixel_switch();
-        let back = pixel_switch();
-        let move_apps = pixel_switch();
+        match_row.append(&match_button.pill.button);
+        let size_box = section("Display resolution", &size.root);
+        size_box.append(&match_row);
 
-        let group = |title: &str, rows: &[&gtk::Box]| {
-            let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            for r in rows {
-                list.append(*r);
-            }
-            let glass = GlassSurface::with_child(&list);
-            glass.set_variant(GlassVariant::Clear);
-            glass.set_radius(shape::XL);
-            glass.set_padding(8, 20, 8, 20);
-            glass.set_elevation(1);
-            let col = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            col.set_valign(gtk::Align::Start);
-            col.set_hexpand(true);
-            col.append(&section_title(title, None, None).0);
-            col.append(&glass);
-            col
-        };
-        let display = group("Display", &[&monitor_row, &size_row, &match_row, &scale_row, &quality_row]);
-        let options = group(
-            "Options",
-            &[
-                &choice("Sound on this computer", None, &sound),
-                &choice("In a window", Some("Instead of full screen"), &windowed),
-                &choice("Right click goes back", Some("Instead of the app's menu"), &back),
-                &choice("Keep apps open at the end", Some("They move to the phone"), &move_apps),
-            ],
-        );
-        let choices = gtk::Box::new(gtk::Orientation::Horizontal, 40);
-        choices.append(&display);
-        choices.append(&options);
-
-        let grid = DashboardGrid::new();
-        grid.set_gaps(48, 36);
-        grid.set_layout(Tier::Compact, &[Track::Fr(1.0)], &["intro", "stage", "choices"]);
-        for t in [Tier::Medium, Tier::Large, Tier::Wide] {
-            grid.set_layout(t, &[Track::Fr(1.0), Track::Fr(1.1)], &["intro stage", "choices choices"]);
-        }
-        grid.attach("intro", &intro);
-        grid.attach("stage", &picture);
-        grid.attach("choices", &choices);
-        let gutter = Gutter::new();
-        gutter.set_margin_top(20);
-        gutter.set_child(Some(&grid));
-        let root = gtk::ScrolledWindow::new();
-        root.set_hscrollbar_policy(gtk::PolicyType::Never);
-        root.set_vexpand(true);
-        root.set_child(Some(&gutter));
-        {
-            let (title, choices) = (title.downgrade(), choices.downgrade());
-            grid.connect_tier_changed(move |t| {
-                let narrow = t == Tier::Compact;
-                if let Some(c) = choices.upgrade() {
-                    c.set_orientation(if narrow { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal });
-                    c.set_spacing(if narrow { 24 } else { 40 });
-                }
-                if let Some(t) = title.upgrade() {
-                    set_class(&t, "cg-hero-title", !narrow);
-                    set_class(&t, "cg-display", narrow);
-                }
-            });
-        }
-
-        let page = Rc::new(Page {
-            root,
-            actions,
-            syncing: Rc::new(Cell::new(false)),
-            dot,
-            status,
-            main,
-            second,
-            note,
-            note_tile,
-            note_icon,
-            note_title,
-            note_body,
-            note_button,
-            note_go,
-            stage,
-            stage_line,
-            choices,
-            monitor_row,
-            monitor,
-            monitor_ids: RefCell::default(),
-            size,
-            sizes: RefCell::default(),
-            match_row,
-            match_text,
-            scale,
-            scale_row,
-            quality,
-            sound,
-            windowed,
-            back,
-            move_apps,
-        });
-        page.wire();
-        page
-    }
-
-    fn wire(self: &Rc<Self>) {
-        let edit = {
-            let (a, syncing) = (Rc::clone(&self.actions), Rc::clone(&self.syncing));
-            Rc::new(move |f: &dyn Fn(&mut PcModeSettings)| {
-                if !syncing.get() {
-                    a.edit(f);
-                }
-            })
-        };
-        let (e, weak) = (Rc::clone(&edit), Rc::downgrade(self));
-        self.monitor.connect_selected_notify(move |d| {
-            let id = weak.upgrade().and_then(|p| p.monitor_ids.borrow().get(d.selected() as usize).cloned());
-            if id.is_some() {
-                e(&|v| v.monitor = id.clone());
-            }
-        });
-        let (e, weak) = (Rc::clone(&edit), Rc::downgrade(self));
-        self.size.connect_selected_notify(move |d| {
-            let r = weak.upgrade().and_then(|p| p.sizes.borrow().get(d.selected() as usize).copied());
-            if let Some(r) = r {
-                e(&|v| v.resolution = r);
-            }
-        });
-        let e = Rc::clone(&edit);
-        self.scale.connect_changed(move |i| {
+        let a = Rc::clone(&actions);
+        let density = ChipList::new("Density", move |i| {
             if let Some(d) = DENSITIES.get(i).copied() {
-                e(&|v| v.density = d);
+                a.edit(&|v| v.density = d);
             }
         });
-        let e = Rc::clone(&edit);
-        self.quality.connect_changed(move |i| {
+        let density_box = section("Density", &density.root);
+        let a = Rc::clone(&actions);
+        let window = ChipList::new("Window", move |i| {
+            if let Some(s) = STYLES.get(i).copied() {
+                a.edit(&|v| v.style = s);
+            }
+        });
+        let monitor_ids: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (a, list) = (Rc::clone(&actions), Rc::clone(&monitor_ids));
+        let monitor = ChipList::new("Screen", move |i| {
+            let id = list.borrow().get(i).cloned();
+            if id.is_some() {
+                a.edit(&|v| v.monitor = id.clone());
+            }
+        });
+        let monitor_box = section("Screen", &monitor.root);
+        let a = Rc::clone(&actions);
+        let quality = ChipList::new("Picture quality", move |i| {
             if let Some(q) = QUALITIES.get(i).copied() {
-                e(&|v| v.quality = q);
+                a.edit(&|v| v.quality = q);
             }
         });
-        let switch = |s: &gtk::Switch, f: fn(&mut PcModeSettings, bool)| {
-            let e = Rc::clone(&edit);
-            s.connect_active_notify(move |s| {
-                let on = s.is_active();
-                e(&|v| f(v, on));
-            });
+
+        let switch = |symbol: &str, title: &str, detail: &str, f: fn(&mut PcModeSettings, bool)| {
+            let a = Rc::clone(&actions);
+            SwitchRow::new(symbol, title, detail, move |on| a.edit(&|v| f(v, on)))
         };
-        switch(&self.sound, |v, on| v.audio_enabled = on);
-        switch(&self.windowed, |v, on| {
-            v.style = if on { DesktopWindowStyle::Windowed } else { DesktopWindowStyle::FullScreen }
+        let sound = switch(sym::VOLUME_UP, "PC Mode Audio", "The desktop's sound plays on this computer", |v, on| v.audio_enabled = on);
+        let back = switch("mouse", "Right click goes back", "Instead of the app's menu", |v, on| {
+            v.right_click = if on { PcModeRightClick::Back } else { PcModeRightClick::ContextMenu }
         });
-        switch(&self.back, |v, on| v.right_click = if on { PcModeRightClick::Back } else { PcModeRightClick::ContextMenu });
-        switch(&self.move_apps, |v, on| v.move_apps_to_phone_on_close = on);
+        let move_apps = switch(sym::PHONE, "Keep apps open at the end", "They move to the phone", |v, on| {
+            v.move_apps_to_phone_on_close = on
+        });
+        let rows = pixel::group();
+        for r in [&sound, &back, &move_apps] {
+            rows.append(&r.root);
+        }
+        pixel::mark_ends(&rows);
+
+        let open = WindowChips::new();
+        let later = parts::hint("Resolution and window changes apply the next time PC Mode starts.");
+        let buttons = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let (main, second) = (Action::new(&actions), Action::new(&actions));
+        for b in [&main, &second] {
+            b.pill.button.add_css_class("mp-go");
+            buttons.append(&b.pill.button);
+        }
+
+        for w in [
+            head.root.upcast_ref::<gtk::Widget>(),
+            note.upcast_ref(),
+            picture.upcast_ref(),
+            size_box.upcast_ref(),
+            density_box.upcast_ref(),
+            section("Window", &window.root).upcast_ref(),
+            monitor_box.upcast_ref(),
+            section("Picture quality", &quality.root).upcast_ref(),
+            rows.upcast_ref(),
+            open.root.upcast_ref(),
+            later.upcast_ref(),
+            buttons.upcast_ref(),
+        ] {
+            col.append(w);
+        }
+        Card {
+            root, head, main, second, note, note_icon, note_title, note_body, note_button, stage, stage_line, size, sizes,
+            match_row, match_text, density, density_box, window, monitor, monitor_box, monitor_ids, quality, sound, back,
+            move_apps, open, later,
+        }
     }
 
     fn render(&self, m: &Model) {
-        self.syncing.set(true);
         let h = hero(m);
-        self.status.set_text(&h.status);
-        self.dot.set_visible(h.live.is_some());
-        set_class(&self.dot, "cg-connecting", h.live == Some(false));
-        self.main.set(Some(h.main));
-        self.main.button.set_sensitive(h.enabled);
-        set_class(&self.main.button, "cg-tonal", m.busy());
-        // A disabled accent fill reads as broken.
-        set_class(&self.main.button, "pcm-blocked", !h.enabled);
-        self.second.set(match h.main.1 {
+        self.head.set(&h.status, (h.live == Some(true)).then_some("Live"), false);
+        self.main.set(Some(h.main), if m.busy() { Role::Danger } else { Role::Primary });
+        self.main.pill.button.set_sensitive(h.enabled);
+        let second = match h.main.1 {
             Go::Pair => Some(("Use a code", Go::PairCode)),
             _ if m.running() => Some(("Show window", Go::Show)),
             _ => None,
-        });
+        };
+        self.second.set(second, Role::Surface);
 
         let n = note(m);
         self.note.set_visible(n.is_some());
         if let Some(n) = n {
             self.note_title.set_text(&n.title);
             self.note_body.set_text(&n.body);
-            design::icon::set_symbol(&self.note_icon, if n.problem { "warning" } else { sym::LINK_OFF });
-            set_class(&self.note_tile, "pcm-warn", n.problem);
-            self.note_button.set_visible(n.action.is_some());
-            self.note_go.set(n.action.map(|a| a.1));
-            if let Some((words, _)) = n.action {
-                self.note_button.set_label(words);
-            }
+            design::icon::set_symbol(&self.note_icon, if n.problem { "warning" } else { sym::INFO });
+            pixel::toggle_class(&self.note, "px-note", !n.problem);
+            self.note_button.set(n.action, if n.problem { Role::Tonal } else { Role::Primary });
         }
 
         // The picture.
@@ -824,26 +656,11 @@ impl Page {
             None => "This screen is too small for PC Mode".to_owned(),
         });
 
-        // The choices count for the next start, so they are out of the way while it runs.
-        self.choices.set_visible(!m.busy());
         let v = &m.settings;
-        let ids: Vec<String> = m.monitors.iter().map(|x| x.0.clone()).collect();
-        self.monitor_row.set_visible(ids.len() > 1);
-        if *self.monitor_ids.borrow() != ids {
-            // The list comes last: a new model reports a selection.
-            let names: Vec<String> = m.monitors.iter().map(|x| x.1.clone()).collect();
-            self.monitor_ids.replace(ids.clone());
-            set_choices(&self.monitor, &names);
-        }
-        let at = |id: &String| ids.iter().position(|i| i == id);
-        self.monitor.set_selected(v.monitor.as_ref().and_then(at).unwrap_or(0) as u32);
-        let sizes = sizes(v.resolution);
-        if *self.sizes.borrow() != sizes {
-            let names: Vec<String> = sizes.iter().map(|r| size_name(*r)).collect();
-            self.sizes.replace(sizes.clone());
-            set_choices(&self.size, &names);
-        }
-        self.size.set_selected(sizes.iter().position(|r| *r == v.resolution).unwrap_or(0) as u32);
+        let sizes = pc_sizes::choices(v.resolution);
+        let names: Vec<String> = sizes.iter().map(|r| pc_sizes::label(*r, m.matched)).collect();
+        self.sizes.replace(sizes.clone());
+        self.size.set(&names, sizes.iter().position(|r| *r == v.resolution));
         self.match_row.set_visible(m.oversize.is_some());
         if let Some(o) = m.oversize {
             self.match_text.set_text(&format!(
@@ -851,15 +668,87 @@ impl Page {
                 o.available_width, o.available_height
             ));
         }
-        self.scale.set_selected(DENSITIES.iter().position(|d| *d == v.density).unwrap_or(1));
-        self.scale_row.set_visible(v.resolution == Resolution::MatchScreen);
-        self.quality.set_selected(QUALITIES.iter().position(|q| *q == v.quality).unwrap_or(1));
-        self.sound.set_active(v.audio_enabled);
-        self.windowed.set_active(v.style == DesktopWindowStyle::Windowed);
-        self.back.set_active(v.right_click == PcModeRightClick::Back);
-        self.move_apps.set_active(v.move_apps_to_phone_on_close);
-        self.syncing.set(false);
+        self.density.set(&["Compact", "Default", "Large"], DENSITIES.iter().position(|d| *d == v.density));
+        self.density_box.set_visible(v.resolution == Resolution::MatchScreen);
+        self.window.set(&["Full Screen", "Windowed"], STYLES.iter().position(|s| *s == v.style));
+        let ids: Vec<String> = m.monitors.iter().map(|x| x.0.clone()).collect();
+        let names: Vec<&str> = m.monitors.iter().map(|x| x.1.as_str()).collect();
+        let at = v.monitor.as_ref().and_then(|id| ids.iter().position(|i| i == id)).unwrap_or(0);
+        self.monitor_ids.replace(ids);
+        self.monitor.set(&names, Some(at));
+        self.monitor_box.set_visible(names.len() > 1);
+        // The running desktop's window and taskbar are measured on it.
+        self.monitor_box.set_sensitive(!m.busy());
+        self.quality.set(&["Light", "Standard", "Sharp", "Game"], QUALITIES.iter().position(|q| *q == v.quality));
+        self.sound.set(v.audio_enabled);
+        self.back.set(v.right_click == PcModeRightClick::Back);
+        self.move_apps.set(v.move_apps_to_phone_on_close);
+        self.open.set(&m.open);
+        self.later.set_visible(m.running());
     }
+}
+
+/// The apps with a window on the desktop, as chips that only show them, like the Mac's.
+struct WindowChips {
+    root: gtk::Box,
+    flow: gtk::FlowBox,
+    shown: RefCell<Vec<OpenWindow>>,
+}
+
+impl WindowChips {
+    fn new() -> WindowChips {
+        let flow = gtk::FlowBox::new();
+        flow.add_css_class("px-tiles");
+        flow.set_selection_mode(gtk::SelectionMode::None);
+        flow.set_max_children_per_line(12);
+        flow.set_row_spacing(8);
+        flow.set_column_spacing(8);
+        flow.set_halign(gtk::Align::Start);
+        let root = section("Open windows", &flow);
+        root.set_visible(false);
+        WindowChips { root, flow, shown: RefCell::default() }
+    }
+
+    fn set(&self, open: &[OpenWindow]) {
+        self.root.set_visible(!open.is_empty());
+        if *self.shown.borrow() == open {
+            return;
+        }
+        self.shown.replace(open.to_vec());
+        while let Some(c) = self.flow.first_child() {
+            self.flow.remove(&c);
+        }
+        for w in open {
+            self.flow.append(&window_chip(w));
+        }
+        // Nothing to press here.
+        let mut cell = self.flow.first_child();
+        while let Some(c) = cell {
+            c.set_focusable(false);
+            cell = c.next_sibling();
+        }
+    }
+}
+
+fn window_chip(w: &OpenWindow) -> gtk::Box {
+    let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    chip.add_css_class("pcm-open");
+    let icon: gtk::Widget = match &w.icon {
+        Some(t) => {
+            let i = gtk::Image::from_paintable(Some(t));
+            i.set_pixel_size(18);
+            i.set_overflow(gtk::Overflow::Hidden);
+            i.add_css_class("pcm-app");
+            i.upcast()
+        }
+        None => glyph("apps", 16),
+    };
+    let name = text(&w.name, &["cg-label", "cg-ink"]);
+    name.set_ellipsize(pango::EllipsizeMode::End);
+    name.set_max_width_chars(28);
+    chip.append(&icon);
+    chip.append(&name);
+    chip
 }
 
 // MARK: Symbols and styles
@@ -910,18 +799,11 @@ fn local_fallback(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Page-local styles (on top of the Lens sheet; colours are the Lens named colours).
-const CSS: &str = r#"
-.cg-icon-tile.pcm-warn { background-color: alpha(@cg_error, 0.16); color: @cg_error; }
-button.cg-action.pcm-blocked:disabled { opacity: 1; background-color: alpha(@cg_ink, 0.06); background-image: none; box-shadow: inset 0 0 0 1px alpha(@cg_ink, 0.12); color: alpha(@cg_ink, 0.52); }
-button.cg-action.pcm-blocked:disabled label, button.cg-action.pcm-blocked:disabled image { opacity: 1; filter: none; }
-.pcm-num { font-feature-settings: "tnum"; }
-.pcm-choice { min-height: 56px; }
-.pcm-match { padding: 0 0 10px 0; }
-dropdown.pcm-dropdown > button { min-height: 40px; padding: 0 12px 0 16px; border-radius: 14px; background-color: @cg_tile; background-image: none; border: none; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink_strong; font-weight: 600; }
-dropdown.pcm-dropdown > button:hover { background-color: alpha(@cg_ink, 0.11); }
-dropdown.pcm-dropdown > button:focus-visible { outline: 2px solid @cg_lens_accent; outline-offset: 2px; }
-"#;
+const CSS: &str = "
+.pcm-num { font-feature-settings: \"tnum\"; }
+.pcm-open { padding: 6px 10px; border-radius: 999px; background-color: @cg_tile; }
+.pcm-app { border-radius: 5px; }
+";
 
 /// Installs the page-local stylesheet once per process.
 fn install_css() {
@@ -937,8 +819,6 @@ fn install_css() {
     gtk::style_context_add_provider_for_display(&display, &p, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3);
 }
 
-// MARK: Gutter
-
 fn set_rgba(cr: &gtk::cairo::Context, c: crate::theme::color::Rgb, a: f64) {
     cr.set_source_rgba(c.r, c.g, c.b, a);
 }
@@ -952,101 +832,6 @@ fn rounded_path(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64
     cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
     cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
     cr.close_path();
-}
-
-mod gutter_imp {
-    use super::*;
-
-    #[derive(Default)]
-    pub struct Gutter {
-        pub child: RefCell<Option<gtk::Widget>>,
-    }
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for Gutter {
-        const NAME: &'static str = "ConduitPcModeGutter";
-        type Type = super::Gutter;
-        type ParentType = gtk::Widget;
-    }
-
-    impl ObjectImpl for Gutter {
-        fn dispose(&self) {
-            if let Some(c) = self.child.take() {
-                c.unparent();
-            }
-        }
-    }
-
-    impl WidgetImpl for Gutter {
-        fn request_mode(&self) -> gtk::SizeRequestMode {
-            gtk::SizeRequestMode::HeightForWidth
-        }
-
-        fn measure(&self, o: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
-            let Some(c) = self.child.borrow().clone() else { return (0, 0, -1, -1) };
-            match o {
-                gtk::Orientation::Horizontal => {
-                    let (min, nat, _, _) = c.measure(o, -1);
-                    (min + 2 * space::PAGE_COMPACT, nat + 2 * space::PAGE, -1, -1)
-                }
-                _ => {
-                    let fs = if for_size >= 0 { (for_size - 2 * inset(for_size)).max(0) } else { -1 };
-                    let (min, nat, _, _) = c.measure(o, fs);
-                    (min, nat, -1, -1)
-                }
-            }
-        }
-
-        fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
-            if let Some(c) = self.child.borrow().as_ref() {
-                let i = inset(width);
-                c.size_allocate(&gtk::Allocation::new(i, 0, (width - 2 * i).max(0), height), -1);
-            }
-        }
-    }
-}
-
-/// Widest content column; wider windows centre it.
-const MAX_CONTENT: i32 = 1400;
-
-/// Side margin for a page `width` wide: compact below 900 px, the page gutter above, and
-/// centring past [`MAX_CONTENT`].
-pub fn inset(width: i32) -> i32 {
-    if width < 900 {
-        space::PAGE_COMPACT
-    } else {
-        space::PAGE.max((width - MAX_CONTENT) / 2)
-    }
-}
-
-glib::wrapper! {
-    /// A single-child container with responsive side margins (no feedback with the grid's tiers).
-    pub struct Gutter(ObjectSubclass<gutter_imp::Gutter>)
-        @extends gtk::Widget,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
-}
-
-impl Gutter {
-    pub fn new() -> Gutter {
-        glib::Object::new()
-    }
-
-    pub fn set_child(&self, child: Option<&impl IsA<gtk::Widget>>) {
-        if let Some(old) = self.imp().child.take() {
-            old.unparent();
-        }
-        if let Some(c) = child {
-            c.as_ref().set_parent(self);
-            self.imp().child.replace(Some(c.as_ref().clone()));
-        }
-        self.queue_resize();
-    }
-}
-
-impl Default for Gutter {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 // MARK: Desktop preview
@@ -1116,9 +901,10 @@ mod preview_imp {
             match o {
                 gtk::Orientation::Horizontal => (240, 640, -1, -1),
                 _ => {
-                    let w = if for_size > 0 { for_size } else { 640 };
-                    let h = (w as f32 / aspect).round() as i32;
-                    (h, h, -1, -1)
+                    let at = |w: i32| (w as f32 / aspect).round() as i32;
+                    // Without a width: what the narrowest and the usual one need.
+                    let (least, usual) = if for_size > 0 { (for_size, for_size) } else { (240, 640) };
+                    (at(least), at(usual), -1, -1)
                 }
             }
         }
@@ -1401,6 +1187,7 @@ mod tests {
         Model {
             phase: PcModePhase::Running(d),
             windows: vec!["Sample Browser".into(), "Sample Notes".into(), "Sample Chat".into()],
+            open: ["Sample Browser", "Sample Notes", "Sample Chat"].map(|n| OpenWindow { name: n.into(), icon: None }).to_vec(),
             layout: Some(TileLayout::MasterStack),
             ..Model::sample()
         }
@@ -1430,11 +1217,21 @@ mod tests {
     }
 
     #[test]
-    fn a_size_set_by_hand_stays_selectable() {
-        assert_eq!(sizes(Resolution::MatchScreen).len(), FIXED.len() + 1);
-        let own = Resolution::Fixed { width: 1000, height: 1000, dpi: 160 };
-        assert_eq!(sizes(own).last(), Some(&own));
-        assert_eq!(size_name(own), "1000 × 1000");
+    fn the_main_button_shows_what_it_does() {
+        let mut m = Model::sample();
+        let symbol = |m: &Model| symbol_of(hero(m).main.1, m.busy());
+        assert_eq!(symbol(&m), sym::PLAY);
+        // Not ready, or still putting the phone back: a start that waits, not a stop.
+        m.recovering = true;
+        assert_eq!(symbol(&m), sym::PLAY);
+        m.recovering = false;
+        for phase in [PcModePhase::Preparing, PcModePhase::Launching, PcModePhase::Stopping] {
+            m.phase = phase;
+            assert_eq!(symbol(&m), sym::CLOSE);
+        }
+        m.phase = PcModePhase::Idle;
+        m.starting = true;
+        assert_eq!(symbol(&m), sym::CLOSE);
     }
 
     #[test]
@@ -1515,7 +1312,7 @@ mod tests {
         assert!(preview_frames(Some(TileLayout::Split50), 2, 0, 600, 10).is_empty());
     }
 
-    /// Design QA on a private display: the page in its states, at three window sizes. Run with
+    /// Design QA on a private display: the card in its states, at three window sizes. Run with
     /// `CONDUIT_SNAPSHOT_DIR=/abs/dir cargo test -p conduit-gtk pcmode_snapshots -- --ignored`.
     #[test]
     #[ignore = "design QA: needs a display and CONDUIT_SNAPSHOT_DIR"]
@@ -1541,6 +1338,7 @@ mod tests {
         let scheme = if dark { adw::ColorScheme::ForceDark } else { adw::ColorScheme::ForceLight };
         adw::StyleManager::default().set_color_scheme(scheme);
         design::install_standalone(crate::theme::roles::MonetPreset::PixelBlue);
+        parts::install_css();
         install_css();
         let problem = Model {
             pending_restore: true,
@@ -1559,14 +1357,15 @@ mod tests {
             for (w, h) in [(1536, 864), (1280, 820), (716, 822)] {
                 let win = adw::Window::new();
                 design::style_window(&win);
-                let page = Page::new(Rc::new(Noop));
-                page.render(&model);
-                win.set_content(Some(&design::AmbientLayer::wrap(&page.root)));
+                let card = Card::new(Rc::new(Noop));
+                card.render(&model);
+                let page = alone(&card.root);
+                win.set_content(Some(&design::AmbientLayer::wrap(&page)));
                 win.set_size_request(w, h);
                 win.set_default_size(w, h);
                 win.present();
                 pump(1500);
-                let adj = page.root.vadjustment();
+                let adj = page.vadjustment();
                 for shot in 0..2 {
                     let name = format!("pcmode-{state}-{w}x{h}-{}-{shot}.png", if dark { "dark" } else { "light" });
                     if let Err(e) = design::snapshot::save(&win, &dir.join(&name), None) {

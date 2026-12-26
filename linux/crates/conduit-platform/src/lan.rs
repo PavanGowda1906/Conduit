@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -120,12 +120,34 @@ pub fn parse_txt_record(data: &[u8]) -> HashMap<String, String> {
     out
 }
 
-/// The peer id a service advertises: TXT `v == "3"` and a non-empty `id`.
-pub fn advertised_peer(txt: &HashMap<String, String>) -> Option<&str> {
-    if txt.get("v").map(String::as_str) != Some("3") {
-        return None;
+/// Who a `_conduit._tcp` service says it is: the rotating tag only its own pairing recognises, or the
+/// plain peer id an older phone app sends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Advert {
+    pub id: Option<String>,
+    pub tag: Option<String>,
+}
+
+/// Names the paired phone a rotating tag belongs to.
+pub type TagOwner = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+impl Advert {
+    const TAG_LEN: usize = 16;
+
+    /// From TXT `v == "3"` with an `id` or a tag `t`.
+    pub fn from_txt(txt: &HashMap<String, String>) -> Option<Advert> {
+        if txt.get("v").map(String::as_str) != Some("3") {
+            return None;
+        }
+        let id = txt.get("id").filter(|id| !id.is_empty()).cloned();
+        let tag = txt.get("t").filter(|t| t.chars().count() == Self::TAG_LEN).cloned();
+        (id.is_some() || tag.is_some()).then_some(Advert { id, tag })
     }
-    txt.get("id").map(String::as_str).filter(|id| !id.is_empty())
+
+    fn peer(&self, owner: Option<&TagOwner>) -> Option<String> {
+        let by_tag = self.tag.as_deref().zip(owner).and_then(|(t, owner)| owner(t));
+        by_tag.or_else(|| self.id.clone())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -212,6 +234,21 @@ pub fn interface_containing(host: &str, subnets: &[LocalSubnet]) -> Option<Strin
         }
     }
     best.map(|(n, _)| n.to_owned())
+}
+
+/// The interface that carries a link to `host`: its own subnet's, the scope of a link-local address, or
+/// the way out when the phone is behind a router.
+pub fn interface_towards(host: &str, subnets: &[LocalSubnet], default_routes: &[DefaultRoute]) -> Option<String> {
+    let scope = host.split_once('%').map(|(_, s)| s.trim_end_matches(']').to_owned());
+    scope
+        .filter(|s| !s.is_empty())
+        .or_else(|| interface_containing(host, subnets))
+        .or_else(|| default_routes.first().map(|r| r.interface.clone()))
+}
+
+/// What carries a link to `host` now.
+pub fn link_kind(host: &str) -> InterfaceKind {
+    interface_towards(host, &local_ipv4s(), &default_routes()).map_or(InterfaceKind::Other, |i| interface_kind(&i))
 }
 
 /// Only candidates on a directly connected subnet (audit F-19): a remembered RFC 1918 address
@@ -489,30 +526,51 @@ pub enum DiscoveryError {
 /// Every phone advertising itself, by peer id, with its endpoints (IPv4 first).
 pub type Advertised = HashMap<String, Vec<EndpointCandidate>>;
 
+struct Service {
+    advert: Advert,
+    /// Whose it is. Decided once: a tag that was right when it came stays right.
+    peer: Option<String>,
+    endpoints: Vec<EndpointCandidate>,
+}
+
 /// The advertising services by mDNS name (pure; fed by [`Discovery`]'s thread).
 #[derive(Default)]
-struct Services(HashMap<String, (String, Vec<EndpointCandidate>)>);
+struct Services {
+    by_name: HashMap<String, Service>,
+    owner: Option<TagOwner>,
+}
 
 impl Services {
-    fn resolved(&mut self, name: &str, peer: Option<&str>, endpoints: Vec<EndpointCandidate>) {
-        match peer {
-            Some(p) if !endpoints.is_empty() => {
-                self.0.insert(name.to_owned(), (p.to_owned(), endpoints));
+    fn resolved(&mut self, name: &str, advert: Option<Advert>, endpoints: Vec<EndpointCandidate>) {
+        match advert {
+            Some(advert) if !endpoints.is_empty() => {
+                let peer = advert.peer(self.owner.as_ref());
+                self.by_name.insert(name.to_owned(), Service { advert, peer, endpoints });
             }
             _ => {
-                self.0.remove(name);
+                self.by_name.remove(name);
             }
         }
     }
 
+    /// Phones were paired, unpaired, or their keys became readable.
+    fn set_owner(&mut self, owner: TagOwner) {
+        for s in self.by_name.values_mut() {
+            s.peer = s.advert.peer(Some(&owner));
+        }
+        self.owner = Some(owner);
+    }
+
     fn removed(&mut self, name: &str) {
-        self.0.remove(name);
+        self.by_name.remove(name);
     }
 
     fn by_peer(&self) -> Advertised {
         let mut out = Advertised::new();
-        for (peer, eps) in self.0.values() {
-            out.entry(peer.clone()).or_default().extend(eps.iter().cloned());
+        for s in self.by_name.values() {
+            if let Some(peer) = &s.peer {
+                out.entry(peer.clone()).or_default().extend(s.endpoints.iter().cloned());
+            }
         }
         for eps in out.values_mut() {
             eps.sort_by(|a, b| (a.host.contains(':'), &a.host, a.port).cmp(&(b.host.contains(':'), &b.host, b.port)));
@@ -525,6 +583,7 @@ impl Services {
 /// A running `_conduit._tcp` browse. Dropping it stops the browse.
 pub struct Discovery {
     phones: watch::Receiver<Advertised>,
+    owner: Arc<Mutex<Option<TagOwner>>>,
     recheck: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     daemon: mdns_sd::ServiceDaemon,
@@ -541,31 +600,35 @@ impl Discovery {
         let (tx, rx) = watch::channel(Advertised::new());
         let stop = Arc::new(AtomicBool::new(false));
         let recheck = Arc::new(AtomicBool::new(false));
+        let owner: Arc<Mutex<Option<TagOwner>>> = Arc::default();
         let (stop_flag, recheck_flag, daemon2) = (Arc::clone(&stop), Arc::clone(&recheck), daemon.clone());
+        let new_owner = Arc::clone(&owner);
         std::thread::Builder::new().name("conduit-mdns".into()).spawn(move || {
             let mut services = Services::default();
             while !stop_flag.load(Ordering::Relaxed) {
                 if recheck_flag.swap(false, Ordering::Relaxed) {
-                    for name in services.0.keys() {
+                    for name in services.by_name.keys() {
                         let _ = daemon2.verify(name.clone(), Self::RECHECK_TIMEOUT);
                     }
                 }
-                let event = match events.recv_timeout(Duration::from_millis(500)) {
-                    Ok(ev) => ev,
-                    Err(_) if events.is_disconnected() => break,
-                    Err(_) => continue,
-                };
-                match event {
-                    mdns_sd::ServiceEvent::ServiceResolved(info) => {
-                        let txt: HashMap<String, String> = ["v", "id"]
+                let owner = new_owner.lock().unwrap_or_else(PoisonError::into_inner).take();
+                let rematched = owner.is_some();
+                if let Some(owner) = owner {
+                    services.set_owner(owner);
+                }
+                match events.recv_timeout(Duration::from_millis(500)) {
+                    Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
+                        let txt: HashMap<String, String> = ["v", "id", "t"]
                             .iter()
                             .filter_map(|k| info.get_property_val_str(k).map(|v| ((*k).to_owned(), v.to_owned())))
                             .collect();
                         let eps = resolved_endpoints(info.get_addresses().iter().copied(), info.get_port());
-                        services.resolved(info.get_fullname(), advertised_peer(&txt), eps);
+                        services.resolved(info.get_fullname(), Advert::from_txt(&txt), eps);
                     }
-                    mdns_sd::ServiceEvent::ServiceRemoved(_, fullname) => services.removed(&fullname),
-                    _ => continue,
+                    Ok(mdns_sd::ServiceEvent::ServiceRemoved(_, fullname)) => services.removed(&fullname),
+                    Err(_) if events.is_disconnected() => break,
+                    _ if !rematched => continue,
+                    _ => {}
                 }
                 let now = services.by_peer();
                 tx.send_if_modified(|cur| {
@@ -577,7 +640,7 @@ impl Discovery {
                 });
             }
         })?;
-        Ok(Discovery { phones: rx, recheck, stop, daemon })
+        Ok(Discovery { phones: rx, owner, recheck, stop, daemon })
     }
 
     /// Asks every phone seen so far whether it is still there; the ones that stay silent for
@@ -585,6 +648,11 @@ impl Discovery {
     /// would otherwise be listed until its records expire, two minutes later.
     pub fn recheck(&self) {
         self.recheck.store(true, Ordering::Relaxed);
+    }
+
+    /// Who the rotating tags belong to from now on; also decides about the services seen already.
+    pub fn set_owner(&self, owner: TagOwner) {
+        self.owner.lock().unwrap_or_else(PoisonError::into_inner).replace(owner);
     }
 
     /// The phones advertising themselves right now.
@@ -605,6 +673,51 @@ impl Drop for Discovery {
         let _ = self.daemon.stop_browse(SERVICE_TYPE);
         let _ = self.daemon.shutdown();
     }
+}
+
+/// Where the phone's Wireless debugging listens, as `<ipv4>:<port>`: looks for `timeout` for the
+/// `_adb-tls-connect._tcp` service whose name `is_phone` recognises. The address is the one the
+/// session already runs to when that is on a connected network, else the advertised one. Blocking.
+pub fn find_wireless_debugging(
+    session_host: &str,
+    timeout: Duration,
+    is_phone: impl Fn(&str) -> bool,
+) -> Result<Option<String>, DiscoveryError> {
+    const TYPE: &str = "_adb-tls-connect._tcp.local.";
+    let daemon = mdns_sd::ServiceDaemon::new()?;
+    let events = daemon.browse(TYPE)?;
+    let end = std::time::Instant::now() + timeout;
+    let mut found = None;
+    while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+        match events.recv_timeout(left) {
+            Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
+                let name = info.get_fullname().trim_end_matches('.').trim_end_matches(".local");
+                if is_phone(name) {
+                    let ips: Vec<Ipv4Addr> = info.get_addresses().iter().filter_map(|a| match a {
+                        IpAddr::V4(v4) => Some(*v4),
+                        IpAddr::V6(_) => None,
+                    }).collect();
+                    found = wireless_debugging_address(session_host, &ips, info.get_port(), &local_ipv4s());
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = daemon.shutdown();
+    Ok(found)
+}
+
+fn wireless_debugging_address(session_host: &str, advertised: &[Ipv4Addr], port: u16, subnets: &[LocalSubnet]) -> Option<String> {
+    let near = |h: &str| is_private_rfc1918_ipv4(h) && interface_containing(h, subnets).is_some();
+    let host = Some(session_host.to_owned())
+        .into_iter()
+        .chain(advertised.iter().map(Ipv4Addr::to_string))
+        .find(|h| near(h))?;
+    (port != 0).then(|| format!("{host}:{port}"))
 }
 
 /// Allowed addresses of a resolved service. IPv6 link-local answers are dropped: without the
@@ -662,10 +775,14 @@ mod tests {
         assert_eq!(txt["v"], "3");
         assert_eq!(txt["id"], "peer");
         assert_eq!(txt["flag"], "");
-        assert_eq!(advertised_peer(&txt), Some("peer"));
-        let txt = |v: &str, id: &str| HashMap::from([("v".to_owned(), v.to_owned()), ("id".to_owned(), id.to_owned())]);
-        assert_eq!(advertised_peer(&txt("2", "peer")), None);
-        assert_eq!(advertised_peer(&txt("3", "")), None);
+        assert_eq!(Advert::from_txt(&txt), Some(by_id("peer")));
+        let txt = |v: &str, key: &str, value: &str| {
+            Advert::from_txt(&HashMap::from([("v".to_owned(), v.to_owned()), (key.to_owned(), value.to_owned())]))
+        };
+        assert_eq!(txt("2", "id", "peer"), None);
+        assert_eq!(txt("3", "id", ""), None);
+        assert_eq!(txt("3", "t", TAG), Some(by_tag(TAG)));
+        assert_eq!(txt("3", "t", "short"), None);
     }
 
     #[test]
@@ -754,6 +871,19 @@ mod tests {
     }
 
     #[test]
+    fn the_interface_that_carries_a_link() {
+        let net = |name: &str, ip: &str| LocalSubnet { name: name.into(), ip: ip.parse().unwrap(), netmask: "255.255.255.0".parse().unwrap() };
+        let nets = [net("wlan0", "192.168.0.5"), net("usb0", "10.42.0.2")];
+        let out = [DefaultRoute { interface: "enp3s0".into(), gateway: "192.168.7.1".parse().unwrap(), metric: 100 }];
+        let towards = |host: &str| interface_towards(host, &nets, &out);
+        assert_eq!(towards("192.168.0.77").as_deref(), Some("wlan0"));
+        assert_eq!(towards("10.42.0.129").as_deref(), Some("usb0"));
+        assert_eq!(towards("10.99.3.4").as_deref(), Some("enp3s0"), "behind a router");
+        assert_eq!(towards("fe80::1%usb0").as_deref(), Some("usb0"));
+        assert_eq!(interface_towards("fe80::1", &nets, &[]), None);
+    }
+
+    #[test]
     fn interface_classification_and_ranking() {
         assert_eq!(classify_interface("wlp2s0", false, None), InterfaceKind::Wifi);
         assert_eq!(classify_interface("eno1", true, None), InterfaceKind::Wifi);
@@ -779,6 +909,20 @@ mod tests {
     }
 
     #[test]
+    fn wireless_debugging_is_dialled_on_a_connected_network_only() {
+        let subnets = [LocalSubnet { name: "wlan0".into(), ip: "192.168.0.5".parse().unwrap(), netmask: "255.255.255.0".parse().unwrap() }];
+        let at = |session: &str, seen: &[&str], port| {
+            let seen: Vec<Ipv4Addr> = seen.iter().map(|a| a.parse().unwrap()).collect();
+            wireless_debugging_address(session, &seen, port, &subnets)
+        };
+        assert_eq!(at("192.168.0.9", &["10.0.0.1"], 41235).as_deref(), Some("192.168.0.9:41235"));
+        // The session runs through a router: the phone's Wi-Fi address on this network counts.
+        assert_eq!(at("10.20.30.40", &["10.0.0.1", "192.168.0.9"], 41235).as_deref(), Some("192.168.0.9:41235"));
+        assert_eq!(at("10.20.30.40", &["10.0.0.1", "8.8.8.8"], 41235), None);
+        assert_eq!(at("192.168.0.9", &[], 0), None);
+    }
+
+    #[test]
     fn resolved_endpoint_filter() {
         let addrs: Vec<IpAddr> = vec![
             "192.168.43.1".parse().unwrap(),
@@ -790,18 +934,50 @@ mod tests {
         assert!(resolved_endpoints(addrs, 0).is_empty());
     }
 
+    const TAG: &str = "00112233aabbccdd";
+
+    fn by_id(id: &str) -> Advert {
+        Advert { id: Some(id.into()), tag: None }
+    }
+
+    fn by_tag(tag: &str) -> Advert {
+        Advert { id: None, tag: Some(tag.into()) }
+    }
+
+    fn owned_by(peer: &'static str) -> TagOwner {
+        Arc::new(move |t| (t == TAG).then(|| peer.to_owned()))
+    }
+
+    #[test]
+    fn a_rotating_tag_names_the_phone_once_its_key_is_known() {
+        let mut s = Services::default();
+        s.resolved("A._conduit", Some(by_tag(TAG)), vec![ep("10.0.0.2", 27777)]);
+        s.resolved("B._conduit", Some(by_tag("ffffffffffffffff")), vec![ep("10.0.0.3", 27777)]);
+        assert!(s.by_peer().is_empty(), "no key yet");
+        // The key was read after the phone was seen.
+        s.set_owner(owned_by("peer-a"));
+        assert_eq!(s.by_peer(), Advertised::from([("peer-a".to_owned(), vec![ep("10.0.0.2", 27777)])]));
+        // The next tag comes under a new name, before the old one is withdrawn.
+        s.resolved("A2._conduit", Some(by_tag(TAG)), vec![ep("10.0.0.2", 27777)]);
+        s.removed("A._conduit");
+        assert_eq!(s.by_peer()["peer-a"], [ep("10.0.0.2", 27777)]);
+        // Unpaired: it is a stranger again.
+        s.set_owner(Arc::new(|_| None));
+        assert!(s.by_peer().is_empty());
+    }
+
     #[test]
     fn one_browse_serves_every_phone() {
         let mut s = Services::default();
-        s.resolved("A._conduit", Some("peer-a"), vec![ep("fd00::5", 27777), ep("10.0.0.2", 27777)]);
-        s.resolved("B._conduit", Some("peer-b"), vec![ep("10.0.0.3", 27777)]);
+        s.resolved("A._conduit", Some(by_id("peer-a")), vec![ep("fd00::5", 27777), ep("10.0.0.2", 27777)]);
+        s.resolved("B._conduit", Some(by_id("peer-b")), vec![ep("10.0.0.3", 27777)]);
         s.resolved("old._conduit", None, vec![ep("10.0.0.4", 27777)]);
         assert_eq!(s.by_peer().len(), 2);
         assert_eq!(s.by_peer()["peer-a"], [ep("10.0.0.2", 27777), ep("fd00::5", 27777)]);
         // A new address replaces the old one; a service without an address is not reachable.
-        s.resolved("B._conduit", Some("peer-b"), vec![ep("10.0.0.9", 27777)]);
+        s.resolved("B._conduit", Some(by_id("peer-b")), vec![ep("10.0.0.9", 27777)]);
         assert_eq!(s.by_peer()["peer-b"], [ep("10.0.0.9", 27777)]);
-        s.resolved("B._conduit", Some("peer-b"), Vec::new());
+        s.resolved("B._conduit", Some(by_id("peer-b")), Vec::new());
         assert!(!s.by_peer().contains_key("peer-b"));
         s.removed("A._conduit");
         assert!(s.by_peer().is_empty());

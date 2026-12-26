@@ -1,10 +1,10 @@
 //! Opt-in call awareness (port of the call handling in `TelemetryStore.swift` and the Home call
 //! card): when the phone rings, an incoming-call alert with Answer / Decline; while a call is up,
-//! an ongoing-call notice and a live indicator with End.
+//! an ongoing-call notice and Home's card with End.
 //!
-//! Two opt-ins, like macOS: Call Awareness in the phone app (the phone reports nothing without
-//! it) and the "call_alerts" switch here, kept in `Settings::extra` and off by default
-//! ([`call_alerts_row`] builds the switch row for Settings).
+//! The opt-in is Call Awareness in the phone app, as on the Mac: the phone reports nothing without
+//! it. The "call_alerts" switch here (kept in `Settings::extra`, [`call_alerts_row`] builds its row
+//! for Settings) is on until the user turns it off.
 //!
 //! The phone sends phase, direction, start time and whether it can be controlled, never a caller
 //! name or number (`CallStateMonitor` on the phone never reads one). So the only caller label
@@ -16,26 +16,26 @@
 
 use crate::client::error_text;
 use crate::design;
-use crate::design::widgets::lens::{centre_in_tile, icon_btn};
-use crate::design::widgets::set_accessible_label;
+use crate::design::widgets::pixel::{card, circle, PillButton, Role};
+use crate::design::widgets::{set_accessible_label, text};
 use crate::features::Observers;
 use crate::state::{Changes, StateData};
-use crate::toasts::{call_elapsed, call_headline, call_symbol, now_ms, CallCard, CallCommand, CallKind, CallPresenter};
+use crate::toasts::{call_elapsed, call_symbol, now_ms, CallCard, CallCommand, CallKind, CallPresenter};
 use crate::ui::Ctx;
 use conduit_ffi::{CallAction, CallInfo, CallPhase, TelemetryInfo};
-use gtk::{gdk, glib, prelude::*};
+use gtk::{glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// `Settings::extra` key: show call alerts on this computer (bool, default off).
+/// `Settings::extra` key: show call alerts on this computer (bool, default on).
 pub const KEY_CALL_ALERTS: &str = "call_alerts";
 
 /// A phone-reported start this far from the local clock is treated as skewed or bogus.
 const MAX_SKEW_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Whether call alerts are on (missing or non-bool reads as off).
+/// Whether call alerts are on (on unless the user turned them off).
 pub fn call_alerts_on(extra: &serde_json::Map<String, serde_json::Value>) -> bool {
-    extra.get(KEY_CALL_ALERTS).and_then(serde_json::Value::as_bool).unwrap_or(false)
+    extra.get(KEY_CALL_ALERTS).and_then(serde_json::Value::as_bool).unwrap_or(true)
 }
 
 /// Stores the call-alerts choice.
@@ -111,7 +111,7 @@ pub fn phone_call_status(call: Option<&CallInfo>) -> Option<&'static str> {
 }
 
 /// The call-awareness service: watches telemetry and settings, drives the presenter, and lets
-/// pages show the live call ([`CallAwareness::indicator`]).
+/// pages show the live call ([`CallAwareness::home_card`]).
 pub struct CallAwareness {
     ctx: Ctx,
     presenter: Rc<CallPresenter>,
@@ -240,114 +240,111 @@ impl CallAwareness {
         });
     }
 
-    /// A compact Lens pill for a header or the Home page: hidden without a call; while ringing it
-    /// shows "Incoming call" with Decline / Answer, during a call "On a call 3:12" with End.
-    pub fn indicator(self: &Rc<Self>) -> gtk::Widget {
-        install_css();
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        root.add_css_class("cg-call-indicator");
-        root.set_valign(gtk::Align::Center);
+    /// Home's card for a call, as on the Mac: hidden without one, with Answer and End where the phone lets this
+    /// computer control it.
+    pub fn home_card(self: &Rc<Self>) -> gtk::Widget {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+        for side in [gtk::Box::set_margin_start, gtk::Box::set_margin_end, gtk::Box::set_margin_top, gtk::Box::set_margin_bottom] {
+            side(&row, 18);
+        }
+        let (circle, glyph) = circle(home_symbol(None), 44, 22, true);
+        circle.add_css_class("px-soft");
+        let title = text("", &["cg-row-title", "cg-ink"]);
+        let detail = text("", &["cg-caption", "cg-ink-muted", "cg-numeric"]);
+        detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        col.set_valign(gtk::Align::Center);
+        col.set_hexpand(true);
+        col.append(&title);
+        col.append(&detail);
+        let answer = PillButton::new("call", "Answer", Role::Primary).button;
+        let end = PillButton::new("call_end", "End", Role::Danger).button;
+        row.append(&circle);
+        row.append(&col);
+        row.append(&answer);
+        row.append(&end);
+        let root = card(&row, 24.0);
         root.set_visible(false);
-        let tile = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        tile.add_css_class("cg-icon-tile");
-        tile.add_css_class("cg-accent");
-        tile.set_size_request(32, 32);
-        tile.set_valign(gtk::Align::Center);
-        let glyph = design::icon(call_symbol(None), 17, true);
-        tile.append(&glyph);
-        centre_in_tile(&tile, &glyph);
-        root.append(&tile);
-        let title = gtk::Label::new(None);
-        title.add_css_class("cg-row-title");
-        title.add_css_class("cg-ink-strong");
-        title.set_use_markup(false);
-        root.append(&title);
-        let timer = gtk::Label::new(None);
-        timer.add_css_class("cg-row-title");
-        timer.add_css_class("cg-numeric");
-        timer.add_css_class("cg-ink-muted");
-        root.append(&timer);
-        let end_symbol = if design::fonts::status().symbols { "call_end" } else { design::icon::sym::CLOSE };
-        let end = icon_btn(end_symbol, "End call", false);
-        end.add_css_class("cg-call-end-btn");
-        let answer = icon_btn(call_symbol(Some(CallKind::Incoming)), "Answer", true);
-        root.append(&end);
-        root.append(&answer);
-        {
+        for (b, f) in [(&answer, Self::answer as fn(&Self)), (&end, Self::end)] {
             let weak = Rc::downgrade(self);
-            end.connect_clicked(move |_| {
+            b.connect_clicked(move |_| {
                 if let Some(this) = weak.upgrade() {
-                    this.end();
-                }
-            });
-            let weak = Rc::downgrade(self);
-            answer.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.answer();
+                    f(&this);
                 }
             });
         }
 
         let ticking = Rc::new(Cell::new(false));
-        let render: Rc<dyn Fn()> = {
-            let weak = Rc::downgrade(self);
-            let (root, title, timer, end, answer) =
-                (root.downgrade(), title.downgrade(), timer.downgrade(), end.downgrade(), answer.downgrade());
-            let ticking = Rc::clone(&ticking);
-            Rc::new(move || {
-                let (Some(this), Some(root), Some(title), Some(timer), Some(end), Some(answer)) =
-                    (weak.upgrade(), root.upgrade(), title.upgrade(), timer.upgrade(), end.upgrade(), answer.upgrade())
-                else {
-                    return;
-                };
-                let card = this.card();
-                root.set_visible(card.is_some());
-                let Some(card) = card else { return };
-                title.set_text(call_headline(card.kind));
-                let ongoing = card.kind == CallKind::Ongoing;
-                timer.set_visible(ongoing);
-                if ongoing {
-                    timer.set_text(&call_elapsed(card.started_ms, now_ms()));
-                }
-                let ringing_in = card.kind == CallKind::Incoming;
-                end.set_visible(card.can_control);
-                set_accessible_label(&end, if ringing_in { "Decline call" } else { "End call" }, true);
-                answer.set_visible(card.can_control && ringing_in);
-                set_accessible_label(&root, &format!("{} on {}", call_headline(card.kind), card.phone), false);
-                if ongoing && !ticking.replace(true) {
-                    let weak = Rc::downgrade(&this);
-                    let timer = timer.downgrade();
-                    let ticking = Rc::clone(&ticking);
-                    // Ends itself (Break, never removed from outside) once the call or the label
-                    // is gone.
-                    glib::timeout_add_seconds_local(1, move || {
-                        let card = weak.upgrade().and_then(|t| t.card());
-                        match (card, timer.upgrade()) {
-                            (Some(c), Some(l)) if c.kind == CallKind::Ongoing => {
-                                l.set_text(&call_elapsed(c.started_ms, now_ms()));
-                                glib::ControlFlow::Continue
-                            }
-                            _ => {
-                                ticking.set(false);
-                                glib::ControlFlow::Break
-                            }
+        let weak = Rc::downgrade(self);
+        let parts = (root.downgrade(), title.downgrade(), detail.downgrade(), glyph.downgrade(), answer.downgrade(), end.downgrade());
+        let render = move || {
+            let Some(this) = weak.upgrade() else { return };
+            let (Some(root), Some(title), Some(detail), Some(glyph), Some(answer), Some(end)) =
+                (parts.0.upgrade(), parts.1.upgrade(), parts.2.upgrade(), parts.3.upgrade(), parts.4.upgrade(), parts.5.upgrade())
+            else {
+                return;
+            };
+            let card = this.card();
+            root.set_visible(card.is_some());
+            let Some(card) = card else { return };
+            let ringing_in = card.kind == CallKind::Incoming;
+            title.set_text(home_title(card.kind));
+            detail.set_text(&home_detail(&card, now_ms()));
+            design::icon::set_symbol(&glyph, home_symbol(Some(card.kind)));
+            answer.set_visible(card.can_control && ringing_in);
+            end.set_visible(card.can_control);
+            set_accessible_label(&end, if ringing_in { "Decline call" } else { "End call" }, true);
+            set_accessible_label(&root, &format!("{} on {}", home_title(card.kind), card.phone), false);
+            if card.kind == CallKind::Ongoing && !ticking.replace(true) {
+                let (weak, detail, ticking) = (Rc::downgrade(&this), detail.downgrade(), Rc::clone(&ticking));
+                // Ends itself (Break, never removed from outside) once the call or the label is gone.
+                glib::timeout_add_seconds_local(1, move || {
+                    match (weak.upgrade().and_then(|t| t.card()), detail.upgrade()) {
+                        (Some(c), Some(l)) if c.kind == CallKind::Ongoing => {
+                            l.set_text(&home_detail(&c, now_ms()));
+                            glib::ControlFlow::Continue
                         }
-                    });
-                }
-            })
+                        _ => {
+                            ticking.set(false);
+                            glib::ControlFlow::Break
+                        }
+                    }
+                });
+            }
         };
         render();
-        let r = Rc::clone(&render);
-        let _ = self.observers.add(move || r());
+        let _ = self.observers.add(render);
         root.upcast()
     }
+}
+
+fn home_title(kind: CallKind) -> &'static str {
+    match kind {
+        CallKind::Incoming => "Incoming Call",
+        CallKind::Outgoing => "Outgoing Call",
+        CallKind::Ongoing => "Active Call",
+    }
+}
+
+fn home_symbol(kind: Option<CallKind>) -> &'static str {
+    match kind {
+        _ if !design::fonts::status().symbols => call_symbol(kind),
+        Some(CallKind::Incoming | CallKind::Outgoing) => "phone_in_talk",
+        Some(CallKind::Ongoing) | None => "call",
+    }
+}
+
+/// What can be done about it here, and for how long it has been going on (pure).
+fn home_detail(c: &CallCard, now: i64) -> String {
+    let can = if c.can_control { "Call controls ready on this computer" } else { "Read-only call awareness" };
+    if c.kind == CallKind::Ongoing { format!("{can} · {}", call_elapsed(c.started_ms, now)) } else { can.to_owned() }
 }
 
 /// The Settings switch for call alerts, styled like the other Settings rows (place it in the
 /// "Alerts and clipboard" list; that list's row activation toggles the switch). The subtitle
 /// turns into honest guidance when the phone side is off.
 pub fn call_alerts_row(ctx: &Ctx) -> gtk::ListBoxRow {
-    const TITLE: &str = "Call alerts";
+    const TITLE: &str = "Call Alerts";
     const SUBTITLE: &str =
         "Incoming calls with Answer and Decline, and the call in progress. The phone never shares who is calling.";
     let r = crate::ui::settings::SettingRow::new(Some(call_symbol(None)), TITLE, SUBTITLE);
@@ -378,35 +375,18 @@ pub fn call_alerts_row(ctx: &Ctx) -> gtk::ListBoxRow {
     r.row
 }
 
-const CSS: &str = r#"
-.cg-call-indicator {
-  padding: 4px 4px 4px 6px;
-  border-radius: 999px;
-  background-color: @cg_tile;
-  box-shadow: inset 0 1px @cg_rim_soft;
-}
-.cg-call-indicator .cg-icon-tile { border-radius: 999px; }
-.cg-call-indicator button.cg-call-end-btn { background-color: alpha(@cg_error, 0.16); color: @cg_error; }
-.cg-call-indicator button.cg-call-end-btn:hover { background-color: alpha(@cg_error, 0.26); }
-"#;
-
-fn install_css() {
-    thread_local! {
-        static DONE: Cell<bool> = const { Cell::new(false) };
-    }
-    if DONE.with(|d| d.replace(true)) {
-        return;
-    }
-    let Some(display) = gdk::Display::default() else { return };
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use conduit_ffi::{BatteryInfo, ChargeSource, MediaInfo};
+
+    #[test]
+    fn home_says_what_the_mac_says_and_how_long() {
+        let card = |kind, can_control| CallCard { kind, can_control, phone: "Phone".into(), started_ms: 1_000 };
+        assert_eq!(home_title(CallKind::Outgoing), "Outgoing Call");
+        assert_eq!(home_detail(&card(CallKind::Incoming, true), 90_000), "Call controls ready on this computer");
+        assert_eq!(home_detail(&card(CallKind::Ongoing, false), 84_000), format!("Read-only call awareness · {}", call_elapsed(1_000, 84_000)));
+    }
 
     fn info(phase: CallPhase, incoming: bool) -> TelemetryInfo {
         TelemetryInfo {
@@ -436,11 +416,11 @@ mod tests {
     }
 
     #[test]
-    fn toggle_defaults_off_and_round_trips() {
+    fn toggle_defaults_on_and_round_trips() {
         let mut extra = serde_json::Map::new();
-        assert!(!call_alerts_on(&extra));
+        assert!(call_alerts_on(&extra));
         extra.insert(KEY_CALL_ALERTS.into(), serde_json::Value::String("yes".into()));
-        assert!(!call_alerts_on(&extra));
+        assert!(call_alerts_on(&extra));
         write_call_alerts(&mut extra, true);
         assert!(call_alerts_on(&extra));
         write_call_alerts(&mut extra, false);

@@ -10,6 +10,9 @@
 //! `zbus`, `ksni`) are capped at `warn` whatever `RUST_LOG` says.
 
 mod app;
+mod auto_pair;
+mod behind_router;
+mod by_bluetooth;
 mod client;
 mod design;
 mod embed;

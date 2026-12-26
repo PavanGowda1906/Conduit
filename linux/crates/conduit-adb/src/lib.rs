@@ -29,7 +29,7 @@
 //! - [`Adb::run`] returns `Ok` for any exit status; [`AdbOutput::check`] turns a non-zero one into
 //!   [`AdbError::Failed`].
 //! - Guards in [`Adb::run`] / [`Adb::spawn`] refuse ([`AdbError::Refused`]) device commands without a serial,
-//!   selectors inside the arguments, anything naming port 5555, `tcpip` outside 49152-65535, and shell
+//!   selectors inside the arguments, anything naming port 5555 except `tcpip 5555` (the only port it takes), and shell
 //!   arguments that aren't plain words (use [`Adb::shell`] with a vetted [`ShellLine`]).
 //! - `ANDROID_SERIAL` is removed from every adb child's environment: the serial is always explicit.
 //! - Output is kept in memory only; `Debug` for [`AdbOutput`] and [`ShellLine`] prints sizes, not content.
@@ -37,6 +37,7 @@
 mod adb;
 mod devices;
 mod error;
+mod held;
 mod mirror_server;
 mod mouse_helper;
 mod path;

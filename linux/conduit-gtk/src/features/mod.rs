@@ -11,14 +11,21 @@
 
 pub mod app_windows;
 pub mod calls;
+pub mod choices;
 pub mod clipboard;
 pub mod clips;
+pub mod flashlight;
 pub mod handoff;
 pub mod mount;
 pub mod notifications;
+pub mod open_at_login;
+pub mod phone_sound;
+pub mod player;
 pub mod policy;
 pub mod remote_pc;
+pub mod transfers;
 
+use crate::ui::now_playing::store::ArtStore;
 use crate::ui::Ctx;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,6 +42,11 @@ pub struct Features {
     // Remote PC (phone controls this computer): Settings row `remote_pc::remote_pc_row`,
     // indicator `remote_pc::RemotePc::indicator`.
     pub remote_pc: Rc<remote_pc::RemotePc>,
+    pub player: Rc<player::PhonePlayer>,
+    pub art: Rc<ArtStore>,
+    pub phone_sound: Rc<phone_sound::PhoneSoundService>,
+    pub transfers: Rc<transfers::Transfers>,
+    pub flashlight: Rc<flashlight::Flashlight>,
 }
 
 thread_local! {
@@ -53,15 +65,63 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
     let app_windows = app_windows::AppWindows::new(ctx);
     let calls = calls::CallAwareness::start(ctx);
     let remote_pc = remote_pc::RemotePc::start(ctx);
-    let f = Rc::new(Features { notifications, clipboard, handoff, mount, app_windows, calls, remote_pc });
+    let player = player::PhonePlayer::start(ctx);
+    let art = ArtStore::start(ctx);
+    let phone_sound = phone_sound::PhoneSoundService::start(ctx);
+    let transfers = transfers::Transfers::start(ctx, &handoff);
+    let flashlight = flashlight::Flashlight::start(ctx);
+    let f = Rc::new(Features {
+        notifications,
+        clipboard,
+        handoff,
+        mount,
+        app_windows,
+        calls,
+        remote_pc,
+        player,
+        art,
+        phone_sound,
+        transfers,
+        flashlight,
+    });
     FEATURES.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&f)));
+    answer_alerts(ctx, &f);
     f
+}
+
+/// The services, once started.
+pub fn existing() -> Option<Rc<Features>> {
+    FEATURES.with(|f| f.borrow().clone())
+}
+
+/// The buttons of an alert pop-up whose work is done by a feature.
+fn answer_alerts(ctx: &Ctx, f: &Rc<Features>) {
+    use crate::toasts::{problem, AlertCommand};
+    let (f, toasts) = (Rc::downgrade(f), Rc::downgrade(&ctx.toasts));
+    ctx.toasts.set_alert_handler(Rc::new(move |c| {
+        let Some(f) = f.upgrade() else { return };
+        match c {
+            AlertCommand::CopyCode(code) => f.notifications.copy_code(&code),
+            AlertCommand::DropLocal(key) => f.notifications.dismiss(&key),
+            AlertCommand::OpenOnPhone(package) => {
+                let toasts = toasts.clone();
+                f.app_windows.open_on_phone_or(&package, move |why| problem(&toasts, why));
+            }
+        }
+    }));
 }
 
 /// The app ends: what the clipboard page remembers is overwritten.
 pub fn forget_clips() {
     if let Some(f) = FEATURES.with(|f| f.borrow().clone()) {
         f.clipboard.forget_clips();
+    }
+}
+
+/// The app ends: the phone neither controls this computer nor sees its screen any more.
+pub fn end_remote_control() {
+    if let Some(f) = FEATURES.with(|f| f.borrow().clone()) {
+        f.remote_pc.shutdown();
     }
 }
 

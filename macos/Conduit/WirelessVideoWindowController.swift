@@ -74,6 +74,10 @@ final class WirelessVideoWindowController: NSWindowController, NSWindowDelegate 
         window.contentView = container
 
         videoView.onInput = { [weak self] event in self?.controller.send(event) }
+        videoView.onTouch = { [weak self] action, x, y in self?.controller.touch(action, x: x, y: y) }
+        videoView.onWheel = { [weak self] x, y, dx, dy in self?.controller.wheel(x: x, y: y, dx: dx, dy: dy) }
+        videoView.liveInput = { [weak self] in self?.controller.liveInput == true }
+        videoView.onKey = { [weak self] action in self?.controller.type(action) ?? false }
         videoView.inputEnabled = kind == .mirror
     }
 
@@ -194,7 +198,18 @@ private final class PointerTrackingView: NSView {
 @MainActor
 final class WirelessVideoView: NSView {
     var onInput: ((WirelessInputEvent) -> Void)?
+    /// Live pointer steps (normalized 0...1), for phones with live input.
+    var onTouch: ((PhoneInputQueue.Action, Double, Double) -> Void)?
+    /// A mapped key press; returns false when the Mac should handle the key itself.
+    var onKey: ((PhoneKeys.Action) -> Bool)?
+    /// Mouse-wheel steps: point, then content movement as a fraction of the screen.
+    var onWheel: ((Double, Double, Double, Double) -> Void)?
+    /// Whether the phone replays live input; read per event, so a fallback applies at once.
+    var liveInput: () -> Bool = { false }
     var inputEnabled = false
+    /// Where the live pointer is while the mouse button is held.
+    private var livePointer: (x: Double, y: Double)?
+    private var trackpadDrag = ScrollDragMapper()
     var geometry: VideoGeometry? { didSet { needsLayout = true } }
 
     private let displayLayer = AVSampleBufferDisplayLayer()
@@ -259,13 +274,73 @@ final class WirelessVideoView: NSView {
         return geometry.normalizedPoint(x: p.x, y: bounds.height - p.y, boundsWidth: bounds.width, boundsHeight: bounds.height)
     }
 
+    // MARK: Keyboard (phones with live input; typing needs CAP_KEYBOARD)
+
+    private func phoneKey(_ event: NSEvent) -> PhoneKeys.Action {
+        let flags = event.modifierFlags
+        return PhoneKeys.map(
+            keyCode: event.keyCode,
+            characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            command: flags.contains(.command),
+            shift: flags.contains(.shift),
+            option: flags.contains(.option),
+            control: flags.contains(.control)
+        )
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard inputEnabled, liveInput() else { return super.keyDown(with: event) }
+        // Swallowed even when the phone cannot take it, so typing never beeps.
+        _ = onKey?(phoneKey(event))
+    }
+
+    /// Cmd shortcuts reach views here before the menu bar: only the ones the phone takes are
+    /// kept (Cmd+A/C/X/V/Z, Cmd+arrows); Cmd+W, Cmd+Q and the rest stay the Mac's.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard inputEnabled, liveInput(), window?.firstResponder === self, event.type == .keyDown else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let action = phoneKey(event)
+        if action != .ignore, onKey?(action) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// Like `normalized`, but pulled onto the picture's edge when the pointer left it.
+    private func clampedNormalized(_ event: NSEvent) -> (x: Double, y: Double)? {
+        guard let geometry else { return nil }
+        let p = convert(event.locationInWindow, from: nil)
+        return geometry.clampedNormalizedPoint(
+            x: p.x, y: bounds.height - p.y, boundsWidth: bounds.width, boundsHeight: bounds.height
+        )
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard inputEnabled else { return }
+        if liveInput() {
+            guard let p = normalized(event) else { return }
+            liftTrackpadDrag()
+            livePointer = p
+            onTouch?(.down, p.x, p.y)
+            return
+        }
         downPoint = normalized(event)
         downTime = Date()
     }
 
+    override func mouseDragged(with event: NSEvent) {
+        guard inputEnabled, livePointer != nil, let p = clampedNormalized(event) else { return }
+        livePointer = p
+        onTouch?(.move, p.x, p.y)
+    }
+
     override func mouseUp(with event: NSEvent) {
+        if let held = livePointer {
+            livePointer = nil
+            let p = clampedNormalized(event) ?? held
+            onTouch?(.up, p.x, p.y)
+            return
+        }
         guard inputEnabled, let start = downPoint else { return }
         downPoint = nil
         let end = normalized(event) ?? start
@@ -286,7 +361,12 @@ final class WirelessVideoView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard inputEnabled, normalized(event) != nil else { return }
+        guard inputEnabled else { return }
+        if liveInput() {
+            liveScroll(event)
+            return
+        }
+        guard normalized(event) != nil else { return }
         scrollAccum.width += event.scrollingDeltaX
         scrollAccum.height += event.scrollingDeltaY
         scrollTask?.cancel()
@@ -304,6 +384,47 @@ final class WirelessVideoView: NSView {
                 self.emit(.swipe, origin, end, 250)
             }
         }
+    }
+
+    /// Trackpad scrolls become a touch drag on the phone (it flings on its own when the fingers
+    /// lift, so the Mac's momentum events are ignored); a mouse wheel becomes wheel steps.
+    private func liveScroll(_ event: NSEvent) {
+        guard livePointer == nil, let geometry else { return }
+        if !event.momentumPhase.isEmpty { return }
+        let delta = geometry.normalizedDelta(
+            dx: Double(event.scrollingDeltaX), dy: Double(event.scrollingDeltaY),
+            boundsWidth: bounds.width, boundsHeight: bounds.height
+        )
+        if event.phase.isEmpty {
+            // A classic wheel: line steps, about 4% of the screen per line.
+            guard let p = normalized(event) else { return }
+            let lines = event.hasPreciseScrollingDeltas ? nil : (Double(event.scrollingDeltaX), Double(event.scrollingDeltaY))
+            let step = lines.map { (dx: $0.0 * 0.04, dy: $0.1 * 0.04) } ?? delta ?? (0, 0)
+            guard step.dx != 0 || step.dy != 0 else { return }
+            onWheel?(p.x, p.y, min(max(step.dx, -0.5), 0.5), min(max(step.dy, -0.5), 0.5))
+            return
+        }
+        var outputs: [ScrollDragMapper.Output] = []
+        if event.phase.contains(.began), let p = normalized(event) {
+            outputs += trackpadDrag.began(x: p.x, y: p.y)
+        }
+        if event.phase.contains(.changed), let d = delta {
+            outputs += trackpadDrag.changed(dx: d.dx, dy: d.dy)
+        }
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            outputs += trackpadDrag.ended()
+        }
+        for o in outputs {
+            switch o {
+            case .down(let x, let y): onTouch?(.down, x, y)
+            case .move(let x, let y): onTouch?(.move, x, y)
+            case .up(let x, let y): onTouch?(.up, x, y)
+            }
+        }
+    }
+
+    private func liftTrackpadDrag() {
+        for case .up(let x, let y) in trackpadDrag.ended() { onTouch?(.up, x, y) }
     }
 
     private func emit(_ kind: WirelessInputKind, _ a: (x: Double, y: Double), _ b: (x: Double, y: Double), _ ms: UInt16) {
@@ -334,6 +455,9 @@ final class WirelessViewerModel: ObservableObject {
     }
 
     func update(from c: WirelessMediaController) {
+        // A new stream (Retry, or started again) replaces the old ending even before its first
+        // picture: a locked phone sends none, and its "unlock" hint must not hide behind it.
+        if c.phase != .idle { endedMessage = nil }
         phase = c.phase
         statusLine = c.statusLine
         inputAvailable = c.inputAvailable
@@ -385,13 +509,26 @@ private struct WirelessStatusPill: View {
                     pill(icon: controller.phase == .awaitingConsent ? "smartphone" : "hourglass_empty",
                          text: controller.statusLine ?? "Connecting…", error: false)
                 case .streaming:
-                    pill(icon: "lock", text: streamingLine, error: false)
-                    if model.kind == .mirror && !controller.inputAvailable {
-                        pill(icon: "visibility",
-                             text: "View-Only — enable Conduit Input Accessibility on phone to control",
+                    // Stays put: the picture is black until the phone is unlocked, and Android
+                    // hides the PIN pad from capture too, so it cannot be unlocked from here.
+                    if model.kind == .mirror && controller.phoneLocked {
+                        pill(icon: "lock", text: "Your phone is locked. Unlock it on the phone to see its screen here.",
                              error: false)
                     }
-                    if let s = controller.statusLine { pill(icon: "info", text: s, error: false) }
+                    // Fades with the toolbar when the pointer rests, so it never sits on the phone's
+                    // screen; hovering brings both back. Errors above stay put.
+                    VStack(spacing: 8) {
+                        pill(icon: "lock", text: streamingLine, error: false)
+                        if model.kind == .mirror && !controller.inputAvailable {
+                            pill(icon: "visibility",
+                                 text: "View-only: turn on Conduit Input on the phone, then tap",
+                                 error: false)
+                        }
+                        if let s = controller.statusLine { pill(icon: "info", text: s, error: false) }
+                    }
+                    .opacity(model.controlsVisible ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .animation(PixelMotion.defaultSpatial, value: model.controlsVisible)
                 case .idle:
                     EmptyView()
                 }
@@ -497,6 +634,7 @@ private struct WirelessToolbar: View {
         }
         .buttonStyle(PixelTactileButtonStyle())
         .help(help)
-        .disabled(model.kind == .mirror && !controller.inputAvailable)
+        // Never disabled for a view-only mirror: a press is how the Mac learns that Conduit Input
+        // was turned on after the stream started (`WirelessMediaController.send`).
     }
 }

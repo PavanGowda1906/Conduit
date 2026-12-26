@@ -6,7 +6,8 @@
 //! path the caller passes (normally `$XDG_STATE_HOME/conduit/pc-mode-journal.json`). The journal
 //! is replayed when PC Mode stops, after an unexpected exit, at quit, and on the next launch after
 //! a crash. Settings that already have the needed value are never written and never journaled.
-//! Quick Settings' Screen Off is journaled the same way, so the phone's display always comes back.
+//! Quick Settings' Screen Off is journaled the same way, so the phone's display always comes back, and
+//! so is adaptive brightness, which a brightness set from here turns off.
 //!
 //! The journal holds a hardware serial and two integers; it is written atomically with mode 0600.
 //! Never assume a `settings put` worked: every write is read back.
@@ -14,6 +15,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex as StdMutex, MutexGuard};
 
 use conduit_adb::{Adb, Serial};
@@ -22,6 +24,7 @@ use tokio::sync::Mutex;
 use crate::error::PhoneError;
 use crate::pcmode::{plan, FreeformSettingsJournal, SettingValue, SettingsRestoreOutcome};
 use crate::phone;
+use crate::screen_power;
 use crate::shell::{self, GlobalSetting, ShellCommand};
 
 /// One guard per app, shared by PC Mode and the Screen Off quick action, so every journal update
@@ -32,6 +35,8 @@ pub struct FreeformSettingsGuard {
     lock: Mutex<()>,
     /// Phones a session prepared (or is preparing) and has not put back.
     in_session: StdMutex<HashSet<Serial>>,
+    /// The journal knows whether adaptive brightness was on, for this session.
+    adaptive_noted: AtomicBool,
 }
 
 impl FreeformSettingsGuard {
@@ -41,6 +46,7 @@ impl FreeformSettingsGuard {
             journal_path: journal_path.into(),
             lock: Mutex::new(()),
             in_session: StdMutex::default(),
+            adaptive_noted: AtomicBool::new(false),
         }
     }
 
@@ -118,6 +124,7 @@ impl FreeformSettingsGuard {
     }
 
     async fn restore_held(&self, serial: &Serial) -> SettingsRestoreOutcome {
+        self.adaptive_noted.store(false, Ordering::Relaxed);
         // Nothing was ever changed: there is nothing to say about a phone that does not answer.
         if load_journals(&self.journal_path).is_empty() {
             return SettingsRestoreOutcome::Clean;
@@ -133,7 +140,7 @@ impl FreeformSettingsGuard {
         };
         let mut display_off = false;
         if journal.display_powered_off {
-            match self.power_on_display_inner(serial).await {
+            match screen_power::display_on(&self.adb, serial).await {
                 Ok(()) => {
                     let list = plan::clearing_display_powered_off(
                         &serial_no,
@@ -149,10 +156,20 @@ impl FreeformSettingsGuard {
                 Err(_) => display_off = true,
             }
         }
-        if journal.originals.is_empty() {
-            return SettingsRestoreOutcome::make(true, display_off, 0);
-        }
         let mut left = journal.originals.len();
+        if journal.adaptive_brightness_off {
+            if phone::exec(&self.adb, serial, &shell::adaptive_brightness_on()).await.is_ok() {
+                let list = plan::clearing_adaptive_brightness_off(&serial_no, &load_journals(&self.journal_path));
+                if save_journals(&self.journal_path, &list).is_err() {
+                    log::warn!("PC Mode journal could not be updated after adaptive brightness came back");
+                }
+            } else {
+                left += 1;
+            }
+        }
+        if journal.originals.is_empty() {
+            return SettingsRestoreOutcome::make(true, display_off, left);
+        }
         for (setting, original) in &journal.originals {
             match self.write(*setting, *original, serial).await {
                 Ok(true) => left -= 1,
@@ -164,42 +181,64 @@ impl FreeformSettingsGuard {
             // The phone is restored; a stale journal only causes a harmless second restore.
             log::warn!("PC Mode journal could not be cleared");
         }
-        SettingsRestoreOutcome::make(true, display_off, 0)
+        SettingsRestoreOutcome::make(true, display_off, left)
     }
 
-    /// Journals that the display is about to be powered off. Call before `cmd display power-off 0`.
-    pub async fn mark_display_powered_off(&self, serial: &Serial) -> Result<(), PhoneError> {
+    /// Sets the phone's brightness by hand during a session. Adaptive brightness, which that turns off, is
+    /// journaled before the first time; a restore that comes meanwhile waits, and after it nothing is set.
+    pub async fn set_brightness(&self, serial: &Serial, level: u32) -> Result<(), PhoneError> {
+        let command = shell::set_brightness(level)?;
+        let _held = self.lock.lock().await;
+        if self.sessions().is_empty() {
+            return Ok(());
+        }
+        if !self.adaptive_noted.load(Ordering::Relaxed) {
+            let mode = phone::exec(&self.adb, serial, &shell::adaptive_brightness_get()).await?;
+            if mode.trim() == "1" {
+                self.journal_adaptive(serial).await?;
+            }
+            self.adaptive_noted.store(true, Ordering::Relaxed);
+        }
+        let out = phone::exec(&self.adb, serial, &command).await?;
+        // Somebody switched it on again on the phone meanwhile.
+        if shell::adaptive_was_on(&out) {
+            self.journal_adaptive(serial).await?;
+        }
+        Ok(())
+    }
+
+    async fn journal_adaptive(&self, serial: &Serial) -> Result<(), PhoneError> {
+        let serial_no = phone::serial_no(&self.adb, serial).await?;
+        let list = plan::marking_adaptive_brightness_off(&serial_no, &load_journals(&self.journal_path));
+        save_journals(&self.journal_path, &list)
+    }
+
+    /// Journals that the display is off, then powers it off: a crash right after still gets it back
+    /// on. A restore that comes meanwhile waits, and then sees the flag.
+    pub async fn power_off_display(&self, serial: &Serial) -> Result<(), PhoneError> {
         let _held = self.lock.lock().await;
         let serial_no = phone::serial_no(&self.adb, serial).await?;
         let list =
             plan::marking_display_powered_off(&serial_no, &load_journals(&self.journal_path));
-        save_journals(&self.journal_path, &list)
+        save_journals(&self.journal_path, &list)?;
+        screen_power::display_off(&self.adb, serial).await
     }
 
-    /// The display is on again; forgets the flag (and the journal when nothing else is pending).
-    pub async fn clear_display_powered_off(&self, serial: &Serial) -> Result<(), PhoneError> {
+    /// Powers the display on, then forgets the flag (and the journal when nothing else is pending).
+    pub async fn power_on_display(&self, serial: &Serial) -> Result<(), PhoneError> {
         let _held = self.lock.lock().await;
+        screen_power::display_on(&self.adb, serial).await?;
         let serial_no = phone::serial_no(&self.adb, serial).await?;
         let list =
             plan::clearing_display_powered_off(&serial_no, &load_journals(&self.journal_path));
         save_journals(&self.journal_path, &list)
     }
 
-    /// `cmd display power-reset 0`; phones before Android 16 only know `power-on 0`.
-    pub async fn power_on_display(&self, serial: &Serial) -> Result<(), PhoneError> {
-        self.power_on_display_inner(serial).await
-    }
-
-    async fn power_on_display_inner(&self, serial: &Serial) -> Result<(), PhoneError> {
-        match phone::exec(&self.adb, serial, &shell::display_power_reset()).await {
-            Ok(_) => Ok(()),
-            Err(PhoneError::Refused(_)) | Err(PhoneError::Status(_)) => {
-                phone::exec(&self.adb, serial, &shell::display_power_on_legacy())
-                    .await
-                    .map(|_| ())
-            }
-            Err(e) => Err(e),
-        }
+    /// Wakes a sleeping phone, best effort: leaving PC Mode never leaves the phone asleep (a
+    /// double-tap or its power button). The display power command of the restore then waits until that
+    /// wake has settled.
+    pub async fn wake(&self, serial: &Serial) {
+        screen_power::wake(&self.adb, serial).await;
     }
 
     /// Writes `value` and confirms it by reading it back; `false` when no write path stuck.
@@ -335,6 +374,114 @@ mod tests {
         let list = plan::clearing_display_powered_off("V2437X", &list);
         assert!(save_journals(&path, &list).is_ok());
         assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An adb whose phone answers `cmd display <verb> 0` from the file of that name, and logs it.
+    fn display_rig(name: &str) -> (PathBuf, FreeformSettingsGuard, Serial) {
+        let dir = temp_dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("adb");
+        let d = dir.display();
+        let body = format!(
+            r#"#!/bin/sh
+[ "$1" = probe ] && exit 0
+[ "$1 $2 $3" = "-s PHONE1 shell" ] || exit 9
+case "$4" in
+"getprop ro.serialno") echo HW1 ;;
+"settings get system screen_brightness_mode") cat {d}/adaptive ;;
+"set -- "*) echo brightness >> {d}/log; [ "$(cat {d}/adaptive)" = 1 ] && echo adaptive; echo 0 > {d}/adaptive ;;
+"settings put system screen_brightness_mode 1;"*) cat {d}/adaptive-on 2>/dev/null; echo adaptive-on >> {d}/log ;;
+*"cmd display "*) v=${{4##*cmd display }}; v=${{v% 0}}; echo "$v" >> {d}/log; cat "{d}/$v" 2>/dev/null; exit 0 ;;
+*) echo "$4" >> {d}/log ;;
+esac
+"#
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another test may fork while the script is still open for writing (ETXTBSY).
+        while matches!(std::process::Command::new(&script).arg("probe").status(), Err(e) if e.raw_os_error() == Some(26)) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let guard = display_rig_guard(&dir);
+        (dir, guard, Serial::parse("PHONE1").unwrap())
+    }
+
+    fn display_rig_guard(dir: &Path) -> FreeformSettingsGuard {
+        let adb = Adb::new(conduit_adb::AdbPath::from_path(dir.join("adb")).unwrap());
+        FreeformSettingsGuard::new(adb, dir.join("journal.json"))
+    }
+
+    fn log(dir: &Path) -> Vec<String> {
+        let text = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    #[tokio::test]
+    async fn only_a_phone_without_power_reset_gets_the_old_command() {
+        let (dir, guard, phone) = display_rig("display-on");
+        guard.power_off_display(&phone).await.unwrap();
+        assert!(load_journals(guard.journal_path())[0].display_powered_off);
+        // The wait's own refusal is not an old phone: nothing else is sent, and the flag stays.
+        std::fs::write(dir.join("power-reset"), "Error: the phone screen is still changing\n").unwrap();
+        assert!(matches!(guard.power_on_display(&phone).await, Err(PhoneError::Refused(_))));
+        assert_eq!(log(&dir), ["power-off", "power-reset"]);
+        assert!(guard.has_pending_restore());
+        std::fs::write(dir.join("power-reset"), "Unknown command: power-reset\n").unwrap();
+        guard.power_on_display(&phone).await.unwrap();
+        assert_eq!(log(&dir)[2..], ["power-reset", "power-on"]);
+        assert!(!guard.has_pending_restore());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_restore_that_comes_during_a_power_off_undoes_it() {
+        let (dir, guard, phone) = display_rig("display-race");
+        let (off, outcome) = tokio::join!(guard.power_off_display(&phone), guard.restore(&phone));
+        assert!(off.is_ok() && outcome.is_clean());
+        assert_eq!(log(&dir), ["power-off", "power-reset"]);
+        assert!(!guard.has_pending_restore());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn adaptive_brightness_comes_back_also_after_a_crash() {
+        let (dir, guard, phone) = display_rig("adaptive");
+        let kept = |g: &FreeformSettingsGuard| load_journals(g.journal_path()).iter().any(|j| j.adaptive_brightness_off);
+        guard.sessions().insert(phone.clone());
+        std::fs::write(dir.join("adaptive"), "0\n").unwrap();
+        guard.set_brightness(&phone, 40).await.unwrap();
+        assert!(!kept(&guard), "it was off already");
+        // Switched on again on the phone during the session.
+        std::fs::write(dir.join("adaptive"), "1\n").unwrap();
+        guard.set_brightness(&phone, 41).await.unwrap();
+        assert!(kept(&guard));
+        std::fs::remove_file(dir.join("log")).unwrap();
+        drop(guard);
+        let next = display_rig_guard(&dir);
+        assert!(next.has_pending_restore());
+        // The phone keeps it off: it stays to be done.
+        std::fs::write(dir.join("adaptive-on"), "Error: adaptive brightness stayed off\n").unwrap();
+        let r = next.recover(&phone).await;
+        assert_eq!(r, Some(SettingsRestoreOutcome::Partial { display_still_off: false, settings_left: 1 }));
+        std::fs::remove_file(dir.join("adaptive-on")).unwrap();
+        assert_eq!(next.recover(&phone).await, Some(SettingsRestoreOutcome::Clean));
+        assert_eq!(log(&dir), ["adaptive-on", "adaptive-on"]);
+        assert!(!next.has_pending_restore());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_brightness_on_its_way_when_the_session_ends_leaves_nothing_behind() {
+        let (dir, guard, phone) = display_rig("adaptive-race");
+        guard.sessions().insert(phone.clone());
+        std::fs::write(dir.join("adaptive"), "1\n").unwrap();
+        let (set, outcome) = tokio::join!(guard.set_brightness(&phone, 40), guard.restore(&phone));
+        assert!(set.is_ok() && outcome.is_clean());
+        assert_eq!(log(&dir), ["brightness", "adaptive-on"]);
+        guard.set_brightness(&phone, 90).await.unwrap();
+        assert_eq!(log(&dir).len(), 2, "the phone has its own brightness back");
+        assert!(!guard.has_pending_restore());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

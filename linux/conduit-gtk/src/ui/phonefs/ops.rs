@@ -7,7 +7,7 @@
 //! rename or an upload never lands on the phone Conduit switched to meanwhile.
 
 use super::copy::*;
-use super::demo::{demo_transfers, DEMO_NOW_MS};
+use super::demo::{demo_history, demo_transfers, DEMO_NOW_MS};
 use super::thumbs::Thumbs;
 use super::*;
 use crate::client::SWITCHED;
@@ -15,7 +15,7 @@ use crate::features::Features;
 use crate::ui::alerts::{confirm, files_of, one_phone, Link, LinkWatch};
 use crate::ui::Ctx;
 use adw::prelude::*;
-use conduit_ffi::{ActiveTransferItem, ConduitClient, TransferDirection, TransferState};
+use conduit_ffi::{ActiveTransferItem, ConduitClient, TransferDirection, TransferItem, TransferState};
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -45,7 +45,7 @@ pub(crate) struct Transfer {
     pub(crate) detail: String,
     pub(crate) state: TransferState,
     /// Stops it, where that is possible.
-    pub(crate) abort: Option<tokio::task::AbortHandle>,
+    pub(crate) abort: Option<crate::features::transfers::copies::Stop>,
 }
 
 /// Shows (or takes away) the line that says what a drop will do.
@@ -149,6 +149,11 @@ impl Ops {
             });
         }
         for t in active.iter().filter(|t| !covered.contains(&t.id)) {
+            // The user stopped it: that is no failure to list.
+            let failed = t.state == TransferState::Failed;
+            if failed && self.f.transfers.copies.was_cancelled(&t.name, t.direction == TransferDirection::ToPhone) {
+                continue;
+            }
             let part = if t.total_bytes > 0 { t.done_bytes as f64 / t.total_bytes as f64 } else { 0.0 };
             let (part, rate) = match t.state {
                 TransferState::Running => (part, policy::transfer_rate(t.done_bytes, t.started_ms, now).unwrap_or_default()),
@@ -167,6 +172,14 @@ impl Ops {
             });
         }
         out
+    }
+
+    /// What was copied during this session, newest first (the core's list, in memory only).
+    pub(crate) fn transfer_history(&self) -> Vec<TransferItem> {
+        if self.demo {
+            return demo_history();
+        }
+        self.ctx.hub.client().map(|c| c.vfs_transfer_history()).unwrap_or_default()
     }
 
     /// Opens a file with this computer's default app (risky types are only shown in their
@@ -251,7 +264,7 @@ impl Ops {
 
     /// Lets `widget` take files into the folder `dest` names. Phone files are moved (only where
     /// `own_ok`), others are uploaded. `hint` gets the line to show while something hangs over the
-    /// widget ("Drop to copy into Download") and `None` when it left. The widget itself carries
+    /// widget ("Drop files to upload to /Download") and `None` when it left. The widget itself carries
     /// the `fl-target` class meanwhile, where `own_ok`.
     pub(crate) fn add_drop(
         self: &Rc<Self>,
@@ -278,8 +291,11 @@ impl Ops {
         let (weak, d, show) = (Rc::downgrade(self), Rc::clone(&dest), Rc::clone(&hint));
         t.connect_drag_enter(move |t, _, _, _| {
             if let (Some(p), Some(dest)) = (weak.upgrade(), d()) {
-                let verb = if p.dragging.borrow().is_some() { "move" } else { "copy" };
-                show(Some(&format!("Drop to {verb} into {}", folder_name(&dest))));
+                show(Some(&if p.dragging.borrow().is_some() {
+                    format!("Drop to move into {}", folder_name(&dest))
+                } else {
+                    format!("Drop files to upload to {dest}")
+                }));
             }
             if let Some(w) = t.widget().filter(|_| own_ok) {
                 w.add_css_class("fl-target");
@@ -375,7 +391,7 @@ impl Ops {
 
     pub(crate) fn ask_new_folder(self: &Rc<Self>, dir: String) {
         let weak = Rc::downgrade(self);
-        ask_name(&self.ctx, "New folder", "", "Create", move |name| {
+        ask_name(&self.ctx, "New Folder", "", "Create", move |name| {
             let Some(p) = weak.upgrade() else { return };
             let Some(name) = policy::valid_new_name(&name) else { return p.ctx.toast("A folder can't have this name") };
             if !p.ready() {
@@ -462,11 +478,14 @@ impl Ops {
         let task = self.ctx.hub.runtime().spawn(work(client, Arc::clone(&progress)));
         let id = self.next_job.get();
         self.next_job.set(id + 1);
-        self.jobs.borrow_mut().push(Job { id, title, up, progress, abort: task.abort_handle() });
+        let (now, handle) = (Arc::clone(&progress), task.abort_handle());
+        let abort = self.f.transfers.copies.begin(up, move || lock(&now).current.clone(), move || handle.abort());
+        self.jobs.borrow_mut().push(Job { id, title, up, progress, abort: abort.clone() });
         self.tell(OpsEvent::Jobs);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let r = task.await.ok();
+            abort.ended();
             let Some(p) = weak.upgrade() else { return };
             p.jobs.borrow_mut().retain(|j| j.id != id);
             p.tell(OpsEvent::Jobs);
@@ -663,6 +682,9 @@ pub(crate) fn ask_name(ctx: &Ctx, heading: &str, initial: &str, verb: &str, done
     let dialog = adw::AlertDialog::new(Some(heading), None);
     let entry = gtk::Entry::new();
     entry.set_text(initial);
+    if initial.is_empty() {
+        entry.set_placeholder_text(Some("Folder name"));
+    }
     entry.set_activates_default(true);
     dialog.set_extra_child(Some(&entry));
     dialog.add_responses(&[("cancel", "Cancel"), ("ok", verb)]);
@@ -678,14 +700,19 @@ pub(crate) fn ask_name(ctx: &Ctx, heading: &str, initial: &str, verb: &str, done
         }
     });
     let stem = split_name(initial).0.chars().count() as i32;
-    let e = entry.clone();
-    dialog.connect_map(move |_| {
-        let e = e.clone();
+    dialog.set_focus(Some(&entry));
+    // The dialog gives the field the focus when it is ready, and that selects everything.
+    let (e, first) = (entry.downgrade(), initial.to_owned());
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_enter(move |_| {
+        let (e, first) = (e.clone(), first.clone());
         glib::idle_add_local_once(move || {
-            e.grab_focus();
-            e.select_region(0, stem);
+            if let Some(e) = e.upgrade().filter(|e| e.text() == first) {
+                e.select_region(0, stem);
+            }
         });
     });
+    entry.add_controller(focus);
     let window = ctx.window();
     ctx.hub.for_this_phone().when(async move { dialog.choose_future(window.as_ref()).await }, move |answer| {
         if answer == "ok" {

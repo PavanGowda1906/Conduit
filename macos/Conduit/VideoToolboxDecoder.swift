@@ -177,8 +177,10 @@ final class VideoToolboxDecoder: @unchecked Sendable {
     private func submit(_ buffer: CMSampleBuffer, rotation: Int) {
         guard let session else { return }
         let deliver = onPicture
+        // No flags: `._1xRealTimePlayback` lets VideoToolbox pick a low-power mode that cannot
+        // decode faster than real time, so a live stream could never catch up after a burst.
         let status = VTDecompressionSessionDecodeFrame(
-            session, sampleBuffer: buffer, flags: [._1xRealTimePlayback], infoFlagsOut: nil
+            session, sampleBuffer: buffer, flags: [], infoFlagsOut: nil
         ) { status, _, imageBuffer, pts, _ in
             guard status == noErr, let imageBuffer, let deliver else { return }
             guard let picture = Self.displayable(imageBuffer, pts: pts, rotation: rotation) else { return }

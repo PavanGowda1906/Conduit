@@ -9,13 +9,15 @@ struct AppDrawerEntry: Identifiable, Equatable {
     let icon: NSImage?
     /// Preinstalled (FLAG_SYSTEM): Settings, File Manager, Camera, Clock, ...
     let isSystem: Bool
-    /// `AppDrawerSearch.key(label:package:)`, computed once per catalog change.
-    let searchKey: String
+    let category: AppCategory
+    /// Computed once per catalog change.
+    let searchKey: AppSearchKey
 
     var id: String { package }
 
     static func == (a: AppDrawerEntry, b: AppDrawerEntry) -> Bool {
-        a.package == b.package && a.label == b.label && a.isSystem == b.isSystem && a.searchKey == b.searchKey
+        a.package == b.package && a.label == b.label && a.isSystem == b.isSystem && a.category == b.category
+            && a.searchKey == b.searchKey
             && a.icon === b.icon
     }
 }
@@ -26,6 +28,7 @@ protocol AppDrawerActions: AnyObject {
     /// Opens the app as a freeform window, or focuses its window when it already runs.
     func launchFromDrawer(_ package: String)
     func togglePinFromDrawer(_ package: String)
+    func toggleDesktopIcon(_ package: String)
 }
 
 /// State the App Drawer renders. Values are only assigned when they change.
@@ -38,8 +41,14 @@ final class AppDrawerModel: ObservableObject {
     @Published var query = ""
     /// All (user and system apps), Pinned, or System.
     @Published var filter: AppDrawerFilter = .all
+    /// One group of apps within the filter.
+    @Published var category: AppCategory?
+    /// Latest first (`RecentApps`).
+    @Published var recent: [String] = []
     @Published var pinned: Set<String> = []
     @Published var pinnedFull = false
+    /// Apps with an icon on the desktop; nil where there are no icons.
+    @Published var onDesktop: Set<String>?
     @Published var isLoading = false
     /// The catalog's last error (not connected, phone too old, ...).
     @Published var catalogError: String?
@@ -58,16 +67,28 @@ final class AppDrawerModel: ObservableObject {
         if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
 
-    /// The tiles for the current query and filter.
+    /// The tiles for the current query and filter, the best match first.
     var visibleApps: [AppDrawerEntry] {
-        let terms = AppDrawerSearch.terms(query)
         let filter = self.filter
         let pinned = self.pinned
-        guard !terms.isEmpty || filter != .all else { return apps }
-        return apps.filter {
+        let category = self.category
+        let shown = filter == .all && category == nil ? apps : apps.filter {
             filter.includes(isPinned: pinned.contains($0.package), isSystem: $0.isSystem)
-                && AppDrawerSearch.matches(terms: terms, key: $0.searchKey)
+                && (category == nil || $0.category == category)
         }
+        return AppDrawerSearch.search(shown, query: query, recent: recent, key: \.searchKey, package: \.package)
+    }
+
+    /// The groups that have apps.
+    var categories: [AppCategory] {
+        let present = Set(apps.map(\.category))
+        return AppCategory.allCases.filter(present.contains)
+    }
+
+    /// Above the whole list only: a search or a filter shows what was asked for.
+    var recentApps: [AppDrawerEntry] {
+        guard filter == .all, category == nil, AppDrawerSearch.terms(query).isEmpty else { return [] }
+        return recent.compactMap { package in apps.first { $0.package == package } }
     }
 
     /// Apps the System chip shows.
@@ -76,7 +97,7 @@ final class AppDrawerModel: ObservableObject {
 
 /// The Stitch App Drawer: "All Apps · N installed" and the search pill on top, an All / Pinned /
 /// System filter (All lists user and system apps), and a grid of the phone's apps. Click opens an
-/// app (Return opens the first match), right-click pins it to the taskbar. Shown in a key-capable
+/// app (Return opens the best match), right-click pins it to the taskbar. Shown in a key-capable
 /// `TaskbarPopoverPanel` centred over the PC Mode area; Esc or a click outside closes it. Observes
 /// only `AppDrawerModel`.
 struct AppDrawerView: View {
@@ -85,6 +106,8 @@ struct AppDrawerView: View {
 
     enum Metrics {
         static let searchWidth: CGFloat = 320
+        /// In a small drawer.
+        static let searchMinimum: CGFloat = 150
         static let searchHeight: CGFloat = 40
         static let tile: CGFloat = 56
         static let icon: CGFloat = 36
@@ -102,6 +125,7 @@ struct AppDrawerView: View {
         let visible = model.visibleApps
         VStack(alignment: .leading, spacing: PcModeStyle.spaceXL) {
             header(firstMatch: visible.first)
+            if !model.apps.isEmpty { categoryChips }
             content(visible)
         }
         .padding(PcModeStyle.spaceXL)
@@ -159,6 +183,21 @@ struct AppDrawerView: View {
         .animation(PixelMotion.defaultEffects, value: model.filter)
     }
 
+    /// One line that scrolls sideways. A second click on a group shows all apps again.
+    private var categoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: PcModeStyle.spaceXS) {
+                ForEach(model.categories, id: \.self) { category in
+                    AppDrawerChip(title: category.title, isActive: model.category == category) {
+                        model.category = model.category == category ? nil : category
+                    }
+                }
+            }
+        }
+        .padding(.top, -PcModeStyle.spaceSM)
+        .animation(PixelMotion.defaultEffects, value: model.category)
+    }
+
     private func chipTitle(_ filter: AppDrawerFilter) -> String {
         switch filter {
         case .all: return filter.title
@@ -210,7 +249,8 @@ struct AppDrawerView: View {
             }
         }
         .padding(.horizontal, PcModeStyle.spaceMD)
-        .frame(width: Metrics.searchWidth, height: Metrics.searchHeight)
+        .frame(minWidth: Metrics.searchMinimum, maxWidth: Metrics.searchWidth)
+        .frame(height: Metrics.searchHeight)
         .background(Capsule().fill(PcModeStyle.container))
         .overlay(Capsule().strokeBorder(PcModeStyle.outline, lineWidth: 1))
     }
@@ -228,7 +268,10 @@ struct AppDrawerView: View {
             }
         } else if visible.isEmpty {
             let noQuery = AppDrawerSearch.terms(model.query).isEmpty
-            if model.filter == .pinned && noQuery {
+            if let category = model.category, noQuery, model.filter != .all {
+                AppDrawerEmptyState(title: "No \(model.filter.title.lowercased()) apps in \(category.title)", detail: nil,
+                                    showsProgress: false)
+            } else if model.filter == .pinned && noQuery {
                 AppDrawerEmptyState(title: "No pinned apps yet",
                                     detail: "Right-click an app and choose Pin to Taskbar.", showsProgress: false)
             } else if model.filter == .system && noQuery {
@@ -236,22 +279,48 @@ struct AppDrawerView: View {
                                     detail: "Refresh the app list from the Apps tab.", showsProgress: false)
             } else {
                 AppDrawerEmptyState(title: "No apps match “\(model.query.trimmingCharacters(in: .whitespaces))”",
-                                    detail: model.filter == .pinned ? "Only pinned apps are shown."
-                                        : model.filter == .system ? "Only system apps are shown." : nil,
+                                    detail: model.category.map { "Only \($0.title) is shown." }
+                                        ?? (model.filter == .pinned ? "Only pinned apps are shown."
+                                        : model.filter == .system ? "Only system apps are shown." : nil),
                                     showsProgress: false)
             }
         } else {
+            let recent = model.recentApps
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: Metrics.columnMinimum), spacing: Metrics.columnSpacing)],
-                          spacing: Metrics.rowSpacing) {
-                    ForEach(visible) { entry in
-                        AppDrawerTile(entry: entry, isPinned: model.pinned.contains(entry.package),
-                                      pinnedFull: model.pinnedFull, actions: model.actions)
+                VStack(alignment: .leading, spacing: PcModeStyle.spaceLG) {
+                    if !recent.isEmpty {
+                        sectionTitle("Recent")
+                        grid(Array(recent.prefix(recentColumns)))
+                        sectionTitle("All")
                     }
+                    grid(visible)
                 }
                 .padding(.vertical, PcModeStyle.spaceXS)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// One row: as many columns as the grid makes in this width.
+    private var recentColumns: Int {
+        let width = model.size.width - 2 * PcModeStyle.spaceXL
+        return max(1, Int((width + Metrics.columnSpacing) / (Metrics.columnMinimum + Metrics.columnSpacing)))
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(PcModeStyle.labelMd)
+            .foregroundColor(PcModeStyle.onSurfaceVariant)
+    }
+
+    private func grid(_ entries: [AppDrawerEntry]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: Metrics.columnMinimum), spacing: Metrics.columnSpacing)],
+                  spacing: Metrics.rowSpacing) {
+            ForEach(entries) { entry in
+                AppDrawerTile(entry: entry, isPinned: model.pinned.contains(entry.package),
+                              pinnedFull: model.pinnedFull,
+                              isOnDesktop: model.onDesktop.map { $0.contains(entry.package) }, actions: model.actions)
+            }
         }
     }
 }
@@ -283,6 +352,8 @@ private struct AppDrawerTile: View {
     let entry: AppDrawerEntry
     let isPinned: Bool
     let pinnedFull: Bool
+    /// nil: the desktop has no icons.
+    let isOnDesktop: Bool?
     weak var actions: AppDrawerActions?
     @State private var hovering = false
 
@@ -334,6 +405,9 @@ private struct AppDrawerTile: View {
                 .disabled(true)
         } else {
             Button("Pin to Taskbar") { actions?.togglePinFromDrawer(entry.package) }
+        }
+        if let isOnDesktop {
+            Button(isOnDesktop ? "Remove from Desktop" : "Add to Desktop") { actions?.toggleDesktopIcon(entry.package) }
         }
     }
 }

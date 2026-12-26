@@ -77,9 +77,41 @@ public enum LanEndpointHelpers {
     }
 
     /// Matches `_conduit._tcp` TXT records strictly to `v == "3"` and `id == pairedPeerId`.
-    public static func matchesPairedTxtRecord(_ txt: [String: String], pairedPeerId: String) -> Bool {
-        guard !pairedPeerId.isEmpty else { return false }
-        return txt["v"] == "3" && txt["id"] == pairedPeerId
+    /// The paired phone's `_conduit._tcp` record: `v=3` and either the rotating tag `t=` that only
+    /// this pairing recognises (`tagMatches`, anywhere-link plan 1.4) or, from an older phone, the
+    /// stable `id=<peer id>`.
+    public static func matchesPairedTxtRecord(
+        _ txt: [String: String],
+        pairedPeerId: String,
+        tagMatches: (String) -> Bool = { _ in false }
+    ) -> Bool {
+        guard !pairedPeerId.isEmpty, txt["v"] == "3" else { return false }
+        if txt["id"] == pairedPeerId { return true }
+        if let tag = txt["t"], tag.count == 16 { return tagMatches(tag) }
+        return false
+    }
+
+    /// The phone a `_conduit._tcp` record belongs to, as far as this Mac can tell. It says who is nearby and
+    /// nothing else: a phone that is not in use is never dialled for it.
+    public static func announcedPeer(_ txt: [String: String], ownerOfTag: (String) -> String?) -> String? {
+        guard txt["v"] == "3" else { return nil }
+        if let tag = txt["t"], tag.count == 16, let owner = ownerOfTag(tag) { return owner }
+        return txt["id"].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The data of the DNS PTR record that announces service `name` of `type` in `domain`: its full name as
+    /// length-prefixed labels. Nil when a part does not fit.
+    public static func ptrRecordData(name: String, type: String, domain: String) -> [UInt8]? {
+        let labels = [name] + (type.split(separator: ".") + domain.split(separator: ".")).map(String.init)
+        var out: [UInt8] = []
+        for label in labels {
+            let bytes = Array(label.utf8)
+            guard (1...63).contains(bytes.count) else { return nil }
+            out.append(UInt8(bytes.count))
+            out += bytes
+        }
+        out.append(0)
+        return out.count <= 255 ? out : nil
     }
 
     /// Builds prioritized, deduplicated, allowlist-validated candidate LAN endpoints:
@@ -90,12 +122,16 @@ public enum LanEndpointHelpers {
     /// (`sys.lan`), then the last host that worked, then always the Wi-Fi
     /// gateway. Every entry is validated and deduplicated; each is only a dial candidate that
     /// still has to pass the paired handshake.
+    ///
+    /// The gateway is a guess. Not taken where another paired phone was seen last (`otherPhoneHosts`): that phone
+    /// counts each wrong key and locks this Mac out.
     public static func buildCandidates(
         isPaired: Bool,
         bonjourEndpoints: [EndpointCandidate],
         reportedEndpoints: [EndpointCandidate] = [],
         lastKnownHost: String?,
         wifiGatewayHost: String?,
+        otherPhoneHosts: Set<String> = [],
         defaultPort: UInt16 = 27777,
     ) -> [EndpointCandidate] {
         guard isPaired else { return [] }
@@ -134,7 +170,7 @@ public enum LanEndpointHelpers {
         // The Wi-Fi gateway (the phone when this Mac is on its hotspot) is always a candidate,
         // even when Bonjour answered: mDNS often goes quiet on Android hotspots (HANDOFF 5.1).
         // It is on a connected subnet by definition, so `dialableCandidates` keeps it (F-19).
-        if let wifiGatewayHost {
+        if let wifiGatewayHost, !otherPhoneHosts.contains(wifiGatewayHost) {
             appendIfValid(wifiGatewayHost, defaultPort)
         }
 

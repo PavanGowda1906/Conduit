@@ -194,7 +194,7 @@ struct CameraRecordingPanel: View {
 
 /// The large Record / Stop Recording button: a red dot that blinks with the 1 s timer, the
 /// action, and the live `MM:SS · MB` readout while recording.
-private struct CameraRecordButton: View {
+struct CameraRecordButton: View {
     let phase: CameraRecordingController.Phase
     let elapsed: TimeInterval
     let bytes: UInt64

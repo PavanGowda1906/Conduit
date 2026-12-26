@@ -17,7 +17,10 @@
 //! or phone output).
 
 pub mod camera;
+pub mod camera_aspect;
 pub mod floating;
+pub mod mirror_prefs;
+pub mod pc_sizes;
 pub mod pcmode;
 pub mod prefs;
 pub mod quit;
@@ -27,6 +30,8 @@ pub mod tasks;
 pub mod wireless;
 
 use crate::client::HubEvent;
+use crate::embed::PanelNews;
+use crate::features::phone_sound::{self, SoundUse};
 use crate::state::Changes;
 use crate::ui::Ctx;
 use conduit_adb::Serial;
@@ -34,7 +39,7 @@ use conduit_scrcpy::config::{route, window_title};
 use conduit_scrcpy::guard::FreeformSettingsGuard;
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::{
-    arguments, ScrcpyConfig, ScrcpyMode, SessionEvent, SessionKey, SessionManager,
+    arguments, encoder, ScrcpyConfig, ScrcpyMode, SessionEvent, SessionKey, SessionManager,
 };
 use gtk::glib;
 use gtk::prelude::*;
@@ -60,6 +65,7 @@ pub fn get(ctx: &Ctx) -> Rc<Scrcpy> {
     let s = Scrcpy::new(ctx);
     SCRCPY.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&s)));
     s.install();
+    s.changed.add(phone_sound::poke);
     s
 }
 
@@ -167,6 +173,9 @@ pub fn pick_target(usb: Option<Serial>, bridge: Option<Serial>) -> Option<Serial
     usb.or(bridge.filter(Serial::is_bridge))
 }
 
+const NO_SCRCPY: &str =
+    "This needs scrcpy 3 or newer. Arch: pacman -S scrcpy. Fedora and Ubuntu 24.04: Conduit's AppImage brings it.";
+
 pub struct Scrcpy {
     pub ctx: Ctx,
     me: Weak<Scrcpy>,
@@ -175,8 +184,12 @@ pub struct Scrcpy {
     quick: RefCell<Option<Arc<PhoneQuickActions>>>,
     /// Sessions this app started and that have not exited, with the serial they target.
     running: RefCell<HashMap<SessionKey, Serial>>,
+    /// What each window does with the phone's sound, from its launch until it is told to stop.
+    sounds: RefCell<HashMap<SessionKey, SoundUse>>,
     /// Why a session ended on its own (window closed, phone gone, launch failed), per kind.
     exits: RefCell<HashMap<SessionKey, String>>,
+    /// Told the process of a window's next start, when it starts again by itself.
+    restarts: RefCell<HashMap<SessionKey, Rc<dyn Fn(u32)>>>,
     pub changed: Listeners,
     /// The in-app viewer's change hook is installed (once).
     video_hooked: Cell<bool>,
@@ -194,7 +207,9 @@ impl Scrcpy {
             guard: RefCell::new(None),
             quick: RefCell::new(None),
             running: RefCell::new(HashMap::new()),
+            sounds: RefCell::default(),
             exits: RefCell::new(HashMap::new()),
+            restarts: RefCell::default(),
             changed: Listeners::default(),
             video_hooked: Cell::new(false),
             wireless: wireless::Wireless::new(ctx, me.clone()),
@@ -213,6 +228,7 @@ impl Scrcpy {
             }
         });
         self.ctx.app.add_action(&action);
+        crate::features::flashlight::follow_camera(self);
 
         // Client lifecycle for the bridge subscription.
         let weak = Rc::downgrade(self);
@@ -242,6 +258,7 @@ impl Scrcpy {
                 glib::idle_add_local_once(move || {
                     s2.wireless.update(active, wifi_host, usb, peer_known);
                     s2.pcmode.recover_if_needed();
+                    crate::mirror::recover_panel(&s2.ctx);
                     s2.changed.emit();
                 });
             }
@@ -251,6 +268,7 @@ impl Scrcpy {
                 glib::idle_add_local_once(move || {
                     s2.wireless.cleanup_stale_entry();
                     s2.pcmode.check_pending();
+                    crate::mirror::recover_panel(&s2.ctx);
                 });
             }
         });
@@ -338,16 +356,25 @@ impl Scrcpy {
         pick_target(self.ctx.phone_serial(), self.wireless.bridge_serial())
     }
 
-    /// Why no session can start right now, for the UI; `None` when one can.
-    pub fn blocker(&self) -> Option<String> {
+    /// Why no window of scrcpy's own (App windows, the camera) can start right now, for the UI.
+    pub fn scrcpy_blocker(&self) -> Option<String> {
         if self.ctx.scrcpy_program().is_none() {
-            return Some("scrcpy is not installed. Arch: pacman -S scrcpy; Fedora: dnf install scrcpy (COPR); Ubuntu: apt install scrcpy.".into());
+            return Some(NO_SCRCPY.into());
+        }
+        self.blocker()
+    }
+
+    /// Why no session can start right now, for the UI; `None` when one can. The mirror and PC Mode do
+    /// without an installed scrcpy.
+    pub fn blocker(&self) -> Option<String> {
+        if self.ctx.scrcpy_program().is_none() && !conduit_mirror::ServerInstall::has_own() {
+            return Some(NO_SCRCPY.into());
         }
         if self.ctx.adb().is_none() {
             return Some("adb is not installed (android-tools on Arch and Fedora, adb on Ubuntu).".into());
         }
         if self.stream_target().is_none() {
-            return Some("Plug the phone in over USB, or arm Wireless scrcpy, to stream.".into());
+            return Some(format!("{}.", self.wireless.status().route_hint().trim_end_matches('…')));
         }
         None
     }
@@ -365,13 +392,39 @@ impl Scrcpy {
         v
     }
 
-    pub fn any_running(&self) -> bool {
-        !self.running.borrow().is_empty()
+    pub fn sound_uses(&self) -> Vec<SoundUse> {
+        self.sounds.borrow().values().copied().collect()
+    }
+
+    fn sound_over(&self, key: &SessionKey) {
+        if self.sounds.borrow_mut().remove(key).is_some() {
+            phone_sound::poke();
+        }
+    }
+
+    /// Anything streams from the phone: scrcpy's windows, Conduit's own Mirror, PC Mode and camera, and the
+    /// phone's sound.
+    pub fn anything_streams(&self) -> bool {
+        !self.running.borrow().is_empty() || crate::embed::activity().0 || phone_sound::activity().0
+    }
+
+    /// The virtual display of `key`'s running scrcpy window.
+    pub fn display_of(&self, key: &SessionKey) -> Option<u32> {
+        let manager = self.manager.borrow().as_ref().map(|(_, _, m)| m.clone())?;
+        manager.virtual_display(key).map(|d| d.display_id)
     }
 
     /// The last unexpected end of `key`'s session, until the next start.
     pub fn exit_message(&self, key: &SessionKey) -> Option<String> {
         self.exits.borrow().get(key).cloned()
+    }
+
+    /// `opened` places `key`'s window, whose process is `pid`; again when it starts again by itself.
+    pub fn opened(&self, key: SessionKey, pid: u32, opened: impl Fn(u32) + 'static) {
+        opened(pid);
+        if self.is_running(&key) {
+            self.restarts.borrow_mut().insert(key, Rc::new(opened));
+        }
     }
 
     /// Starts `config` under `key` on `serial`, tuned for its route. `done` gets the pid or a
@@ -387,13 +440,28 @@ impl Scrcpy {
             return done(Err("scrcpy is not installed".into()));
         };
         let r = route::for_serial(Some(serial.as_str()), conduit_scrcpy::wireless::is_bridge_serial);
+        // Every stream plays all of the phone's sound: a second one would be heard as an echo. Over the bridge
+        // the sound always has its own: beside the picture in one connection it stutters more.
+        let asked = config.forwards_phone_sound();
+        let config = if r == route::Route::Bridge || phone_sound::has_its_own_stream() {
+            config.without_phone_sound()
+        } else {
+            config
+        };
+        let sound = SoundUse::of(asked, config.forwards_phone_sound());
         let mut config = route::apply(&config, r);
         config.serial = Some(serial.as_str().to_owned());
         let argv = match arguments(&config) {
             Ok(a) => a,
             Err(e) => return done(Err(format!("Invalid scrcpy options: {e}"))),
         };
+        let argv = crate::embed::software_encoder(&self.ctx)
+            .and_then(|name| encoder::apply(&argv, &name, key.has_own_display()))
+            .unwrap_or(argv);
         self.exits.borrow_mut().remove(&key);
+        // One that is open already keeps what it has.
+        self.sounds.borrow_mut().entry(key.clone()).or_insert(sound);
+        phone_sound::poke();
         let weak = self.me.clone();
         let k = key.clone();
         let target = serial.clone();
@@ -420,6 +488,9 @@ impl Scrcpy {
                         done(Ok(pid));
                     }
                     Err(e) => {
+                        if !manager.is_running(&key) {
+                            s.sound_over(&key);
+                        }
                         log::warn!("scrcpy {} did not start", key.kind());
                         done(Err(e.to_string()));
                     }
@@ -433,6 +504,7 @@ impl Scrcpy {
         let Some(m) = self.manager.borrow().as_ref().map(|(_, _, m)| m.clone()) else {
             return done(conduit_scrcpy::StopOutcome::NotRunning);
         };
+        self.sound_over(&key);
         self.ctx.hub.spawn(async move { m.stop(&key).await }, done);
     }
 
@@ -457,7 +529,10 @@ impl Scrcpy {
         let pc_mode = self.pcmode.phase() != conduit_scrcpy::pcmode::PcModePhase::Idle;
         self.pcmode.stop();
         let embedded = crate::embed::leave_phone();
-        if serials.is_empty() && !pc_mode && bridge.is_none() && embedded.is_none() {
+        let sound = phone_sound::leave_phone();
+        let lit = crate::mirror::panel_lit();
+        let nothing_embedded = embedded.is_none() && sound.is_none() && lit.is_none();
+        if serials.is_empty() && !pc_mode && bridge.is_none() && nothing_embedded {
             return None;
         }
         let s = self.me.upgrade()?;
@@ -472,6 +547,12 @@ impl Scrcpy {
             if let Some(embedded) = embedded {
                 embedded.await;
             }
+            if let Some(sound) = sound {
+                sound.await;
+            }
+            if let Some(lit) = lit {
+                lit.await;
+            }
             if let Some((serial, client)) = bridge {
                 s.wireless.close_left_bridge(serial, client).await;
             }
@@ -481,9 +562,36 @@ impl Scrcpy {
     fn on_event(&self, ev: SessionEvent) {
         match ev {
             SessionEvent::Started { .. } => {}
+            SessionEvent::Panel { key, on } => {
+                if key == SessionKey::Screen {
+                    crate::mirror::window_panel(&self.ctx, PanelNews::Switched { on });
+                }
+            }
+            SessionEvent::SoftwareEncoder { key, name } => {
+                let pid = self.manager.borrow().as_ref().and_then(|(_, _, m)| m.pid(&key));
+                match name {
+                    None => crate::embed::set_software_encoder(&self.ctx, None),
+                    // Closed meanwhile: maybe because another phone is in use now.
+                    Some(name) => {
+                        let Some(pid) = pid else { return };
+                        crate::embed::set_software_encoder(&self.ctx, Some(&name));
+                        let opened = self.restarts.borrow().get(&key).cloned();
+                        if let Some(opened) = opened {
+                            opened(pid);
+                        }
+                    }
+                }
+            }
             SessionEvent::DisplayId { key, info } => {
-                if key == SessionKey::Desktop {
-                    self.pcmode.display_ready(info);
+                match &key {
+                    SessionKey::Desktop => self.pcmode.display_ready(info),
+                    SessionKey::App(package) => {
+                        let serial = self.running.borrow().get(&key).cloned();
+                        if let Some(serial) = serial {
+                            crate::features::start(&self.ctx).app_windows.display_ready(package, info.display_id, serial);
+                        }
+                    }
+                    _ => {}
                 }
             }
             SessionEvent::Exited { key, code, requested, summary } => {
@@ -494,6 +602,11 @@ impl Scrcpy {
                     return;
                 }
                 let serial = self.running.borrow_mut().remove(&key);
+                self.restarts.borrow_mut().remove(&key);
+                self.sound_over(&key);
+                if let (SessionKey::App(package), false) = (&key, requested) {
+                    crate::features::start(&self.ctx).app_windows.ended(package, code, summary.as_deref());
+                }
                 if !requested {
                     let why = summary
                         .filter(|s| !s.trim().is_empty())
@@ -521,12 +634,10 @@ impl Scrcpy {
     /// Route hold while any session streams over the bridge; activity for idle auto-disarm.
     pub(crate) fn sessions_changed(&self) {
         let embedded = crate::embed::activity();
-        let (any, bridged) = {
-            let r = self.running.borrow();
-            (!r.is_empty() || embedded.0, r.values().any(Serial::is_bridge) || embedded.1)
-        };
+        let sound = phone_sound::activity();
+        let bridged = self.running.borrow().values().any(Serial::is_bridge) || embedded.1 || sound.1;
         self.ctx.hub.set_route_hold(bridged);
-        self.wireless.scrcpy_activity(any);
+        self.wireless.scrcpy_activity(self.anything_streams());
         self.changed.emit();
     }
 
@@ -549,7 +660,7 @@ impl Scrcpy {
         crate::wireless_video::RouteInputs {
             tunnel_active,
             built_in: crate::wireless_video::BUILT_IN,
-            scrcpy_blocker: self.blocker(),
+            scrcpy_blocker: self.scrcpy_blocker(),
             camera_prefer_scrcpy: prefs::camera_prefers_scrcpy(&st.extra),
         }
     }
@@ -588,13 +699,14 @@ impl Scrcpy {
 
     /// The camera shows in the app: it does already, or its route is the encrypted link.
     pub fn camera_in_app(&self) -> bool {
-        crate::wireless_video::existing().is_some_and(|v| v.is_active(conduit_ffi::WirelessStreamKind::Camera))
+        crate::mirror::shaped_camera_on()
+            || crate::wireless_video::existing().is_some_and(|v| v.is_active(conduit_ffi::WirelessStreamKind::Camera))
             || crate::wireless_video::camera_pick(&self.route_inputs()) == crate::wireless_video::Pick::InApp
     }
 
     /// The mirror in scrcpy's own window.
     pub fn start_mirror(&self) {
-        if let Some(why) = self.blocker() {
+        if let Some(why) = self.scrcpy_blocker() {
             self.ctx.toast(&why);
             return;
         }
@@ -604,10 +716,24 @@ impl Scrcpy {
         let aspect = prefs::phone_aspect(&self.ctx.settings.borrow().extra);
         let size = self.phone_window_size(aspect);
         options.window_size = Some(size);
+        let on_top = options.always_on_top;
         let config = ScrcpyConfig::new(ScrcpyMode::Screen(options)).with_title(window_title::MIRROR);
-        let ctx = self.ctx.clone();
+        let (ctx, weak, phone) = (self.ctx.clone(), self.me.clone(), serial.clone());
         self.start_session(SessionKey::Screen, config, serial, move |r| match r {
-            Ok(pid) => float_scrcpy_window(&ctx, window_title::MIRROR, pid, Some(size), aspect),
+            Ok(pid) => {
+                let Some(s) = weak.upgrade() else { return };
+                s.opened(SessionKey::Screen, pid, move |pid| {
+                    if weak.upgrade().is_some_and(|s| s.is_running(&SessionKey::Screen)) {
+                        crate::mirror::window_panel(&ctx, PanelNews::Started(phone.clone()));
+                    }
+                    let c = ctx.clone();
+                    float_scrcpy_window_then(&ctx, window_title::MIRROR, pid, Some(size), aspect, move || {
+                        if on_top {
+                            crate::mirror::keep_on_top(&c, window_title::MIRROR, pid);
+                        }
+                    });
+                });
+            }
             Err(e) => ctx.toast(&format!("Mirror did not start: {e}")),
         });
         self.changed.emit();
@@ -619,14 +745,24 @@ impl Scrcpy {
         floating::fit_window(aspect, 0, floating::monitor_area(anchor.as_ref()))
     }
 
-    /// The phone's screen comes back on if Screen Off was used while mirroring.
+    /// The phone's screen comes back on if Screen Off was used while mirroring, and is lit.
     fn mirror_ended(&self, serial: Option<Serial>) {
-        let (Some(q), Some(serial)) = (self.quick.borrow().clone(), serial) else { return };
-        self.ctx.hub.spawn(async move { q.mirror_session_changed(&serial, false).await }, |r| {
-            if r.is_err() {
-                log::warn!("phone screen did not come back on after the mirror closed");
+        let Some(serial) = serial else { return };
+        let quick = self.quick.borrow().clone();
+        let on = self.ctx.hub.run(async move {
+            match quick {
+                Some(q) => q.mirror_session_changed(&serial, false).await.is_ok(),
+                None => true,
             }
         });
+        crate::mirror::window_panel(
+            &self.ctx,
+            PanelNews::Ended(Box::pin(async move {
+                if on.await == Some(false) {
+                    log::warn!("phone screen did not come back on after the mirror closed");
+                }
+            })),
+        );
     }
 
     // ---- Quit -------------------------------------------------------------------------------
@@ -640,13 +776,15 @@ impl Scrcpy {
         if let Some(m) = &manager {
             m.interrupt_all_now();
         }
+        crate::mirror::light_for_quit(&self.ctx);
         let restore = self.pcmode.quit_restore_target().and_then(|serial| Some((self.guard()?, serial)));
         let (serial, client) = self.wireless.take_for_quit();
         let bridge = quit::Bridge { adb: self.ctx.adb(), serial, client };
         let recordings = crate::mirror::finish_recordings();
         let embedded = crate::embed::stop_for_quit();
+        let sound = phone_sound::stop_for_quit();
         let stop = async move {
-            tokio::join!(recordings, embedded);
+            tokio::join!(recordings, embedded, sound);
             if let Some(m) = manager {
                 m.stop_all().await;
             }
@@ -658,6 +796,18 @@ impl Scrcpy {
 /// On Hyprland, floats the scrcpy window titled `title` of `pid` once it maps, at `size` (or a
 /// fit for `aspect`), centred. Elsewhere the scrcpy size flags already applied.
 pub fn float_scrcpy_window(ctx: &Ctx, title: &str, pid: u32, size: Option<(i32, i32)>, aspect: f64) {
+    float_scrcpy_window_then(ctx, title, pid, size, aspect, || {});
+}
+
+/// `then` runs once the window floats.
+fn float_scrcpy_window_then(
+    ctx: &Ctx,
+    title: &str,
+    pid: u32,
+    size: Option<(i32, i32)>,
+    aspect: f64,
+    then: impl FnOnce() + 'static,
+) {
     if !floating::is_hyprland() {
         return;
     }
@@ -665,7 +815,9 @@ pub fn float_scrcpy_window(ctx: &Ctx, title: &str, pid: u32, size: Option<(i32, 
     ctx.hub.spawn(
         async move { floating::float_on_hyprland(title, Some(pid), size, aspect, 0, Duration::from_secs(10)).await },
         |placed| {
-            if !placed {
+            if placed {
+                then();
+            } else {
                 log::info!("scrcpy window was not floated (not found in time)");
             }
         },

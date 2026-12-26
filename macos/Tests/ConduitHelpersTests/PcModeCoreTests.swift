@@ -58,9 +58,22 @@ import Testing
 
     /// PC Mode needs freeform windows on and forced desktop decorations off (vivo's launcher
     /// crash-loops on a decorated display above 1080p).
+    /// scrcpy starts again with another encoder: a new display, the same session.
+    @Test func aRestartWaitsForTheNewDisplay() {
+        let first = VirtualDisplayInfo(width: 1920, height: 1080, dpi: 240, displayId: 1)
+        let second = VirtualDisplayInfo(width: 1920, height: 1080, dpi: 240, displayId: 2)
+        let running = PcModePhase.launching.handling(.displayReady(first))
+        #expect(running.handling(.restarting) == .launching)
+        #expect(running.handling(.restarting).handling(.displayReady(second)) == .running(second))
+        #expect(PcModePhase.launching.handling(.restarting) == .launching)
+        #expect(PcModePhase.stopping.handling(.restarting) == .stopping)
+        #expect(PcModePhase.idle.handling(.restarting) == .idle)
+    }
+
+    /// What people would otherwise have to find in Developer options.
     @Test func targetsFreeformOnAndForcedDesktopOff() {
         let targets = Dictionary(uniqueKeysWithValues: FreeformSettingsPlan.targets.map { ($0.setting, $0.value) })
-        #expect(targets == [.enableFreeformSupport: 1, .forceDesktopModeOnExternalDisplays: 0])
+        #expect(targets == [.enableFreeformSupport: 1, .forceDesktopModeOnExternalDisplays: 0, .forceResizableActivities: 1])
     }
 
     @Test func journalsRoundTripAndKeepTheOldestRecord() throws {
@@ -149,6 +162,23 @@ import Testing
             phoneSerialNo: serial, in: FreeformSettingsPlan.removingOriginals(phoneSerialNo: serial, in: both))
         #expect(afterBoth == [other])
         #expect(FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: "R58N123ABC", in: [other]) == [other])
+    }
+
+    @Test func adaptiveBrightnessIsJournaledUntilItIsOnAgain() throws {
+        let serial = "TESTSERIAL00001"
+        let settings = FreeformSettingsJournal(phoneSerialNo: serial, originals: [.enableFreeformSupport: .int(0)])
+        let noted = FreeformSettingsPlan.markingAdaptiveBrightnessOff(phoneSerialNo: serial, in: [settings])
+        #expect(noted == [FreeformSettingsJournal(phoneSerialNo: serial, originals: [.enableFreeformSupport: .int(0)], adaptiveBrightnessOff: true)])
+        // It survives a crash, and the end of everything else.
+        let read = FreeformSettingsPlan.decodeJournals(FreeformSettingsPlan.encodeJournals(noted))
+        #expect(read == noted)
+        let alone = FreeformSettingsPlan.removingOriginals(phoneSerialNo: serial, in: read)
+        #expect(alone == [FreeformSettingsJournal(phoneSerialNo: serial, originals: [:], adaptiveBrightnessOff: true)])
+        #expect(FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serial, in: alone) == alone)
+        #expect(FreeformSettingsPlan.clearingAdaptiveBrightnessOff(phoneSerialNo: serial, in: alone).isEmpty)
+        // A journal of an older version has no such flag.
+        let old = Data(#"[{"phoneSerialNo":"R58N123ABC","originals":{},"displayPoweredOff":true}]"#.utf8)
+        #expect(FreeformSettingsPlan.decodeJournals(old).first?.adaptiveBrightnessOff == false)
     }
 }
 

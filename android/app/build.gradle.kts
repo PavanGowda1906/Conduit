@@ -47,6 +47,8 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    // A call newer than the oldest phone we support crashes there: no APK is built with one.
+    lint { fatal += "NewApi" }
 }
 
 // Audit F-03: R8 must not remove anything from ShellContext (hidden ContentResolver hooks the

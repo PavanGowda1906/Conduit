@@ -57,6 +57,12 @@ struct TaskbarView: View {
             let right = anchors[.rightZone]?.width ?? 0
             if right != rightWidth { rightWidth = right }
         }
+        .contextMenu {
+            Button("Overview") { model.actions?.toggleOverview() }
+            Button("Show Desktop") { model.actions?.showDesktop() }
+            Divider()
+            Button("Keyboard Shortcuts") { model.actions?.showShortcutList() }
+        }
         .environment(\.colorScheme, .dark)
     }
 
@@ -120,6 +126,7 @@ struct TaskbarView: View {
                 HStack(spacing: Metrics.appSpacing) {
                     ForEach(shown) { entry in
                         TaskbarAppButton(entry: entry, namespace: focusNamespace, pinnedFull: model.pinnedFull,
+                                         isOnDesktop: model.onDesktop.map { $0.contains(entry.item.package) },
                                          actions: model.actions)
                     }
                 }
@@ -193,12 +200,24 @@ struct TaskbarTrayZone: View {
 
     var body: some View {
         HStack(spacing: PcModeStyle.spaceSM) {
+            if let isOn = model.gameMode { gameMode(isOn) }
             bell
                 .taskbarAnchor(.notifications)
             if model.routeText != nil || model.batteryPercent != nil {
                 statusPill
             }
-            TaskbarClock()
+            Button {
+                model.actions?.toggleCalendar()
+            } label: {
+                TaskbarClock()
+                    .frame(height: TaskbarView.Metrics.button)
+            }
+            .buttonStyle(PcModeFlatButtonStyle(resting: model.isCalendarOpen ? PcModeStyle.containerHigh : .clear,
+                                               cornerRadius: PcModeStyle.radiusSM))
+            .help("Calendar")
+            .accessibilityHint("Shows the calendar")
+            .accessibilityAddTraits(model.isCalendarOpen ? .isSelected : [])
+            .taskbarAnchor(.clock)
             Button {
                 model.actions?.toggleQuickSettings()
             } label: {
@@ -216,6 +235,20 @@ struct TaskbarTrayZone: View {
         .fixedSize()
         .animation(PixelMotion.defaultEffects, value: model.isQuickSettingsOpen)
         .animation(PixelMotion.defaultEffects, value: model.isNotificationsOpen)
+    }
+
+    private func gameMode(_ isOn: Bool) -> some View {
+        Button {
+            model.actions?.toggleGameMode()
+        } label: {
+            PixelIcon("sports_esports", size: 16, isFilled: isOn)
+                .foregroundColor(isOn ? PcModeStyle.onActive : PcModeStyle.onSurface)
+                .frame(width: TaskbarView.Metrics.button, height: TaskbarView.Metrics.button)
+        }
+        .buttonStyle(PcModeFlatButtonStyle(resting: isOn ? PcModeStyle.active : PcModeStyle.containerHigh, showsHover: !isOn))
+        .help(isOn ? "End Game Mode" : "Start Game Mode")
+        .accessibilityLabel("Game Mode")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private var bell: some View {
@@ -336,13 +369,15 @@ private struct TaskbarNavButton<Glyph: View>: View {
     }
 }
 
-/// A pinned or running app. Click focuses (or opens a pinned app), ⌥-click closes its top window,
-/// right-click offers window actions. The focused app gets the single focus pill, which glides
+/// A pinned or running app. Click focuses (or opens a pinned app), minimizes the focused window, or lists
+/// several windows; ⌥-click closes its top window, right-click offers window actions. The focused app gets the single focus pill, which glides
 /// between buttons with matchedGeometryEffect.
 private struct TaskbarAppButton: View {
     let entry: TaskbarAppEntry
     let namespace: Namespace.ID
     let pinnedFull: Bool
+    /// nil: the desktop has no icons.
+    let isOnDesktop: Bool?
     weak var actions: TaskbarActions?
 
     var body: some View {
@@ -350,7 +385,7 @@ private struct TaskbarAppButton: View {
             if NSEvent.modifierFlags.contains(.option) {
                 actions?.closeTopWindow(of: entry.item)
             } else {
-                actions?.activate(entry.item)
+                actions?.click(entry.item)
             }
         } label: {
             ZStack(alignment: .bottom) {
@@ -375,9 +410,15 @@ private struct TaskbarAppButton: View {
             }
         }
         .buttonStyle(PcModeFlatButtonStyle(showsHover: !entry.item.isFocused))
-        .help(entry.item.isMinimized ? "\(entry.label) (minimized, click to restore)" : entry.label)
+        .help(help)
         .accessibilityLabel(accessibilityText)
         .contextMenu { menu }
+    }
+
+    private var help: String {
+        if entry.item.taskIds.count > 1 { return "\(entry.label) (\(entry.item.taskIds.count) windows)" }
+        if entry.item.isMinimized { return "\(entry.label) (minimized, click to restore)" }
+        return entry.item.isFocused ? "\(entry.label) (click to minimize)" : entry.label
     }
 
     private var accessibilityText: String {
@@ -410,6 +451,9 @@ private struct TaskbarAppButton: View {
                 .disabled(true)
         } else {
             Button("Pin") { actions?.togglePin(entry.item.package) }
+        }
+        if let isOnDesktop {
+            Button(isOnDesktop ? "Remove from Desktop" : "Add to Desktop") { actions?.toggleDesktopIcon(entry.item.package) }
         }
         Divider()
         Button("Close") { actions?.closeTopWindow(of: entry.item) }

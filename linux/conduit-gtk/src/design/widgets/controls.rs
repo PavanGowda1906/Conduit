@@ -239,14 +239,17 @@ pub fn chip_box() -> gtk::FlowBox {
     f
 }
 
-/// A 56px FAB (16px squircle, `primaryContainer`). With `label` it is an extended FAB;
-/// `a11y` names it for screen readers and the tooltip.
-pub fn fab(icon: &str, label: Option<&str>, a11y: &str) -> gtk::Button {
+/// A 56px FAB (16px squircle, `primaryContainer`; `tonal` a neutral one beside it). With `label` it
+/// is an extended FAB; `a11y` names it for screen readers and the tooltip.
+pub fn fab(symbol: &str, label: Option<&str>, a11y: &str, tonal: bool) -> gtk::Button {
     let b = gtk::Button::new();
     b.add_css_class("cg-fab");
+    if tonal {
+        b.add_css_class("cg-tonal");
+    }
     let inner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     inner.set_halign(gtk::Align::Center);
-    inner.append(&deco_icon(icon, Some(20)));
+    inner.append(&crate::design::icon(symbol, 22, !tonal));
     if let Some(l) = label {
         inner.append(&gtk::Label::new(Some(l)));
     }

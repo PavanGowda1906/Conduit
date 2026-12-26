@@ -183,7 +183,7 @@ pub mod parser {
         let mut roots_per_display: HashMap<u32, u32> = HashMap::new();
         for raw in non_empty_lines(text) {
             let line = raw.trim_start_matches(' ');
-            if line.starts_with("RootTask ") {
+            if is_root(line) {
                 root = None;
                 let f = key_values(line);
                 let (Some(id), Some(display)) =
@@ -209,7 +209,7 @@ pub mod parser {
     pub fn root_task_count(text: &str) -> usize {
         non_empty_lines(text)
             .map(|raw| raw.trim_start_matches(' '))
-            .filter(|l| l.starts_with("RootTask "))
+            .filter(|l| is_root(l))
             .filter(|l| {
                 let f = key_values(l);
                 parse_u32(f.get("id")).is_some()
@@ -278,6 +278,11 @@ pub mod parser {
                 t
             })
             .collect()
+    }
+
+    /// Android 12 renamed `Stack` to `RootTask`; the fields are the same.
+    fn is_root(line: &str) -> bool {
+        line.starts_with("RootTask ") || line.starts_with("Stack ")
     }
 
     fn parse_task_line(line: &str, root: (u32, u32, u32)) -> Option<PhoneTask> {
@@ -366,6 +371,20 @@ pub mod pc_mode_tasks {
             .any(|t| matches!(t.root_activity_type, None | Some(TaskActivityType::Home)))
     }
 
+    /// Where window number `index` opens on `display`: half its width and 72 % of its height, each a
+    /// little further down and right (DesktopWindowBounds.kt). `None` without Conduit's desktop, whose
+    /// size is the display's.
+    pub fn cascade(all: &[PhoneTask], display: u32, index: usize) -> Option<PixelRect> {
+        let desktop = all.iter().find(|t| t.component == DESKTOP_COMPONENT && t.display_id == display)?;
+        let (w, h) = (f64::from(desktop.bounds.width()), f64::from(desktop.bounds.height()));
+        let width = (w * 0.5).max(w.min(480.0));
+        let height = (h * 0.72).max(h.min(480.0));
+        let step = (index % 6) as f64 * h * 0.04;
+        let left = (w * 0.12 + step).min(w - width).max(0.0).round() as i32;
+        let top = (h * 0.06 + step).min(h - height).max(0.0).round() as i32;
+        PixelRect::new(left, top, left + width.round() as i32, top + height.round() as i32)
+    }
+
     /// `task` is the window on top of its display already, desktop included: raising it again
     /// would only restack the others and restart its activity.
     pub fn is_on_top(all: &[PhoneTask], display: u32, task: u32) -> bool {
@@ -400,6 +419,66 @@ pub mod pc_mode_tasks {
             .collect();
         out.sort_by_key(|t| t.z_order);
         out
+    }
+
+    /// What the window list says about a phone whose display can't be told to open windows (before Android 13).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum OldPhoneNews {
+        /// Apps are windows after all.
+        Windows,
+        /// Apps stay full screen.
+        FullScreenOnly,
+        /// An app that was open on the phone came over as it was: Android makes no window of it.
+        CameFullScreen,
+    }
+
+    /// Follows the apps on such a phone. Each one is asked to be a window when it starts; only the list of
+    /// windows tells what became of it.
+    #[derive(Debug, Default)]
+    pub struct OldPhone {
+        on_phone: Vec<String>,
+        /// Apps that were open on the phone's own screen, and whether that was said.
+        came_over: Vec<(String, bool)>,
+        windows: Option<bool>,
+    }
+
+    impl OldPhone {
+        /// The user opens `package`.
+        pub fn opening(&mut self, package: &str) {
+            self.came_over.retain(|(p, _)| p != package);
+            if self.on_phone.iter().any(|p| p == package) {
+                self.came_over.push((package.to_owned(), false));
+            }
+        }
+
+        pub fn polled(&mut self, all: &[PhoneTask], display: u32) -> Vec<OldPhoneNews> {
+            self.on_phone = windows(all, 0).iter().map(|w| w.package().to_owned()).collect();
+            let mut news = Vec::new();
+            let (mut float, mut full) = (false, false);
+            for w in windows(all, display) {
+                let mode = w.windowing_mode;
+                float |= mode == Some(TaskWindowingMode::Freeform);
+                if mode != Some(TaskWindowingMode::Fullscreen) {
+                    continue;
+                }
+                match self.came_over.iter_mut().find(|(p, _)| p == w.package()) {
+                    Some((_, said)) if !*said => {
+                        *said = true;
+                        news.push(OldPhoneNews::CameFullScreen);
+                    }
+                    Some(_) => {}
+                    None => full = true,
+                }
+            }
+            if float && self.windows != Some(true) {
+                self.windows = Some(true);
+                news.push(OldPhoneNews::Windows);
+            } else if full && self.windows.is_none() {
+                self.windows = Some(false);
+                news.push(OldPhoneNews::FullScreenOnly);
+            }
+            news
+        }
     }
 
     /// What else is seen on `display` above the desktop: a picture-in-picture video, for example.
@@ -591,6 +670,34 @@ Resumed activities in task display areas (from top to bottom):
         );
     }
 
+    /// The words of Android 11 (`ActivityManager.StackInfo.toString`).
+    #[test]
+    fn android_11_says_stack() {
+        let out = STACK.replace("RootTask id=", "Stack id=") + snapshot::MARKER + "\n" + DUMPSYS;
+        let new = format!("{STACK}{}\n{DUMPSYS}", snapshot::MARKER);
+        assert_ne!(out, new);
+        assert_eq!(snapshot::parse_checked(&out), snapshot::parse_checked(&new));
+        let line = crate::shell::task_snapshot();
+        assert!(format!("{line:?}").contains("^(RootTask|Stack) "));
+    }
+
+    /// PC Mode on a Galaxy J6 (ArrowOS 11) with two windows side by side. The Mac app reads the same file.
+    #[test]
+    fn android_11_desktop_with_two_windows() {
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../macos/Tests/ConduitHelpersTests/Fixtures/Android11/pcmode-tasks.txt"
+        ));
+        let tasks = snapshot::parse_checked(text).unwrap_or_default();
+        let windows = pc_mode_tasks::windows(&tasks, 6);
+        assert_eq!(windows.iter().map(|t| t.task_id).collect::<Vec<_>>(), [252, 251]);
+        assert_eq!(windows.iter().map(|t| t.bounds.width()).collect::<Vec<_>>(), [1146, 765]);
+        assert!(windows.iter().all(|t| t.windowing_mode == Some(TaskWindowingMode::Freeform)
+            && t.root_activity_type == Some(TaskActivityType::Standard)));
+        let home = tasks.iter().find(|t| t.task_id == 249).and_then(|t| t.root_activity_type);
+        assert_eq!(home, Some(TaskActivityType::Home));
+    }
+
     #[test]
     fn snapshot_and_windows() {
         let out = format!("{STACK}{}\n{DUMPSYS}", snapshot::MARKER);
@@ -657,5 +764,45 @@ Resumed activities in task display areas (from top to bottom):
             MediaVolume::parse("[V] volume is 17 in range [0..15]"),
             None
         );
+    }
+
+    #[test]
+    fn an_old_phone_shows_what_became_of_the_apps() {
+        use pc_mode_tasks::{OldPhone, OldPhoneNews::*};
+        let task = |package: &str, display_id: u32, mode: Option<TaskWindowingMode>| PhoneTask {
+            task_id: 1,
+            root_task_id: 1,
+            display_id,
+            component: format!("{package}/{package}.Main"),
+            bounds: PixelRect { left: 0, top: 0, right: 1280, bottom: 768 },
+            is_visible: true,
+            z_order: 0,
+            windowing_mode: mode,
+            root_activity_type: Some(TaskActivityType::Standard),
+        };
+        let (full, free) = (Some(TaskWindowingMode::Fullscreen), Some(TaskWindowingMode::Freeform));
+
+        let mut phone = OldPhone::default();
+        assert!(phone.polled(&[task("a.music", 0, full)], 8).is_empty());
+        // It was open on the phone: that says nothing about windows, and is told once.
+        phone.opening("a.music");
+        assert_eq!(phone.polled(&[task("a.music", 8, full)], 8), [CameFullScreen]);
+        assert!(phone.polled(&[task("a.music", 8, full)], 8).is_empty());
+        phone.opening("a.clock");
+        assert_eq!(phone.polled(&[task("a.clock", 8, free), task("a.music", 8, full)], 8), [Windows]);
+        assert!(phone.polled(&[task("a.clock", 8, free), task("a.other", 8, full)], 8).is_empty());
+        // Closed and opened again it is a window; brought over once more it is told once more.
+        phone.opening("a.music");
+        assert!(phone.polled(&[task("a.music", 8, free), task("a.clock", 0, full)], 8).is_empty());
+        phone.opening("a.clock");
+        assert_eq!(phone.polled(&[task("a.clock", 8, full)], 8), [CameFullScreen]);
+
+        // The modes were not read, then a phone without windows, then one that has them after all.
+        let mut phone = OldPhone::default();
+        phone.opening("a.clock");
+        assert!(phone.polled(&[task("a.clock", 8, None)], 8).is_empty());
+        assert_eq!(phone.polled(&[task("a.clock", 8, full)], 8), [FullScreenOnly]);
+        assert!(phone.polled(&[task("a.clock", 8, full)], 8).is_empty());
+        assert_eq!(phone.polled(&[task("a.clock", 8, free)], 8), [Windows]);
     }
 }

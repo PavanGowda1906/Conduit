@@ -33,6 +33,8 @@ object RemotePcWire {
         const val SCREEN_VIEW = 16
         const val MEDIA = 32
         const val LOCK = 64
+        /** The computer is a Mac ([RemotePcKeyboard]). */
+        const val MAC_KEYS = 128
     }
 
     /** Modifier bits for [Event.Key]. */

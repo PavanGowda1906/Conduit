@@ -2,14 +2,15 @@ import AppKit
 import ConduitHelpers
 
 /// Main-actor state for phone notifications, fed by the Rust notification stream.
-/// Notification content is held in memory only: never logged, never persisted (only the two
-/// toggles are stored in UserDefaults).
+/// Notification content is held in memory only: never logged, never persisted (only the
+/// toggles and the package names of muted apps are stored in UserDefaults).
 @MainActor
 final class NotificationStore {
-    private(set) var active: [String: NotificationItem] = [:] {
+    var active: [String: NotificationItem] { shelf.active }
+    private var shelf = AlertShelf<NotificationItem>() {
         didSet { activeVersion &+= 1 }
     }
-    /// Bumped on every change to `active`; keys the sorted sections (Task 12).
+    /// Bumped on every change to `shelf`; keys the sorted sections (Task 12).
     private var activeVersion: UInt64 = 0
     private let sectionsCache = Memoized<UInt64, (alerts: [NotificationItem], quiet: [NotificationItem])>()
     /// `nil` until the phone has answered once.
@@ -64,7 +65,70 @@ final class NotificationStore {
         didSet {
             defaults.set(hideSensitiveApps, forKey: Keys.hideSensitive)
             client?.setHideSensitiveApps(hide: hideSensitiveApps)
+            if hideSensitiveApps, !oldValue { shelf.coverUnchecked().forEach(toasts.dismiss(key:)) }
+            if hideSensitiveApps != oldValue { readAgain() }
             onChange?()
+        }
+    }
+
+    // MARK: Muted apps, order, earlier alerts
+
+    /// Apps whose alerts are listed and never pop up on this Mac.
+    private(set) var muted: MutedApps
+    /// The Alerts page keeps the rows of one app together.
+    var groupsByApp: Bool {
+        didSet {
+            defaults.set(groupsByApp, forKey: DefaultsKey.alertsByApp.rawValue)
+            onChange?()
+        }
+    }
+    /// Alerts that left the phone while Conduit runs. Memory only; gone with the phone in use.
+    var earlier: [EarlierAlerts<NotificationItem>.Entry] { shelf.earlier.entries }
+    private var reading: Task<Void, Never>?
+    private var phoneId: String?
+
+    func setMuted(_ package: String, _ on: Bool) {
+        muted = muted.setting(package, muted: on)
+        defaults.set(muted.packages, forKey: DefaultsKey.alertsMuted.rawValue)
+        if on {
+            for item in active.values where item.package == package && !item.isTest { toasts.dismiss(key: item.key) }
+        }
+        onChange?()
+    }
+
+    func forgetEarlier() {
+        shelf.forgetEarlier()
+        onChange?()
+    }
+
+    /// Another phone is in use, or none: nothing of the old one's alerts stays.
+    func phoneInUse(_ peerId: String?) {
+        guard peerId != phoneId else { return }
+        let hadPhone = phoneId != nil
+        phoneId = peerId
+        guard hadPhone else { return }
+        reading?.cancel()
+        reading = nil
+        toasts.dismissAll()
+        shelf = AlertShelf()
+        listenerBound = nil
+        health = NotificationFeedHealth()
+        graceTimer?.cancel()
+        graceTimer = nil
+        onChange?()
+    }
+
+    private static var nowMs: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    /// Reads the phone's list under "Hide Sensitive Apps" as it is now.
+    private func readAgain() {
+        reading?.cancel()
+        guard let client else { return }
+        reading = Task { [weak self] in
+            guard let list = try? await client.listNotifications(), list.listenerBound,
+                  let self, !Task.isCancelled else { return }
+            self.shelf.show(again: list.items, hiding: self.hideSensitiveApps)
+            self.onChange?()
         }
     }
 
@@ -73,10 +137,17 @@ final class NotificationStore {
         static let hideSensitive = DefaultsKey.hideSensitiveApps.rawValue
     }
 
-    private static let testKeyPrefix = "conduit.test."
+    nonisolated fileprivate static let testKeyPrefix = "conduit.test."
 
     private let defaults = UserDefaults.standard
     private let toasts = FloatingToastController()
+    /// A ringing call has its own panel (`CallToastController`): the phone app's alert would say it twice.
+    var callIsShown = false {
+        didSet {
+            guard callIsShown, !oldValue else { return }
+            for item in active.values where CallPopup.isCallApp(item.package) { toasts.dismiss(key: item.key) }
+        }
+    }
     private var client: ConduitClient?
     private var subscription: FfiSubscription?
 
@@ -84,6 +155,8 @@ final class NotificationStore {
         defaults.register(defaults: [Keys.floatingAlerts: true, Keys.hideSensitive: true])
         floatingAlertsEnabled = defaults.bool(forKey: Keys.floatingAlerts)
         hideSensitiveApps = defaults.bool(forKey: Keys.hideSensitive)
+        muted = MutedApps(defaults.stringArray(forKey: DefaultsKey.alertsMuted.rawValue) ?? [])
+        groupsByApp = defaults.bool(forKey: DefaultsKey.alertsByApp.rawValue)
         toasts.handler = self
     }
 
@@ -126,30 +199,43 @@ final class NotificationStore {
         }
     }
 
+    /// The user has not allowed notification access. A listener that is bound proves they have, even
+    /// if the last permissions answer is older.
+    var accessIsOff: Bool { listenerBound != true && permissions?.notificationListenerGranted == false }
+
+    /// The listener is bound, so an answer that says otherwise is out of date.
+    private func correctPermissionsIfOutdated() {
+        if permissions?.notificationListenerGranted == false { refreshPermissions() }
+    }
+
     private func handle(_ event: NotificationEvent) {
         switch event {
         case .toast(let item):
-            active[item.key] = item
-            if floatingAlertsEnabled { toasts.show(item) }
+            shelf.keep(item, hiding: hideSensitiveApps)
+            let isShownAsCall = callIsShown && CallPopup.isCallApp(item.package)
+            if floatingAlertsEnabled, !muted.contains(item.package), !isShownAsCall { toasts.show(item) }
         case .changed(let item):
-            active[item.key] = item
+            shelf.keep(item, hiding: hideSensitiveApps)
         case .removed(let key):
-            active.removeValue(forKey: key)
+            shelf.retire(key, nowMs: Self.nowMs)
             toasts.dismiss(key: key)
         case .synced(let list):
             listenerBound = list.listenerBound
             if list.listenerBound {
-                active = Dictionary(list.items.map { ($0.key, $0) }, uniquingKeysWith: { _, new in new })
+                shelf.sync(list.items, hiding: hideSensitiveApps, nowMs: Self.nowMs)
                 health.didSync(listenerBound: true, at: Date())
                 graceTimer?.cancel()
                 graceTimer = nil
+                correctPermissionsIfOutdated()
             } else {
                 markStale(.listenerOff)
                 refreshPermissions()
             }
         case .listenerChanged(let bound):
             listenerBound = bound
-            if !bound {
+            if bound {
+                correctPermissionsIfOutdated()
+            } else {
                 markStale(.listenerOff)
                 refreshPermissions()
             }
@@ -240,7 +326,7 @@ final class NotificationStore {
                 NotificationActionItem(index: 1, title: "Mark as read", hasReply: false),
             ]
         )
-        active[item.key] = item
+        shelf.keep(item, hiding: hideSensitiveApps)
         if floatingAlertsEnabled { toasts.show(item) }
         onChange?()
     }
@@ -257,21 +343,41 @@ final class NotificationStore {
     func clearAll() async -> String? {
         toasts.dismissAll()
         let testKeys = active.keys.filter { $0.hasPrefix(Self.testKeyPrefix) }
-        for k in testKeys { active.removeValue(forKey: k) }
+        for k in testKeys { shelf.drop(k) }
 
-        let clearable = active.values.filter { !$0.isOngoing && !$0.key.hasPrefix(Self.testKeyPrefix) }
+        guard let client else {
+            shelf.dropActive()
+            onChange?()
+            return nil
+        }
+        return await dismiss(active.values.filter { !$0.isOngoing && !$0.isTest }, on: client)
+    }
+
+    /// The alerts of one app that can be dismissed.
+    func clearable(of package: String) -> [NotificationItem] {
+        active.values.filter { $0.package == package && !$0.isOngoing && !$0.isTest }
+    }
+
+    /// Dismisses them on the phone. Why it did not work, if it did not.
+    func clear(package: String) async -> String? {
+        guard let client else { return nil }
+        return await dismiss(clearable(of: package), on: client)
+    }
+
+    /// The first thing that went wrong. One that is no longer on the phone is what was wanted.
+    private func dismiss(_ items: [NotificationItem], on client: ConduitClient) async -> String? {
         var firstError: String?
-        if let client {
-            for item in clearable {
-                do {
-                    try await client.dismissNotification(key: item.key)
-                    active.removeValue(forKey: item.key)
-                } catch {
-                    if firstError == nil { firstError = Self.message(for: error) }
-                }
+        for item in items {
+            do {
+                try await client.dismissNotification(key: item.key)
+            } catch ConduitError.NotFound {
+            } catch ConduitError.Remote(status: 404) {
+            } catch {
+                if firstError == nil { firstError = Self.message(for: error) }
+                continue
             }
-        } else {
-            active.removeAll()
+            toasts.dismiss(key: item.key)
+            shelf.retire(item.key, nowMs: Self.nowMs)
         }
         onChange?()
         return firstError
@@ -324,7 +430,7 @@ extension NotificationStore: ToastActionHandler {
 
     func toastDismissOnPhone(key: String) async -> String? {
         if key.hasPrefix(Self.testKeyPrefix) {
-            active.removeValue(forKey: key)
+            shelf.drop(key)
             toasts.dismiss(key: key)
             onChange?()
             return nil
@@ -342,7 +448,24 @@ extension NotificationStore: ToastActionHandler {
     }
 }
 
-extension NotificationItem {
+extension NotificationItem: ListedAlert {
+    public var isTest: Bool { key.hasPrefix(NotificationStore.testKeyPrefix) }
+
     /// Ongoing or silent: listed apart from alerts, never toasted, never counted as unread.
     var isQuiet: Bool { isOngoing || isSilent }
+
+    /// The same alert without its content, as the core gives it for a hidden app.
+    public var covered: NotificationItem {
+        var item = self
+        item.redacted = true
+        item.title = ""
+        item.text = ""
+        item.otp = nil
+        return item
+    }
+
+    /// What the Alerts page's search, filter and grouping go by.
+    var fields: AlertFields {
+        AlertFields(package: package, appLabel: appLabel, title: title, text: text, isHidden: redacted)
+    }
 }

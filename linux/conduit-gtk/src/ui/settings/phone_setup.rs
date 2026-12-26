@@ -1,0 +1,324 @@
+//! "Set up your phone" (`PhoneSetupController.swift` and its part of `UI/SettingsView.swift` on the Mac):
+//! what Conduit needs on the phone, checked over adb (the cable, or Conduit's encrypted bridge) and granted
+//! with one click, each read back. Logs carry counts only.
+
+use super::*;
+use conduit_adb::{Adb, Serial};
+use conduit_scrcpy::shell::phone_setup::{self as rules, Answer, Grant, Granted, Wanted};
+use conduit_scrcpy::shell::ShellCommand;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct OverAdb {
+    adb: Adb,
+    serial: Serial,
+}
+
+impl rules::Phone for OverAdb {
+    async fn run(&self, command: ShellCommand) -> Option<Answer> {
+        let o = self.adb.shell(&self.serial, &command.to_shell_line(), TIMEOUT).await.ok()?;
+        Some(Answer {
+            succeeded: o.success(),
+            output: o.stdout_text(),
+            error: String::from_utf8_lossy(&o.stderr).into_owned(),
+        })
+    }
+}
+
+/// After a pairing over the cable: allows what the phone would otherwise send the user into its settings
+/// for, except silent capture and remote input. Runs once per pairing, so what the user takes away later
+/// stays away.
+pub fn after_pairing(ctx: &Ctx, serial: &str, done: impl FnOnce(Option<String>) + 'static) {
+    let Some((adb, serial)) = ctx.adb().zip(Serial::parse(serial).ok()) else { return };
+    let phone = OverAdb { adb, serial };
+    ctx.hub.spawn(
+        async move { rules::grant_all(&phone, Wanted::Automatic).await },
+        move |after| {
+            log::info!("phone setup: {} of {} in place", after.values().filter(|on| **on).count(), after.len());
+            // Unplugged meanwhile: nothing is known about the phone.
+            if !after.is_empty() {
+                done(still_needed(&after));
+            }
+        },
+    );
+}
+
+/// What is left to do on the phone, if anything.
+fn still_needed(after: &Granted) -> Option<String> {
+    let left: Vec<&str> = after.iter().filter(|(_, on)| !**on).map(|(g, _)| g.title()).collect();
+    (!left.is_empty()).then(|| left.join(", "))
+}
+
+#[derive(Default)]
+struct Facts {
+    granted: Granted,
+    busy: bool,
+    message: Option<String>,
+    /// adb reaches the phone right now.
+    reachable: bool,
+}
+
+impl Facts {
+    fn missing(&self) -> usize {
+        self.granted.values().filter(|on| !**on).count()
+    }
+
+    fn chip(&self) -> (String, Health) {
+        match self.missing() {
+            _ if self.busy => ("Checking…".into(), Health::Unknown),
+            _ if !self.reachable => ("Phone offline".into(), Health::Unknown),
+            0 => ("All set".into(), Health::Ok),
+            n => (format!("{n} to do"), Health::Unknown),
+        }
+    }
+
+    fn detail(&self) -> &'static str {
+        if !self.reachable {
+            "Connect the phone (USB, or Wi-Fi with Wireless scrcpy on) to check what it still needs."
+        } else if self.missing() == 0 {
+            "Everything Conduit needs is allowed. Nothing to do in the phone's settings."
+        } else {
+            "No digging through the phone's settings: Conduit can allow these for you, then checks each one."
+        }
+    }
+}
+
+/// What a run of "Set up everything" came to.
+fn outcome(after: &Granted) -> String {
+    if after.is_empty() {
+        return "The phone went away. Connect it and try again.".into();
+    }
+    match still_needed(after) {
+        None => "Your phone is set up. Nothing else to do on the phone.".into(),
+        Some(left) => format!("Android refused: {left}. Open Conduit on the phone to allow it there."),
+    }
+}
+
+struct Row {
+    grant: Grant,
+    root: gtk::ListBoxRow,
+    mark: gtk::Label,
+    remote: gtk::Label,
+}
+
+struct Setup {
+    ctx: Ctx,
+    facts: RefCell<Facts>,
+    /// The phone the answers are about.
+    checked: RefCell<Option<Serial>>,
+    head: SettingRow,
+    chip: StatusChip,
+    rows: Vec<Row>,
+    set_up: gtk::Button,
+    again: gtk::Button,
+    message: gtk::Label,
+}
+
+impl Setup {
+    fn target(&self) -> Option<Serial> {
+        crate::scrcpy_ui::get(&self.ctx).stream_target()
+    }
+
+    /// Also when another phone, or none, is there: nothing said about the last one counts.
+    fn refresh(self: &Rc<Self>) {
+        if self.facts.borrow().busy || crate::design::demo::enabled() {
+            return;
+        }
+        let target = self.target();
+        if *self.checked.borrow() != target {
+            self.checked.replace(target.clone());
+            self.facts.replace(Facts::default());
+        }
+        match target.zip(self.ctx.adb()) {
+            Some((serial, adb)) => self.run(OverAdb { adb, serial }, false),
+            None => {
+                {
+                    let mut f = self.facts.borrow_mut();
+                    f.reachable = false;
+                    f.granted.clear();
+                }
+                self.show();
+            }
+        }
+    }
+
+    /// Grants everything missing, with the two that need consent: this click is it.
+    fn set_up_everything(self: &Rc<Self>) {
+        if self.facts.borrow().busy {
+            return;
+        }
+        if let Some((serial, adb)) = self.target().zip(self.ctx.adb()) {
+            self.checked.replace(Some(serial.clone()));
+            self.facts.borrow_mut().message = None;
+            self.run(OverAdb { adb, serial }, true);
+        }
+    }
+
+    fn run(self: &Rc<Self>, phone: OverAdb, grant: bool) {
+        self.facts.borrow_mut().busy = true;
+        self.show();
+        let (weak, serial) = (Rc::downgrade(self), phone.serial.clone());
+        self.ctx.hub.spawn(
+            async move {
+                if grant {
+                    rules::grant_all(&phone, Wanted::Everything).await
+                } else {
+                    rules::check_all(&phone).await
+                }
+            },
+            move |after| {
+                let Some(s) = weak.upgrade() else { return };
+                s.facts.borrow_mut().busy = false;
+                if s.target().as_ref() != Some(&serial) {
+                    return s.refresh();
+                }
+                if grant {
+                    let done = after.values().filter(|on| **on).count();
+                    log::info!("phone setup: {done} of {} in place", after.len());
+                    s.facts.borrow_mut().message = Some(outcome(&after));
+                    // The checklist further down shows what the phone app says.
+                    session::refresh_phone_info(&s.ctx);
+                }
+                {
+                    let mut f = s.facts.borrow_mut();
+                    f.reachable = !after.is_empty();
+                    f.granted = after;
+                }
+                s.show();
+            },
+        );
+    }
+
+    fn show(&self) {
+        let f = self.facts.borrow();
+        let (words, health) = f.chip();
+        self.chip.set(&words, health);
+        self.head.light(f.reachable && f.missing() == 0);
+        self.head.set_subtitle(f.detail());
+        for r in &self.rows {
+            let on = f.granted.get(&r.grant).copied();
+            r.root.set_visible(on.is_some());
+            let on = on == Some(true);
+            r.mark.set_text(if on { "✓" } else { "•" });
+            r.remote.set_visible(!on && r.grant.needs_explicit_consent());
+            set_accessible_label(&r.root, &format!("{}: {}", r.grant.title(), if on { "allowed" } else { "to do" }), false);
+        }
+        self.set_up.set_sensitive(!f.busy && f.reachable && f.missing() > 0);
+        self.again.set_sensitive(!f.busy);
+        self.message.set_text(f.message.as_deref().unwrap_or(""));
+        self.message.set_visible(f.message.is_some());
+    }
+}
+
+pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
+    let (root, _) = section("Set up your phone");
+    let list = switch_list();
+    let head = SettingRow::new(Some("smartphone"), "Phone permissions", "");
+    head.row.set_activatable(false);
+    let chip = StatusChip::plain();
+    head.append_trailing(&chip.root);
+    list.append(&head.row);
+    let rows = Grant::ALL.map(|grant| {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let mark = text("", &["cg-label"]);
+        mark.set_width_chars(2);
+        let title = wrap_label(grant.title(), &["cg-label"]);
+        title.set_hexpand(true);
+        let remote = text("Remote control", &["cg-caption", "cg-ink-muted"]);
+        line.append(&mark);
+        line.append(&title);
+        line.append(&remote);
+        let root = bare_row(&line);
+        list.append(&root);
+        Row { grant, root, mark, remote }
+    });
+    let set_up = PillButton::new("auto_awesome", "Set up everything", Role::Primary).button;
+    set_up.set_tooltip_text(Some(
+        "Grants what is missing over the encrypted link and checks each one: notifications, files, background, \
+         Bluetooth finder, screen wake, Wireless debugging keeper, and remote control (mirror without a tap, control \
+         and typing from this computer).",
+    ));
+    let again = PillButton::new("refresh", "Check again", Role::Tonal).button;
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    flow(&buttons);
+    buttons.append(&set_up);
+    buttons.append(&again);
+    list.append(&bare_row(&buttons));
+    let message = note("");
+    root.append(&list);
+    root.append(&message);
+
+    let s = Rc::new(Setup {
+        ctx: ctx.clone(),
+        facts: RefCell::default(),
+        checked: RefCell::default(),
+        head,
+        chip,
+        rows: rows.into(),
+        set_up,
+        again,
+        message,
+    });
+    let weak = Rc::downgrade(&s);
+    s.set_up.connect_clicked(move |_| {
+        if let Some(s) = weak.upgrade() {
+            s.set_up_everything();
+        }
+    });
+    let weak = Rc::downgrade(&s);
+    s.again.connect_clicked(move |_| {
+        if let Some(s) = weak.upgrade() {
+            s.refresh();
+        }
+    });
+    if crate::design::demo::enabled() {
+        let to_do = [Grant::BatteryUnrestricted, Grant::ScreenCaptureNoPrompt, Grant::ConduitInput];
+        let granted = Grant::ALL.into_iter().filter(|g| *g != Grant::Autostart).map(|g| (g, !to_do.contains(&g)));
+        s.facts.replace(Facts { granted: granted.collect(), reachable: true, ..Facts::default() });
+    }
+    s.show();
+    // While the page shows, another phone is asked at once.
+    let (weak, shown) = (Rc::downgrade(&s), root.downgrade());
+    crate::scrcpy_ui::get(ctx).changed.add(move || {
+        if let Some(s) = weak.upgrade().filter(|_| shown.upgrade().is_some_and(|r| r.is_mapped())) {
+            if *s.checked.borrow() != s.target() {
+                let s = Rc::clone(&s);
+                glib::idle_add_local_once(move || s.refresh());
+            }
+        }
+    });
+    root.connect_map(move |_| s.refresh());
+    root.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_words_follow_the_phone() {
+        let mut f = Facts { busy: true, ..Facts::default() };
+        assert_eq!(f.chip().0, "Checking…");
+        f.busy = false;
+        assert_eq!(f.chip().0, "Phone offline");
+        assert!(f.detail().starts_with("Connect the phone"));
+        f.reachable = true;
+        f.granted = Granted::from([(Grant::NotificationAccess, true), (Grant::ScreenWake, false), (Grant::ConduitInput, false)]);
+        assert_eq!(f.chip().0, "2 to do");
+        assert!(f.detail().starts_with("No digging"));
+        f.granted.values_mut().for_each(|on| *on = true);
+        assert_eq!(f.chip().0, "All set");
+        assert!(f.detail().starts_with("Everything Conduit needs"));
+    }
+
+    #[test]
+    fn a_run_says_what_it_came_to() {
+        assert_eq!(outcome(&Granted::new()), "The phone went away. Connect it and try again.");
+        assert_eq!(outcome(&Granted::from([(Grant::ScreenWake, true)])), "Your phone is set up. Nothing else to do on the phone.");
+        let some = Granted::from([(Grant::ConduitInput, false), (Grant::AllFilesAccess, false), (Grant::ScreenWake, true)]);
+        assert_eq!(
+            outcome(&some),
+            "Android refused: All Files Access, Control and type from this computer. Open Conduit on the phone to allow it there."
+        );
+    }
+}

@@ -87,6 +87,11 @@ public struct PixelIcon: View {
         "music_note": "\u{e405}",
         "skip_previous": "\u{e045}",
         "skip_next": "\u{e044}",
+        "replay_10": "\u{e059}",
+        "forward_10": "\u{e056}",
+        "favorite": "\u{e87e}",
+        "thumb_up": "\u{f577}",
+        "thumb_down": "\u{f578}",
         "play_arrow": "\u{e037}",
         "pause": "\u{e034}",
         "call": "\u{f0d4}",
@@ -107,6 +112,15 @@ public struct PixelIcon: View {
         "visibility": "\u{e8f4}",
         "visibility_off": "\u{e8f5}",
         "search": "\u{ef7a}",
+        "manage_search": "\u{f02f}",
+        "content_paste_search": "\u{ea9b}",
+        "content_paste_off": "\u{e4f8}",
+        "mobile_share": "\u{f2df}",
+        "notes": "\u{e26c}",
+        "password": "\u{f042}",
+        "qr_code": "\u{ef6b}",
+        "image": "\u{e3f4}",
+        "verified_user": "\u{f013}",
         "refresh": "\u{e5d5}",
         "swap_vert": "\u{e8d5}",
         "arrow_upward": "\u{e5d8}",
@@ -155,6 +169,7 @@ public struct PixelIcon: View {
         "left_panel_open": "\u{f716}",
         "left_panel_close": "\u{f717}",
         "speed": "\u{e9e4}",
+        "sports_esports": "\u{ea28}",
         "videocam": "\u{e04b}",
         "zoom_in": "\u{e8ff}",
         "aspect_ratio": "\u{e85b}",
@@ -206,6 +221,8 @@ public struct PixelIcon: View {
         "minimize": "\u{e931}",
         "crop_square": "\u{e3c6}",
         "filter_none": "\u{e3e0}",
+        "grid_view": "\u{e9b0}",
+        "view_list": "\u{e8ef}",
         "open_in_full": "\u{f1ce}",
         "close_fullscreen": "\u{f1cf}",
         "vertical_split": "\u{e949}",
@@ -218,6 +235,10 @@ public struct PixelIcon: View {
         // Camera recording (checked against the bundled font's glyph names).
         "fiber_manual_record": "\u{e061}",
         "mic_off": "\u{e02b}",
+        // App details (checked against the bundled font's glyph names).
+        "push_pin": "\u{f10d}",
+        "block": "\u{e14b}",
+        "cleaning_services": "\u{f0ff}",
     ]
 
     private static func sfFallback(for name: String, filled: Bool) -> String {
@@ -249,6 +270,11 @@ public struct PixelIcon: View {
         case "music_note", "audiotrack": return "music.note"
         case "skip_previous": return "backward.fill"
         case "skip_next": return "forward.fill"
+        case "replay_10": return "gobackward.10"
+        case "forward_10": return "goforward.10"
+        case "favorite": return filled ? "heart.fill" : "heart"
+        case "thumb_up": return filled ? "hand.thumbsup.fill" : "hand.thumbsup"
+        case "thumb_down": return filled ? "hand.thumbsdown.fill" : "hand.thumbsdown"
         case "play_arrow": return "play.fill"
         case "pause": return "pause.fill"
         case "call", "phone_in_talk": return "phone.fill"
@@ -264,7 +290,14 @@ public struct PixelIcon: View {
         case "lock": return "lock.fill"
         case "visibility": return "eye"
         case "visibility_off": return "eye.slash"
-        case "search": return "magnifyingglass"
+        case "search", "manage_search": return "magnifyingglass"
+        case "content_paste_search", "content_paste_off": return "doc.on.clipboard"
+        case "mobile_share": return "square.and.arrow.up"
+        case "notes": return "text.alignleft"
+        case "password": return "ellipsis.rectangle"
+        case "qr_code": return "qrcode"
+        case "image": return "photo"
+        case "verified_user": return "checkmark.shield"
         case "refresh": return "arrow.clockwise"
         case "swap_vert": return "arrow.up.arrow.down"
         case "arrow_upward": return "arrow.up"
@@ -301,6 +334,7 @@ public struct PixelIcon: View {
         case "auto_awesome": return "sparkles"
         case "dock_to_left", "side_navigation", "left_panel_open", "left_panel_close": return "sidebar.left"
         case "speed": return "gauge.medium"
+        case "sports_esports": return "gamecontroller"
         case "videocam": return "video.fill"
         case "zoom_in": return "plus.magnifyingglass"
         case "aspect_ratio": return "aspectratio"
@@ -339,6 +373,8 @@ public struct PixelIcon: View {
         case "minimize": return "minus"
         case "crop_square": return "square"
         case "filter_none": return "square.on.square"
+        case "grid_view": return "square.grid.2x2"
+        case "view_list": return "list.bullet"
         case "open_in_full": return "arrow.up.left.and.arrow.down.right"
         case "close_fullscreen": return "arrow.down.right.and.arrow.up.left"
         case "vertical_split": return "rectangle.split.2x1"
@@ -348,6 +384,9 @@ public struct PixelIcon: View {
         case "circle": return filled ? "circle.fill" : "circle"
         case "restart_alt": return "arrow.counterclockwise"
         case "volume_down": return "speaker.wave.1"
+        case "push_pin": return filled ? "pin.fill" : "pin"
+        case "block": return "nosign"
+        case "cleaning_services": return "paintbrush"
         default: return "circle"
         }
     }

@@ -21,8 +21,10 @@ use tokio::task::JoinHandle;
 
 /// Largest text sent through the clipboard (same as macOS: 256 KB).
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
-/// Largest image (same as macOS: 8 MB).
+/// Largest image that goes to the phone (same as macOS: 8 MB).
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Largest image put on this computer's clipboard: a phone screenshot may have 16 MB.
+pub const MAX_LOCAL_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// How long our own clipboard writes are recognised as echoes.
 pub const ECHO_TTL: Duration = Duration::from_secs(5);
 /// X11 poll interval.
@@ -133,6 +135,27 @@ fn valid_mime(mime: &str) -> bool {
     token(top)
         && token(sub)
         && parts.all(|p| p.split_once('=').is_some_and(|(k, v)| token(k) && token(v)))
+}
+
+/// How copied files are offered.
+pub const URI_LIST: &str = "text/uri-list";
+
+/// `file://` addresses of absolute paths, one per line. Relative ones are left out.
+pub fn uri_list(paths: &[PathBuf]) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::new();
+    for p in paths.iter().filter(|p| p.is_absolute()) {
+        out.push_str("file://");
+        for &b in p.as_os_str().as_bytes() {
+            if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+                out.push(char::from(b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out.push_str("\r\n");
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -287,10 +310,15 @@ impl ClipboardBackend {
 
     /// Replaces the clipboard with an image. Record `digest(bytes)` in the [`EchoGuard`] first.
     pub async fn write_image(&self, mime: &str, bytes: &[u8]) -> Result<(), ClipboardError> {
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(ClipboardError::TooLarge { limit: MAX_IMAGE_BYTES });
+        if bytes.len() > MAX_LOCAL_IMAGE_BYTES {
+            return Err(ClipboardError::TooLarge { limit: MAX_LOCAL_IMAGE_BYTES });
         }
         self.write(mime, bytes).await
+    }
+
+    /// Replaces the clipboard with files (a list of their addresses, see [`uri_list`]) for a file manager to paste.
+    pub async fn write_files(&self, uri_list: &str) -> Result<(), ClipboardError> {
+        self.write(URI_LIST, uri_list.as_bytes()).await
     }
 
     async fn write(&self, mime: &str, bytes: &[u8]) -> Result<(), ClipboardError> {
@@ -538,6 +566,14 @@ pub fn watcher_should_run(autosync_enabled: bool, connected: bool) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn copied_files_are_a_list_of_addresses() {
+        let list = uri_list(&["/home/u/Down loads/a%b#.txt".into(), "relative.txt".into(), "/x/é".into()]);
+        assert_eq!(list, "file:///home/u/Down%20loads/a%25b%23.txt\r\nfile:///x/%C3%A9\r\n");
+        assert_eq!(uri_list(&[]), "");
+        assert!(valid_mime(URI_LIST) && !offers_text(URI_LIST));
+    }
 
     #[test]
     fn sha256sum_line_parsing() {

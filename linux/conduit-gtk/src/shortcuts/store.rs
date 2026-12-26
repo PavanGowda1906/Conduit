@@ -57,8 +57,23 @@ impl ShortcutStore {
         match self.overrides.get(&action) {
             Some(Override::Combo(c)) => Some(*c),
             Some(Override::Unassigned) => None,
-            None => action.default_combo(),
+            None => action.default_combo().filter(|_| self.waiting_default(action).is_none()),
         }
+    }
+
+    /// A shipped key that the user gave to other actions, and those. An untouched action has no key until
+    /// that one is free. Never stored, so it is not mistaken for the user's choice.
+    pub fn waiting_default(&self, action: ShortcutAction) -> Option<(KeyCombo, Vec<ShortcutAction>)> {
+        if self.overrides.contains_key(&action) {
+            return None;
+        }
+        let shipped = action.default_combo()?;
+        let chosen = self.overrides.iter().filter_map(|(a, o)| match o {
+            Override::Combo(c) => Some((*a, *c)),
+            Override::Unassigned => None,
+        });
+        let holders = conflicts(action, shipped, &chosen.collect());
+        (!holders.is_empty()).then_some((shipped, holders))
     }
 
     /// Every assigned action and its combo.
@@ -119,7 +134,7 @@ impl ShortcutStore {
     }
 
     pub fn unassign(&mut self, action: ShortcutAction) -> bool {
-        self.combo(action).is_some() && self.write(&[(action, None)])
+        (self.combo(action).is_some() || self.waiting_default(action).is_some()) && self.write(&[(action, None)])
     }
 
     /// Back to the shipped default (which may itself be unassigned).
@@ -264,7 +279,7 @@ mod tests {
         assert_eq!(s.combo(A::PcStop), None);
         assert!(!s.has_customizations());
         assert_eq!(s.to_json(), None);
-        assert_eq!(s.bindings_in(ShortcutScope::MirrorMode).len(), 4);
+        assert_eq!(s.bindings_in(ShortcutScope::MirrorMode).len(), 5);
     }
 
     #[test]
@@ -289,6 +304,25 @@ mod tests {
         assert_eq!(s.combo(A::ToggleMirror), None);
         assert_eq!(s.overrides().get(&A::ToggleMirror), Some(&Override::Unassigned));
         assert_eq!(s.reassign(c("<Control>m"), A::ToggleCamera), Assignment::Unchanged);
+    }
+
+    #[test]
+    fn a_new_default_does_not_take_a_key_the_user_gave_away() {
+        // Chosen when Search had no key of its own.
+        let mut s = ShortcutStore::from_json(r#"{"version":1,"bindings":{"action.camera":{"accel":"<Control>k"}}}"#);
+        assert_eq!(s.combo(A::ToggleCamera), Some(c("<Control>k")));
+        assert_eq!(s.combo(A::OpenCommands), None);
+        assert_eq!(s.waiting_default(A::OpenCommands), Some((c("<Control>k"), vec![A::ToggleCamera])));
+        assert!(crate::shortcuts::checker::all_conflicts(&s.bindings()).is_empty());
+        assert!(!s.is_customized(A::OpenCommands) && !s.to_json().is_some_and(|j| j.contains("nav.commands")));
+        // Free again.
+        assert!(s.reset(A::ToggleCamera));
+        assert_eq!(s.combo(A::OpenCommands), Some(c("<Control>k")));
+        // Taken over from the row that waits.
+        assert_eq!(s.assign(c("<Control>k"), A::ToggleCamera), Assignment::Conflict(vec![A::OpenCommands]));
+        assert_eq!(s.reassign(c("<Control>k"), A::ToggleCamera), Assignment::Saved);
+        assert_eq!(s.reassign(c("<Control>k"), A::OpenCommands), Assignment::Saved);
+        assert_eq!((s.combo(A::OpenCommands), s.combo(A::ToggleCamera)), (Some(c("<Control>k")), None));
     }
 
     #[test]

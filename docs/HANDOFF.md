@@ -147,7 +147,7 @@ FFI surface:
   `subscribe_usb_presence`, `set_lan_endpoints`, `set_transport_mode`, `transport_mode`, `set_hide_sensitive_apps`, `hide_sensitive_apps`, `subscribe_notifications`,
   `list_notifications`*, `reply_notification`*, `invoke_notification_action`*, `dismiss_notification`*,
   `get_permissions`*, `get_lan_status`*; `subscribe_telemetry`, `get_telemetry`*, `set_mac_theme`*,
-  `clip_set_text`*, `clip_get_text`*, `clip_set_image`*, `clip_get_image`*, `media_control`*, `call_control`*,
+  `clip_set_text`*, `clip_get_text`*, `clip_set_image`*, `clip_get_image`*, `media_control`*, `player_command`*, `player_icon`*, `call_control`*,
   `ring_start`*, `ring_stop`*, `set_clipboard_autosync`, `subscribe_clipboard`; `vfs_list`*, `vfs_stat`*,
   `vfs_mkdir`*, `vfs_rename`*, `vfs_delete`*, `vfs_storage_summary`*, `vfs_download_file`*, `vfs_read_file`*
   (16 MiB cap), `vfs_upload_file`*, `vfs_transfer_history`, `media_query`*, `media_thumbnail`*,
@@ -198,7 +198,7 @@ Shell and state:
 - `main.swift` sets `.accessory` activation policy. `AppDelegate.swift` (693 lines) owns every store, builds the
   status menu (header; hidden "Local Network access denied" and "Wireless Mode is off on the phone: USB only"
   hints; Open Workspace; Connect/Disconnect; Connection Mode submenu Auto (USB Preferred) / USB Only / Wi-Fi Only;
-  Pair Phone via QR; Pair via Code (titled "Rotate Pairing Key" when paired); Unpair; Mount in Finder; Mirror
+  Pair Phone via QR; Pair via Code; Unpair (the phone in use); Mount in Finder; Mirror
   Screen; PC Mode; Phone Camera; Record Phone Camera; Arm Wireless scrcpy; Ring Phone; Auto-Sync Clipboard; Photo
   & Screenshot Popups; Auto-Copy Photos & Screenshots; Floating Alerts; Hide Sensitive Apps; Quit) and the main
   menu (App, Edit, Go, Phone, Window). Every store's `onChange` calls `storeDidChange()` = `refresh()` +
@@ -208,7 +208,11 @@ Shell and state:
   `adbReachable`, `canRecordCamera`.
 - `WorkspaceWindowController.swift`: 1120x740 window (min 960x640), `NSHostingController(WorkspaceView)`,
   `isReleasedWhenClosed = false`. `UI/WorkspaceView.swift` + `UI/PixelFloatingNavPill.swift`: sections Home,
-  Files, Apps, Alerts, Mirror & Camera, Settings (⌘1-⌘6; mapping in `WorkspaceCommands.swift:44-58`).
+  Files, Apps, Alerts, Mirror & Camera, Activity (⌘1-⌘6; `Helpers/AppWindows.swift`). Settings is its own window
+  (`SettingsWindowController.swift`, ⌘, or the gear on Home). Both share `ConduitWindowController` and
+  `UI/PixelWindowRoot.swift` (palette, ambient background, motion).
+- Home and Now Playing: `UI/HomeView.swift`, `UI/Home/`, `NowPlayingArtStore.swift` (pictures in memory only),
+  rules in `Helpers/HomeLayout.swift` and `Helpers/NowPlayingArt.swift`.
 - Connection: `TunnelModel.swift`, `SessionSecretStore.swift`, `PairingController.swift`, `PairingQRPanel.swift`,
   `LanDiscoveryController.swift`, `AdbTarget.swift`, `AdbRunner.swift`, `Helpers/AdbDeviceList.swift`,
   `Helpers/LanEndpointHelpers.swift`.
@@ -252,7 +256,7 @@ files). Largest: `CompanionService.kt` 1007, `PairingProtocol.kt` 742, `Telemetr
 | Script | Purpose |
 |---|---|
 | `build-rust-ffi.sh [--dev]` | builds `conduit-ffi` (default universal release, `--dev` host debug), `lipo` into `macos/Libs/libconduit_ffi.a`, generates Swift bindings + header + modulemap from the dylib |
-| `build-scrcpy.sh` | clones scrcpy v5.0.1 (network at build time) into `macos/.build/scrcpy-src`, applies the 3 patches, builds with meson/ninja, stages `macos/.build/scrcpy/scrcpy-conduit` + Homebrew's `scrcpy-server`; warns and exits 0 if tools are missing |
+| `build-scrcpy.sh` | clones scrcpy v5.0.1 (network at build time) into `macos/.build/scrcpy-src`, applies the patches (each is explained in the script), builds with meson/ninja, stages `macos/.build/scrcpy/scrcpy-conduit` + Homebrew's `scrcpy-server`; warns and exits 0 if tools are missing |
 | `run-macos.sh [--release]` | xcodegen, FFI (`--dev` unless `--release`), scrcpy, `xcodebuild ... CODE_SIGNING_ALLOWED=NO`, stages `macos/.build/Conduit.app`, bundles scrcpy, signs ("Conduit Local Dev" > "Apple Development" > ad-hoc, `--timestamp=none`), checks Info.plist is bound, quits the old app, cleans stale LaunchServices entries, opens the app |
 | `android-env.sh` | sourced; sets `JAVA_HOME` (JDK 17) and `ANDROID_HOME`/`ANDROID_SDK_ROOT` |
 | `test-all.sh` | `cargo test --workspace`, Android `testDebugUnitTest assembleDebug`, FFI + xcodegen + xcodebuild Debug build. Skips with `SKIP_ANDROID=1` / `SKIP_MACOS=1`. Does **not** run `swift test`. |
@@ -315,15 +319,16 @@ files). Largest: `CompanionService.kt` 1007, `PairingProtocol.kt` 742, `Telemetr
 
 | Feature | Files | How it works |
 |---|---|---|
-| Mirror Mode | `ScrcpySessionManager.swift`, `Scrcpy/ScrcpyCommandBuilder.swift`, `Scrcpy/ScrcpyConfig.swift`, `UI/MirrorCameraView.swift`, `ScrcpyWindowLocator.swift`, `Helpers/ScrcpyOutput.swift` | One scrcpy process per `ScrcpySessionKey` (`.screen`, `.desktop`, `.camera`, `.app(pkg)`), spawned off-main with `AdbTarget.streamingSerial`. Presets: balanced 1920/60/8 Mbit/s h264 (default), sharp native/60/16 Mbit/s h265, lowLatency 1280/60/4 Mbit/s, wifi 1600/60/6 Mbit/s (applied automatically on the bridge to an untouched Balanced). Bit-rate slider 4-24 Mbit/s, FPS 30/60/90/120, Stay Awake, Turn Screen Off. Prefers the bundled `scrcpy-conduit` (runtime rotation) over Homebrew. Removes `SDL_MAC_BACKGROUND_APP` from the environment (lines ~469-480). |
+| Mirror Mode | `ScrcpySessionManager.swift`, `Scrcpy/ScrcpyCommandBuilder.swift`, `Scrcpy/ScrcpyConfig.swift`, `UI/MirrorCameraView.swift`, `ScrcpyWindowLocator.swift`, `Helpers/ScrcpyOutput.swift` | One scrcpy process per `ScrcpySessionKey` (`.screen`, `.desktop`, `.camera`, `.app(pkg)`), spawned off-main with `AdbTarget.streamingSerial`. Presets: balanced 1920/60/8 Mbit/s h264 (default), sharp native/60/16 Mbit/s h265, lowLatency 1280/60/4 Mbit/s, wifi 1600/60/6 Mbit/s (applied automatically on the bridge to an untouched Balanced; a picture the user chose is capped at 16 Mbit/s there). Bit-rate slider 4-24 Mbit/s, FPS 30/60/90/120, Stay Awake, Turn Screen Off. Prefers the bundled `scrcpy-conduit` (runtime rotation) over Homebrew. Removes `SDL_MAC_BACKGROUND_APP` from the environment (lines ~469-480). |
 | PC Mode | `PcModeController.swift`, `FreeformSettingsGuard.swift`, `Helpers/DesktopDisplayPlanner.swift`, `PhoneTaskClient.swift`, `Helpers/PhoneTasks.swift`, `Helpers/PhoneShellCommand.swift`, `PcModeTaskbarController.swift`, `PcModeTaskbarPanels.swift`, `PcModeTrayController.swift`, `PcModeTilingController.swift`, `Helpers/TileEngine.swift`, `UI/PcMode/*`; Android `DesktopActivity.kt`, `DesktopLaunchActivity.kt` | `FreeformSettingsGuard` journals the phone's `enable_freeform_support` / `force_desktop_mode_on_external_displays` per `ro.serialno` (UserDefaults `conduit.pcMode.settingsJournal`), sets `1`/`0` for the session, restores on stop, unexpected exit, quit and next launch (crash recovery). scrcpy `--new-display=WxH/dpi --no-vd-system-decorations` (density 0.75 x 160 dpi per Mac px/pt), then `set-ignore-orientation-request true` + `set-display-windowing-mode -d <id> 5`; the Conduit desktop is started as home (`--activityType 2`). Window poll every 1 s (USB) / 1.5 s (bridge) via `am stack list`. 48 pt docked 3-zone taskbar (App Drawer, Back/Home/Overview, pinned + running apps, layout switcher; bell, route+battery pill, clock, Quick Settings). Window controls independent of OriginOS captions (Minimize/Restore, Maximize/Restore Size, Snap, Monocle, Close). Tiling: 50/50, 60/40, Master+Stack, 2x2, Monocle, one batched `cmd activity task resize`, Auto-Tile, drag > 8 px -> Floating, one `task resizeable` retry, one resend for portrait-locked offsets. Quick Settings: Wi-Fi, Mobile Data, Bluetooth, Airplane, Ringer, DND, Location with ~95 ms read-back (Wi-Fi/airplane changes ask first on a Wi-Fi link, refused on a hotspot link), Screenshot, Screen Off, Clipboard Sync, Mount, Auto-Tile, QR Scanner, Alerts, volume -/+. Right-click binding Context Menu (`++++:bhsn`, default) or Back. PC Mode bit rate 16 Mbit/s h264 60 fps, capped to 8 Mbit/s on the bridge (`ScrcpyDesktopOptions.bridgeBitRate`, `tunedForBridge()`). |
-| Keep Phone Screen Off | `PcModeController.setScreenOff`, `PhoneQuickActions.toggleScreenOff`, `ScrcpyScreenOptions.screenOff` | Three mechanisms: PC Mode uses `cmd display power-off 0` (journaled, restored with `power-reset 0`; `power-on` does not exist on Android 16); the Mirror shortcut "Toggle Phone Screen Off" uses the same commands and is restored when the mirror closes and at quit; Mirror's option adds `--turn-screen-off`. |
+| Keep Phone Screen Off | `PcModeController.setScreenOff`, `PhoneQuickActions.toggleScreenOff`, `ScrcpyScreenOptions.screenOff` | Three mechanisms: PC Mode uses `cmd display power-off 0` (journaled, restored with `power-reset 0`; `power-on` does not exist on Android 16); the Mirror shortcut, its switch and a double-tap on the home screen go through scrcpy (`MirrorPanelController`, 10.7j, 10.7k) and are undone when the mirror closes and at quit; Mirror's option adds `--turn-screen-off`. |
 | Standalone App Windows | `AppWindowController.swift`, `ConduitWindowTitle` in `Scrcpy/ScrcpyConfig.swift`, `UI/AppsView.swift` | Apps tab > Open in Window: `--new-display --start-app=<pkg>` on a phone-sized display, then `cmd window set-display-windowing-mode -d <id> 1` as soon as the display id appears, with read-back (gate G2c; never touches FreeformSettingsGuard). Defaults `--keyboard=uhid --mouse=sdk --mouse-bind=++++:bhsn --display-ime-policy=local`, title `Conduit · <App Name>`. Double-click on Open is ignored as a Stop; close finishes before reopen. |
+| Phone sound on the Mac | `PhoneSoundController.swift`, `Helpers/PhoneSound.swift` (the rules), `UI/Home/SoundOutputButton.swift` | The output button beside the player's app name: the phone or this Mac. The Mac is a scrcpy session of its own (`.sound`): `--no-video --no-window --no-control --require-audio --audio-codec=raw --audio-buffer=200`, the phone's 48 kHz 16-bit mix uncompressed. It takes adb (USB or the bridge), silences the phone meanwhile, survives a drop of up to 2 minutes and is not remembered across launches. Every scrcpy stream forwards **all** of the phone's sound, so with the Mac chosen a window opens with `--no-audio`. **Over the bridge every window does**, and `.sound` runs for as long as such a window is open, whatever was chosen; picking the phone meanwhile holds until those windows are closed. A Mirror that records keeps its own sound. On USB a window still plays its own, so two of them double it (open). scrcpy starts are kept 2 s apart (`Helpers/LaunchSpacing.swift`): starts less than a second apart failed 3 times in 6, likely because each copies its server to the same file on the phone, which is deleted 0.75 to 1.4 s later |
 | Cross-mode coexistence | Checkpoint 4 Task 13 | App Windows, Mirror, Camera and PC Mode run side by side and close independently (CP4-5). |
 | Unified shortcuts | `Helpers/KeyboardShortcuts.swift`, `Helpers/ShortcutStore.swift` (`conduit.shortcuts.v1`, overrides only), `ShortcutCoordinator.swift`, `HotkeyCenter.swift` (Carbon, active scope only), `UI/KeyboardShortcutsSection.swift`, `WorkspaceCommands.swift` | Defaults: ⌘1 Home, ⌘2 Files, ⌘3 Apps, ⌘4 Alerts, ⌘5 Mirror & Camera, ⌘6 Settings, ⌘, Open Settings, ⌘F Focus Search, ⌘R Refresh, ⌘M Toggle Mirror (Window > Minimize gives up ⌘M). Mirror Mode: ⌃⌥B Back, ⌃⌥H Home, ⌃⌥R Recents, ⌃⌥Q Stop. PC Mode: ⌃⌥←/→ snap, ⌃⌥↑ Monocle, ⌃⌥1-5 layouts, ⌃⌥J/K focus next/previous, ⌃⌥W close, ⌃⌥Space App Drawer. Everything else is an unassigned slot. Conflict checker, in-place recorder in Settings, reserved macOS combos. Keyboard-focusable Pixel controls. |
 | Camera + Camera Recording | `CameraController.swift`, `CameraRecordingController.swift`, `Helpers/CameraRecording.swift`, `UI/CameraRecordingPanel.swift`, `Scrcpy/CameraDisplayRotation.swift` | scrcpy `--video-source=camera`; Auto orientation rotates in place (SIGUSR1/2). Recording `--record` MP4 (AAC) or MKV (Opus), Phone Mic or muted, default `~/Movies/Conduit/Conduit-Camera-YYYY-MM-DD-HHmmss.<ext>`. Stop = SIGINT, wait up to 3 s, then SIGTERM, SIGKILL; file verified; quit waits (`.terminateLater`). Status menu shows "● Stop Camera Recording · MM:SS · MB". |
 | Wireless scrcpy (encrypted ADB bridge) | `WirelessScrcpyController.swift`, `Helpers/WirelessScrcpyHelpers.swift`, `PhoneStreamRoute` in `Helpers/AnnexB.swift`; Rust `bridge.rs`; Android `AdbBridge*.kt` | Arm (cable): phone switch on, `adb tcpip` to a random 49152-65535 port (reuses one already listening; replaces 5555). Off the cable: loopback proxy, `adb connect 127.0.0.1:<port>`, used only after `ro.serialno` matches. Disarm `adb usb` (USB or through the bridge). Idle Auto-Disarm off/30 min/2 h. Route priority usbScrcpy > bridgeScrcpy > wirelessH264 > unavailable. Bridge tuning `--keyboard=uhid --video-buffer=50 --audio-buffer=80`. |
-| Wireless H.264 fallback | `WirelessMediaController.swift`, `VideoToolboxDecoder.swift`, `WirelessVideoWindowController.swift`; Android `WirelessCameraStreamer.kt`, `WirelessMirrorStreamer.kt`, `WirelessMediaCoordinator.kt`, `H264SurfaceEncoder.kt` | Camera / MediaProjection -> Baseline H.264 -> `FrameKind::Media` on the control session -> `MediaQueue` (12 frames / 12 MiB, drop-oldest P-frames, IDR request every ≤500 ms) -> VideoToolbox. Used when the bridge is not armed (e.g. after a phone reboot). |
+| No-adb mirror (was "Wireless H.264 fallback") | `WirelessMediaController.swift`, `VideoToolboxDecoder.swift`, `WirelessVideoWindowController.swift`, `Helpers/LiveTouch.swift`, `Helpers/StreamStats.swift`; Android `WirelessCameraStreamer.kt`, `WirelessMirrorStreamer.kt`, `WirelessMediaCoordinator.kt`, `H264SurfaceEncoder.kt`, `LiveInput.kt`, `StrokePlanner.kt` | Camera / MediaProjection -> H.264 (encoder profile, VBR, 10 s IDR + IDR on loss) -> `FrameKind::Media` on the control session -> `MediaQueue` (12 frames / 12 MiB, drop-oldest P-frames, IDR request every ≤500 ms) -> VideoToolbox (no low-power flag). Live touch / trackpad / wheel input over `media.touch` / `media.scroll` (`CAP_LIVE_INPUT`). Never chosen automatically (2026-12-13); started by hand from the Mirror tab ("Try the no-adb mirror (beta)") until it meets the plan's targets (10.7f). |
 | Live notifications | `NotificationStore.swift`, `FloatingToastController.swift`, `UI/AlertsView.swift`, Home "recent alerts", `UI/PcMode/NotificationsPopoverView.swift` | See 7.1 for the full pipeline. Non-activating top-right NSPanel toasts (max 4) with Copy code, Reply, actions, Open on Phone, Dismiss. "Floating Alerts" and "Hide Sensitive Apps" toggles. |
 | Clipboard sync | `ClipboardController.swift` (`clipboardAutoSync`); Rust `clipboard.rs`; Android `ShellClipboardAgent.kt`, `ShellContext.java`, `ClipboardBridge.kt` | Mac -> phone: 0.75 s pasteboard poll, `clip.set_text/image`. Phone -> Mac: `adb -s <serial> exec-out app_process ... ShellClipboardAgent` as UID 2000 streams `0x434C` frames; works over the bridge serial too; echo guard (5 s TTL). Concealed/transient pasteboard items are skipped. |
 | Screenshot / photo handoff | `ScreenshotHandoffController.swift`, `ScreenshotPreviewPanel.swift`; Android `ScreenshotObserverBridge.kt` | Phone MediaStore observer -> `handoff.screenshot` push with a ≤64 KiB preview; bottom-right panel; optional auto-copy (16 MiB cap). |
@@ -383,7 +388,7 @@ RPC: request `method:str | body` (stream_id = request id), response `status:u16 
   `-s2c`; ChaCha20-Poly1305, nonce `[0;4] || counter_le` per direction, header as AAD. Every new TCP connection
   needs a new handshake (no session resumption); the pairing secret is long-lived.
 
-### 6.3 RPC methods (51) and push topics (15)
+### 6.3 RPC methods (55) and push topics (16)
 
 - `sys.hello`, `sys.lan`, `sys.permissions`
 - `notif.list`, `notif.reply`, `notif.action`, `notif.dismiss`, `notif.clear`
@@ -395,6 +400,9 @@ RPC: request `method:str | body` (stream_id = request id), response `status:u16 
   older phone apps answer 404 and the Mac falls back to the folder filter)
 - `clip.set_text`, `clip.get_text`, `clip.set_image`, `clip.get_image`, `telemetry.get`, `media.control`,
   `call.control`, `ring.start`, `ring.stop`, `theme.get`, `theme.set`
+- `player.get`, `player.command`, `player.icon`, `player.artwork` (2026-12-24, `CAP_PLAYER`: position, seek, speed, rating, volume,
+  the playing app's own buttons and a picture of up to 1024 px; layout in `conduit-protocol/src/player.rs`; 409 when another
+  app plays by now; older phone apps answer 404 and the Mac keeps previous / play / next)
 - `apps.list`, `apps.icons`, `camera.sensors`, `camera.watch_orientation`, `camera.torch` (2026-12-06: action
   u8 off/on/query -> `available bool | on bool`; `CameraManager.setTorchMode` on the back lens with a flash; 409
   while a camera app holds the lens, 503 without a flash; the phone turns it off when the owning session ends)
@@ -405,7 +413,8 @@ RPC: request `method:str | body` (stream_id = request id), response `status:u16 
 - `adb.bridge.set_enabled`, `adb.bridge.arm`, `adb.bridge.disarm`
 
 Push topics: `notif.added`, `notif.updated`, `notif.removed`, `notif.listener`, `telemetry.battery`,
-`telemetry.media`, `telemetry.call`, `telemetry.ring`, `telemetry.theme`, `camera.orientation`,
+`telemetry.media`, `telemetry.player` (right after it, on a change only), `telemetry.call`, `telemetry.ring`,
+`telemetry.theme`, `camera.orientation`,
 `handoff.screenshot`, `handoff.share`, `media.state`, `adb.bridge.state`. Pushes carry no sequence numbers; each
 feed de-duplicates on its own (notification signatures, clipboard digests).
 
@@ -526,7 +535,7 @@ The trace below is the original 2026-12-05 read-only analysis.
      `Updated` otherwise. `onNotificationRemoved` (62-65): 1-arg overload only, `Removed` only if known. No
      `onNotificationRankingUpdate`, no `RankingMap` use.
    - Filter `NotificationFilter.shouldRelay` (`NotificationModel.kt` 89-95): drops group summaries
-     (`FLAG_GROUP_SUMMARY = 0x200`, line 90), Conduit's own service row, and empty/oversized keys. Other apps'
+     (`FLAG_GROUP_SUMMARY = 0x200`, line 90), everything of Conduit's own, and empty/oversized keys. Other apps'
      ongoing / foreground-service / media rows are relayed (flagged).
    - Text (`toRecord`, lines 76-77): `EXTRA_TITLE_BIG ?: EXTRA_TITLE` and `EXTRA_BIG_TEXT ?: EXTRA_TEXT` only.
      **No `MessagingStyle` / `EXTRA_MESSAGES` / `EXTRA_TEXT_LINES` / `EXTRA_CONVERSATION_TITLE` /
@@ -843,8 +852,8 @@ with the probes on Release builds.
 - **A2, Task 12 workspace teardown:** keep the last section and search state in a long-lived model
   (`WorkspaceCommands` / `AppEnvironment`); after releasing the `NSHostingController`, verify ⌘1-⌘6, ⌘, and ⌘F
   land on the right section / focus the search field, and a plain reopen restores the last section.
-- **A3, Task 13 `ScrcpyRouteTuning`:** keep the 8 Mbit/s cap and ≥50 ms video buffer on all bridge streams;
-  apply max size 1600 to **Mirror only**; never shrink PC Mode's virtual display geometry or cap Camera Recording
+- **A3, Task 13 `ScrcpyRouteTuning`:** keep the 8 Mbit/s cap and ≥50 ms video buffer on all bridge streams (a
+  Mirror picture the user chose: 16 Mbit/s and its own size since 2026-12-25; it was 8 and 1600 px); never shrink PC Mode's virtual display geometry or cap Camera Recording
   resolution.
 - **A4, Task 16 font subsetting:** the subsetter must find icon references in Kotlin automatically (or read one
   shared icon list) and fail if a referenced icon is missing.
@@ -866,7 +875,7 @@ with the probes on Release builds.
 
 - **Task 13 is partly implemented already.** `ScrcpyConfig.tunedForBridge()` (ScrcpyConfig.swift ~452-467,
   called from `ScrcpySessionManager.swift` 298-299 for bridge serials) applies `ScrcpyWifiTuning.bridge`
-  (`--keyboard=uhid --video-buffer=50 --audio-buffer=80`), switches an untouched Balanced **Mirror** to the
+  (`--keyboard=uhid --video-buffer=50 --audio-buffer=150`; 80 until 2026-12-25), switches an untouched Balanced **Mirror** to the
   `wifi` preset (1600 px, 6 Mbit/s), and caps **PC Mode** at `ScrcpyDesktopOptions.bridgeBitRate` = 8 Mbit/s
   (tested: `testBridgePcModeKeepsOneKeyboardAndCapsBitRate`). PC Mode's `--video-buffer` is `max(100, tuning)`.
   An earlier plan note said the cap existed only in a comment; that was wrong. Remaining gap for A3: user-picked
@@ -982,6 +991,633 @@ wildcard listener (F-08), per-source pre-auth slots (F-09), latched Wireless scr
 chain pins (scrcpy commit + server SHA-256, action SHAs, Gradle wrapper checksum; F-30, F-31, F-62). Still not
 exercised on the V2437 or in a running Mac app; see the log's Wave 2 summary for the owed checks.
 
+### 10.7b Zero-touch connection (2026-12-12, uncommitted on `opt/audit-sweep`)
+
+Goal from the user: the Mac and phone should connect like Apple devices: no clicks for the handshake, silent in the
+background, nothing to set up. Ground truth before the change (Mac `tunnel` log, 4 days): the problems were
+`connectionRefused` (phone listener loopback-only), `phoneUnreachable`, `localNetworkBlocked` and `usbUnavailable`;
+no `authRejected`. The phone was paired, Wireless Mode on, service foreground at the time of the check.
+
+| Piece | Where | What it does |
+|---|---|---|
+| Zero-click USB pairing ("trust this computer") | `conduit-transport/src/usb_pair.rs`, FFI `pair_over_usb`, `UsbPairing.kt`, `CompanionStateProvider` path `usb_pair`, `PairingSessionManager.startUsbPairing` | The adb-authorized cable is the trust step. Mac: `adb -s <serial> shell content query --uri content://com.conduit.companion.state/usb_pair` -> phone opens a one-shot 30 s loopback `PairingServer` (1 attempt) and answers `uri=conduit://pair?...` (or `error=off|paused|denied|busy`); Mac `adb -s <serial> forward tcp:0 tcp:<port>`, runs the normal pinned P-256 pairing through it (`pairing::pair_at`, the port is not in the transcript), removes the forward. Phone: caller must be UID 0/2000 (checked in code, plus the manifest's DUMP read permission); "turned off" and "paused" refuse; Wireless Mode on; revoke + rebind as F-10; "Paired over USB" notice. Token stays in `Zeroizing` buffers, never logged |
+| When it runs | `ConduitHelpers/AutoConnect.swift` `UsbAutoPairPolicy`, `AutoConnectController.swift` | Unpaired Mac + verified USB phone -> pair. An explicit Unpair is "Forget This Device": the phone on the cable is left alone until it is unplugged and plugged in again. Paired Mac whose key the phone rejects over USB (`AuthFailed` is a refusal in Auto, so it is never masked by the Wi-Fi fallback) -> re-pair. One success per plug, failures back off 5/20/60 s then stop until replug, phone refusals retry after 60 s, an old phone app (no `usb_pair` row) is not asked again that plug, a phone paired < 10 min ago is never re-paired (watcher hand-over). Off: Settings › Pair Automatically over USB |
+| USB watch before pairing | FFI `UsbPhoneWatcher` | Same `track-devices` + `pm path` resolution as the client's watcher, used only while no client exists; also sets `AdbTarget.shared.serial` so code pairing's `adb forward` has `-s`. `PairingController.runAdb` no longer runs plain `adb` when no serial is known (rule 2 gap closed for pairing; `PhoneAppLauncher` still open) |
+| Open at Login | `AutoConnectController` (`SMAppService.mainApp`), `LoginItemPolicy` | First launch of an installed copy (`/Applications`, `~/Applications`) registers once; afterwards only the user's choice counts (Settings › Open at Login, or System Settings). Builds staged by `run-macos.sh` never register |
+| Fresh Wi-Fi on unplug | `LanDiscoveryController.usbDetached`, `TunnelModel.onUsbDetached` | Re-reads the Wi-Fi gateway and local subnets when the cable is pulled and 2 s after every network path change, so a Mac that just joined the phone's hotspot does not fail over with a stale, empty endpoint list |
+| One-time phone setup | `ConduitHelpers/PhoneSetup.swift`, `AutoConnectController.setUpPhone` | After a zero-click USB pairing only: for each of Notification access (`cmd notification allow_listener`), All Files Access (`appops set --uid ... MANAGE_EXTERNAL_STORAGE allow`) and POST_NOTIFICATIONS (`pm grant`), check, grant if missing, read back; Settings shows what still needs the phone. Fixed argv, `-s <serial>` only. A later user revoke stays revoked (not re-run until the next zero-click pairing) |
+| Phone comes back by itself | `BootReceiver.kt` (`BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`) | Starts `CompanionService` (connectedDevice type) for a paired phone not turned off, so Wi-Fi reconnects after a reboot or an app update without opening the app |
+| Wi-Fi without a toggle | `UsbPairing.persist`, `PairingSessionManager.startPairing` | Code pairing turns Wireless Mode on, as QR pairing already did. Zero-click USB pairing turns it on only when nothing was ever stored (`UsbPairing.wirelessAfterPairing`): an explicit Off on the phone sticks |
+| Phone-side Unpair | (no change) | A phone with no key closes the socket before `AUTH_CHALLENGE` (`CompanionService` `secretCache.copyFor` null), so the Mac sees a closed connection, not `authRejected`, and never re-pairs it by itself |
+
+Tests: Rust `usb_pair` (7), `pairing::pair_at_works_through_a_forward_on_another_port`, FFI `usb_pair` (3);
+Swift `UsbAutoPairPolicyTests` (13), `PhoneSetupTests` (5); Android `UsbPairingTest` (6), `SecureKeyStoreTest.hasStoredCredentialsFollowsSaveAndWipe`.
+Gates on 2026-12-12: `cargo test --workspace` 434 passed; `swift test` 337 Swift Testing + XCTest, 0 failures;
+unsigned Debug `xcodebuild` succeeded; Gradle 437 unit tests + `assembleOptimized` (4.3 MB), `ShellContext` count 0.
+
+Live on the V2437 (2026-12-12, details in `V2437-OriginOS6.md`): Unpair, then replug -> paired with no click in
+3.5 s after the cable came back and `active` over USB 3.2 s later; Unpair holds while the phone stays plugged in
+("Forget This Device", added after the first live run re-paired at once); `MY_PACKAGE_REPLACED` restarted the
+service after `adb install -r`; a phone reboot with Conduit quit on the Mac brought `CompanionService` back via
+`BOOT_COMPLETED` ~20 s after boot with no app opened; on the phone's hotspot an unplug reached Wi-Fi `active` in
+1.3 s and a replug moved back to USB 2.4 s after enumeration. The first unplug right after the Mac joined the
+hotspot took 27 s (empty endpoint list); `LanDiscoveryController` now re-reads the gateway and subnets on USB
+detach and 2 s after every path change, and the repro (Wi-Fi rejoin, USB dropped 41 ms after DHCP) then failed
+over in 0.98 s. BadProof self-heal: phone re-keyed by a throwaway pairing -> Mac re-paired 1.3 s after
+`authRejected`, phone setup 3/3 verified, back on USB 3.4 s later. Login item: a Release build installed to `/Applications` registered itself on first
+launch (`backgroundtaskmanagementd` `registerLaunchItem`; `sfltool dumpbtm`: type app, enabled, allowed). Local APKs need
+`-PconduitVersionCode=<yyyymmddNN>` to install over a release build (versionCode 1 is refused as a downgrade). Still manual and unavoidable: the one-time "Allow USB debugging" prompt on
+the phone, Notification access / All Files Access (Android Restricted Settings), and macOS Local Network approval.
+
+### 10.7c Phone behind a router (2026-12-12)
+
+Layout: the phone Ethernet-tethers a home router (USB-C gigabit adapter with PD pass-through) and the Mac sits
+on that router's LAN. The phone is then hop 2 from the Mac, its tether address changes every tethering session
+(seen `10.20.40.50`, then `10.20.30.40` after a reboot), Bonjour cannot cross the router's NAT and the Mac's
+gateway is the router, so no existing candidate reaches it.
+
+| Piece | Where | What it does |
+|---|---|---|
+| Setting | Settings › Find Phone Behind a Router, `DefaultsKey.findPhoneBehindRouter` (default **off**) | Opt-in: on other networks the hops behind the router are somebody else's routers |
+| Probe | `LanHostInspector.upstreamHopsIPv4` | One unprivileged ICMP datagram echo each with TTL 2, 3 and 4 (sequence = TTL) toward TEST-NET-1 `192.0.2.1` (never routed, so nothing leaves the local path). The answering hops, nearest first, stopping at the first one that is not RFC 1918 (the carrier side), without the Mac's own gateway (`usableUpstreamHops` in `LanEndpointHelpers+Upstream.swift`). `UpstreamHopTracker` keeps answers per TTL behind one gateway (a lost Time Exceeded never drops the phone) and, once a session connects to a hop, caps later sweeps and dials at that hop's TTL so the carrier's equipment past the phone is never probed or dialed again; the cap lifts after 8 sweeps (about 2 min) without a connection. `race_lan` keeps the first hop that accepts TCP 27777 (routers in front refuse); v3 then proves it is the paired phone |
+| When | `LanDiscoveryController.probeUpstreamHop` | On pairing load, tunnel drop, USB detach, 2 s after a path change, and every 15 s while disconnected; never on the phone's own hotspot (`macIsOnPhoneHotspot`) |
+| F-19 | `appendingUpstreamHops` after `dialableCandidates` | The hops are appended, nearest first, after the on-subnet candidates only while the Mac's default gateway is the one they were found behind; a gateway change drops them. The 250 ms dial stagger lets a router in front of the phone refuse before the phone is dialed |
+
+Not done: a Tailscale fallback. The phone's F-08 guard closes peers that arrive on `tun*` before the handshake, and
+Tailscale Mac to phone only goes via DERP here (the router's WAN is private, so UPnP maps nothing).
+
+Live (2026-12-12, Release in `/Applications`): Mac on the router's Wi-Fi `192.168.0.81`, phone tether
+`10.20.30.40`; the app connected `192.168.0.81 -> 10.20.30.40:27777` on its own and held past the 3 s pre-auth
+timeout; Encrypted Wi-Fi mirror with Conduit Input taps. Tests: Swift `LanUpstreamHelpersTests` (6).
+
+2026-12-13, two routers: the Mac sat behind an extender in front of the router, so TTL 1 and 2 answered with
+routers and the phone was hop 3 (vivo Office Kit used that same address; Conduit's 27777 accepted a TCP
+connection there). The TTL-2-only probe could never offer it. Now TTL 2-4 (anywhere-link plan, Phase 0,
+`docs/design/2026-12-13-anywhere-link-plan.md`). Tests: `LanUpstreamHelpersTests` (15).
+
+#### The phone over this Mac's network cable (2026-12-26)
+
+Settings › Use the Network Cable (`DefaultsKey.useNetworkCable`, default **off**; Mac only so far). With Ethernet and
+Wi-Fi on the same router macOS sends everything over Wi-Fi; Conduit ties its own sockets to the cable, nothing else on
+the Mac changes.
+
+| Part | Where | Rule |
+|---|---|---|
+| Which cable | `CableChoice.pick`, `LanHostInspector.networkCable` | Wired, with a router, and on the Wi-Fi's network (`NetworkSignature`: router address + hardware address); or macOS's own first choice; or the only network (Wi-Fi off or an access point). Any other cable is left alone (F-19) |
+| Dialling | `conduit-transport/src/dial.rs` (`Cable`, `IP_BOUND_IF` through `socket2`) | Cable first, the usual way 125 ms later or at once when the cable fails. The session and the adb bridge read the same `Cable` at each dial; USB, pairing and loopback never |
+| A live session | `redial_when_idle` | Moves by connecting again, never under a mirror, stream, transfer or call. The bridge follows when no phone window or sound runs |
+| Address gone | `TunnelModel.networkPathChanged` | The Mac lost the address the session runs on: a 2 s probe instead of the ping timeout |
+
+Live on the V2437 behind the router, 100 Mbit adapter, Release: session and bridge both from the cable's address, pill
+"Ethernet". Ping 1.5 ms (Wi-Fi 3.6), 32 KB there and back 5.3 ms (7.4), bulk through the bridge 9.8 MB/s (16-17). Not
+seen yet: Wi-Fi turned into an access point under a running mirror; pulling the cable. The Linux app has no setting
+for it (the core works there; `linux/` only needs the choice and the row).
+
+Bit rate over the cable (2026-12-26, V2437, 100 Mbit adapter, sound as its own raw stream with a 200 ms buffer, one
+24 s run each; gaps = silence scrcpy had to insert):
+
+| Mirror | Swiping the home screen | Opening and switching apps all the time |
+|---|---|---|
+| 6 Mbit/s, 1600 px | 0 ms | 102 ms |
+| 12, 1920 px | 0 ms | 77 ms |
+| 16, 1920 px | 0 ms | 102 ms |
+| 24, 1920 px | 0 ms | 316 ms, and 220 ms dropped |
+
+So up to 16 the picture costs the sound nothing here; what is left comes from the phone starting apps. A 260 or 300 ms
+buffer was not clearly better. Hence `ScrcpyRouteTuning.Route.cable` (this Mac on its cable **and** the phone found behind the
+router, i.e. the phone feeds it: `LanDiscoveryController.isWiredToPhone`): Balanced is not lowered, PC Mode gets its
+16 Mbit/s (not measured on its own), 16 stays the limit. A Mac on Ethernet with the phone on Wi-Fi keeps the gentle
+settings. The slider says so when the Mirror gets less than it shows (`bitRateNote`).
+
+### 10.7d Full features behind the router: shared 5555 and auto-arm (2026-12-12)
+
+Layout as in 10.7c: the phone's only USB-C port feeds the Ethernet adapter, so it is a USB host and the Mac has no
+USB adb. Mirror, PC Mode, App Windows and Camera need scrcpy, so adb shell; off the cable that means the encrypted
+ADB bridge, which forwards to adbd's TCP port on the phone. Only a USB adb session can open that port (`adb tcpip`),
+and it closes at every reboot. Without it the Mac falls back to the app-only stream: Mirror and Camera need a tap on
+the phone each time, PC Mode and App Windows do not exist.
+
+| Decision / piece | Where | What |
+|---|---|---|
+| Shared port (user decision) | `conduit-protocol::adb_bridge::SHARED_ADB_PORT`, `AdbBridgeWire.SHARED_ADB_PORT`, `WirelessScrcpy.sharedPort` | adbd listens on one TCP port; Shizuku's start script needs 5555. Conduit arms 5555 (reuses it when already listening), never moves adbd elsewhere, and its disarm leaves it open (`disarmClosesPort`). The dynamic range stays valid for older arms. Only ever reached through the bridge (`127.0.0.1:5555` on the phone) |
+| Auto-arm on plug-in | `WirelessScrcpyController.autoArmIfNeeded`, `WirelessScrcpy.shouldAutoArm` | Phone on USB + tunnel up + not already armed on 5555 -> arm, once per plug-in. The guard survives the arm's own adbd restart (`autoArmGuard`). `DefaultsKey.wirelessAutoArm` (default on) goes off when the user turns Wireless scrcpy off. The phone's F-18 latch still refuses (409) |
+| Persistence attempt | `arm()` | Tries `setprop persist.adb.tcp.port 5555` and reads it back. **Refused on the V2437** ("Failed to set property", SELinux), so after a reboot the phone needs a few seconds on the cable. Cable-free re-arm (`shouldRearmWithoutCable`) runs only if the read-back held; Unpair and switching off reset it to 0 |
+| Logging | `com.conduit.mac:wirelessScrcpy` | auto-arm start, arm result (port, reused/moved, persisted), failures, bridge connected. No serials |
+
+Live (2026-12-12, one cable visit): plug-in -> auto-arm done on 5555 in 2.4 s; adapter back -> tunnel through the
+router `active`, bridge connected and verified 0.16 s later; through the bridge adb shell round trip 45-49 ms, bulk
+137 Mbit/s (64 MiB). The user confirmed Mirror (touch and keys), PC Mode, an App Window and Camera all work with no
+tap on the phone. Rejected: Wireless debugging (needs the phone on Wi-Fi as a client of its own downstream router,
+a routing-loop risk for the whole house).
+
+### 10.7e No cable after a reboot: the phone as a local-only Wi-Fi client + Wireless debugging (2026-12-12)
+
+Network side (user's router and phone, not code): the phone also joins the router's Wi-Fi with a static address
+outside the router's DHCP pool and a **gateway address nobody owns** (also outside the pool), DNS the router, router
+IPv6 off. Its Wi-Fi then never validates, so cellular stays the default network and tethering's upstream (with the
+router as gateway the house internet looped: down 10-20 s every 30-40 s). Exact addresses: the V2437 notes. Connecting to that network by hand makes Android try it as
+default for ~15 s (an outage); auto-joins do not (measured: 100% / p95 81 ms over 3 min). Details in the V2437 notes.
+
+| Piece | Where | What |
+|---|---|---|
+| Keep Wireless debugging on | `AdbWifiKeeper.kt` (pure `shouldEnable`, `heldAfterWrite`), called when the paired Mac's control session is installed over the LAN | Sets `adb_wifi_enabled=1` (Android clears it at boot) only with `WRITE_SECURE_SETTINGS` granted by `pm grant` over adb, Wireless scrcpy on in the phone app (F-18 not latched), paired, and on Wi-Fi; so only on a network where the Mac is. Reads it back after 3 s: if Android cleared it (a network not marked "Always allow", where Android asks instead) it stops until the next boot |
+| Find it | `AdbTlsLocator.swift` | `/usr/bin/dns-sd -B _adb-tls-connect._tcp` then `-L <instance>` (4 s each, `parseTlsBrowse` / `parseTlsLookupPort`), only the instance `adb-<armed serial>-…` (`serialFromTlsInstance`); the host is the tunnel's verified LAN address. **Not `NWBrowser`**: mDNSResponder answered the app's browse with NoAuth ("Info.plist(NSBonjourServices) does not allow '_adb-tls-connect._tcp.'") even with the type declared in `Info.plist`, a new CFBundleVersion and mDNSResponder restarted; the type stays declared |
+| Re-arm | `WirelessScrcpyController.rearmViaWirelessDebugging` | The phone lost its port (restart) while this Mac still holds it, or the armed bridge failed 2 connects in a row (adbd moved: `adb usb`, another tool). Not after the user's own Disarm (`macArmed`). A search that finds nothing backs off 30 s, 2, 5, 10 min (`wirelessDebuggingBackoff`); 10 min after a failed re-arm; a new connection resets it: `adb connect` the paired TLS port, verify `ro.serialno`, `adb tcpip 5555` only if adbd is elsewhere, `adb.bridge.arm 5555`, `adb disconnect`; the bridge connect that follows verifies it |
+
+One-time setup: Wireless debugging paired with this Mac (pairing code), "Always allow on this network",
+`pm grant com.conduit.companion android.permission.WRITE_SECURE_SETTINGS`.
+
+Live (2026-12-12): keeper (then triggered on service start; now on a LAN session): `adb_wifi_enabled` set to 0,
+then the trigger -> back to 1 after 1 s, advertised, no prompt. Repair: `adb usb` closed 5555 at 19:51:28 -> 2 failed bridge connects -> lookup 19:53:11 -> re-armed
+("moved") 19:53:23 -> bridge verified 19:53:23.9 (117 s, almost all of it detecting the loss; after a reboot the
+phone reports "not armed" at once). Not yet seen: a real phone reboot end to end (it cuts the house internet).
+Tests: Swift `WirelessScrcpyHelpersTests` (serial/instance parsing, dns-sd parsing, re-arm policy), Android
+`AdbWifiKeeperTest` (5).
+
+Fix (2026-12-16): arm with no cable on the same network. Live failure: the switch on, Wireless debugging
+advertising the V2437, but the Mac had forgotten its armed port (switch off/on away from the cable), and the
+policy only repaired a port this Mac still held (`macArmed`), so the UI said "Needs cable once" and Mirror fell
+back to the app's H.264 screen capture (PC Mode off). Now `shouldRearmViaWirelessDebugging` also arms when the
+switch is on and the user has not pressed Disarm (`userDisarmed`, `DefaultsKey.wirelessUserDisarmed`, set by
+Disarm and idle auto-disarm, cleared by Arm, the switch, a plug-in arm, a successful re-arm and Unpair). Arm in
+Settings (and the shortcut) arms over Wireless debugging when unplugged ("Arm over Wi-Fi", reports a miss);
+turning the switch on unplugged does the same. The first miss retries after 10 s, not 30 s (the phone enables
+Wireless debugging only once the LAN session is up, so the search at session start often misses). Still needs
+the phone's serial from one earlier USB arm (identity check). Live before the change: restoring the port default
+let the old build re-arm in 12 s (searching 10:24:08, moved to 5555, bridge verified 10:24:20). Live after it
+(Debug build of this tree, no cable, same Wi-Fi): switch off -> on: searching (user) -> reused 5555 -> bridge
+verified in 9.3 s; Disarm held for 50 s with no search; Arm over Wi-Fi -> bridge verified in 9.0 s; relaunch ->
+bridge verified with no search; Mirror started stock scrcpy on the bridge serial.
+
+### 10.7f Anywhere link + no-adb mirror, overnight build (2026-12-13, uncommitted)
+
+Plan: `docs/design/2026-12-13-anywhere-link-plan.md` (research, Office Kit findings summary, phases, security
+model). Office Kit details are in the git-ignored probe notes. None of the phone-side work below has run on the
+V2437 yet: the phone had no adb tonight (5555 closed since its last restart), so every Android result is
+unit-tested only.
+
+| Piece | Where | State |
+|---|---|---|
+| Phase 0: phone at any router depth | `UpstreamHopTracker`, `upstreamHopsIPv4` (10.7c) | Live on the Mac: connected to the phone over the router by itself (one-router layout; the two-router case is unit-tested and the phone's 27777 answered at hop 3 the same day) |
+| Live pointer input | Rust `TouchEvent` / `ScrollEvent` (`media.touch` / `media.scroll`, `CAP_LIVE_INPUT = 1 << 2`), FFI `send_wireless_touch` / `send_wireless_scroll` / `peer_supports_live_input`; Mac `TouchBatcher` (one call in flight, moves merged, Down/Up never merged), `ScrollDragMapper` (trackpad scroll = touch drag, starts inset 12% from the edges, nothing sent under 1.5% movement); phone `LiveInput` (own thread, answers at once) + pure `StrokePlanner` / `WheelPlanner` (continued strokes, each segment starts at the last end, segment = real time since the last, wheel finger rests 120 ms before lifting so nothing flings) | Unit-tested both ends. Old phones: the Mac falls back to taps/swipes (`peer_supports_live_input` false, or a 404). Old Macs never call the new methods |
+| Tap-free start | `CompanionService.launchMirrorConsent` starts the consent activity from the accessibility service's context (BAL-exempt bind); notification only after 2.5 s without an answer. `MirrorConsentActivity` asks for the whole screen (`createConfigForDefaultDisplay`, API 34+) | Needs `PROJECT_MEDIA` granted once (`scripts/probes/anywhere-spike.sh grant`) and Conduit Input on; unverified on OriginOS |
+| Encoder | `H264SurfaceEncoder`: encoder-default profile, VBR, IDR every 10 s (+ on loss/request), `max-fps-to-encoder`, `KEY_PRIORITY 0`, `KEY_LATENCY 1`; Baseline only in the fallback configuration | Unmeasured |
+| Mac decode | `VideoToolboxDecoder.submit`: no `._1xRealTimePlayback` | Unmeasured |
+| Stats | `StreamStats` + `StreamStatsRecorder`: every 10 s `com.conduit.mac` / `mirror-stats` logs fps, kbps, lateness p50/p95 against the stream's best delay, max gap, stalls over 200 ms, pictures shown/s | `log show --info --predicate 'category == "mirror-stats"'` |
+| Cable visit | `scripts/probes/anywhere-spike.sh check / install / grant / enable-input / revoke / all` | Serial rules as `perf-baseline.sh`; results in `scripts/probes/results/` (yes/no only) |
+
+| Typing (separate slice) | Rust `KeyPress`, `encode_text_input` / `decode_text_input`, `EditAction` (`media.key` / `.text` / `.edit`, `CAP_KEYBOARD = 1 << 3`, Android 13+); Mac `PhoneKeys` (Cmd+A/C/X = the field's own menu, Cmd+V = Mac clipboard text in 1 KiB pieces up to 16k characters, Cmd+Z = Ctrl+Z, Option = word moves, Esc = Back; Cmd+W/Q stay the Mac's) and `PhoneInputQueue` (one ordered queue for touches, wheel, keys, text, edits); phone `LiveInput.key/text/edit` via the accessibility `InputMethod` (`flagInputMethodEditor` added to `conduit_input_accessibility.xml`: posture change, the service can now type into the focused field; still no window content; text never logged) | Unit-tested; the service may need turning off and on once on the phone for the new flag to apply (unverified) |
+
+| Phase 1 groundwork: BLE wire | Rust `conduit_protocol::ble` (`BleKeys`: HKDF from the session secret, rotating 8-byte advert token per 15-minute slot, candidate list sealed with ChaCha20-Poly1305 and bound to the Mac's 16-byte challenge, dialable addresses only, at most 6); Kotlin `BleWire.kt` (same bytes) | Golden vector pinned in both (`ble::tests::golden_vector`, `BleWireTest`); token cross-checked with an independent HKDF/HMAC. No radio code yet: the advertiser / GATT server (phone) and CoreBluetooth central (Mac) need the "Nearby devices" and Bluetooth permission prompts, so they wait for a session with the user |
+
+Independent review (same night) found five issues, all fixed and tested: the pointer lift was as long as the
+time since the last move, which kills flings once the RTT passes 40 ms (Android drops the velocity), so the lift
+is now 1 ms and the wheel holds 60 ms explicitly instead; the delayed consent notification could stack on a
+visible dialog and a blocked start waited the full consent timeout, so `MirrorConsentActivity` now reports it
+opened, check-and-post runs under `consentLock`, and "nothing could be shown" ends the stream as
+`PermissionMissing` (R-53); a lost Up left the phone long-pressing, so `LiveInput` lifts a pointer idle for
+10 s and the Mac retries a failed Up/Cancel once; fractional points could fail AOSP's exact-start check for
+continued strokes, so points are whole pixels; Escape (Back) bypassed the ordered queue, so it is now a queue item.
+
+Not done tonight: dedicated media connection and `TCP_NOTSENT_LOWAT` (measure first), audio, BLE radio (Phase 1),
+far mode, IME composition (dead keys / CJK from the Mac's input methods: only what `NSEvent.characters` yields).
+Security notes: the v3 `AUTH_HELLO` a stranger could see carries only version, a random nonce, an ephemeral
+public key and the role byte; nothing identifies the user or the Mac.
+
+Overnight soak (cause open): the link held from 22:40 until 23:33, when the phone reset it. About 77 s of
+"phone unreachable" followed, then TCP 27777 was refused while the phone still answered ping at the same
+address, and it had not recovered by midnight. The Mac sent the phone nothing. A plain process kill would give
+"refused" at once, so the gap hints at a network event on the phone first; Office Kit's log cannot tell (it was
+not connected then). Candidates: the companion process stopped (vivo background management), or a rebind that
+fell back to loopback. Hardening added for the second: `SecureKeyStore.load` now also catches unchecked keystore
+errors (which would have killed the accept thread), and the accept loop retries every 5 s when Wireless Mode is
+on and paired credentials exist but did not load (before, it stayed loopback-only until the next network event).
+`anywhere-spike.sh check` records the service state, pid, battery-optimization exemption, standby bucket and
+the last exit reasons, to settle it. Update after midnight: the link came back by itself at 23:47:37 and dropped
+26 s later in the same pattern (reset, about 77 s silent, refused). A repeating "silent, then refused" with ping
+still answering fits Android or vivo restricting the app's network while the screen is off (Doze / app standby
+firewall: incoming SYNs dropped), followed by the process being stopped. If `check` shows
+`battery_optimization_exempt no`, `anywhere-spike.sh exempt-battery` adds the exemption (opt-in), and vivo's own
+Settings > Battery > Background power consumption management may need "Allow" for Conduit too.
+Update at 05:13 (2026-12-14): the user found the phone had run out of battery and dropped into Ultra power saving.
+The log fits a frozen app, not a lost network: from 23:33 the phone kept accepting TCP but never finished the
+handshake (141 handshakes timed out after 5 s), and 13 short reconnects each died after exactly 15, 20, 25 or 60 s
+(the Mac's liveness timeout), i.e. brief power-saving thaw windows. Once the charger went in, the link came back by
+itself at 04:55:08 and held with no drop for the 18 min watched. The Mac retried about every 7 s all night (2,627
+connects); a capped backoff would cost the phone less while it sleeps (not done, not requested). The phone most
+likely restarted too: the Mac kept trying to re-arm 5555 over Wireless debugging and could not, because that lookup
+needs the Mac's own network and the phone sits behind the router, so 5555 (and Shizuku) need a USB plug-in.
+
+Morning order (the running Mac app is still the 22:40 build: no beta button, no live input):
+1. Quit Conduit on the Mac (otherwise the plug-in starts the companion and re-arms adb mid-script).
+2. Unplug the Ethernet adapter (the Mac is offline meanwhile), plug the phone into the Mac.
+3. `scripts/probes/anywhere-spike.sh all`: records the state first, then installs (and restarts the companion),
+   grants `PROJECT_MEDIA`, enables Conduit Input, records again.
+4. `bash scripts/run-macos.sh --release` (Release FFI: the `--dev` one has slow crypto, so its numbers are not
+   valid), click "Always Allow" on the Keychain prompt, wait for the USB route, unplug, reconnect Ethernet.
+5. Mirror tab: "Try the no-adb mirror (beta)" (shown on any Wi-Fi route): drag, trackpad scroll, wheel, type,
+   lock the phone. Then Phone Camera too: it shares the retuned encoder.
+6. `log show --info --last 10m --predicate 'category == "mirror-stats"'`, then the same with bridge scrcpy.
+
+Limits of the numbers: `mirror-stats` is lateness against the stream's own best delay (jitter and stalls), not
+glass-to-glass latency, and scrcpy logs nothing comparable; the acceptance targets still need a glass-to-glass
+measurement (camera on the Mac pointed at both screens, or a frame-counter overlay). If every live gesture fails on
+the phone, look first at gesture dispatch: it now runs on the main thread like the old tap code, planning on its
+own thread. The 22:40 build still running overnight retries about every 7 s and has the older cap-lift rule
+(TTL 3 and 4 were silent, so nothing past the phone was dialed).
+
+### 10.7g Phase 2 spike on the V2437 + Phase 1 BLE finder (2026-12-16, uncommitted)
+
+No cable visit: with Wi-Fi arming fixed (10.7e), every phone step ran over the encrypted bridge (`adb -s
+127.0.0.1:<port>`, `ro.serialno` checked first). Install = push, hash check, then `pm install -r` detached on the
+phone (`nohup`), since the install restarts the companion that carries the bridge; `MY_PACKAGE_REPLACED` restarts
+the service and the bridge was back in under 2 s each time. Rollback copy of the 12 Dec APK kept outside the repo.
+Version codes from `-PconduitVersionCode` (the default 1 would be a refused downgrade).
+
+| Spike question (plan 4, Phase 2) | Result on OriginOS 6 |
+|---|---|
+| `appops set ... PROJECT_MEDIA allow` gives capture with no dialog | Yes: consent activity flashed and closed, encoder started, no tap |
+| Start from the accessibility service in the background | Yes (Conduit Input appended to `enabled_accessibility_services`, bound) |
+| Grants survive an APK update | Yes (both read back after each install) |
+| Continued-stroke drag | Works (home pages followed a Mac trackpad drag) |
+| Survive a reboot | Not tested (rule 11) |
+
+Found: a sleeping phone mirrors black. `CompanionService.wakeScreenForMirror` (1 s
+`SCREEN_BRIGHT_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP`, `WAKE_LOCK` permission) now turns the display on when the paired
+Mac starts a mirror (verified: Asleep -> Awake). The mirror from sleep was still black, with the keyguard showing
+and no `mirror-stats` lines, so the cause is open (keyguard hidden from capture is a guess from one sample; the
+earlier awake-and-unlocked run showed frames). No Mac-side "unlock your phone" hint yet. The `mirror-stats` seen
+(Debug build, not valid perf numbers) had 1.6-2 s gaps.
+
+**Phase 1 BLE finder** (Office Kit's "BLE hands the Mac the phone's IP", privately):
+- Phone `BleBeacon.kt`: while the LAN listener is up (Wireless Mode + paired) and "Nearby devices" is granted and
+  Bluetooth is on. Advert = service data `version | token` under `BLE_SERVICE_UUID` (30 of 31 bytes); scan
+  response = the UUID; `ADVERTISE_MODE_BALANCED`; restarts at each 15-minute slot. GATT: one characteristic, write
+  challenge, long-read the sealed answer (`NetworkAddressHelper.lanReportIps()` + 27777). Answers per device,
+  wiped on disconnect, at most 4. Keys from `SecureKeyStore`, wiped on stop/unpair/new pairing.
+  "Nearby devices" row in the phone's access list (`AccessId.Nearby`, Android 12+).
+- Mac `BleLocator.swift` (CoreBluetooth, main queue, `NSBluetoothAlwaysUsageDescription`): scans (no UUID filter,
+  matches service data) only while paired, not USB Only, and the tunnel is trying to reconnect for 6 s (not after
+  the user's Disconnect). Crypto in Rust FFI `BleLink` (`matches_advert`, `new_challenge`, `open_answer`). At most
+  one exchange per 60 s. Addresses go to `LanDiscoveryController` (`appendingBleEndpoints`: private IPv4 only,
+  off-subnet allowed, 10 min TTL). Logs outcomes and counts only (`category == "ble"`).
+- Live: token in the scan response took 36-56 s to be seen by macOS; in the advert, found 0.9 s after the scan
+  started, addresses 3.2 s after (connect + challenge + read 2.3 s).
+- Unproven: a BLE-supplied address has not yet produced a connection by itself (both tests were on one subnet,
+  triggered by the user's Disconnect, reconnected by hand). BLE answers are dropped when the Mac's default
+  gateway changes (F-19).
+- Not done: QR pairing behind a router (reverse dial, plan Phase 1.3), rotating Bonjour name (1.4), candidate
+  racing beyond the existing dial list.
+
+Follow-ups the same day:
+- **Mirror from sleep, root cause:** Android 14+ refuses `ACQUIRE_CAUSES_WAKEUP` without the `TURN_SCREEN_ON`
+  app-op (`appops get` showed `rejectTime` at each attempt). The permission is `signature|privileged|appop` on the
+  V2437, so declaring it only lists Conduit under Settings › Apps › Special app access › Turn screen on; the user
+  approved `appops set com.conduit.companion TURN_SCREEN_ON allow` (read back; survives updates). Live: Asleep ->
+  Awake on mirror start, frames flowing. A first lock-state build crashed the companion
+  (`NetworkOnMainThreadException`: the SCREEN_ON receiver sent on the socket); fixed by sending from a thread.
+- **Locked-phone hint:** `StreamState.phone_locked` (optional trailing byte; an old phone's 12-byte state reads as
+  false, an old Mac ignores it), set from `KeyguardManager.isKeyguardLocked` and re-sent on SCREEN_ON/OFF and
+  USER_PRESENT; the Mac shows "Your phone is locked. Unlock it on the phone…" over the (black) picture. A retried
+  stream now clears the old "ended" text at once. Unit-tested on all three layers; not seen live (the V2437
+  unlocked itself on wake in the retest).
+- **Rotating Bonjour name (plan 1.4):** instance `Conduit-<tag>`, TXT `v=3, t=<tag>` (no `id=`), tag =
+  HMAC(advert key, "conduit-mdns-tag" || slot)[..8] hex, re-registered at each 15-minute slot
+  (`NsdAdvertiser`). Mac: `BleLink.matches_mdns_tag` (slot ±1), still accepts `id=` from older phones; golden
+  value pinned in Rust and Kotlin and checked with an independent HMAC. Live: `dns-sd -L` shows only `t` and `v`;
+  the Mac logged `bonjour: 1 paired record(s) of 1` and connected 0.5 s later. Still visible: the phone's own
+  mDNS host name (`Android_….local`), which Android sets.
+- Every redeploy of the self-signed Mac build asks for Keychain access again (login-keychain partition list,
+  no Team ID; plan Task 13). An unanswered prompt made the app come up as "not paired" (nothing deleted).
+
+### 10.7h Screen off while mirroring, one-click phone setup, reverse-dial QR pairing (2026-12-16 evening, uncommitted)
+
+| Piece | Where | Live result |
+|---|---|---|
+| Mirror screen-off | `scripts/scrcpy-screen-power.patch` (SIGTTIN off / SIGTTOU on -> scrcpy `SET_DISPLAY_POWER`, SurfaceControl power mode); `ScrcpySessionManager.setPhonePanel` (only when the bundled binary contains the patch's marker string: an unpatched client would be *stopped* by SIGTTIN); `PhoneQuickActions` shortcut and the Mirror tab's switch apply live | Root cause measured: `cmd display power-off 0` stops display 0's composition on Android 16 (two swipes streamed 1.9 MB with the panel on, 2.4 KB off), so the old toggle froze the mirror. With the patch: panel dark (user confirmed), phone awake and unlocked, two swipes 1.7 MB. scrcpy restores the panel when it exits. PC Mode keeps `cmd display power-off` (its own virtual display keeps composing) |
+| One-click phone setup | `PhoneSetup` (Helpers, now 9 grants: + battery exemption, `TURN_SCREEN_ON`, Nearby devices, `WRITE_SECURE_SETTINGS`, and, consent-only, `PROJECT_MEDIA` + Conduit Input); `PhoneSetupController` + Settings "Set up your phone" card (checks over USB or the verified bridge, "Set up everything" grants and reads each back). The automatic post-USB-pairing run grants the non-sensitive six only | Card read 9/9 over the bridge; a reset `TURN_SCREEN_ON` was detected and re-granted (`9 of 9 in place`). Conduit Input was later found switched off on the phone (not by an app update: reinstall kept it; cause open) and the card restored it |
+| Reverse-dial QR pairing (plan 1.3) | Rust `PairKnockKey`, `BleKeys::derive_for_pairing`, transport `ReverseDialer` (dialed streams join the listener's one serve loop), FFI `PairingSessionHandle.dial_phone`, `BleLink.for_pairing_uri`; Kotlin `ReversePairingListener` (knock first, guesses vs probes, LAN peers only), `ReversePairing` (pairing beacon, pauses the paired beacon), QR fallback on an unreachable Mac; Mac `BleLocator(pairingLink:)` during the QR, tries every Conduit GATT service | First live run: the Mac matched the pairing advert but read the *paired* beacon's GATT service (same UUID) -> fixed by pausing the paired beacon. Second run (forced with `settings put global conduit_pair_force_reverse 1`, cleared after): BLE find 21:58:47, sealed answer + dial + pairing 21:58:49, tunnel on the new key 21:58:50 |
+| Arm over Wi-Fi, open-port fallback | `WirelessScrcpyController.armOverWirelessDebugging`: when Wireless debugging is not found and the user pressed Arm, arm 5555 anyway and let the bridge connect verify `ro.serialno` (a failure disarms and says so) | After the re-pair (phone switch revoked) with the Mac behind the router (Bonjour cannot see the phone's Wireless debugging): bridge verified 0.3 s after the click |
+
+Golden values (Rust = Kotlin = independent Python HMAC): pairing advert token slot 1 `61ad728145a300ff`, knock
+`e0a93a1e…c935a`. Still open: the QR panel shows "Conduit.ConduitError.Timeout" on expiry (wording), and
+`CLAUDE.md`'s Ports line does not yet mention the phone's 90 s reverse pairing listener (wildcard, LAN peers,
+knock first): wording proposed to the user, not edited.
+
+### 10.7i Overnight 2026-12-16 -> 17 (built and unit-tested; nothing deployed, nothing committed)
+
+The user was asleep: no Mac redeploy (each new signature asks for Keychain access, and an unanswered
+prompt leaves the app "not paired"), no phone installs, grants, settings or commits.
+
+| Piece | Where | Proof |
+|---|---|---|
+| Candidate racing that survives an impostor (plan 1.2) | `manager.rs` `lan_session`: a LAN winner that fails the handshake is dropped and the rest race again (3 tries per cycle); "paused"/"off" still end the cycle | `lan_failover::an_impostor_that_wins_the_race_does_not_hide_the_phone` (fails on the old code: the impostor won every cycle) |
+| Latency harness (plan 2.1) | `media.clock` (Rust codec + transport + FFI `phone_media_clock_us`, Kotlin `MediaWire.METHOD_CLOCK` = `System.nanoTime()/1000`, the surface encoder's time base); Mac `ClockOffset` (7 samples, lowest RTT) + `StreamStats.latencyP50/P95`; mirror only (camera may stamp BOOTTIME) | Swift `clockOffsetPicksTheTightestRoundTrip`, `latencyNeedsTheOffsetAndUsesThePhoneClock`; Rust/Kotlin layout `0807060504030201`. Older phones answer 404: no latency figure, nothing else changes |
+| Wireless debugging behind the router | `AdbTlsLocator`: when the tunnel host is on another subnet, resolve the advertised host (`dns-sd -G v4`) and use a private IPv4 on a connected subnet; `ro.serialno` is still checked after connecting | `parsesTheWirelessDebuggingHostAndItsIPv4` |
+| Soak (deployed builds) | 22:20-22:50: no tunnel drop, no BLE scan, no re-arm, bridge up, Mac awake | `log show` (read again in the morning) |
+| QR expiry wording | `PairingController.qrMessage` ("The QR code expired before the phone paired. Press Retry…") | build only |
+| Mac display path (plan 2.7) | already done: decode off the main actor, newest-two picture stream, `DisplayImmediately` | code read |
+
+Open lead (not a finding): Conduit Input was switched off once on 2026-12-16 between 20:55 and 22:07, not by
+an app update (a reinstall kept it). `dumpsys settings` keeps no history for the key; its stored default names
+the user's developer-options toggler accessibility app, which may rewrite the list.
+
+**Morning checklist (in this order)**
+1. Read the overnight soak of the deployed builds (start 22:23 IST: LAN route, bridge up, grants 9/9, Input on):
+   `log show --info --start "2026-12-16 22:20" --predicate 'subsystem == "com.conduit.mac" AND (category == "tunnel" OR category == "ble" OR category == "discovery" OR category == "wirelessScrcpy")'`
+   and `pmset -g log | grep -E "Sleep|Wake"` (a Mac sleep is not a link drop). Look for: reconnect times, `ble`
+   scans only while reconnecting and backing off, `discovery` matches after long idle (stale rotating tag).
+   Then `settings get secure enabled_accessibility_services` for Conduit Input.
+2. One Release deploy, phone first: `assembleOptimized` with a new `-PconduitVersionCode`, install over the bridge
+   (push, hash check, detached `pm install -r`), then `bash scripts/run-macos.sh --release`, copy to
+   `/Applications`, open, click **Always Allow** at once.
+3. Live checks: a no-adb mirror logs `clock offset measured (error ±N ms)` then `latency p50 … p95 …` in
+   `mirror-stats`; the Mac reaches the phone even when a stale address answers first (only visible as no long
+   reconnects); after a phone restart behind the router, the Wi-Fi re-arm logs "using the phone's Wi-Fi address
+   on this network" (needs the phone on the router's Wi-Fi with Wireless debugging allowed there).
+   Locked-phone hint (not seen live yet; the Mac screen was locked overnight, which blocks UI automation): with
+   the phone asleep and locked, start the no-adb mirror; at 3 s and 15 s the window should show "Your phone is
+   locked…"; read `dumpsys window | grep isKeyguardShowing` meanwhile, then stop the stream.
+4. Decisions waiting for the user: commit tonight's work; the `CLAUDE.md` Ports wording for the 90 s reverse
+   pairing listener; `CLAUDE.local.md` still describes `Conduit-<peer id>` Bonjour names; the rustino CI fix
+   (uncommitted on its `main`); the stray session transcript in the repo root; audio for the no-adb mirror
+   (needs the microphone permission); measure-then-tune for plan 2.5 / 2.6 with the new harness.
+
+### 10.7j Phone screen on / off while mirroring (2026-12-23)
+
+Plan, evidence and live results: `docs/design/2026-12-23-screen-power-and-hardening-plan.md`. In short: after scrcpy
+darkens the V2437's panel, its "on" leaves the glass black although every readable state says on. A brightness step
+held for 0.4 s lights it (`PhoneShellCommand.lightScreen`). **Never send `cmd display power-*` near a sleep or wake:** it
+deadlocks in vivo's display code and the watchdog restarts Android's system process. Send every wake, relight and
+display power command through `PhoneScreenPower`. This supersedes 10.7h's "scrcpy restores the panel when it exits".
+
+### 10.7k Double-tap while mirroring darkens only the panel (2026-12-24)
+
+vivo's double-tap on the home screen locks the phone and freezes the mirror. While the Mirror runs, Conduit holds that setting
+(`vivo_dblclick_to_off_screen`) off and switches only the panel instead, on the glass and in the mirror. A script on the phone
+holds the setting and puts it back when its connection ends (`PhoneShellCommand.holdDoubleTap`); `DoubleTapTakeover` starts and
+restarts it and keeps the crash record; `MirrorDoubleTap` connects both to `MirrorPanelController`; the mirror's own
+double-click comes from `scripts/scrcpy-double-click.patch`. Design, measurements and limits: section 1d of
+`docs/design/2026-12-23-screen-power-and-hardening-plan.md`.
+
+### 10.7l Several paired phones on the Mac (2026-12-25)
+
+One client is still one phone: the **phone in use**. The others stay paired and wait in Settings > Pairing.
+
+- **List**: `Helpers/PhoneRoster.swift`, UserDefaults `conduit.pairing.phones`, no secrets: name, peer id, USB serial
+  (only from a session proven over the cable), `serialNo` (`ro.serialno` read through the phone's own bridge), LAN
+  host, last use, Wi-Fi arm state.
+  Saved through `PhoneRosterStore`, never under a lock: writing UserDefaults while a view update waits for the same
+  lock froze the app (2026-12-25).
+- **Keys**: `Helpers/PhoneVault.swift` + `KeychainItems.swift`. All keys are in **one** Keychain item, written in turn
+  to `phones-a` and `phones-b` (new one written and read back before the old one goes). One item because macOS asks
+  once per item after every new build of an app without an Apple team; with one item per phone each switch waited for
+  that question. `paired-device` stays as a copy of the phone in use for older builds and `rtt_probe`; its comment
+  holds a tag, so a copy an older build wrote is noticed and wins. Items `phone:<peer id>` are from a build of a few
+  hours and are only read when the one item lacks that phone.
+- **Cable**: `crates/conduit-ffi/src/phones.rs` gives the Mac the core's `usb_gate` (`forPairedPhone`,
+  `watchUsbCable`, `setUsbPhonePolicy`). `PhoneRoster.addressable` decides which serial adb may use: never a phone
+  that is or could be another one. A stranger's refused key no longer replaces the pairing.
+- **Pairing**: plugging in a new phone adds it and leaves the phone in use alone. QR and code pairing add it and
+  switch to it. A phone with the same USB serial is the same phone; with only the same name, the user is asked.
+- **Switching** (`PairingController.switchPhone`, `AppDelegate.leavePhone`): asks if windows, PC Mode, a recording or a
+  transfer would end, closes them the normal way so the phone gets its settings back, ejects the Finder volume, closes
+  the bridge without disarming 5555, then loads the other key and builds a new client. If anything will not end, the
+  Mac stays on the old phone.
+- **Unpair** removes one phone. When it was the phone in use, the one used last takes over.
+- **Wrong phone at the address**: on a phone's hotspot, or behind a router one of them feeds, that phone answers for
+  the one in use and refuses the key. The core leaves such an address alone for 30 s, doubling to 15 min, also when
+  the phone has locked the computer out and only hangs up (`lan_sessions`).
+- Not built: switching by itself, renaming, a switcher in the menu or the pill.
+
+### 10.7m Other phones than the vivo (2026-12-25)
+
+- **Broken video chip** (Galaxy J6, ArrowOS 11: the codec service may not open `/dev/m2m1shot_scaler1`, so both
+  hardware encoders fail on the first frame). Found by the failure, never by the model: the second
+  `Capture/encoding error` within 15 s of the start ends that try, the phone is asked for its encoders and the next try
+  uses Android's own H.264 encoder: at most 1024 pixels and 60 fps for the phone's screen and the camera, 1280 and 30
+  for PC Mode and app windows (measured while swiping: 1024 at 60 gives mostly 28-30 fps, 1280 at 30 gives 16-20).
+  Remembered per phone for 30 days, and forgotten only when that encoder is missing or fails itself. Mac:
+  `Helpers/SoftwareEncoder.swift`, `ScrcpySessionManager`. Linux: `conduit-mirror/src/encoder.rs`,
+  `EndReason::EncoderFailed`, `embed/session.rs`.
+- **The camera on that J6 doesn't work with Conduit** (2026-12-26): its driver fails on a stream meant for a video encoder
+  (`RECORDING_STREAM_BUF ... abnormal value [size=0]`) and never hands out a picture, and scrcpy's camera needs Android 12.
+  Tried without success: Android's own encoder, and a preview stream beside the recorded one. Not tried: drawing the
+  preview into the encoder with OpenGL. The page stays on "Starting" until it is cancelled; a time limit was written but not
+  kept, as it would run on every phone and no healthy one was there to prove it on.
+- **PC Mode before Android 13** (J6, Android 11, live on Linux): the companion may not open other apps on scrcpy's display
+  ("Permission Denial"). Then the computer starts them itself with `--windowingMode 5` and sets their place with
+  `task resize`. An app that is already open on the phone comes over full screen and can't become a window: it is left as
+  it is, and a note says so. ArrowOS' Clock leaves the window when its size changes: it asks for a permission again, and
+  Android 11 shows that question on the phone's own screen only.
+- **No Opus encoder** (J6: only AAC and FLAC): scrcpy's server ends with "Failed to initialize audio/opus", which ended every
+  mirror over Wi-Fi. Both apps notice it and go on with uncompressed sound (AAC in the Mac's recordings).
+- **Developer options by themselves**: PC Mode also sets `force_resizable_activities` for its duration and puts it back
+  with the other two. Phones older than Android 12 do not know `set-ignore-orientation-request`; that is no error.
+- **Android 11**: `Ranking.isConversation` (Android 12) crashed the companion on every start. Lint `NewApi` is fatal in
+  release builds since then, and a call a phone does not have fails that one request instead of the app.
+- **PC Mode on Android 11** (tried on the J6): the three developer settings count at once, without a restart. Free
+  windows, tiling and the taskbar work, and all three are back to their old values afterwards. Its window list says
+  `Stack id=` where newer ones say `RootTask id=`; the real output is a fixture both apps test with
+  (`Fixtures/Android11/pcmode-tasks.txt`). Until the first click on the desktop, keys go to the phone's own screen.
+- **Picture and sound starting together** (any phone over Wi-Fi; `scripts/scrcpy-session-server.patch`) had two faults.
+  scrcpy copies its server to one fixed file and the server deletes it once it runs: now each session has its own. And
+  scrcpy seeds its session number with the clock alone, in microseconds: the two start 1 to 70 microseconds apart, drew
+  the same number in 3 of 7 starts, and then each took the other's connection ("Server connection failed", "stream
+  disabled due to connection error"). It comes from `getentropy` now; 14 of 14 pairs and 6 of 6 starts from the app since.
+  The Linux engine draws its number at random already. A session closed before its server ran leaves its file: the Mac app sweeps
+  files that arrived more than five minutes ago (`LeftoverServerFiles`), the Linux engine removes its own.
+- **Closing the mirror while its sound starts** crashed the Mac app on any phone over Wi-Fi: `stop()` told of a change
+  each time, and the sound asked for a stop on each change. A start is now called off once (`callOff`).
+- **"Set up everything" was dead below Android 14**: `appops get ... TURN_SCREEN_ON` ends with an error there (on stderr),
+  one failed check emptied the whole list, and Settings said "Phone offline" beside a connected phone. Now each check
+  counts for itself, and only what that Android version knows is asked for (`PhoneSetup.needed(sdk:)`): notifications
+  need 33, nearby devices 31, all files 30. The automatic set-up after a USB pairing uses the same code.
+- **The phone behind the router** (2026-12-25): with "find the phone behind a router" on, the hops behind the Mac's
+  router were offered the key of whatever phone was in use. When that way out is another paired phone sharing its
+  internet, it counts a wrong key each time the phone in use drops, and locks the Mac out after five. With several
+  phones only the one known to be there is now looked for there (`LanEndpointHelpers.hopsForPhone`,
+  `conduit.lan.phoneBehindRouter`). A phone never reached there before is still found over USB, Bonjour and Bluetooth.
+- **Xiaomi, Redmi, POCO: autostart** (POCO M3, MIUI 14): without MIUI's "Autostart" the phone app stays closed after an
+  update (`AutoStartManagerService: Reject service`, `MY_PACKAGE_REPLACED` not delivered), and the same goes for a
+  restart, until someone opens it. The set-up list has "Start by itself" on those phones: app-op 10008, readable and
+  settable over adb, read back as allowed on the POCO.
+- **Linux: its own scrcpy-server** (`conduit-mirror/src/install.rs`, `linux/scripts/fetch-scrcpy-server.sh`): the mirror
+  and PC Mode no longer need scrcpy installed. An installed one the engine knows (4.0 to 5.2) still comes first; 5.2 was
+  checked against its source, not with a phone. App Windows and the camera need the program itself. The COPR named in the README
+  before (`zeno/scrcpy`) does not exist.
+- **Remote PC on the Mac** (`RemotePcController`, `RemotePcInput`, `RemotePcScreen`, `RemotePcPanel`; rules in
+  `Helpers/RemotePc.swift`): the phone's "Control PC" page now works with a Mac. The wire is unchanged. The Mac reads the
+  phone's Ctrl as Command, Alt as Option and Super as Control, so older phone apps' shortcuts work too; the new caps bit
+  `MAC_KEYS` (128) only makes a newer phone app label its keys for a Mac. Off by default and allowed per phone (peer id).
+  Input never visits the main thread and is never logged. Buttons and keys the phone holds are released on Stop, on
+  close, when the session ends or is replaced, when a message was dropped, and when Conduit quits. Shortcuts name places on a US
+  keyboard: on another layout a letter can differ; typed text does not.
+- **Another paired phone's hotspot**: with the phone in use away, the Mac tried the gateway with its key. The phone
+  that is the gateway counts each wrong key and doubles its lockout up to 15 minutes, so after switching back it refused
+  the right key too. The gateway is no longer tried where another paired phone was seen last, unless this phone
+  advertises itself there or was there itself (`buildCandidates(otherPhoneHosts:)`; Linux `other_phones`, which knew
+  only phones that advertise themselves). Tried on the Mac with an away phone in use, after a switch and at app start:
+  nothing is sent to the hotspot, and switching back connects at once. Linux: unit tests only. Known limit: the rule
+  goes by the address the other phone had last. Hotspots get a new one now and then; until that phone has connected
+  once under it, one wrong key per try can still reach it (`leave_alone` spaces them out).
+- **The phone set-up list** in Settings showed the previous phone's answers after a switch; it now clears and checks again
+  whenever the phone changes.
+- **Sound on Android 11** works, but starts only while the phone is unlocked (scrcpy has to open a shell window for a
+  moment). The Mac says so after three tries; that message has only been seen in tests.
+
+### 10.7n One flow, two looks (2026-12-25)
+
+The user's Mac app is the model for both apps: layout, order, text and the Pixel look. The only choice on top is
+**Pixel** (default) or **Liquid Glass**, with a slider from Clear to Tinted (Settings > Wallpaper & Style).
+
+- **Mac**: `Helpers/Look.swift` (rules and limits), `UI/PixelTheme/LookStore.swift`, `PixelSurface.swift` (every card,
+  button and pill), `PanelSurface.swift` (toasts and small panels). macOS 26 and later use Apple's glass, older ones a
+  blur (never run on one). Reduce Transparency always shows Pixel. Solid on purpose: PC Mode, video and QR windows,
+  sheets, popovers, small chips. How clear it may get depends on what the system lets through; measured on macOS 27
+  over pure white and pure black, dark and light (`GlassBackdrop`), so text keeps 4.5:1.
+- **Keychain question**: every newly built app without an Apple team makes macOS ask for the password once. Until it is
+  answered Conduit cannot read its pairing; it says so now instead of "No phone paired"
+  (`PairingController.isWaitingForKeychain`).
+- **Linux**: pages rebuilt after the Mac's from `design/widgets/pixel.rs`; `design/glass.rs` holds the look and the
+  slider, the `PIXEL` part of `design/css.rs` the Mac's sizes, `ui/home/layout.rs` the Mac's Home layouts with the same
+  test cases. New: Activity page, Settings in its own window. Old controls moved into the row and card menus.
+- **Now Playing colours on Linux**: `ui/now_playing/store.rs` decodes the picture once; while the theme follows Now
+  Playing, `design/picture.rs` lays its colours behind every window and `theme/seed.rs` gives the theme its colour,
+  both at the same moment. An app that hands Android no picture (YouTube with a video in front) has none to follow.
+- The second Linux look (`design::mac`, `ui/mac`, `CONDUIT_UI=mac`) is switched off and not developed further.
+
+### 10.7o The same features on both (2026-12-25)
+
+What each app had alone is now in the other; `docs/linux/STATUS.md` lists the Linux side feature by feature, with what
+was never tried on a real phone. When it was written nothing in this part had run against a phone; what has since is in
+15.3 (Linux).
+
+New on the Mac:
+
+- **Search (⌘K)**: `Helpers/CommandSearch.swift` (what there is, what fits now, ranking), `CommandCenter.swift`,
+  `UI/CommandBarView.swift`. Every app shortcut must be reachable there (test `everyAppActionIsReachable`), and every
+  part of Settings is a `SettingsPart`.
+- **Recent Clips**: `Helpers/ClipHistory.swift`, `RecentClips.swift`, `UI/RecentClipsSheet.swift`. 20 clips, 16 MB, one
+  hour, memory only; gone when the Mac locks, the phone changes or Conduit quits. Concealed pasteboard items are never
+  kept; codes and what looks like a password are shown hidden.
+- **Game Mode and controllers**: `Scrcpy/ScrcpyInput.swift` (rules), `GameModeController.swift`, `UI/GameModeViews.swift`.
+  scrcpy decides about devices when it starts, so the switch reopens the Mirror in place
+  (`ScrcpySessionManager.restart`). Left ⌘ frees the pointer. A phone that refuses such devices gets the window again
+  without them. Only the front window passes on controller buttons (`SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=0`).
+- **Stream numbers** (off by default): `StreamMeterController.swift`, `Helpers/{StreamMeter,LineTerminal}.swift`. Frames
+  as scrcpy counts them (it gets a pseudo-terminal, or its output comes in blocks), bits from macOS `nettop`.
+
+- **Apps**: details with version, size and permissions, Force Stop, Clear Cache, pins, sorting, an app in landscape or in
+  PC Mode (`UI/AppsView.swift`, `UI/AppDetailsSheet.swift`). Clearing only the cache needs Android 14: older phones
+  ignore the option and would wipe the app's data, so both apps read `ro.build.version.sdk` from that phone first.
+- **Alerts**: search, filters, muting an app, clearing one app's, earlier alerts of this session (`UI/AlertsTools.swift`, memory only).
+- **Files**: several at once, tiles, small pictures, whole folders both ways, dragging out to Finder, Quick Look
+  (`Files/`, `UI/Files/`, `Helpers/PhoneFileCopier.swift`). A download cancelled at its first step leaves no file
+  (`conduit-vfs/src/transfer.rs`).
+- **Several phones**: rename, pair again, switch from Home, the menu bar or ⌘P, and an offer of another phone 8 s after
+  the one in use is gone; "Switch Automatically" is off by default (`Helpers/PhoneSwitching.swift`,
+  `PhoneSwitchController.swift`). `PhoneLinks` tells which paired phone a Bonjour tag belongs to; it holds derived tags
+  only and never reads the Keychain itself.
+- **Settings**: a search field, interface font, "This Mac" (what is installed and what is missing), own paths for adb and
+  scrcpy (`Helpers/{SettingsSearch,ToolPath,MacHealth}.swift`), call alerts.
+- **Recording the Mirror** and "Start When I Open Mirror" (`ScreenRecordingController.swift`,
+  `Helpers/ScreenRecording.swift`): scrcpy writes the file, so a running Mirror opens again when a recording begins and
+  ends. Not with Flex Display, whose apps end with it. Camera quality: `Scrcpy/CameraQuality.swift`.
+- **PC Mode** (`PcModeExtras.swift` owns what has no button on the taskbar): window switcher with pictures
+  (`PcModeSwitcherController`, `PcModeWindowPictures`; the pictures need Screen Recording, without it there are icons),
+  calendar, list of shortcuts, volume and brightness bars (`PcModeLevelController`), swipes on the taskbar
+  (`Helpers/TrackpadSwipe`). Wallpapers, app groups and recent apps: `Helpers/PcModeDesktop.swift`. The phone app draws the
+  wallpaper and remembers one look for one display id, so a look for a display that does not exist brings its first
+  picture back. The groups go by words in the app's name, the same list as in the Linux app (`desktop_model.rs`): change
+  both. No icons on the desktop and no Game Mode there, see the plan's table for why.
+- **Calls**: a panel with Answer and Decline while the phone rings, also with the window closed. It stays until the ringing
+  ends or the user closes it (`CallToastController.swift`), and never says who calls: the phone does not share that.
+- **PC Mode's Quick Settings**: sliders for media volume and brightness (`PcModeLevelController.swift`, shared with the
+  level bars). Wi-Fi and Airplane mode are refused while the Mac is on the phone's hotspot.
+- **Files**: the media tabs load on while scrolling, and the phone comes back in Finder after a dropped connection
+  (`MountManager.swift`).
+- **Choices that stay**: size, rate and the other mirror and camera options (`Scrcpy/SavedChoices.swift`). The camera's
+  light is not one of them: it would come on by itself at the next start.
+- **Wireless scrcpy** says what it is doing and what is missing (`Helpers/WirelessScrcpyStatus.swift`).
+- **A question outlives the phone it was asked about.** Every open or save panel and every alert about a phone compares the
+  phone in use before and after (`FileBrowserStore.phoneGeneration`, `pairedPeerId`). Modal alerts open with
+  `RunLoop.main.perform`, not from a Task: `runModal` there stops all other main-actor work until it closes.
+- `PixelPalette.accent` is for icons, dots and lines on a plain surface: the light theme's `primaryContainer` is a pale fill.
+
+New on Linux, all after the Mac's code: finding, pairing and arming by itself (`auto_pair.rs`, `by_bluetooth.rs`,
+`behind_router.rs`, `scrcpy_ui/wireless.rs`); the phone's sound without a mirror (`features/phone_sound`); transfers
+(`features/transfers`, `ui/transfers`); the panel lit again and the double-tap (`mirror/{panel,double_tap}.rs`); one-click
+phone setup (`conduit-scrcpy::shell::phone_setup`), which also runs once after a pairing over the cable, without silent
+capture and remote input; tray, alert buttons, theme files and the Mac's defaults; the screen for Control PC on GNOME,
+KDE and X11 (`features/remote_pc/view.rs`, `video/desktop_feed.rs`, `conduit-platform::remote_input::screencast`).
+Its pointer and keyboard go through the desktop's own remote control on GNOME and KDE (`features/remote_pc/control.rs`,
+`conduit-platform::remote_input::{portal,remote_desktop}`), only where Wayland virtual input, `/dev/uinput` and ydotool are
+all missing. One question covers pointer, keyboard and screen; the token is forgotten when the switch goes off. Whatever
+the phone holds down is let go when control ends.
+The search lists every command, every part of Settings and the other phones (`ui/commands/search.rs`, test
+`every_app_action_is_reachable`); every shortcut can be changed, also Search Everything and Game Mode, and the fixed keys,
+tooltips and lists follow. Focus Search and Refresh act on the page in front (`ui/page_keys.rs`): a page registers what
+they do and has no key of its own. A new screenshot is a card in the window while that is in front, else a notification;
+Save goes to the Desktop. One-time codes are drawn as they came, as on the Mac, and masked under Privacy Blur.
+"Hide Sensitive Apps" also holds for what is listed already: whatever came in while it was off is covered at once, and the
+phone's list, read again, opens what need not be hidden (`features/notifications/shelf.rs`). Only the phone knows which
+apps are meant, so earlier alerts that were never checked are forgotten.
+A camera recording has the phone's microphone where adb reaches the phone (`mirror/{shaped_camera,env}.rs`,
+`wireless_video/recorder.rs`): picture and sound come from two clocks, and the sound is moved to fit the picture.
+Switching phones first asks what it would end (`ui/phones.rs::what_ends`); an automatic switch happens only when nothing
+runs. Messages go through `Toasts::tell`: in the window while that is in front, else a desktop notification.
+The Mirror, Camera and PC Mode cards are the Mac's as well (`mirror/page.rs`, `mirror/window_rows.rs`): largest size, Auto
+FPS, rotation lock, Flex Display, Always on Top, Borderless, camera shape, quality and a camera that turns with the phone.
+
+A desktop's yes for screen or control (the portal's restore token) is good for one use: asking uses it up, and the answer
+brings the next. So a session that is stopped while it asks still waits up to 2 s for that answer
+(`control.rs::answered`, `view.rs::until_restored`).
+
+On both: PC Mode's journal also holds that adaptive brightness was on, noted before the first brightness set by hand,
+so it comes back after a crash or a pulled cable too (`FreeformSettingsGuard`, `guard.rs`). A notification of an app that
+is newer than PC Mode's app list asks the phone before it says that the app has no window.
+On Linux a hidden window is looked at again every 2 minutes (`mirror/controller.rs::unseen`): what is recorded, or about to
+be, goes on, and what only waited for the window ends.
+The Fedora and Arch packages build their tests apart from the app, without link-time optimisation: with it, the test
+program needs more memory than GitHub's machines have (16 GB).
+
+**Desktop icons in the Mac's PC Mode** (2026-12-26). The phone app keeps and draws them on its desktop activity, so the
+phone's windows lie above them (`DesktopIcons.kt` pure, `DesktopIconStore.kt`, `DesktopIconLayer.kt`). The Mac talks to
+it with one ordered broadcast, `…action.DESKTOP_ICONS` (`android.permission.DUMP`, so only adb can send it), with the
+extras `do` (show, hide, replace, add, remove, windows), `display`, `packages`, `windows`; the answer comes back in what
+`am broadcast` prints (`icons:…`). No answer means an older phone app, and the switch is greyed out. An empty extra is
+lost in the phone's shell, so an empty list is sent as `none`. Linux never asks and draws its own.
+
+**What only Conduit's own scrcpy can do on the Mac** is looked up in the binary, by a text of the patch
+(`ScrcpySessionManager.locateScrcpy`): screen power, double click, a server file per session, picture delay, Game Mode
+while it runs, the true mouse. `release.yml` checks that all of them are there. With another scrcpy those switches are hidden or say why.
+- *Picture delay* (`scripts/scrcpy-picture-delay.patch`, only with `CONDUIT_PICTURE_DELAY` set): one line a second with
+  how much later than the best ones pictures came, measured like `LinkMonitor` on Linux. `LinkAdapt` and `LinkFollower`
+  (`Scrcpy/LinkQuality.swift`) are the port of `embed/adapt.rs` and `lighter`; keep the numbers equal. Off by default:
+  every step opens the window again.
+- *Game Mode while it runs* (`scripts/scrcpy-game-mode.patch`): SIGINFO on, SIGWINCH off, both ignored by a client
+  without it. Only where the window's keyboard is a UHID device already: a phone that refuses such devices ends scrcpy,
+  and PC Mode's apps with it. In PC Mode and Flex Display from Android 15 on, as before the mouse would move on the
+  phone's own screen.
+- *True Mouse / Mouse Instead of Touch* (`scripts/scrcpy-true-mouse.patch`, `TrueMouseController`, `TrueMouseHelper`,
+  `Helpers/{TrueMouse,PipedProcess}`): the Linux app's helper on the phone, the same jar. The client writes its 24-byte
+  records to a named pipe that is the input of our `adb shell`. The pipe gets the name in `CONDUIT_TRUE_MOUSE` only when
+  the helper has said `ready`, so the client needs no other signal. A press and its release always go the same way, and
+  whatever goes wrong leaves the mouse with scrcpy. Off by default, and unlike on Linux it can be switched while a
+  window is open.
+  Tried in PC Mode on the V2437 (2026-12-26): selecting text, and letting go beside the picture. Not yet, each fixed after a review: Shift+right-click with
+  Shift let go first; a click on the black bars in full screen; Flex Display with a rotation lock (stays touch); the switch off and on after
+  the helper was lost; no message about the mouse when only the cable was pulled.
+
+**The released Mac app has that scrcpy inside.** `scripts/build-scrcpy.sh --standalone` links SDL, FFmpeg (LGPL), dav1d
+and libusb statically with scrcpy's own dependency scripts (sources pinned by SHA-256) and fails if the result needs a
+library outside macOS. `release.yml` builds it on an Apple silicon and on an Intel runner and joins the two. Local builds
+(`run-macos.sh`) still link Homebrew's libraries.
+
+**PC Mode's shortcuts on Linux** go through `pcmode/keys.rs::meaning`: first the user's own from Settings, then the fixed
+table. The window has to do that itself, as it holds off the desktop's shortcuts, and with them the portal's.
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).
@@ -999,7 +1635,7 @@ exercised on the V2437 or in a running Mac app; see the log's Wave 2 summary for
 
 - Hybrid Split-Plane Mode
 - Phone Shell
-- Mirror / PC Mode Screen Recording (Camera Recording exists; screen recording does not)
+- PC Mode screen recording (the camera and the Mirror can be recorded, see 10.7o)
 
 ---
 
@@ -1042,6 +1678,12 @@ phone keeps one control session).
 ---
 
 ## 12. Exact next steps, in order
+
+**Current track (2026-12-24):** `docs/design/2026-12-23-screen-power-and-hardening-plan.md`. Phases 0-2 are done (10.7j, 10.7k);
+next is Phase 3, link drops and Mirror recovery, which the user put before the notification bugs of step 1.
+
+0a. **Zero-touch connection (10.7b):** verified live (commit `5745afe`). What stays manual is OS consent only:
+   "Allow USB debugging" on the phone and macOS Local Network approval (once per signing identity).
 
 0. **After the audit sweep (10.7a):** install the new optimized APK on the V2437, run the Release probes
    (`perf-baseline.sh mini`, `rtt_probe` replug/failover) and the on-device checks listed in
@@ -1097,8 +1739,8 @@ subcommands or aborted pre-checks).
 
 ## 15. Linux port
 
-Added 2026-12-19, branch `linux/arch-port` (uncommitted at the time of writing). Sections 1-14 describe the macOS
-app and are unchanged; this section summarises the Linux host. Details live in `docs/linux/`:
+Added 2026-12-19, in one project with the Mac app since 2026-12-25. Sections 1-14 describe the macOS app; this
+section summarises the Linux host. Details live in `docs/linux/`:
 [`PLAN.md`](linux/PLAN.md) (architecture, phases, dependencies), [`DESIGN.md`](linux/DESIGN.md) (design system),
 [`TESTING.md`](linux/TESTING.md) (gates, live checks `L-1`..`L-12`, VM steps, perf probe notes) and
 [`STATUS.md`](linux/STATUS.md) (feature parity matrix: implemented / live-verified / gap). User-facing install and
@@ -1114,19 +1756,19 @@ same 2 s cache as WebDAV and the Swift bindings do not change.
 
 | Crate / path | Role (macOS counterpart) |
 |---|---|
-| `linux/crates/conduit-adb` | adb discovery (`$CONDUIT_ADB`, PATH, SDK dirs), safe serial selection, argv runner with timeouts and guards (no serial-less device command, nothing naming 5555, `tcpip` only in 49152-65535) (`AdbTarget`, `AdbRunner`, `AdbDeviceList`) |
+| `linux/crates/conduit-adb` | adb discovery (`$CONDUIT_ADB`, PATH, SDK dirs), safe serial selection, argv runner with timeouts and guards (no serial-less device command, `tcpip` only for the shared port 5555, nothing else names that port) (`AdbTarget`, `AdbRunner`, `AdbDeviceList`) |
 | `linux/crates/conduit-scrcpy` | scrcpy presets and argv, session manager (SIGINT -> TERM -> KILL), vetted `PhoneShellCommand` builders, PC Mode (guard journal, planner, task parser, tile engine), quick actions, Wireless scrcpy helpers, camera / v4l2loopback (`Scrcpy/*`, `ScrcpySessionManager`, `FreeformSettingsGuard`, ...) |
 | `linux/crates/conduit-platform` | XDG paths, JSON settings (0600), secrets (Secret Service over D-Bus or a 0600 file; same `CNDT` payload), freedesktop notifications, clipboard (wl-clipboard / xclip), mDNS discovery (`mdns-sd`), capability probe |
 | `linux/crates/conduit-fuse` | phone storage as a FUSE mount (`fuser`, `fusermount3`) at `$XDG_RUNTIME_DIR/conduit/<device>`; writes staged and uploaded on close (`MountManager` + WebDAV) |
-| `linux/crates/conduit-e2e` | phone-free end-to-end tests: an in-process mock companion speaking the real v3 protocol (being added at the time of writing) |
+| `linux/crates/conduit-e2e` | phone-free end-to-end tests: an in-process mock companion speaking the real v3 protocol |
 | `linux/conduit-gtk` | the `conduit` binary, GTK4 + libadwaita (feature level `v1_5`, Ubuntu 24.04): `app`, `client` (tokio runtime hub, listener events into the GLib loop), `session`, `state`, `toasts`, `tray` (`ksni` StatusNotifierItem), `features/` (notifications, clipboard, handoff, mount, app windows), `scrcpy_ui/` (Mirror, Camera, Wireless scrcpy, PC Mode + taskbar), `wireless_video/` (H.264 fallback, cargo feature `wireless-video`, GStreamer), `shortcuts/` (GlobalShortcuts portal), `theme/`, `design/`, `ui/` |
 | `linux/packaging` | `io.conduit.Conduit.desktop`, autostart entry, AppStream metadata, hicolor icons (`icons/generate-icons.sh`), `arch/PKGBUILD` (`conduit-git`), `fedora/conduit.spec`, `debian/` |
 | `linux/scripts` | `run-linux.sh`, `test-linux.sh`, `design-shots.sh`, `probes/phone-serial.sh`, `probes/perf-linux.sh` |
 
 Linux-specific decisions: live alerts use the notification server (Wayland gives clients no free positioning)
 with an in-app toast fallback; background mode (`--hidden`) exists only when a tray host is running, otherwise the
-window quits on close; the phone camera can feed v4l2loopback (`--v4l2-sink`); distro scrcpy is used, without the
-runtime-rotation patch. The safe phone selector returns `None` rather than an empty argument list, so the macOS
+window quits on close; the phone camera can feed v4l2loopback (`--v4l2-sink`); the app shows the phone itself (`conduit-mirror`, `embed/`),
+and the windows it leaves to scrcpy use the distribution's, without Conduit's patches. The safe phone selector returns `None` rather than an empty argument list, so the macOS
 `AdbTarget.selector == []` gap (rule 2) cannot occur on Linux.
 
 ### 15.2 Commands (each verified to exist on 2026-12-19)
@@ -1145,39 +1787,30 @@ bash linux/packaging/icons/generate-icons.sh [--check]
 ```
 
 CI: `.github/workflows/linux.yml` (Ubuntu 24.04 and an Arch container; `test-linux.sh --locked`, plus
-`makepkg --printsrcinfo` on Arch). Tests only; no Linux release artifacts.
+`makepkg --printsrcinfo` on Arch), tests only. `release.yml` builds and tries the packages.
 
-### 15.3 Status by phase (PLAN.md section 3)
+### 15.3 Status and known gaps
 
-| Phase | Status on 2026-12-19 |
-|---|---|
-| L0 Scaffold | Done: workspace, crates, plan, gitignore |
-| L1 Connect | Implemented: adb crate, secrets, settings, GTK shell, client hub, Home, QR and code pairing, Settings, tray. Not yet live-verified on the V2437 (TESTING.md L-1, L-2) |
-| L2 Everyday | Implemented: Alerts with reply / actions / Copy code, clipboard Auto-Sync, screenshot and share handoff, Files + FUSE mount, Apps catalog + Open on phone. Not yet live-verified (L-3..L-6). Missing: WebDAV fallback without FUSE, App Info / Uninstall / Install APK, call-awareness UI |
-| L3 scrcpy | Implemented: Mirror, App Windows, Camera + webcam sink + recording, Wireless scrcpy over the ADB bridge, PC Mode with guard journal, tiling and taskbar window. Not yet live-verified (L-7..L-11) |
-| L4 Polish | Partial: GlobalShortcuts portal client, theme (Monet presets, terminal themes, phone palette follow and push), H.264 fallback behind a cargo feature, XDG autostart. Mirror / PC Mode shortcut actions not wired to features; no Release perf baseline recorded |
-| L5 Distros | Drafts: Fedora spec and Debian packaging exist; CI runs Ubuntu 24.04 and Arch tests. No COPR/PPA, Flatpak not started |
+Everything the Mac app has is built on Linux too, except what `docs/linux/STATUS.md` lists as a gap; that file has
+one row per feature and is the one to keep current. What matters most (2026-12-26):
 
-Unit tests on 2026-12-19 (phone-free): `conduit-adb` 29, `conduit-fuse` 25, `conduit-platform` 44,
-`conduit-scrcpy` 58 passing; `phone-serial.sh --self-test` 21/21; `test-linux.sh --lint-only` passes. The
-`conduit-gtk` crate did not compile at that moment because other workflows were mid-edit; re-run before quoting
-its count.
+- **One real phone so far on Linux** (Galaxy J6, Android 11, with Fedora 44 and KDE in a virtual machine, 2026-12-26).
+  Works: pairing, Wi-Fi and USB with the change between them, the files folder both ways, the clipboard, alerts with
+  Dismiss, a link to the phone, Screenshot Handoff, the phone's sound alone, app details and Force Stop, a phone app
+  update over Wi-Fi that reconnects by itself, the mirror with its buttons, screenshot, recording, rotation and the dark phone screen,
+  PC Mode with windows and tiling. Not tried with a phone: App Windows (Fedora has no scrcpy), the camera of a phone
+  where it works, the webcam, calls, Bluetooth, GNOME, real graphics hardware. Checks to run: TESTING.md section 3.
+- **Without FUSE there is no phone in the file manager:** the app says how to install `fuse3`. A WebDAV fallback was
+  planned and never built.
+- **Packages:** Arch, Fedora, Debian/Ubuntu and an AppImage are built by `release.yml`, installed and started there
+  (x86-64). They are not signed and in no repository. Flatpak is likely unsuitable (adb needs `--device=all`).
+- **A window of the distribution's scrcpy** lacks what Conduit's own full view and the Mac's client can do
+  (double-tap, rotation of the camera, Game Mode).
 
-### 15.4 Known gaps (details and per-feature rows in `docs/linux/STATUS.md`)
+### 15.4 Measurements
 
-- **No live verification recorded yet.** No `L-` entries exist in `scripts/probes/results/V2437-OriginOS6.md`;
-  run TESTING.md section 3 and record outcomes there.
-- **WebDAV fallback without FUSE is documented but not implemented**: `linux/README.md` and TESTING.md 5.7
-  promise a loopback `webdav://` address; the app only reports "install fuse3".
-- **Startup perf probe**: the app does not print the `conduit-trace: first-window` line for
-  `CONDUIT_TRACE_STARTUP=1`, so `perf-linux.sh startup` reports `n/a`. No `docs/perf/linux-*.md` exists yet.
-- Not ported: App Info / Uninstall / Install APK, camera Auto orientation, call-awareness UI (state is kept but not
-  shown), dynamic theme from wallpaper or Now Playing, a recording entry in the tray menu.
-- Mirror rotation: TESTING.md 7.4 expects a restart upright with distro scrcpy; no restart-on-rotation code was
-  found, so treat it as unverified.
-- Global shortcuts: the portal client and editor exist, but no feature registers Mirror Mode / PC Mode action
-  handlers yet.
-- Fedora / Debian packages are unbuilt drafts; Flatpak is likely unsuitable (adb needs `--device=all`).
+`docs/perf/linux-2026-12-26.md`: starts in about 0.1 s and idles below 1 % of a core, in a virtual machine.
+`docs/perf/linux-baseline-2026-12-19.md` has a real graphics chip, but is from before the pages were rewritten.
 
 ### 15.5 Android companion with a Linux desktop (2026-12-20)
 

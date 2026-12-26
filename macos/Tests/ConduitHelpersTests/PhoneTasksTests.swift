@@ -4,9 +4,9 @@ import Testing
 
 /// Real Android 16 / OriginOS 6 output captured on the V2437 (scripts/probes/results).
 enum Fixture {
-    static func text(_ name: String) throws -> String {
+    static func text(_ name: String, from phone: String = "V2437-OriginOS6") throws -> String {
         let base = try #require(Bundle.module.resourceURL)
-        let url = base.appendingPathComponent("Fixtures/V2437-OriginOS6/\(name)")
+        let url = base.appendingPathComponent("Fixtures/\(phone)/\(name)")
         return try String(contentsOf: url, encoding: .utf8)
     }
 }
@@ -69,6 +69,51 @@ enum Fixture {
         #expect(PcModeTasks.windows(in: tasks, display: 0).map(\.package) == ["com.example.chat"])
     }
 
+    @Test func windowsOpenInACascadeOnTheDesktop() throws {
+        func task(_ component: String, _ mode: TaskWindowingMode?) throws -> PhoneTask {
+            PhoneTask(taskId: 1, rootTaskId: 1, displayId: 8, component: component,
+                      bounds: try #require(PixelRect(left: 0, top: 0, right: 1280, bottom: 768)),
+                      isVisible: true, zOrder: 0, windowingMode: mode)
+        }
+        let desktop = try task(PcModeTasks.desktopComponent, .fullscreen)
+        #expect(PcModeTasks.cascade(in: [desktop], display: 8, index: 0) == PixelRect(left: 154, top: 46, right: 794, bottom: 599))
+        #expect(PcModeTasks.cascade(in: [desktop], display: 8, index: 6) == PcModeTasks.cascade(in: [desktop], display: 8, index: 0))
+        for index in 0..<6 {
+            let place = try #require(PcModeTasks.cascade(in: [desktop], display: 8, index: index))
+            #expect(place.right <= 1280 && place.bottom <= 768)
+        }
+        #expect(PcModeTasks.cascade(in: [desktop], display: 9, index: 0) == nil)
+    }
+
+    /// Linux: `an_old_phone_shows_what_became_of_the_apps`.
+    @Test func anOldPhoneShowsWhatBecameOfTheApps() throws {
+        func task(_ package: String, _ display: Int, _ mode: TaskWindowingMode?) throws -> PhoneTask {
+            PhoneTask(taskId: 1, rootTaskId: 1, displayId: display, component: "\(package)/\(package).Main",
+                      bounds: try #require(PixelRect(left: 0, top: 0, right: 1280, bottom: 768)),
+                      isVisible: true, zOrder: 0, windowingMode: mode, rootActivityType: .standard)
+        }
+        var phone = OldPhoneWindows()
+        #expect(phone.polled([try task("a.music", 0, .fullscreen)], display: 8) == [])
+        // It was open on the phone: that says nothing about windows, and is told once.
+        phone.opening("a.music")
+        #expect(phone.polled([try task("a.music", 8, .fullscreen)], display: 8) == [.cameFullScreen])
+        #expect(phone.polled([try task("a.music", 8, .fullscreen)], display: 8) == [])
+        phone.opening("a.clock")
+        #expect(phone.polled([try task("a.clock", 8, .freeform), try task("a.music", 8, .fullscreen)], display: 8) == [.windows])
+        // Closed and opened again it is a window; brought over once more it is told once more.
+        phone.opening("a.music")
+        #expect(phone.polled([try task("a.music", 8, .freeform), try task("a.clock", 0, .fullscreen)], display: 8) == [])
+        phone.opening("a.clock")
+        #expect(phone.polled([try task("a.clock", 8, .fullscreen)], display: 8) == [.cameFullScreen])
+
+        phone = OldPhoneWindows()
+        phone.opening("a.clock")
+        #expect(phone.polled([try task("a.clock", 8, nil)], display: 8) == [])
+        #expect(phone.polled([try task("a.clock", 8, .fullscreen)], display: 8) == [.fullScreenOnly])
+        #expect(phone.polled([try task("a.clock", 8, .fullscreen)], display: 8) == [])
+        #expect(phone.polled([try task("a.clock", 8, .freeform)], display: 8) == [.windows])
+    }
+
     @Test func launchTrampolineIsNeverAWindow() throws {
         // The trampoline task on top of display 91 for one poll, before it finishes. It has no
         // dumpsys detail, so only the component filter keeps it out.
@@ -91,6 +136,32 @@ enum Fixture {
         let tasks = PhoneTaskSnapshot.parse(try Fixture.text("stack-list-1.txt"))
         #expect(tasks.count == 5)
         #expect(tasks.allSatisfy { $0.windowingMode == nil })
+    }
+
+    /// The words of Android 11 (`ActivityManager.StackInfo.toString`).
+    @Test func android11SaysStack() throws {
+        let text = """
+        Stack id=44 bounds=[0,0][1280,720] displayId=5 userId=0
+          taskId=44: com.android.settings/com.android.settings.Settings bounds=[0,0][1280,720] userId=0 visible=true topActivity=ComponentInfo{com.android.settings/com.android.settings.Settings}
+        \(PhoneTaskSnapshot.marker)
+        """
+        let tasks = try PhoneTaskSnapshot.parseChecked(text)
+        #expect(tasks.map(\.taskId) == [44])
+        #expect(PcModeTasks.windows(in: tasks, display: 5).map(\.package) == ["com.android.settings"])
+        #expect(PhoneShellCommand.taskSnapshot[0].contains("^(RootTask|Stack) "))
+    }
+
+    /// PC Mode on a Galaxy J6 (ArrowOS 11) with two windows side by side. The Linux app reads the same file.
+    @Test func android11DesktopWithTwoWindows() throws {
+        let tasks = try PhoneTaskSnapshot.parseChecked(try Fixture.text("pcmode-tasks.txt", from: "Android11"))
+        let windows = PcModeTasks.windows(in: tasks, display: 6)
+        #expect(windows.map(\.taskId) == [252, 251])
+        #expect(windows.map(\.package) == ["com.android.deskclock", "com.android.settings"])
+        #expect(windows.map(\.bounds.width) == [1146, 765])
+        #expect(windows.allSatisfy { $0.windowingMode == .freeform && $0.rootActivityType == .standard })
+        // The empty halves of Android 11's split screen are no windows, and neither is the home screen.
+        #expect(PcModeTasks.windows(in: tasks, display: 0).allSatisfy { $0.package == "com.conduit.companion" })
+        #expect(tasks.first { $0.taskId == 249 }?.rootActivityType == .home)
     }
 
     @Test func malformedLinesAreSkipped() {
@@ -196,6 +267,16 @@ enum Fixture {
         #expect(ScrcpyLog.summary(of: text) == "INFO: Renderer: metal")
         #expect(ScrcpyLog.summary(of: text + "\nERROR: Device disconnected\nINFO: bye") == "ERROR: Device disconnected")
         #expect(ScrcpyLog.summary(of: "ERROR: Could not load icon\n") == nil)
+        // Its last line alone ("Demuxer error") helps nobody. The lines come in any order.
+        let locked = """
+        ERROR: Demuxer error
+        [server] ERROR: On Android 11, audio capture must be started in the foreground, make sure that the device is unlocked when starting scrcpy.
+        """
+        #expect(ScrcpyLog.summary(of: locked) == ScrcpyLog.lockedPhoneKeepsSound)
+        // A mirror goes on without the sound; when it ends later, that has its own reason.
+        #expect(ScrcpyLog.summary(of: locked + "\nERROR: Device disconnected") == "ERROR: Device disconnected")
+        let window = "[server] ERROR: On Android 11, audio capture must be started in the foreground, make sure…\nWARN: Device disconnected"
+        #expect(ScrcpyLog.summary(of: window) == "WARN: Device disconnected")
         // Unplugged (or the phone-side server killed): the "disconnected" icon fails to load too.
         let unplugged = text + """
 
@@ -205,5 +286,7 @@ enum Fixture {
         """
         #expect(ScrcpyLog.summary(of: unplugged) == "WARN: Device disconnected")
         #expect(!ScrcpyLog.isNoise("ERROR: Could not load the video codec"))
+        // Conduit's own doing: a controller works in the front window only.
+        #expect(ScrcpyLog.isNoise("WARN: Could not allow joystick background events"))
     }
 }

@@ -135,7 +135,7 @@ import Testing
         #expect(unplugged.contains("Reconnect"))
         let partial = SettingsRestoreOutcome.partial(displayStillOff: true, settingsLeft: 1).message ?? ""
         #expect(partial.contains("screen may still be off"))
-        #expect(partial.contains("1 window setting was not put back"))
+        #expect(partial.contains("1 setting was not put back"))
     }
 }
 
@@ -379,6 +379,7 @@ import Testing
         #expect(!TelemetryRouting.needsAppWideChange(.battery, batteryPresenceChanged: false))
         #expect(TelemetryRouting.needsAppWideChange(.battery, batteryPresenceChanged: true))
         #expect(!TelemetryRouting.needsAppWideChange(.media, batteryPresenceChanged: false))
+        #expect(!TelemetryRouting.needsAppWideChange(.player, batteryPresenceChanged: false))
         for kind in [TelemetryRouting.Kind.snapshot, .call, .ring, .theme, .offline] {
             #expect(TelemetryRouting.needsAppWideChange(kind, batteryPresenceChanged: false))
         }
@@ -444,14 +445,16 @@ import Testing
         #expect(nav.currentSection == .files)
     }
 
-    @Test func focusSearchIsKeptUntilAFieldTakesIt() {
+    @Test func focusSearchIsKeptUntilTheRightFieldTakesIt() {
         var nav = WorkspaceNavigation<Section>(initial: .apps)
-        let none = nav.takeFocusSearch()
-        #expect(!none)
-        nav.requestFocusSearch()
-        #expect(nav.pendingFocusSearch)
-        let taken = nav.takeFocusSearch()
-        let twice = nav.takeFocusSearch()
+        #expect(nav.pendingFocusSearch == nil)
+        nav.requestFocusSearch(in: .settings)
+        #expect(nav.pendingFocusSearch == .settings)
+        // Both windows may be open: the Workspace's field must not take Settings' request.
+        let wrong = nav.takeFocusSearch(in: .workspace)
+        let taken = nav.takeFocusSearch(in: .settings)
+        let twice = nav.takeFocusSearch(in: .settings)
+        #expect(!wrong)
         #expect(taken)
         #expect(!twice)
     }

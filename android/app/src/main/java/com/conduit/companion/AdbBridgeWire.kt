@@ -11,7 +11,8 @@ package com.conduit.companion
  *
  *   AdbBridgeStatus   enabled bool | armed_port u16 (0 = none)
  *
- * Invariants: an armed port is always in 49152..65535, and only ever stored while enabled.
+ * Invariants: an armed port is 5555 (shared with Shizuku) or in 49152..65535, and only ever
+ * stored while enabled.
  */
 
 /** The phone's `wireless_scrcpy_enabled` switch and the `adb tcpip` port it forwards to. */
@@ -39,12 +40,19 @@ object AdbBridgeWire {
     const val METHOD_DISARM = "adb.bridge.disarm"
     const val TOPIC_STATE = "adb.bridge.state"
 
-    /** Start of the IANA dynamic range: never 5555 or any well-known service port. */
+    /**
+     * adbd's conventional TCP port, shared with Shizuku's start script: adbd listens on one TCP
+     * port only, so the Mac arms this one and one cable plug-in after a reboot serves both.
+     */
+    const val SHARED_ADB_PORT = 5555
+
+    /** The dynamic range older builds armed in, still accepted. */
     const val ARMED_PORT_MIN = 49152
     const val ARMED_PORT_MAX = 65535
     const val STATUS_WIRE_LEN = 3
 
-    fun isValidArmedPort(port: Int): Boolean = port in ARMED_PORT_MIN..ARMED_PORT_MAX
+    /** 5555 or the dynamic range: never adb's server port 5037 or another service port. */
+    fun isValidArmedPort(port: Int): Boolean = port == SHARED_ADB_PORT || port in ARMED_PORT_MIN..ARMED_PORT_MAX
 
     fun encodeStatus(status: AdbBridgeStatus): ByteArray {
         val port = status.armedPort ?: 0

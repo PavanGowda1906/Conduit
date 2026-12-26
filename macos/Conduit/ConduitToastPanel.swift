@@ -3,15 +3,16 @@ import ConduitHelpers
 
 /// The shell every Conduit toast and preview panel shares (R-39): a non-activating, borderless
 /// floating panel with exactly one window-level `NSVisualEffectView` (rule 9), masked to a rounded
-/// rect, that pauses its auto-dismiss while hovered and hides itself on `dismiss()`.
+/// rect, that pauses its auto-dismiss while hovered and hides itself on `dismiss()`. In the Liquid
+/// Glass look the system's glass takes the blur's place (`PanelSurface`).
 ///
 /// `dismiss()` always orders the panel out first and only then tells the owner (`onDidDismiss`),
 /// so a toast whose owner has already moved on (an orphan) still closes (F-26). Subclasses build
-/// their content inside `background` and say when the timer must hold (`canAutoDismiss`).
+/// their content inside `content` and say when the timer must hold (`canAutoDismiss`).
 @MainActor
 class ConduitToastPanel: NSPanel {
-    /// The panel's single blur view; content goes inside it.
-    let background = PanelHoverView()
+    /// Lies on the panel's blur or glass; everything the panel shows goes inside it.
+    let content: PanelHoverView
     /// The panel hid itself (close button, auto-dismiss). The owner drops its reference here.
     var onDidDismiss: (() -> Void)?
     /// Seconds before the auto-dismiss resumes after the pointer leaves.
@@ -20,8 +21,13 @@ class ConduitToastPanel: NSPanel {
     private var dismissTask: Task<Void, Never>?
     private(set) var hovering = false
     private var lifetime = ToastLifetime()
+    private let surface: PanelSurface
 
     init(contentRect: NSRect, cornerRadius: CGFloat = 28) {
+        let content = PanelHoverView()
+        self.content = content
+        surface = PanelSurface(content: content, cornerRadius: cornerRadius,
+                               mask: PanelMask.roundedRect(radius: cornerRadius))
         super.init(contentRect: contentRect, styleMask: [.nonactivatingPanel, .borderless],
                    backing: .buffered, defer: false)
         isFloatingPanel = true
@@ -35,18 +41,20 @@ class ConduitToastPanel: NSPanel {
         hasShadow = true
         animationBehavior = .none
 
-        background.material = .hudWindow
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.maskImage = PanelMask.roundedRect(radius: cornerRadius)
-        background.onHover = { [weak self] inside in self?.hoverChanged(inside) }
-        contentView = background
+        content.onHover = { [weak self] inside in self?.hoverChanged(inside) }
+        surface.attach(to: self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     override var canBecomeMain: Bool { false }
+
+    /// The colour over the panel's surface; `pixel` is its opacity in the Pixel look.
+    func tint(_ palette: PixelPalette, pixel: CGFloat) -> CGColor {
+        let opacity = LookStore.shared.panelGlass.map { CGFloat($0.recipe.floating) } ?? pixel
+        return palette.nsSurfaceContainerHigh.withAlphaComponent(opacity).cgColor
+    }
 
     // MARK: Auto-dismiss
 
@@ -127,8 +135,8 @@ enum PanelMask {
     }
 }
 
-/// The panel's single window-level blur; also reports hover for auto-dismiss pausing.
-final class PanelHoverView: NSVisualEffectView {
+/// Reports hover for auto-dismiss pausing.
+final class PanelHoverView: NSView {
     var onHover: ((Bool) -> Void)?
     private var tracking: NSTrackingArea?
 

@@ -6,8 +6,8 @@ files in your file manager, screen mirroring, single app windows, a desktop-styl
 a webcam. It's the Linux sibling of the macOS menu-bar app in `macos/`. Both use the same Android companion
 (`android/`) and the same Rust core (`crates/`).
 
-Status: **preview**. Arch Linux is the first-class target. Fedora and Ubuntu/Debian packaging are drafts
-(phase L5 in [`docs/linux/PLAN.md`](../docs/linux/PLAN.md)).
+Status: **preview**. Arch Linux is the first-class target. Each release also has an `.rpm` for Fedora, a
+`.deb` for Ubuntu 24.04 and newer, and an AppImage (x86-64, not signed).
 
 ## Privacy
 
@@ -17,7 +17,8 @@ Status: **preview**. Arch Linux is the first-class target. Fedora and Ubuntu/Deb
 - The pairing secret goes into the Secret Service (GNOME Keyring, KWallet or KeePassXC). If none is running, it
   goes into a file that only you can read (`0600`) under `$XDG_DATA_HOME/conduit`, and the app tells you so.
 - Every ADB command addresses one validated phone (`adb -s <serial>`). Other ADB devices, such as development
-  boards, are never touched. TCP port 5555 (Shizuku) is never touched either.
+  boards, are never touched. Wireless scrcpy shares TCP port 5555 with Shizuku
+  and leaves it open.
 
 ## Install
 
@@ -76,15 +77,19 @@ The newest `rust-version` in `linux/Cargo.lock` is **1.89**. Older distro compil
 ```sh
 sudo dnf install rpm-build cargo rust cargo-rpm-macros gcc gtk4-devel libadwaita-devel fontconfig-devel \
     pango-devel gstreamer1-devel gstreamer1-plugins-base-devel desktop-file-utils libappstream-glib
-sudo dnf install android-tools wl-clipboard fuse3 gstreamer1-plugins-{base,good,bad-free} gstreamer1-plugin-{libav,gtk4}
-sudo dnf copr enable zeno/scrcpy && sudo dnf install scrcpy     # scrcpy isn't in the Fedora repositories
+sudo dnf install android-tools wl-clipboard fuse3 gstreamer1-plugins-{base,good,bad-free} gstreamer1-plugin-{libav,gtk4,openh264}
 commit=$(git rev-parse HEAD)
 mkdir -p ~/rpmbuild/SOURCES
 git archive --prefix="Conduit-$commit/" -o ~/rpmbuild/SOURCES/"Conduit-$commit.tar.gz" HEAD
 bash linux/scripts/vendor-crates.sh --out ~/rpmbuild/SOURCES
+bash linux/scripts/fetch-scrcpy-server.sh ~/rpmbuild/SOURCES
 rpmbuild -ba --define "commit $commit" linux/packaging/fedora/conduit.spec
 sudo dnf install ~/rpmbuild/RPMS/*/conduit-0.1.0-*.rpm
 ```
+
+Fedora doesn't package scrcpy. Mirror, PC Mode and the camera inside the app don't need it: Conduit brings the one
+file they use. App Windows and a camera in a window of scrcpy's own do: use the AppImage, which has scrcpy built in, or
+install scrcpy 3.0 or newer yourself and set its path in Settings.
 
 The spec needs no network access, so it also builds in mock, or in COPR with networking off. `%check` validates
 the desktop entry and the AppStream metadata, and runs the Linux workspace tests. None of them needs a phone or a
@@ -101,6 +106,7 @@ sudo apt install gstreamer1.0-{plugins-base,plugins-good,plugins-bad,libav,gl,pu
 sudo apt install gstreamer1.0-gtk4     # Debian 13; not in Ubuntu 24.04, where video takes a slower path
 sudo apt install adb wl-clipboard fuse3 scrcpy android-sdk-platform-tools-common
 bash linux/scripts/vendor-crates.sh --extract       # unpacks vendor/ and LICENSE.dependencies at the repo root
+bash linux/scripts/fetch-scrcpy-server.sh linux/target/dist
 cp -r linux/packaging/debian debian
 dpkg-buildpackage -us -uc -b
 sudo apt install ../conduit_0.1.0_*.deb
@@ -117,7 +123,7 @@ Ubuntu 24.04's `rustc` (1.75) and Debian 13's (1.85) are older than 1.89. Use on
 non-archive build you can set `CONDUIT_ALLOW_NETWORK=1` to let cargo download crates. `debian/copyright` has one
 stanza per vendored crate.
 
-Ubuntu 24.04 ships scrcpy 1.25, which is too old for Mirror, Camera, App Windows and PC Mode: use the AppImage, or
+Ubuntu 24.04 ships scrcpy 1.25, which is too old for App Windows and the camera: use the AppImage, or
 install a newer scrcpy from upstream and set its path in Settings. libadwaita 1.5 (Ubuntu 24.04) is the oldest supported version.
 
 ### Flatpak (experimental, not supported)
@@ -139,11 +145,16 @@ Build needs Rust stable, `pkg-config`, and the GTK4 + libadwaita development fil
 
 ## Phone setup
 
-1. Install the Conduit companion APK on the phone and grant Notification access and All Files Access when it asks.
-   On Android 15/16, sideloaded apps may need **Restricted Settings** enabled first: App info, then the ⋮ menu,
-   then *Allow restricted settings*.
+1. Install the Conduit companion APK on the phone.
 2. Turn on USB debugging (Developer options), connect the cable and accept the RSA prompt on the phone.
-3. Start Conduit and pair. You can scan the QR code shown on screen, or use the pairing code over USB.
+3. Start Conduit. The phone on the cable is paired by itself (*Pair Automatically over USB* in Settings), and Conduit
+   allows on the phone what it needs: Notification access, All Files Access and the like. You can also scan the QR
+   code shown on screen, or use the pairing code over USB.
+4. *Set up everything* in Settings allows the rest with one click: mirroring without a tap on the phone, and
+   controlling the phone from here.
+
+Without USB debugging the phone app asks for each permission itself. On Android 15/16, sideloaded apps may need
+**Restricted Settings** enabled first: App info, then the ⋮ menu, then *Allow restricted settings*.
 
 If several phones are connected, set `CONDUIT_PHONE_SERIAL=<serial>` (or `ANDROID_SERIAL`). Conduit uses a phone
 only when exactly one valid USB phone with the companion installed is present. It never guesses.
@@ -165,8 +176,8 @@ If `adb devices -l` shows the phone as `no permissions`, install that package an
 ### Phone files (FUSE)
 
 Conduit mounts the phone's storage at `$XDG_RUNTIME_DIR/conduit/<device>` with `fusermount3` (package `fuse3`).
-It needs no root and no `user_allow_other`. Without FUSE, the Files section still works, and the app shows the
-loopback WebDAV address (`webdav://127.0.0.1:<port>/`) for Nautilus or Dolphin.
+It needs no root and no `user_allow_other`. Without FUSE, the Files section still works, and the app says how to
+install it.
 
 ### Phone camera as a webcam (v4l2loopback)
 
@@ -203,10 +214,21 @@ sudo firewall-cmd --permanent --add-port=27778/tcp && sudo firewall-cmd --reload
 
 Pair via Code over USB needs no firewall change. The local listeners Conduit starts (loopback WebDAV, ADB bridge) bind `127.0.0.1` only.
 
+## Look
+
+The pages, buttons and shortcuts are those of the Mac app. In Settings > Wallpaper & Style you pick how the surfaces
+look: **Pixel** (solid, the default) or **Liquid Glass**, with a slider from *Clear* to *Tinted*. Text stays readable at
+every setting. On Hyprland your desktop shows through the glass, blurred; elsewhere Conduit paints your wallpaper (or
+a scene of its own) behind it. Reduced motion and high contrast are respected.
+
+Your own colours: put theme files into `~/.config/conduit/themes/`. Conduit reads the common terminal formats and
+pywal's `colors.json`, and follows a file that changes. A file it can't read is listed with the reason.
+
 ## Desktop integration
 
-Conduit is a normal window app that can also live in the background (`conduit --hidden`, or *Start at login* in
-Settings, which copies `/usr/share/conduit/io.conduit.Conduit-autostart.desktop` to `~/.config/autostart/`).
+Conduit is a normal window app that can also live in the background (`conduit --hidden`). An installed copy adds
+itself to the desktop's autostart (`~/.config/autostart/`) at its first start, once; *Open at Login* in Settings turns
+that off for good.
 
 Live phone alerts use your desktop's notification server (`org.freedesktop.Notifications`), with action buttons
 and inline reply where the server supports them. With no notification server, alerts appear as in-app toasts, and
@@ -225,6 +247,13 @@ window, and alerts appear inside it.
 Clipboard sync uses `wl-clipboard` (`wl-paste --watch`, `wl-copy`) on Wayland and `xclip` on X11. GNOME on Wayland
 doesn't let apps watch the clipboard, so there text copied on the computer isn't sent to the phone by itself; text
 from the phone still arrives.
+
+Remote PC shows this screen on the phone with `grim` on Hyprland and Sway, by itself on X11, and through the desktop's
+own screen sharing on GNOME and KDE: that asks you first and needs `gst-plugin-pipewire` (Arch), `pipewire-gstreamer`
+(Fedora) or `gstreamer1.0-pipewire` (Debian, Ubuntu). The phone's pointer and keyboard work without setup on Hyprland
+and Sway. On GNOME and KDE they go through the desktop's own remote control, with no access to `/dev/uinput`: when you
+turn on "Allow this phone to control this computer", the desktop asks once, for the pointer, the keyboard and the screen
+together. Turning it off takes that back. Only a desktop without such a portal needs a writable `/dev/uinput` or ydotool.
 
 ## Mouse, games and controllers
 

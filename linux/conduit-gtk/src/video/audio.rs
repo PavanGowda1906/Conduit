@@ -19,6 +19,12 @@ pub enum Format {
 pub const QUEUE_MS: u64 = 60;
 /// The device buffer.
 pub const DEVICE_MS: u64 = 40;
+/// [`QUEUE_MS`] for sound without a picture, where an even flow matters more than the delay (the Mac's
+/// `--audio-buffer=200`).
+pub const STEADY_QUEUE_MS: u64 = 200;
+/// Silence in front of such a stream: what the link may be late by before it is heard.
+#[cfg(feature = "wireless-video")]
+const CUSHION_MS: u64 = 120;
 
 /// Slider position (0..=1) to gain: cubic, like the desktop's own volume control.
 fn gain(volume: f64) -> f64 {
@@ -31,7 +37,7 @@ fn gain(volume: f64) -> f64 {
 
 #[cfg(feature = "wireless-video")]
 mod imp {
-    use super::{gain, Format, DEVICE_MS, QUEUE_MS};
+    use super::{gain, Format, CUSHION_MS, DEVICE_MS, QUEUE_MS, STEADY_QUEUE_MS};
     use gst::prelude::*;
     use gstreamer as gst;
     use gstreamer_app as gst_app;
@@ -82,10 +88,21 @@ mod imp {
     impl Player {
         pub fn new(format: Format) -> Result<Player, String> {
             gst::init().map_err(|_| "GStreamer could not start".to_owned())?;
-            Player::with_output(format, output()?)
+            Player::with_output(format, output()?, QUEUE_MS)
         }
 
-        pub(super) fn with_output(format: Format, sink: gst::Element) -> Result<Player, String> {
+        /// For sound alone: later, and without the gaps of an uneven link.
+        pub fn steady(format: Format) -> Result<Player, String> {
+            gst::init().map_err(|_| "GStreamer could not start".to_owned())?;
+            let p = Player::with_output(format, output()?, STEADY_QUEUE_MS)?;
+            if let Format::S16 { rate, channels } = format {
+                let frames = u64::from(rate) * CUSHION_MS / 1000;
+                p.input.push(vec![0; usize::try_from(frames).unwrap_or(0) * usize::from(channels) * 2]);
+            }
+            Ok(p)
+        }
+
+        pub(super) fn with_output(format: Format, sink: gst::Element, queue_ms: u64) -> Result<Player, String> {
             let caps = match format {
                 Format::Opus { channels } => gst::Caps::builder("audio/x-opus")
                     .field("rate", 48_000i32)
@@ -113,7 +130,7 @@ mod imp {
             let queue = make("queue")?;
             queue.set_property("max-size-buffers", 0u32);
             queue.set_property("max-size-bytes", 0u32);
-            queue.set_property("max-size-time", QUEUE_MS * 1_000_000);
+            queue.set_property("max-size-time", queue_ms * 1_000_000);
             queue.set_property_from_str("leaky", "downstream");
             let volume = make("volume")?;
             // The device's own clock paces playback; the timestamps only say what came when.
@@ -191,6 +208,10 @@ mod imp {
             Err("This build has no phone sound (cargo feature \"wireless-video\")".to_owned())
         }
 
+        pub fn steady(format: Format) -> Result<Player, String> {
+            Player::new(format)
+        }
+
         pub fn input(&self) -> Input {
             Input
         }
@@ -243,7 +264,7 @@ mod tests {
             }
             gstreamer::PadProbeReturn::Ok
         });
-        let p = match Player::with_output(Format::S16 { rate: 48_000, channels: 2 }, sink) {
+        let p = match Player::with_output(Format::S16 { rate: 48_000, channels: 2 }, sink, QUEUE_MS) {
             Ok(p) => p,
             Err(why) => return eprintln!("skipped: {why}"),
         };

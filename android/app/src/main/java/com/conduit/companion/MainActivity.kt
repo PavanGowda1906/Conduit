@@ -115,6 +115,19 @@ class MainActivity : ComponentActivity(), CompanionActions {
             refresh()
         }
 
+    private val requestNearbyPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                permissionRouter.afterResult(
+                    Manifest.permission.BLUETOOTH_ADVERTISE,
+                    BleBeacon.nearbyGranted(this),
+                    R.string.permission_settings_nearby,
+                )
+            }
+            CompanionService.onNearbyPermissionChanged()
+            refresh()
+        }
+
     private val callPrefs by lazy { CallAwarenessPrefs(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -354,6 +367,14 @@ class MainActivity : ComponentActivity(), CompanionActions {
                 requestCameraPermission.launch(Manifest.permission.CAMERA)
             }
             AccessId.Input -> tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            AccessId.Nearby -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || BleBeacon.nearbyGranted(this)) {
+                openAppInfo()
+            } else {
+                permissionRouter.beforeLaunch(Manifest.permission.BLUETOOTH_ADVERTISE)
+                requestNearbyPermissions.launch(
+                    arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT),
+                )
+            }
         }
     }
 

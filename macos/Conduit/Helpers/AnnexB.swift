@@ -130,7 +130,37 @@ public struct VideoGeometry: Equatable, Sendable {
         let u = (x - r.x) / r.width
         let v = (y - r.y) / r.height
         guard (0...1).contains(u), (0...1).contains(v) else { return nil }
-        // Undo the clockwise display rotation.
+        return unrotated(u, v)
+    }
+
+    /// Like `normalizedPoint`, but a point outside the picture is pulled onto its nearest edge
+    /// (a drag that leaves the picture keeps going along the phone's edge instead of stopping).
+    /// Nil only when there is no picture area.
+    public func clampedNormalizedPoint(x: Double, y: Double, boundsWidth: Double, boundsHeight: Double) -> (x: Double, y: Double)? {
+        let r = fitted(boundsWidth: boundsWidth, boundsHeight: boundsHeight)
+        guard r.width > 0, r.height > 0 else { return nil }
+        let u = min(max((x - r.x) / r.width, 0), 1)
+        let v = min(max((y - r.y) / r.height, 0), 1)
+        return unrotated(u, v)
+    }
+
+    /// A view-space movement (top-left origin, points) as a fraction of the un-rotated phone
+    /// picture, for scroll deltas. Nil when there is no picture area.
+    public func normalizedDelta(dx: Double, dy: Double, boundsWidth: Double, boundsHeight: Double) -> (dx: Double, dy: Double)? {
+        let r = fitted(boundsWidth: boundsWidth, boundsHeight: boundsHeight)
+        guard r.width > 0, r.height > 0, dx.isFinite, dy.isFinite else { return nil }
+        let du = dx / r.width
+        let dv = dy / r.height
+        switch rotation {
+        case 90: return (dv, -du)
+        case 180: return (-du, -dv)
+        case 270: return (-dv, du)
+        default: return (du, dv)
+        }
+    }
+
+    /// Undoes the clockwise display rotation of picture coordinates (u, v).
+    private func unrotated(_ u: Double, _ v: Double) -> (x: Double, y: Double) {
         switch rotation {
         case 90: return (v, 1 - u)
         case 180: return (1 - u, 1 - v)
@@ -146,23 +176,31 @@ public enum PhoneStreamRoute: Equatable, Sendable {
     case usbScrcpy
     /// Stock scrcpy over Wi-Fi through the encrypted ADB bridge: full USB parity.
     case bridgeScrcpy
-    /// Native H.264 through the encrypted Protocol v3 tunnel (Wi-Fi, no adb device). The fallback
-    /// after a phone restart, before the cable has re-armed Wireless scrcpy.
+    /// Native H.264 through the encrypted Protocol v3 tunnel (MediaProjection + accessibility
+    /// taps). No longer chosen automatically (user decision, 2026-12-13): it is far below scrcpy
+    /// (a capture prompt, slow input, no PC Mode), so off the cable Conduit offers scrcpy over the
+    /// bridge or says what brings it back. Kept for the code paths that can still be running.
     case wirelessH264
     case unavailable(String)
+
+    /// Off the cable with no scrcpy bridge yet, unless the caller knows better.
+    public static let bridgeNeededHint = "Plug the phone in once to turn on scrcpy over Wi-Fi"
 
     public static func choose(
         tunnelActive: Bool,
         wifiRoute: Bool,
         usbAdbAttached: Bool,
         scrcpyAvailable: Bool,
-        bridgeReady: Bool = false
+        bridgeReady: Bool = false,
+        bridgeHint: String? = nil
     ) -> PhoneStreamRoute {
         if usbAdbAttached || (tunnelActive && !wifiRoute) {
             return scrcpyAvailable ? .usbScrcpy : .unavailable("scrcpy missing")
         }
         if tunnelActive && wifiRoute && bridgeReady && scrcpyAvailable { return .bridgeScrcpy }
-        if tunnelActive && wifiRoute { return .wirelessH264 }
+        if tunnelActive && wifiRoute {
+            return .unavailable(scrcpyAvailable ? (bridgeHint ?? bridgeNeededHint) : "scrcpy missing")
+        }
         return .unavailable("Connect your phone")
     }
 

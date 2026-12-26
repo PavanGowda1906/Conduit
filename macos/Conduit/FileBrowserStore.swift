@@ -15,19 +15,14 @@ final class FileBrowserStore: ObservableObject {
     @Published var currentPath: String = "/"
     @Published var entries: [FileItem] = [] { didSet { recomputeDisplay() } }
     @Published var isLoading = false
-    /// F-57: one count per running transfer, so overlapping ones do not clear each other.
-    @Published private var transferCounter = TransferCounter()
-    var isTransferring: Bool { transferCounter.isBusy }
     /// F-57: only the newest directory load publishes.
     private var directoryLoads = LoadGeneration()
     @Published var errorMessage: String?
     /// Bound to the search pill. Call `searchQueryChanged(inMedia:)` after it changes.
     @Published var searchFilter: String = ""
 
-    enum SortKey: String, CaseIterable { case name = "Name", size = "Size", date = "Modified" }
-    enum SortOrder: String { case ascending, descending }
-    @Published var sortKey: SortKey = .name { didSet { recomputeDisplay() } }
-    @Published var sortOrder: SortOrder = .ascending { didSet { recomputeDisplay() } }
+    @Published private(set) var sortKey: FileSort.Key = .name { didSet { recomputeDisplay() } }
+    @Published private(set) var sortOrder: FileSort.Order = .ascending { didSet { recomputeDisplay() } }
 
     /// What the browse list shows, filtered and sorted once per change instead of on every
     /// SwiftUI body pass: the open folder, or whole-phone search results.
@@ -79,6 +74,10 @@ final class FileBrowserStore: ObservableObject {
     @Published var mediaEntries: [FileItem] = []
     @Published var mediaTotalCount: UInt32 = 0
     @Published var isLoadingMedia = false
+    /// The next pages, read while the list is scrolled.
+    @Published private(set) var mediaPaging = MediaPaging()
+    /// What the listed media was searched for: its next page is of the same search.
+    private var mediaSearch = ""
     private var mediaGeneration = 0
     private var mediaReloadTask: Task<Void, Never>?
 
@@ -86,13 +85,17 @@ final class FileBrowserStore: ObservableObject {
 
     @Published var privacyBlurEnabled = false
 
-    // MARK: - Thumbnail cache
+    // MARK: - Parts with their own changes
 
-    /// Bounded in-memory cache; never written to disk.
-    private let thumbnailCache = NSCache<NSString, NSImage>()
-    private var inFlightThumbnails: Set<String> = []
-    @Published private(set) var thumbnailRevision: Int = 0
-    private var thumbnailBumpPending = false
+    // Views watch these directly: a change of this store redraws the whole window (AppEnvironment
+    // forwards it), and progress, pictures and clicks come many times a second.
+    let selection = FilePicker()
+    let jobs = FileJobs()
+    let thumbs: FileThumbs
+    let overview = FileOverview()
+    let look: FileLook
+    /// Another phone, or none: questions about the old one's files are void.
+    @Published private(set) var phoneGeneration = 0
 
     // MARK: - Internal
 
@@ -100,17 +103,47 @@ final class FileBrowserStore: ObservableObject {
     private var connected = false
     private var connectionEdge = ConnectionEdge()
 
-    init() {
-        thumbnailCache.countLimit = 128
+    init(thumbs: FileThumbs = FileThumbs()) {
+        self.thumbs = thumbs
+        look = FileLook(jobs: jobs)
+        jobs.onChanged = { [weak self] in self?.filesChanged() }
+        jobs.onEnded = { [weak self] in self?.refreshTransfers() }
     }
 
     func attach(_ client: ConduitClient) {
+        forgetPhone()
         self.client = client
+        jobs.attach(client)
+        thumbs.attach(client)
+        overview.attach(client)
     }
 
     /// The client was shut down (R-01): cancel its subscriptions and let go of it.
     func detach() {
+        forgetPhone()
         client = nil
+        jobs.detach()
+        thumbs.detach()
+        overview.detach()
+    }
+
+    /// Another phone may come next: nothing of this one's files stays on the page.
+    private func forgetPhone() {
+        look.close()
+        selection.clear()
+        phoneGeneration &+= 1
+        _ = directoryLoads.next()
+        mediaGeneration &+= 1
+        isLoading = false
+        isLoadingMedia = false
+        errorMessage = nil
+        currentPath = "/"
+        entries = []
+        mediaEntries = []
+        mediaTotalCount = 0
+        mediaPaging = MediaPaging()
+        transfers = []
+        clearSearch()
     }
 
     /// R-43: what the Files and Home tabs already loaded in this session, so a tab switch does not
@@ -145,7 +178,10 @@ final class FileBrowserStore: ObservableObject {
                 phoneSearchUnsupported = false
                 runSearch(debounce: false)
             }
-            if started { loadStorageSummary() }
+            if started {
+                thumbs.sessionStarted()
+                loadStorageSummary()
+            }
             if entries.isEmpty || errorMessage != nil {
                 loadDirectory()
             }
@@ -161,6 +197,7 @@ final class FileBrowserStore: ObservableObject {
         // Opening a result leaves the search for that folder.
         if showsPhoneResults { clearSearch() }
         guard normalized != currentPath || entries.isEmpty else { return }
+        selection.clear()
         currentPath = normalized
         loadDirectory()
     }
@@ -230,17 +267,7 @@ final class FileBrowserStore: ObservableObject {
         if let query = FileSearch.normalizedQuery(searchFilter)?.lowercased() {
             items = items.filter { $0.name.lowercased().contains(query) }
         }
-        items.sort { a, b in
-            if a.isDir != b.isDir { return a.isDir }
-            let cmp: Bool
-            switch sortKey {
-            case .name: cmp = a.name.localizedStandardCompare(b.name) == .orderedAscending
-            case .size: cmp = a.size < b.size
-            case .date: cmp = a.mtimeMs < b.mtimeMs
-            }
-            return sortOrder == .ascending ? cmp : !cmp
-        }
-        displayEntries = items
+        displayEntries = FileSort.sorted(items, by: sortKey, sortOrder, isDir: \.isDir, name: \.name, size: \.size, date: \.mtimeMs)
     }
 
     // MARK: - Search
@@ -339,12 +366,12 @@ final class FileBrowserStore: ObservableObject {
         }
     }
 
-    func toggleSort(_ key: SortKey) {
+    func toggleSort(_ key: FileSort.Key) {
         if sortKey == key {
-            sortOrder = sortOrder == .ascending ? .descending : .ascending
+            sortOrder = sortOrder.reversed
         } else {
             sortKey = key
-            sortOrder = .ascending
+            sortOrder = key.firstOrder
         }
     }
 
@@ -369,10 +396,10 @@ final class FileBrowserStore: ObservableObject {
     // MARK: - New Folder
 
     func createFolder(name: String) {
-        guard let client, connected else { return setError("Phone not connected") }
+        guard let client, connected else { return fail("Phone not connected") }
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty, !cleanName.contains("/") else {
-            return setError("Invalid folder name")
+            return fail("Invalid folder name")
         }
         let path = currentPath == "/" ? "/\(cleanName)" : "\(currentPath)/\(cleanName)"
         Task { [weak self] in
@@ -382,7 +409,7 @@ final class FileBrowserStore: ObservableObject {
                 }.value
                 self?.loadDirectory()
             } catch {
-                self?.setError(Self.message(for: error))
+                self?.fail(Self.message(for: error))
             }
         }
     }
@@ -390,11 +417,11 @@ final class FileBrowserStore: ObservableObject {
     // MARK: - Rename
 
     func rename(item: FileItem, to newName: String) {
-        guard let client, connected else { return setError("Phone not connected") }
-        guard !FormatHelpers.isProtectedRoot(item.path) else { return setError("Cannot rename this folder") }
+        guard let client, connected else { return fail("Phone not connected") }
+        guard !FormatHelpers.isProtectedRoot(item.path) else { return fail("Cannot rename this folder") }
         let cleanName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty, !cleanName.contains("/") else {
-            return setError("Invalid file name")
+            return fail("Invalid file name")
         }
         let parentPath = FormatHelpers.parentPath(of: item.path)
         let newPath = parentPath == "/" ? "/\(cleanName)" : "\(parentPath)/\(cleanName)"
@@ -403,102 +430,79 @@ final class FileBrowserStore: ObservableObject {
                 try await Task.detached(priority: .userInitiated) {
                     try await client.vfsRename(from: item.path, to: newPath, overwrite: false)
                 }.value
-                self?.loadDirectory()
-                self?.refreshSearchIfActive()
+                self?.filesChanged()
             } catch {
-                self?.setError(Self.message(for: error))
+                self?.fail(Self.message(for: error))
             }
         }
+    }
+
+    /// Files on the phone moved, came or went: list and count again.
+    private func filesChanged() {
+        loadDirectory()
+        refreshSearchIfActive()
+        loadStorageSummary()
+        if !mediaEntries.isEmpty { loadMedia(keeping: mediaEntries.count) }
     }
 
     // MARK: - Delete
 
-    func delete(item: FileItem) {
-        guard let client, connected else { return setError("Phone not connected") }
-        guard !FormatHelpers.isProtectedRoot(item.path) else { return setError("Cannot delete this folder") }
-        Task { [weak self] in
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    try await client.vfsDelete(path: item.path, recursive: item.isDir)
-                }.value
-                self?.loadDirectory()
-                self?.refreshSearchIfActive()
-                self?.loadStorageSummary()
-            } catch {
-                self?.setError(Self.message(for: error))
-            }
-        }
+    /// Deletes for good, all or (with a storage root among them) nothing. The page asked before.
+    func delete(_ items: [FileItem]) {
+        guard client != nil, connected else { return fail("Phone not connected") }
+        guard PhoneFiles.mayDelete(items) else { return fail("Cannot delete this folder") }
+        selection.clear()
+        jobs.delete(items)
     }
+
+    /// Conduit can switch to another phone by itself while a panel is open; the path was one on the old phone.
+    static let otherPhone = "Another phone is in use now. Try again."
 
     // MARK: - Download
 
-    func download(item: FileItem) {
-        guard let client, connected else { return setError("Phone not connected") }
+    /// One file goes where the save panel says, several and whole folders to Downloads/Conduit.
+    func download(_ items: [FileItem]) {
+        guard client != nil, connected else { return fail("Phone not connected") }
+        guard items.count == 1, let item = items.first, !item.isDir else { return jobs.download(items) }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = item.name
         panel.canCreateDirectories = true
+        let phone = phoneGeneration
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        transferCounter.begin()
-        Task { [weak self] in
-            defer { self?.transferCounter.end() }
-            do {
-                _ = try await Task.detached(priority: .userInitiated) {
-                    try await client.vfsDownloadFile(remotePath: item.path, localPath: url.path)
-                }.value
-                self?.refreshTransfers()
-            } catch {
-                self?.setError(Self.message(for: error))
-                self?.refreshTransfers()
-            }
+        guard phone == phoneGeneration else { return fail(Self.otherPhone) }
+        jobs.save(item, to: url)
+    }
+
+    /// Opens a file with its app: the file itself while the phone is mounted, else a copy.
+    func open(_ item: FileItem, mountedAt mount: URL?) {
+        guard client != nil, connected else { return fail("Phone not connected") }
+        if let mount, let file = PhoneFiles.url(of: item.path, below: mount) {
+            FileJobs.present(file)
+        } else {
+            jobs.open(item)
         }
     }
 
     // MARK: - Upload
 
     func upload(to directory: String) {
-        guard connected else { return setError("Phone not connected") }
+        guard connected else { return fail("Phone not connected") }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
+        panel.message = "Choose files or whole folders to copy to the phone"
+        panel.prompt = "Upload"
+        let phone = phoneGeneration
         guard panel.runModal() == .OK else { return }
-        uploadFiles(panel.urls, to: directory)
+        guard phone == phoneGeneration else { return fail(Self.otherPhone) }
+        upload(panel.urls, to: directory)
     }
 
-    func uploadDroppedFiles(_ urls: [URL], to directory: String) {
-        let files = urls.filter { url in
-            guard url.isFileURL else { return false }
-            var isDir: ObjCBool = false
-            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
-        }
-        guard !files.isEmpty else {
-            setError("Drop files (not folders) to upload")
-            return
-        }
-        uploadFiles(files, to: directory)
-    }
-
-    private func uploadFiles(_ urls: [URL], to directory: String) {
-        guard let client, connected else { return setError("Phone not connected") }
-        transferCounter.begin()
-        Task { [weak self] in
-            defer { self?.transferCounter.end() }
-            for url in urls {
-                let remotePath = directory == "/" ? "/\(url.lastPathComponent)" : "\(directory)/\(url.lastPathComponent)"
-                do {
-                    _ = try await Task.detached(priority: .userInitiated) {
-                        try await client.vfsUploadFile(localPath: url.path, remotePath: remotePath, overwrite: false)
-                    }.value
-                } catch {
-                    self?.setError(Self.message(for: error))
-                    self?.refreshTransfers()
-                    return
-                }
-            }
-            self?.loadDirectory()
-            self?.loadStorageSummary()
-            self?.refreshTransfers()
-        }
+    /// Files and whole folders, from the panel or dropped.
+    func upload(_ urls: [URL], to directory: String) {
+        guard client != nil, connected else { return fail("Phone not connected") }
+        jobs.upload(urls, to: directory)
     }
 
     // MARK: - Transfer history
@@ -507,7 +511,7 @@ final class FileBrowserStore: ObservableObject {
         guard let client else { return }
         Task { [weak self] in
             let history = await Task.detached(priority: .utility) {
-                client.vfsTransferHistory()
+                client.vfsTransferHistory().filter { !FileLook.owns($0.localPath) }
             }.value
             self?.transfers = history
         }
@@ -515,29 +519,39 @@ final class FileBrowserStore: ObservableObject {
 
     // MARK: - Media
 
-    func loadMedia() {
+    /// `keeping`: how many files the same list shows now. It stays on the page and is replaced by as many.
+    func loadMedia(keeping: Int = 0) {
         mediaReloadTask?.cancel()
         mediaReloadTask = nil
         mediaGeneration &+= 1
+        mediaPaging = MediaPaging()
         guard let client, connected else {
             mediaEntries = []
             mediaTotalCount = 0
             isLoadingMedia = false
             return
         }
-        isLoadingMedia = true
-        let category = mediaCategory
         let search = FileSearch.normalizedQuery(searchFilter) ?? ""
+        let keeping = search == mediaSearch ? keeping : 0
+        isLoadingMedia = keeping == 0
+        mediaSearch = search
+        let category = mediaCategory
         let generation = mediaGeneration
         Task { [weak self] in
             do {
-                let page = try await Task.detached(priority: .userInitiated) {
-                    try await client.mediaQuery(category: category, search: search, offset: 0, limit: 200)
-                }.value
+                var paging = MediaPaging()
+                var page = try await Self.mediaPage(client, category, search, offset: 0)
+                var entries = paging.accept(page.entries, shown: [], path: \.path)
+                while entries.count < keeping, self?.mediaGeneration == generation,
+                      let offset = paging.begin(shown: entries.count, total: page.totalCount) {
+                    page = try await Self.mediaPage(client, category, search, offset: offset)
+                    entries += paging.accept(page.entries, shown: entries, path: \.path)
+                }
                 // Only the newest request may land (category or query changed meanwhile).
                 guard let self, generation == self.mediaGeneration else { return }
-                self.mediaEntries = page.entries
+                self.mediaEntries = entries
                 self.mediaTotalCount = page.totalCount
+                self.mediaPaging = paging
                 self.isLoadingMedia = false
             } catch {
                 guard let self, generation == self.mediaGeneration else { return }
@@ -545,6 +559,34 @@ final class FileBrowserStore: ObservableObject {
                 self.setError(Self.message(for: error))
             }
         }
+    }
+
+    /// The end of the listed media comes into view: its next page.
+    func loadMoreMedia() {
+        guard !isLoadingMedia, let client, connected,
+              let offset = mediaPaging.begin(shown: mediaEntries.count, total: mediaTotalCount) else { return }
+        let category = mediaCategory
+        let search = mediaSearch
+        let generation = mediaGeneration
+        Task { [weak self] in
+            do {
+                let page = try await Self.mediaPage(client, category, search, offset: offset)
+                guard let self, generation == self.mediaGeneration else { return }
+                self.mediaEntries += self.mediaPaging.accept(page.entries, shown: self.mediaEntries, path: \.path)
+                self.mediaTotalCount = page.totalCount
+            } catch {
+                guard let self, generation == self.mediaGeneration else { return }
+                self.mediaPaging.failed()
+                self.fail(Self.message(for: error))
+            }
+        }
+    }
+
+    private static func mediaPage(_ client: ConduitClient, _ category: MediaCategory, _ search: String,
+                                  offset: UInt32) async throws -> MediaPage {
+        try await Task.detached(priority: .userInitiated) {
+            try await client.mediaQuery(category: category, search: search, offset: offset, limit: MediaPaging.pageSize)
+        }.value
     }
 
     /// One media query per typing pause instead of one per keystroke.
@@ -557,53 +599,19 @@ final class FileBrowserStore: ObservableObject {
         }
     }
 
-    // MARK: - Thumbnails
-
-    func thumbnail(for path: String) -> NSImage? {
-        thumbnailCache.object(forKey: path as NSString)
-    }
-
-    func loadThumbnail(for path: String) {
-        guard thumbnailCache.object(forKey: path as NSString) == nil else { return }
-        guard !inFlightThumbnails.contains(path) else { return }
-        guard let client, connected else { return }
-        inFlightThumbnails.insert(path)
-        Task { [weak self] in
-            defer { self?.inFlightThumbnails.remove(path) }
-            do {
-                let thumb = try await Task.detached(priority: .utility) {
-                    try await client.mediaThumbnail(path: path, maxPx: 128)
-                }.value
-                if let img = NSImage(data: thumb.bytes) {
-                    self?.thumbnailCache.setObject(img, forKey: path as NSString)
-                    self?.noteThumbnailLoaded()
-                }
-            } catch {
-                // Thumbnails are best-effort.
-            }
-        }
-    }
-
-    /// Every published change re-renders the whole window (AppEnvironment forwards this store),
-    /// so a grid of thumbnails arriving one by one is folded into one refresh per 100 ms.
-    private func noteThumbnailLoaded() {
-        guard !thumbnailBumpPending else { return }
-        thumbnailBumpPending = true
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(100))
-            guard let self else { return }
-            self.thumbnailBumpPending = false
-            self.thumbnailRevision &+= 1
-        }
-    }
-
     // MARK: - Helpers
 
+    /// The list could not be read: shown in its place.
     private func setError(_ msg: String) {
         errorMessage = msg
     }
 
-    private static func message(for error: Error) -> String {
+    /// Something else did not work: a line at the bottom, the list stays.
+    private func fail(_ msg: String) {
+        jobs.show(.init(text: msg, isError: true))
+    }
+
+    nonisolated static func message(for error: Error) -> String {
         guard let e = error as? ConduitError else { return error.localizedDescription }
         switch e {
         case .NotConnected: return "Phone not connected"

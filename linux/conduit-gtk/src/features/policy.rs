@@ -413,10 +413,26 @@ pub fn icon_is_fresh(mtime_ms: i64, last_update_ms: i64) -> bool {
     (mtime_ms - last_update_ms).abs() < 1000
 }
 
-/// Case-insensitive match on label or package for the Apps search.
+/// Every word of the search is in the app's name or its package.
 pub fn app_matches(label: &str, package: &str, query: &str) -> bool {
-    let q = query.trim().to_lowercase();
-    q.is_empty() || label.to_lowercase().contains(&q) || package.to_lowercase().contains(&q)
+    search_matches(query, &[label, package])
+}
+
+/// `text` for a search: whatever the case, accents or character width.
+fn search_fold(text: &str) -> String {
+    let marks = |c: &char| matches!(u32::from(*c), 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F);
+    gtk::glib::normalize(text, gtk::glib::NormalizeMode::All).to_lowercase().chars().filter(|c| !marks(c)).collect()
+}
+
+/// Every word of `query` is in one of `fields` (the Mac's `SearchDebounce.matches`).
+pub fn search_matches(query: &str, fields: &[&str]) -> bool {
+    let query = search_fold(query);
+    let mut words = query.split_whitespace().peekable();
+    if words.peek().is_none() {
+        return true;
+    }
+    let key = fields.iter().map(|f| search_fold(f)).collect::<Vec<_>>().join("\n");
+    words.all(|w| key.contains(w))
 }
 
 #[cfg(test)]
@@ -568,5 +584,18 @@ mod tests {
         assert!(app_matches("Camera", "com.vivo.camera", "CAM"));
         assert!(app_matches("Camera", "com.vivo.camera", "vivo"));
         assert!(!app_matches("Camera", "com.vivo.camera", "chat"));
+    }
+
+    #[test]
+    fn a_search_finds_words_in_any_order_whatever_the_accents() {
+        let fields = ["Café Müller", "com.example.cafe"];
+        for q in ["", "  ", "cafe", "CAFÉ", "muller cafe", "müller  example", "ｃａｆｅ"] {
+            assert!(search_matches(q, &fields), "{q}");
+        }
+        for q in ["cafe tea", "mullercafe", "example.cafe.x"] {
+            assert!(!search_matches(q, &fields), "{q}");
+        }
+        assert!(!search_matches("müller\ncom", &["Müller"]), "both words have to be there");
+        assert!(search_matches("हिन्दी", &["हिन्दी समाचार"]), "letters of other scripts stay whole");
     }
 }

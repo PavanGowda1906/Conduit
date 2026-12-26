@@ -133,6 +133,18 @@ class WirelessMirrorStreamer(
         handler.post { if (suspended) teardown() }
     }
 
+    /**
+     * Neither the consent screen nor its notification could be shown for [streamId] (R-53): end
+     * now as `PermissionMissing` instead of waiting out the consent timeout.
+     */
+    fun consentPromptUnavailable(streamId: Int) {
+        handler.post {
+            val cb = callbacks
+            if (cb == null || cb.streamId != streamId || !awaitingConsent) return@post
+            finish(StopReason.PermissionMissing)
+        }
+    }
+
     /** Result of [MirrorConsentActivity]; the token in [data] is used once and dropped. */
     fun onConsent(streamId: Int, resultCode: Int, data: Intent?) {
         handler.post {

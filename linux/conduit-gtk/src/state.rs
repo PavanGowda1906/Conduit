@@ -10,6 +10,8 @@
 //!
 //! Privacy: nothing here logs. Media titles live in memory only for display.
 
+use crate::design::icon::sym;
+use conduit_platform::lan::InterfaceKind;
 use conduit_platform::secrets::KeyringTrouble;
 use conduit_ffi::{
     ActiveRoute, ConnState, ConnectionProblem, PermissionsState, PhoneLanStatus, SessionSnapshot,
@@ -105,6 +107,8 @@ pub enum PairingActivity {
 
 pub struct StateData {
     pub session: SessionSnapshot,
+    /// What carries a link over the network: Wi-Fi, the phone's USB tethering or a cable.
+    pub medium: InterfaceKind,
     /// The active phone was connected since it became the active one: it is being reached again,
     /// not for the first time.
     pub had_session: bool,
@@ -126,6 +130,8 @@ pub struct StateData {
     /// Why some paired phone's key can't be read. Never "not paired": `paired` then holds the
     /// phone, or an unnamed one when the keyring is locked and not even the names are known.
     pub keyring: Option<KeyringTrouble>,
+    /// The keyring asks for its password right now, in a window of its own.
+    pub keyring_asks: bool,
     pub pairing: PairingActivity,
     pub caps: Option<conduit_platform::caps::Capabilities>,
     pub permissions: Option<PermissionsState>,
@@ -157,6 +163,7 @@ impl Default for StateData {
             },
             transport_mode: TransportMode::Auto,
             usb: UsbPhonePresence { state: UsbPhoneState::Unknown, serial: None },
+            medium: InterfaceKind::Wifi,
             usb_cable: UsbCable::Unknown,
             phones: Vec::new(),
             had_session: false,
@@ -166,6 +173,7 @@ impl Default for StateData {
             paired: None,
             secret_location: None,
             keyring: None,
+            keyring_asks: false,
             pairing: PairingActivity::Idle,
             caps: None,
             permissions: None,
@@ -181,6 +189,32 @@ impl Default for StateData {
 }
 
 impl StateData {
+    /// `USB`, `Wi-Fi`, `USB tether`, `Ethernet` or `Offline`.
+    pub fn route_label(&self) -> &'static str {
+        route_label(&self.session.route, self.medium)
+    }
+
+    /// `USB · 3 ms` while active, else `None`.
+    pub fn route_badge(&self) -> Option<String> {
+        if !self.is_active() || self.session.route == ActiveRoute::Disconnected {
+            return None;
+        }
+        let name = self.route_label();
+        Some(match self.latency_ms {
+            Some(ms) => format!("{name} · {ms} ms"),
+            None => name.to_owned(),
+        })
+    }
+
+    /// The symbol that goes with [`Self::route_label`].
+    pub fn route_symbol(&self) -> &'static str {
+        match (&self.session.route, self.medium) {
+            (ActiveRoute::Usb, _) | (_, InterfaceKind::UsbTether) => sym::USB,
+            (_, InterfaceKind::Wifi) => sym::WIFI,
+            _ => sym::LAN,
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         self.session.state == ConnState::Active
     }
@@ -251,6 +285,13 @@ impl StateData {
         }
     }
 
+    /// A keyring that is installed counts only when the keys are in it.
+    pub fn settle_keyring(&mut self) {
+        if let (Some(caps), Some(at)) = (&mut self.caps, self.secret_location) {
+            caps.secret_service = at == SecretLocation::SecretService;
+        }
+    }
+
     /// Why the active phone can't be connected although it is paired: its key is out of reach.
     pub fn needs_keyring(&self) -> Option<&KeyringTrouble> {
         let blocked = !self.client_alive && self.is_paired() && self.active_phone().is_none_or(|p| p.no_key);
@@ -267,7 +308,7 @@ impl StateData {
             return NextStep::Pair;
         }
         let problem = self.session.problem.as_ref();
-        if self.needs_keyring().is_none() && problem == Some(&ConnectionProblem::AuthRejected) && self.cable_note().is_none() {
+        if self.needs_keyring().is_none() && self.key_refused() && self.cable_note().is_none() {
             return NextStep::PairAgain;
         }
         if !self.client_alive || self.session.state == ConnState::Disconnected {
@@ -280,6 +321,12 @@ impl StateData {
         }
     }
 
+    /// The phone in use refused the key. With several phones the "no" can come from another one, at an address
+    /// this one had or might have (a hotspot, the way out to the internet), while this one just isn't there.
+    fn key_refused(&self) -> bool {
+        self.session.problem == Some(ConnectionProblem::AuthRejected) && self.phones.len() < 2
+    }
+
     /// The state in a word or two while the paired phone is known not to take the connection.
     pub fn problem_label(&self) -> Option<&'static str> {
         if self.is_active() || !self.is_paired() || !self.client_alive {
@@ -289,7 +336,8 @@ impl StateData {
             ConnectionProblem::PausedOnPhone => Some("Paused on phone"),
             ConnectionProblem::TurnedOffOnPhone => Some("Off on phone"),
             ConnectionProblem::ConnectionRefused | ConnectionProblem::PhoneUnreachable => Some("Not answering"),
-            ConnectionProblem::AuthRejected => Some("Pair again"),
+            ConnectionProblem::AuthRejected if self.key_refused() => Some("Pair again"),
+            ConnectionProblem::AuthRejected => Some("Not answering"),
             _ => None,
         }
     }
@@ -313,6 +361,13 @@ impl StateData {
             if let Some(note) = self.cable_note().filter(|_| self.session.problem.is_some()) {
                 return Some(note);
             }
+        }
+        if self.session.problem == Some(ConnectionProblem::AuthRejected) && !self.key_refused() {
+            return Some(
+                "This phone isn't answering. Open Conduit on it and keep both on the same Wi-Fi. If it was reset or \
+                 paired elsewhere, pair it again."
+                    .into(),
+            );
         }
         self.session.problem.as_ref().map(|p| describe_problem(p, self.transport_mode, &self.lan_hosts))
     }
@@ -501,7 +556,7 @@ pub fn apply_usb_cable(d: &mut StateData, cable: UsbCable) -> bool {
 /// `Connected · USB · 3 ms`, `Nearby`, `Last seen 2 h ago`: one phone's line in the switcher.
 pub fn phone_line(d: &StateData, p: &PhoneInfo, now_ms: i64) -> String {
     if d.active_phone().is_some_and(|a| a.peer_id == p.peer_id) {
-        if let Some(badge) = route_badge(d.session.state, &d.session.route, d.latency_ms) {
+        if let Some(badge) = d.route_badge() {
             return format!("Connected · {badge}");
         }
         if d.client_alive && d.session.state != ConnState::Disconnected {
@@ -612,7 +667,8 @@ pub fn apply_telemetry(current: &mut Option<TelemetryInfo>, stale: &mut bool, up
                 t.is_ringing_phone = is_ringing;
             }
         }
-        TelemetryUpdate::Theme { .. } => {}
+        // The player's own buttons, position and volume: Home doesn't show them yet.
+        TelemetryUpdate::Theme { .. } | TelemetryUpdate::Player { .. } => {}
         TelemetryUpdate::Offline => *stale = true,
     }
 }
@@ -621,34 +677,22 @@ pub fn apply_telemetry(current: &mut Option<TelemetryInfo>, stale: &mut bool, up
 pub fn state_label(s: ConnState) -> &'static str {
     match s {
         ConnState::Disconnected => "Disconnected",
-        ConnState::EnsuringForward => "Preparing USB…",
-        ConnState::StartingService => "Starting phone service…",
+        ConnState::EnsuringForward => "Setting up ADB…",
+        ConnState::StartingService => "Starting service…",
         ConnState::Connecting => "Connecting…",
-        ConnState::Handshaking => "Securing…",
+        ConnState::Handshaking => "Authenticating…",
         ConnState::Active => "Connected",
         ConnState::Reconnecting => "Reconnecting…",
     }
 }
 
-/// `USB`, `Wi-Fi` or `Offline`.
-pub fn route_label(route: &ActiveRoute) -> &'static str {
-    match route {
-        ActiveRoute::Usb => "USB",
-        ActiveRoute::Wifi { .. } => "Wi-Fi",
-        ActiveRoute::Disconnected => "Offline",
+fn route_label(route: &ActiveRoute, medium: InterfaceKind) -> &'static str {
+    match (route, medium) {
+        (ActiveRoute::Usb, _) => "USB",
+        (ActiveRoute::Disconnected, _) => "Offline",
+        (_, InterfaceKind::Bridge) => InterfaceKind::Ethernet.label(),
+        (_, m) => m.label(),
     }
-}
-
-/// `USB · 3 ms` while active, else `None`.
-pub fn route_badge(state: ConnState, route: &ActiveRoute, latency_ms: Option<u64>) -> Option<String> {
-    if state != ConnState::Active || *route == ActiveRoute::Disconnected {
-        return None;
-    }
-    let name = route_label(route);
-    Some(match latency_ms {
-        Some(ms) => format!("{name} · {ms} ms"),
-        None => name.to_owned(),
-    })
 }
 
 /// Plain-language reason for a failed connection (`TunnelModel.describe`, Linux wording).
@@ -683,8 +727,22 @@ pub fn describe_problem(p: &ConnectionProblem, mode: TransportMode, lan_hosts: &
                 .to_owned(),
             _ => "Looking for your phone. Plug in USB, or open Conduit on it on the same Wi-Fi. No QR code needed.".to_owned(),
         },
-        ConnectionProblem::Other { message } => message.clone(),
+        ConnectionProblem::Other { message } => {
+            log_once(message);
+            "The connection to your phone broke off. Conduit tries again by itself. No QR code needed.".to_owned()
+        }
     }
+}
+
+/// The text is asked for on every redraw, and a retry comes every few seconds: the log gets it once.
+fn log_once(message: &str) {
+    thread_local!(static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+    LAST.with_borrow_mut(|last| {
+        if last != message {
+            log::info!("connection problem: {message}");
+            message.clone_into(last);
+        }
+    });
 }
 
 /// `82% · Charging (USB) · 31.4 °C`.
@@ -705,26 +763,6 @@ pub fn battery_line(b: &conduit_ffi::BatteryInfo) -> String {
     s
 }
 
-/// Battery icon name for the level and charging state.
-pub fn battery_icon(b: &conduit_ffi::BatteryInfo) -> &'static str {
-    let bucket = match b.level_pct {
-        0..=9 => "empty",
-        10..=34 => "low",
-        35..=79 => "good",
-        _ => "full",
-    };
-    match (bucket, b.is_charging) {
-        ("empty", false) => "battery-empty-symbolic",
-        ("empty", true) => "battery-empty-charging-symbolic",
-        ("low", false) => "battery-low-symbolic",
-        ("low", true) => "battery-low-charging-symbolic",
-        ("good", false) => "battery-good-symbolic",
-        ("good", true) => "battery-good-charging-symbolic",
-        (_, false) => "battery-full-symbolic",
-        (_, true) => "battery-full-charging-symbolic",
-    }
-}
-
 /// True for a host the tunnel may dial: a private / link-local IP literal, never loopback.
 pub fn is_dialable_lan_host(host: &str) -> bool {
     match host.trim().parse::<std::net::IpAddr>() {
@@ -734,11 +772,11 @@ pub fn is_dialable_lan_host(host: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use conduit_ffi::{BatteryInfo, CallInfo, CallPhase, ChargeSource, MediaInfo, PeerInfo};
 
-    fn telemetry() -> TelemetryInfo {
+    pub(crate) fn telemetry() -> TelemetryInfo {
         TelemetryInfo {
             battery: BatteryInfo { level_pct: 50, is_charging: false, charge_source: ChargeSource::None, temp_tenths_c: 0 },
             media: MediaInfo {
@@ -932,12 +970,21 @@ mod tests {
 
     #[test]
     fn labels_and_badges() {
-        assert_eq!(route_badge(ConnState::Active, &ActiveRoute::Usb, Some(3)).as_deref(), Some("USB · 3 ms"));
-        assert_eq!(
-            route_badge(ConnState::Active, &ActiveRoute::Wifi { host: "10.0.0.2".into(), port: 27777 }, None).as_deref(),
-            Some("Wi-Fi")
-        );
-        assert_eq!(route_badge(ConnState::Connecting, &ActiveRoute::Usb, Some(3)), None);
+        let at = |state, route, medium, latency_ms| {
+            let mut d = StateData { medium, latency_ms, ..Default::default() };
+            (d.session.state, d.session.route) = (state, route);
+            d
+        };
+        let lan = || ActiveRoute::Wifi { host: "10.0.0.2".into(), port: 27777 };
+        let d = at(ConnState::Active, ActiveRoute::Usb, InterfaceKind::Wifi, Some(3));
+        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("USB · 3 ms"), sym::USB));
+        let d = at(ConnState::Active, lan(), InterfaceKind::Wifi, None);
+        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("Wi-Fi"), sym::WIFI));
+        let d = at(ConnState::Active, lan(), InterfaceKind::UsbTether, Some(1));
+        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("USB tether · 1 ms"), sym::USB));
+        let d = at(ConnState::Active, lan(), InterfaceKind::Bridge, None);
+        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("Ethernet"), sym::LAN));
+        assert_eq!(at(ConnState::Connecting, ActiveRoute::Usb, InterfaceKind::Wifi, Some(3)).route_badge(), None);
         assert_eq!(state_label(ConnState::Active), "Connected");
     }
 
@@ -974,20 +1021,17 @@ mod tests {
         assert!(blocked.contains("192.168.1.9"));
         assert!(describe_problem(&ConnectionProblem::PausedOnPhone, TransportMode::Auto, &[]).contains("Reconnect"));
         assert!(describe_problem(&ConnectionProblem::TurnedOffOnPhone, TransportMode::Auto, &[]).contains("turned off"));
-        assert_eq!(
-            describe_problem(&ConnectionProblem::Other { message: "x".into() }, TransportMode::Auto, &[]),
-            "x"
-        );
+        let other = ConnectionProblem::Other { message: "i/o error: ConnectionReset".into() };
+        let other = describe_problem(&other, TransportMode::Auto, &[]);
+        assert!(other.contains("tries again") && !other.contains("i/o"));
     }
 
     #[test]
     fn battery_formatting() {
         let b = BatteryInfo { level_pct: 82, is_charging: true, charge_source: ChargeSource::Usb, temp_tenths_c: 314 };
         assert_eq!(battery_line(&b), "82% · Charging (USB) · 31.4 °C");
-        assert_eq!(battery_icon(&b), "battery-full-charging-symbolic");
         let low = BatteryInfo { level_pct: 5, is_charging: false, charge_source: ChargeSource::None, temp_tenths_c: 0 };
         assert_eq!(battery_line(&low), "5%");
-        assert_eq!(battery_icon(&low), "battery-empty-symbolic");
     }
 
     #[test]
@@ -997,6 +1041,20 @@ mod tests {
         assert!(!is_dialable_lan_host("127.0.0.1"));
         assert!(!is_dialable_lan_host("8.8.8.8"));
         assert!(!is_dialable_lan_host("nonsense"));
+    }
+
+    #[test]
+    fn a_keyring_counts_when_the_keys_are_in_it() {
+        let caps = conduit_platform::caps::Capabilities { secret_service: true, ..Default::default() };
+        let mut d = StateData { caps: Some(caps), ..Default::default() };
+        let mut after = |at| {
+            d.secret_location = at;
+            d.settle_keyring();
+            d.caps.as_ref().is_some_and(|c| c.secret_service)
+        };
+        assert!(after(None));
+        assert!(!after(Some(SecretLocation::File)));
+        assert!(after(Some(SecretLocation::SecretService)));
     }
 
     #[test]
@@ -1025,7 +1083,12 @@ mod tests {
         }
         // Only a refused key leads to pairing, and that is "Pair again".
         d.session.problem = Some(P::AuthRejected);
-        assert_eq!(d.next_step(), NextStep::PairAgain);
+        assert_eq!((d.next_step(), d.problem_label()), (NextStep::PairAgain, Some("Pair again")));
+        // With several phones it may have been another one that refused.
+        d.phones = vec![PhoneInfo { peer_id: "b".into(), ..Default::default() }, PhoneInfo { peer_id: "c".into(), ..Default::default() }];
+        assert_eq!((d.next_step(), d.problem_label()), (NextStep::TryNow, Some("Not answering")));
+        assert!(d.problem_text().unwrap_or_default().contains("isn't answering"));
+        d.phones.clear();
         d.session.state = ConnState::Active;
         assert_eq!((d.next_step(), d.problem_label()), (NextStep::Wait, None));
     }

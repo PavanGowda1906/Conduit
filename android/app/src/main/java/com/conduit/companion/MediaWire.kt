@@ -38,6 +38,34 @@ enum class InputKind(val code: Int) {
     }
 }
 
+enum class TouchAction(val code: Int) {
+    Down(1), Move(2), Up(3), Cancel(4);
+
+    companion object {
+        fun fromCode(c: Int): TouchAction = entries.firstOrNull { it.code == c } ?: throw ProtocolException("invalid touch action")
+    }
+}
+
+/** One live pointer point, normalized to 0..65535; [dtMs] is the time since the previous point. */
+data class TouchPoint(val x: Int, val y: Int, val dtMs: Int)
+
+/** `media.touch`: Down and Up carry one point, Move 1..[MediaWire.MAX_TOUCH_POINTS], Cancel none. */
+data class TouchEvent(val action: TouchAction, val points: List<TouchPoint>)
+
+/** `media.scroll`: a wheel step at a normalized point; [dx]/[dy] move the content (32767 = one screen). */
+data class ScrollEvent(val x: Int, val y: Int, val dx: Int, val dy: Int)
+
+/** `media.key`: an Android keycode and `META_*_ON` bits; the phone sends down then up. */
+data class KeyPress(val keycode: Int, val meta: Int)
+
+enum class EditAction(val code: Int) {
+    SelectAll(1), Cut(2), Copy(3), Paste(4);
+
+    companion object {
+        fun fromCode(c: Int): EditAction = entries.firstOrNull { it.code == c } ?: throw ProtocolException("invalid edit action")
+    }
+}
+
 data class CameraConfig(
     val lens: CameraLens,
     val maxEdge: Int,
@@ -71,6 +99,8 @@ data class StreamState(
     val torchAvailable: Boolean = false,
     val maxZoomX100: Int = 100,
     val lens: CameraLens = CameraLens.Back,
+    /** Mirror only: the phone shows its lock screen, which Android hides from capture (black). */
+    val phoneLocked: Boolean = false,
 )
 
 object MediaWire {
@@ -80,7 +110,14 @@ object MediaWire {
     const val METHOD_MIRROR_START = "media.mirror_start"
     const val METHOD_MIRROR_STOP = "media.mirror_stop"
     const val METHOD_INPUT = "media.input"
+    const val METHOD_TOUCH = "media.touch"
+    const val METHOD_SCROLL = "media.scroll"
+    const val METHOD_KEY = "media.key"
+    const val METHOD_TEXT = "media.text"
+    const val METHOD_EDIT = "media.edit"
     const val METHOD_REQUEST_KEYFRAME = "media.request_keyframe"
+    /** The phone's monotonic clock in µs, the video timestamps' time base (Rust `METHOD_MEDIA_CLOCK`). */
+    const val METHOD_CLOCK = "media.clock"
     const val TOPIC_STATE = "media.state"
 
     const val HEADER_LEN = 19
@@ -97,6 +134,12 @@ object MediaWire {
     const val MIN_ZOOM_X100 = 100
     const val MAX_ZOOM_X100 = 10_000
     const val MAX_GESTURE_MS = 10_000
+    const val MAX_TOUCH_POINTS = 32
+    const val SCROLL_FULL_SCREEN = 32_767
+    const val MAX_TEXT_INPUT_BYTES = 1024
+    const val MAX_KEYCODE = 400
+    /** `KeyEvent.META_SHIFT_ON | META_ALT_ON | META_CTRL_ON | META_META_ON`. */
+    const val KEY_META_ALLOWED = 0x1 or 0x2 or 0x1000 or 0x10000
 
     private fun validRotation(r: Int) = r == 0 || r == 90 || r == 180 || r == 270
 
@@ -186,6 +229,60 @@ object MediaWire {
         return e
     }
 
+    fun decodeTouch(body: ByteArray): TouchEvent {
+        val r = WireReader(body)
+        val action = TouchAction.fromCode(r.u8())
+        if (r.u8() != 0) throw ProtocolException("unsupported pointer id")
+        val count = r.u8()
+        if (count > MAX_TOUCH_POINTS) throw ProtocolException("too many touch points")
+        val points = List(count) { TouchPoint(r.u16(), r.u16(), r.u16()) }
+        r.finish()
+        val ok = when (action) {
+            TouchAction.Down, TouchAction.Up -> count == 1
+            TouchAction.Move -> count >= 1
+            TouchAction.Cancel -> count == 0
+        }
+        if (!ok) throw ProtocolException("wrong touch point count")
+        if (points.any { it.dtMs > MAX_GESTURE_MS }) throw ProtocolException("touch step too long")
+        return TouchEvent(action, points)
+    }
+
+    fun decodeScroll(body: ByteArray): ScrollEvent {
+        val r = WireReader(body)
+        val e = ScrollEvent(r.u16(), r.u16(), r.i16(), r.i16())
+        r.finish()
+        return e
+    }
+
+    fun decodeKey(body: ByteArray): KeyPress {
+        val r = WireReader(body)
+        val k = KeyPress(r.u16(), r.u32().toInt())
+        r.finish()
+        if (k.keycode !in 1..MAX_KEYCODE) throw ProtocolException("invalid keycode")
+        if (k.meta and KEY_META_ALLOWED.inv() != 0) throw ProtocolException("invalid key meta state")
+        return k
+    }
+
+    /** Typed text: checked UTF-8, never logged. */
+    fun decodeText(body: ByteArray): String {
+        if (body.isEmpty() || body.size > MAX_TEXT_INPUT_BYTES) throw ProtocolException("text length out of range")
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(java.nio.ByteBuffer.wrap(body)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            throw ProtocolException("text is not UTF-8")
+        }
+    }
+
+    fun decodeEdit(body: ByteArray): EditAction {
+        val r = WireReader(body)
+        val a = EditAction.fromCode(r.u8())
+        r.finish()
+        return a
+    }
+
     fun decodeStreamId(body: ByteArray): Int {
         val r = WireReader(body)
         val id = r.u32()
@@ -199,7 +296,7 @@ object MediaWire {
 
     fun encodeState(s: StreamState): ByteArray {
         if (s.streamId == 0) throw ProtocolException("empty media stream id")
-        return WireWriter(14)
+        return WireWriter(15)
             .u32(s.streamId.toLong() and 0xFFFFFFFFL)
             .u8(s.kind.code)
             .u8(s.phase.code)
@@ -208,8 +305,14 @@ object MediaWire {
             .bool(s.torchAvailable)
             .u16(s.maxZoomX100.coerceIn(MIN_ZOOM_X100, MAX_ZOOM_X100))
             .u8(s.lens.code)
+            .bool(s.phoneLocked)
             .bytes()
     }
+
+    /** 8-byte little-endian µs (Rust `encode_media_clock`). */
+    fun encodeClock(us: Long): ByteArray =
+        java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(us).array()
+
 
     /**
      * True if the access unit [data] starts with an SPS (after an optional AUD, SEI or PPS). Stops at

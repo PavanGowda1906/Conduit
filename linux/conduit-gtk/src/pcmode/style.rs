@@ -146,6 +146,9 @@ button.pc-b:disabled { opacity: 0.4; }
 .pc-bar button.pc-icon { min-width: 38px; min-height: 38px; }
 .pc-bar button.pc-start { color: $accent$; }
 .pc-bar button.pc-tray { padding: 0 9px; min-height: 38px; }
+.pc-bar .pc-layouts { background-color: $w08$; border-radius: 999px; padding: 4px; }
+.pc-bar .pc-layouts button { min-width: 28px; min-height: 24px; border-radius: 999px; color: $muted$; }
+.pc-bar .pc-layouts button.pc-on { background-color: $accent$; color: $on_accent$; }
 .pc-bar .pc-num { font-weight: 600; font-size: 13px; color: $strong$; font-feature-settings: "tnum"; }
 .pc-bar .pc-date { font-size: 11px; color: $muted$; font-feature-settings: "tnum"; }
 .pc-bar .pc-lost { color: $error$; }
@@ -216,6 +219,11 @@ button.pc-dock.pc-starting .pc-face { animation: pc-pulse 900ms ease-in-out infi
 .pc-tile .pc-ts { font-size: 11.5px; opacity: 0.76; }
 .pc-panel button.pc-act { border-radius: 12px; background-color: $w04$; min-height: 58px; font-size: 12px; font-weight: 550; }
 .pc-panel button.pc-act:hover { background-color: $w12$; }
+.pc-panel button.pc-act:disabled { opacity: 0.5; }
+.pc-panel button.pc-act.pc-busy .pc-face { animation: pc-pulse 900ms ease-in-out infinite; }
+.pc-playing { border-radius: 999px; background-color: $w08$; padding: 5px 8px 5px 5px; }
+.pc-playing button.pc-play { border-radius: 999px; background-color: $accent$; color: $on_accent$; min-width: 38px; min-height: 38px; }
+.pc-playing button.pc-play:disabled { background-color: $w08$; color: $muted$; }
 .pc-panel button.pc-act.pc-on { background-color: $accent_soft$; color: $accent$; }
 .pc-panel scale { padding: 0; min-height: 28px; }
 .pc-panel scale > trough { background-color: $w12$; min-height: 6px; border-radius: 3px; border: none; outline: none; box-shadow: none; }
@@ -241,6 +249,9 @@ button.pc-dock.pc-starting .pc-face { animation: pc-pulse 900ms ease-in-out infi
 .pc-panel .pc-note button.pc-icon { min-width: 24px; min-height: 24px; border-radius: 7px; color: $muted$; }
 .pc-note entry { min-height: 32px; border-radius: 8px; background-color: $w04$; color: $strong$; border: none; box-shadow: inset 0 0 0 1px $w12$; outline: none; padding: 0 10px; }
 .pc-note entry:focus-within { box-shadow: inset 0 0 0 2px $accent_line$; }
+.pc-note.pc-waiting button, .pc-note.pc-waiting entry { opacity: 0.55; }
+.pc-panel .pc-error { color: $error$; }
+.pc-old { background-color: $w08$; color: $muted$; border-radius: 10px; padding: 8px 12px; }
 .pc-popup { padding: 4px; }
 .pc-day { min-width: 34px; min-height: 30px; font-size: 12.5px; font-feature-settings: "tnum"; border-radius: 999px; }
 .pc-day.pc-out { color: $faint$; opacity: 0.55; }

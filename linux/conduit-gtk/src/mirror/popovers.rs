@@ -7,7 +7,7 @@ use super::model::{Cb, Connection, ConnectionEdit, Control, Opt, OptId, StageAct
 use super::rail::{set_class, shortcut, shortcut_label, symbol};
 use crate::design::mac;
 use crate::design::widgets::controls::pixel_switch;
-use crate::design::widgets::{set_accessible_label, text};
+use crate::design::widgets::{pixel, set_accessible_label, text};
 use adw::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -75,7 +75,7 @@ pub(super) fn own(old: &'static str, new: &'static str) -> &'static str {
     if mac::enabled() { new } else { old }
 }
 
-pub(super) fn wrapped(s: &str, classes: &[&str]) -> gtk::Label {
+pub(crate) fn wrapped(s: &str, classes: &[&str]) -> gtk::Label {
     let l = text(s, classes);
     l.set_wrap(true);
     l.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
@@ -97,27 +97,151 @@ pub(super) fn heading(s: &str) -> gtk::Label {
     l
 }
 
-/// One of a few short choices, as connected buttons that share the row.
-pub(super) struct Choices {
+/// A setting's name, and its value at the end of the line.
+pub(super) fn label_row(name: &str) -> (gtk::Box, gtk::Label) {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let l = text(name, &["cg-label", "cg-ink-body"]);
+    l.set_hexpand(true);
+    let v = text("", &["cg-label", "cg-ink-strong", "cm-tnum"]);
+    b.append(&l);
+    b.append(&v);
+    (b, v)
+}
+
+/// Where a slider goes when the model says `saved`: nowhere while the user's own new value is still on
+/// its way, or when the thumb is there already.
+fn value_to_show(saved: f64, pending: bool, thumb: f64, step: f64) -> Option<f64> {
+    (!pending && (thumb - saved).abs() >= step / 2.0).then_some(saved)
+}
+
+/// A name, its value and a slider. The value follows the thumb; the change is reported when it rests.
+pub(super) struct Slider {
     pub root: gtk::Box,
+    /// The line with the name and the value.
+    pub head: gtk::Box,
+    scale: gtk::Scale,
+    value: gtk::Label,
+    step: f64,
+    show: fn(f64) -> String,
+    quiet: Rc<Cell<bool>>,
+    /// The user's new value, until the thumb rests.
+    pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
+}
+
+impl Slider {
+    pub fn new(name: &str, a11y: &str, (lo, hi, step): (f64, f64, f64), show: fn(f64) -> String, changed: impl Fn(f64) + 'static) -> Slider {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let (head, value) = label_row(name);
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, lo, hi.max(lo + step), step);
+        scale.add_css_class(own("cm-scale", "mac-slider"));
+        scale.set_draw_value(false);
+        set_accessible_label(&scale, a11y, false);
+        root.append(&head);
+        root.append(&scale);
+        // The label starts with the lowest value, which may be the right one.
+        value.set_text(&show(scale.value()));
+        let quiet = Rc::new(Cell::new(false));
+        let pending: Rc<RefCell<Option<gtk::glib::SourceId>>> = Rc::default();
+        let (q, v, p, f) = (Rc::clone(&quiet), value.clone(), Rc::clone(&pending), Rc::new(changed));
+        scale.connect_value_changed(move |s| {
+            let to = (s.value() / step).round() * step;
+            v.set_text(&show(to));
+            if q.get() {
+                return;
+            }
+            if let Some(id) = p.take() {
+                id.remove();
+            }
+            let (f, slot) = (Rc::clone(&f), Rc::clone(&p));
+            p.replace(Some(gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
+                slot.take();
+                f(to);
+            })));
+        });
+        Slider { root, head, scale, value, step, show, quiet, pending }
+    }
+
+    /// Follows the model without reporting a change.
+    pub fn set(&self, saved: f64) {
+        if let Some(v) = value_to_show(saved, self.pending.borrow().is_some(), self.scale.value(), self.step) {
+            self.quiet.set(true);
+            self.scale.set_value(v);
+            self.quiet.set(false);
+            self.value.set_text(&(self.show)(v));
+        }
+    }
+
+    /// The largest value, when it is only known later.
+    pub fn set_end(&self, hi: f64) {
+        let a = self.scale.adjustment();
+        if (a.upper() - hi).abs() >= self.step / 2.0 && hi > a.lower() {
+            self.quiet.set(true);
+            a.set_upper(hi);
+            self.quiet.set(false);
+        }
+    }
+}
+
+/// One of a few short choices.
+pub(crate) struct Choices {
+    pub root: gtk::Widget,
     buttons: Vec<gtk::ToggleButton>,
+    /// The check marks (none in the second look).
+    pub checks: Vec<gtk::Widget>,
     quiet: Rc<Cell<bool>>,
 }
 
 impl Choices {
+    /// Connected buttons that share the row.
     pub fn new(labels: &[String], a11y: &str, changed: impl Fn(usize) + 'static) -> Choices {
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        root.add_css_class(own("cm-choices", "mac-seg"));
-        root.set_homogeneous(true);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        row.add_css_class(own("cm-choices", "mac-seg"));
+        row.set_homogeneous(true);
+        let c = Choices::with(row.upcast_ref(), if mac::enabled() { "" } else { "cm-choice" }, labels, a11y, changed);
+        for b in &c.buttons {
+            row.append(b);
+        }
+        c
+    }
+
+    /// Chips, on as many lines as they need.
+    pub fn chips(labels: &[String], a11y: &str, changed: impl Fn(usize) + 'static) -> Choices {
+        let flow = gtk::FlowBox::new();
+        flow.add_css_class("px-tiles");
+        flow.set_selection_mode(gtk::SelectionMode::None);
+        flow.set_max_children_per_line(12);
+        flow.set_row_spacing(8);
+        flow.set_column_spacing(8);
+        flow.set_halign(gtk::Align::Start);
+        let c = Choices::with(flow.upcast_ref(), "cg-chip", labels, a11y, changed);
+        for b in &c.buttons {
+            flow.append(b);
+            // Only the chips take the focus, not the cells around them.
+            if let Some(cell) = b.parent() {
+                cell.set_focusable(false);
+            }
+        }
+        c
+    }
+
+    fn with(root: &gtk::Widget, class: &str, labels: &[String], a11y: &str, changed: impl Fn(usize) + 'static) -> Choices {
         root.set_accessible_role(gtk::AccessibleRole::Group);
-        set_accessible_label(&root, a11y, false);
+        set_accessible_label(root, a11y, false);
         let quiet = Rc::new(Cell::new(false));
         let changed = Rc::new(changed);
         let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
+        let mut checks = Vec::new();
         for (i, l) in labels.iter().enumerate() {
-            let b = gtk::ToggleButton::with_label(l);
-            if !mac::enabled() {
-                b.add_css_class("cm-choice");
+            // Not `with_label` and a new child: the button would keep its name from the label that is gone.
+            let b = if mac::enabled() {
+                gtk::ToggleButton::with_label(l)
+            } else {
+                let b = gtk::ToggleButton::new();
+                checks.push(pixel::choice_label(&b, l));
+                b
+            };
+            if !class.is_empty() {
+                b.add_css_class(class);
             }
             if let Some(first) = buttons.first() {
                 b.set_group(Some(first));
@@ -128,10 +252,9 @@ impl Choices {
                     f(i);
                 }
             });
-            root.append(&b);
             buttons.push(b);
         }
-        Choices { root, buttons, quiet }
+        Choices { root: root.clone(), buttons, checks, quiet }
     }
 
     /// Follows the model without reporting a change. `None` selects nothing.
@@ -548,7 +671,7 @@ impl MoreMenu {
         let add = |c: Control, toggles: &mut Vec<(Control, gtk::Button, gtk::Widget)>| {
             let on = m.is_on(c);
             let stateful = matches!(c, Control::Sound | Control::StayAwake);
-            let accel = shortcut(c).map(shortcut_label);
+            let accel = shortcut(c).map(|a| shortcut_label(&a));
             let (b, end) = menu_row(sign(symbol(c, m.mode, on), super::mac::chrome::symbol(c, m.mode, on)), c.title(m.mode, on), accel.as_deref(), stateful);
             if let Some(why) = m.caps.why_blocked(c) {
                 b.set_tooltip_text(Some(why));
@@ -643,5 +766,20 @@ impl Panel for MoreMenu {
                 })]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slider_stays_under_the_pointer() {
+        assert_eq!(value_to_show(8.0, true, 17.0, 1.0), None, "the user is dragging");
+        assert_eq!(value_to_show(8.0, false, 17.0, 1.0), Some(8.0));
+        assert_eq!(value_to_show(8.0, false, 8.3, 1.0), None);
+        // Tenths, as the zoom has them.
+        assert_eq!(value_to_show(1.5, false, 1.52, 0.1), None);
+        assert_eq!(value_to_show(1.5, false, 1.6, 0.1), Some(1.5));
     }
 }

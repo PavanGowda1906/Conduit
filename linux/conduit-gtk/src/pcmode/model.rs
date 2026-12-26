@@ -2,11 +2,13 @@
 //! rules behind it: dock items, launcher search, Alt+Tab order, task view rows, key combinations.
 //! No GTK widgets, no phone code; unit-tested.
 
+use super::osd::Kind;
+use super::quick_more::{ExtraAction, Extras};
 use crate::scrcpy_ui::pcmode::desktop_model::category_for;
 pub use crate::scrcpy_ui::pcmode::desktop_model::{age_text, badge, monogram, Category, DesktopIcon, Wallpaper, MAX_ICONS};
 pub use conduit_scrcpy::system::{RingerMode, SystemState, SystemToggle};
 pub use conduit_scrcpy::tile::{TileLayout, TileSnap};
-use gtk::gdk;
+use gtk::{gdk, glib};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -24,6 +26,14 @@ impl AppEntry {
     pub fn new(package: &str, label: &str, is_system: bool) -> AppEntry {
         let label = if label.trim().is_empty() { package } else { label.trim() };
         AppEntry { package: package.to_owned(), label: label.to_owned(), category: category_for(label, package, is_system) }
+    }
+
+    /// The phone knows its games; their names seldom tell.
+    pub fn game(mut self, is_game: bool) -> AppEntry {
+        if is_game {
+            self.category = Category::Games;
+        }
+        self
     }
 }
 
@@ -97,6 +107,8 @@ pub struct Link {
     pub kind: LinkKind,
     /// A short line for Quick Settings, for example "USB, 4 ms". Empty: just the kind.
     pub detail: String,
+    /// Of Conduit's own link, for the taskbar.
+    pub latency_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +129,16 @@ pub enum Clock {
 impl Default for Clock {
     fn default() -> Clock {
         Clock::System { hours_24: true }
+    }
+}
+
+/// The first day of the week in the calendar: 1 is Monday, 7 Sunday.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeekStart(pub i32);
+
+impl Default for WeekStart {
+    fn default() -> WeekStart {
+        WeekStart(1)
     }
 }
 
@@ -144,6 +166,40 @@ pub struct NotificationEntry {
     pub buttons: Vec<NotificationButton>,
 }
 
+/// What became of the user's answers to notifications, and why the list may be old. No `Debug`, like the
+/// notifications themselves.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct NoteState {
+    /// Keys whose dismissal, button or reply is on its way to the phone.
+    pub busy: Vec<String>,
+    /// Why the last answer did not reach the phone, by key.
+    pub problems: HashMap<String, String>,
+    /// "Clear all" is on its way.
+    pub clearing: bool,
+    pub clear_problem: Option<String>,
+    /// Why the phone's notifications are not shown as they are now.
+    pub note: Option<String>,
+}
+
+/// The bell's count: notifications nobody looked at yet. A changed one counts again.
+#[derive(Default)]
+pub struct Unread {
+    /// By key, the time it had when it was on screen.
+    seen: HashMap<String, i64>,
+}
+
+impl Unread {
+    /// How many of `shown` are new; none while they are being looked at.
+    pub fn count(&mut self, shown: &[NotificationEntry], viewing: bool) -> usize {
+        self.seen.retain(|k, _| shown.iter().any(|n| n.key == *k));
+        if viewing {
+            self.seen.extend(shown.iter().map(|n| (n.key.clone(), n.posted_ms)));
+            return 0;
+        }
+        shown.iter().filter(|n| self.seen.get(&n.key).is_none_or(|at| *at < n.posted_ms)).count()
+    }
+}
+
 /// A slider's value and range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Level {
@@ -161,8 +217,64 @@ pub struct QuickState {
     pub adaptive_brightness: bool,
     /// The phone's own screen is off (PC Mode keeps running).
     pub screen_off: bool,
-    /// A change was sent and the phone has not confirmed it yet.
+    /// Asked for and not confirmed by the phone yet; `system` has them as asked.
     pub busy: Vec<SystemToggle>,
+}
+
+/// Switches as the user asked for them, until the phone says the same.
+#[derive(Clone, Debug, Default)]
+pub struct Asked {
+    toggles: Vec<(SystemToggle, bool, Instant)>,
+    ringer: Option<(RingerMode, Instant)>,
+}
+
+impl Asked {
+    /// From then on the phone is right, whatever it says. Radios take their time.
+    pub const KEEP: Duration = Duration::from_secs(8);
+
+    pub fn toggle(&mut self, t: SystemToggle, on: bool, now: Instant) {
+        self.forget(t);
+        self.toggles.push((t, on, now));
+    }
+
+    pub fn ringer(&mut self, mode: RingerMode, now: Instant) {
+        self.ringer = Some((mode, now));
+    }
+
+    /// The change did not happen.
+    pub fn forget(&mut self, t: SystemToggle) {
+        self.toggles.retain(|a| a.0 != t);
+    }
+
+    pub fn forget_ringer(&mut self) {
+        self.ringer = None;
+    }
+
+    /// The phone told how its switches stand.
+    pub fn answered(&mut self, s: &SystemState) {
+        self.toggles.retain(|(t, on, _)| s.get(*t) != Some(*on));
+        self.ringer = self.ringer.filter(|(mode, _)| s.ringer != Some(*mode));
+    }
+
+    /// The switches to show for what the phone said last, and the ones it has not confirmed.
+    pub fn show(&mut self, mut s: SystemState, now: Instant) -> (SystemState, Vec<SystemToggle>) {
+        let recent = |at: &Instant| now.duration_since(*at) < Self::KEEP;
+        self.toggles.retain(|(_, _, at)| recent(at));
+        self.ringer = self.ringer.filter(|(_, at)| recent(at));
+        for (t, on, _) in &self.toggles {
+            s.set(*t, Some(*on));
+        }
+        if let Some((mode, _)) = self.ringer {
+            s.ringer = Some(mode);
+        }
+        (s, self.toggles.iter().map(|a| a.0).collect())
+    }
+}
+
+/// The wait before the next look at the switches while Quick Settings is open. A phone that does not answer is
+/// asked less often.
+pub fn poll_after(failures: u32) -> Duration {
+    Duration::from_secs(3 << failures.min(3)).min(Duration::from_secs(8))
 }
 
 /// What the start / stop screen says.
@@ -237,11 +349,15 @@ pub struct ShellModel {
     pub link: Link,
     pub battery: Option<BatteryLevel>,
     pub clock: Clock,
-    /// Alerts first, then the quiet ones; each newest first.
+    pub week_start: WeekStart,
+    /// The alerts, newest first. Quiet and ongoing ones are on Conduit's Alerts page only.
     pub notifications: Rc<[NotificationEntry]>,
-    /// The phone does not let Conduit read notifications.
-    pub notifications_blocked: bool,
+    pub notes: Rc<NoteState>,
+    /// The number on the bell.
+    pub unread: usize,
     pub quick: QuickState,
+    /// What Quick Settings shows besides the phone's own switches.
+    pub extras: Extras,
     /// `None`: the app on the phone draws its own picture only, with a clock.
     pub wallpaper: Option<Wallpaper>,
     /// The apps on the desktop.
@@ -327,11 +443,15 @@ pub enum ShellAction {
     SetDesktop(Vec<DesktopIcon>),
     /// Read the phone's app list (the launcher opened and has none).
     LoadApps,
-    /// Read the phone's switches and levels again (Quick Settings opened).
+    /// Read the phone's switches and levels again, and the switches every few seconds (Quick Settings opened).
     ReadQuick,
+    /// A volume or brightness key needs the phone's level first.
+    ReadLevel(Kind),
     Toggle(SystemToggle),
     ToggleScreen,
     CycleRinger,
+    /// What plays, and PC Mode's and Conduit's own switches.
+    Extra(ExtraAction),
     SetVolume(u32),
     SetBrightness(u32),
     Screenshot,
@@ -355,6 +475,8 @@ pub enum ShellAction {
     NotificationButton(String, u8),
     ReplyNotification(String, u8, String),
     ClearNotifications,
+    /// The panel with the notifications opened.
+    SeenNotifications,
     MessageButton(u64),
     Answer(bool),
     HintSeen,
@@ -619,13 +741,39 @@ pub fn edge_at(x: f64, y: f64, width: f64) -> Option<Edge> {
 
 // MARK: Launcher search
 
-/// How well `query` (lower case, trimmed) matches an app; smaller is better, `None` is no match.
+/// `text` for comparing: lower case, without accents and character widths ("cafe" finds "Café"), each character
+/// with the end of the one it came from in `text` (one can become several, or none).
+fn folded(text: &str) -> Vec<(usize, char)> {
+    let mark = |c: &char| matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}');
+    let mut out: Vec<(usize, char)> = Vec::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        if c.is_ascii() {
+            out.push((end, c.to_ascii_lowercase()));
+            continue;
+        }
+        let plain = glib::normalize(c.to_lowercase().to_string(), glib::NormalizeMode::All);
+        let before = out.len();
+        out.extend(plain.chars().filter(|c| !mark(c)).flat_map(char::to_lowercase).map(|c| (end, c)));
+        if let Some(last) = out.last_mut().filter(|_| before > 0 && plain.chars().all(|c| mark(&c))) {
+            // An accent written behind its letter belongs to it.
+            last.0 = end;
+        }
+    }
+    out
+}
+
+fn fold(text: &str) -> String {
+    folded(text).into_iter().map(|f| f.1).collect()
+}
+
+/// How well `query` (folded, trimmed) matches an app; smaller is better, `None` is no match.
 /// Name start, then a word's start, then initials, then anywhere in the name, then the package.
 pub fn match_rank(label: &str, package: &str, query: &str) -> Option<u8> {
     if query.is_empty() {
         return Some(0);
     }
-    let name = label.to_lowercase();
+    let name = fold(label);
     if name.starts_with(query) {
         return Some(0);
     }
@@ -649,7 +797,7 @@ pub fn match_rank(label: &str, package: &str, query: &str) -> Option<u8> {
 
 /// The matching apps, best first; recently opened ones win ties, then the alphabet.
 pub fn search(apps: &[AppEntry], recents: &[String], query: &str, limit: usize) -> Vec<AppEntry> {
-    let q = query.trim().to_lowercase();
+    let q = fold(query.trim());
     if q.is_empty() {
         return Vec::new();
     }
@@ -662,27 +810,22 @@ pub fn search(apps: &[AppEntry], recents: &[String], query: &str, limit: usize) 
     hits.into_iter().take(limit).map(|h| h.3.clone()).collect()
 }
 
-/// The byte range of `query` in `label` (case-insensitive) to highlight.
+/// The byte range of `query` in `label` to highlight, by the same rules as the search.
 pub fn match_range(label: &str, query: &str) -> Option<(usize, usize)> {
-    let q = query.trim().to_lowercase();
+    let q: Vec<char> = fold(query.trim()).chars().collect();
     if q.is_empty() {
         return None;
     }
-    let starts: Vec<usize> = label.char_indices().map(|(i, _)| i).collect();
-    let hit = |i: &usize| {
-        let mut rest = label[*i..].char_indices().flat_map(|(o, c)| c.to_lowercase().map(move |l| (o + c.len_utf8(), l)));
-        let mut end = 0;
-        for want in q.chars() {
-            match rest.next() {
-                Some((e, c)) if c == want => end = e,
-                _ => return None,
-            }
-        }
-        Some((*i, *i + end))
+    let name = folded(label);
+    // Where the character at `i` begins in the label: where the one before it ended.
+    let start = |i: usize| i.checked_sub(1).map_or(0, |b| name[b].0);
+    let hit = |i: usize| {
+        let part = name.get(i..i + q.len())?;
+        part.iter().map(|p| p.1).eq(q.iter().copied()).then(|| (start(i), part[q.len() - 1].0))
     };
     // A word's start is what the ranking prefers.
-    let at_word = |i: &&usize| label[..**i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-    starts.iter().filter(at_word).find_map(hit).or_else(|| starts.iter().find_map(hit))
+    let at_word = |i: &usize| i.checked_sub(1).is_none_or(|b| !name[b].1.is_alphanumeric());
+    (0..name.len()).filter(at_word).find_map(hit).or_else(|| (0..name.len()).find_map(hit))
 }
 
 // MARK: Task view
@@ -760,11 +903,72 @@ pub fn is_uncovered(windows: &[WindowInfo], index: usize) -> bool {
 
 // MARK: Keys
 
-pub use super::keys::{combo, Combo};
+#[cfg(test)]
+pub use super::keys::combo;
+pub use super::keys::Combo;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn note(key: &str, posted_ms: i64) -> NotificationEntry {
+        NotificationEntry {
+            key: key.into(),
+            package: "a.b".into(),
+            app: "A".into(),
+            title: String::new(),
+            text: String::new(),
+            posted_ms,
+            ongoing: false,
+            hidden: false,
+            buttons: vec![],
+        }
+    }
+
+    #[test]
+    fn the_bell_counts_what_was_not_seen() {
+        let mut u = Unread::default();
+        assert_eq!(u.count(&[note("a", 1), note("b", 2)], false), 2);
+        assert_eq!(u.count(&[note("a", 1), note("b", 2)], true), 0, "they are on screen");
+        assert_eq!(u.count(&[note("a", 1), note("b", 2)], false), 0, "and were seen");
+        assert_eq!(u.count(&[note("a", 5), note("b", 2), note("c", 3)], false), 2, "changed, and new");
+        // Gone and back: new again.
+        assert_eq!(u.count(&[note("a", 5)], true), 0);
+        assert_eq!(u.count(&[], false), 0);
+        assert_eq!(u.count(&[note("a", 5)], false), 1);
+    }
+
+    #[test]
+    fn a_switch_shows_what_was_asked_until_the_phone_agrees() {
+        let t = Instant::now();
+        let after = |s: f64| t + Duration::from_secs_f64(s);
+        let off = SystemState { wifi: Some(true), bluetooth: Some(false), ringer: Some(RingerMode::Normal), ..SystemState::default() };
+        let mut a = Asked::default();
+        assert_eq!(a.show(off, t), (off, vec![]));
+        a.toggle(SystemToggle::Bluetooth, true, t);
+        a.ringer(RingerMode::Vibrate, t);
+        let on = SystemState { bluetooth: Some(true), ringer: Some(RingerMode::Vibrate), ..off };
+        assert_eq!(a.show(off, after(1.0)), (on, vec![SystemToggle::Bluetooth]));
+        // The radio still switches: the answer does not flip the tile back.
+        a.answered(&off);
+        assert_eq!(a.show(off, after(7.9)).0, on);
+        assert_eq!(a.clone().show(off, after(8.0)), (off, vec![]), "then the phone is right");
+        a.answered(&on);
+        assert_eq!(a.show(on, after(2.0)), (on, vec![]));
+        // Asked again meanwhile: the last wish counts; a failure ends it at once.
+        a.toggle(SystemToggle::Wifi, false, t);
+        a.toggle(SystemToggle::Wifi, true, after(1.0));
+        assert_eq!(a.show(off, after(8.5)).1, vec![SystemToggle::Wifi]);
+        a.forget(SystemToggle::Wifi);
+        a.ringer(RingerMode::Silent, t);
+        a.forget_ringer();
+        assert_eq!(a.show(off, after(1.0)), (off, vec![]));
+    }
+
+    #[test]
+    fn a_silent_phone_is_asked_less_often() {
+        assert_eq!([0, 1, 2, 9].map(|n| poll_after(n).as_secs()), [3, 6, 8, 8]);
+    }
 
     fn sample(id: u32, focused: bool, minimized: bool) -> WindowInfo {
         let bounds = Some(Bounds { x: 0, y: 0, width: 100, height: 80 });
@@ -865,6 +1069,10 @@ mod tests {
         assert_eq!(find("gm"), ["Gmail", "Google Maps"]);
         assert_eq!(find("goo map"), ["Google Maps"]);
         assert!(find("zzz").is_empty() && find("  ").is_empty());
+        let cafe = [AppEntry::new("com.a", "Mon Café", false), AppEntry::new("com.b", "Пётр", false), AppEntry::new("com.c", "हिंदी", false)];
+        let find = |q: &str| search(&cafe, &[], q, 9).into_iter().map(|a| a.label).collect::<Vec<_>>();
+        assert_eq!((find("cafe"), find("CAFÉ"), find("петр")), (vec!["Mon Café".to_owned()], vec!["Mon Café".to_owned()], vec!["Пётр".to_owned()]));
+        assert!(find("हिंदी").len() == 1 && find("हद").is_empty(), "a vowel sign is no accent");
         let recent = search(&apps, &["com.g.maps".into()], "g", 9);
         assert_eq!(recent[0].label, "Google Maps", "recent wins a tie");
     }
@@ -876,6 +1084,12 @@ mod tests {
         assert_eq!(match_range("Élan", "él"), Some((0, 3)));
         assert_eq!(match_range("Gmail", "x"), None);
         assert_eq!(match_range("Gmail", ""), None);
+        // Accents, widths and an accent behind its letter; a character that becomes two stays whole.
+        assert_eq!(match_range("Mon Café", "cafe"), Some((4, 9)));
+        assert_eq!(match_range("Cafe\u{301} Plus", "café"), Some((0, 6)));
+        assert_eq!(match_range("Ｇｍａｉｌ", "gma"), Some((0, 9)));
+        assert_eq!(match_range("ﬁt", "f"), Some((0, 3)));
+        assert_eq!(match_range("İstanbul", "ist"), Some((0, 4)));
     }
 
     #[test]
@@ -940,5 +1154,7 @@ mod tests {
         assert_eq!(package_name("com.example.notes.android"), "Notes");
         assert_eq!(package_name("x"), "X");
         assert_eq!(AppEntry::new("com.a", "  ", false).label, "com.a");
+        assert_eq!(AppEntry::new("com.kiloo.subwaysurf", "Subway Surfers", false).game(true).category, Category::Games);
+        assert_eq!(AppEntry::new("com.whatsapp", "WhatsApp", false).game(false).category, Category::Communication);
     }
 }

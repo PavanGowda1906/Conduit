@@ -108,7 +108,7 @@ fun RemotePcScreen() {
             RemotePcLink.unsubscribe(l)
         }
     }
-    // A computer that never answers is an older one, a Mac, or one without the feature.
+    // A computer that never answers has an older Conduit.
     var timedOut by remember { mutableStateOf(false) }
     LaunchedEffect(ui.openEpoch, ui.connected) {
         timedOut = false
@@ -171,7 +171,7 @@ private fun StatusCard(ui: RemotePcLink.Ui, timedOut: Boolean) {
         !ui.connected -> Triple("Not connected", "Connect to your computer from the Home page first.", false)
         s == null && timedOut -> Triple(
             "The computer did not answer",
-            "Remote control needs Conduit for Linux on the computer, with \"Allow this phone to control this computer\" turned on in its Settings.",
+            "Update Conduit on the computer, then allow this phone to control it in Conduit's Settings there.",
             false,
         )
         s == null -> Triple("Asking the computer...", "", false)
@@ -355,6 +355,7 @@ private fun HoldButton(label: String, button: Button, modifier: Modifier) {
 @Composable
 private fun KeyboardPane(caps: Int) {
     val p = LocalPixelPalette.current
+    val keyboard = RemotePcKeyboard.of(caps)
     var mods by remember { mutableIntStateOf(0) }
     var field by remember { mutableStateOf(TextFieldValue("")) }
     val sendKey: (Int) -> Unit = { code ->
@@ -405,7 +406,7 @@ private fun KeyboardPane(caps: Int) {
         )
         Section("Hold for the next key") {
             KeyRow {
-                listOf("Ctrl" to Mods.CTRL, "Alt" to Mods.ALT, "Shift" to Mods.SHIFT, "Super" to Mods.SUPER).forEach { (label, bit) ->
+                keyboard.modifiers.forEach { (label, bit) ->
                     PixelPillButton(
                         label,
                         modifier = Modifier.weight(1f),
@@ -421,7 +422,7 @@ private fun KeyboardPane(caps: Int) {
                 Key("Tab", Modifier.weight(1f)) { sendKey(Keys.TAB) }
                 Key("⌫", Modifier.weight(1f), "Backspace") { sendKey(Keys.BACKSPACE) }
                 Key("Del", Modifier.weight(1f), "Delete") { sendKey(Keys.DELETE) }
-                Key("Enter", Modifier.weight(1f)) { sendKey(Keys.ENTER) }
+                Key(keyboard.enter, Modifier.weight(1f)) { sendKey(Keys.ENTER) }
             }
             KeyRow {
                 Key("Home", Modifier.weight(1f)) { sendKey(Keys.HOME) }
@@ -444,33 +445,17 @@ private fun KeyboardPane(caps: Int) {
         Section("Function keys") {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (n in 1..12) Key("F$n", Modifier.width(56.dp)) { sendKey(Keys.function(n)) }
-                Key("PrtSc", Modifier.width(72.dp), "Print Screen") { sendKey(Keys.PRINT) }
+                Key(keyboard.printScreen, Modifier.width(if (keyboard.isMac) 104.dp else 72.dp), "Print Screen") { sendKey(Keys.PRINT) }
             }
         }
         Section("Shortcuts") {
-            val shortcuts = listOf(
-                Triple("Copy", Keys.C, Mods.CTRL),
-                Triple("Paste", Keys.V, Mods.CTRL),
-                Triple("Cut", Keys.X, Mods.CTRL),
-                Triple("Undo", Keys.Z, Mods.CTRL),
-                Triple("Redo", Keys.Z, Mods.CTRL or Mods.SHIFT),
-                Triple("Select all", Keys.A, Mods.CTRL),
-                Triple("Save", Keys.S, Mods.CTRL),
-                Triple("Find", Keys.F, Mods.CTRL),
-                Triple("New tab", Keys.T, Mods.CTRL),
-                Triple("Close tab", Keys.W, Mods.CTRL),
-                Triple("Switch app", Keys.TAB, Mods.ALT),
-                Triple("Close app", Keys.function(4), Mods.ALT),
-            )
-            shortcuts.chunked(3).forEach { row ->
+            keyboard.shortcuts.chunked(3).forEach { row ->
                 KeyRow {
-                    row.forEach { (label, code, m) ->
-                        Key(label, Modifier.weight(1f)) { RemotePcLink.input.send(Event.Key(code, Press.Tap, m)) }
-                    }
+                    row.forEach { (label, key) -> Key(label, Modifier.weight(1f)) { RemotePcLink.input.send(key) } }
                 }
             }
             KeyRow {
-                Key("Super", Modifier.weight(1f), "Super key") { sendKey(Keys.LEFTMETA) }
+                Key(keyboard.launcher.first, Modifier.weight(1f), keyboard.launcher.second) { sendKey(Keys.LEFTMETA) }
                 Key("Terminal", Modifier.weight(1f), "Control Alt T") {
                     RemotePcLink.input.send(Event.Key(Keys.T, Press.Tap, Mods.CTRL or Mods.ALT))
                 }
@@ -484,6 +469,7 @@ private fun KeyboardPane(caps: Int) {
 @Composable
 private fun MediaPane(caps: Int) {
     val p = LocalPixelPalette.current
+    val keyboard = RemotePcKeyboard.of(caps)
     val media: (Media) -> Unit = { RemotePcLink.input.send(Event.MediaKey(it)) }
     val key: (Int) -> Unit = { RemotePcLink.input.send(Event.Key(it)) }
     var confirmLock by remember { mutableStateOf(false) }
@@ -504,12 +490,12 @@ private fun MediaPane(caps: Int) {
                 Key("Vol −", Modifier.weight(1f), "Volume down") { media(Media.VolumeDown) }
                 Key("Mute", Modifier.weight(1f)) { media(Media.Mute) }
                 Key("Vol +", Modifier.weight(1f), "Volume up") { media(Media.VolumeUp) }
-                Key("Stop", Modifier.weight(1f), "Stop playback") { media(Media.Stop) }
+                if (Media.Stop in keyboard.media) Key("Stop", Modifier.weight(1f), "Stop playback") { media(Media.Stop) }
             }
         }
         Section("Presentation") {
             KeyRow {
-                Key("Start", Modifier.weight(1f), "Start presentation") { key(Keys.F5) }
+                Key("Start", Modifier.weight(1f), "Start presentation") { RemotePcLink.input.send(keyboard.startPresentation) }
                 Key("Black", Modifier.weight(1f), "Black screen") { key(Keys.B) }
                 Key("End", Modifier.weight(1f), "End presentation") { key(Keys.ESC) }
             }
@@ -536,7 +522,8 @@ private fun MediaPane(caps: Int) {
                 )
             } else {
                 PixelText(
-                    "Locking needs a screen locker on the computer (for example hyprlock or swaylock).",
+                    if (keyboard.isMac) "Locking needs the Accessibility permission on the Mac."
+                    else "Locking needs a screen locker on the computer (for example hyprlock or swaylock).",
                     PixelType.bodySmall,
                     p.onSurfaceVariant,
                 )
@@ -571,7 +558,7 @@ private fun ScreenPane(caps: Int, ui: RemotePcLink.Ui) {
     val view = LocalView.current
     if (caps and Caps.SCREEN_VIEW == 0) {
         PixelText(
-            "This computer cannot share its screen (it needs grim, a Wayland screenshot tool).",
+            ui.status?.detail?.ifBlank { null } ?: "This computer cannot share its screen.",
             PixelType.bodyMedium,
             p.onSurfaceVariant,
         )
@@ -599,12 +586,12 @@ private fun ScreenPane(caps: Int, ui: RemotePcLink.Ui) {
         } else {
             PixelPillButton("Show the computer's screen", icon = "screen_share", role = PillRole.Primary, fillWidth = true, onClick = {
                 val m = view.resources.displayMetrics
-                RemotePcLink.startView(maxEdge = maxOf(m.widthPixels, m.heightPixels).coerceIn(640, 1600), fps = 4, quality = 60)
+                RemotePcLink.startView(maxEdge = maxOf(m.widthPixels, m.heightPixels).coerceIn(640, 1600), fps = RemotePcKeyboard.of(caps).viewFps, quality = 60)
             })
         }
         PixelText(
             when {
-                !ui.viewing -> "The screen is sent only while this view is open, a few frames per second."
+                !ui.viewing -> "The screen is sent only while this view is open."
                 absolute -> "Tap to click there · long-press to right-click."
                 else -> "Viewing only: this computer's input method cannot click at a position."
             },

@@ -29,6 +29,7 @@
 
 pub mod control;
 mod demux;
+mod encoder;
 mod error;
 mod hid;
 mod install;
@@ -46,11 +47,12 @@ pub use conduit_scrcpy::config::{ImePolicy, RotationLock};
 pub use conduit_scrcpy::output::VirtualDisplayInfo;
 pub use control::{ControlMessage, CopyKey, KeyAction, PointerId, Position, TouchAction};
 pub use demux::{AudioCodec, AudioPacket, VideoCodec, VideoPacket, VideoSize};
+pub use encoder::{blames_the_encoder, find_software_encoder, is_valid_encoder};
 pub use error::{EndReason, MirrorError};
 pub use hid::{gamepad, GamepadState, MAX_GAMEPADS};
 pub use install::{is_supported_version, ServerInstall};
 pub use media::ConfigMerger;
-pub use options::{AudioChoice, NewDisplay, SessionOptions, VideoSource};
+pub use options::{AudioChoice, CameraSource, NewDisplay, SessionOptions, VideoSource};
 pub use queue::MirrorControl;
 pub use session::{MirrorSession, MirrorStats};
 pub use sink::MirrorSink;

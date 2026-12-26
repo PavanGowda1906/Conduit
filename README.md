@@ -1,14 +1,14 @@
 # Conduit v2
 
-Conduit is a local-first continuity suite for a Mac and an Android phone: a macOS menu-bar app plus an Android
-companion. It brings the phone's notifications, clipboard, files, screen, apps and camera to the Mac, and adds
-developer-grade ADB utilities underneath. A Linux desktop app (GTK4 + libadwaita, preview) uses the same companion
-and Rust core; see [Linux](#linux).
+Conduit is a local-first continuity suite for a computer and an Android phone. It brings the phone's notifications,
+clipboard, files, screen, apps and camera to the desktop, and adds developer-grade ADB utilities underneath. There is an
+app for the **Mac** (menu bar, SwiftUI) and one for **Linux** (GTK4 + libadwaita, preview; see [Linux](#linux)) with the
+same pages, controls and shortcuts. Both use the same Android companion and the same Rust core.
 
-- **No accounts, no telemetry, no servers.** Everything runs between your own Mac and phone, over USB
+- **No accounts, no telemetry, no servers.** Everything runs between your own computer and phone, over USB
   (`adb forward`) or an encrypted, paired Wi-Fi link.
 - **Private by construction.** Notification text, OTPs, clipboard and file contents never reach logs or disk;
-  sensitive notifications are redacted in Rust before they reach the Mac UI.
+  sensitive notifications are redacted in Rust before they reach the app.
 - **Honest UI.** When Notification access, All Files Access or macOS Local Network access is missing, Conduit
   says so and explains how to grant it.
 
@@ -16,16 +16,18 @@ and Rust core; see [Linux](#linux).
 
 | Area | What you get |
 |---|---|
-| Connection | USB-first tunnel with Wi-Fi failover; QR or code pairing (P-256 ECDH, 6-digit SAS); every frame after the handshake is ChaCha20-Poly1305 encrypted; phone-side kill switches (pause / off) |
-| Notifications | Live phone alerts as non-activating Mac toasts with Copy code, Reply, app actions, Open on Phone and Dismiss; an Alerts list; "Hide Sensitive Apps" |
-| Clipboard | Two-way text and image sync, with echo guard; concealed pasteboard items are skipped |
-| Files | Browse, upload and download phone storage; mount the phone in **Finder** over a loopback-only WebDAV server |
-| Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; Wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
+| Connection | USB-first tunnel with Wi-Fi failover; pairing by plugging the phone in, by QR or by code (P-256 ECDH, 6-digit SAS); several phones with a switch; every frame after the handshake is ChaCha20-Poly1305 encrypted; phone-side kill switches (pause / off) |
+| Notifications | Live phone alerts with Copy code, Reply, app actions, Open on Phone and Dismiss; an Alerts list with search, muting and earlier alerts; "Hide Sensitive Apps" |
+| Clipboard | Two-way text and image sync, with echo guard; what a password manager hides is skipped; Recent Clips of the last hour, in memory only |
+| Files | Browse, search, upload and download, several files or whole folders at once; the phone as a disk in **Finder** (loopback-only WebDAV) or in the Linux file manager (FUSE) |
+| Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; recording; the phone's own screen can stay dark; Game Mode and game controllers; Wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
 | PC Mode | A DeX-style desktop on a virtual display: taskbar, app drawer, tiling layouts, window controls, Quick Settings |
-| App windows | Open any phone app in its own Mac window; App Info, Uninstall and Install APK |
-| Camera | The phone camera as a Mac video source, with MP4/MKV recording |
-| Handoff | Screenshot and photo handoff, share sheet to Mac, send URLs and files to the phone |
-| Extras | Battery and Now Playing, Ring Phone, call awareness (opt-in), Material You / Monet theming on both sides, configurable shortcuts |
+| App windows | Open any phone app in its own window; app details, pins, Force Stop, Clear Cache, Uninstall and Install APK |
+| Camera | The phone camera in a window, with MP4/MKV recording; on Linux also as a webcam (v4l2loopback) |
+| Handoff | Screenshot and photo handoff, share sheet to the computer, send URLs and files to the phone |
+| Control PC | The phone as touchpad, keyboard, media remote and screen of the computer; off until you allow it for that phone |
+| Extras | Now Playing with artwork and the player's own buttons, the phone's sound on the computer without mirroring, Ring Phone, call awareness (opt-in), a search for everything (⌘K, Ctrl+K), configurable shortcuts |
+| Look | **Pixel** (solid, the default) or **Liquid Glass** with a slider from Clear to Tinted; Material You / Monet colours on both sides, terminal themes and your own |
 
 The full feature inventory, protocol reference and known issues are in [`docs/HANDOFF.md`](docs/HANDOFF.md).
 
@@ -34,8 +36,7 @@ The full feature inventory, protocol reference and known issues are in [`docs/HA
 Prebuilt builds are on the [Releases](../../releases) page:
 
 - **`Conduit-macOS-<version>.dmg`**: open it and drag Conduit to Applications. It runs on Apple silicon and Intel
-  Macs with macOS 13 or later. Install `adb` (`brew install android-platform-tools`) and, for mirroring, `scrcpy`
-  (`brew install scrcpy`).
+  Macs with macOS 13 or later. Install `adb` (`brew install android-platform-tools`); mirroring is inside.
 
   The app is signed ad hoc and isn't notarized, so Gatekeeper blocks the first launch:
   - **macOS 15 or later:** open Conduit once and dismiss the warning, then go to **System Settings > Privacy &
@@ -125,15 +126,18 @@ have one, otherwise ad hoc). An app built with `CODE_SIGNING_ALLOWED=NO` and not
 macOS Local Network privacy, so Wi-Fi connections fail. `scripts/build-scrcpy.sh` (called by `run-macos.sh`)
 builds a patched scrcpy for runtime camera rotation from a pinned upstream commit and bundles the
 `scrcpy-server` only if its SHA-256 matches the pinned release asset; it falls back to Homebrew scrcpy if the
-build tools are missing, and stops with an error on a commit or checksum mismatch.
+build tools are missing, and stops with an error on a commit or checksum mismatch. Releases use its
+`--standalone` build, which has its libraries (SDL, FFmpeg, dav1d, libusb) linked in; their licences and those of
+scrcpy are in `Conduit.app/Contents/Resources/scrcpy-licenses`.
 
 ### First connection
 
 1. Install the companion, open it, and grant Notification access and All Files Access (on Android 15/16, allow
    Restricted Settings first; the app shows how).
-2. Plug the phone in with USB debugging enabled and launch Conduit on the Mac.
-3. Pair from the Mac menu bar with **Pair Phone via QR** (or the pairing code). Wi-Fi needs pairing plus
-   **Wireless Mode** on the phone.
+2. Launch Conduit on the computer and plug the phone in with USB debugging enabled. It is paired by itself and gets the
+   permissions that adb may grant.
+3. Without a cable, pair with **Pair Phone via QR** (or the pairing code). Wi-Fi needs pairing plus **Wireless Mode** on
+   the phone.
 
 ## CI/CD
 
@@ -161,14 +165,13 @@ Limits of the CI-built artifacts:
 - The APK is signed with the CI runner's throwaway debug key. It won't install over a locally built companion;
   uninstall that first, which drops pairing.
 - The macOS app is not notarized. First launch: see [Download](#download) (Privacy & Security > Open Anyway on
-  macOS 15 and later). Because it is signed ad hoc, macOS may ask again for Local Network and Keychain access. The patched scrcpy helper isn't bundled, so mirroring uses
-  Homebrew `scrcpy`.
+  macOS 15 and later). Because it is signed ad hoc, macOS may ask again for Local Network and Keychain access.
 
 ## Linux
 
 Conduit for Linux (`linux/`, preview) is a GTK4 + libadwaita app with the same companion, protocol and privacy
-rules as the Mac app. Arch Linux (Hyprland on Wayland) is the reference system; Fedora and Debian/Ubuntu packaging
-are drafts. On Linux, alerts go to your notification server (`org.freedesktop.Notifications`, with actions and
+rules as the Mac app. Arch Linux (Hyprland on Wayland) is the reference system; every release
+also has packages for Fedora and Ubuntu/Debian and an AppImage, all for x86-64. On Linux, alerts go to your notification server (`org.freedesktop.Notifications`, with actions and
 inline reply) or appear in the window, phone files mount through FUSE at `$XDG_RUNTIME_DIR/conduit/<device>`,
 the pairing secret lives in the Secret Service (or a `0600` file, with a warning), the tray icon appears only when a
 StatusNotifierItem host is running, and the phone camera can also be a webcam through v4l2loopback.

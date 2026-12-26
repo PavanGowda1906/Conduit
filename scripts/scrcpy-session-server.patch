@@ -1,0 +1,86 @@
+--- a/app/src/server.c
++++ b/app/src/server.c
+@@ -18,7 +18,10 @@
+ #define SC_SERVER_FILENAME "scrcpy-server"
+ 
+ #define SC_SERVER_PATH_DEFAULT PREFIX "/share/scrcpy/" SC_SERVER_FILENAME
+-#define SC_DEVICE_SERVER_PATH "/data/local/tmp/scrcpy-server.jar"
++// Conduit: one file per session. The server deletes its own file once it runs, so with a shared
++// name a second session starting at the same moment could find it gone or half written.
++#define SC_DEVICE_SERVER_PATH_FORMAT "/data/local/tmp/conduit-scrcpy-%08x.jar"
++#define SC_DEVICE_SERVER_PATH_SIZE sizeof("/data/local/tmp/conduit-scrcpy-01234567.jar")
+ 
+ #define SC_ADB_PORT_DEFAULT 5555
+ #define SC_SOCKET_NAME_PREFIX "scrcpy_"
+@@ -54,7 +57,7 @@
+ }
+ 
+ static bool
+-push_server(struct sc_intr *intr, const char *serial) {
++push_server(struct sc_intr *intr, const char *serial, uint32_t scid) {
+     char *server_path = get_server_path();
+     if (!server_path) {
+         return false;
+@@ -64,7 +67,9 @@
+         free(server_path);
+         return false;
+     }
+-    bool ok = sc_adb_push(intr, serial, server_path, SC_DEVICE_SERVER_PATH, 0);
++    char device_path[SC_DEVICE_SERVER_PATH_SIZE];
++    snprintf(device_path, sizeof(device_path), SC_DEVICE_SERVER_PATH_FORMAT, scid);
++    bool ok = sc_adb_push(intr, serial, server_path, device_path, 0);
+     free(server_path);
+     return ok;
+ }
+@@ -212,6 +217,9 @@
+ 
+     const char *serial = server->serial;
+     assert(serial);
++
++    char classpath[sizeof("CLASSPATH=") + SC_DEVICE_SERVER_PATH_SIZE];
++    snprintf(classpath, sizeof(classpath), "CLASSPATH=" SC_DEVICE_SERVER_PATH_FORMAT, params->scid);
+ 
+     const char *cmd[128];
+     unsigned count = 0;
+@@ -219,7 +227,7 @@
+     cmd[count++] = "-s";
+     cmd[count++] = serial;
+     cmd[count++] = "shell";
+-    cmd[count++] = "CLASSPATH=" SC_DEVICE_SERVER_PATH;
++    cmd[count++] = classpath;
+     cmd[count++] = "app_process";
+ 
+ #ifdef SERVER_DEBUGGER
+@@ -1052,7 +1060,7 @@
+     assert(serial);
+     LOGD("Device serial: %s", serial);
+ 
+-    ok = push_server(&server->intr, serial);
++    ok = push_server(&server->intr, serial, params->scid);
+     if (!ok) {
+         goto error_connection_failed;
+     }
+--- a/app/src/scrcpy.c
++++ b/app/src/scrcpy.c
+@@ -14,6 +14,7 @@
+ # include <signal.h>
+ # include <unistd.h>
+ #endif
++#include <sys/random.h>
+ 
+ #ifdef _WIN32
+ // not needed here, but winsock2.h must never be included AFTER windows.h
+@@ -464,6 +465,13 @@
+ // Generate a scrcpy id to differentiate multiple running scrcpy instances
+ static uint32_t
+ scrcpy_generate_scid(void) {
++    // Conduit: the clock alone gives two sessions started in the same microsecond (picture and sound)
++    // one number, and then each takes the other's connection.
++    uint32_t scid;
++    if (!getentropy(&scid, sizeof(scid))) {
++        return scid & 0x7FFFFFFF;
++    }
++
+     struct sc_rand rand;
+     sc_rand_init(&rand);
+     // Only use 31 bits to avoid issues with signed values on the Java-side

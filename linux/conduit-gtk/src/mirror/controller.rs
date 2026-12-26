@@ -17,6 +17,7 @@
 
 use super::input_map::{Scroll, Touch};
 use super::model::*;
+use super::panel::Panel;
 use crate::embed::adapt::{Adapt, Step};
 use crate::embed::meter::Reading;
 use crate::embed::{Cause, Ended, Session, SessionOptions, State};
@@ -26,7 +27,10 @@ use crate::scrcpy_ui::{camera::pick_named, Listeners, StreamRoute};
 use crate::wireless_video::recorder::{Recorder, Sound, Spec};
 use conduit_mirror::keys::keycode;
 use conduit_mirror::{ControlMessage, KeyAction};
+use conduit_adb::Serial;
 use conduit_scrcpy::config::RecordFormat;
+use conduit_scrcpy::panel::Outcome;
+use conduit_scrcpy::pcmode_session::LocalFuture;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
@@ -35,7 +39,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const fn ms(app: u64, test: u64) -> Duration {
+pub(super) const fn ms(app: u64, test: u64) -> Duration {
     Duration::from_millis(if cfg!(test) { test } else { app })
 }
 
@@ -96,9 +100,21 @@ pub trait Tunnel {
     fn lens(&self, i: usize);
     fn recording(&self) -> Option<Recording>;
     fn toggle_recording(&self);
+    /// A recording was asked for and has not begun yet, or is being finished.
+    fn recording_soon(&self) -> bool {
+        false
+    }
     /// Another app may be watching the camera through the webcam device.
     fn feeds_webcam(&self) -> bool {
         false
+    }
+    /// The clockwise turn of the camera's picture.
+    fn turn(&self) -> u16 {
+        0
+    }
+    /// How the pictures come.
+    fn way(&self) -> StreamRoute {
+        StreamRoute::Tunnel
     }
 }
 
@@ -148,6 +164,11 @@ pub trait Env {
     fn set_switch(&self, s: MirrorSwitch, on: bool);
     fn stay_awake(&self) -> bool;
     fn set_stay_awake(&self, on: bool);
+    /// The next full view starts with the phone's panel off.
+    fn starts_dark(&self) -> bool {
+        false
+    }
+    fn set_starts_dark(&self, _on: bool) {}
     fn edit_quality(&self, e: QualityEdit);
     /// Folder and container of a new recording.
     fn recording_place(&self) -> (PathBuf, RecordFormat);
@@ -156,6 +177,25 @@ pub trait Env {
     /// Fills in what comes from the settings: quality, connection, webcam, options, aspect.
     fn decorate(&self, m: &mut StageModel);
     fn notice(&self, text: &str);
+
+    // The phone's own panel, for `panel.rs`.
+
+    /// The glass is dark on Conduit's account, or no longer. Kept across a crash.
+    fn remember_dark(&self, _dark: bool) {}
+    /// The phone, when an earlier view left it dark and it is in reach.
+    fn left_dark(&self) -> Option<Serial> {
+        None
+    }
+    /// Lights the glass, or wakes a sleeping phone if `wake`. False: it did not happen.
+    fn light(&self, _phone: Serial, _wake: bool) -> LocalFuture<'static, bool> {
+        Box::pin(async { true })
+    }
+    fn panel_changed(&self, _off: bool) {}
+    fn panel_outcome(&self, _o: Outcome) {}
+    /// Turns on a screen that was powered off by command, which the view can't do. False: it was not.
+    fn power_on_by_command(&self, _panel_off: bool) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -188,6 +228,8 @@ struct Inner {
     held: Option<gdk::Paintable>,
     /// The full view did not work, on this route.
     failed: Option<(String, Option<StreamRoute>)>,
+    /// The user asked for the basic view: the full one doesn't take over.
+    by_hand: bool,
     /// Why there is a scrcpy window instead of the page.
     external_why: Option<String>,
     external_seen: bool,
@@ -215,8 +257,6 @@ struct Inner {
     popped_out: bool,
     full_screen: bool,
     game: bool,
-    screen_off: bool,
-    was_live: bool,
 }
 
 type WindowControl = Rc<dyn Fn(Control)>;
@@ -227,6 +267,7 @@ pub struct Controller {
     env: Rc<dyn Env>,
     tunnel: Rc<dyn Tunnel>,
     session: Rc<Session>,
+    panel: Rc<Panel>,
     inner: RefCell<Inner>,
     take: RefCell<Option<Take>>,
     take_busy: Cell<bool>,
@@ -240,6 +281,8 @@ pub struct Controller {
     finishing: RefCell<std::sync::Weak<Recorder>>,
     /// Goes on in a new file as soon as the changed stream is live.
     record_on: Cell<bool>,
+    /// The screen was opened to be recorded: the file begins with its first picture.
+    record_first: Cell<bool>,
     window: RefCell<Option<WindowControl>>,
     changed: Listeners,
 }
@@ -260,7 +303,7 @@ fn lighter(mut o: SessionOptions, level: u8) -> SessionOptions {
     o
 }
 
-fn after(delay: Duration, f: impl FnOnce() + 'static) {
+pub(super) fn after(delay: Duration, f: impl FnOnce() + 'static) {
     glib::spawn_future_local(async move {
         glib::timeout_future(delay).await;
         f();
@@ -270,8 +313,10 @@ fn after(delay: Duration, f: impl FnOnce() + 'static) {
 impl Controller {
     /// The caller runs [`Self::follow`] after changes of `env` and `tunnel`.
     pub fn new(env: Rc<dyn Env>, tunnel: Rc<dyn Tunnel>, session: Rc<Session>) -> Rc<Controller> {
+        let panel = Panel::new(Rc::clone(&env), Rc::clone(&session));
         let c = Rc::new_cyclic(|me: &Weak<Controller>| Controller {
             me: me.clone(),
+            panel,
             env,
             tunnel,
             session,
@@ -282,6 +327,7 @@ impl Controller {
                 warming: false,
                 held: None,
                 failed: None,
+                by_hand: false,
                 external_why: None,
                 external_seen: false,
                 ended: None,
@@ -302,8 +348,6 @@ impl Controller {
                 popped_out: false,
                 full_screen: false,
                 game: false,
-                screen_off: false,
-                was_live: false,
             }),
             take: RefCell::new(None),
             take_busy: Cell::new(false),
@@ -314,6 +358,7 @@ impl Controller {
             adapt: RefCell::default(),
             finishing: RefCell::default(),
             record_on: Cell::new(false),
+            record_first: Cell::new(false),
             window: RefCell::new(None),
             changed: Listeners::default(),
         });
@@ -323,7 +368,17 @@ impl Controller {
                 c.follow();
             }
         });
+        let weak = Rc::downgrade(&c);
+        c.panel.connect_changed(move || {
+            if let Some(c) = weak.upgrade() {
+                c.follow();
+            }
+        });
         c
+    }
+
+    pub fn panel(&self) -> &Rc<Panel> {
+        &self.panel
     }
 
     pub fn session(&self) -> &Rc<Session> {
@@ -396,6 +451,21 @@ impl Controller {
         self.follow();
     }
 
+    /// The basic view shows the phone's screen.
+    pub fn is_basic(&self) -> bool {
+        self.screen_tunnel_on()
+    }
+
+    /// "Try the no-adb mirror": the basic view, also where the full one works.
+    pub fn start_basic(&self) {
+        if self.screen_tunnel_on() || !self.env.tunnel_up() || !self.env.built_in() {
+            return;
+        }
+        self.end_screen(None);
+        self.inner.borrow_mut().by_hand = true;
+        self.start(StageMode::Screen);
+    }
+
     /// Stops what the page shows.
     pub fn stop(&self) {
         if matches!(self.phase(), Phase::Ended(_)) {
@@ -405,16 +475,27 @@ impl Controller {
         }
         match self.mode() {
             StageMode::Screen => self.stop_screen(),
-            StageMode::Camera => {
-                if self.camera_tunnel_on() {
-                    self.tunnel.stop();
-                }
-                if self.env.external_camera() != ExternalCamera::Off {
-                    self.env.stop_external_camera();
-                }
-                self.follow();
-            }
+            StageMode::Camera => self.stop_camera(),
         }
+    }
+
+    /// Stops `mode`, whether it is the one on show or not.
+    pub fn stop_of(&self, mode: StageMode) {
+        match mode {
+            m if m == self.mode() => self.stop(),
+            StageMode::Screen => self.stop_screen(),
+            StageMode::Camera => self.stop_camera(),
+        }
+    }
+
+    fn stop_camera(&self) {
+        if self.camera_tunnel_on() {
+            self.tunnel.stop();
+        }
+        if self.env.external_camera() != ExternalCamera::Off {
+            self.env.stop_external_camera();
+        }
+        self.follow();
     }
 
     pub fn stop_screen(&self) {
@@ -520,15 +601,17 @@ impl Controller {
             Control::Rotate => {
                 k.send(ControlMessage::Rotate);
             }
-            Control::ScreenOff => {
-                let off = {
-                    let mut i = self.inner.borrow_mut();
-                    i.screen_off = !i.screen_off;
-                    i.screen_off
-                };
-                k.send(ControlMessage::DisplayPower(!off));
-            }
+            Control::ScreenOff => self.switch_panel(),
             _ => {}
+        }
+    }
+
+    /// The panel goes dark, the phone stays unlocked and the picture goes on. A screen that was already
+    /// off by command (before the view began) comes back on the same way.
+    fn switch_panel(&self) {
+        let off = self.panel.is_off();
+        if !self.env.power_on_by_command(off) {
+            self.panel.request(!off);
         }
     }
 
@@ -567,13 +650,29 @@ impl Controller {
         direct
     }
 
+    /// "Turn Screen Off": how the panel really is while the full view runs, else what the next start does.
+    pub fn screen_off(&self) -> bool {
+        if self.takes_input() { self.panel.is_off() } else { self.env.starts_dark() }
+    }
+
+    /// It counts from the next start, and at once for a view that runs.
+    pub fn set_screen_off(&self, off: bool) {
+        self.env.set_starts_dark(off);
+        if self.takes_input() && self.panel.is_off() != off {
+            self.panel.request(off);
+        }
+        self.follow();
+    }
+
     /// The step the route line offers. False: it is in the connection settings.
     pub fn improve_route(&self) -> bool {
         if self.on(Source::Direct) && self.session.better_route() {
             self.session.restart();
             return true;
         }
-        if self.inner.borrow_mut().failed.take().is_some() {
+        // The full view takes over without a gap.
+        let by_hand = self.env.direct().is_some() && std::mem::take(&mut self.inner.borrow_mut().by_hand);
+        if self.inner.borrow_mut().failed.take().is_some() || by_hand {
             self.follow();
             return true;
         }
@@ -602,6 +701,7 @@ impl Controller {
             if source == Source::Direct || c.inner.borrow().warming {
                 let new = c.options();
                 c.session.change(|o| {
+                    o.source = new.source;
                     o.max_size = new.max_size;
                     o.max_fps = new.max_fps;
                     o.video_bit_rate = new.video_bit_rate;
@@ -653,10 +753,9 @@ impl Controller {
 
     /// The view entered or left game mode.
     pub fn set_game(&self, on: bool) {
-        let was = std::mem::replace(&mut self.inner.borrow_mut().game, on);
-        if was != on {
-            self.changed.emit();
-        }
+        self.inner.borrow_mut().game = on;
+        // Also without a change of this: the card shows whether it goes on with a click.
+        self.changed.emit();
     }
 
     pub fn set_full_screen(&self, on: bool) {
@@ -681,7 +780,7 @@ impl Controller {
             let weak = self.me.clone();
             return after(LEAVE_GRACE, move || {
                 if let Some(c) = weak.upgrade().filter(|c| c.inner.borrow().leave_gen == gen) {
-                    c.unseen(gen);
+                    c.unseen();
                 }
             });
         }
@@ -704,7 +803,7 @@ impl Controller {
         self.follow();
     }
 
-    /// The Mirror page was opened.
+    /// The Mirror page was opened to see the phone.
     pub fn opened(&self) {
         let ready = self.phase() == Phase::Idle && self.mode() == StageMode::Screen && !self.env.prefers_external();
         if ready && self.env.switch(MirrorSwitch::StartOnOpen) {
@@ -719,11 +818,30 @@ impl Controller {
             || matches!(self.phase(), Phase::Starting | Phase::Live | Phase::Reconnecting | Phase::Ended(_))
     }
 
+    /// It goes on although nobody sees it: for a recording, also one that is about to begin, or for the
+    /// app that uses the phone as its webcam.
+    fn works_unseen(&self) -> bool {
+        let wish = self.record_first.get() || self.record_on.get() || self.take_busy.get();
+        wish || self.recording().is_some() || self.tunnel.recording_soon() || self.tunnel.feeds_webcam()
+    }
+
     /// Nobody can see it: no work for nothing.
-    fn unseen(&self, gen: u64) {
-        let source = self.inner.borrow().source;
-        let recording = self.recording().is_some() || self.take_busy.get() || self.tunnel.feeds_webcam();
-        if source == Source::Direct && !recording {
+    fn unseen(&self) {
+        let (source, gen) = {
+            let mut i = self.inner.borrow_mut();
+            // An earlier look at this no longer counts.
+            i.leave_gen += 1;
+            (i.source, i.leave_gen)
+        };
+        let works = self.works_unseen();
+        if source == Source::None && !works {
+            // It waits for the phone: from now on for the window too, or it would start unseen.
+            let mut i = self.inner.borrow_mut();
+            if i.wanted && i.suspended.is_none() {
+                i.suspended = Some(Instant::now());
+            }
+        }
+        if source == Source::Direct && !works {
             let held = self.session.snapshot().map(|t| t.upcast());
             {
                 let mut i = self.inner.borrow_mut();
@@ -733,19 +851,31 @@ impl Controller {
             }
             drop(self.session.stop());
         }
-        if self.tunnel.phase() != TunnelPhase::Off {
-            self.tunnel.set_paused(true);
-            if !recording {
-                let weak = self.me.clone();
-                after(TRAY_LIMIT, move || {
-                    if let Some(c) = weak.upgrade().filter(|c| c.inner.borrow().leave_gen == gen) {
-                        c.tunnel.stop();
-                        c.end_screen(None);
-                        c.follow();
-                    }
-                });
-            }
+        let streams = self.tunnel.phase() != TunnelPhase::Off;
+        if streams {
+            // A recording that waits for the first picture needs one.
+            self.tunnel.set_paused(!self.record_first.get());
         }
+        if works || streams {
+            let weak = self.me.clone();
+            after(TRAY_LIMIT, move || {
+                if let Some(c) = weak.upgrade().filter(|c| c.inner.borrow().leave_gen == gen) {
+                    c.still_unseen();
+                }
+            });
+        }
+        self.follow();
+    }
+
+    /// Hidden for a while now: what only waited for the window to come back ends.
+    fn still_unseen(&self) {
+        // The picture it was to begin with never came.
+        self.record_first.set(false);
+        if self.works_unseen() || self.tunnel.phase() == TunnelPhase::Off {
+            return self.unseen();
+        }
+        self.tunnel.stop();
+        self.end_screen(None);
         self.follow();
     }
 
@@ -777,6 +907,7 @@ impl Controller {
             }
         }
         self.busy.set(false);
+        self.begin_first();
         self.watch_take();
         self.tick();
         self.changed.emit();
@@ -833,9 +964,12 @@ impl Controller {
         if !other {
             return;
         }
+        // That was meant for the phone before.
+        self.record_first.set(false);
         let (wanted, source) = {
             let mut i = self.inner.borrow_mut();
             i.failed = None;
+            i.by_hand = false;
             i.ended = None;
             i.held = None;
             // Hidden, nothing starts: the new phone's view waits until somebody can see it.
@@ -861,18 +995,21 @@ impl Controller {
 
     fn direct_ok(&self) -> bool {
         let route = self.env.direct();
-        let failed_here = self.inner.borrow().failed.as_ref().is_some_and(|(_, r)| *r == route);
-        route.is_some() && !failed_here && self.env.built_in() && self.env.blocker().is_none()
+        let (by_hand, failed_here) = {
+            let i = self.inner.borrow();
+            (i.by_hand, i.failed.as_ref().is_some_and(|(_, r)| *r == route))
+        };
+        route.is_some() && !by_hand && !failed_here && self.env.built_in() && self.env.blocker().is_none()
     }
 
     /// Nothing carries the picture yet, or any more.
     fn pick(&self) {
-        let (leaving, until, failed) = {
+        let (leaving, until, failed, by_hand) = {
             let i = self.inner.borrow();
-            (i.leaving.is_some(), i.wait_until, i.failed.clone())
+            (i.leaving.is_some(), i.wait_until, i.failed.clone(), i.by_hand)
         };
         if !leaving {
-            if self.env.prefers_external() && self.env.blocker().is_none() {
+            if !by_hand && self.env.prefers_external() && self.env.blocker().is_none() {
                 return self.go_external(None);
             }
             if self.direct_ok() {
@@ -956,14 +1093,10 @@ impl Controller {
                 let mut i = self.inner.borrow_mut();
                 i.held = None;
                 i.lost_since = None;
-                if !std::mem::replace(&mut i.was_live, true) {
-                    i.screen_off = self.session.options().is_some_and(|o| o.screen_off);
-                }
             }
             State::Reconnecting(cause) => {
                 let since = {
                     let mut i = self.inner.borrow_mut();
-                    i.was_live = false;
                     *i.lost_since.get_or_insert_with(Instant::now)
                 };
                 let other = cause == Cause::Lost && self.env.direct().is_none() && self.env.tunnel_up() && self.env.built_in();
@@ -974,11 +1107,8 @@ impl Controller {
                     }
                 }
             }
-            State::Ended(e) => {
-                self.inner.borrow_mut().was_live = false;
-                self.direct_ended(&e);
-            }
-            State::Starting | State::Idle => self.inner.borrow_mut().was_live = false,
+            State::Ended(e) => self.direct_ended(&e),
+            State::Starting | State::Idle => {}
         }
     }
 
@@ -1009,9 +1139,11 @@ impl Controller {
 
     fn steer_tunnel(&self) {
         let warming = self.inner.borrow().warming;
+        // A better way to the phone waits for the end of a recording, which it would cut.
+        let records = self.tunnel.recording().is_some() || self.tunnel.recording_soon();
         if warming {
             match self.session.state() {
-                State::Live => {
+                State::Live if !records => {
                     self.inner.borrow_mut().source = Source::Direct;
                     self.inner.borrow_mut().warming = false;
                     if self.screen_tunnel_on() {
@@ -1027,7 +1159,7 @@ impl Controller {
                 }
                 _ => {}
             }
-        } else if self.direct_ok() && !self.env.prefers_external() {
+        } else if self.direct_ok() && !self.env.prefers_external() && !records {
             self.inner.borrow_mut().warming = true;
             self.session.start(self.options());
             return self.again.set(true);
@@ -1078,10 +1210,9 @@ impl Controller {
             i.suspended = None;
             i.wait_until = None;
             i.lost_since = None;
-            i.was_live = false;
-            i.screen_off = false;
             i.capture = false;
             i.external_why = None;
+            i.by_hand = false;
             i.turn = 0;
             if was {
                 i.ended = why.filter(|w| !w.is_empty());
@@ -1185,14 +1316,85 @@ impl Controller {
         }
     }
 
-    fn start_take(&self) {
-        let Some((codec, sound)) = self.session.recording_format().filter(|_| self.takes_input()) else { return };
-        if self.take_busy.replace(true) {
+    /// The phone's screen is being recorded (or between two files of one recording).
+    pub fn records_screen(&self) -> bool {
+        self.mode() == StageMode::Screen && (self.record_on.get() || self.recording().is_some())
+    }
+
+    /// Records the phone's screen, opened first where it does not run; or ends that. For the places outside the
+    /// page. `Err`: why it can't be recorded now.
+    pub fn toggle_screen_recording(&self) -> Result<(), String> {
+        if self.record_first.replace(false) {
+            // Taken back before the first picture.
+            return Ok(());
+        }
+        if self.records_screen() {
+            self.toggle_recording();
+            return Ok(());
+        }
+        if self.take_busy.get() || self.tunnel.recording_soon() {
+            return Err("The last recording is just being saved. Try again in a moment.".into());
+        }
+        if self.env.external_running() || (!self.screen_running() && self.env.prefers_external() && self.env.blocker().is_none()) {
+            return Err("Conduit records the phone in its own window, not in scrcpy's.".into());
+        }
+        if self.mode() == StageMode::Camera && self.recording().is_some() {
+            return Err("The camera is being recorded. Stop that first.".into());
+        }
+        if !self.screen_running() && !self.direct_ok() && !(self.env.tunnel_up() && self.env.built_in()) {
+            return Err(self.env.blocker().unwrap_or_else(|| "The phone is not connected.".into()));
+        }
+        self.start(StageMode::Screen);
+        self.record_first.set(true);
+        if self.inner.borrow().shown {
+            // It may run already: then nothing else looks at the wish.
+            self.follow();
+        } else {
+            self.unseen();
+        }
+        Ok(())
+    }
+
+    /// The first picture of a screen that was opened to be recorded.
+    fn begin_first(&self) {
+        if !self.record_first.get() {
             return;
         }
+        let failed = matches!(self.phase(), Phase::Ended(_) | Phase::Elsewhere(_));
+        if !self.screen_running() || failed {
+            self.record_first.set(false);
+        } else if self.phase() == Phase::Live && !self.take_busy.get() {
+            self.record_first.set(false);
+            if self.recording().is_none() {
+                self.toggle_recording();
+            }
+            if !self.inner.borrow().shown && self.tunnel.phase() != TunnelPhase::Off {
+                self.tunnel.set_paused(true);
+            }
+        }
+    }
+
+    fn start_take(&self) {
+        if self.session.recording_format().is_none() || !self.takes_input() || self.take_busy.get() {
+            return;
+        }
+        if self.session.take_sound_back() {
+            // `watch_take` begins the file when the picture is back, with its sound.
+            self.record_on.set(true);
+            return;
+        }
+        self.take_busy.set(true);
         let (dir, format) = self.env.recording_place();
         let me = self.me.clone();
+        let session = Rc::clone(&self.session);
         glib::spawn_future_local(async move {
+            let Some((codec, sound)) = session.recording_format_with_sound().await else {
+                if let Some(c) = me.upgrade() {
+                    c.take_busy.set(false);
+                    c.follow();
+                }
+                return;
+            };
             let opened = gio::spawn_blocking(move || {
                 let path = pick_named(&dir, format, false)?;
                 Recorder::start(&path, Spec { format, codec, sound }).map(|r| (path, r))
@@ -1250,13 +1452,11 @@ impl Controller {
             c.take_busy.set(false);
             c.env.notice(&saved_line(&path, done.unwrap_or(RecordingCheck::Missing)));
             // It only went on for the recording.
-            let gen = {
-                let i = c.inner.borrow();
-                (!i.shown).then_some(i.leave_gen)
-            };
-            match gen {
-                Some(gen) => c.unseen(gen),
-                None => c.follow(),
+            let shown = c.inner.borrow().shown;
+            if shown {
+                c.follow();
+            } else {
+                c.unseen();
             }
         });
     }
@@ -1317,13 +1517,28 @@ impl Controller {
         }
     }
 
-    fn rest(&self) -> Phase {
-        let i = self.inner.borrow();
-        match &i.ended {
-            Some(why) => Phase::Ended(why.clone()),
-            None if self.env.direct().is_some() || self.env.tunnel_up() => Phase::Idle,
-            None => Phase::NoPhone,
+    /// The phase of `mode`, whether it is the one on show or not: the page has a card for each.
+    pub fn phase_of(&self, mode: StageMode) -> Phase {
+        if mode == self.mode() {
+            return self.phase();
         }
+        let phase = match mode {
+            StageMode::Screen => self.screen_phase(),
+            StageMode::Camera => self.camera_phase(),
+        };
+        // Why something ended belongs to the mode on show.
+        if matches!(phase, Phase::Ended(_)) { self.ready() } else { phase }
+    }
+
+    fn rest(&self) -> Phase {
+        match &self.inner.borrow().ended {
+            Some(why) => Phase::Ended(why.clone()),
+            None => self.ready(),
+        }
+    }
+
+    fn ready(&self) -> Phase {
+        if self.env.direct().is_some() || self.env.tunnel_up() { Phase::Idle } else { Phase::NoPhone }
     }
 
     fn tunnel_phase(&self, has_picture: bool) -> Phase {
@@ -1402,9 +1617,9 @@ impl Controller {
     }
 
     fn route(&self) -> Option<Route> {
-        let (source, mode, failed) = {
+        let (source, mode, failed, by_hand) = {
             let i = self.inner.borrow();
-            (i.source, i.mode, i.failed.clone())
+            (i.source, i.mode, i.failed.clone(), i.by_hand)
         };
         let full = |r: StreamRoute| match r {
             StreamRoute::Usb => Route::usb(),
@@ -1422,6 +1637,9 @@ impl Controller {
             } else if source == Source::Tunnel {
                 if let Some(why) = self.tunnel.blocked(Control::Back) {
                     r.limit = Some(format!("Basic view, up to 60 fps, no sound. {why}"));
+                }
+                if by_hand && self.env.direct().is_some() {
+                    r.step = Some("Use the full view".into());
                 }
             }
             r
@@ -1451,13 +1669,18 @@ impl Controller {
         super::env::measured(&s.video, s.live_for.is_some_and(|t| t >= Duration::from_millis(1500)))
     }
 
+    /// The screen's numbers, for its card; the camera's card has none.
+    pub fn screen_reading(&self) -> Option<Reading> {
+        (self.mode() == StageMode::Screen).then(|| self.reading()).flatten()
+    }
+
     /// For the line of numbers over the picture.
     pub fn reading(&self) -> Option<Reading> {
         if self.phase() != Phase::Live {
             None
         } else if self.mode() == StageMode::Camera || self.on(Source::Tunnel) {
             let s = self.tunnel.stats();
-            Some(Reading { fps: s.fps, mbps: s.mbps, delay_ms: None, route: Some(StreamRoute::Tunnel) })
+            Some(Reading { fps: s.fps, mbps: s.mbps, delay_ms: None, route: Some(self.tunnel.way()) })
         } else {
             Reading::of(&self.session)
         }
@@ -1497,7 +1720,7 @@ impl Controller {
         let mut m = StageModel {
             mode: i.mode,
             toggles: Toggles {
-                screen_off: i.screen_off,
+                screen_off: self.panel.is_off(),
                 keyboard: i.keyboard && (!basic || self.tunnel.blocked(Control::Keyboard).is_none()),
                 popped_out: i.popped_out,
                 full_screen: i.full_screen,
@@ -1508,7 +1731,7 @@ impl Controller {
                 stats: i.stats,
                 capture: i.capture,
             },
-            turn: i.turn,
+            turn: if i.mode == StageMode::Camera { self.tunnel.turn() } else { i.turn },
             camera: self.tunnel.camera(),
             ..StageModel::default()
         };
@@ -1522,6 +1745,7 @@ impl Controller {
         m.recording = self.recording();
         m.caps = self.caps();
         m.phase = phase;
+        m.flexible = self.on(Source::Direct) && self.session.is_flexible();
         self.env.decorate(&mut m);
         if self.on(Source::Direct) && self.inner.borrow().lighter > 0 {
             let o = self.options();

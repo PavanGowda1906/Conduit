@@ -34,7 +34,7 @@ const SHARP_MAX_H: usize = 1200;
 const SCENE_W: usize = 1600;
 const SCENE_H: usize = 1000;
 /// Image extensions the loader accepts.
-const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "tif", "tiff"];
+const IMAGE_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "tif", "tiff", "jxl", "avif"];
 
 // MARK: Pixels
 
@@ -569,6 +569,8 @@ pub struct DiscoverEnv<'a> {
     pub run: &'a dyn Fn(&[&str]) -> Option<String>,
     /// Whether a path is a readable image file we accept.
     pub usable: &'a dyn Fn(&Path) -> bool,
+    /// The files in a folder; empty for anything else.
+    pub list: &'a dyn Fn(&Path) -> Vec<PathBuf>,
 }
 
 /// Finds the user's wallpaper, read-only. `Err(())` means "explicitly none" (the override).
@@ -619,7 +621,11 @@ pub fn discover(e: &DiscoverEnv) -> Result<Option<(PathBuf, WallpaperOrigin)>, (
         .iter()
         .any(|d| desktop.split(':').any(|p| p == *d));
     if gnome_like {
-        for key in ["picture-uri-dark", "picture-uri"] {
+        // GNOME has a picture for each of its styles.
+        let dark = (e.run)(&["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"])
+            .is_some_and(|o| o.contains("prefer-dark"));
+        let keys = if dark { ["picture-uri-dark", "picture-uri"] } else { ["picture-uri", "picture-uri-dark"] };
+        for key in keys {
             if let Some(found) = (e.run)(&["gsettings", "get", "org.gnome.desktop.background", key])
                 .and_then(|o| parse_gsettings_uri(&o))
                 .and_then(|p| ok(p, WallpaperOrigin::Gnome))
@@ -629,17 +635,64 @@ pub fn discover(e: &DiscoverEnv) -> Result<Option<(PathBuf, WallpaperOrigin)>, (
         }
     }
     if desktop.split(':').any(|p| p == "kde") {
-        if let Some(c) = &config {
-            let f = Path::new(c).join("plasma-org.kde.plasma.desktop-appletsrc");
-            if let Some(found) = (e.read)(&f)
-                .and_then(|t| parse_plasma(&t))
-                .and_then(|p| ok(p, WallpaperOrigin::Plasma))
-            {
-                return Ok(Some(found));
-            }
+        if let Some(found) = config.as_ref().and_then(|c| plasma_picture(e, home.as_deref(), Path::new(c))) {
+            return Ok(Some((found, WallpaperOrigin::Plasma)));
         }
     }
     Ok(None)
+}
+
+/// Plasma names a picture, a folder with one picture in many sizes, or, for its own wallpapers, only that folder's
+/// name. Nothing at all is written while the wallpaper of the global theme shows.
+fn plasma_picture(e: &DiscoverEnv, home: Option<&str>, config: &Path) -> Option<PathBuf> {
+    let chosen = (e.read)(&config.join("plasma-org.kde.plasma.desktop-appletsrc")).and_then(|t| parse_plasma(&t));
+    let image = chosen.or_else(|| {
+        let theme = ["kdeglobals", "kdedefaults/kdeglobals"]
+            .into_iter()
+            .find_map(|f| key_under(&(e.read)(&config.join(f))?, "[KDE]", "LookAndFeelPackage"))
+            .filter(|t| !t.contains('/'))
+            .unwrap_or_else(|| "org.kde.breeze.desktop".to_owned());
+        let defaults = format!("/usr/share/plasma/look-and-feel/{theme}/contents/defaults");
+        key_under(&(e.read)(Path::new(&defaults))?, "[Wallpaper]", "Image")
+    })?;
+    let places = if image.starts_with('/') {
+        vec![PathBuf::from(&image)]
+    } else if image.contains('/') {
+        return None;
+    } else {
+        let own = home.map(|h| Path::new(h).join(".local/share/wallpapers").join(&image));
+        own.into_iter().chain([Path::new("/usr/share/wallpapers").join(&image)]).collect()
+    };
+    places.into_iter().find_map(|p| {
+        if (e.usable)(&p) {
+            return Some(p);
+        }
+        // Large enough to look sharp; the largest ones only take longer to read.
+        let size = |p: &PathBuf| {
+            let (w, h) = p.file_stem()?.to_str()?.split_once('x')?;
+            Some(w.parse::<u64>().ok()? * h.parse::<u64>().ok()?)
+        };
+        let mut all: Vec<(u64, PathBuf)> = (e.list)(&p.join("contents/images"))
+            .into_iter()
+            .filter(|p| (e.usable)(p))
+            .map(|p| (size(&p).unwrap_or(0), p))
+            .collect();
+        all.sort();
+        let at = all.iter().position(|(s, _)| *s >= 1920 * 1080).unwrap_or(all.len().saturating_sub(1));
+        (at < all.len()).then(|| all.swap_remove(at).1)
+    })
+}
+
+/// The value of `key` in one `[section]` of an ini file.
+fn key_under(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut inside = false;
+    text.lines().map(str::trim).find_map(|l| {
+        if l.starts_with('[') {
+            inside = l == section;
+        }
+        let v = l.strip_prefix(key)?.strip_prefix('=')?.trim();
+        (inside && !v.is_empty()).then(|| v.to_owned())
+    })
 }
 
 fn usable_image(p: &Path) -> bool {
@@ -699,6 +752,7 @@ pub fn discover_from_process() -> Option<(PathBuf, WallpaperOrigin)> {
         read: &read_small,
         run: &run_quiet,
         usable: &usable_image,
+        list: &|p| std::fs::read_dir(p).map(|d| d.flatten().map(|f| f.path()).collect()).unwrap_or_default(),
     };
     discover(&env).ok().flatten()
 }
@@ -740,7 +794,7 @@ fn products(src: Pixels) -> Products {
 }
 
 /// Decodes `path` into RGBA8 (worker thread).
-fn decode(path: &Path) -> Option<Pixels> {
+pub fn decode(path: &Path) -> Option<Pixels> {
     let tex = gdk::Texture::from_filename(path).ok()?;
     let (w, h) = (usize::try_from(tex.width()).ok()?, usize::try_from(tex.height()).ok()?);
     if w == 0 || h == 0 || w > 16384 || h > 16384 {
@@ -818,8 +872,13 @@ thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
 }
 
-/// The current backdrop, if one has been built.
+/// The current backdrop, if one has been built: the playing picture's colours while they cover the windows.
 pub fn current() -> Option<Rc<Backdrop>> {
+    super::picture::backdrop().or_else(wallpaper)
+}
+
+/// The wallpaper, or the scene.
+pub fn wallpaper() -> Option<Rc<Backdrop>> {
     CACHE.with(|c| c.borrow().current.clone())
 }
 
@@ -1014,14 +1073,15 @@ mod tests {
         let read = |p: &Path| files.get(p).map(|v| (*v).to_owned());
         let run = |_: &[&str]| None;
         let usable = |_: &Path| true;
-        let env = DiscoverEnv { var: &var, read: &read, run: &run, usable: &usable };
+        let no_files = |_: &Path| Vec::new();
+        let env = DiscoverEnv { var: &var, read: &read, run: &run, usable: &usable, list: &no_files };
         assert_eq!(
             discover(&env),
             Ok(Some((PathBuf::from("/w/cael.png"), WallpaperOrigin::Caelestia)))
         );
         // Not usable -> falls through to hyprpaper with ~ expanded.
         let usable2 = |p: &Path| !p.ends_with("cael.png");
-        let env = DiscoverEnv { var: &var, read: &read, run: &run, usable: &usable2 };
+        let env = DiscoverEnv { var: &var, read: &read, run: &run, usable: &usable2, list: &no_files };
         assert_eq!(
             discover(&env),
             Ok(Some((PathBuf::from("/h/w/hp.jpg"), WallpaperOrigin::Hyprpaper)))
@@ -1033,13 +1093,54 @@ mod tests {
             None
         };
         let nothing = |_: &Path| None;
-        let env = DiscoverEnv { var: &var, read: &nothing, run: &run_rec, usable: &usable };
+        let env = DiscoverEnv { var: &var, read: &nothing, run: &run_rec, usable: &usable, list: &no_files };
         assert_eq!(discover(&env), Ok(None));
         assert!(calls.borrow().iter().all(|c| !c.starts_with("gsettings")));
         // Override "none".
         let var_none = |k: &str| if k == ENV_WALLPAPER { Some("none".to_owned()) } else { var(k) };
-        let env = DiscoverEnv { var: &var_none, read: &read, run: &run, usable: &usable };
+        let env = DiscoverEnv { var: &var_none, read: &read, run: &run, usable: &usable, list: &no_files };
         assert_eq!(discover(&env), Err(()));
+    }
+
+    /// Finds Plasma's wallpaper with these files on the disk (path, text) and these pictures.
+    fn plasma(texts: &[(&str, &str)], pictures: &[&str]) -> Option<String> {
+        let var = |k: &str| match k {
+            "HOME" => Some("/h".to_owned()),
+            "XDG_CURRENT_DESKTOP" => Some("KDE".to_owned()),
+            _ => None,
+        };
+        let read = |p: &Path| texts.iter().find(|(f, _)| Path::new(f) == p).map(|(_, t)| (*t).to_owned());
+        let run = |_: &[&str]| None;
+        let usable = |p: &Path| pictures.iter().any(|f| Path::new(f) == p);
+        let list = |p: &Path| pictures.iter().map(PathBuf::from).filter(|f| f.parent() == Some(p)).collect();
+        let env = DiscoverEnv { var: &var, read: &read, run: &run, usable: &usable, list: &list };
+        discover(&env).ok().flatten().map(|(p, _)| p.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn plasmas_wallpapers() {
+        const APPLETS: &str = "/h/.config/plasma-org.kde.plasma.desktop-appletsrc";
+        const GLOBALS: &str = "/h/.config/kdeglobals";
+        let image = |v: &str| format!("[Containments][1][Wallpaper][org.kde.image][General]\nImage={v}\n");
+        let next = [
+            "/usr/share/wallpapers/Next/contents/images/1024x768.png",
+            "/usr/share/wallpapers/Next/contents/images/5120x2880.png",
+            "/usr/share/wallpapers/Next/contents/images/1920x1080.png",
+        ];
+        assert_eq!(plasma(&[(APPLETS, &image("file:///p/a.jpg"))], &["/p/a.jpg"]).as_deref(), Some("/p/a.jpg"));
+        // A folder with every size: the one a screen needs, not the largest.
+        assert_eq!(plasma(&[(APPLETS, &image("file:///usr/share/wallpapers/Next/"))], &next).as_deref(), Some(next[2]));
+        assert_eq!(plasma(&[(APPLETS, &image("/usr/share/wallpapers/Next"))], &next[..1]).as_deref(), Some(next[0]));
+        // Never changed: the global theme's own.
+        let defaults = "[kdeglobals][General]\nImage=no\n[Wallpaper]\nImage=Next\n";
+        let dark = "/usr/share/plasma/look-and-feel/org.kde.breezedark.desktop/contents/defaults";
+        let light = "/usr/share/plasma/look-and-feel/org.kde.breeze.desktop/contents/defaults";
+        let globals = "[KDE]\nLookAndFeelPackage=org.kde.breezedark.desktop\n";
+        assert_eq!(plasma(&[(GLOBALS, globals), (dark, defaults)], &next).as_deref(), Some(next[2]));
+        assert_eq!(plasma(&[(light, defaults)], &next).as_deref(), Some(next[2]));
+        // Nothing usable, or a name that leads somewhere else.
+        assert_eq!(plasma(&[(light, defaults)], &[]), None);
+        assert_eq!(plasma(&[(APPLETS, &image("../../etc"))], &next), None);
     }
 
     #[test]

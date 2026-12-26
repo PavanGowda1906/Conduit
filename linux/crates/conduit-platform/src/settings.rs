@@ -100,6 +100,13 @@ pub struct Settings {
     /// Switch to another paired phone by itself when the active one is gone and that one is
     /// nearby.
     pub auto_switch_phone: bool,
+    /// Plugging in a phone pairs it, with no code (its USB debugging must allow this computer).
+    pub auto_pair_over_usb: bool,
+    /// Look for a phone that tethers this computer's router.
+    pub find_phone_behind_router: bool,
+    /// The peer id of the phone last found there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_behind_router: Option<String>,
     /// Older builds: the only phone's last LAN address, moved to `phones` on load.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_lan_host: Option<String>,
@@ -123,8 +130,8 @@ impl Default for Settings {
             clipboard_autosync: false,
             floating_alerts: true,
             hide_sensitive_apps: true,
-            screenshot_popups: false,
-            auto_copy_screenshots: false,
+            screenshot_popups: true,
+            auto_copy_screenshots: true,
             mirror_preset: "balanced".to_owned(),
             mirror_bit_rate_mbps: 8,
             mirror_fps: 60,
@@ -137,11 +144,15 @@ impl Default for Settings {
             active_phone: None,
             unpair_pending: Vec::new(),
             auto_switch_phone: false,
+            auto_pair_over_usb: true,
+            find_phone_behind_router: false,
+            phone_behind_router: None,
             last_lan_host: None,
             last_lan_host_peer: None,
             adb_path: None,
             scrcpy_path: None,
-            theme: "system".to_owned(),
+            // As the Mac app starts.
+            theme: "dark".to_owned(),
             extra: serde_json::Map::new(),
         }
     }
@@ -333,10 +344,17 @@ mod tests {
         let s = Settings::default();
         assert!(s.floating_alerts);
         assert!(s.hide_sensitive_apps);
-        assert!(!s.clipboard_autosync);
+        assert!(s.screenshot_popups && s.auto_copy_screenshots);
+        assert!(!s.clipboard_autosync && !s.autostart);
         assert_eq!(s.transport_mode, TransportModeSetting::Auto);
         // An empty object is all defaults.
         assert_eq!(Settings::from_json(b"{}").unwrap(), s);
+    }
+
+    #[test]
+    fn a_saved_choice_outlives_a_new_default() {
+        let s = Settings::from_json(br#"{"screenshot_popups": false, "auto_copy_screenshots": false}"#).unwrap();
+        assert!(!s.screenshot_popups && !s.auto_copy_screenshots);
     }
 
     #[test]

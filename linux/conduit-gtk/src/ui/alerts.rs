@@ -1,13 +1,12 @@
-//! Alerts: the phone's notification centre.
+//! Alerts: the phone's notification centre, laid out as in the Mac app (`AlertsView.swift`).
 //!
-//! Top to bottom: the header (live count, Clear all, a menu with Test alert and Forget history),
-//! the controls (search, app filter, "On phone" / "Earlier", banners on this computer, Hide
-//! sensitive, the phone's Do Not Disturb when an adb route exists), honest banners (notification
-//! access missing with the Android 15/16 Restricted Settings steps, a stale feed, the last action
-//! error) and the list: one card per app with its icon, a mute toggle and Clear, and rows with
-//! phone actions, inline reply, a masked one-time code with Copy, and dismiss. Silent and ongoing
-//! rows sit in their own collapsible card. "Earlier" lists alerts that left the phone this session
-//! (memory only).
+//! Top to bottom: the head with the count, the chips (Floating Alerts, Hide Sensitive, Test Alert,
+//! the phone's Do Not Disturb when an adb route exists), honest banners (a stale feed, the last
+//! action error), the list with its actions and inline reply, "Ongoing & silent" and "Earlier this
+//! session" (memory only) as closed parts under it, and over its end the count and Clear all.
+//! What the Mac app does not have stays small: search and the app filter open from the head's
+//! round button, Ctrl+F or by typing; its menu groups the list by app; a row's menu mutes or
+//! clears its app.
 //!
 //! Data lives in `features::notifications` (always running); this page renders it. Updates are
 //! applied in place: a row is rebuilt only when its own content changes, so scrolling, hover,
@@ -21,11 +20,11 @@
 
 use crate::client::HubEvent;
 use crate::design::icon::{self, sym};
-use crate::design::widgets::lens::{action_pill, icon_btn, PillKind};
+use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::set_accessible_label;
-use crate::design::widgets::surface::EmptyState;
-use crate::features::notifications::{self, otp_for, NotificationStore};
-use crate::features::{self, policy};
+use crate::features::notifications::{self, otp_for, HistoryEntry, NotificationStore};
+use crate::features::transfers::is_private;
+use crate::features::{self, policy, Features};
 use crate::state::{Changes, NextStep, StateData};
 use crate::ui::{home, pairing, Ctx, Section};
 use adw::prelude::*;
@@ -51,16 +50,11 @@ pub fn group_by_app(items: &[NotificationItem]) -> Vec<(String, Vec<Notification
     groups
 }
 
-/// Case-insensitive search over the app name, title and text (redacted rows match by app only).
+/// Every word of the search is in the app's name, its package, the title or the text, whatever the
+/// case or accents. A hidden alert is found by its app only.
 pub fn matches_search(item: &NotificationItem, query: &str) -> bool {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let app = notifications::app_name(item).to_lowercase();
-    app.contains(&q)
-        || item.package.to_lowercase().contains(&q)
-        || (!item.redacted && (item.title.to_lowercase().contains(&q) || item.text.to_lowercase().contains(&q)))
+    let (title, text) = if item.redacted { ("", "") } else { (item.title.as_str(), item.text.as_str()) };
+    policy::search_matches(query, &[notifications::app_name(item), &item.package, title, text])
 }
 
 /// Distinct `(package, app name)` pairs in order of appearance.
@@ -173,26 +167,48 @@ fn wrapped(s: &str, classes: &[&str]) -> gtk::Label {
     l
 }
 
-fn pill(text: &str, primary: bool) -> gtk::Button {
-    let b = gtk::Button::with_label(text);
-    b.add_css_class("pill");
-    b.add_css_class("nf-pill");
-    if primary {
-        b.add_css_class("suggested-action");
-    }
-    b.set_valign(gtk::Align::Center);
+/// Icon and word of a chip.
+fn chip_child(symbol: &str, text: &str) -> (gtk::Box, gtk::Widget) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let ic = icon::icon(symbol, 16, false);
+    row.append(&ic);
+    row.append(&gtk::Label::new(Some(text)));
+    (row, ic)
+}
+
+/// A chip that switches something; its icon is a check mark while on.
+fn chip(symbol: &'static str, text: &str) -> gtk::ToggleButton {
+    let (row, ic) = chip_child(symbol, text);
+    let b = gtk::ToggleButton::builder().child(&row).build();
+    b.add_css_class("cg-chip");
+    b.connect_toggled(move |b| icon::set_symbol(&ic, if b.is_active() { sym::CHECK } else { symbol }));
     b
 }
 
-fn toggle_chip(symbol: &str, text: &str) -> gtk::ToggleButton {
-    let b = gtk::ToggleButton::new();
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    row.append(&icon::icon(symbol, 16, false));
-    row.append(&gtk::Label::new(Some(text)));
-    b.set_child(Some(&row));
-    b.add_css_class("nf-chip");
+/// A round "more" button; the menu is only made when it opens.
+fn menu_button(name: &str, menu: gio::Menu) -> gtk::MenuButton {
+    let b = gtk::MenuButton::new();
+    b.add_css_class("nf-more");
+    b.set_child(Some(&icon::icon(sym::MORE, 18, false)));
     b.set_valign(gtk::Align::Center);
+    b.set_create_popup_func(move |b| {
+        if b.popover().is_none() {
+            b.set_popover(Some(&gtk::PopoverMenu::from_model(Some(&menu))));
+        }
+    });
+    set_accessible_label(&b, name, true);
     b
+}
+
+/// One entry per muted app, which shows its floating alerts again.
+fn muted_menu(apps: &[(String, String)]) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for (package, name) in apps {
+        let i = gio::MenuItem::new(Some(&format!("Show Floating Alerts from {name}")), None);
+        i.set_action_and_target_value(Some("alerts.mute-app"), Some(&package.to_variant()));
+        menu.append_item(&i);
+    }
+    menu
 }
 
 /// Makes `parent`'s children exactly `want`, in order, touching only what differs (a child that
@@ -390,58 +406,72 @@ pub(crate) fn step_label(d: &StateData) -> Option<&'static str> {
 pub(crate) struct OfflineView {
     pub(crate) root: gtk::Box,
     ctx: Ctx,
+    symbol: String,
     what: &'static str,
-    title: gtk::Label,
-    body: gtk::Label,
+    /// The words on screen.
+    said: RefCell<(String, String)>,
+    actions: gtk::Box,
     pair: gtk::Button,
     code: gtk::Button,
-    connect: gtk::Button,
+    connect: PillButton,
     settings: gtk::Button,
 }
 
 impl OfflineView {
     /// `what` completes "its … show up here".
     pub(crate) fn new(ctx: &Ctx, symbol: &str, what: &'static str) -> OfflineView {
-        let e = EmptyState::new(symbol, "", "", None);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         actions.set_halign(gtk::Align::Center);
-        actions.set_margin_top(24);
-        let pair = action_pill(Some(sym::LINK), "Pair a phone", PillKind::Primary);
-        let code = action_pill(Some(sym::KEYBOARD), "Pair via code", PillKind::Glass);
-        let connect = action_pill(Some(sym::LINK), "Connect", PillKind::Primary);
-        let settings = action_pill(None, "Connection settings", PillKind::Glass);
+        actions.set_margin_top(6);
+        let pair = PillButton::new("qr_code_2", "Pair via QR", Role::Primary).button;
+        let code = PillButton::new(sym::KEYBOARD, "Pair via code", Role::Tonal).button;
+        let connect = PillButton::new(sym::LINK, "Connect", Role::Primary);
+        let settings = PillButton::new("", "Connection settings", Role::Tonal).button;
         let c = ctx.clone();
         pair.connect_clicked(move |_| pairing::present_qr(&c));
         let c = ctx.clone();
         code.connect_clicked(move |_| pairing::present_code(&c));
         let c = ctx.clone();
-        connect.connect_clicked(move |_| run_step(&c));
+        connect.button.connect_clicked(move |_| run_step(&c));
         let c = ctx.clone();
         settings.connect_clicked(move |_| crate::ui::settings::show_category(&c, "connection"));
-        for b in [&pair, &code, &connect, &settings] {
+        for b in [&pair, &code, &connect.button, &settings] {
             actions.append(b);
         }
-        e.root.append(&actions);
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        e.root.set_vexpand(true);
-        root.append(&e.root);
-        OfflineView { root, ctx: ctx.clone(), what, title: e.title, body: e.guidance, pair, code, connect, settings }
+        OfflineView {
+            root: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            ctx: ctx.clone(),
+            symbol: symbol.to_owned(),
+            what,
+            said: RefCell::default(),
+            actions,
+            pair,
+            code,
+            connect,
+            settings,
+        }
     }
 
     pub(crate) fn update(&self, link: Link) {
         self.root.set_opacity(if link == Link::Starting { 0.0 } else { 1.0 });
         let (title, body, step) = self.ctx.state.with(|d| offline_copy(d, link, self.what));
-        self.title.set_text(&title);
-        self.body.set_text(&body);
+        let said = (title, body);
+        if *self.said.borrow() != said {
+            if let Some(old) = self.root.first_child().and_downcast::<gtk::Box>() {
+                old.remove(&self.actions);
+                self.root.remove(&old);
+            }
+            let view = pixel::empty(&self.symbol, &said.0, &said.1);
+            view.append(&self.actions);
+            self.root.append(&view);
+            self.said.replace(said);
+        }
         let label = self.ctx.state.with(step_label).filter(|_| step != NextStep::Pair);
         self.pair.set_visible(step == NextStep::Pair);
         self.code.set_visible(step == NextStep::Pair);
-        self.connect.set_visible(label.is_some());
-        // The pill's label, next to its icon.
-        let shown = self.connect.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>();
-        if let (Some(l), Some(text)) = (shown, label) {
-            l.set_text(text);
-            crate::design::widgets::set_accessible_label(&self.connect, text, false);
+        self.connect.button.set_visible(label.is_some());
+        if let Some(text) = label {
+            self.connect.set(sym::LINK, text, Role::Primary);
         }
         self.settings.set_visible(step != NextStep::Pair);
     }
@@ -449,10 +479,34 @@ impl OfflineView {
 
 // MARK: Page
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Tab {
-    Live,
-    Earlier,
+/// Settings key: rows of one app stand together.
+const BY_APP_KEY: &str = "alerts_by_app";
+
+/// The list's blocks: one with everything, or one per app.
+pub fn blocks(items: Vec<NotificationItem>, by_app: bool) -> Vec<(String, Vec<NotificationItem>)> {
+    match (items.is_empty(), by_app) {
+        (true, _) => Vec::new(),
+        (_, true) => group_by_app(&items),
+        (_, false) => vec![(String::new(), items)],
+    }
+}
+
+/// The pill under the list.
+pub fn count_line(n: usize, narrow: bool) -> String {
+    match (n, narrow) {
+        (n, true) => format!("{n} active"),
+        (1, _) => "1 active notification".to_owned(),
+        (n, _) => format!("{n} active notifications"),
+    }
+}
+
+/// What stands for an app without a known icon.
+pub fn tile_symbol(redacted: bool, code: bool) -> &'static str {
+    match (redacted, code) {
+        (true, _) => sym::LOCK,
+        (_, true) => "security",
+        _ => "notifications_active",
+    }
 }
 
 /// What Android allows the phone's listener to do.
@@ -467,6 +521,8 @@ pub(crate) enum Access {
 
 pub(crate) fn access_of(bound: Option<bool>, granted: Option<bool>) -> Access {
     match (bound, granted) {
+        // A bound listener proves that access is on, even if the last permissions answer is older.
+        (Some(true), _) => Access::Fine,
         (_, Some(false)) => Access::Missing,
         (Some(false), Some(true)) => Access::NotRunning,
         // Not bound and the phone did not say why: missing access is by far the usual reason.
@@ -475,47 +531,103 @@ pub(crate) fn access_of(bound: Option<bool>, granted: Option<bool>) -> Access {
     }
 }
 
-/// One alert on screen.
-struct Row {
-    root: gtk::Box,
-    age: gtk::Label,
-    /// Set for alerts that left the phone: when they did.
-    removed_ms: Option<i64>,
-    post_ms: i64,
-    sig: u64,
-}
-
-/// One app's section.
-struct Group {
-    root: gtk::Box,
-    avatar: gtk::Box,
-    has_icon: Cell<bool>,
-    count: gtk::Label,
-    muted: gtk::Label,
-    mute: gtk::Button,
-    is_muted: Rc<Cell<bool>>,
-    clear: gtk::Button,
-    rows: gtk::Box,
+/// Where a row stands.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum Place {
+    Alerts,
+    Quiet,
+    /// It left the phone this session.
+    Earlier,
 }
 
 /// How a row is drawn.
 #[derive(Clone, Copy, Hash)]
 struct RowLook {
-    /// Actions and Dismiss reach the phone.
+    place: Place,
+    /// Its buttons reach the phone.
     live: bool,
-    /// Lead with the app (rows outside an app section).
-    show_app: bool,
+    narrow: bool,
+    /// Banners from this app are off on this computer.
+    muted: bool,
+    /// The app has more than one alert to clear.
+    several: bool,
+}
+
+/// One alert on screen.
+struct Row {
+    root: gtk::Box,
+    age: gtk::Label,
+    place: Place,
+    sig: u64,
+    /// Buttons that change their words ("Copied", "Cancel Reply"); their clicks hold them weakly.
+    _pills: Vec<Rc<PillButton>>,
+}
+
+/// A part of the list that starts closed, as the phone's own "Silent" section.
+struct Fold {
+    root: gtk::Box,
+    head: gtk::Button,
+    bar: gtk::Box,
+    count: gtk::Label,
+    arrow: gtk::Widget,
+    reveal: gtk::Revealer,
+    rows: gtk::Box,
+    open: Cell<bool>,
+}
+
+impl Fold {
+    fn new(title: &str) -> Fold {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.append(&label(title, &["cg-row-title", "cg-ink-muted"]));
+        let count = label("", &["px-count", "nf-n", "cg-numeric"]);
+        line.append(&count);
+        let arrow = icon::icon("expand_more", 18, false);
+        line.append(&arrow);
+        let head = gtk::Button::new();
+        head.add_css_class("px-fold");
+        head.set_child(Some(&line));
+        set_accessible_label(&head, title, false);
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        bar.set_margin_start(4);
+        bar.append(&head);
+        let rows = pixel::group();
+        rows.set_margin_top(10);
+        let reveal = gtk::Revealer::new();
+        reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+        reveal.set_transition_duration(180);
+        reveal.set_child(Some(&rows));
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&bar);
+        root.append(&reveal);
+        Fold { root, head, bar, count, arrow, reveal, rows, open: Cell::new(false) }
+    }
+
+    /// Whether rows are needed: not for a part nobody has opened yet.
+    fn wants_rows(&self, all: bool) -> bool {
+        all || self.open.get() || self.rows.first_child().is_some()
+    }
+
+    /// Shows `n` of them; `all` opens it without the user's click (a search looks inside too).
+    fn set(&self, n: usize, rows: &[gtk::Widget], all: bool) {
+        sync_children(&self.rows, rows);
+        pixel::mark_ends(&self.rows);
+        self.root.set_visible(n > 0);
+        self.count.set_text(&n.to_string());
+        let open = self.open.get() || all;
+        self.reveal.set_reveal_child(open);
+        icon::set_symbol(&self.arrow, if open { "expand_less" } else { "expand_more" });
+        self.head.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+    }
 }
 
 struct Page {
     ctx: Ctx,
+    f: Rc<Features>,
     store: Rc<NotificationStore>,
     demo: bool,
     link: Rc<LinkWatch>,
-    tab: Cell<Tab>,
     /// The package the feed is narrowed to (`None` = all apps).
     app_filter: RefCell<Option<String>>,
-    quiet_open: Cell<bool>,
     drafts: RefCell<HashMap<String, String>>,
     reply_open: RefCell<HashSet<String>>,
     sending: RefCell<HashSet<String>>,
@@ -523,42 +635,38 @@ struct Page {
     typing: RefCell<Option<String>>,
     pending: Cell<bool>,
     syncing: Cell<bool>,
+    narrow: Cell<bool>,
     dnd: Cell<Option<bool>>,
-    /// The status-bar note last set (counts only, never content).
-    note: RefCell<String>,
     notice_sig: Cell<u64>,
     rows: RefCell<HashMap<String, Row>>,
-    groups: RefCell<HashMap<String, Group>>,
+    blocks: RefCell<HashMap<String, gtk::Box>>,
     filter_apps: RefCell<Vec<(String, String)>>,
+    by_app: gio::SimpleAction,
+    /// The part of the page's menu with "Muted Apps", and what that lists.
+    view_menu: gio::Menu,
+    muted_names: RefCell<Vec<(String, String)>>,
     // Widgets.
-    offline: OfflineView,
-    /// The hero title ("5 alerts"), the meta line above it and the summary under it.
-    title: gtk::Label,
-    meta: gtk::Label,
-    subtitle: gtk::Label,
-    clear_all: gtk::Button,
-    more: gtk::MenuButton,
-    controls: gtk::Box,
-    tabs_row: gtk::Box,
-    search: gtk::SearchEntry,
-    filter: gtk::DropDown,
-    banners: gtk::ToggleButton,
+    head: PageHead,
+    floating: gtk::ToggleButton,
     sensitive: gtk::ToggleButton,
     phone_dnd: gtk::ToggleButton,
-    tab_live: gtk::ToggleButton,
-    tab_earlier: gtk::ToggleButton,
+    find: gtk::SearchBar,
+    search: gtk::SearchEntry,
+    filter: gtk::DropDown,
     notices: gtk::Box,
-    list: gtk::Box,
-    quiet: gtk::Box,
-    quiet_title: gtk::Label,
-    quiet_chevron: gtk::Widget,
-    quiet_head: gtk::Button,
-    quiet_reveal: gtk::Revealer,
-    quiet_rows: gtk::Box,
-    earlier: gtk::Box,
-    earlier_rows: gtk::Box,
+    feed: gtk::Box,
+    access: gtk::Widget,
+    offline: OfflineView,
     empty: gtk::Box,
     empty_sig: RefCell<(String, String)>,
+    /// Only quiet ones are there.
+    calm: gtk::Label,
+    list: gtk::Box,
+    quiet: Fold,
+    earlier: Fold,
+    dot: gtk::Box,
+    count: gtk::Label,
+    clear_all: PillButton,
 }
 
 pub fn build(ctx: &Ctx) -> gtk::Widget {
@@ -567,415 +675,411 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let demo = crate::design::demo::enabled();
     let link = LinkWatch::new(ctx, demo);
 
-    // Header.
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let titles = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    titles.set_hexpand(true);
-    let meta = label("", &["cg-label", "cg-ink-muted"]);
-    let title = label("Alerts", &["cg-hero-title", "cg-ink-strong"]);
-    title.set_margin_top(10);
-    title.set_accessible_role(gtk::AccessibleRole::Heading);
-    let subtitle = label("", &["cg-body-large", "cg-ink-body"]);
-    subtitle.set_wrap(true);
-    subtitle.set_margin_top(12);
-    titles.append(&meta);
-    titles.append(&title);
-    titles.append(&subtitle);
-    header.append(&titles);
-    let clear_all = pill("Clear all", false);
-    clear_all.add_css_class("destructive-action");
-    set_accessible_label(&clear_all, "Dismiss every notification on the phone", true);
-    clear_all.set_valign(gtk::Align::Start);
-    header.append(&clear_all);
+    // Head. The Mac has no search and no menu here: two quiet round buttons.
+    let head = PageHead::new("Alerts", "");
+    let find_btn = pixel::round_button(sym::SEARCH, 19, "Search alerts");
+    crate::shortcuts::follow(&find_btn, crate::shortcuts::ShortcutAction::FocusSearch, |b, keys| {
+        b.set_tooltip_text(Some(&crate::shortcuts::with_keys("Search alerts", keys)));
+    });
+    find_btn.add_css_class("px-head");
+    head.actions.append(&find_btn);
     let menu = gio::Menu::new();
-    menu.append(Some("Send a test alert"), Some("alerts.test"));
-    menu.append(Some("Forget session history"), Some("alerts.forget"));
-    menu.append(Some("Notification settings…"), Some("alerts.settings"));
-    let more = gtk::MenuButton::new();
-    more.set_icon_name("view-more-symbolic");
-    more.add_css_class("flat");
-    more.add_css_class("circular");
-    more.set_valign(gtk::Align::Start);
-    more.set_menu_model(Some(&menu));
-    set_accessible_label(&more, "More", true);
-    header.append(&more);
+    let view = gio::Menu::new();
+    view.append(Some("Group by app"), Some("alerts.by-app"));
+    menu.append_section(None, &view);
+    let rest = gio::Menu::new();
+    rest.append(Some("Forget session history"), Some("alerts.forget"));
+    rest.append(Some("Notification settings…"), Some("alerts.settings"));
+    menu.append_section(None, &rest);
+    let more = menu_button("More", menu);
+    more.add_css_class("nf-head-more");
+    head.actions.append(&more);
 
-    // Controls.
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let search = search_entry("Search notifications");
+    let chips = crate::design::widgets::controls::chip_box();
+    chips.add_css_class("px-tiles");
+    chips.set_halign(gtk::Align::Start);
+    let floating = chip("flip_to_front", "Floating Alerts");
+    floating.set_tooltip_text(Some("Show phone notifications as banners on this computer"));
+    let sensitive = chip("visibility_off", "Hide Sensitive");
+    sensitive.set_tooltip_text(Some("Hide content from banking, wallet, authenticator, and password-manager apps."));
+    let test = gtk::Button::builder().child(&chip_child("notifications_active", "Test Alert").0).build();
+    test.add_css_class("cg-chip");
+    test.set_tooltip_text(Some("Show a sample alert on this computer (nothing is sent to the phone)"));
+    let phone_dnd = chip("do_not_disturb_on", "Phone DND");
+    phone_dnd.set_tooltip_text(Some("The phone's Do Not Disturb (changes the phone itself, over adb)"));
+    for w in [floating.upcast_ref::<gtk::Widget>(), sensitive.upcast_ref(), test.upcast_ref(), phone_dnd.upcast_ref()] {
+        w.set_halign(gtk::Align::Start);
+        chips.append(w);
+        if let Some(c) = w.parent() {
+            c.set_focusable(false);
+            // The box keeps a place for a hidden chip otherwise.
+            w.bind_property("visible", &c, "visible").sync_create().build();
+        }
+    }
+    phone_dnd.set_visible(false);
+
+    // Search: opened by its button, Ctrl+F or by typing.
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search alerts"));
+    search.add_css_class("nf-search");
+    search.set_width_chars(12);
     search.set_hexpand(true);
+    set_accessible_label(&search, "Search alerts", false);
     let filter = gtk::DropDown::from_strings(&["All apps"]);
     filter.add_css_class("nf-filter");
     filter.set_valign(gtk::Align::Center);
-    set_accessible_label(&filter, "Show notifications from", true);
-    controls.append(&search);
-    controls.append(&filter);
-    let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let banners = toggle_chip(sym::ALERTS, "Banners");
-    set_accessible_label(&banners, "Show phone notifications as banners on this computer", true);
-    let sensitive = toggle_chip(sym::SHIELD, "Hide sensitive");
-    set_accessible_label(&sensitive, "Hide the content of banking, wallet and authenticator alerts", true);
-    let phone_dnd = toggle_chip("do_not_disturb_on", "Phone DND");
-    set_accessible_label(&phone_dnd, "The phone's Do Not Disturb (changes the phone itself, over adb)", true);
-    phone_dnd.set_visible(false);
-    toggles.append(&banners);
-    toggles.append(&sensitive);
-    toggles.append(&phone_dnd);
-
-    // Tabs.
-    let tabs_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    tabs.add_css_class("linked");
-    tabs.add_css_class("nf-tabs");
-    tabs.set_halign(gtk::Align::Start);
-    let tab_live = gtk::ToggleButton::with_label("On phone");
-    let tab_earlier = gtk::ToggleButton::with_label("Earlier");
-    tab_earlier.set_group(Some(&tab_live));
-    tab_live.set_active(true);
-    tabs.append(&tab_live);
-    tabs.append(&tab_earlier);
-    tabs_row.append(&tabs);
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    tabs_row.append(&spacer);
-    tabs_row.append(&toggles);
+    set_accessible_label(&filter, "Show alerts from", true);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    line.set_margin_top(12);
+    line.set_hexpand(true);
+    line.append(&search);
+    line.append(&filter);
+    let find = gtk::SearchBar::new();
+    find.add_css_class("nf-find");
+    find.set_child(Some(&line));
+    find.connect_entry(&search);
+    let tools = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    tools.append(&chips);
+    tools.append(&find);
 
     let notices = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    let list = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    let quiet = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    quiet.add_css_class("nf-card");
-    let quiet_head = gtk::Button::new();
-    quiet_head.add_css_class("flat");
-    quiet_head.add_css_class("nf-quiet-head");
-    let qrow = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    qrow.append(&icon::icon("notifications_paused", 20, false));
-    let quiet_title = label("", &["nf-app"]);
-    quiet_title.set_hexpand(true);
-    qrow.append(&quiet_title);
-    let quiet_chevron = icon::icon("expand_more", 20, false);
-    qrow.append(&quiet_chevron);
-    quiet_head.set_child(Some(&qrow));
-    let quiet_reveal = gtk::Revealer::new();
-    quiet_reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
-    quiet_reveal.set_transition_duration(180);
-    let quiet_rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    quiet_reveal.set_child(Some(&quiet_rows));
-    quiet.append(&quiet_head);
-    quiet.append(&quiet_reveal);
-    let earlier = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    earlier.add_css_class("nf-card");
-    let ehead = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    ehead.add_css_class("nf-group-head");
-    let t = label("This session", &["nf-app"]);
-    t.set_hexpand(true);
-    ehead.append(&t);
-    let forget = gtk::Button::with_label("Forget");
-    forget.add_css_class("flat");
-    forget.add_css_class("nf-small");
-    set_accessible_label(&forget, "Forget the session history (it is never written to disk)", true);
-    ehead.append(&forget);
-    let earlier_rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    earlier.append(&ehead);
-    earlier.append(&earlier_rows);
-    let empty = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let offline = OfflineView::new(ctx, sym::ALERTS, "notifications");
 
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    body.set_margin_top(24);
-    body.set_margin_bottom(crate::design::tokens::PAGE_BOTTOM);
-    body.set_margin_start(28);
-    body.set_margin_end(28);
-    body.append(&header);
-    body.append(&controls);
-    body.append(&tabs_row);
-    body.append(&notices);
-    body.append(&list);
-    body.append(&quiet);
-    body.append(&earlier);
-    body.append(&empty);
-    body.append(&offline.root);
-    let clamp = adw::Clamp::new();
-    clamp.set_maximum_size(920);
-    clamp.set_tightening_threshold(700);
-    clamp.set_child(Some(&body));
+    // The list.
+    let access = access_card();
+    let offline = OfflineView::new(ctx, sym::ALERTS_OFF, "notifications");
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let calm = label("No new alerts", &["cg-body", "cg-ink-muted"]);
+    calm.set_margin_start(4);
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let quiet = Fold::new("Ongoing & silent");
+    let earlier = Fold::new("Earlier this session");
+    earlier.head.set_tooltip_text(Some("Alerts that left the phone. Kept in memory until Conduit quits, never on disk."));
+    let forget = pixel::link("Forget", true);
+    set_accessible_label(&forget, "Forget the session history", false);
+    earlier.bar.append(&forget);
+    let feed = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    feed.set_margin_bottom(crate::design::tokens::PAGE_BOTTOM + 84);
+    for w in [&access, offline.root.upcast_ref(), empty.upcast_ref(), calm.upcast_ref(), list.upcast_ref(), quiet.root.upcast_ref(), earlier.root.upcast_ref()] {
+        feed.append(w);
+    }
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
     scroll.set_vexpand(true);
-    scroll.set_child(Some(&clamp));
+    scroll.set_child(Some(&feed));
 
-    // Narrow pages: smaller gutters, then the toggles take their own row under the tabs.
-    let bin = adw::BreakpointBin::new();
-    bin.set_size_request(360, 300);
-    bin.set_child(Some(&scroll));
-    for (max, stacked) in [(720.0, false), (700.0, true)] {
-        let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            max,
-            adw::LengthUnit::Px,
-        ));
-        bp.add_setter(&body, "margin-start", Some(&16.to_value()));
-        bp.add_setter(&body, "margin-end", Some(&16.to_value()));
-        if stacked {
-            bp.add_setter(&tabs_row, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
-        }
-        bin.add_breakpoint(bp);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    body.set_margin_top(12);
+    body.append(&head.root);
+    body.append(&tools);
+    body.append(&notices);
+    body.append(&scroll);
+
+    // Over the end of the list, above the navigation pill.
+    let sum = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    sum.add_css_class("nf-sum");
+    let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    dot.add_css_class("cg-dot");
+    dot.set_valign(gtk::Align::Center);
+    sum.append(&dot);
+    let count = label("", &["cg-label", "cg-numeric", "cg-ink-muted"]);
+    sum.append(&count);
+    sum.set_halign(gtk::Align::Start);
+    let clear_all = PillButton::new("clear_all", "Clear all", Role::Tonal);
+    clear_all.button.add_css_class("nf-clear");
+    clear_all.button.set_tooltip_text(Some("Dismiss every notification on the phone (ongoing ones stay)"));
+    clear_all.button.set_halign(gtk::Align::End);
+    let over = gtk::Overlay::new();
+    over.set_child(Some(&body));
+    for (w, up) in [(sum.upcast_ref::<gtk::Widget>(), 2), (clear_all.button.upcast_ref(), 0)] {
+        w.set_valign(gtk::Align::End);
+        w.set_margin_bottom(crate::design::tokens::PAGE_BOTTOM + 4 + up);
+        over.add_overlay(w);
     }
 
+    let bin = adw::BreakpointBin::new();
+    bin.set_size_request(360, 300);
+    bin.set_child(Some(&over));
+    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        640.0,
+        adw::LengthUnit::Px,
+    ));
+    for (w, sides) in [
+        (body.upcast_ref::<gtk::Widget>(), &["margin-start", "margin-end"][..]),
+        (sum.upcast_ref(), &["margin-start"]),
+        (clear_all.button.upcast_ref(), &["margin-end"]),
+    ] {
+        for side in sides {
+            w.set_property(side, 28i32);
+            bp.add_setter(w, side, Some(&16i32.to_value()));
+        }
+    }
+    bin.add_breakpoint(bp);
+    find.set_key_capture_widget(Some(&bin));
+
+    let by_app = {
+        let on = ctx.settings.borrow().extra.get(BY_APP_KEY).and_then(serde_json::Value::as_bool).unwrap_or(false);
+        gio::SimpleAction::new_stateful("by-app", None, &on.to_variant())
+    };
     let page = Rc::new(Page {
         ctx: ctx.clone(),
         store: Rc::clone(&f.notifications),
+        f: Rc::clone(&f),
         demo,
         link: Rc::clone(&link),
-        tab: Cell::new(Tab::Live),
         app_filter: RefCell::new(None),
-        quiet_open: Cell::new(false),
         drafts: RefCell::new(HashMap::new()),
         reply_open: RefCell::new(HashSet::new()),
         sending: RefCell::new(HashSet::new()),
         typing: RefCell::new(None),
         pending: Cell::new(false),
         syncing: Cell::new(false),
+        narrow: Cell::new(false),
         dnd: Cell::new(None),
-        note: RefCell::new(String::new()),
         notice_sig: Cell::new(0),
         rows: RefCell::new(HashMap::new()),
-        groups: RefCell::new(HashMap::new()),
+        blocks: RefCell::new(HashMap::new()),
         filter_apps: RefCell::new(Vec::new()),
-        offline,
-        title,
-        meta,
-        subtitle,
-        clear_all: clear_all.clone(),
-        more,
-        controls,
-        tabs_row,
-        search: search.clone(),
-        filter: filter.clone(),
-        banners: banners.clone(),
-        sensitive: sensitive.clone(),
-        phone_dnd: phone_dnd.clone(),
-        tab_live: tab_live.clone(),
-        tab_earlier: tab_earlier.clone(),
+        by_app,
+        view_menu: view,
+        muted_names: RefCell::default(),
+        head,
+        floating,
+        sensitive,
+        phone_dnd,
+        find,
+        search,
+        filter,
         notices,
-        list,
-        quiet,
-        quiet_title,
-        quiet_chevron,
-        quiet_head: quiet_head.clone(),
-        quiet_reveal,
-        quiet_rows,
-        earlier,
-        earlier_rows,
+        feed,
+        access,
+        offline,
         empty,
         empty_sig: RefCell::new((String::new(), String::new())),
+        calm,
+        list,
+        quiet,
+        earlier,
+        dot,
+        count,
+        clear_all,
     });
-    // Typing anywhere on the page searches.
-    search.set_key_capture_widget(Some(&bin));
-
-    // The store forgets the previous phone's alerts; what was typed or chosen for it goes too.
-    let weak = Rc::downgrade(&page);
-    ctx.hub.subscribe(move |ev| {
-        if let (HubEvent::PhoneChanged, Some(p)) = (ev, weak.upgrade()) {
-            p.drafts.borrow_mut().clear();
-            p.app_filter.replace(None);
-            p.dnd.set(None);
-            p.search.set_text("");
-            p.render();
-        }
-    });
-    {
-        let ctx = ctx.clone();
-        let store = Rc::clone(&page.store);
-        forget.connect_clicked(move |_| {
-            store.clear_history();
-            ctx.toast("Session history forgotten");
-        });
+    page.wire(&bin, &find_btn, &test, &forget);
+    page.follow(&bin);
+    page.render();
+    if demo {
+        page.add_scenes();
     }
+    let keep = Rc::clone(&page);
+    bin.connect_destroy(move |_| {
+        let _ = &keep;
+    });
+    bin.upcast()
+}
 
-    // Menu actions.
-    let group = gio::SimpleActionGroup::new();
-    {
-        let weak = Rc::downgrade(&page);
-        let a = gio::SimpleAction::new("test", None);
-        a.connect_activate(move |_, _| {
-            if let Some(p) = weak.upgrade() {
-                p.store.show_test_alert();
+impl Page {
+    /// What the controls do.
+    fn wire(self: &Rc<Self>, bin: &adw::BreakpointBin, find_btn: &gtk::Button, test: &gtk::Button, forget: &gtk::Button) {
+        let group = gio::SimpleActionGroup::new();
+        let action = |name: &str, f: fn(&Rc<Page>, Option<&str>)| {
+            let takes = name.ends_with("-app").then_some(glib::VariantTy::STRING);
+            let a = gio::SimpleAction::new(name, takes);
+            let weak = Rc::downgrade(self);
+            a.connect_activate(move |_, v| {
+                if let Some(p) = weak.upgrade() {
+                    f(&p, v.and_then(|v| v.str()));
+                }
+            });
+            group.add_action(&a);
+        };
+        action("forget", |p, _| p.forget());
+        action("settings", |p, _| p.ctx.navigate(Section::Settings));
+        action("mute-app", |p, pkg| {
+            if let Some(pkg) = pkg {
+                p.store.set_muted(pkg, !p.store.muted().iter().any(|m| m == pkg));
             }
         });
-        group.add_action(&a);
-    }
-    {
-        let weak = Rc::downgrade(&page);
-        let a = gio::SimpleAction::new("forget", None);
-        a.connect_activate(move |_, _| {
-            if let Some(p) = weak.upgrade() {
-                p.store.clear_history();
-                p.ctx.toast("Session history forgotten");
+        action("clear-app", |p, pkg| {
+            if let Some(pkg) = pkg {
+                p.store.dismiss_app(pkg);
             }
         });
-        group.add_action(&a);
-    }
-    {
-        let ctx = ctx.clone();
-        let a = gio::SimpleAction::new("settings", None);
-        a.connect_activate(move |_, _| ctx.navigate(Section::Settings));
-        group.add_action(&a);
-    }
-    bin.insert_action_group("alerts", Some(&group));
-
-    {
-        let weak = Rc::downgrade(&page);
-        clear_all.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        self.by_app.connect_activate(move |a, _| {
             let Some(p) = weak.upgrade() else { return };
-            let n = p.store.sections().0.iter().filter(|i| !i.is_ongoing).count();
-            let weak = Rc::downgrade(&p);
-            confirm(
-                &p.ctx,
-                "Clear all notifications?",
-                &format!(
-                    "This dismisses {n} notification{} on the phone too. Ongoing ones stay.",
-                    if n == 1 { "" } else { "s" }
-                ),
-                "Clear all",
-                move || {
-                    if let Some(p) = weak.upgrade() {
-                        p.store.clear_all();
-                    }
-                },
-            );
+            let on = !p.by_app();
+            a.set_state(&on.to_variant());
+            p.ctx.update_settings(move |s| {
+                if on {
+                    s.extra.insert(BY_APP_KEY.to_owned(), true.into());
+                } else {
+                    s.extra.remove(BY_APP_KEY);
+                }
+            });
+            // The rows move to other blocks.
+            p.rows.borrow_mut().clear();
+            p.render();
         });
-    }
-    {
-        let weak = Rc::downgrade(&page);
-        search.connect_search_changed(move |_| {
+        group.add_action(&self.by_app);
+        bin.insert_action_group("alerts", Some(&group));
+
+        let click = |b: &gtk::Button, f: fn(&Rc<Page>)| {
+            let weak = Rc::downgrade(self);
+            b.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    f(&p);
+                }
+            });
+        };
+        click(test, |p| p.store.show_test_alert());
+        click(forget, |p| p.forget());
+        click(&self.clear_all.button, |p| p.store.clear_all());
+        click(find_btn, |p| p.find.set_search_mode(!p.find.is_search_mode()));
+        click(&self.quiet.head, |p| {
+            p.quiet.open.set(!p.quiet.open.get());
+            p.render();
+        });
+        click(&self.earlier.head, |p| {
+            p.earlier.open.set(!p.earlier.open.get());
+            p.render();
+        });
+
+        let weak = Rc::downgrade(self);
+        self.search.connect_search_changed(move |_| {
             if let Some(p) = weak.upgrade() {
                 p.render();
             }
         });
-    }
-    {
-        let weak = Rc::downgrade(&page);
-        filter.connect_selected_notify(move |d| {
-            let Some(p) = weak.upgrade() else { return };
-            if p.syncing.get() {
-                return;
+        // Closing the search shows everything again.
+        let weak = Rc::downgrade(self);
+        self.find.connect_search_mode_enabled_notify(move |b| {
+            if let Some(p) = weak.upgrade().filter(|_| !b.is_search_mode()) {
+                p.app_filter.replace(None);
+                p.render();
             }
+        });
+        let weak = Rc::downgrade(self);
+        self.filter.connect_selected_notify(move |d| {
+            let Some(p) = weak.upgrade().filter(|p| !p.syncing.get()) else { return };
             let i = d.selected() as usize;
             let pkg = if i == 0 { None } else { p.filter_apps.borrow().get(i - 1).map(|(pkg, _)| pkg.clone()) };
             p.app_filter.replace(pkg);
             p.render();
         });
-    }
-    {
-        let weak = Rc::downgrade(&page);
-        banners.connect_toggled(move |b| {
-            let Some(p) = weak.upgrade() else { return };
-            if p.syncing.get() {
-                return;
-            }
-            let on = b.is_active();
-            p.ctx.update_settings(move |s| s.floating_alerts = on);
-            p.ctx.toast(if on { "Banners on" } else { "Banners paused on this computer" });
-        });
-    }
-    {
-        let weak = Rc::downgrade(&page);
-        sensitive.connect_toggled(move |b| {
-            let Some(p) = weak.upgrade() else { return };
-            if p.syncing.get() {
-                return;
-            }
-            let on = b.is_active();
+
+        let toggle = |b: &gtk::ToggleButton, f: fn(&Rc<Page>, bool)| {
+            let weak = Rc::downgrade(self);
+            b.connect_toggled(move |b| {
+                if let Some(p) = weak.upgrade().filter(|p| !p.syncing.get()) {
+                    f(&p, b.is_active());
+                }
+            });
+        };
+        toggle(&self.floating, |p, on| p.ctx.update_settings(move |s| s.floating_alerts = on));
+        toggle(&self.sensitive, |p, on| {
+            // The store covers what is listed and tells the client.
             p.ctx.update_settings(move |s| s.hide_sensitive_apps = on);
-            p.ctx.hub.set_hide_sensitive_apps(on);
             p.ctx.toast(if on {
-                "Sensitive apps are hidden from new alerts"
+                "Alerts of sensitive apps are hidden"
             } else {
-                "Sensitive apps are shown in new alerts"
+                "Alerts of sensitive apps are shown"
             });
         });
-    }
-    {
-        let weak = Rc::downgrade(&page);
-        phone_dnd.connect_toggled(move |b| {
-            let Some(p) = weak.upgrade() else { return };
-            if p.syncing.get() {
-                return;
-            }
-            p.toggle_phone_dnd(b.is_active());
-        });
-    }
-    for (b, tab) in [(&tab_live, Tab::Live), (&tab_earlier, Tab::Earlier)] {
-        let weak = Rc::downgrade(&page);
-        b.connect_toggled(move |b| {
-            if !b.is_active() {
-                return;
-            }
+        toggle(&self.phone_dnd, |p, on| p.toggle_phone_dnd(on));
+
+        let weak = Rc::downgrade(self);
+        crate::ui::page_keys::on_search(Section::Alerts, move || {
             if let Some(p) = weak.upgrade() {
-                p.tab.set(tab);
-                p.render();
+                p.find.set_search_mode(true);
+                p.search.grab_focus();
             }
         });
     }
 
-    {
-        let weak = Rc::downgrade(&page);
-        quiet_head.connect_clicked(move |_| {
-            if let Some(p) = weak.upgrade() {
-                p.quiet_open.set(!p.quiet_open.get());
-                p.render_quiet_head();
-            }
-        });
-    }
-    // Ctrl+F finds; Escape in the field clears it and returns to the feed.
-    {
-        let keys = gtk::ShortcutController::new();
-        keys.set_scope(gtk::ShortcutScope::Managed);
-        let entry = search.downgrade();
-        keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("<Control>f"),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                if let Some(e) = entry.upgrade() {
-                    e.grab_focus();
+    /// The page with its closed parts open, for the design pictures.
+    fn add_scenes(self: &Rc<Self>) {
+        let scene = |name, f: fn(&Rc<Page>)| {
+            let weak = Rc::downgrade(self);
+            crate::design::snapshot::scene(Section::Alerts, name, move || {
+                if let Some(p) = weak.upgrade() {
+                    f(&p);
+                    p.render();
                 }
-                glib::Propagation::Stop
-            })),
-        ));
-        bin.add_controller(keys);
-        search.connect_stop_search(|e| e.set_text(""));
+            });
+        };
+        scene("open", |p| {
+            let answerable = p.sections().0.into_iter().find(|i| i.actions.iter().any(|a| a.has_reply));
+            p.reply_open.borrow_mut().extend(answerable.map(|i| i.key));
+            p.rows.borrow_mut().clear();
+            p.quiet.open.set(true);
+            p.find.set_search_mode(true);
+        });
+        scene("closed", |p| {
+            p.reply_open.borrow_mut().clear();
+            p.rows.borrow_mut().clear();
+            p.quiet.open.set(false);
+            p.find.set_search_mode(false);
+        });
+        scene("popup", |p| {
+            let mut item = p.sections().0.into_iter().find(|i| i.actions.iter().any(|a| a.has_reply));
+            if let Some(i) = item.as_mut() {
+                i.key = "popup".into();
+                p.ctx.toasts.alert(i);
+            }
+        });
+        scene("popup-gone", |p| p.ctx.toasts.retract("popup"));
     }
 
-    // Live sources.
-    for obs in [&f.notifications.changed, &f.notifications.icons_changed] {
-        let weak = Rc::downgrade(&page);
-        obs.add(move || {
-            if let Some(p) = weak.upgrade() {
-                p.schedule();
-            }
-        });
-    }
-    {
-        let weak = Rc::downgrade(&page);
-        link.connect(move |_| {
-            if let Some(p) = weak.upgrade() {
-                p.schedule();
-            }
-        });
-        let weak = Rc::downgrade(&page);
-        ctx.state.listen(move |_, ch| {
-            if ch.contains(Changes::SETTINGS | Changes::USB) {
+    /// Everything the page shows by itself.
+    fn follow(self: &Rc<Self>, bin: &adw::BreakpointBin) {
+        let soon = {
+            let weak = Rc::downgrade(self);
+            move || {
                 if let Some(p) = weak.upgrade() {
                     p.schedule();
                 }
             }
+        };
+        for obs in [&self.store.changed, &self.store.icons_changed] {
+            obs.add(soon.clone());
+        }
+        let s = soon.clone();
+        self.link.connect(move |_| s());
+        let s = soon.clone();
+        self.ctx.state.listen(move |_, ch| {
+            if ch.contains(Changes::SETTINGS | Changes::USB) {
+                s();
+            }
         });
-    }
-    {
-        // Ages ("4 min") and the stale notice's grace period, only while someone looks.
-        let weak = Rc::downgrade(&page);
+        let weak = Rc::downgrade(self);
+        bin.connect_current_breakpoint_notify(move |b| {
+            if let Some(p) = weak.upgrade() {
+                p.narrow.set(b.current_breakpoint().is_some());
+                p.schedule();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        bin.connect_map(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.read_phone_dnd();
+                p.schedule();
+            }
+        });
+        // The store forgets the previous phone's alerts; what was typed or chosen for it goes too.
+        let weak = Rc::downgrade(self);
+        self.ctx.hub.subscribe(move |ev| {
+            if let (HubEvent::PhoneChanged, Some(p)) = (ev, weak.upgrade()) {
+                p.drafts.borrow_mut().clear();
+                p.dnd.set(None);
+                p.show_everything();
+                p.render();
+            }
+        });
+        // "left 4 min ago" and the stale notice's grace period, only while someone looks.
+        let weak = Rc::downgrade(self);
         glib::timeout_add_seconds_local(30, move || match weak.upgrade() {
             Some(p) => {
-                if p.title.is_mapped() {
+                if p.feed.is_mapped() {
                     p.schedule();
                 }
                 glib::ControlFlow::Continue
@@ -983,34 +1087,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             None => glib::ControlFlow::Break,
         });
     }
-    {
-        let weak = Rc::downgrade(&page);
-        bin.connect_map(move |_| {
-            if let Some(p) = weak.upgrade() {
-                p.read_phone_dnd();
-                p.schedule();
-            }
-        });
-    }
-    page.render();
-    bin.connect_destroy(move |_| {
-        let _ = &page;
-    });
-    bin.upcast()
-}
 
-/// The pages' search field.
-pub(crate) fn search_entry(placeholder: &str) -> gtk::SearchEntry {
-    let s = gtk::SearchEntry::new();
-    s.set_placeholder_text(Some(placeholder));
-    s.add_css_class("nf-search");
-    s.set_width_chars(24);
-    s.set_valign(gtk::Align::Center);
-    set_accessible_label(&s, placeholder, false);
-    s
-}
-
-impl Page {
     fn schedule(self: &Rc<Self>) {
         if self.pending.replace(true) {
             return;
@@ -1024,28 +1101,20 @@ impl Page {
         });
     }
 
-    /// Status-bar quick actions: Clear all, Banners on/off, Test alert.
-    fn publish_bar(self: &Rc<Self>, live: bool, floating: bool, clearable: bool) {
-        use crate::ui::PageAction;
-        let clear = self.clear_all.clone();
-        let ctx = self.ctx.clone();
-        let store = Rc::clone(&self.store);
-        self.ctx.set_page_actions(
-            Section::Alerts,
-            vec![
-                PageAction::new(sym::DELETE, "Clear all", move || clear.emit_clicked())
-                    .tooltip("Dismiss every notification on the phone")
-                    .sensitive(live && clearable),
-                PageAction::new(sym::ALERTS, if floating { "Banners on" } else { "Banners paused" }, move || {
-                    let on = !ctx.settings.borrow().floating_alerts;
-                    ctx.update_settings(move |s| s.floating_alerts = on);
-                })
-                .tooltip("Show phone notifications as banners on this computer")
-                .active(floating),
-                PageAction::new(sym::INFO, "Test alert", move || store.show_test_alert())
-                    .tooltip("Show a local sample alert (never sent to the phone)"),
-            ],
-        );
+    fn by_app(&self) -> bool {
+        self.by_app.state().and_then(|s| s.get::<bool>()).unwrap_or(false)
+    }
+
+    fn forget(&self) {
+        self.store.clear_history();
+        self.ctx.toast("Session history forgotten");
+    }
+
+    /// No search, no app chosen.
+    fn show_everything(&self) {
+        self.app_filter.replace(None);
+        self.search.set_text("");
+        self.find.set_search_mode(false);
     }
 
     /// Alerting and quiet rows (labelled samples in a demo run without a phone).
@@ -1060,6 +1129,7 @@ impl Page {
 
     fn render(self: &Rc<Self>) {
         let link = self.link.get();
+        let live = link == Link::Live;
         let (alerting, quiet) = self.sections();
         let history = self.store.history();
         // An alert that is gone takes its draft with it.
@@ -1069,128 +1139,92 @@ impl Page {
             self.reply_open.borrow_mut().retain(here);
         }
         let known = !alerting.is_empty() || !quiet.is_empty() || !history.is_empty();
-        let offline = match link {
-            Link::Live => false,
-            Link::Starting | Link::Unpaired => true,
-            // The last known alerts stay readable, and say so.
-            Link::Waiting | Link::Offline => !known,
-        };
+        // The last known alerts stay readable, and say so.
+        let offline = !live && !known;
+        self.render_chips();
+        let present: Vec<NotificationItem> =
+            alerting.iter().chain(&quiet).cloned().chain(history.iter().map(|e| e.item.clone())).collect();
+        self.render_filter(&present);
+        self.render_muted(&present);
+        let access = self.render_notices(link);
+
+        let n = alerting.len();
+        self.head.set_count(&format!("{n} Active"));
+        self.head.subtitle.set_text(&match link {
+            _ if self.demo => "Sample data, not real alerts.".to_owned(),
+            Link::Starting => String::new(),
+            _ if offline => "Connect your phone to receive live notifications.".to_owned(),
+            // "Waiting for the phone", or why its listener is silent.
+            Link::Live if self.store.listener_bound() != Some(true) => self.store.status_line(),
+            _ => summary_line(n, quiet.len(), apps_of(&alerting).len(), live),
+        });
+        pixel::toggle_class(&self.dot, "cg-route-usb", live);
+        pixel::toggle_class(&self.dot, "cg-offline", !live);
+        self.count.set_text(&count_line(n, self.narrow.get()));
+        // Silent ones count too, as on the Mac.
+        let clearable = live && !(alerting.is_empty() && quiet.is_empty());
+        self.clear_all.set("clear_all", "Clear all", if clearable { Role::Primary } else { Role::Tonal });
+        self.clear_all.button.set_sensitive(clearable);
+
         self.offline.update(link);
         self.offline.root.set_visible(offline);
-        for w in [self.controls.upcast_ref::<gtk::Widget>(), self.tabs_row.upcast_ref(), self.notices.upcast_ref(), self.list.upcast_ref()] {
-            w.set_visible(!offline);
-        }
-        self.clear_all.set_visible(!offline);
-        self.more.set_visible(!offline);
-        let phone = if self.demo { crate::design::demo::DEVICE_NAME.to_owned() } else { self.ctx.state.with(|d| d.phone_name()) };
-        if offline {
-            self.set_note("");
-            self.ctx.clear_page_actions(Section::Alerts);
-            self.title.set_text("Alerts");
-            // The view below says what is missing and what helps.
-            self.meta.set_text(match link {
-                Link::Starting => "",
-                Link::Unpaired => "No phone paired",
-                Link::Waiting => "Reconnecting",
-                _ => "Not connected",
-            });
-            self.subtitle.set_visible(false);
-            for w in [&self.quiet, &self.earlier, &self.empty] {
-                w.set_visible(false);
-            }
-            return;
-        }
-        let live = link == Link::Live;
-        let clearable = live && alerting.iter().any(|i| !i.is_ongoing);
-        let tab = self.tab.get();
-        self.render_controls();
-        self.publish_bar(live, self.ctx.settings.borrow().floating_alerts, clearable);
+        self.feed.set_opacity(if live || offline { 1.0 } else { 0.55 });
 
-        let muted = self.store.muted();
         let query = self.search.text().to_string();
-        let old: Vec<NotificationItem> = history.iter().map(|e| e.item.clone()).collect();
-        let present: Vec<NotificationItem> = match tab {
-            Tab::Live => alerting.iter().chain(&quiet).cloned().collect(),
-            Tab::Earlier => old,
-        };
-        self.render_filter(&present, alerting.len(), history.len());
-
-        // Header.
-        self.title.set_text(&match alerting.len() {
-            0 => "No alerts".to_owned(),
-            1 => "1 alert".to_owned(),
-            n => format!("{n} alerts"),
-        });
-        self.meta.set_text(&match link {
-            _ if self.demo => format!("{phone} · demo data, not real alerts"),
-            Link::Waiting => format!("{phone} · reconnecting"),
-            Link::Offline => format!("{phone} · not connected"),
-            _ => format!("{phone} · live"),
-        });
-        let summary = summary_line(alerting.len(), quiet.len(), apps_of(&alerting).len(), live);
-        self.subtitle.set_text(&if !self.demo && live && self.store.listener_bound() != Some(true) {
-            // "Waiting for the phone", or why its listener is silent.
-            self.store.status_line()
-        } else {
-            summary.clone()
-        });
-        self.subtitle.set_visible(true);
-        self.clear_all.set_sensitive(clearable);
-        self.set_note(&summary);
-
-        self.render_notices(link);
+        let all = !query.trim().is_empty() || self.app_filter.borrow().is_some();
+        let muted = self.store.muted();
         let now = policy::now_ms();
         let mut used: HashSet<String> = HashSet::new();
-        let look = |show_app| RowLook { live: live && tab == Tab::Live, show_app };
-        match tab {
-            Tab::Live => {
-                let shown: Vec<NotificationItem> = alerting.iter().filter(|i| self.visible(i, &query)).cloned().collect();
-                let hushed: Vec<NotificationItem> = quiet.iter().filter(|i| self.visible(i, &query)).cloned().collect();
-                let sections: Vec<gtk::Widget> = group_by_app(&shown)
-                    .iter()
-                    .map(|(pkg, items)| self.section(pkg, items, muted.contains(pkg), look(false), now, &mut used))
-                    .collect();
-                sync_children(&self.list, &sections);
+        let look = |i: &NotificationItem, place| RowLook {
+            place,
+            live,
+            narrow: self.narrow.get(),
+            muted: muted.contains(&i.package),
+            several: alerting.iter().chain(&quiet).filter(|o| o.package == i.package && !o.is_ongoing).count() > 1,
+        };
+        let shown: Vec<NotificationItem> = alerting.iter().filter(|i| self.visible(i, &query)).cloned().collect();
+        let mut nothing = shown.is_empty();
+        let parts: Vec<gtk::Widget> = blocks(shown, self.by_app())
+            .iter()
+            .map(|(name, items)| {
                 let rows: Vec<gtk::Widget> =
-                    hushed.iter().map(|i| self.row(i, None, look(true), now, &mut used).upcast()).collect();
-                sync_children(&self.quiet_rows, &rows);
-                self.quiet.set_visible(!hushed.is_empty());
-                self.quiet_title.set_text(&format!("Silent and ongoing · {}", hushed.len()));
-                self.render_quiet_head();
-                self.earlier.set_visible(false);
-                self.show_empty(&query, shown.is_empty() && hushed.is_empty());
-            }
-            Tab::Earlier => {
-                let rows: Vec<gtk::Widget> = history
-                    .iter()
-                    .filter(|e| self.visible(&e.item, &query))
-                    .map(|e| self.row(&e.item, Some(e.removed_ms), look(true), now, &mut used).upcast())
-                    .collect();
-                sync_children(&self.list, &[]);
-                sync_children(&self.earlier_rows, &rows);
-                self.quiet.set_visible(false);
-                self.earlier.set_visible(!rows.is_empty());
-                self.show_empty(&query, rows.is_empty());
-            }
-        }
+                    items.iter().map(|i| self.row(i, None, look(i, Place::Alerts), now, &mut used).upcast()).collect();
+                let block = self.blocks.borrow_mut().entry(name.clone()).or_insert_with(pixel::group).clone();
+                sync_children(&block, &rows);
+                pixel::mark_ends(&block);
+                block.upcast()
+            })
+            .collect();
+        sync_children(&self.list, &parts);
+        let hushed: Vec<&NotificationItem> = quiet.iter().filter(|i| self.visible(i, &query)).collect();
+        let rows: Vec<gtk::Widget> = if self.quiet.wants_rows(all) {
+            hushed.iter().map(|i| self.row(i, None, look(i, Place::Quiet), now, &mut used).upcast()).collect()
+        } else {
+            Vec::new()
+        };
+        self.quiet.set(hushed.len(), &rows, all);
+        self.calm.set_visible(nothing && !hushed.is_empty() && !all);
+        nothing &= hushed.is_empty();
+        let gone: Vec<&HistoryEntry> = history.iter().filter(|e| self.visible(&e.item, &query)).collect();
+        let rows: Vec<gtk::Widget> = if self.earlier.wants_rows(all) {
+            let row = |e: &&HistoryEntry| self.row(&e.item, Some(e.removed_ms), look(&e.item, Place::Earlier), now, &mut used).upcast();
+            gone.iter().map(row).collect()
+        } else {
+            Vec::new()
+        };
+        self.earlier.set(gone.len(), &rows, all);
+        self.show_empty(!offline && nothing && (!all || gone.is_empty()) && access != Access::Missing, all);
         self.rows.borrow_mut().retain(|k, _| used.contains(k));
-        self.groups.borrow_mut().retain(|_, g| g.root.parent().is_some());
+        self.blocks.borrow_mut().retain(|_, b| b.parent().is_some());
     }
 
-    fn set_note(&self, note: &str) {
-        if *self.note.borrow() != note {
-            self.ctx.set_page_note(Section::Alerts, Some(note));
-            self.note.replace(note.to_owned());
-        }
-    }
-
-    fn render_controls(&self) {
+    fn render_chips(&self) {
         let (floating, hide) = {
             let s = self.ctx.settings.borrow();
             (s.floating_alerts, s.hide_sensitive_apps)
         };
         self.syncing.set(true);
-        self.banners.set_active(floating);
+        self.floating.set_active(floating);
         self.sensitive.set_active(hide);
         // Only once the phone said what it is: a switch that guesses would lie.
         self.phone_dnd.set_visible(self.dnd.get().is_some() && home::adb_available(&self.ctx));
@@ -1200,11 +1234,8 @@ impl Page {
         self.syncing.set(false);
     }
 
-    /// The tabs' counts and the app filter, which follows the apps present.
-    fn render_filter(&self, items: &[NotificationItem], alerting: usize, earlier: usize) {
-        let count = |name: &str, n: usize| if n == 0 { name.to_owned() } else { format!("{name} · {n}") };
-        self.tab_live.set_label(&count("On phone", alerting));
-        self.tab_earlier.set_label(&count("Earlier", earlier));
+    /// The app filter, which follows the apps present.
+    fn render_filter(&self, items: &[NotificationItem]) {
         let mut apps = apps_of(items);
         apps.sort_by_key(|(_, n)| n.to_lowercase());
         // The chosen app left the list: widen again instead of showing nothing.
@@ -1229,15 +1260,32 @@ impl Page {
         self.syncing.set(false);
     }
 
-    fn render_quiet_head(&self) {
-        // A search looks inside too, so its matches are never behind a closed lid.
-        let open = self.quiet_open.get() || !self.search.text().trim().is_empty() || self.app_filter.borrow().is_some();
-        self.quiet_reveal.set_reveal_child(open);
-        icon::set_symbol(&self.quiet_chevron, if open { "expand_less" } else { "expand_more" });
-        set_accessible_label(&self.quiet_head, if open { "Hide silent and ongoing" } else { "Show silent and ongoing" }, false);
+    /// "Muted Apps" in the page's menu: the way back for an app that has no alert just now.
+    fn render_muted(&self, items: &[NotificationItem]) {
+        let shown = apps_of(items);
+        let muted = self.store.muted();
+        let names: Vec<(String, String)> = muted
+            .into_iter()
+            .map(|pkg| {
+                let name = shown.iter().find(|(p, _)| *p == pkg).map(|(_, n)| n.clone());
+                let name = name.or_else(|| crate::ui::apps::catalog::shared(&self.ctx).app(&pkg).map(|a| a.label));
+                let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| pkg.clone());
+                (pkg, name)
+            })
+            .collect();
+        if *self.muted_names.borrow() == names {
+            return;
+        }
+        if self.view_menu.n_items() > 1 {
+            self.view_menu.remove(1);
+        }
+        if !names.is_empty() {
+            self.view_menu.append_submenu(Some("Muted Apps"), &muted_menu(&names));
+        }
+        self.muted_names.replace(names);
     }
 
-    fn render_notices(self: &Rc<Self>, link: Link) {
+    fn render_notices(self: &Rc<Self>, link: Link) -> Access {
         use std::hash::{Hash, Hasher};
         let access = if self.demo || link != Link::Live {
             Access::Fine
@@ -1245,9 +1293,10 @@ impl Page {
             let granted = self.ctx.state.with(|d| d.permissions.map(|p| p.notification_listener_granted));
             access_of(self.store.listener_bound(), granted)
         };
+        self.access.set_visible(access == Access::Missing);
         let stale = match link {
             Link::Live if access == Access::Fine => self.store.stale_banner(),
-            Link::Offline => Some("These alerts are from before the phone disconnected.".to_owned()),
+            Link::Offline if self.store.count() > 0 => self.store.stale_banner(),
             _ => None,
         };
         let error = self.store.last_error();
@@ -1255,30 +1304,30 @@ impl Page {
         (access as u8, &stale, &error).hash(&mut h);
         let sig = h.finish();
         if self.notice_sig.replace(sig) == sig {
-            return;
+            return access;
         }
         while let Some(c) = self.notices.first_child() {
             self.notices.remove(&c);
         }
-        match access {
-            Access::Missing => self.notices.append(&access_card()),
-            Access::NotRunning => self.notices.append(&notice(
-                "info",
+        if access == Access::NotRunning {
+            self.notices.append(&notice(
+                sym::INFO,
                 "Notification access is on, but Android has not started Conduit's listener. On the phone, turn the access off and on again.",
                 false,
                 None,
-            )),
-            Access::Fine => {}
+            ));
         }
         if let Some(s) = stale {
-            self.notices.append(&notice(sym::LINK_OFF, &s, false, None));
+            self.notices.append(&notice(sym::LINK_OFF, &s, true, None));
         }
         if let Some(e) = error {
-            let close = icon_btn(sym::CLOSE, "Dismiss this message", false);
+            let close = PillButton::new("", "Dismiss", Role::Surface).button;
             let store = Rc::clone(&self.store);
             close.connect_clicked(move |_| store.clear_error());
             self.notices.append(&notice("error", &e, true, Some(&close)));
         }
+        self.notices.set_visible(self.notices.first_child().is_some());
+        access
     }
 
     fn visible(&self, item: &NotificationItem, query: &str) -> bool {
@@ -1286,148 +1335,36 @@ impl Page {
         app_ok && matches_search(item, query)
     }
 
-    fn show_empty(self: &Rc<Self>, query: &str, nothing: bool) {
-        // With a notice on screen (access missing, an error) the notice is the message.
-        let filtered = !query.trim().is_empty() || self.app_filter.borrow().is_some();
-        let show = nothing && (filtered || self.notices.first_child().is_none());
+    fn show_empty(self: &Rc<Self>, show: bool, filtered: bool) {
         self.empty.set_visible(show);
         if !show {
             return;
         }
         let (symbol, title, text) = if filtered {
-            (sym::SEARCH, "No matches", "Nothing here matches this search or app.")
-        } else if self.tab.get() == Tab::Earlier {
-            (
-                "history",
-                "Nothing earlier",
-                "Notifications you dismiss or clear, or that leave the phone, are kept here until Conduit quits. Nothing is written to disk.",
-            )
+            (sym::SEARCH, "No Matches", "Nothing here matches this search or app.".to_owned())
         } else {
-            (
-                sym::CHECK,
-                "You're all caught up",
-                "New phone notifications appear here and, unless paused, as banners on this computer.",
-            )
+            (sym::ALERTS_OFF, "No Active Notifications", self.store.status_line())
         };
-        let sig = (title.to_owned(), text.to_owned());
+        let sig = (title.to_owned(), text.clone());
         if self.empty_sig.replace(sig.clone()) == sig {
             return;
         }
         while let Some(c) = self.empty.first_child() {
             self.empty.remove(&c);
         }
-        let weak = Rc::downgrade(self);
-        let action = if filtered {
-            let b = pill("Show everything", false);
+        let view = pixel::empty(symbol, title, &text);
+        if filtered {
+            let b = PillButton::new("", "Show everything", Role::Tonal).button;
+            b.set_halign(gtk::Align::Center);
+            let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
                 if let Some(p) = weak.upgrade() {
-                    p.search.set_text("");
-                    p.filter.set_selected(0);
+                    p.show_everything();
                 }
             });
-            Some(b)
-        } else if self.tab.get() == Tab::Live {
-            let b = pill("Send a test alert", false);
-            b.connect_clicked(move |_| {
-                if let Some(p) = weak.upgrade() {
-                    p.store.show_test_alert();
-                }
-            });
-            Some(b)
-        } else {
-            None
-        };
-        self.empty.append(&empty_state(symbol, title, text, action.as_ref()));
-    }
-
-    /// The section of one app, updated in place.
-    fn section(
-        self: &Rc<Self>,
-        package: &str,
-        items: &[NotificationItem],
-        muted: bool,
-        look: RowLook,
-        now: i64,
-        used: &mut HashSet<String>,
-    ) -> gtk::Widget {
-        let rows: Vec<gtk::Widget> = items.iter().map(|i| self.row(i, None, look, now, used).upcast()).collect();
-        let name = items.first().map(|i| notifications::app_name(i).to_owned()).unwrap_or_default();
-        let mut groups = self.groups.borrow_mut();
-        let g = groups.entry(package.to_owned()).or_insert_with(|| self.new_group(package, &name));
-        let has_icon = self.store.app_icon(package).is_some();
-        if g.has_icon.replace(has_icon) != has_icon || g.avatar.first_child().is_none() {
-            while let Some(c) = g.avatar.first_child() {
-                g.avatar.remove(&c);
-            }
-            g.avatar.append(&app_avatar(Some(&self.store), package, &name, 28));
+            view.append(&b);
         }
-        g.count.set_text(&items.len().to_string());
-        g.muted.set_visible(muted);
-        let local = items.iter().all(|i| notifications::is_local_key(&i.key));
-        g.mute.set_visible(!local && conduit_scrcpy::names::is_valid_package(package));
-        if g.is_muted.replace(muted) != muted {
-            if let Some(i) = g.mute.child() {
-                icon::set_symbol(&i, if muted { sym::ALERTS_OFF } else { sym::ALERTS });
-            }
-            set_accessible_label(&g.mute, mute_label(muted), true);
-        }
-        g.clear.set_visible(look.live && items.iter().filter(|i| !i.is_ongoing).count() > 1);
-        g.clear.set_sensitive(true);
-        sync_children(&g.rows, &rows);
-        g.root.clone().upcast()
-    }
-
-    fn new_group(self: &Rc<Self>, package: &str, name: &str) -> Group {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.add_css_class("nf-card");
-        let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        head.add_css_class("nf-group-head");
-        let avatar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        avatar.set_valign(gtk::Align::Center);
-        avatar.set_size_request(28, 28);
-        head.append(&avatar);
-        let t = label(name, &["nf-app"]);
-        t.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        head.append(&t);
-        let count = label("", &["nf-count", "numeric"]);
-        count.set_xalign(0.5);
-        count.set_valign(gtk::Align::Center);
-        head.append(&count);
-        let muted = label("Banners muted", &["nf-muted-tag"]);
-        muted.set_valign(gtk::Align::Center);
-        head.append(&muted);
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        head.append(&spacer);
-        let clear = gtk::Button::with_label("Clear");
-        clear.add_css_class("flat");
-        clear.add_css_class("nf-small");
-        clear.set_valign(gtk::Align::Center);
-        set_accessible_label(&clear, &format!("Dismiss every {name} notification on the phone"), true);
-        let store = Rc::clone(&self.store);
-        let pkg = package.to_owned();
-        clear.connect_clicked(move |b| {
-            b.set_sensitive(false);
-            store.dismiss_app(&pkg);
-        });
-        let mute = icon_btn(sym::ALERTS, mute_label(false), false);
-        mute.add_css_class("nf-icon-btn");
-        let is_muted = Rc::new(Cell::new(false));
-        let (store, pkg, state) = (Rc::clone(&self.store), package.to_owned(), Rc::clone(&is_muted));
-        let (ctx, app) = (self.ctx.clone(), name.to_owned());
-        mute.connect_clicked(move |_| {
-            let mute = !state.get();
-            store.set_muted(&pkg, mute);
-            ctx.toast(&format!("{app}: banners {}", if mute { "muted" } else { "on" }));
-        });
-        head.append(&mute);
-        head.append(&clear);
-        root.append(&head);
-        let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.append(&rows);
-        root.set_accessible_role(gtk::AccessibleRole::Group);
-        root.update_property(&[gtk::accessible::Property::Label(name)]);
-        Group { root, avatar, has_icon: Cell::new(false), count, muted, mute, is_muted, clear, rows }
+        self.empty.append(&view);
     }
 
     fn row_sig(&self, item: &NotificationItem, look: RowLook) -> u64 {
@@ -1438,7 +1375,8 @@ impl Page {
             (a.index, &a.title, a.has_reply).hash(&mut h);
         }
         self.sending.borrow().contains(&item.key).hash(&mut h);
-        (look.show_app && self.store.app_icon(&item.package).is_some()).hash(&mut h);
+        is_private().hash(&mut h);
+        self.store.app_icon(&item.package).is_some().hash(&mut h);
         h.finish()
     }
 
@@ -1453,57 +1391,189 @@ impl Page {
     ) -> gtk::Box {
         let id = if removed_ms.is_some() { format!("old:{}", item.key) } else { item.key.clone() };
         used.insert(id.clone());
+        let when = match removed_ms {
+            None => home::clock(item.post_time_ms),
+            gone => age_line(gone, item.post_time_ms, now),
+        };
         let sig = self.row_sig(item, look);
         let typing = self.typing.borrow().as_deref() == Some(item.key.as_str());
-        if let Some(r) = self.rows.borrow_mut().get_mut(&id) {
-            if r.sig == sig || typing {
-                r.post_ms = item.post_time_ms;
-                r.removed_ms = removed_ms;
-                r.age.set_text(&age_line(r.removed_ms, r.post_ms, now));
-                return r.root.clone();
-            }
+        if let Some(r) = self.rows.borrow().get(&id).filter(|r| r.place == look.place && (r.sig == sig || typing)) {
+            r.age.set_text(&when);
+            return r.root.clone();
         }
-        let (root, age) = self.alert_row(item, look);
-        age.set_text(&age_line(removed_ms, item.post_time_ms, now));
-        self.rows.borrow_mut().insert(id, Row { root: root.clone(), age, removed_ms, post_ms: item.post_time_ms, sig });
+        let row = self.alert_row(item, look, sig);
+        row.age.set_text(&when);
+        let root = row.root.clone();
+        self.rows.borrow_mut().insert(id, row);
         root
     }
 
-    fn alert_row(self: &Rc<Self>, item: &NotificationItem, look: RowLook) -> (gtk::Box, gtk::Label) {
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        row.add_css_class("nf-row");
+    fn alert_row(self: &Rc<Self>, item: &NotificationItem, look: RowLook, sig: u64) -> Row {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+        root.add_css_class("px-row");
+        root.add_css_class("nf-row");
         let app = notifications::app_name(item);
-        let code = otp_for(item);
-        let untitled = item.redacted || item.title.trim().is_empty();
-        let title_text = match (&code, untitled) {
-            (_, true) => app.to_owned(),
-            (Some(c), _) => notifications::mask_code_in(&item.title, c),
-            (None, _) => item.title.clone(),
-        };
+        let code = otp_for(item).filter(|_| !item.redacted);
+        let drawn = |s: &str| notifications::drawn_text(s, code.as_deref(), is_private());
+
+        // The app's icon when known, else what kind of alert it is.
+        if !item.redacted && self.store.app_icon(&item.package).is_some() {
+            let a = app_avatar(Some(&self.store), &item.package, app, 42);
+            a.set_valign(gtk::Align::Start);
+            root.append(&a);
+        } else {
+            let tile = gtk::CenterBox::new();
+            tile.add_css_class("nf-tile");
+            pixel::toggle_class(&tile, "px-ink-accent", code.is_some());
+            tile.set_valign(gtk::Align::Start);
+            tile.set_center_widget(Some(&icon::icon(tile_symbol(item.redacted, code.is_some()), 20, true)));
+            root.append(&tile);
+        }
+
+        let col = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        col.set_hexpand(true);
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        if look.show_app {
-            top.append(&app_avatar(Some(&self.store), &item.package, app, 22));
+        let name = label(app, &["cg-section-title", "cg-ink"]);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        top.append(&name);
+        for (on, tag) in [(item.is_ongoing, "Ongoing"), (look.muted, "Banners off")] {
+            if on {
+                let t = label(tag, &["nf-tag"]);
+                t.set_valign(gtk::Align::Center);
+                top.append(&t);
+            }
         }
-        let title = label(&title_text, &["nf-row-title"]);
-        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        top.append(&title);
-        if look.show_app && title_text != app {
-            let a = label(app, &["nf-age"]);
-            a.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            top.append(&a);
-        }
-        let age = label("", &["nf-age", "dim-label", "numeric"]);
-        age.set_valign(gtk::Align::Center);
+        top.append(&label("·", &["cg-ink-muted"]));
+        let age = label("", &["cg-caption", "cg-numeric", "cg-ink-muted"]);
         age.set_hexpand(true);
-        age.set_halign(gtk::Align::End);
         top.append(&age);
-        if look.live && !item.is_ongoing {
-            let x = icon_btn(sym::CLOSE, "Dismiss on the phone", false);
-            x.add_css_class("nf-icon-btn");
-            x.add_css_class("nf-dismiss");
-            let store = Rc::clone(&self.store);
-            let key = item.key.clone();
-            x.connect_clicked(move |b| {
+        if let Some(m) = self.app_menu(item, look, app) {
+            top.append(&m);
+        }
+        col.append(&top);
+
+        let title = drawn(&item.title);
+        if item.redacted {
+            col.append(&label("Hidden for privacy", &["cg-row-title", "cg-ink-muted"]));
+            col.append(&wrapped("Content from this app is not shown on this computer.", &["cg-body", "cg-ink-faint"]));
+        } else {
+            if !title.trim().is_empty() {
+                col.append(&wrapped(&title, &["cg-row-title", "cg-ink"]));
+            }
+            if !item.text.trim().is_empty() {
+                col.append(&wrapped(&drawn(&item.text), &["cg-body", "cg-ink-muted"]));
+            }
+        }
+        let pills = self.add_actions(&col, item, code, look);
+        root.append(&col);
+        root.set_accessible_role(gtk::AccessibleRole::Group);
+        set_accessible_label(&root, &format!("{app}, {title}"), false);
+        Row { root, age, place: look.place, sig, _pills: pills }
+    }
+
+    /// What can be done about the alert's app: banners on this computer, clear them all.
+    fn app_menu(&self, item: &NotificationItem, look: RowLook, app: &str) -> Option<gtk::MenuButton> {
+        let real = self.demo || !notifications::is_local_key(&item.key);
+        if !real || !conduit_scrcpy::names::is_valid_package(&item.package) {
+            return None;
+        }
+        let menu = gio::Menu::new();
+        let add = |text: String, action: &str| {
+            let i = gio::MenuItem::new(Some(&text), None);
+            i.set_action_and_target_value(Some(action), Some(&item.package.to_variant()));
+            menu.append_item(&i);
+        };
+        add(if look.muted { format!("Show banners from {app} again") } else { format!("No banners from {app}") }, "alerts.mute-app");
+        if look.several && look.live && look.place != Place::Earlier {
+            add(format!("Clear everything from {app}"), "alerts.clear-app");
+        }
+        let b = menu_button(&format!("More about {app}"), menu);
+        b.add_css_class("nf-row-more");
+        Some(b)
+    }
+
+    /// The reply line and the buttons: what the alert offers, then Open on Phone and Dismiss at the
+    /// end (all in one wrapping line in a narrow window).
+    fn add_actions(
+        self: &Rc<Self>,
+        col: &gtk::Box,
+        item: &NotificationItem,
+        code: Option<String>,
+        look: RowLook,
+    ) -> Vec<Rc<PillButton>> {
+        let mut pills = Vec::new();
+        let flow = gtk::FlowBox::new();
+        flow.add_css_class("px-tiles");
+        flow.set_selection_mode(gtk::SelectionMode::None);
+        flow.set_max_children_per_line(8);
+        flow.set_column_spacing(8);
+        flow.set_row_spacing(8);
+        flow.set_halign(gtk::Align::Start);
+        let add = |w: &gtk::Button| {
+            flow.append(w);
+            if let Some(c) = w.parent() {
+                c.set_focusable(false);
+            }
+        };
+        if let Some(c) = code {
+            let words = format!("Copy {}", notifications::drawn_code(&c, is_private()));
+            let copy = Rc::new(PillButton::new(sym::COPY, &words, Role::Primary));
+            set_accessible_label(&copy.button, "Copy the one-time code (never synced to the phone)", true);
+            add(&copy.button);
+            let (store, weak) = (Rc::clone(&self.store), Rc::downgrade(&copy));
+            copy.button.connect_clicked(move |_| {
+                store.copy_code(&c);
+                let Some(p) = weak.upgrade() else { return };
+                p.set(sym::CHECK, "Copied", Role::Primary);
+                let (weak, words) = (weak.clone(), words.clone());
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1_600), move || {
+                    if let Some(p) = weak.upgrade() {
+                        p.set(sym::COPY, &words, Role::Primary);
+                    }
+                });
+            });
+            pills.push(copy);
+        }
+        let mut ends = Vec::new();
+        if look.place != Place::Earlier {
+            if !item.redacted {
+                if item.actions.iter().any(|a| a.has_reply) {
+                    let b = self.add_reply(col, item, look.live);
+                    add(&b.button);
+                    pills.push(b);
+                }
+                for a in item.actions.iter().filter(|a| !a.has_reply && !a.title.trim().is_empty()) {
+                    let b = PillButton::new("", &a.title, Role::Surface).button;
+                    b.set_sensitive(look.live);
+                    let (store, ctx) = (Rc::clone(&self.store), self.ctx.clone());
+                    let (key, index, title) = (item.key.clone(), a.index, a.title.clone());
+                    b.connect_clicked(move |_| {
+                        store.invoke(&key, index);
+                        if !notifications::is_local_key(&key) {
+                            ctx.toast(&format!("“{title}” sent to the phone"));
+                        }
+                    });
+                    add(&b);
+                }
+            }
+            if self.demo || !notifications::is_local_key(&item.key) {
+                let open = PillButton::new("open_in_new", if look.narrow { "Open" } else { "Open on Phone" }, Role::Surface).button;
+                set_accessible_label(&open, "Open the app on the phone", true);
+                open.set_sensitive(look.live);
+                let (f, ctx, demo, pkg) = (Rc::clone(&self.f), self.ctx.clone(), self.demo, item.package.clone());
+                open.connect_clicked(move |_| {
+                    if demo {
+                        return ctx.toast("Sample alert: nothing to open");
+                    }
+                    f.app_windows.open_on_phone(&pkg);
+                });
+                ends.push(open);
+            }
+            let dismiss = PillButton::new(sym::CLOSE, "Dismiss", Role::Surface).button;
+            dismiss.set_tooltip_text(Some("Dismiss on the phone"));
+            dismiss.set_sensitive(look.live && !item.is_ongoing);
+            let (store, key) = (Rc::clone(&self.store), item.key.clone());
+            dismiss.connect_clicked(move |b| {
                 b.set_sensitive(false);
                 store.dismiss(&key);
                 // Refused by the phone: the button must work again.
@@ -1514,140 +1584,86 @@ impl Page {
                     }
                 });
             });
-            top.append(&x);
+            ends.push(dismiss);
         }
-        row.append(&top);
-
-        let body = if item.redacted {
-            "Content hidden: this app is treated as sensitive (Hide sensitive).".to_owned()
-        } else {
-            match &code {
-                Some(c) => notifications::mask_code_in(&item.text, c),
-                None => item.text.clone(),
-            }
-        };
-        if !body.trim().is_empty() {
-            let b = wrapped(&body, &["nf-row-body"]);
-            b.set_lines(4);
-            b.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            row.append(&b);
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        bar.set_margin_top(2);
+        if look.narrow {
+            ends.iter().for_each(&add);
         }
-
-        // Code, actions and reply. The line wraps: Android action names can be long.
-        let bar = gtk::FlowBox::new();
-        bar.add_css_class("nf-actions");
-        bar.set_selection_mode(gtk::SelectionMode::None);
-        bar.set_max_children_per_line(6);
-        bar.set_column_spacing(6);
-        bar.set_row_spacing(6);
-        bar.set_halign(gtk::Align::Start);
-        let add = |w: &gtk::Widget| {
-            bar.append(w);
-            if let Some(c) = w.parent() {
-                c.set_focusable(false);
-            }
-        };
-        if let Some(c) = &code {
-            let chip = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            chip.add_css_class("nf-code");
-            chip.set_valign(gtk::Align::Center);
-            chip.append(&icon::icon(sym::SHIELD, 16, true));
-            chip.append(&label(&notifications::mask_code(c), &["nf-code-text", "numeric"]));
-            add(chip.upcast_ref());
-            let copy = pill("Copy code", true);
-            let store = Rc::clone(&self.store);
-            let code = c.clone();
-            copy.connect_clicked(move |b| {
-                store.copy_code(&code);
-                b.set_label("Copied");
-                let b = b.downgrade();
-                glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
-                    if let Some(b) = b.upgrade() {
-                        b.set_label("Copy code");
-                    }
-                });
-            });
-            set_accessible_label(&copy, "Copy the one-time code (never synced to the phone)", true);
-            add(copy.upcast_ref());
+        if flow.first_child().is_some() {
+            bar.append(&flow);
         }
-        let mut reply: Option<gtk::Revealer> = None;
-        if look.live && !item.redacted {
-            for a in item.actions.iter().filter(|a| !a.has_reply && !a.title.trim().is_empty()).take(3) {
-                let b = pill(&a.title, false);
-                let store = Rc::clone(&self.store);
-                let key = item.key.clone();
-                let index = a.index;
-                let ctx = self.ctx.clone();
-                let title = a.title.clone();
-                b.connect_clicked(move |_| {
-                    store.invoke(&key, index);
-                    if !notifications::is_local_key(&key) {
-                        ctx.toast(&format!("“{title}” sent to the phone"));
-                    }
-                });
-                add(b.upcast_ref());
-            }
-            if item.actions.iter().any(|a| a.has_reply) {
-                let open = self.reply_open.borrow().contains(&item.key);
-                let rb = gtk::ToggleButton::with_label("Reply");
-                rb.add_css_class("pill");
-                rb.add_css_class("nf-pill");
-                rb.set_active(open);
-                add(rb.upcast_ref());
-                let (rev, entry) = self.reply_box(item);
-                rev.set_reveal_child(open);
-                let weak = Rc::downgrade(self);
-                let key = item.key.clone();
-                let rev2 = rev.clone();
-                rb.connect_toggled(move |b| {
-                    let Some(p) = weak.upgrade() else { return };
-                    let on = b.is_active();
-                    rev2.set_reveal_child(on);
-                    if on {
-                        p.reply_open.borrow_mut().insert(key.clone());
-                        entry.grab_focus();
-                    } else {
-                        p.reply_open.borrow_mut().remove(&key);
-                    }
-                });
-                reply = Some(rev);
+        if !look.narrow {
+            let gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            gap.set_hexpand(true);
+            bar.append(&gap);
+            for b in &ends {
+                b.set_valign(gtk::Align::Start);
+                bar.append(b);
             }
         }
-        if bar.first_child().is_some() {
-            row.append(&bar);
+        if flow.first_child().is_some() || !ends.is_empty() {
+            col.append(&bar);
         }
-        if let Some(rev) = reply {
-            row.append(&rev);
-        }
-        row.set_accessible_role(gtk::AccessibleRole::Group);
-        set_accessible_label(&row, &format!("{app}, {title_text}"), false);
-        (row, age)
+        pills
     }
 
-    fn reply_box(self: &Rc<Self>, item: &NotificationItem) -> (gtk::Revealer, gtk::Entry) {
+    /// The reply line, opened by the button it returns.
+    fn add_reply(self: &Rc<Self>, col: &gtk::Box, item: &NotificationItem, live: bool) -> Rc<PillButton> {
+        fn show(b: &PillButton, open: bool) {
+            let (words, role) = if open { ("Cancel Reply", Role::Primary) } else { ("Reply", Role::Surface) };
+            b.set("reply", words, role);
+        }
+        let open = self.reply_open.borrow().contains(&item.key);
+        let (rev, entry) = self.reply_line(item, live);
+        rev.set_reveal_child(open);
+        rev.set_visible(open);
+        // A closed line takes no space of the row's.
+        rev.connect_child_revealed_notify(|r| r.set_visible(r.reveals_child()));
+        col.append(&rev);
+        let b = Rc::new(PillButton::new("reply", "Reply", Role::Surface));
+        show(&b, open);
+        b.button.set_sensitive(live);
+        let (weak, page, key) = (Rc::downgrade(&b), Rc::downgrade(self), item.key.clone());
+        b.button.connect_clicked(move |_| {
+            let (Some(b), Some(p)) = (weak.upgrade(), page.upgrade()) else { return };
+            let open = p.reply_open.borrow_mut().insert(key.clone());
+            if !open {
+                p.reply_open.borrow_mut().remove(&key);
+            }
+            show(&b, open);
+            if open {
+                rev.set_visible(true);
+            }
+            rev.set_reveal_child(open);
+            if open {
+                entry.grab_focus();
+            }
+        });
+        b
+    }
+
+    fn reply_line(self: &Rc<Self>, item: &NotificationItem, live: bool) -> (gtk::Revealer, gtk::Entry) {
         let rev = gtk::Revealer::new();
         rev.set_transition_type(gtk::RevealerTransitionType::SlideDown);
         rev.set_transition_duration(160);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        line.set_margin_top(4);
+        line.add_css_class("nf-reply");
         let entry = gtk::Entry::new();
         entry.set_hexpand(true);
-        entry.add_css_class("nf-reply");
-        entry.set_placeholder_text(Some(&format!("Reply to {}", notifications::app_name(item))));
+        entry.set_width_chars(8);
+        entry.set_placeholder_text(Some("Reply…"));
+        set_accessible_label(&entry, &format!("Reply to {}", notifications::app_name(item)), false);
         entry.set_max_length(4096);
         if let Some(d) = self.drafts.borrow().get(&item.key) {
             entry.set_text(d);
         }
         let sending = self.sending.borrow().contains(&item.key);
         entry.set_sensitive(!sending);
-        let send = gtk::Button::new();
-        send.set_child(Some(&icon::icon(sym::SEND, 18, true)));
-        send.add_css_class("cg-ibtn");
-        send.add_css_class("cg-accent-fill");
-        send.add_css_class("nf-icon-btn");
-        send.set_valign(gtk::Align::Center);
-        set_accessible_label(&send, "Send reply", true);
-        send.set_sensitive(!sending && !entry.text().trim().is_empty());
+        let send = pixel::round_button("arrow_upward", 16, "Send reply");
+        send.add_css_class("nf-send");
+        send.set_sensitive(live && !sending && !entry.text().trim().is_empty());
         line.append(&entry);
         if sending {
             let sp = gtk::Spinner::new();
@@ -1662,7 +1678,7 @@ impl Page {
             let send = send.clone();
             entry.connect_changed(move |e| {
                 let t = e.text().to_string();
-                send.set_sensitive(!t.trim().is_empty());
+                send.set_sensitive(live && !t.trim().is_empty());
                 if let Some(p) = weak.upgrade() {
                     if t.is_empty() {
                         p.drafts.borrow_mut().remove(&key);
@@ -1694,9 +1710,9 @@ impl Page {
         let submit: Rc<dyn Fn()> = {
             let weak = Rc::downgrade(self);
             let key = item.key.clone();
-            let entry = entry.clone();
+            let entry = entry.downgrade();
             Rc::new(move || {
-                let Some(p) = weak.upgrade() else { return };
+                let (Some(p), Some(entry)) = (weak.upgrade(), entry.upgrade()) else { return };
                 let text = entry.text().to_string();
                 if text.trim().is_empty() || p.sending.borrow().contains(&key) {
                     return;
@@ -1801,35 +1817,6 @@ pub(crate) fn toggle_dnd(ctx: &Ctx, done: impl FnOnce(Option<bool>) + 'static) -
     true
 }
 
-fn empty_state(symbol: &str, title: &str, body: &str, action: Option<&gtk::Button>) -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    b.add_css_class("nf-empty");
-    let orb = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    orb.add_css_class("nf-empty-orb");
-    orb.set_halign(gtk::Align::Center);
-    orb.set_size_request(64, 64);
-    let ic = icon::icon(symbol, 28, false);
-    ic.set_hexpand(true);
-    orb.append(&ic);
-    b.append(&orb);
-    let t = gtk::Label::new(Some(title));
-    t.add_css_class("nf-empty-title");
-    t.set_accessible_role(gtk::AccessibleRole::Heading);
-    b.append(&t);
-    let p = gtk::Label::new(Some(body));
-    p.add_css_class("dim-label");
-    p.set_wrap(true);
-    p.set_justify(gtk::Justification::Center);
-    p.set_max_width_chars(56);
-    b.append(&p);
-    if let Some(a) = action {
-        a.set_halign(gtk::Align::Center);
-        a.set_margin_top(6);
-        b.append(a);
-    }
-    b
-}
-
 /// An app name for the filter button, which must not push the search field away.
 fn short_name(name: &str) -> String {
     if name.chars().count() <= 22 {
@@ -1839,21 +1826,15 @@ fn short_name(name: &str) -> String {
     format!("{}…", head.trim_end())
 }
 
-/// A line about the page itself (missing access, an error), with an optional button.
+/// A line about the page itself (a stale list, an error), with an optional button.
 pub(crate) fn notice(symbol: &str, line: &str, error: bool, trailing: Option<&gtk::Button>) -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    b.add_css_class("nf-notice");
-    if error {
-        b.add_css_class("nf-error");
+    let b = pixel::banner(symbol, line);
+    b.add_css_class("px-note");
+    if let Some(ic) = b.first_child() {
+        ic.add_css_class(if error { "px-warn" } else { "px-ink-accent" });
     }
-    let ic = icon::icon(symbol, 18, false);
-    ic.set_valign(gtk::Align::Center);
-    b.append(&ic);
-    let l = wrapped(line, &[]);
-    l.set_hexpand(true);
-    b.append(&l);
     if let Some(t) = trailing {
-        t.add_css_class("nf-icon-btn");
+        t.set_valign(gtk::Align::Center);
         b.append(t);
     }
     b
@@ -1874,39 +1855,38 @@ pub(crate) const ACCESS_STEPS: [(&str, &str); 4] = [
 ];
 
 /// Notification access is off: the exact steps, including Android 15/16 Restricted Settings.
-fn access_card() -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    b.add_css_class("nf-card");
+fn access_card() -> gtk::Widget {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    b.add_css_class("px-card");
     b.add_css_class("nf-access");
     b.set_accessible_role(gtk::AccessibleRole::Group);
-    let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    head.append(&icon::icon(sym::ALERTS_OFF, 22, true));
-    let t = wrapped("Notification access is off on the phone", &["nf-app"]);
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    head.append(&pixel::circle(sym::ALERTS_OFF, 40, 20, true).0);
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    words.set_hexpand(true);
+    words.set_valign(gtk::Align::Center);
+    let t = wrapped("Notification access is off on the phone", &["cg-section-title", "cg-ink"]);
     t.set_accessible_role(gtk::AccessibleRole::Heading);
-    t.set_hexpand(true);
-    head.append(&t);
-    b.append(&head);
-    b.append(&wrapped(
-        "Conduit's listener on the phone needs it before any notification can reach this computer.",
-        &["dim-label"],
+    words.append(&t);
+    words.append(&wrapped(
+        "Conduit's listener on the phone needs it before any notification can reach this computer. Android only allows it on the phone itself:",
+        &["cg-body", "cg-ink-muted"],
     ));
+    head.append(&words);
+    b.append(&head);
     for (n, line) in ACCESS_STEPS {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let num = gtk::Label::new(Some(n));
         num.add_css_class("nf-step");
         num.set_valign(gtk::Align::Start);
-        num.set_size_request(24, 24);
+        num.set_halign(gtk::Align::Center);
         row.append(&num);
-        let l = wrapped(line, &[]);
+        let l = wrapped(line, &["cg-body", "cg-ink"]);
         l.set_hexpand(true);
         row.append(&l);
         b.append(&row);
     }
-    b.append(&wrapped(
-        "Conduit can't flip this switch for you; Android only allows it on the phone.",
-        &["dim-label", "nf-small-text"],
-    ));
-    b
+    pixel::card(&b, pixel::CARD_RADIUS).upcast()
 }
 
 /// Local paths of a `GListModel` of `GFile`s (non-native files are skipped).
@@ -1953,108 +1933,35 @@ pub(crate) fn confirm(ctx: &Ctx, heading: &str, body: &str, verb: &str, yes: imp
     });
 }
 
-/// Page-local styles. Colours are libadwaita's named colours, so they follow the theme.
+/// Page-local styles; the shared ones are the `px-*` classes.
 const CSS: &str = r#"
-.nf-card {
-  background-color: @cg_card;
-  background-image: linear-gradient(160deg, alpha(white, 0.05), transparent 40%);
-  color: @cg_ink;
-  border-radius: 24px;
-  box-shadow: inset 0 1px @cg_rim, inset 0 0 0 1px @cg_rim_soft, 0 14px 36px -16px @cg_shadow;
-  padding: 6px 4px;
-}
-.nf-group-head { padding: 10px 14px 6px 14px; min-height: 36px; }
-.nf-app { font-weight: 700; font-size: 14px; }
-.nf-count {
-  font-size: 12px; font-weight: 600; min-width: 20px; padding: 1px 7px;
-  border-radius: 999px; background-color: alpha(currentColor, 0.08);
-}
-.nf-muted-tag {
-  font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
-  background-color: alpha(@warning_color, 0.16); color: @warning_color;
-}
-.nf-row { padding: 10px 0 12px 0; margin: 0 14px; transition: background-color 150ms ease-out; }
-.nf-row:hover { background-color: alpha(currentColor, 0.03); }
-.nf-row-title { font-weight: 600; font-size: 14px; }
-.nf-row-body { font-size: 13.5px; opacity: 0.88; }
-.nf-age { font-size: 12px; }
-.nf-row + .nf-row { border-top: 1px solid alpha(@cg_ink, 0.07); }
-.nf-actions { margin-top: 2px; }
-.nf-actions > flowboxchild { padding: 0; }
-button.nf-pill {
-  min-height: 34px; padding: 0 16px; font-size: 13px; font-weight: 600; border-radius: 999px;
-  background-color: alpha(@cg_ink, 0.08); background-image: none; border: none;
-  box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink;
-}
-button.nf-pill:hover { background-color: alpha(@cg_ink, 0.13); }
-button.nf-pill.destructive-action { background-color: alpha(@cg_error, 0.14); color: @cg_error; }
-button.nf-pill.suggested-action { background-color: @cg_lens_accent; color: @cg_on_accent; }
-button.nf-icon-btn, button.cg-ibtn.nf-icon-btn { min-width: 30px; min-height: 30px; padding: 0; }
-button.nf-dismiss { opacity: 0.55; transition: opacity 150ms ease-out; }
-.nf-row:hover button.nf-dismiss, button.nf-dismiss:focus { opacity: 1; }
-button.nf-small { min-height: 28px; padding: 0 10px; font-size: 13px; }
-.nf-code {
-  padding: 4px 12px; border-radius: 999px;
-  background-color: alpha(@accent_bg_color, 0.12); color: @accent_color;
-}
-.nf-code-text { font-weight: 700; letter-spacing: 2px; }
-entry.nf-reply { min-height: 34px; border-radius: 999px; padding: 0 14px; }
-.nf-notice { padding: 10px 14px; border-radius: 12px; background-color: alpha(@accent_bg_color, 0.10); }
-.nf-notice.nf-error { background-color: alpha(@error_color, 0.12); color: @error_color; }
-.nf-access { padding: 16px 18px; }
-.nf-step {
-  min-width: 24px; min-height: 24px; border-radius: 999px; font-size: 12px; font-weight: 700;
-  background-color: alpha(@accent_bg_color, 0.16); color: @accent_color;
-}
-.nf-small-text { font-size: 12px; }
-.nf-empty { padding: 40px 24px; }
-.nf-empty-orb {
-  min-width: 64px; min-height: 64px; border-radius: 999px;
-  background-color: alpha(@accent_bg_color, 0.12); color: @accent_color;
-}
-.nf-empty-title { font-size: 18px; font-weight: 700; }
-button.nf-chip {
-  min-height: 36px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
-  background-color: alpha(@cg_ink, 0.07); background-image: none; border: none;
-  box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink;
-}
-button.nf-chip:hover { background-color: alpha(@cg_ink, 0.12); }
-button.nf-chip:checked { background-color: @cg_accent_soft; color: @cg_accent_soft_ink; box-shadow: inset 0 0 0 1px @cg_accent_line; }
-.nf-filter > button {
-  min-height: 44px; border-radius: 999px; padding: 0 16px;
-  background-color: @cg_card; background-image: none; border: none;
-  box-shadow: inset 0 1px @cg_rim, inset 0 0 0 1px @cg_rim_soft; color: @cg_ink;
-}
-entry.nf-search, .nf-search {
-  min-height: 44px; border-radius: 999px; padding: 0 16px;
-  background-color: @cg_card; border: none;
-  box-shadow: inset 0 1px @cg_rim, inset 0 0 0 1px @cg_rim_soft; color: @cg_ink;
-}
-.nf-tabs {
-  padding: 4px; border-radius: 999px;
-  background-color: alpha(@cg_ink, 0.055);
-  box-shadow: inset 0 1px 2px @cg_shade, 0 0 0 1px @cg_rim_soft;
-}
-.nf-tabs > button {
-  min-height: 34px; padding: 0 16px; font-weight: 600; border-radius: 999px;
-  background-color: transparent; background-image: none; border: none; box-shadow: none; color: @cg_ink_muted;
-}
-.nf-tabs > button:hover { color: @cg_ink; }
-.nf-tabs > button:checked {
-  background-color: @cg_card_inner; color: @cg_ink_strong;
-  box-shadow: inset 0 1px @cg_rim, 0 2px 8px -3px @cg_shadow;
-}
-button.nf-pill:checked { background-color: @cg_accent_soft; color: @cg_accent_soft_ink; }
+.nf-row { padding: 16px 18px; }
+.nf-row button.px-btn, button.nf-small { min-height: 32px; padding: 0 14px; }
+.nf-row button.px-link { font-size: 12px; }
+.nf-tile { min-width: 42px; min-height: 42px; border-radius: 14px; background-color: @cg_tile; color: @cg_ink_muted; }
+.nf-tile.px-ink-accent { color: @cg_accent_ink; }
+.nf-tag { padding: 3px 8px; border-radius: 999px; background-color: @cg_tile; color: @cg_ink_muted; font-size: 11px; font-weight: 500; }
+.px-count.nf-n { padding: 2px 8px; color: @cg_ink_muted; }
+.nf-reply { min-height: 40px; padding: 0 5px 0 14px; border-radius: 999px; background-color: @cg_tile; }
+.nf-reply:focus-within { box-shadow: inset 0 0 0 1px @cg_lens_accent; }
+.nf-reply > entry { min-height: 30px; padding: 0; border: none; outline: none; background: none; box-shadow: none; color: @cg_ink; font-size: 14px; }
+button.px-icon.nf-send { min-width: 30px; min-height: 30px; background-color: @cg_lens_accent; color: @cg_on_accent; }
+button.px-icon.nf-send:hover { background-color: @cg_accent_hover; }
+menubutton.nf-more > button { min-width: 36px; min-height: 36px; padding: 0; border: none; border-radius: 999px; background-image: none; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink; }
+menubutton.nf-more > button:hover, menubutton.nf-more > button:checked { background-color: @cg_raised; }
+menubutton.nf-row-more > button { min-width: 26px; min-height: 26px; background-color: transparent; box-shadow: none; color: @cg_ink_muted; }
+.nf-sum { min-height: 40px; padding: 0 16px; border-radius: 999px; background-color: @cg_solid_high; box-shadow: inset 0 0 0 1px @cg_rim_soft, 0 4px 14px -4px @cg_shadow; }
+button.px-btn.nf-clear { min-height: 44px; box-shadow: 0 4px 14px -4px @cg_shadow; }
+button.px-btn.px-tonal.nf-clear { background-color: @cg_solid_high; }
+.nf-access { padding: 20px; }
+.nf-step { min-width: 28px; min-height: 28px; margin: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 600; background-color: @cg_tile; color: @cg_accent_ink; }
+searchbar.nf-find > revealer > box { padding: 0; border: none; background: none; box-shadow: none; }
+.nf-filter > button { min-height: 40px; padding: 0 16px; border: none; border-radius: 999px; background-image: none; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink; font-size: 14px; }
+.nf-search { min-height: 40px; padding: 0 16px; border: none; border-radius: 999px; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink; font-size: 14px; }
 .nf-search:focus-within { box-shadow: inset 0 0 0 2px @cg_lens_accent; outline: none; }
-button.nf-pill:focus-visible, button.nf-small:focus-visible, button.nf-chip:focus-visible,
-button.nf-quiet-head:focus-visible, .nf-tabs > button:focus-visible, .nf-filter > button:focus-visible {
-  outline: 2px solid @cg_lens_accent; outline-offset: 1px;
+menubutton.nf-more > button:focus-visible, .nf-filter > button:focus-visible, .nf-row button.px-btn:focus-visible, button.nf-clear:focus-visible {
+  outline: 2px solid @cg_lens_accent; outline-offset: 2px;
 }
-.nf-drop {
-  margin: 10px; border-radius: 24px; border: 2px dashed @cg_lens_accent; background-color: alpha(@cg_solid, 0.72);
-  color: @cg_ink_strong; font-size: 18px; font-weight: 600;
-}
-button.nf-quiet-head { padding: 10px 14px; border-radius: 16px; }
 .nf-avatar { border-radius: 999px; font-weight: 700; font-size: 14px; color: white; }
 .nf-avatar.nf-avatar-small { font-size: 11px; }
 .nf-avatar-icon { border-radius: 8px; }
@@ -2081,6 +1988,8 @@ pub(crate) fn install_css() {
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3);
 }
 
+#[cfg(test)]
+mod hide_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2117,17 +2026,55 @@ mod tests {
     }
 
     #[test]
+    fn the_list_is_one_block_or_one_per_app() {
+        let items = vec![
+            item("1", "a.chat", "Chat", "x", ""),
+            item("2", "b.mail", "Mail", "y", ""),
+            item("3", "a.chat", "Chat", "z", ""),
+        ];
+        let keys = |b: Vec<(String, Vec<NotificationItem>)>| -> Vec<Vec<String>> {
+            b.into_iter().map(|(_, v)| v.into_iter().map(|i| i.key).collect()).collect()
+        };
+        assert_eq!(keys(blocks(items.clone(), false)), [["1", "2", "3"]], "newest first, as on the Mac");
+        assert_eq!(keys(blocks(items, true)), [vec!["1", "3"], vec!["2"]]);
+        assert!(blocks(Vec::new(), false).is_empty() && blocks(Vec::new(), true).is_empty());
+    }
+
+    #[test]
+    fn the_pill_counts_plainly() {
+        assert_eq!((count_line(0, false), count_line(1, false)), ("0 active notifications".into(), "1 active notification".into()));
+        assert_eq!((count_line(5, false), count_line(5, true)), ("5 active notifications".into(), "5 active".into()));
+    }
+
+    #[test]
+    fn a_hidden_alert_shows_a_lock_even_with_a_code() {
+        assert_eq!([tile_symbol(true, true), tile_symbol(false, true), tile_symbol(false, false)], [sym::LOCK, "security", "notifications_active"]);
+    }
+
+    #[test]
     fn search_matches_app_title_text_but_not_redacted_content() {
         let i = item("1", "com.example.chat", "Chat", "Ana", "Lunch at noon?");
         assert!(matches_search(&i, ""));
         assert!(matches_search(&i, "chat"));
         assert!(matches_search(&i, "ANA"));
         assert!(matches_search(&i, " noon "));
+        assert!(matches_search(&i, "noon aná chat"), "words from anywhere, in any order");
+        assert!(!matches_search(&i, "lunch dinner"));
         assert!(!matches_search(&i, "dinner"));
         let mut r = item("2", "com.bank", "Bank", "secret", "secret");
         r.redacted = true;
         assert!(!matches_search(&r, "secret"));
         assert!(matches_search(&r, "bank"));
+    }
+
+    #[test]
+    fn muted_apps_can_be_shown_again_one_by_one() {
+        let m = muted_menu(&[("com.example.chat".into(), "Chat".into()), ("com.example.mail".into(), "Mail".into())]);
+        assert_eq!(m.n_items(), 2);
+        let text = |i, name| m.item_attribute_value(i, name, None).and_then(|v| v.str().map(str::to_owned));
+        assert_eq!(text(1, "label").as_deref(), Some("Show Floating Alerts from Mail"));
+        assert_eq!(text(1, "action").as_deref(), Some("alerts.mute-app"));
+        assert_eq!(text(1, "target").as_deref(), Some("com.example.mail"));
     }
 
     #[test]
@@ -2177,6 +2124,7 @@ mod tests {
     #[test]
     fn a_listener_that_is_not_running_is_not_missing_access() {
         assert_eq!(access_of(Some(true), Some(true)), Access::Fine);
+        assert_eq!(access_of(Some(true), Some(false)), Access::Fine);
         assert_eq!(access_of(None, None), Access::Fine);
         assert_eq!(access_of(Some(false), Some(false)), Access::Missing);
         assert_eq!(access_of(Some(false), None), Access::Missing);

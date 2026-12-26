@@ -63,6 +63,9 @@ pub mod caps {
     pub const SCREEN_VIEW: u16 = 16;
     pub const MEDIA: u16 = 32;
     pub const LOCK: u16 = 64;
+    /// The computer is a Mac. It reads Ctrl as Command and Super as Control, so the usual shortcuts work;
+    /// the phone only has to label its keys accordingly.
+    pub const MAC_KEYS: u16 = 128;
 }
 
 /// Modifier bits for [`RemoteInput::Key`].

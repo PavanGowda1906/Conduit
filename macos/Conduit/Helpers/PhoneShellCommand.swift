@@ -18,6 +18,9 @@ public enum PhoneShellCommand {
         /// launcher crash-loops on such a display larger than 1080p, which breaks gesture
         /// navigation on the phone, so PC Mode turns this off for its session.
         case forceDesktopModeOnExternalDisplays = "force_desktop_mode_on_external_displays"
+        /// Developer options' "Force activities to be resizable": apps that refuse to be resized
+        /// open as windows too.
+        case forceResizableActivities = "force_resizable_activities"
     }
 
     /// Android `KeyEvent` codes sent with `input keyevent`.
@@ -42,10 +45,10 @@ public enum PhoneShellCommand {
 
     // MARK: Tasks
 
-    /// Root and task lines of `stack list` (its per-root configuration lines would push the
+    /// Root (`Stack` on Android 11) and task lines of `stack list` (its per-root configuration lines would push the
     /// output past 16 KiB), then the marker, then the root and child `Task{` lines of `dumpsys`.
     public static let taskSnapshot: [String] = [
-        "cmd activity stack list | grep -E '^RootTask |^ +taskId='; echo \(PhoneTaskSnapshot.marker);"
+        "cmd activity stack list | grep -E '^(RootTask|Stack) |^ +taskId='; echo \(PhoneTaskSnapshot.marker);"
             + " dumpsys activity activities | grep -E '^Display #|^ {2,4}[*] Task[{]'",
     ]
 
@@ -65,6 +68,13 @@ public enum PhoneShellCommand {
     public static func focusLauncher(component: String, display: Int) throws -> [String] {
         try ["cmd", "activity", "start-activity", "--display", displayArg(display), "-a", "android.intent.action.MAIN",
              "-c", "android.intent.category.LAUNCHER", "-n", componentArg(component)]
+    }
+
+    /// Opens an app as a window without the trampoline, with the intent the raises use, so Android finds
+    /// the same task again. The window is as large as the display until it is resized.
+    public static func launchWindow(component: String, display: Int) throws -> [String] {
+        try focusLauncher(component: component, display: display)
+            + ["--windowingMode", String(DisplayWindowingMode.freeform.rawValue)]
     }
 
     /// Opens `package` through Conduit's trampoline on `display`, as a freeform window at `bounds`
@@ -139,6 +149,54 @@ public enum PhoneShellCommand {
              "-n", desktopComponent]
     }
 
+    /// What the desktop answers to when it can draw a picture in given colours.
+    public static let desktopStyleAction = "com.conduit.companion.action.DESKTOP_STYLE"
+
+    /// Asks which activity of the phone app does that; nothing is started. One that can answers with
+    /// `desktopComponent`.
+    public static let findDesktopStyle = ["cmd", "package", "resolve-activity", "--brief", "-a", desktopStyleAction,
+                                          "-p", "com.conduit.companion"]
+
+    /// The desktop on `display` redraws itself in these colours, and no window moves; one that starts later
+    /// has them from the beginning. The phone remembers one look for one display id, so a look for a display
+    /// that does not exist brings its own picture back.
+    public static func styleDesktop(display: Int, _ wallpaper: PcModeWallpaper) throws -> [String] {
+        let id = try displayArg(display)
+        let colors = (wallpaper.colors ?? [0, 0, 0, 0, 0]).map { String(format: "%06x", $0) }.joined(separator: ",")
+        return ["cmd", "activity", "broadcast", "-a", desktopStyleAction, "-p", "com.conduit.companion",
+                "--ei", "display", wallpaper.colors == nil ? String(Int32.max) : id, "--es", "colors", colors]
+    }
+
+    public static let desktopIconsAction = "com.conduit.companion.action.DESKTOP_ICONS"
+
+    /// Most windows one request names (the companion reads no more).
+    static let maxIconWindows = 64
+
+    /// An app on the phone without icons does not answer; see `DesktopIconsAnswer`.
+    public static func desktopIcons(_ request: DesktopIconsRequest) throws -> [String] {
+        func name(_ package: String) throws -> String {
+            guard AndroidName.isValidPackage(package) else { throw Failure.invalidArgument("package") }
+            return package
+        }
+        let what: [String]
+        switch request {
+        case .show(let display): what = try ["show", "--ei", "display", displayArg(display)]
+        case .hide: what = ["hide"]
+        case .replace(let packages):
+            guard !packages.isEmpty else { throw Failure.invalidArgument("no packages") }
+            what = try ["replace", "--es", "packages", packages.map(name).joined(separator: ",")]
+        case .add(let package): what = try ["add", "--es", "packages", name(package)]
+        case .remove(let package): what = try ["remove", "--es", "packages", name(package)]
+        case .windows(let windows):
+            let all = try windows.prefix(maxIconWindows).map { w in
+                try "\(name(w.package)):\(w.bounds.left):\(w.bounds.top):\(w.bounds.right):\(w.bounds.bottom)"
+            }
+            // The shell would drop an empty word.
+            what = ["windows", "--es", "windows", all.isEmpty ? "none" : all.joined(separator: ",")]
+        }
+        return ["cmd", "activity", "broadcast", "-a", desktopIconsAction, "-p", "com.conduit.companion", "--es", "do"] + what
+    }
+
     /// Several `task resize` commands in one shell call. Bounds must be non-negative.
     public static func resize(_ entries: [(taskId: Int, bounds: PixelRect)]) throws -> [String] {
         guard (1...maxResizeBatch).contains(entries.count) else { throw Failure.invalidArgument("resize batch size") }
@@ -200,10 +258,124 @@ public enum PhoneShellCommand {
     /// Full `adb` arguments for the phone's own screen (display 0) as a PNG on stdout.
     public static let screencapMainDisplayExecOut: [String] = ["exec-out", "screencap", "-p"]
 
-    public static let displayPowerOff: [String] = ["cmd", "display", "power-off", "0"]
+    // Display power commands: a running sleep or wake deadlocks with them inside vivo's display code
+    // and the watchdog restarts Android's system process (V2437, 2026-12-23). Each one waits until
+    // the last sleep and wake are 5 s old (one took 1.9 s to finish), and refuses if that never
+    // happens. Only PC Mode and the shortcut without a mirror use them; a mirror's panel is lit by
+    // `lightScreen`. The app sends them, and every wake, through one lane (`PhoneScreenPower`).
+    public static let displayPowerOff = settledDisplayCommand("power-off")
     /// Android 16 replaced `power-on` with `power-reset`.
-    public static let displayPowerReset: [String] = ["cmd", "display", "power-reset", "0"]
-    public static let displayPowerOnLegacy: [String] = ["cmd", "display", "power-on", "0"]
+    public static let displayPowerReset = settledDisplayCommand("power-reset")
+    public static let displayPowerOnLegacy = settledDisplayCommand("power-on")
+    /// Longest a display power command may take, its wait included.
+    public static let displayPowerTimeout: TimeInterval = 12
+
+    private static func settledDisplayCommand(_ verb: StaticString) -> [String] {
+        ["n=0; while dumpsys power | grep -E 'mLast(Wake|Sleep)Time=[0-9]+ [(][1-4]?[0-9]{1,3} ms ago' >/dev/null; do "
+            + "n=$((n+1)); [ $n -ge 25 ] && { echo 'Error: the phone screen is still changing'; exit 0; }; "
+            + "sleep 0.2; done; cmd display \(verb) 0"]
+    }
+
+    /// Makes sure the phone's glass is lit after a mirror, without any display power command.
+    ///
+    /// Asleep: the wake key and nothing else (or nothing at all). Awake: once the panel has power,
+    /// a brightness step of 1, held for 0.4 s, then the user's level again. scrcpy's "on" leaves the
+    /// V2437 powered but black, and only a held change lights it (manual and automatic brightness).
+    /// The level is put back only if nobody changed it meanwhile.
+    public static func lightScreen(wakeIfAsleep: Bool) -> [String] {
+        ["if ! dumpsys power | grep 'mWakefulness=Awake' >/dev/null; then \(wakeIfAsleep ? "input keyevent 224" : ":"); exit 0; fi; "
+            + "n=0; while dumpsys SurfaceFlinger | grep 'powerMode=Off' >/dev/null; do "
+            + "n=$((n+1)); [ $n -ge 10 ] && { echo 'Error: the phone panel is still off'; exit 0; }; sleep 0.2; done; "
+            + "L=$(settings get system screen_brightness); "
+            + "case $L in ''|*[!0-9]*) echo 'Error: unknown brightness'; exit 0;; esac; "
+            + "if [ $L -ge 128 ]; then N=$((L-1)); else N=$((L+1)); fi; "
+            + "settings put system screen_brightness $N; sleep 0.4; "
+            + "[ \"$(settings get system screen_brightness)\" = $N ] && settings put system screen_brightness $L; exit 0"]
+    }
+    /// Longest `lightScreen` may take, its wait for the panel included.
+    public static let lightScreenTimeout: TimeInterval = 8
+
+    /// KEYCODE_WAKEUP: wakes a sleeping phone (to its lock screen); nothing happens on one that is awake.
+    public static let wakeUp: [String] = ["input", "keyevent", "224"]
+
+    // MARK: Double-tap (vivo)
+
+    /// 1: a double-tap on the home screen puts the phone to sleep. The launcher obeys a shell write
+    /// at once. Other brands do not have it (`null`).
+    private static let doubleTapSetting = "vivo_dblclick_to_off_screen"
+    /// Holds the process id of the watcher that owns the setting; gone after a restart.
+    public static let doubleTapOwnerProperty = "debug.conduit.tap"
+
+    /// The phone's serial number, then the setting.
+    public static let readDoubleTap: [String] = ["getprop ro.serialno; settings get system \(doubleTapSetting)"]
+
+    /// Switches the setting off, prints `HELD`, then prints `TAP2` for a double-tap on the home
+    /// screen and `WAKE` for one on the dark glass, until its input closes. Then it switches the
+    /// setting back on, unless a newer watcher owns it. That also happens when the link or the Mac
+    /// is gone: adbd closes the input and sends SIGHUP, which is ignored so the last step still
+    /// runs. `HELD` is written by a child, because writing to a lost link kills the writer; and only
+    /// SIGKILL ends a `getevent` that is still being started (mksh loses a SIGTERM then).
+    ///
+    /// The touches never leave the phone: `getevent` is read there and only those two words are sent.
+    /// Whether home is in front is asked there too, when the first tap lands and again after the
+    /// second: two quick taps can close an app or open one. The Mac would ask too late to tell.
+    public static func holdDoubleTap(serialNo: String) throws -> [String] {
+        let reader = "{ getevent -lt $D & G=$!; (read x <&3; kill -9 $G) >/dev/null 2>&1 & R=$!; wait $G; kill -9 $R; } 2>/dev/null"
+        let judge = "while read w; do case $w in DOWN) H=; at_home </dev/null && H=1;; "
+            + "TAP2) [ \"$H\" ] && still_home </dev/null && echo TAP2; H=;; WAKE) echo WAKE;; esac; done"
+        return [try onlyOn(serialNo) + homeChecks + "trap '' HUP; exec 3<&0; K=\(doubleTapSetting); O=\(doubleTapOwnerProperty); "
+            + "setprop $O $$; settings put system $K 0; "
+            + "[ \"$(settings get system $K)\" = 0 ] || { echo 'Error: the setting did not change'; exit 0; }; (echo HELD); "
+            + "D=$(getevent -pl 2>/dev/null | awk '/^add device/{d=$4} /name:/&&/\"vivo_ts\"/{print d}'); "
+            + "if [ -n \"$D\" ]; then \(reader) | awk '\(tapFilter)' | \(judge); else read x <&3; fi; "
+            + "if [ \"$(getprop $O)\" = $$ ]; then settings put system $K 1; setprop $O ''; fi; exit 0"]
+    }
+
+    /// `getevent -lt` lines in; out: `DOWN` when a finger lands that may begin a double-tap, `TAP2`
+    /// when its second tap lifts, `WAKE`. Timed by the kernel's stamps, because lines can arrive
+    /// late. An axis is only sent when it changed. x0, y0: where the finger came down; px, py: the
+    /// same for the first tap. A contact that moves, lasts, or reports beside another finger is not a
+    /// tap. Limits: 0.3 s per tap, 0.35 s between two, positions at a tenth of a pixel. Only a touch
+    /// after a 0.35 s rest can be the first: `DOWN` costs a `dumpsys`, too much for every key typed.
+    private static let tapFilter = #"""
+    function h(s,i,v){v=0;for(i=1;i<=length(s);i++)v=v*16+index("0123456789abcdef",substr(s,i,1))-1;return v}
+    function far(a,b,m){return a-b>m||b-a>m}
+    function say(w){print w;fflush()}
+    {gsub(/[\[\]]/,"")}
+    $3=="KEY_WAKEUP"&&$4=="DOWN"{say("WAKE");next}
+    $3=="ABS_MT_SLOT"{slot=h($4);if(slot){ok=0;last=0};next}
+    slot{next}
+    $3=="ABS_MT_TRACKING_ID"&&$4!="ffffffff"{t=$1;ok=1;fresh=1;first=0;second=0;next}
+    $3=="ABS_MT_TRACKING_ID"{tap=ok&&$1-t<=0.3;last=0;if(tap&&second)say("TAP2");if(tap&&first){last=$1;px=x0;py=y0};ok=0;end=$1;next}
+    $3=="ABS_MT_POSITION_X"{x=h($4)}
+    $3=="ABS_MT_POSITION_Y"{y=h($4)}
+    $3=="SYN_REPORT"&&ok{if(!fresh){if(far(x,x0,400)||far(y,y0,400))ok=0;next}
+    x0=x;y0=y;fresh=0;if(last&&t-last<=0.35&&!far(x0,px,1500)&&!far(y0,py,1500))second=1;else if(t-end>0.35){first=1;say("DOWN")}}
+    """#
+
+    /// Switches the setting back on; for a watcher that could not do it itself.
+    public static func giveBackDoubleTap(serialNo: String) throws -> [String] {
+        [try onlyOn(serialNo) + "settings put system \(doubleTapSetting) 1; "
+            + "[ \"$(settings get system \(doubleTapSetting))\" = 1 ] || echo 'Error: the setting did not change'; exit 0"]
+    }
+
+    /// Prints `HOME` if a double-click in the mirror just now was one on the home screen.
+    public static let homeInFront: [String] = [homeChecks + "at_home && still_home && echo HOME; exit 0"]
+
+    /// `at_home`: the launcher is in front, with nothing over it (the shade takes the focus).
+    /// `still_home`: also a moment later, so the tap opened nothing; the phone is awake, and the
+    /// setting is really off. With the setting on the launcher is putting the phone to sleep: leave
+    /// the panel be. vivo prints `Window{... com.bbk.launcher2.Launcher type=1 }`.
+    private static let homeChecks =
+        "at_home() { [ \"$(dumpsys window displays | grep -cE '(mCurrentFocus=Window|mFocusedApp=ActivityRecord)[{][^}]* "
+            + "com[.]android[.]launcher3/com[.]bbk[.]launcher2[.]Launcher[ }]')\" -ge 2 ]; }; "
+            + "still_home() { sleep 0.3 & W=$!; [ \"$(settings get system \(doubleTapSetting))\" = 0 ] && "
+            + "dumpsys power | grep 'mWakefulness=Awake' >/dev/null && wait $W && at_home; }; "
+
+    private static func onlyOn(_ serialNo: String) throws -> String {
+        guard FreeformSettingsPlan.isValidSerialNo(serialNo) else { throw Failure.invalidArgument("serial number") }
+        return "[ \"$(getprop ro.serialno)\" = '\(serialNo)' ] || { echo 'Error: another phone'; exit 0; }; "
+    }
 
     // MARK: Settings, volume, identity
 
@@ -231,9 +403,11 @@ public enum PhoneShellCommand {
     public static let serialNumber: [String] = ["getprop", "ro.serialno"]
     public static let mediaVolumeGet: [String] = ["cmd", "media_session", "volume", "--stream", "3", "--get"]
 
-    /// `cmd media_session volume --set` is ignored on some routes (Bluetooth A2DP); keys always work.
-    public static func volumeKey(up: Bool) -> [String] {
-        ["input", "keyevent", up ? "24" : "25"]
+    /// The media volume of the output in use. Unlike `media_session volume --set` this also works on
+    /// OriginOS, which ignores volume changes by apps in the background.
+    public static func setMediaVolume(_ level: Int) throws -> [String] {
+        guard (0...1_000).contains(level) else { throw Failure.invalidArgument("volume") }
+        return ["cmd", "audio", "set-volume", "3", String(level)]
     }
 
     // MARK: Validation

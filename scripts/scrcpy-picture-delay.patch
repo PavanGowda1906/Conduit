@@ -1,0 +1,107 @@
+Conduit: say once a second how late pictures arrive, when the app asks for it. scrcpy itself reports no
+lateness; the app takes a lighter picture while the link cannot keep up (macos/Conduit/LinkQuality.swift).
+diff --git a/app/src/demuxer.c b/app/src/demuxer.c
+index 69e0a77..9071fb5 100644
+--- a/app/src/demuxer.c
++++ b/app/src/demuxer.c
+@@ -4,6 +4,8 @@
+ #include <inttypes.h>
+ #include <libavcodec/avcodec.h>
+ #include <libavutil/channel_layout.h>
++#include <stdio.h>
++#include <stdlib.h>
+ 
+ #include "packet_merger.h"
+ #include "util/binary.h"
+@@ -182,6 +184,64 @@ sc_demuxer_recv_packet(struct sc_demuxer *demuxer, const uint8_t *header,
+     return true;
+ }
+ 
++// Conduit: how late pictures arrive, from their capture times. The device's
++// clock is unrelated to ours, so only the change counts: the fastest arrival of
++// the last half minute is "on time". One line a second while pictures come, and
++// only when the app asks for it (CONDUIT_PICTURE_DELAY). The same measure as in
++// Conduit for Linux (LinkMonitor in wireless_video/policy.rs).
++struct sc_picture_delay {
++    bool started;
++    int64_t last;
++    // Smallest arrival - capture of this and the previous bucket
++    int64_t best;
++    int64_t previous_best;
++    int64_t bucket_since;
++    int64_t sum;
++    int64_t since;
++    unsigned count;
++};
++
++#define SC_PICTURE_DELAY_BUCKET 15000000 // us
++// A jump this large is a new capture clock, not lateness
++#define SC_PICTURE_DELAY_NEW_CLOCK 3000000 // us
++
++// Return the mean lateness in ms once a second, or -1
++static int64_t
++sc_picture_delay_add(struct sc_picture_delay *d, int64_t now, int64_t pts) {
++    int64_t offset = now - pts;
++    int64_t jump = offset - d->last;
++    if (!d->started || jump > SC_PICTURE_DELAY_NEW_CLOCK
++            || jump < -SC_PICTURE_DELAY_NEW_CLOCK) {
++        d->started = true;
++        d->best = INT64_MAX;
++        d->previous_best = INT64_MAX;
++        d->bucket_since = now;
++        d->sum = 0;
++        d->since = now;
++        d->count = 0;
++    } else if (now - d->bucket_since >= SC_PICTURE_DELAY_BUCKET) {
++        d->bucket_since = now;
++        d->previous_best = d->best;
++        d->best = INT64_MAX;
++    }
++    d->last = offset;
++    if (offset < d->best) {
++        d->best = offset;
++    }
++    int64_t best = d->best < d->previous_best ? d->best : d->previous_best;
++    d->sum += offset - best;
++    ++d->count;
++    if (now - d->since < 1000000) {
++        return -1;
++    }
++    int64_t mean = d->sum / d->count / 1000;
++    d->sum = 0;
++    d->since = now;
++    d->count = 0;
++    return mean;
++}
++// Conduit: end of the picture delay
++
+ static int
+ run_demuxer(void *data) {
+     struct sc_demuxer *demuxer = data;
+@@ -291,6 +351,10 @@ run_demuxer(void *data) {
+         goto finally_close_sinks;
+     }
+ 
++    bool measure_delay = codec_type == AVMEDIA_TYPE_VIDEO
++                      && getenv("CONDUIT_PICTURE_DELAY");
++    struct sc_picture_delay delay = {0};
++
+     for (;;) {
+         bool ok = sc_demuxer_recv_header(demuxer, header);
+         if (!ok) {
+@@ -313,6 +377,15 @@ run_demuxer(void *data) {
+                 break;
+             }
+ 
++            if (measure_delay && packet->pts != AV_NOPTS_VALUE) {
++                int64_t late = sc_picture_delay_add(&delay, sc_tick_now(),
++                                                    packet->pts);
++                if (late >= 0) {
++                    LOGI("Conduit: pictures %" PRIi64 " ms late", late);
++                    fflush(stdout); // a pipe is fully buffered
++                }
++            }
++
+             if (must_merge_config_packet) {
+                 // Prepend any config packet to the next media packet
+                 ok = sc_packet_merger_merge(&merger, packet);

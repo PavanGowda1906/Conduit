@@ -4,7 +4,8 @@ import SwiftUI
 
 /// Settings → Wallpaper & Style: dynamic color source (Off / Wallpaper / Phone / Now Playing),
 /// the static or fallback theme (Material You seeds, ~800 bundled terminal themes, user theme
-/// files), the accent hue for terminal themes, and Light / Dark / System appearance.
+/// files), the accent hue for terminal themes, Light / Dark / System appearance, and the look
+/// (Pixel, or Liquid Glass with its tint).
 struct ThemeStudioCard: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -16,6 +17,7 @@ struct ThemeStudioCard: View {
     @State private var tab: ThemeTab = .material
     @State private var didPickInitialTab = false
     @State private var importError: String?
+    @ObservedObject private var look = LookStore.shared
 
     private var theme: PixelThemeStore { env.theme }
 
@@ -29,6 +31,7 @@ struct ThemeStudioCard: View {
                     accentSection(selected)
                 }
                 appearanceSection
+                lookSection
             }
         }
         .onAppear {
@@ -51,7 +54,7 @@ struct ThemeStudioCard: View {
                     .fill(palette.surfaceContainerLow)
                     .frame(width: 44, height: 44)
                 PixelIcon("palette", size: 22, isFilled: true)
-                    .foregroundStyle(palette.primaryContainer)
+                    .foregroundStyle(palette.accent)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("Wallpaper & Style")
@@ -256,6 +259,54 @@ struct ThemeStudioCard: View {
         }
     }
 
+    // MARK: Look
+
+    private var lookSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionLabel("LOOK")
+            PixelSegmentedButtons(
+                AppLook.allCases.map { PixelSegment($0, $0.title) },
+                selection: $look.look,
+                trackColor: palette.surfaceContainerLow
+            )
+            .frame(maxWidth: 320)
+
+            if look.look == .glass {
+                if look.reduceTransparency {
+                    Text("Reduce Transparency is on in System Settings, so the Pixel look shows.")
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                } else {
+                    glassSlider.transition(.opacity)
+                }
+            }
+        }
+    }
+
+    private var glassSlider: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Glass")
+                .font(PixelTypography.labelMedium)
+                .foregroundStyle(palette.onSurface)
+            PixelSlider(value: $look.glassTint, in: 0...1)
+                .accessibilityElement()
+                .accessibilityLabel("Glass")
+                .accessibilityValue("\(Int((look.glassTint * 100).rounded())) percent tinted")
+                .accessibilityAdjustableAction { direction in
+                    let step = direction == .increment ? 0.05 : -0.05
+                    look.glassTint = GlassTint.saved(look.glassTint + step)
+                }
+            HStack {
+                Text("Clear")
+                Spacer()
+                Text("Tinted")
+            }
+            .font(PixelTypography.labelSmall)
+            .foregroundStyle(palette.onSurfaceVariant)
+        }
+        .frame(maxWidth: 320)
+    }
+
     private func sectionLabel(_ text: String) -> some View {
         Text(text)
             .font(PixelTypography.labelSmall)
@@ -279,6 +330,9 @@ private struct TerminalThemeBrowser: View {
     @State private var searchDebounce: Task<Void, Never>?
     @State private var filterCache = Memoized<ThemeFilterKey, [TerminalTheme]>()
     @State private var brightness: Brightness = .all
+    /// The theme that was chosen when the list appeared: it stands first, so the list needs no
+    /// scrolling to show it (`scrollTo` also moved the whole Settings page).
+    @State private var pinnedName: String?
 
     private struct ThemeFilterKey: Equatable {
         let catalogVersion: Int
@@ -310,6 +364,13 @@ private struct TerminalThemeBrowser: View {
         }
     }
 
+    private func firstShown(_ themes: [TerminalTheme]) -> [TerminalTheme] {
+        guard let pinnedName, let i = themes.firstIndex(where: { $0.name == pinnedName }), i > 0 else { return themes }
+        var out = themes
+        out.insert(out.remove(at: i), at: 0)
+        return out
+    }
+
     private func searchChanged(_ text: String) {
         searchDebounce?.cancel()
         let delay = SearchDebounce.delay(for: text)
@@ -325,7 +386,7 @@ private struct TerminalThemeBrowser: View {
     }
 
     var body: some View {
-        let themes = filtered
+        let themes = firstShown(filtered)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
@@ -370,37 +431,34 @@ private struct TerminalThemeBrowser: View {
                     .foregroundStyle(palette.onSurfaceVariant)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(themes, id: \.name) { t in
-                                ThemeListRow(
-                                    theme: t,
-                                    caption: nil,
-                                    isSelected: selectedName == t.name
-                                ) {
-                                    withAnimation(PixelMotion.defaultEffects) {
-                                        env.theme.staticTheme = .terminal(t.name)
-                                    }
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(themes, id: \.name) { t in
+                            ThemeListRow(
+                                theme: t,
+                                caption: nil,
+                                isSelected: selectedName == t.name
+                            ) {
+                                withAnimation(PixelMotion.defaultEffects) {
+                                    env.theme.staticTheme = .terminal(t.name)
                                 }
-                                .id(t.name)
                             }
                         }
-                        .padding(6)
                     }
-                    .frame(height: 320)
-                    .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .onAppear {
-                        if let selectedName { proxy.scrollTo(selectedName, anchor: .center) }
-                    }
+                    .padding(6)
                 }
+                .frame(height: 320)
+                .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
 
             Text("Themes bundled from Ghostty (iTerm2-Color-Schemes, MIT). Each theme sets its own light or dark background.")
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.outline)
         }
-        .onAppear { catalog.loadIfNeeded() }
+        .onAppear {
+            pinnedName = selectedName
+            catalog.loadIfNeeded()
+        }
     }
 }
 

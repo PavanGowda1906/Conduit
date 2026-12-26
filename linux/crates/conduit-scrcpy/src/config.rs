@@ -66,8 +66,10 @@ pub enum Preset {
     /// Small picture, 30 fps, 2 Mbit/s: a weak Wi-Fi or a metered link.
     DataSaver,
     Balanced,
-    /// Shown as "High": native resolution, H.265, 16 Mbit/s.
+    /// Native resolution, H.265, 16 Mbit/s.
     Sharp,
+    /// A smaller picture, 60 fps, 4 Mbit/s.
+    LowLatency,
     /// Native resolution, 120 fps, 32 Mbit/s (USB; the bridge still caps it).
     Max,
     /// Least delay: a small picture that is quick to encode and send, up to 120 fps (60 on the bridge).
@@ -78,15 +80,16 @@ pub enum Preset {
 }
 
 impl Preset {
-    /// The presets the quality chips offer, in order.
-    pub const USER_CHOICES: [Preset; 5] =
-        [Preset::DataSaver, Preset::Balanced, Preset::Sharp, Preset::Max, Preset::Game];
+    /// The presets the quality chips offer, in order: the Mac's three, then the ones only Linux has.
+    pub const USER_CHOICES: [Preset; 6] =
+        [Preset::Balanced, Preset::Sharp, Preset::LowLatency, Preset::DataSaver, Preset::Max, Preset::Game];
 
     pub fn title(self) -> &'static str {
         match self {
             Preset::DataSaver => "Data saver",
             Preset::Balanced => "Balanced",
-            Preset::Sharp => "High",
+            Preset::Sharp => "Sharp",
+            Preset::LowLatency => "Low Latency",
             Preset::Max => "Max",
             Preset::Game => "Game",
             Preset::Wifi => "Wi-Fi",
@@ -152,6 +155,7 @@ impl MirrorOptions {
             Preset::DataSaver => (Some(1024), 30, 2_000_000, VideoCodec::H264),
             Preset::Balanced => (Some(1920), 60, 8_000_000, VideoCodec::H264),
             Preset::Sharp => (None, 60, 16_000_000, VideoCodec::H265),
+            Preset::LowLatency => (Some(1280), 60, 4_000_000, VideoCodec::H264),
             Preset::Max => (None, 120, 32_000_000, VideoCodec::H265),
             Preset::Game => (Some(1280), 120, 8_000_000, VideoCodec::H264),
             Preset::Wifi => (Some(1600), 60, 6_000_000, VideoCodec::H264),
@@ -451,6 +455,7 @@ pub struct AppWindowOptions {
     pub mouse: Option<MouseMode>,
     pub mouse_bind: Option<String>,
     pub ime_policy: Option<ImePolicy>,
+    pub audio_enabled: bool,
 }
 
 impl AppWindowOptions {
@@ -465,6 +470,7 @@ impl AppWindowOptions {
             mouse: None,
             mouse_bind: None,
             ime_policy: None,
+            audio_enabled: true,
         }
     }
 
@@ -718,6 +724,31 @@ impl ScrcpyConfig {
         }
     }
 
+    /// Plays the phone's own sound here, which silences the phone meanwhile. The microphone of a camera
+    /// session is something else.
+    pub fn forwards_phone_sound(&self) -> bool {
+        match &self.mode {
+            ScrcpyMode::Screen(o) => o.audio_enabled,
+            ScrcpyMode::Desktop(o) => o.audio_enabled,
+            ScrcpyMode::AppWindow(o) => o.audio_enabled,
+            ScrcpyMode::Camera(_) => false,
+        }
+    }
+
+    /// For a window beside the sound's own stream: two are heard twice. A recording keeps its sound.
+    pub fn without_phone_sound(mut self) -> ScrcpyConfig {
+        if self.record_path().is_some() {
+            return self;
+        }
+        match &mut self.mode {
+            ScrcpyMode::Screen(o) => o.audio_enabled = false,
+            ScrcpyMode::Desktop(o) => o.audio_enabled = false,
+            ScrcpyMode::AppWindow(o) => o.audio_enabled = false,
+            ScrcpyMode::Camera(_) => {}
+        }
+        self
+    }
+
     /// Bridge tuning, see [`route`].
     pub fn tuned_for_bridge(&self) -> ScrcpyConfig {
         route::apply(self, route::Route::Bridge)
@@ -762,7 +793,15 @@ mod tests {
         assert_eq!((d.max_size, d.max_fps, d.bit_rate), (Some(1024), Some(30), Some(2_000_000)));
         let m = MirrorOptions::preset(Preset::Max);
         assert_eq!((m.max_size, m.max_fps, m.bit_rate), (None, Some(120), Some(32_000_000)));
-        assert_eq!(Preset::USER_CHOICES.map(Preset::title), ["Data saver", "Balanced", "High", "Max", "Game"]);
+        let l = MirrorOptions::preset(Preset::LowLatency);
+        assert_eq!(
+            (l.max_size, l.max_fps, l.bit_rate, l.codec),
+            (Some(1280), Some(60), Some(4_000_000), VideoCodec::H264)
+        );
+        assert_eq!(
+            Preset::USER_CHOICES.map(Preset::title),
+            ["Balanced", "Sharp", "Low Latency", "Data saver", "Max", "Game"]
+        );
         let w = MirrorOptions::preset(Preset::Wifi);
         assert_eq!(
             (w.max_size, w.max_fps, w.bit_rate, w.codec),

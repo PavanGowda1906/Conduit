@@ -51,11 +51,19 @@ class AdbBridgeControllerTest {
         assertEquals(listOf(AdbBridgeStatus(enabled = true), AdbBridgeStatus(true, 64946)), pushes)
     }
 
+    /** 5555 is shared with Shizuku: the Mac arms it so one plug-in after a reboot serves both. */
+    @Test
+    fun `the shared Shizuku port can be armed`() {
+        val c = controller()
+        c.setEnabled(true)
+        assertEquals(AdbBridgeStatus(true, AdbBridgeWire.SHARED_ADB_PORT), c.arm(AdbBridgeWire.SHARED_ADB_PORT))
+    }
+
     @Test
     fun `a port outside the dynamic range is a bad request`() {
         val c = controller()
         c.setEnabled(true)
-        for (p in intArrayOf(5555, 27777, 49151, 0, 70000)) {
+        for (p in intArrayOf(5037, 5554, 5556, 27777, 49151, 0, 70000)) {
             val e = assertThrows(DeviceException::class.java) { c.arm(p) }
             assertEquals(Rpc.STATUS_BAD_REQUEST, e.status)
         }

@@ -59,6 +59,9 @@ class CompanionService : Service() {
     /** Set on the main thread, read on the accept thread (R-55). */
     @Volatile
     private var nsdAdvertiser: NsdAdvertiser? = null
+    /** BLE "here are my addresses" for the paired Mac (anywhere-link Phase 1); follows the LAN listener. */
+    @Volatile
+    private var bleBeacon: BleBeacon? = null
 
     /** This service's accept loop owns [listenerStatus] while it runs (R-55). */
     private val listenerOwner = Any()
@@ -149,6 +152,8 @@ class CompanionService : Service() {
     }
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var apStateReceiver: BroadcastReceiver? = null
+    /** Screen on/off and unlock: a running mirror re-sends its state with the lock flag. */
+    private var lockReceiver: BroadcastReceiver? = null
     private var appsBridge: AppsBridge? = null
     private var cameraBridge: CameraOrientationBridge? = null
     private var screenshotBridge: ScreenshotObserverBridge? = null
@@ -169,7 +174,12 @@ class CompanionService : Service() {
             sessions.current?.sendPush(AdbBridgeWire.TOPIC_STATE, AdbBridgeWire.encodeStatus(status))
             CompanionLiveState.changed()
         }
-        nsdAdvertiser = NsdAdvertiser(this)
+        nsdAdvertiser = NsdAdvertiser(this, loadSecret = ::loadPairedSecret)
+        bleBeacon = BleBeacon(
+            this,
+            loadSecret = ::loadPairedSecret,
+            candidates = { NetworkAddressHelper.lanReportIps().map { BleCandidate(it, PORT) } },
+        )
         val telemetry = TelemetryBridge(
             context = this,
             push = { event -> sessions.current?.pushTelemetry(event) },
@@ -216,11 +226,20 @@ class CompanionService : Service() {
             this,
             promote = { on -> setStreamingType(projection = on) },
             requestConsent = { id -> launchMirrorConsent(id) },
-            clearConsentPrompt = { cancelMediaPrompt(MEDIA_MIRROR_PROMPT_ID) },
+            clearConsentPrompt = {
+                synchronized(consentLock) {
+                    consentPendingStream = 0
+                    cancelMediaPrompt(MEDIA_MIRROR_PROMPT_ID)
+                }
+            },
         )
         cameraStreamer = camera
         mirrorStreamer = mirror
-        mediaCoordinator = WirelessMediaCoordinator(camera, mirror, AccessibilityInputPlatform)
+        mediaCoordinator = WirelessMediaCoordinator(
+            camera, mirror, AccessibilityInputPlatform,
+            phoneLocked = { getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true },
+        )
+        registerLockWatcher()
         mainHandler.postDelayed(shareSweep, ShareStaging.SWEEP_INTERVAL_MS)
         pauseTick.run()
     }
@@ -262,20 +281,78 @@ class CompanionService : Service() {
         }
     }
 
+    /** Guards [consentPendingStream] so a late notification never posts after the answer. */
+    private val consentLock = Any()
+
+    /** The stream whose consent screen is out and unanswered; 0 when none. */
+    private var consentPendingStream = 0
+
+    /** The stream whose [MirrorConsentActivity] actually opened (Android did not block it). */
+    @Volatile
+    private var consentOpenedStream = 0
+
     /**
-     * Android blocks activity starts from the background, so the consent screen is both started
-     * directly (works while Conduit or its accessibility service is foreground) and offered as a
-     * heads-up notification the user can tap.
+     * Android blocks activity starts from the background. When Conduit Input (the accessibility
+     * service) is on, the consent screen is started from its context: the system binds it with
+     * `BIND_ALLOW_BACKGROUND_ACTIVITY_STARTS`, and with `PROJECT_MEDIA` granted once over USB
+     * the consent then completes with no dialog at all. The heads-up notification follows only
+     * when the activity never opened within [CONSENT_PROMPT_DELAY_MS] (an OEM that still blocked
+     * the start); when that notification cannot be shown either, the stream ends at once as
+     * `PermissionMissing` (R-53) instead of waiting out the consent timeout. Without the
+     * service, the screen is started directly (works while Conduit is foreground) and offered as
+     * a notification at once.
      */
     private fun launchMirrorConsent(streamId: Int): Boolean {
+        // A sleeping screen captures as black: wake it, like Office Kit does. The keyguard stays;
+        // the user unlocks through the mirror. Only the authenticated paired Mac gets here.
+        wakeScreenForMirror()
         val intent = Intent(this, MirrorConsentActivity::class.java)
             .putExtra(MirrorConsentActivity.EXTRA_STREAM_ID, streamId)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         val visible = appVisible()
+        synchronized(consentLock) { consentPendingStream = streamId }
+        val viaInput = ConduitInputAccessibilityService.instance
+            ?.let { svc -> runCatching { svc.startActivity(intent) }.isSuccess } == true
+        if (viaInput) {
+            mainHandler.postDelayed({
+                val unshown = synchronized(consentLock) {
+                    if (consentPendingStream != streamId || consentOpenedStream == streamId) {
+                        false
+                    } else {
+                        !postMediaPrompt(MEDIA_MIRROR_PROMPT_ID, MirrorConsentActivity::class.java, streamId)
+                    }
+                }
+                if (unshown) mirrorStreamer?.consentPromptUnavailable(streamId)
+            }, CONSENT_PROMPT_DELAY_MS)
+            return true
+        }
         runCatching { startActivity(intent) }
         val posted = postMediaPrompt(MEDIA_MIRROR_PROMPT_ID, MirrorConsentActivity::class.java, streamId)
         // R-53: report "nothing shown" instead of waiting forever in AwaitingConsent.
         return ConsentWait.promptShown(notificationPosted = posted, appVisible = visible)
+    }
+
+    /** A copy of the paired session secret, or null; the caller wipes it. */
+    private fun loadPairedSecret(): ByteArray? =
+        SecureKeyStore(filesDir).load()?.let { creds ->
+            try {
+                creds.sessionKey.copyOf()
+            } finally {
+                creds.wipe()
+            }
+        }
+
+    /** Turns the display on if it is off; the system's own timeout turns it off again. */
+    @Suppress("DEPRECATION") // SCREEN_BRIGHT_WAKE_LOCK + ACQUIRE_CAUSES_WAKEUP is still the only service-side wake.
+    private fun wakeScreenForMirror() {
+        val pm = getSystemService(android.os.PowerManager::class.java) ?: return
+        if (pm.isInteractive) return
+        runCatching {
+            pm.newWakeLock(
+                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "conduit:mirror-wake",
+            ).acquire(MIRROR_WAKE_MS)
+        }
     }
 
     /**
@@ -395,6 +472,8 @@ class CompanionService : Service() {
         listenerStatus.publish(listenerOwner, ListenerState.Stopped)
         if (activeInstance === this) activeInstance = null
         unregisterNetworkWatchers()
+        lockReceiver?.let { runCatching { unregisterReceiver(it) } }
+        lockReceiver = null
         networkWorker.shutdown()
         // Removed with the foreground state; a run that never got it posted the row itself.
         if (!promoted) NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
@@ -402,6 +481,8 @@ class CompanionService : Service() {
         mainHandler.removeCallbacks(pauseTick)
         nsdAdvertiser?.stop()
         nsdAdvertiser = null
+        bleBeacon?.stop()
+        bleBeacon = null
         accessGuard.clear()
         runCatching { serverSocket?.close() }
         sessions.revokeAndDetach()?.close()
@@ -522,7 +603,15 @@ class CompanionService : Service() {
             val creds = keyStore.load()
             val peerId = creds?.peerId
             creds?.wipe()
-            val lanEnabled = CompanionPrefs.isWirelessEnabled(this) && !peerId.isNullOrBlank()
+            val wireless = CompanionPrefs.isWirelessEnabled(this)
+            val lanEnabled = wireless && !peerId.isNullOrBlank()
+            // Paired, but the credentials did not load this time (a keystore hiccup): the loopback
+            // bind below is temporary, so try again soon instead of staying off the LAN until the
+            // next network change.
+            if (wireless && creds == null && keyStore.hasStoredCredentials()) {
+                mainHandler.removeCallbacks(credentialsRetry)
+                mainHandler.postDelayed(credentialsRetry, CREDENTIALS_RETRY_MS)
+            }
 
             val server = try {
                 ServerSocket().apply {
@@ -540,6 +629,7 @@ class CompanionService : Service() {
                     updateNotification(telemetryBridge?.ring?.isRinging == true)
                 }
                 nsdAdvertiser?.stop()
+                bleBeacon?.sync(enabled = false)
                 sleepQuietly(BIND_RETRY_MS)
                 continue
             }
@@ -554,6 +644,7 @@ class CompanionService : Service() {
             // Advertise only once the listener is actually accepting on the LAN.
             listenerStatus.publish(listenerOwner, if (lanEnabled) ListenerState.Lan else ListenerState.Loopback)
             nsdAdvertiser?.sync(enabled = lanEnabled, peerId = peerId, port = PORT)
+            bleBeacon?.sync(enabled = lanEnabled)
             updateNotification(telemetryBridge?.ring?.isRinging == true)
             try {
                 while (running) {
@@ -615,6 +706,7 @@ class CompanionService : Service() {
         }
         listenerStatus.publish(listenerOwner, ListenerState.Stopped)
         nsdAdvertiser?.stop()
+        bleBeacon?.sync(enabled = false)
     }
 
     /** Gives back the unauthenticated slot [admit] took: the LAN guard's or the loopback cap's. */
@@ -800,7 +892,8 @@ class CompanionService : Service() {
         Build.VERSION.SDK_INT,
         cachedAppVersion,
         Build.MODEL.orEmpty().take(Rpc.MAX_TEXT_LEN / 2),
-        Rpc.CAP_SESSION_ROLES or Rpc.CAP_ADB_BRIDGE,
+        Rpc.CAP_SESSION_ROLES or Rpc.CAP_ADB_BRIDGE or Rpc.CAP_LIVE_INPUT or Rpc.CAP_PLAYER or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Rpc.CAP_KEYBOARD else 0),
         bridgeInstance?.status() ?: AdbBridgeStatus.DISABLED,
     )
 
@@ -844,6 +937,48 @@ class CompanionService : Service() {
         }
     }
 
+    /** [AdbWifiKeeper] off the main thread; a no-op without the adb-granted permission. */
+    private fun keepAdbWifi() {
+        val appCtx = applicationContext
+        Thread({ runCatching { AdbWifiKeeper.ensure(appCtx) } }, "conduit-adb-wifi").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun registerLockWatcher() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                // Sends on the session socket: never on the main thread (NetworkOnMainThread).
+                if (intent?.action == Intent.ACTION_SCREEN_ON) {
+                    // Rotation timers stop while the CPU sleeps: catch up on the advert tags.
+                    bleBeacon?.rotateIfDue()
+                    val nsd = nsdAdvertiser
+                    if (nsd != null) {
+                        Thread({ runCatching { nsd.rotateIfDue() } }, "conduit-nsd-rotate").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    }
+                }
+                val coordinator = mediaCoordinator ?: return
+                Thread({ runCatching { coordinator.lockChanged() } }, "conduit-lock-state").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        // System broadcasts: exported is required to hear them; they carry nothing private.
+        if (runCatching { ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED) }.isSuccess) {
+            lockReceiver = receiver
+        }
+    }
+
     private fun unregisterNetworkWatchers() {
         mainHandler.removeCallbacks(networkSettled)
         networkCallback?.let { cb ->
@@ -853,6 +988,9 @@ class CompanionService : Service() {
         apStateReceiver?.let { runCatching { unregisterReceiver(it) } }
         apStateReceiver = null
     }
+
+    /** Re-runs the bind after credentials failed to load (see [acceptLoop]). */
+    private val credentialsRetry = Runnable { if (running) triggerRebind(disconnectLanSessions = false) }
 
     private fun networkEvent() {
         mainHandler.removeCallbacks(networkSettled)
@@ -880,6 +1018,9 @@ class CompanionService : Service() {
                 // Never on this thread: it is about to serve the new session, and closing the old
                 // one can wait on a stalled write and deletes its unfinished uploads.
                 closeInBackground(result.replaced)
+                // The paired Mac reached this phone over the LAN: Wireless debugging (10.7e) only
+                // on a network where that Mac is, never on any Wi-Fi the phone joins.
+                if (isLan) keepAdbWifi()
                 true
             }
         }
@@ -906,8 +1047,12 @@ class CompanionService : Service() {
         const val EXTRA_CREDENTIALS_CHANGED = "com.conduit.companion.extra.CREDENTIALS_CHANGED"
         private const val BIND_RETRY_MS = 1_000L
         private const val NETWORK_SETTLE_MS = 750L
+        private const val CREDENTIALS_RETRY_MS = 5_000L
         private const val MEDIA_CHANNEL_ID = "conduit_media"
         private const val MEDIA_MIRROR_PROMPT_ID = 2001
+        /** How long a consent started through Conduit Input may take before the notification shows. */
+        private const val CONSENT_PROMPT_DELAY_MS = 2_500L
+        private const val MIRROR_WAKE_MS = 1_000L
         private const val MEDIA_CAMERA_PROMPT_ID = 2002
         private const val MEDIA_PROMPT_TIMEOUT_MS = ConsentWait.PROMPT_TIMEOUT_MS
         // Protected system broadcasts; the SDK has no public constants for them.
@@ -1069,20 +1214,8 @@ class CompanionService : Service() {
         fun revive(context: Context) {
             val appCtx = context.applicationContext
             val running = isRunning && activeInstance?.promoted == true
-            if (!RevivalPolicy.shouldRevive(running, CompanionPrefs.isUserDisabled(appCtx), SecureKeyStore(appCtx.filesDir).exists())) return
+            if (!RevivalPolicy.shouldRevive(running, CompanionPrefs.isUserDisabled(appCtx), SecureKeyStore(appCtx.filesDir).hasStoredCredentials())) return
             runCatching { appCtx.startService(Intent(appCtx, CompanionService::class.java).setAction(ACTION_REVIVE)) }
-        }
-
-        /** From [BootReceiver]. Only starts an empty intent: nothing about the pairing changes. */
-        fun startAfterBoot(context: Context) {
-            val appCtx = context.applicationContext
-            val wanted = !isRunning && RevivalPolicy.shouldStartOnBoot(
-                userDisabled = CompanionPrefs.isUserDisabled(appCtx),
-                paired = SecureKeyStore(appCtx.filesDir).exists(),
-                wireless = CompanionPrefs.isWirelessEnabled(appCtx),
-            )
-            if (!wanted) return
-            runCatching { ContextCompat.startForegroundService(appCtx, Intent(appCtx, CompanionService::class.java)) }
         }
 
         /** Stops the service and keeps it off until [startByUser]. */
@@ -1115,11 +1248,42 @@ class CompanionService : Service() {
             ContextCompat.startForegroundService(appCtx, intent)
         }
 
+        /**
+         * Like [start] for a pairing the Mac made over USB: never clears "turned off by you"
+         * (F-50), and a start the system refuses from the background is not an error (the Mac's
+         * adb hook starts the service next).
+         */
+        fun startFromMac(context: Context, reloadWireless: Boolean, credentialsChanged: Boolean) {
+            val appCtx = context.applicationContext
+            if (CompanionPrefs.isUserDisabled(appCtx)) return
+            val intent = Intent(appCtx, CompanionService::class.java)
+            if (reloadWireless) {
+                intent.action = ACTION_RELOAD_WIRELESS
+                intent.putExtra(EXTRA_CREDENTIALS_CHANGED, credentialsChanged)
+            }
+            runCatching { ContextCompat.startForegroundService(appCtx, intent) }
+        }
+
+        /**
+         * A reverse-dial QR pairing is waiting (plan 1.3): the paired beacon steps aside so the
+         * Mac reads the pairing beacon's GATT answer, not this pairing's (same service UUID).
+         */
+        fun suspendPairedBeacon(suspend: Boolean) {
+            val beacon = activeInstance?.bleBeacon ?: return
+            if (suspend) beacon.stop() else beacon.sync(enabled = isLanListening)
+        }
+
+        /** "Nearby devices" was granted or revoked: the beacon follows the listener again. */
+        fun onNearbyPermissionChanged() {
+            activeInstance?.bleBeacon?.sync(enabled = isLanListening)
+        }
+
         fun onWirelessSettingsChanged(context: Context) {
             val enabled = CompanionPrefs.isWirelessEnabled(context)
             activeInstance?.let { instance ->
                 if (!enabled) {
                     instance.nsdAdvertiser?.stop()
+                    instance.bleBeacon?.stop()
                     // Bridge sessions ride the LAN listener that is about to go loopback-only.
                     Thread({ bridgeInstance?.closeAllSessions() }, "conduit-bridge-off").apply {
                         isDaemon = true
@@ -1142,6 +1306,11 @@ class CompanionService : Service() {
         fun pushNotification(event: NotificationEvent): Boolean = sessions.current?.pushNotification(event) ?: false
 
         /** From [MirrorConsentActivity]: the one-time screen-capture consent for [streamId]. */
+        /** [MirrorConsentActivity] opened: no fallback notification is needed for [streamId]. */
+        fun onMirrorConsentOpened(streamId: Int) {
+            activeInstance?.consentOpenedStream = streamId
+        }
+
         fun onMirrorConsent(streamId: Int, resultCode: Int, data: Intent?) {
             activeInstance?.mirrorStreamer?.onConsent(streamId, resultCode, data)
         }
@@ -1164,6 +1333,8 @@ class CompanionService : Service() {
             if (CompanionPrefs.isPaused(context)) resumeConnections(context)
             val stale = sessions.revokeAndDetach()
             activeInstance?.secretCache?.wipe()
+            // The beacon re-keys from the new secret at the next listener bind.
+            activeInstance?.bleBeacon?.stop()
             closeRevoked(stale)
             // A new pairing never inherits the previous one's bridge switch or port.
             revokeAdbBridge(context)
@@ -1186,6 +1357,7 @@ class CompanionService : Service() {
             revokeAdbBridge(context)
             activeInstance?.let { instance ->
                 instance.nsdAdvertiser?.stop()
+                instance.bleBeacon?.stop()
                 instance.accessGuard.clear()
                 instance.triggerRebind(disconnectLanSessions = true)
             }

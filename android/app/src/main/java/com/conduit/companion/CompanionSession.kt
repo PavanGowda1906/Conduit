@@ -231,6 +231,10 @@ class CompanionSession(
         } catch (_: RuntimeException) {
             // e.g. SecurityException when the listener is revoked mid-call
             Reply(Rpc.STATUS_INTERNAL)
+        } catch (e: LinkageError) {
+            // A call this Android version or brand does not have: this request fails, not the app.
+            runCatching { android.util.Log.e("ConduitSession", "${req.method}: ${e.javaClass.simpleName}") }
+            Reply(Rpc.STATUS_INTERNAL)
         }
         val status = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(reply.status.toShort()).array()
         val session = aead ?: return
@@ -309,6 +313,28 @@ class CompanionSession(
                 media.input(this, MediaWire.decodeInput(b))
                 Reply(Rpc.STATUS_OK)
             }
+            MediaWire.METHOD_TOUCH -> {
+                media.touch(this, MediaWire.decodeTouch(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_SCROLL -> {
+                media.scroll(this, MediaWire.decodeScroll(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_KEY -> {
+                media.key(this, MediaWire.decodeKey(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_TEXT -> {
+                media.text(this, MediaWire.decodeText(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            MediaWire.METHOD_EDIT -> {
+                media.edit(this, MediaWire.decodeEdit(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            // Surface-encoder timestamps are CLOCK_MONOTONIC: the same clock, in µs.
+            MediaWire.METHOD_CLOCK -> Reply(Rpc.STATUS_OK, MediaWire.encodeClock(System.nanoTime() / 1000))
             MediaWire.METHOD_REQUEST_KEYFRAME -> {
                 media.requestKeyframe(this, MediaWire.decodeStreamId(b))
                 Reply(Rpc.STATUS_OK)
@@ -356,6 +382,19 @@ class CompanionSession(
                 device.mediaControl(DeviceCodec.decodeActionBody(b))
                 Reply(Rpc.STATUS_OK)
             }
+            PlayerCodec.METHOD_GET -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                Reply(Rpc.STATUS_OK, PlayerCodec.encodeState(device.player()))
+            }
+            PlayerCodec.METHOD_COMMAND -> {
+                device.playerCommand(PlayerCodec.decodeCommand(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            PlayerCodec.METHOD_ICON -> PlayerCodec.decodeIconRequest(b).let { (packageName, icon) ->
+                Reply(Rpc.STATUS_OK, PlayerCodec.encodeIcon(device.playerIcon(packageName, icon)))
+            }
+            PlayerCodec.METHOD_ARTWORK ->
+                Reply(Rpc.STATUS_OK, PlayerCodec.encodeArtwork(device.playerArtwork(PlayerCodec.decodeArtworkRequest(b))))
             DeviceCodec.METHOD_CALL_CONTROL -> {
                 device.callControl(DeviceCodec.decodeActionBody(b))
                 Reply(Rpc.STATUS_OK)
