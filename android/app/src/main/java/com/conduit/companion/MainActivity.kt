@@ -392,6 +392,8 @@ class MainActivity : ComponentActivity(), CompanionActions {
         handler.postDelayed({ refresh() }, 300)
     }
 
+    override fun showOnComputer(surface: PhoneSurface, on: Boolean) = SurfacesLink.shared.request(surface, on)
+
     override fun openBatterySettings() {
         if (!tryStart(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) openAppInfo()
     }

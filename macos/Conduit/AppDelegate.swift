@@ -31,6 +31,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         peer: { [weak self] in self?.pairing.pairedPeerId },
         paired: { [weak self] in self?.pairing.phones.map(\.peerId) ?? [] },
         phoneName: { [weak self] in self?.environment.phoneName ?? self?.pairing.pairedDeviceName ?? "your phone" })
+    private lazy var phoneSurfaces = PhoneSurfacesController(
+        state: { [unowned self] in self.environment.phoneSurfaces },
+        press: { [unowned self] in
+            switch $0 {
+            case .mirror: self.toggleMirror()
+            case .pcMode: self.togglePCMode()
+            case .camera: self.toggleCamera()
+            }
+        })
     private lazy var phoneSound = PhoneSoundController(scrcpy: scrcpy)
     private lazy var pairing: PairingController = PairingController(tunnel: model) { [weak self] in
         // Before the client goes: the phone on the cable is not auto-paired again until replugged.
@@ -252,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.transferMonitor.connectionChanged(active: active)
             self.flashlight.connectionChanged(active: active)
             self.remotePc.connectionChanged(active: active)
+            self.phoneSurfaces.connectionChanged(active: active)
             self.lanDiscovery.connectionChanged(active: active)
             self.pairing.tunnelDidChange()
             self.autoConnect.evaluate()
@@ -480,6 +490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         a.register(attach: { [unowned self] in self.transferMonitor.attach($0) }, detach: { [unowned self] in self.transferMonitor.detach() })
         a.register(attach: { [unowned self] in self.flashlight.attach($0) }, detach: { [unowned self] in self.flashlight.detach() })
         a.register(attach: { [unowned self] in self.remotePc.attach($0) }, detach: { [unowned self] in self.remotePc.detach() })
+        a.register(attach: { [unowned self] in self.phoneSurfaces.attach($0) }, detach: { [unowned self] in self.phoneSurfaces.detach() })
     }
 
     /// A paired Mac reconnects on launch (USB or encrypted Wi-Fi) without a click.
@@ -624,6 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         wireless.connectionChanged(active: true)
         flashlight.sessionReplaced()
         remotePc.sessionReplaced()
+        phoneSurfaces.sessionReplaced()
         fileBrowser.refresh()
     }
 
@@ -640,6 +652,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if StatusMenuPolicy.rebuildOnStoreChange(menuOpen: statusMenuOpen) { refresh() }
         pcModeTaskbar.refresh()
         callToast.update()
+        phoneSurfaces.changed()
         environment.notifyChanged()
     }
 

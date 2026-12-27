@@ -1818,8 +1818,10 @@ one row per feature and is the one to keep current. What matters most (2026-12-2
   (`CompanionStatus.computerName`, the name it sent while pairing) or "your computer". Protocol identifiers
   (`MacTheme`, `ThemeSource.MatchMac`, `resumeMac`) are unchanged; `MatchMac` is persisted by name.
 - **Home redesign.** Hero card ("Connected to <name>", link ring), live banner (Find My Phone ringing, camera or
-  mirror live, with Stop), quick-action grid (Send files, Send clipboard, Control PC, Screen mirror, Phone
-  camera, PC Mode, Find my phone, Phone files). "Control PC" opens the route `remote_pc`
+  mirror live, with Stop), quick-action grid (Send files, Send clipboard, Control PC, Screen mirror, PC Mode,
+  Phone camera). Every tile does something; the last three start and stop on the computer (`surfaces.state` RPC and
+  `surfaces.request` push, `crates/conduit-protocol/src/surfaces.rs`, 2026-12-27). The computer tells what runs and
+  what could start; scrcpy's mirror and PC Mode are invisible to the phone app otherwise. "Control PC" opens the route `remote_pc`
   (`CompanionRoutes.REMOTE_PC`) as a full-screen sheet that calls `com.conduit.companion.remotepc.RemotePcScreen()`.
 - **Setup tab** (was "Access"): live permission checks with OriginOS 6 steps, Restricted settings walkthrough
   (App info › ⋮ › Allow restricted settings), install source (`InstallSourceInfo`) and the

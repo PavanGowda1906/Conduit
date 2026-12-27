@@ -63,6 +63,45 @@ class Batch9ServiceTest {
     }
 
     @Test
+    fun theComputersSurfacesBelongToItsSession() {
+        var current: CompanionSession? = null
+        val sent = ArrayList<Pair<String, List<Int>>>()
+        val link = SurfacesLink({ current }, { it.run() }) { topic, body -> sent += topic to body.map { b -> b.toInt() } }
+        // The golden bytes of crates/conduit-protocol/src/surfaces.rs.
+        val body = byteArrayOf(0b101, 0b001, 2, 0, 0xC3.toByte(), 0xA9.toByte())
+        val mac = dummySession()
+        current = mac
+        assertNull(link.state)
+        assertEquals(Rpc.STATUS_OK, link.onState(mac, body))
+        val want = SurfacesWire.State(setOf(PhoneSurface.Mirror, PhoneSurface.Camera), setOf(PhoneSurface.Mirror), "é")
+        assertEquals(want, link.state)
+        assertEquals(Rpc.STATUS_BAD_REQUEST, link.onState(mac, byteArrayOf(1)))
+        assertEquals(want, link.state)
+        current = null // a short gap keeps it, another session does not
+        assertEquals(want, link.state)
+        current = dummySession()
+        assertNull(link.state)
+        link.request(PhoneSurface.PcMode, true)
+        link.request(PhoneSurface.Camera, false)
+        assertEquals(listOf("surfaces.request" to listOf(2, 1), "surfaces.request" to listOf(3, 0)), sent)
+    }
+
+    @Test
+    fun theShownRouteKnowsTheCable() {
+        var now = 0L
+        val reg = SessionRegistry { now }
+        val s = dummySession()
+        reg.install(s, isLan = true, token = reg.token(), paused = false, running = true, overCable = true)
+        assertTrue(reg.shownRouteIsCable())
+        reg.clear(s)
+        assertTrue("still shown for a moment", reg.shownRouteIsCable())
+        now = SessionRegistry.RECONNECT_GRACE_MS + 1
+        assertFalse(reg.shownRouteIsCable())
+        reg.install(s, isLan = true, token = reg.token(), paused = false, running = true)
+        assertFalse(reg.shownRouteIsCable())
+    }
+
+    @Test
     fun sessionRegistryKeepsSessionAndRouteTogether() {
         // R-60: one value; the route can never belong to another session.
         val reg = SessionRegistry()

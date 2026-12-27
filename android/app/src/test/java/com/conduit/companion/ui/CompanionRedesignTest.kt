@@ -2,6 +2,8 @@ package com.conduit.companion.ui
 
 import com.conduit.companion.MediaKind
 import com.conduit.companion.PhoneSetup
+import com.conduit.companion.PhoneSurface
+import com.conduit.companion.SurfacesWire
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,10 +18,12 @@ class CompanionRedesignTest {
         pair: PairState = PairState.Paired,
         ringing: Boolean = false,
         media: MediaKind? = null,
+        access: List<AccessItem> = emptyList(),
+        surfaces: SurfacesWire.State? = null,
     ) = CompanionStatus(
         link = link, lanListening = false, wirelessEnabled = false, pairState = pair, peerId = null,
         computerName = name, pairing = null, pairingError = null, localIps = emptyList(), callAwareness = false,
-        hasTelephony = true, access = emptyList(), ringing = ringing, media = media,
+        hasTelephony = true, access = access, ringing = ringing, media = media, surfaces = surfaces,
     )
 
     @Test
@@ -68,5 +72,59 @@ class CompanionRedesignTest {
         val stays = status(LinkState.Paused)
         assertTrue(heroLine(stays).contains("until you tap Reconnect"))
         assertFalse(linkLine(stays).contains("min"))
+    }
+
+    private val camera = AccessItem(AccessId.Camera, "Camera", "", "photo_camera", granted = true, required = false, actionLabel = null)
+    private val all = PhoneSurface.entries.toSet()
+
+    @Test
+    fun tilesStartAndStopOnTheComputer() {
+        val idle = status(LinkState.ConnectedEthernet, access = listOf(camera), surfaces = SurfacesWire.State(all, emptySet(), ""))
+        val busy = idle.copy(surfaces = SurfacesWire.State(all, all, ""))
+        for (s in PhoneSurface.entries) {
+            val off = surfaceTile(idle, s, null)
+            assertEquals(s.name, SurfaceTap.Ask(true), off.tap)
+            assertTrue(off.enabled && !off.live)
+            assertEquals("Starting…", surfaceTile(idle, s, true).subtitle)
+            val on = surfaceTile(busy, s, null)
+            assertEquals(s.name, SurfaceTap.Ask(false), on.tap)
+            assertTrue(on.enabled && on.live)
+            assertEquals("On · tap to stop", on.subtitle)
+            assertEquals("Stopping…", surfaceTile(busy, s, false).subtitle)
+            assertEquals("On · tap to stop", surfaceTile(busy, s, true).subtitle)
+        }
+    }
+
+    @Test
+    fun aTileThatCannotStartSaysWhy() {
+        val why = "PC Mode needs the cable or Wireless scrcpy."
+        val some = SurfacesWire.State(setOf(PhoneSurface.Mirror, PhoneSurface.Camera), emptySet(), why)
+        val on = status(LinkState.ConnectedWifi, surfaces = some)
+        val pc = surfaceTile(on, PhoneSurface.PcMode, null)
+        assertFalse(pc.enabled)
+        assertEquals(SurfaceTap.Explain(why), pc.tap)
+        assertEquals("the camera needs Android's yes first", SurfaceTap.AllowCamera, surfaceTile(on, PhoneSurface.Camera, null).tap)
+        // Not connected (also for the moment the last state is still known), and a computer that says nothing.
+        val gone = surfaceTile(status(LinkState.Waiting, surfaces = some.copy(running = all)), PhoneSurface.Mirror, null)
+        assertEquals(SurfaceTap.Explain("Connect to your computer first."), gone.tap)
+        assertFalse(gone.enabled || gone.live)
+        val old = surfaceTile(status(LinkState.ConnectedWifi), PhoneSurface.Mirror, null)
+        assertTrue((old.tap as SurfaceTap.Explain).message.contains("Update Conduit"))
+        assertFalse(old.enabled)
+    }
+
+    @Test
+    fun theEncryptedStreamShowsWithoutTheComputersWord() {
+        val old = status(LinkState.ConnectedWifi, media = MediaKind.Camera)
+        assertEquals(SurfaceTap.StopCameraHere, surfaceTile(old, PhoneSurface.Camera, null).tap)
+        val mirror = surfaceTile(old.copy(media = MediaKind.Mirror), PhoneSurface.Mirror, null)
+        assertTrue(mirror.live && mirror.enabled && mirror.tap is SurfaceTap.Explain)
+    }
+
+    @Test
+    fun ethernetIsNotCalledWifi() {
+        val cable = status(LinkState.ConnectedEthernet)
+        assertTrue(cable.connected)
+        for (line in listOf(linkLine(cable), heroLine(cable))) assertTrue(line, "Ethernet" in line && "Wi-Fi" !in line)
     }
 }

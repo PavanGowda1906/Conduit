@@ -2,6 +2,7 @@ package com.conduit.companion.ui
 
 import com.conduit.companion.CompanionService
 import com.conduit.companion.MediaKind
+import com.conduit.companion.PhoneSurface
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.dp
 
 fun linkLine(status: CompanionStatus): String = when (status.link) {
     LinkState.ConnectedWifi -> "Connected · Encrypted Wi-Fi"
+    LinkState.ConnectedEthernet -> "Connected · Encrypted Ethernet"
     LinkState.ConnectedUsb -> "Connected · USB"
     LinkState.Waiting -> if (status.lanListening) "Waiting · USB or Wi-Fi" else "Waiting · USB"
     LinkState.Paused -> if (status.pauseMinutes != null) "Paused · ${status.pauseMinutes} min left" else "Paused · computer can't connect"
@@ -146,6 +148,7 @@ fun HomeScreen(
                 SegmentPosition.First, "hub", "Route",
                 when (status.link) {
                     LinkState.ConnectedWifi -> "Encrypted Wi-Fi · Protocol v3 PFS + AEAD"
+                    LinkState.ConnectedEthernet -> "Encrypted Ethernet · Protocol v3 PFS + AEAD"
                     LinkState.ConnectedUsb -> "USB tunnel through adb"
                     LinkState.Waiting -> "Waiting for your computer"
                     LinkState.Paused -> status.pauseMinutes?.let { "Paused for $it more min" } ?: "Paused: new connections are refused"
@@ -153,8 +156,8 @@ fun HomeScreen(
                 },
             )
             DetailRow(
-                SegmentPosition.Middle, "wifi_tethering", "Wi-Fi addresses",
-                status.localIps.joinToString(", ").ifEmpty { "No Wi-Fi or hotspot address" },
+                SegmentPosition.Middle, "wifi_tethering", "Network addresses",
+                status.localIps.joinToString(", ").ifEmpty { "Not on a network" },
             )
             val peer = status.peerId
             if (peer != null) {
@@ -330,15 +333,13 @@ private fun SetupProgressCard(status: CompanionStatus, onClick: () -> Unit) {
     }
 }
 
-/** A grid of things this phone can do with the computer. */
+/** Things to do with the computer from here: every tile does something when tapped. */
 @Composable
 private fun QuickActions(status: CompanionStatus, actions: CompanionActions, onRoute: (String) -> Unit) {
     val feedback = LocalFeedback.current
     val connected = status.connected
     val offline = { feedback.showHint("Connect to your computer first.") }
     val name = status.computerName ?: "your computer"
-    val mirroring = status.media == MediaKind.Mirror
-    val camera = status.media == MediaKind.Camera
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionLabel("Quick actions")
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -349,44 +350,18 @@ private fun QuickActions(status: CompanionStatus, actions: CompanionActions, onR
             ActionCard("Control PC", "Touchpad and keyboard", "devices", Modifier.weight(1f), highlight = true) {
                 onRoute(CompanionRoutes.REMOTE_PC)
             }
-            ActionCard("Screen mirror", if (mirroring) "Live now" else "Start from computer", "screen_share", Modifier.weight(1f), live = mirroring) {
-                feedback.showHint(
-                    if (mirroring) "Mirroring is live. Stop it from Android's screen-share chip or on the computer."
-                    else "Open Conduit on the computer and choose Mirror. Android asks before sharing.",
-                )
-            }
+            SurfaceCard("Screen mirror", "screen_share", PhoneSurface.Mirror, status, actions, Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionCard("Phone camera", if (camera) "Live · tap to stop" else "Webcam for computer", "photo_camera", Modifier.weight(1f), live = camera) {
-                when {
-                    camera -> actions.stopCamera()
-                    !status.granted(AccessId.Camera) -> actions.openAccess(AccessId.Camera)
-                    else -> feedback.showHint("Choose Phone Camera in Conduit on the computer to start it.")
-                }
-            }
-            ActionCard("PC Mode", "Desktop on a big screen", "desktop_windows", Modifier.weight(1f)) {
-                feedback.showHint("Start PC Mode from Conduit on the computer (USB the first time).")
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionCard(
-                "Find my phone", if (status.ringing) "Ringing · tap to stop" else "Rung from computer",
-                "notifications_active", Modifier.weight(1f), live = status.ringing,
-            ) {
-                if (status.ringing) actions.stopRinging()
-                else feedback.showHint("Use Find My Phone in Conduit on the computer to ring this phone.")
-            }
-            ActionCard("Phone files", "Browse from computer", "folder_shared", Modifier.weight(1f)) {
-                if (status.granted(AccessId.Files)) feedback.showHint("Open Conduit on the computer to browse this phone's files.")
-                else actions.openAccess(AccessId.Files)
-            }
+            SurfaceCard("PC Mode", "desktop_windows", PhoneSurface.PcMode, status, actions, Modifier.weight(1f))
+            SurfaceCard("Phone camera", "photo_camera", PhoneSurface.Camera, status, actions, Modifier.weight(1f))
         }
     }
 }
 
 /** Rounded action card: icon badge over a title and one supporting line. */
 @Composable
-private fun ActionCard(
+internal fun ActionCard(
     title: String,
     subtitle: String,
     icon: String,
@@ -441,6 +416,7 @@ internal fun heroTitle(status: CompanionStatus): String = when {
 
 internal fun heroLine(status: CompanionStatus): String = when (status.link) {
     LinkState.ConnectedWifi -> "Linked over encrypted Wi-Fi"
+    LinkState.ConnectedEthernet -> "Linked over encrypted Ethernet"
     LinkState.ConnectedUsb -> "Linked over USB"
     LinkState.Waiting -> if (status.paired) "Open Conduit on your computer, or plug in USB" else "Scan the QR code from Conduit on your computer"
     LinkState.Paused -> status.pauseMinutes?.let { "Disconnected by you. Your computer can reconnect in $it min" }

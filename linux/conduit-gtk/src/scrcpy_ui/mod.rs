@@ -229,6 +229,7 @@ impl Scrcpy {
         });
         self.ctx.app.add_action(&action);
         crate::features::flashlight::follow_camera(self);
+        crate::features::surfaces::follow(self);
 
         // Client lifecycle for the bridge subscription.
         let weak = Rc::downgrade(self);

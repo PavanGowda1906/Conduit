@@ -23,6 +23,7 @@ pub mod remote_pc;
 pub mod rpc;
 pub mod share;
 pub mod stream;
+pub mod surfaces;
 pub mod vfs;
 mod wire;
 

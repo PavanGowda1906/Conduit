@@ -151,12 +151,13 @@ fun CompanionStatusPill(status: CompanionStatus, onClick: () -> Unit, modifier: 
     val (label, icon) = when (status.link) {
         LinkState.ConnectedUsb -> "USB" to "usb"
         LinkState.ConnectedWifi -> "Wi-Fi" to "wifi"
+        LinkState.ConnectedEthernet -> "Ethernet" to "hub"
         LinkState.Waiting -> "Waiting" to "sync"
         LinkState.Paused -> "Paused" to "pause"
         LinkState.ServiceStopped -> "Off" to "power_settings_new"
     }
     val dot = when (status.link) {
-        LinkState.ConnectedUsb, LinkState.ConnectedWifi -> p.primary
+        LinkState.ConnectedUsb, LinkState.ConnectedWifi, LinkState.ConnectedEthernet -> p.primary
         LinkState.Waiting -> p.primaryContainer
         LinkState.Paused, LinkState.ServiceStopped -> p.outline
     }

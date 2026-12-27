@@ -23,6 +23,7 @@ pub mod phone_sound;
 pub mod player;
 pub mod policy;
 pub mod remote_pc;
+pub mod surfaces;
 pub mod transfers;
 
 use crate::ui::now_playing::store::ArtStore;
@@ -47,6 +48,8 @@ pub struct Features {
     pub phone_sound: Rc<phone_sound::PhoneSoundService>,
     pub transfers: Rc<transfers::Transfers>,
     pub flashlight: Rc<flashlight::Flashlight>,
+    // The phone app's Mirror, PC Mode and Camera tiles.
+    pub surfaces: Rc<surfaces::Surfaces>,
 }
 
 thread_local! {
@@ -70,6 +73,7 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
     let phone_sound = phone_sound::PhoneSoundService::start(ctx);
     let transfers = transfers::Transfers::start(ctx, &handoff);
     let flashlight = flashlight::Flashlight::start(ctx);
+    let surfaces = surfaces::Surfaces::start(ctx);
     let f = Rc::new(Features {
         notifications,
         clipboard,
@@ -83,6 +87,7 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
         phone_sound,
         transfers,
         flashlight,
+        surfaces,
     });
     FEATURES.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&f)));
     answer_alerts(ctx, &f);

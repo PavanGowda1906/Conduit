@@ -30,6 +30,8 @@ mod phones;
 /// Remote PC (phone controls this computer); Rust-only, not exported to Swift.
 pub mod remote_pc;
 mod share;
+/// What the computer shows of the phone, asked for from the phone; the closure form is Rust-only.
+pub mod surfaces;
 mod usb_pair;
 pub use adb_bridge::*;
 pub use apps_camera::*;

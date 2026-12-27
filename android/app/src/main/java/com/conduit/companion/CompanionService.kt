@@ -767,7 +767,8 @@ class CompanionService : Service() {
             accessGuard.recordSuccess(remoteAddr)
             runCatching { socket.soTimeout = READ_TIMEOUT_MS }
             when (auth.role) {
-                SessionRole.Control -> serveControl(auth.aead, input, output, isLanSocket, token)
+                SessionRole.Control ->
+                    serveControl(auth.aead, input, output, isLanSocket, isLanSocket && NetworkAddressHelper.isEthernet(socket.localAddress), token)
                 SessionRole.AdbBridge -> serveBridge(auth.aead, input, output, token)
             }
         } catch (e: IOException) {
@@ -792,6 +793,7 @@ class CompanionService : Service() {
         input: java.io.InputStream,
         output: java.io.OutputStream,
         isLan: Boolean,
+        overCable: Boolean,
         token: Int,
     ) {
         if (!isAdmitted(token)) {
@@ -804,7 +806,7 @@ class CompanionService : Service() {
             // Already authenticated by SessionAuth; the session never sees the secret.
             authenticate = { aead },
             // Refused (and closed) when Unpair, Pause, a new pairing or a stop came in meanwhile.
-            onAuthenticated = { next -> if (!swapSession(next, isLan, token)) next.close() },
+            onAuthenticated = { next -> if (!swapSession(next, isLan, overCable, token)) next.close() },
             backend = NotificationRelayService.backend(this),
             vfs = AndroidVfsBackend.create(this),
             device = deviceBackend,
@@ -1011,8 +1013,8 @@ class CompanionService : Service() {
     private fun isAdmitted(token: Int): Boolean = sessions.mayServe(token, CompanionPrefs.isPaused(this), running)
 
     /** Installs [next] unless its admission [token] was revoked meanwhile; false means refused. */
-    private fun swapSession(next: CompanionSession, isLan: Boolean, token: Int): Boolean =
-        when (val result = sessions.install(next, isLan, token, CompanionPrefs.isPaused(this), running)) {
+    private fun swapSession(next: CompanionSession, isLan: Boolean, overCable: Boolean, token: Int): Boolean =
+        when (val result = sessions.install(next, isLan, token, CompanionPrefs.isPaused(this), running, overCable)) {
             SessionRegistry.Install.Refused -> false
             is SessionRegistry.Install.Installed -> {
                 // Never on this thread: it is about to serve the new session, and closing the old
@@ -1138,6 +1140,7 @@ class CompanionService : Service() {
 
         /** What the app shows: the live route, or the one of a moment ago while the computer reconnects. */
         val shownRouteIsLan: Boolean? get() = sessions.shownRouteIsLan()
+        val shownRouteIsCable: Boolean get() = sessions.shownRouteIsCable()
 
         @Volatile
         var isRunning = false

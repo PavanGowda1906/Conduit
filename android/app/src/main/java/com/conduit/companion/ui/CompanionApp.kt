@@ -29,9 +29,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -49,12 +51,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.conduit.companion.PhoneSurface
 import kotlinx.coroutines.delay
 
 /**
@@ -90,6 +94,8 @@ interface CompanionActions {
     fun stopRinging()
     /** Ends a wireless camera stream from this phone. */
     fun stopCamera()
+    /** Asks the connected computer to open or close [surface]. */
+    fun showOnComputer(surface: PhoneSurface, on: Boolean)
 }
 
 /** A destructive or disruptive action waiting for the user to confirm it. */
@@ -213,6 +219,8 @@ fun CompanionApp(
                 }
             }
 
+            StatusBarShade(Modifier.align(Alignment.TopCenter).zIndex(2f))
+
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -270,6 +278,16 @@ private fun Modifier.blockPointerInput(): Modifier = pointerInput(Unit) {
         while (true) {
             awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
         }
+    }
+}
+
+/** What scrolls up fades out before the clock and the icons of Android's status bar. */
+@Composable
+private fun StatusBarShade(modifier: Modifier) {
+    val surface = LocalPixelPalette.current.surface
+    Column(modifier.fillMaxWidth()) {
+        Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(surface))
+        Spacer(Modifier.fillMaxWidth().height(12.dp).background(Brush.verticalGradient(listOf(surface, surface.copy(alpha = 0f)))))
     }
 }
 

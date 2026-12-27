@@ -279,6 +279,7 @@ class CompanionSession(
         com.conduit.companion.remotepc.RemotePcWire.METHOD_STATUS,
         com.conduit.companion.remotepc.RemotePcWire.METHOD_FRAME ->
             Reply(com.conduit.companion.remotepc.RemotePcLink.onRpc(req.method, req.body))
+        SurfacesWire.METHOD_STATE -> Reply(SurfacesLink.shared.onState(this, req.body))
         else -> dispatchDevice(req)
     }
 

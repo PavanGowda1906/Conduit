@@ -211,6 +211,18 @@ final class AppEnvironment: ObservableObject {
     var isMirroring: Bool { scrcpy.isRunning(.screen) || wireless.isActive(.mirror) }
     var isCameraRunning: Bool { camera.isRunning || wireless.isActive(.camera) }
 
+    /// For the phone app's tiles: what runs here, what could start, and why something cannot.
+    var phoneSurfaces: PhoneSurfacesState {
+        let route = streamRoute
+        var s = PhoneSurfacesState(can: [], running: [], why: "")
+        if case .unavailable(let why) = route { s.why = why + "." } else { s.can = [.mirror, .camera] }
+        if route.isScrcpy { s.can.append(.pcMode) }
+        if isMirroring { s.running.append(.mirror) }
+        if pcMode.isActive { s.running.append(.pcMode) }
+        if isCameraRunning { s.running.append(.camera) }
+        return s
+    }
+
     /// Camera recording runs scrcpy `--record` (USB or Wireless scrcpy). The encrypted H.264
     /// fallback camera has no recorder, and it holds the phone camera while it runs.
     var canRecordCamera: Bool { streamRoute.isScrcpy && !wireless.isActive(.camera) }
