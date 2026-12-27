@@ -2107,7 +2107,7 @@ impl PcMode {
     /// How the session reaches the phone.
     pub fn link_text(&self) -> String {
         match self.session_serial() {
-            Some(s) if s.is_bridge() => "Connected over Wi-Fi (encrypted bridge)".into(),
+            Some(s) if s.is_bridge() => format!("Connected over encrypted {}", self.ctx.state.with(|d| d.air_name())),
             Some(_) => "Connected over USB".into(),
             None => "Not connected".into(),
         }
@@ -2115,6 +2115,7 @@ impl PcMode {
 
     pub fn link_symbol(&self) -> &'static str {
         match self.session_serial() {
+            Some(s) if s.is_bridge() && self.ctx.state.with(|d| d.air_name()) != "Wi-Fi" => "lan",
             Some(s) if s.is_bridge() => "wifi",
             Some(_) => "usb",
             None => "link_off",

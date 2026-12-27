@@ -202,6 +202,14 @@ impl StateData {
         }
     }
 
+    /// The same where no cable to the phone is meant: "Wi-Fi" or "Ethernet".
+    pub fn air_name(&self) -> &'static str {
+        match self.link_name() {
+            "USB" => InterfaceKind::Wifi.label(),
+            name => name,
+        }
+    }
+
     /// `USB · 3 ms` while active, else `None`.
     pub fn route_badge(&self) -> Option<String> {
         if !self.is_active() || self.session.route == ActiveRoute::Disconnected {

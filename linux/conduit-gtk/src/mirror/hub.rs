@@ -77,7 +77,7 @@ fn advice(m: &StageModel) -> Option<Advice> {
         // The camera goes over Wi-Fi without the full view as well.
         None if r.kind == RouteKind::Wifi && m.mode == StageMode::Screen => new(
             sym::LOCK,
-            "Connected over encrypted Wi-Fi: mirror, PC Mode, app windows, camera, sound and the keyboard work as with the cable.".into(),
+            format!("No cable needed: Mirror, PC Mode, App Windows, Camera, sound and keyboard all run over the encrypted {} connection.", r.link),
             None,
         ),
         None => None,

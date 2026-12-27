@@ -38,6 +38,9 @@ pub fn brief(what: &Activity) -> Brief {
         Activity::ClipboardIn { chars } => {
             b(sym::CLIPBOARD, "Phone clipboard copied", if *chars == 1 { "1 character".into() } else { format!("{chars} characters") })
         }
+        Activity::ScreenCopy { width, height, bytes } => {
+            b("screenshot", "Phone screen copied", format!("{width} × {height} · {}", policy::format_bytes(*bytes)))
+        }
         Activity::Transfer(t) => {
             let words::Line { symbol, title, detail, failed } = words::line(t);
             Brief { symbol, title, detail, failed }
@@ -47,7 +50,7 @@ pub fn brief(what: &Activity) -> Brief {
 
 /// The line shows a name, a link or a text: blurred under Privacy Blur.
 fn detail_is_private(what: &Activity) -> bool {
-    !matches!(what, Activity::Screenshot(..) | Activity::ClipboardIn { .. })
+    !matches!(what, Activity::Screenshot(..) | Activity::ClipboardIn { .. } | Activity::ScreenCopy { .. })
 }
 
 /// "now", "5 min ago".
@@ -398,6 +401,9 @@ impl Page {
             Activity::ClipboardIn { chars } => {
                 col.append(&note(&format!("{chars} characters from the phone were put on this computer's clipboard.")));
             }
+            Activity::ScreenCopy { .. } => {
+                col.append(&note("The picture was put on this computer's clipboard. Paste it where you need it."));
+            }
             Activity::Transfer(_) => {}
         }
         if buttons.first_child().is_some() {
@@ -463,6 +469,8 @@ mod tests {
         assert_eq!(line(Activity::LinkOut("https://example.com/a?b".into())), ("Link sent to phone".into(), "example.com".into(), false));
         assert_eq!(line(Activity::TextIn("one\ntwo".into())), ("Text from phone".into(), "one two".into(), false));
         assert_eq!(line(Activity::ClipboardIn { chars: 1 }).1, "1 character");
+        let copy = Activity::ScreenCopy { width: 1080, height: 2408, bytes: 1_500_000 };
+        assert!(line(copy).1.starts_with("1080 × 2408 · "));
         assert!(detail_is_private(&Activity::LinkIn("https://example.com".into())));
         assert!(!detail_is_private(&Activity::ClipboardIn { chars: 1 }));
         let t = Batch { ended_ms: Some(1), receipt: Some(received(&[], Some("The link dropped"))), ..Batch::default() };

@@ -134,6 +134,10 @@ pub trait Env {
     fn phone(&self) -> Option<(String, String)>;
     /// The paired link is up.
     fn tunnel_up(&self) -> bool;
+    /// What carries that link: "Wi-Fi", "Ethernet".
+    fn air(&self) -> &'static str {
+        "Wi-Fi"
+    }
     /// The user disconnected on the phone: only a tap on Reconnect there brings it back.
     fn paused_on_phone(&self) -> bool {
         false
@@ -1617,6 +1621,10 @@ impl Controller {
     }
 
     fn route(&self) -> Option<Route> {
+        self.way().map(|r| r.over(self.env.air()))
+    }
+
+    fn way(&self) -> Option<Route> {
         let (source, mode, failed, by_hand) = {
             let i = self.inner.borrow();
             (i.source, i.mode, i.failed.clone(), i.by_hand)

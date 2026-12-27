@@ -95,6 +95,8 @@ pub struct Model {
     /// A phone is paired with this computer.
     pub paired: bool,
     pub over_bridge: bool,
+    /// What carries the bridge: "Wi-Fi", "Ethernet".
+    pub air: &'static str,
     pub last_error: Option<String>,
     pub pending_restore: bool,
     pub recovering: bool,
@@ -118,7 +120,7 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn live(s: &Scrcpy, paired: bool) -> Model {
+    pub fn live(s: &Scrcpy, paired: bool, air: &'static str) -> Model {
         let p = &s.pcmode;
         let blocker = s.blocker();
         let target = s.stream_target();
@@ -132,6 +134,7 @@ impl Model {
                 target.map(|t| scrcpy_ui::StreamRoute::of(&t)),
                 Some(scrcpy_ui::StreamRoute::Bridge)
             ),
+            air,
             last_error: p.last_error(),
             pending_restore: p.pending_restore().is_some(),
             recovering: p.is_recovering(),
@@ -161,6 +164,7 @@ impl Model {
             needs_phone: false,
             paired: true,
             over_bridge: false,
+            air: "Wi-Fi",
             last_error: None,
             pending_restore: false,
             recovering: false,
@@ -233,7 +237,7 @@ pub fn hero(m: &Model) -> Hero {
                 1 => ", 1 window".to_owned(),
                 _ => format!(", {n} windows"),
             };
-            let route = if m.over_bridge { "Wi-Fi" } else { "USB" };
+            let route = if m.over_bridge { m.air } else { "USB" };
             new(format!("Running over {route}, {} × {}{apps}", d.width, d.height), ("Stop PC Mode", Go::Toggle), true, Some(true))
         }
         PcModePhase::Stopping => new("Putting the phone back as it was".into(), ("Stopping", Go::Toggle), false, Some(false)),
@@ -249,7 +253,7 @@ pub fn hero(m: &Model) -> Hero {
         }
         PcModePhase::Idle if m.blocker.is_some() => new("Not ready to start".into(), start, false, None),
         PcModePhase::Idle => {
-            new(if m.over_bridge { "Ready over Wi-Fi" } else { "Ready over USB" }.into(), start, true, None)
+            new(format!("Ready over {}", if m.over_bridge { m.air } else { "USB" }), start, true, None)
         }
     }
 }
@@ -374,8 +378,8 @@ pub fn card(ctx: &Ctx) -> GlassSurface {
     let state = Rc::clone(&ctx.state);
     let render: Rc<dyn Fn()> = Rc::new(move || {
         if let Some(s) = weak.upgrade() {
-            let paired = state.with(|d| d.is_paired());
-            card.render(&Model::live(&s, paired));
+            let (paired, air) = state.with(|d| (d.is_paired(), d.air_name()));
+            card.render(&Model::live(&s, paired, air));
         }
     });
     render();
@@ -1240,6 +1244,7 @@ mod tests {
         let ready = h(&Model::sample());
         assert_eq!((ready.main.0, ready.enabled, ready.status.as_str()), ("Start PC Mode", true, "Ready over USB"));
         assert_eq!(h(&Model { over_bridge: true, ..Model::sample() }).status, "Ready over Wi-Fi");
+        assert_eq!(h(&Model { over_bridge: true, air: "Ethernet", ..Model::sample() }).status, "Ready over Ethernet");
         // The click shows at once, and a start can be taken back.
         let starting = h(&Model { starting: true, ..Model::sample() });
         assert_eq!((starting.main, starting.enabled), (("Cancel", Go::Toggle), true));

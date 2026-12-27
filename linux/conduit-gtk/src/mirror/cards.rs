@@ -53,7 +53,7 @@ fn go_words(mode: StageMode, phase: &Phase, wireless: bool, recording: bool) -> 
 fn line_of(mode: StageMode, phase: &Phase, m: &StageModel) -> String {
     let mine = m.mode == mode;
     let note = || m.note.clone().filter(|_| mine);
-    let kind = m.route.as_ref().map(|r| r.kind).filter(|k| mine || *k == RouteKind::Usb);
+    let route = m.route.as_ref().filter(|r| mine || r.kind == RouteKind::Usb);
     match phase {
         Phase::NoPhone => "No phone connected".into(),
         Phase::Elsewhere(s) | Phase::Ended(s) => s.clone(),
@@ -61,14 +61,13 @@ fn line_of(mode: StageMode, phase: &Phase, m: &StageModel) -> String {
         Phase::Reconnecting => note().unwrap_or_else(|| "Reconnecting".into()),
         Phase::Live if m.toggles.popped_out => "In its own window".into(),
         Phase::Live => "Beside the pages".into(),
-        Phase::Idle => match (mode, kind) {
-            (StageMode::Camera, _) => "Use it here or as a webcam",
-            (_, Some(RouteKind::Usb)) => "scrcpy over USB",
-            (_, Some(RouteKind::Wifi)) => "scrcpy over encrypted Wi-Fi",
-            (_, Some(RouteKind::Companion)) => "Basic view over encrypted Wi-Fi",
-            (_, None) => "See and use your phone here",
-        }
-        .into(),
+        Phase::Idle => match (mode, route.map(|r| (r.kind, r.link))) {
+            (StageMode::Camera, _) => "Use it here or as a webcam".into(),
+            (_, Some((RouteKind::Usb, _))) => "scrcpy over USB".into(),
+            (_, Some((RouteKind::Wifi, link))) => format!("scrcpy over encrypted {link}"),
+            (_, Some((RouteKind::Companion, link))) => format!("Basic view over encrypted {link}"),
+            (_, None) => "See and use your phone here".into(),
+        },
     }
 }
 
@@ -588,6 +587,8 @@ mod tests {
         assert_eq!(line_of(StageMode::Screen, &Phase::Idle, &m), "See and use your phone here");
         let m = StageModel { route: Some(Route::companion()), ..StageModel::default() };
         assert_eq!(line_of(StageMode::Screen, &Phase::Idle, &m), "Basic view over encrypted Wi-Fi");
+        let m = StageModel { route: Some(Route::wifi().over("Ethernet")), ..StageModel::default() };
+        assert_eq!(line_of(StageMode::Screen, &Phase::Idle, &m), "scrcpy over encrypted Ethernet");
         assert_eq!(line_of(StageMode::Camera, &Phase::Ended("The camera is in use.".into()), &m), "The camera is in use.");
     }
 

@@ -1047,14 +1047,18 @@ impl Home {
             h.schedule();
             match r {
                 Ok(Some(mut png)) => {
-                    if gdk::Texture::from_bytes(&glib::Bytes::from(&png[..])).is_err() {
+                    let Ok(picture) = gdk::Texture::from_bytes(&glib::Bytes::from(&png[..])) else {
                         png.fill(0);
                         h.ctx.toast("The phone did not return a usable image");
                         return;
-                    }
+                    };
+                    let bytes = png.len();
                     // Through the clipboard sync so its echo guard keeps Auto-Sync from sending it back.
-                    let ctx = h.ctx.clone();
+                    let (ctx, handoff) = (h.ctx.clone(), Rc::clone(&h.f.handoff));
                     h.f.clipboard.copy_image_then("image/png", png, move |there| {
+                        if there {
+                            handoff.record_screen_copy(&picture, bytes);
+                        }
                         ctx.toast(if there { "Phone screenshot copied to the clipboard" } else { "Could not copy the phone's screenshot" });
                     });
                 }

@@ -393,6 +393,10 @@ impl Env for AppEnv {
         self.ctx.state.with(|d| d.is_active())
     }
 
+    fn air(&self) -> &'static str {
+        self.ctx.state.with(|d| d.air_name())
+    }
+
     fn paused_on_phone(&self) -> bool {
         self.ctx.state.with(|d| !d.is_active() && d.session.problem == Some(conduit_ffi::ConnectionProblem::PausedOnPhone))
     }

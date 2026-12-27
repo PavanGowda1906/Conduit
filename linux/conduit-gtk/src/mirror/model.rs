@@ -56,19 +56,12 @@ pub enum RouteKind {
     Companion,
 }
 
-impl RouteKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            RouteKind::Usb => "USB",
-            RouteKind::Wifi | RouteKind::Companion => "Wi-Fi",
-        }
-    }
-}
-
 /// The route, and when it holds something back: what, and the one step that improves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     pub kind: RouteKind,
+    /// What carries it: "USB", "Wi-Fi", "Ethernet".
+    pub link: &'static str,
     /// One short sentence, e.g. "Taps and swipes only, no sound."
     pub limit: Option<String>,
     /// Label of the improving step (`StageActions::improve_route`), e.g. "Set up full Wi-Fi".
@@ -77,19 +70,28 @@ pub struct Route {
 
 impl Route {
     pub fn usb() -> Route {
-        Route { kind: RouteKind::Usb, limit: None, step: None }
+        Route { kind: RouteKind::Usb, link: "USB", limit: None, step: None }
     }
 
     pub fn wifi() -> Route {
-        Route { kind: RouteKind::Wifi, limit: None, step: None }
+        Route { kind: RouteKind::Wifi, link: "Wi-Fi", limit: None, step: None }
     }
 
     /// The basic stream: what it lacks and how to get the full one.
     pub fn companion() -> Route {
         Route {
             kind: RouteKind::Companion,
-            limit: Some("Basic Wi-Fi view: taps and swipes, no sound.".into()),
+            link: "Wi-Fi",
+            limit: Some("Basic view: taps and swipes, no sound.".into()),
             step: Some("Set up the full view".into()),
+        }
+    }
+
+    /// Names what carries the encrypted link; a cable keeps its own name.
+    pub fn over(self, air: &'static str) -> Route {
+        match self.kind {
+            RouteKind::Usb => self,
+            _ => Route { link: air, ..self },
         }
     }
 }
@@ -560,7 +562,7 @@ impl StageModel {
     /// The status line and its dot.
     pub fn status(&self) -> (Tone, String) {
         let over = |verb: &str| match &self.route {
-            Some(r) => format!("{verb} over {}", r.kind.label()),
+            Some(r) => format!("{verb} over {}", r.link),
             None => verb.to_owned(),
         };
         match &self.phase {
@@ -746,6 +748,9 @@ mod tests {
         m.phase = Phase::Live;
         m.route = Some(Route::companion());
         assert_eq!(m.status(), (Tone::Live, "Live over Wi-Fi".into()));
+        m.route = Some(Route::wifi().over("Ethernet"));
+        assert_eq!(m.status(), (Tone::Live, "Live over Ethernet".into()));
+        assert_eq!(Route::usb().over("Ethernet"), Route::usb());
         m.route = None;
         assert_eq!(m.status().1, "Live");
         m.phase = Phase::Ended("The phone was locked.".into());

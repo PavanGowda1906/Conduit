@@ -395,13 +395,18 @@ fn phone_screenshot(ctx: &Ctx) {
     let c = ctx.clone();
     ctx.hub.spawn(async move { q.screenshot(&serial, None).await }, move |r| match r {
         Ok(Some(mut png)) => {
-            if gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&png[..])).is_err() {
+            let Ok(picture) = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&png[..])) else {
                 png.fill(0);
                 c.toasts.tell("The phone did not return a usable image");
                 return;
-            }
+            };
+            let (f, bytes) = (crate::features::start(&c), png.len());
+            let handoff = Rc::clone(&f.handoff);
             // Through the clipboard sync so its echo guard keeps Auto-Sync from sending it back.
-            crate::features::start(&c).clipboard.copy_image_then("image/png", png, move |there| {
+            f.clipboard.copy_image_then("image/png", png, move |there| {
+                if there {
+                    handoff.record_screen_copy(&picture, bytes);
+                }
                 c.toasts.tell(if there { "Screenshot copied" } else { NOT_COPIED });
             });
         }

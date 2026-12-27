@@ -761,6 +761,13 @@ impl NotificationStore {
         is_local_key(key)
     }
 
+    /// A test alert that was answered or dismissed is gone, as on the phone.
+    fn answered(&self, key: &str) {
+        self.shelf.borrow_mut().remove(key);
+        self.ctx.toasts.retract(key);
+        self.changed.notify();
+    }
+
     /// Runs the phone action `index` of `key`.
     pub fn invoke(self: &Rc<Self>, key: &str, index: u8) {
         self.invoke_then(key, index, |_| {});
@@ -769,7 +776,7 @@ impl NotificationStore {
     /// `done` gets why it did not work, or `None`. The same for the others that end in `_then`.
     pub fn invoke_then(self: &Rc<Self>, key: &str, index: u8, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
-            self.ctx.toast("Test alert: actions run on the phone for real alerts");
+            self.answered(key);
             return done(None);
         }
         let key = key.to_owned();
@@ -787,8 +794,7 @@ impl NotificationStore {
 
     pub fn reply_then(self: &Rc<Self>, key: &str, text: String, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
-            self.ctx
-                .toast("Test alert: replies go to the phone for real alerts");
+            self.answered(key);
             return done(None);
         }
         let key = key.to_owned();
@@ -806,9 +812,7 @@ impl NotificationStore {
 
     pub fn dismiss_then(self: &Rc<Self>, key: &str, done: impl FnOnce(Option<String>) + 'static) {
         if Self::is_test(key) {
-            self.shelf.borrow_mut().remove(key);
-            self.ctx.toasts.retract(key);
-            self.changed.notify();
+            self.answered(key);
             return done(None);
         }
         self.dismiss_all(vec![key.to_owned()], "Couldn't dismiss", done);
@@ -901,8 +905,11 @@ impl NotificationStore {
             title,
             text,
             otp,
-            // No phone actions: the daemon would route them to the phone, which has no such alert.
-            actions: Vec::<NotificationActionItem>::new(),
+            // They end the alert here: the phone has no such alert.
+            actions: vec![
+                NotificationActionItem { index: 0, title: "Reply".into(), has_reply: true },
+                NotificationActionItem { index: 1, title: "Mark as read".into(), has_reply: false },
+            ],
         };
         self.upsert(item.clone());
         self.ctx.toasts.alert(&item);

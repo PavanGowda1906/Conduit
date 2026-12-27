@@ -47,6 +47,8 @@ pub enum Activity {
     LinkOut(String),
     TextIn(String),
     ClipboardIn { chars: usize },
+    /// The phone's screen, copied to this computer's clipboard from here.
+    ScreenCopy { width: i32, height: i32, bytes: u64 },
     /// Files that moved together, either way.
     Transfer(Box<Batch>),
 }
@@ -375,6 +377,10 @@ impl Handoff {
         drop(a);
         self.changed.notify();
         id
+    }
+
+    pub fn record_screen_copy(&self, picture: &gdk::Texture, bytes: usize) {
+        self.record(Activity::ScreenCopy { width: picture.width(), height: picture.height(), bytes: bytes as u64 });
     }
 
     pub fn set_on_files(&self, f: impl Fn(Receipt) + 'static) {
