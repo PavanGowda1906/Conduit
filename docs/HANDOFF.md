@@ -1639,8 +1639,11 @@ table. The window has to do that itself, as it holds off the desktop's shortcuts
 Goal: from the download to a paired phone with one click, on the Mac and on Linux. Measured with a Samsung J6 (Android 11) that
 had no Conduit: one click, installed, paired and connected a few seconds later, 5 of 5 automatic grants in place. The Linux guide
 was clicked through on Fedora 44 (ARM) with a pretend adb, `linux/scripts/pretend-phone/run.sh
-linux/scripts/pretend-phone/guide.py` (21 checks, Home only: its copy in Settings was not looked at); **no real phone was set up from Linux yet, and the changed packages
-were never built.**
+linux/scripts/pretend-phone/guide.py` (21 checks, Home only: its copy in Settings was not looked at); the changed packages were never built yet. **A POCO M3
+(Android 12, MIUI 14) without Conduit was set up from Fedora by hand: one click, connected 14 s later, 6 of 7 grants.**
+What that run found: Android's `content` tool takes 2.6 to 5.2 s on that phone and was cut off after 5 (now
+`hooks.rs` `ASK_COMPANION`, 12 s), and a phone that was just paired refuses for a moment, which Linux called "isn't
+running on the phone" (now `StateData::just_paired`).
 
 | Part | Where | How |
 |---|---|---|
@@ -1661,6 +1664,8 @@ packages bring the phone app as `/usr/share/conduit/Conduit-Companion.apk`, alwa
 (PKGBUILD), `linux/target/dist/` (Debian), `--define "phone_app …"` (Fedora). The AppImage names its own copy with
 `CONDUIT_PHONE_APP`, because its `/usr/share` leads through `/tmp`. Not on Linux: the card right after pairing that asks
 for the two grants that need a yes (Settings › Set up everything has them).
+scrcpy: the Fedora and Debian packages bring scrcpy's own x86-64 build (`fetch-scrcpy-client.sh`, pinned) in
+`/usr/lib/conduit/scrcpy`; `caps.rs` `find_scrcpy` takes that copy before the system's. Nobody is asked for a path.
 
 To see it as a new user without unpairing: copy the built app, change `CFBundleIdentifier` in the copy, sign it again. It then
 has its own settings and its own Keychain item (`SessionSecretStore.defaultService` follows the bundle identifier).

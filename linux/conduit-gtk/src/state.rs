@@ -112,6 +112,8 @@ pub struct StateData {
     /// The active phone was connected since it became the active one: it is being reached again,
     /// not for the first time.
     pub had_session: bool,
+    /// When a phone was paired over the cable, until it connects: see [`StateData::just_paired`].
+    pub paired_at: Option<std::time::Instant>,
     pub transport_mode: TransportMode,
     /// Last known USB presence of the active phone; `Unknown` (adb restarting) never overwrites a
     /// known answer. Another phone on the cable counts as absent here: see `usb_cable`.
@@ -167,6 +169,7 @@ impl Default for StateData {
             usb_cable: UsbCable::Unknown,
             phones: Vec::new(),
             had_session: false,
+            paired_at: None,
             telemetry: None,
             telemetry_stale: false,
             latency_ms: None,
@@ -314,6 +317,12 @@ impl StateData {
         self.keyring.as_ref().filter(|_| blocked)
     }
 
+    /// Paired over the cable a moment ago. The phone opens its door anew for the new key and refuses until then,
+    /// which is no fault anybody has to hear about.
+    pub fn just_paired(&self) -> bool {
+        self.paired_at.is_some_and(|t| t.elapsed() < OPENS_ITS_DOOR)
+    }
+
     /// The one step that helps while no phone is connected. Pairing with a QR code leads only when
     /// no phone is paired; a paired phone that is away never needs it.
     pub fn next_step(&self) -> NextStep {
@@ -328,6 +337,9 @@ impl StateData {
             return NextStep::PairAgain;
         }
         if !self.client_alive || self.session.state == ConnState::Disconnected {
+            if self.just_paired() {
+                return NextStep::Wait;
+            }
             return NextStep::Connect;
         }
         match problem {
@@ -525,15 +537,23 @@ impl AppState {
 // Pure helpers (unit-tested).
 // ---------------------------------------------------------------------------------------------
 
+/// How long a phone may take to answer after a pairing over the cable (measured: 4 s on a POCO M3).
+const OPENS_ITS_DOOR: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Applies one session snapshot (R-02): the route only counts while active.
 pub fn apply_session(d: &mut StateData, snapshot: SessionSnapshot) {
     let active = snapshot.state == ConnState::Active;
+    let opening = d.just_paired()
+        && matches!(snapshot.problem, Some(ConnectionProblem::ConnectionRefused | ConnectionProblem::PhoneUnreachable));
     d.session = SessionSnapshot {
         route: if active { snapshot.route } else { ActiveRoute::Disconnected },
-        problem: if active { None } else { snapshot.problem },
+        problem: if active || opening { None } else { snapshot.problem },
         ..snapshot
     };
     d.had_session |= active;
+    if active {
+        d.paired_at = None;
+    }
     if !active {
         d.latency_ms = None;
         d.ring_local = false;
@@ -1071,6 +1091,24 @@ pub(crate) mod tests {
         assert!(after(None));
         assert!(!after(Some(SecretLocation::File)));
         assert!(after(Some(SecretLocation::SecretService)));
+    }
+
+    #[test]
+    fn a_phone_that_was_just_paired_gets_a_moment_to_answer() {
+        use ConnectionProblem as P;
+        let snap = |state, problem| SessionSnapshot { state, route: ActiveRoute::Disconnected, epoch: 1, peer: None, problem };
+        let refused = || snap(ConnState::Reconnecting, Some(P::ConnectionRefused));
+        let mut d = StateData { paired_at: Some(std::time::Instant::now()), ..Default::default() };
+        apply_session(&mut d, refused());
+        assert_eq!(d.session.problem, None);
+        apply_session(&mut d, snap(ConnState::Reconnecting, Some(P::TurnedOffOnPhone)));
+        assert_eq!(d.session.problem, Some(P::TurnedOffOnPhone), "what the phone itself says is no guess");
+        apply_session(&mut d, snap(ConnState::Active, None));
+        apply_session(&mut d, refused());
+        assert_eq!(d.session.problem, Some(P::ConnectionRefused), "it had answered");
+        d.paired_at = std::time::Instant::now().checked_sub(OPENS_ITS_DOOR);
+        apply_session(&mut d, refused());
+        assert_eq!(d.session.problem, Some(P::ConnectionRefused), "the moment is over");
     }
 
     #[test]

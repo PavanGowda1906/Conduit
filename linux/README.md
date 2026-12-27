@@ -87,9 +87,9 @@ rpmbuild -ba --define "commit $commit" linux/packaging/fedora/conduit.spec
 sudo dnf install ~/rpmbuild/RPMS/*/conduit-0.1.0-*.rpm
 ```
 
-Fedora doesn't package scrcpy. Mirror, PC Mode and the camera inside the app don't need it: Conduit brings the one
-file they use. App Windows and a camera in a window of scrcpy's own do: use the AppImage, which has scrcpy built in, or
-install scrcpy 3.0 or newer yourself and set its path in Settings.
+Fedora doesn't package scrcpy. The released package has it inside (scrcpy's own build, x86-64), and so has yours with
+`bash linux/scripts/fetch-scrcpy-client.sh ~` before and `--define "scrcpy_client $HOME/scrcpy"` for `rpmbuild`. Without
+it App Windows and recordings are missing; Mirror, PC Mode and the camera inside the app work either way.
 
 The spec needs no network access, so it also builds in mock, or in COPR with networking off. `%check` validates
 the desktop entry and the AppStream metadata, and runs the Linux workspace tests. None of them needs a phone or a
@@ -123,8 +123,9 @@ Ubuntu 24.04's `rustc` (1.75) and Debian 13's (1.85) are older than 1.89. Use on
 non-archive build you can set `CONDUIT_ALLOW_NETWORK=1` to let cargo download crates. `debian/copyright` has one
 stanza per vendored crate.
 
-Ubuntu 24.04 ships scrcpy 1.25, which is too old for App Windows and the camera: use the AppImage, or
-install a newer scrcpy from upstream and set its path in Settings. libadwaita 1.5 (Ubuntu 24.04) is the oldest supported version.
+Ubuntu 24.04 ships scrcpy 1.25, which is too old for App Windows and recordings. The released package has scrcpy's own
+build inside (x86-64), and so has yours with `bash linux/scripts/fetch-scrcpy-client.sh linux/target/dist` before
+`dpkg-buildpackage`. libadwaita 1.5 (Ubuntu 24.04) is the oldest supported version.
 
 ### Flatpak (experimental, not supported)
 

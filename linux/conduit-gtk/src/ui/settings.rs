@@ -804,7 +804,7 @@ pub fn capabilities(c: &Capabilities) -> Vec<Capability> {
             ok: c.scrcpy.is_some(),
             detail: match &c.scrcpy {
                 Some(v) => format!("Version {v}"),
-                None => "Not found: install scrcpy for App windows and the camera.".to_owned(),
+                None => "Not in this copy of Conduit. App windows and recordings need it; Conduit's downloads bring it.".to_owned(),
             },
         },
         Capability {
@@ -2416,7 +2416,7 @@ pub(crate) fn tool_fields(ctx: &Ctx, fields: &gtk::Box) {
             ctx2.adb().map(|a| a.path().as_path().display().to_string()),
             "Not found. Install android-tools (Arch, Fedora) or adb (Debian, Ubuntu).",
         );
-        scrcpy.say(ctx2.scrcpy_program().map(|p| p.display().to_string()), "Not found. App windows and the camera need it.");
+        scrcpy.say(ctx2.scrcpy_program().map(|p| p.display().to_string()), "Not in this copy of Conduit. App windows and recordings need it.");
     });
 }
 

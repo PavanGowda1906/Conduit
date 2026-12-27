@@ -59,6 +59,7 @@ pub fn phase(d: &StateData) -> Phase {
         Some(None) => Phase::NotPaired,
         Some(Some(_)) if d.is_active() => Phase::Live,
         Some(Some(_)) if d.client_alive && d.session.state != ConnState::Disconnected => Phase::Connecting,
+        Some(Some(_)) if d.just_paired() => Phase::Connecting,
         Some(Some(_)) => Phase::Offline,
     }
 }
@@ -376,7 +377,7 @@ pub fn head_view(d: &StateData, now_ms: i64) -> HeadView {
         },
         Phase::Offline | Phase::Connecting => match d.problem_label() {
             Some(p) => p.to_owned(),
-            None if ph == Phase::Connecting && !d.had_session => state_label(d.session.state).to_owned(),
+            None if ph == Phase::Connecting && !d.had_session && d.client_alive => state_label(d.session.state).to_owned(),
             None => link_line(d, now_ms).unwrap_or_default(),
         },
     };
@@ -1863,6 +1864,9 @@ mod tests {
         assert_eq!(phase(&d), Phase::NotPaired);
         let mut d = paired();
         assert_eq!(phase(&d), Phase::Offline);
+        d.paired_at = Some(std::time::Instant::now());
+        assert_eq!(phase(&d), Phase::Connecting, "paired a moment ago");
+        d.paired_at = None;
         d.client_alive = true;
         d.session.state = ConnState::Connecting;
         assert_eq!(phase(&d), Phase::Connecting);

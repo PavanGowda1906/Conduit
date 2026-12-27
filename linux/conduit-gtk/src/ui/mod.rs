@@ -273,14 +273,14 @@ impl Ctx {
         conduit_adb::Serial::parse(&raw).ok()
     }
 
-    /// The scrcpy binary: the Settings override when it is an executable file, else `PATH`.
+    /// The scrcpy binary: the Settings override when it is an executable file, else Conduit's own, else `PATH`.
     pub fn scrcpy_program(&self) -> Option<PathBuf> {
         let configured = self.settings.borrow().scrcpy_path.clone();
         if let Some(p) = configured.filter(|p| !p.trim().is_empty()) {
             let p = PathBuf::from(p.trim());
             return is_executable(&p).then_some(p);
         }
-        find_in_path("scrcpy", std::env::var_os("PATH").as_deref())
+        conduit_platform::caps::find_scrcpy()
     }
 
     pub fn window(&self) -> Option<adw::ApplicationWindow> {
@@ -499,11 +499,6 @@ pub(crate) fn is_executable(p: &Path) -> bool {
     std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
 }
 
-/// First executable `name` in a `PATH`-style list; relative entries are skipped.
-pub fn find_in_path(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    std::env::split_paths(path?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| is_executable(p))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,31 +526,5 @@ mod tests {
         for c in [SurfaceCommand::MirrorStats, SurfaceCommand::MirrorKeyboardCapture, SurfaceCommand::PhoneSwitcher] {
             assert!(!c.unavailable().is_empty());
         }
-    }
-
-    #[test]
-    fn path_lookup_finds_executables_only() {
-        let dir = std::env::temp_dir().join(format!("conduit-gtk-path-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let exe = dir.join("tool");
-        std::fs::write(&exe, b"#!/bin/sh\n").expect("write");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        std::fs::write(dir.join("plain"), b"x").expect("write");
-        let path = std::env::join_paths([dir.clone()]).expect("join");
-        assert_eq!(find_in_path("tool", Some(&path)), Some(exe));
-        assert_eq!(find_in_path("plain", Some(&path)), None);
-        assert_eq!(find_in_path("tool", None), None);
-        // The same folder spelled relative to the working directory is skipped.
-        let cwd = std::env::current_dir().expect("cwd");
-        let mut rel = std::path::PathBuf::new();
-        for _ in cwd.components().skip(1) {
-            rel.push("..");
-        }
-        rel.push(dir.strip_prefix("/").expect("absolute temp dir"));
-        assert!(rel.join("tool").exists() && rel.is_relative());
-        let rel_path = std::env::join_paths([rel]).expect("join");
-        assert_eq!(find_in_path("tool", Some(&rel_path)), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

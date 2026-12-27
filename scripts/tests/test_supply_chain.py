@@ -397,6 +397,19 @@ int main(int argc, char **argv) {
             (1, 2, 0, 0, 0, 0, 0, 0),
         ])
 
+    def test_linux_packages_bring_scrcpy(self):
+        client = read("linux", "scripts", "fetch-scrcpy-client.sh")
+        self.assertRegex(client, r"(?m)^sha256=[0-9a-f]{64}$")
+        self.assertLess(client.index("sha256sum --check"), client.index("tar -xzf"), "checked before it is unpacked")
+        version = re.search(r"(?m)^version=(\S+)$", client).group(1)
+        self.assertIn(f"version={version}\n", read("linux", "scripts", "fetch-scrcpy-server.sh"), "client and server are one")
+        workflow = read(".github", "workflows", "release.yml")
+        self.assertEqual(workflow.count("fetch-scrcpy-client.sh"), 2, "the .deb and the .rpm")
+        self.assertEqual(workflow.count(f'grep -F "scrcpy {version}"'), 2)
+        for package in (("debian", "rules"), ("fedora", "conduit.spec")):
+            self.assertIn(f"../../../share/conduit/scrcpy-server-{version}", read("linux", "packaging", *package))
+        self.assertIn('["usr/local/lib", "usr/lib"]', read("linux", "crates", "conduit-platform", "src", "caps.rs"))
+
     def test_both_apps_have_the_same_mouse_helper(self):
         helper = os.path.join(ROOT, "linux", "crates", "conduit-mirror", "helper", "conduit-mouse.jar")
         with open(helper, "rb") as f:

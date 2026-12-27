@@ -524,6 +524,9 @@ impl AutoPair {
         let (peer, name) = (new.peer_id.clone(), new.name.clone());
         let phone = if name.trim().is_empty() { "your phone".to_owned() } else { name };
         let (in_use, same) = session::after_auto_pairing(&self.ctx, new, serial.to_owned());
+        if in_use {
+            self.ctx.state.update(Changes::SESSION, |d| d.paired_at = Some(Instant::now()));
+        }
         self.say(format!("Paired with {phone} over USB"));
         let (me, named) = (Rc::downgrade(self), phone.clone());
         crate::ui::settings::phone_setup::after_pairing(&self.ctx, serial, move |left| {

@@ -458,6 +458,7 @@ jobs:
           set -euo pipefail
           bash linux/scripts/vendor-crates.sh --extract
           bash linux/scripts/fetch-scrcpy-server.sh linux/target/dist
+          bash linux/scripts/fetch-scrcpy-client.sh linux/target/dist
           cp phone-app/Conduit-Companion-*.apk linux/target/dist/Conduit-Companion.apk
           cp -r linux/packaging/debian debian
           # A newer release has to be a newer version for apt.
@@ -475,6 +476,8 @@ jobs:
           sudo apt-get install -y ./dist/*.deb
           grep -aqF "$CONDUIT_VERSION" /usr/bin/conduit
           cmp /usr/share/conduit/Conduit-Companion.apk phone-app/Conduit-Companion-*.apk
+          /usr/lib/conduit/scrcpy/scrcpy --version | head -n 1 | grep -F "scrcpy 5.0.1"
+          test -f /usr/lib/conduit/scrcpy/scrcpy-server   # the link to the phone-side file
           ! ldd /usr/bin/conduit | grep "not found"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -520,14 +523,18 @@ jobs:
           git archive --prefix="Conduit-$GITHUB_SHA/" -o "$top/SOURCES/Conduit-$GITHUB_SHA.tar.gz" HEAD
           bash linux/scripts/vendor-crates.sh --out "$top/SOURCES"
           bash linux/scripts/fetch-scrcpy-server.sh "$top/SOURCES"
+          bash linux/scripts/fetch-scrcpy-client.sh "$RUNNER_TEMP"
           cp phone-app/Conduit-Companion-*.apk "$RUNNER_TEMP/Conduit-Companion.apk"
           rpmbuild -bb --define "_topdir $top" --define "commit $GITHUB_SHA" \
-            --define "phone_app $RUNNER_TEMP/Conduit-Companion.apk" --define "release_code $CODE" linux/packaging/fedora/conduit.spec
+            --define "phone_app $RUNNER_TEMP/Conduit-Companion.apk" --define "release_code $CODE" \
+            --define "scrcpy_client $RUNNER_TEMP/scrcpy" linux/packaging/fedora/conduit.spec
           rpm="$(find "$top/RPMS" -name 'conduit-0*.rpm' ! -name '*debug*')"
           test -f "$rpm"
           dnf install -y "$rpm"
           grep -aqF "$CONDUIT_VERSION" /usr/bin/conduit
           cmp /usr/share/conduit/Conduit-Companion.apk phone-app/Conduit-Companion-*.apk
+          /usr/lib/conduit/scrcpy/scrcpy --version | head -n 1 | grep -F "scrcpy 5.0.1"
+          test -f /usr/lib/conduit/scrcpy/scrcpy-server   # the link to the phone-side file
           ! ldd /usr/bin/conduit | grep "not found"
           cp "$rpm" "dist/Conduit-Linux-Fedora-$TAG-x86_64.rpm"
 
@@ -647,11 +654,9 @@ jobs:
           - **Conduit-Linux-Arch-*.pkg.tar.zst**: Arch, CachyOS and other Arch-based systems (preview, x86_64).
             Install with `sudo pacman -U <file>`.
           - **Conduit-Linux-Ubuntu-Debian-*.deb**: Ubuntu 24.04+ and Debian 13+ (preview, x86_64). Install with
-            `sudo apt install ./<file>`. Ubuntu 24.04's scrcpy (1.25) is too old for App Windows and the camera: use
-            the AppImage there.
+            `sudo apt install ./<file>`. scrcpy is inside.
           - **Conduit-Linux-Fedora-*.rpm**: the current Fedora (preview, x86_64). Install with
-            `sudo dnf install ./<file>`. H.264 decoding: `sudo dnf install gstreamer1-plugin-openh264`.
-            App Windows and the camera also need scrcpy, which Fedora doesn't package.
+            `sudo dnf install ./<file>`. scrcpy is inside. H.264 decoding: `sudo dnf install gstreamer1-plugin-openh264`.
           - **SHA256SUMS.txt**: checksums.
 
           Known limit on Linux: on GNOME with Wayland, text copied on the computer isn't sent to the phone by itself
