@@ -119,7 +119,8 @@ public enum WirelessScrcpy {
     }
 
     /// adbd names its Wireless debugging service `adb-<serial>-<suffix>`: the serial, validated,
-    /// or nil. The Mac only ever connects to the instance carrying the phone it armed before.
+    /// or nil. The Mac only ever connects to the instance carrying the phone it armed before, or, after a
+    /// new pairing, to the one at the authenticated tunnel's own address (`tlsServices`).
     /// A phone that announces itself again while its old entry is still known gets " (2)" added.
     public static func serialFromTlsInstance(_ name: String) -> String? {
         let name = splitConflictNumber(name).name
@@ -163,9 +164,37 @@ public enum WirelessScrcpy {
 
     /// The entries of the phone with this serial, the newest first. The older ones can name a port
     /// nobody listens on any more, so the caller tries them in turn.
-    public static func tlsInstances(_ browse: String, serial: String) -> [String] {
-        parseTlsBrowse(browse).filter { serialFromTlsInstance($0) == serial }
+    /// Without a serial (a phone paired since the last arm): every entry that names one.
+    public static func tlsInstances(_ browse: String, serial: String?) -> [String] {
+        parseTlsBrowse(browse).filter { name in serialFromTlsInstance(name).map { serial == nil || $0 == serial } ?? false }
             .sorted { splitConflictNumber($0).number > splitConflictNumber($1).number }
+    }
+
+    /// One announced Wireless debugging service, looked up.
+    public struct TlsService: Equatable, Sendable {
+        public let instance: String
+        public let port: UInt16
+        public let addresses: [String]
+
+        public init(instance: String, port: UInt16, addresses: [String]) {
+            self.instance = instance
+            self.port = port
+            self.addresses = addresses
+        }
+    }
+
+    /// The entries of a phone whose serial this Mac does not know (paired again): those at `host`, the address
+    /// of the authenticated tunnel. They must all name one serial, else nobody can tell which is the phone: none.
+    public static func tlsServices(_ services: [TlsService], at host: String) -> (serial: String, ports: [UInt16])? {
+        let there = services.filter { $0.addresses.contains(host) }
+        let serials = Set(there.map { serialFromTlsInstance($0.instance) })
+        guard serials.count == 1, let first = serials.first, let serial = first else { return nil }
+        return (serial, there.map(\.port))
+    }
+
+    /// `pm path <package>`: whether the app is installed there.
+    public static func isInstalled(_ pmPath: String) -> Bool {
+        pmPath.split(whereSeparator: \.isNewline).contains { $0.hasPrefix("package:/") }
     }
 
     /// The port in `dns-sd -L` output (`… can be reached at <host>:<port> (interface …)`).
@@ -211,7 +240,7 @@ public enum WirelessScrcpy {
     }
 
     /// Re-arm the shared port over Wireless debugging after a phone restart (10.7e): no cable, the
-    /// phone on Wi-Fi, this Mac armed it before, and not before `nextTryAt`.
+    /// phone on Wi-Fi, and not before `nextTryAt`.
     ///
     /// Wait after the n-th search in a row that found nothing: 10 s, 30 s, 2 min, 5 min, then 10 min,
     /// so a phone without Wireless debugging costs one `dns-sd` run every 10 minutes, not every
@@ -227,15 +256,17 @@ public enum WirelessScrcpy {
     /// the switch on since; nothing re-arms behind their back then. With the switch on and no such
     /// Disarm, the phone is armed over Wireless debugging even if this Mac never held a port (the
     /// switch was turned off and on away from the cable): the same network is enough, no cable.
+    /// A new pairing switches the phone's side off and makes this Mac forget its serial. Neither stops this,
+    /// just as neither stops a plug-in; only the phone's own kill switch does (`switchRefused`).
     public static func shouldRearmViaWirelessDebugging(autoArm: Bool, tunnelActive: Bool, onWifi: Bool, supported: Bool,
                                                        enabled: Bool, armedPort: UInt16?, bridgeBroken: Bool = false,
-                                                       knownPhone: Bool, macArmed: Bool, userDisarmed: Bool = false,
+                                                       switchRefused: Bool = false, macArmed: Bool, userDisarmed: Bool = false,
                                                        usbPresent: Bool, searching: Bool, nextTryAt: Date,
                                                        now: Date) -> Bool {
         // The phone lost its port (restart), or still names one adbd no longer serves (`adb usb`,
         // another tool moved adbd): both are repaired the same way.
-        autoArm && tunnelActive && onWifi && supported && enabled && (armedPort == nil || bridgeBroken)
-            && knownPhone && (macArmed || !userDisarmed) && !usbPresent && !searching && now >= nextTryAt
+        autoArm && tunnelActive && onWifi && supported && (enabled || !switchRefused) && (armedPort == nil || bridgeBroken)
+            && (macArmed || !userDisarmed) && !usbPresent && !searching && now >= nextTryAt
     }
 
     /// The bridge is armed but failed this many connects in a row: adbd moved off the port.

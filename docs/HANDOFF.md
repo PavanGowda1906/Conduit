@@ -1149,6 +1149,18 @@ let the old build re-arm in 12 s (searching 10:24:08, moved to 5555, bridge veri
 verified in 9.3 s; Disarm held for 50 s with no search; Arm over Wi-Fi -> bridge verified in 9.0 s; relaunch ->
 bridge verified with no search; Mirror started stock scrcpy on the bridge serial.
 
+Fix (2026-12-27): arm with no cable after a new pairing. Live failure: Unpair and pair again over Wi-Fi, Wireless
+debugging on and paired with this Mac, and nothing armed, with no log line. Two gates: Unpair forgets
+`armedSerialNo`, which every cable-free path asked for, and the phone switches Wireless scrcpy off with every new
+pairing (`revokeAdbBridge`), which only a plug-in switched on again. Now (user decision, 2026-12-27), with no
+serial known, `armNewPhoneOnOpenPort` first tries 5555 through the encrypted bridge and learns `ro.serialno`
+there (the tunnel is authenticated, so it is the paired phone's own adbd; the companion must be installed). If
+the port is closed, `AdbTlsLocator` takes the Wireless debugging service at the tunnel's own address, only when
+all entries there name one serial, and the bridge must confirm that serial or it is forgotten again
+(`serialUnconfirmed`). The phone's switch is turned on as on the cable; its kill switch (409) still refuses and
+is not asked again on that connection (`phoneSwitchRefused`). Linux finds such a phone through `adb devices`
+(`wifi_adb`) but still waits for the phone's switch (`away_from_the_cable` asks for `enabled`).
+
 ### 10.7f Anywhere link + no-adb mirror, overnight build (2026-12-13, uncommitted)
 
 Plan: `docs/design/2026-12-13-anywhere-link-plan.md` (research, Office Kit findings summary, phases, security

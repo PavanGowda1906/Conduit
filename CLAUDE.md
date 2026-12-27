@@ -45,7 +45,7 @@ code pairing turn Wireless Mode on; zero-click USB pairing turns it on only if t
    disarm leaves it open. Never `adb connect <phone-ip>:5555` directly; Conduit reaches it only through the encrypted
    bridge (`127.0.0.1:<proxy>` on the Mac, `127.0.0.1:5555` on the phone). The one direct network adb connection allowed
    is the phone's paired, TLS Wireless debugging port, only to arm or re-arm 5555 with no cable (after a reboot, or with the switch on and no user Disarm): found by the serial in its
-   `adb-<serial>-…` Bonjour name, checked against `ro.serialno`, disconnected right after (HANDOFF 10.7e). USB serial
+   `adb-<serial>-…` Bonjour name (after a new pairing the Mac knows no serial: then by the authenticated tunnel's own address, one serial only, with the companion installed, and the bridge must confirm it), checked against `ro.serialno`, disconnected right after (HANDOFF 10.7e). USB serial
    filters must exclude `:5555`
    and every `host:port` serial, `127.0.0.1:` bridge serials and `._adb-tls-connect._tcp` mDNS serials
    (`hooks.rs::android_usb_serials` and `valid_usb_serial`; the Swift mirror `AdbDeviceList.androidUsbSerials` is

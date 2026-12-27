@@ -16,7 +16,10 @@ import Testing
         #expect(status { $0.usbAttached = true }.menuTitle == "Arm Wireless scrcpy (via USB)")
         let air = status { $0.onWifi = true; $0.knownPhone = true }
         #expect(air.menuTitle == "Arm Wireless scrcpy (over Wi-Fi)" && air.canArm && !air.offersDisarm)
-        #expect(!status { $0.onWifi = true }.canArm, "the first time needs the cable")
+        let paired = status { $0.onWifi = true }
+        #expect(paired.canArm && paired.detail.contains("Wireless debugging"), "paired again: without the cable too")
+        #expect(status { $0.onWifi = true; $0.enabled = true }.label == "Not armed yet")
+        #expect(!status().canArm, "neither the cable nor Wi-Fi")
         let again = status { $0.enabled = true; $0.rememberedPort = 5555; $0.usbAttached = true }
         #expect(again.menuTitle == "Re-arm Wireless scrcpy (via USB)" && again.armLabel == "Re-arm via USB")
         let armed = status { $0.enabled = true; $0.armedPort = 5555 }
