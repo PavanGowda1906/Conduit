@@ -1639,7 +1639,7 @@ table. The window has to do that itself, as it holds off the desktop's shortcuts
 Goal: from the download to a paired phone with one click, on the Mac and on Linux. Measured with a Samsung J6 (Android 11) that
 had no Conduit: one click, installed, paired and connected a few seconds later, 5 of 5 automatic grants in place. The Linux guide
 was clicked through on Fedora 44 (ARM) with a pretend adb, `linux/scripts/pretend-phone/run.sh
-linux/scripts/pretend-phone/guide.py` (21 checks); **no real phone was set up from Linux yet, and the changed packages
+linux/scripts/pretend-phone/guide.py` (21 checks, Home only: its copy in Settings was not looked at); **no real phone was set up from Linux yet, and the changed packages
 were never built.**
 
 | Part | Where | How |

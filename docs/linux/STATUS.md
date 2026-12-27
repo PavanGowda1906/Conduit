@@ -107,7 +107,7 @@ Columns:
 |---|---|---|
 | Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-27 on Fedora 44 (ARM): 1634 pass (`conduit-gtk` 1060, `conduit-scrcpy` 243, `conduit-platform` 146, `conduit-mirror` 107, `conduit-adb` 41, `conduit-fuse` 25, `conduit-e2e` 12) | 39 need a display or a phone and are ignored |
 | Phone-free end-to-end harness (`linux/crates/conduit-e2e`, mock v3 companion) | 3 pass | |
-| The release app against that companion (`linux/scripts/pretend-phone/run.sh`) | 2026-12-27 on Fedora 44 (ARM): all steps | Alerts with reply, a call, music, ringing, clipboard, downloads and uploads, new folder, rename, delete, a download cut off half way, reconnecting, a phone that forgot the pairing, unpairing. Not the mirror, PC Mode, camera, a mount or anything over adb |
+| The release app against that companion (`linux/scripts/pretend-phone/run.sh`) | 2026-12-26 on Fedora 44 (ARM): all 45 steps; 2026-12-27 again with a debug build | Alerts with reply, a call, music, ringing, clipboard, downloads and uploads, new folder, rename, delete, a download cut off half way, reconnecting, a phone that forgot the pairing, unpairing. Not the mirror, PC Mode, camera, a mount or anything over adb |
 | The guide for a new user, with a pretend adb (`linux/scripts/pretend-phone/guide.py`) | 2026-12-27 on Fedora 44 (ARM): all 21 checks | Cable, missing udev rules, USB debugging question, two phones, install, a refusal, pairing that gets no answer, both looks. Not a real phone, and not a pairing that succeeds |
 | Packaging lint (`test-linux.sh --lint-only`) | passes (desktop files, AppStream, icons, `bash -n`; shellcheck skipped when not installed) | |
 | `phone-serial.sh --self-test` | 21/21 pass, no device | |
