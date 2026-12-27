@@ -19,9 +19,10 @@ pub struct Limits {
     pub disconnect: Duration,
 }
 
-/// scrcpy gets five seconds until SIGKILL.
+/// scrcpy gets five seconds until SIGKILL. Powering the display back on may first wait five seconds
+/// for the phone's screen to settle.
 pub const LIMITS: Limits =
-    Limits { stop: Duration::from_secs(6), restore: Duration::from_secs(6), disconnect: Duration::from_secs(2) };
+    Limits { stop: Duration::from_secs(6), restore: Duration::from_secs(12), disconnect: Duration::from_secs(2) };
 
 /// The bridge of this session, if any.
 pub struct Bridge {

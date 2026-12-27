@@ -61,7 +61,16 @@ struct Timeline {
     base: Option<i128>,
     last: Option<u64>,
     rebase: bool,
+    /// The last picture's phone time, and the real time since the first one.
+    shown: Option<(i128, u64)>,
+    /// A camera and the microphone: they may count from different zeros.
+    two_clocks: bool,
+    /// How far the sound's clock is behind the pictures', once both were seen.
+    apart: Option<i128>,
 }
+
+/// Pictures and sound that are further apart than this, by when they came, have two clocks.
+const TWO_CLOCKS_US: i128 = 1_000_000;
 
 impl Timeline {
     /// `elapsed_us`: real time since the first picture.
@@ -71,19 +80,27 @@ impl Timeline {
             self.base = Some(pts);
         } else if std::mem::take(&mut self.rebase) {
             self.base = Some(pts - i128::from(elapsed_us));
+            self.apart = None;
         }
+        self.shown = Some((pts, elapsed_us));
         let at = u64::try_from(pts - self.base.unwrap_or(pts)).unwrap_or(0);
         let at = self.last.map_or(at, |l| at.max(l + 1));
         self.last = Some(at);
         at
     }
 
-    /// Sound shares the pictures' clock; what came before the first picture is left out.
-    fn sound(&self, pts_us: u64) -> Option<u64> {
-        if self.rebase {
-            return None;
-        }
-        u64::try_from(i128::from(pts_us) - self.base?).ok()
+    /// Sound shares the pictures' clock; what came before the first picture is left out. Many phones count a
+    /// camera's pictures with the time they slept and the microphone without it, which can be hours: then the first
+    /// sound is placed by when it came (as scripts/scrcpy-camera-record-clock.patch does).
+    fn sound(&mut self, pts_us: u64, elapsed_us: u64) -> Option<u64> {
+        let base = self.base?;
+        let (shown, at) = self.shown.filter(|_| !self.rebase)?;
+        let pts = i128::from(pts_us);
+        let apart = *self.apart.get_or_insert_with(|| {
+            let skew = (shown - pts) - (i128::from(at) - i128::from(elapsed_us));
+            if self.two_clocks && skew.abs() > TWO_CLOCKS_US { skew } else { 0 }
+        });
+        u64::try_from(pts + apart - base).ok()
     }
 }
 
@@ -208,6 +225,11 @@ mod imp {
             self.feed.lock().unwrap_or_else(|e| e.into_inner())
         }
 
+        /// The sound is the microphone beside a camera, whose clocks may differ.
+        pub fn expect_two_clocks(&self) {
+            self.feed().time.two_clocks = true;
+        }
+
         /// Parameter sets that were sent before the recording began.
         pub fn prime(&self, config: Vec<u8>) {
             let mut f = self.feed();
@@ -269,7 +291,8 @@ mod imp {
         pub fn push_sound(&self, data: &[u8], pts_us: u64) {
             let Some(src) = &self.sound else { return };
             let mut f = self.feed();
-            let Some(at) = f.time.sound(pts_us) else { return };
+            let Some(elapsed) = f.started.map(|t| t.elapsed()) else { return };
+            let Some(at) = f.time.sound(pts_us, u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX)) else { return };
             let at = f.last_sound.map_or(at, |l| at.max(l + 1));
             f.last_sound = Some(at);
             let mut buffer = gst::Buffer::from_mut_slice(data.to_vec());
@@ -326,6 +349,7 @@ mod imp {
             Err("This build has no video support".to_owned())
         }
 
+        pub fn expect_two_clocks(&self) {}
         pub fn prime(&self, _config: Vec<u8>) {}
         pub fn reconnected(&self) {}
         pub fn push_video(&self, _u: &Unit<'_>) {}
@@ -357,18 +381,50 @@ mod tests {
     #[test]
     fn the_files_clock_only_goes_forward() {
         let mut t = Timeline::default();
-        assert_eq!(t.sound(5), None, "nothing before the first picture");
+        assert_eq!(t.sound(5, 0), None, "nothing before the first picture");
         assert_eq!(t.video(1_000_000, 0), 0);
         assert_eq!(t.video(1_016_000, 16_000), 16_000);
-        assert_eq!(t.sound(1_020_000), Some(20_000));
-        assert_eq!(t.sound(900_000), None);
+        assert_eq!(t.sound(1_020_000, 20_000), Some(20_000));
+        assert_eq!(t.sound(900_000, 21_000), None);
         assert_eq!(t.video(1_000_000, 17_000), 16_001, "never back");
         // A new connection that counts from zero goes on where the file is by now.
         t.rebase = true;
-        assert_eq!(t.sound(10), None);
+        assert_eq!(t.sound(10, 2_000_000), None);
         assert_eq!(t.video(40, 3_000_000), 3_000_000);
-        assert_eq!(t.sound(20_040), Some(3_020_000));
+        assert_eq!(t.sound(20_040, 3_020_000), Some(3_020_000));
         assert_eq!(t.video(16_040, 3_016_000), 3_016_000);
+    }
+
+    #[test]
+    fn a_camera_and_a_microphone_with_two_clocks_fit_together() {
+        const SLEPT: u64 = 7 * 3_600_000_000;
+        let camera = || Timeline { two_clocks: true, ..Timeline::default() };
+        let mut t = camera();
+        assert_eq!(t.video(SLEPT + 5_000_000, 0), 0);
+        assert_eq!(t.video(SLEPT + 5_033_000, 33_000), 33_000);
+        // Hours behind, but it came 10 ms after that picture.
+        assert_eq!(t.sound(5_040_000, 43_000), Some(43_000));
+        // From then on by its own clock, however late it comes.
+        assert_eq!(t.sound(5_060_000, 900_000), Some(63_000));
+        // The other way round.
+        let mut t = camera();
+        t.video(5_000_000, 0);
+        assert_eq!(t.sound(SLEPT, 20_000), Some(20_000));
+        // One clock, and a picture that stood still for a while: nothing is moved.
+        let mut t = camera();
+        t.video(5_000_000, 0);
+        assert_eq!(t.sound(14_000_000, 9_100_000), Some(9_000_000));
+        // Each connection has its own pair.
+        let mut t = camera();
+        t.video(SLEPT, 0);
+        assert_eq!(t.sound(1_000, 1_000), Some(1_000));
+        t.rebase = true;
+        t.video(500, 2_000_000);
+        assert_eq!(t.sound(700, 2_000_200), Some(2_000_200));
+        // The phone's screen and its sound have one clock: a picture that comes late is only late.
+        let mut t = Timeline::default();
+        t.video(5_000_000, 0);
+        assert_eq!(t.sound(6_500_000, 0), Some(1_500_000));
     }
 }
 

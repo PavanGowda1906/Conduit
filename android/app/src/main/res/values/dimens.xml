@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Where the first row of icons starts on the PC Mode desktop: on a plain one, and below the clock. -->
+    <dimen name="desktop_icons_top">14dp</dimen>
+    <dimen name="desktop_icons_below_clock">118dp</dimen>
+</resources>

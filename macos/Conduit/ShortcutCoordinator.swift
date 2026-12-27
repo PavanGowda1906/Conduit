@@ -18,6 +18,7 @@ final class ShortcutCoordinator {
     /// Lazy: the Workspace window is only created the first time it is needed.
     private let workspaceProvider: () -> WorkspaceWindowController
     private var workspace: WorkspaceWindowController { workspaceProvider() }
+    private let settingsProvider: () -> SettingsWindowController
     private let taskbar: PcModeTaskbarController
     private let phone: PhoneQuickActions
     private var menuBindings: [(action: ShortcutAction, item: NSMenuItem)] = []
@@ -25,14 +26,17 @@ final class ShortcutCoordinator {
     private var workspaceObserver: NSObjectProtocol?
 
     init(environment: AppEnvironment, workspace: @escaping () -> WorkspaceWindowController,
+         settings: @escaping () -> SettingsWindowController,
          taskbar: PcModeTaskbarController, phone: PhoneQuickActions, store: ShortcutStore = .shared) {
         self.environment = environment
         self.workspaceProvider = workspace
+        self.settingsProvider = settings
         self.taskbar = taskbar
         self.phone = phone
         self.store = store
         hotkeys = HotkeyCenter(store: store)
         hotkeys.onAction = { [weak self] action in self?.perform(action) }
+        hotkeys.onRelease = { [weak self] action in self?.taskbar.shortcutReleased(action) }
         hotkeys.onFailuresChange = { [weak self] in self?.updateNotes() }
         store.didChange.sink { [weak self] in self?.bindingsChanged() }.store(in: &cancellables)
         environment.commands.$isRecordingShortcut
@@ -126,8 +130,10 @@ final class ShortcutCoordinator {
         let env = environment
         switch action {
         case .toggleMirror: return env.isMirroring || Self.routeUsable(env.streamRoute)
+        case .showPhones: return env.pairing.isPaired
         case .toggleCamera: return env.isCameraRunning || Self.routeUsable(env.streamRoute)
         case .toggleCameraRecording: return env.cameraRecording.canToggle
+        case .toggleScreenRecording: return env.screenRecording.canToggle
         case .togglePcMode: return env.pcMode.isActive || env.streamRoute.isScrcpy
         case .toggleMount: return !env.mounts.isBusy && (env.mounts.mountedURL != nil || env.tunnel.state == .active)
         case .takeScreenshot, .togglePhoneScreenOff, .toggleWifi, .toggleMobileData, .toggleBluetooth,
@@ -144,17 +150,22 @@ final class ShortcutCoordinator {
 
     private func performApp(_ action: ShortcutAction) {
         let env = environment
-        if let section = WorkspaceView.Section(shortcut: action) {
+        if let section = WorkspaceSection(shortcut: action) {
             workspace.show()
             env.commands.show(section)
             return
         }
         switch action {
         case .openSettings:
-            workspace.show()
-            env.commands.show(.settings)
+            settingsProvider().show()
         case .focusSearch:
             focusSearch()
+        case .openCommands:
+            workspace.show()
+            env.commands.isSearchOpen.toggle()
+        case .showPhones:
+            workspace.show()
+            env.commands.sheet = env.commands.sheet == .phones ? nil : .phones
         case .toggleWorkspace:
             if let window = workspace.window, window.isVisible, window.isKeyWindow, NSApp.isActive {
                 window.performClose(nil)
@@ -169,6 +180,8 @@ final class ShortcutCoordinator {
             env.toggleCamera()
         case .toggleCameraRecording:
             env.cameraRecording.toggle()
+        case .toggleScreenRecording:
+            env.screenRecording.toggle()
         case .togglePcMode:
             env.pcMode.toggle()
         case .toggleClipboardSync:
@@ -192,28 +205,29 @@ final class ShortcutCoordinator {
         }
     }
 
-    /// Sections with a search field focus it; elsewhere the shortcut beeps.
+    /// The front window's search field takes the focus; a section without one beeps.
     private func focusSearch() {
         let commands = environment.commands
-        workspace.show()
-        guard [.apps, .files, .settings].contains(commands.currentSection) else {
+        let target = commands.target
+        if target == .settings { settingsProvider().show() } else { workspace.show() }
+        guard target.hasSearch else {
             NSSound.beep()
             return
         }
         // After the window is key, so the field can take focus.
         DispatchQueue.main.async {
-            // Kept as pending too: a Workspace that is still building its view takes it on appear (A2).
-            MainActor.assumeIsolated { commands.requestFocusSearch() }
+            // Kept as pending too: a window that is still building its view takes it on appear (A2).
+            MainActor.assumeIsolated { commands.requestFocusSearch(in: target == .settings ? .settings : .workspace) }
         }
     }
 
     private func refreshCurrentView() {
         let env = environment
         let connected = env.tunnel.state == .active
-        switch env.commands.currentSection {
-        case .home where connected: env.telemetry.refreshWithArtwork()
-        case .files: env.fileBrowser.refresh()
-        case .apps where connected && !env.appCatalog.isLoading: env.appCatalog.refresh(device: env.tunnel.deviceModel)
+        switch env.commands.target {
+        case .section(.home) where connected: env.telemetry.refreshWithArtwork()
+        case .section(.files): env.fileBrowser.refresh()
+        case .section(.apps) where connected && !env.appCatalog.isLoading: env.appCatalog.refresh(device: env.tunnel.deviceModel)
         case .settings where connected: env.notifications.refreshPermissions()
         default: NSSound.beep()
         }
@@ -254,6 +268,7 @@ final class ShortcutCoordinator {
                 phone.toast.show(icon: "screen_rotation", title: "Rotate is unavailable",
                                  detail: "It needs the scrcpy build bundled with Conduit (scripts/build-scrcpy.sh).")
             }
+        case .mirrorGameMode: environment.gameMode.toggle()
         case .mirrorStop: scrcpy.stop(.screen)
         default: break
         }

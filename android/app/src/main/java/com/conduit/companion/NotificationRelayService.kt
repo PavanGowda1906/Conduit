@@ -71,7 +71,7 @@ class NotificationRelayService : NotificationListenerService() {
     }
 
     private fun relayable(sbn: StatusBarNotification) = NotificationFilter.shouldRelay(
-        sbn.key, sbn.packageName, sbn.id, sbn.notification.flags, packageName, CompanionService.NOTIFICATION_ID,
+        sbn.key, sbn.packageName, sbn.notification.flags, packageName,
     )
 
     private fun ref(sbn: StatusBarNotification) = NotificationRef(sbn.key, sbn.packageName, sbn.id, sbn.tag)
@@ -117,7 +117,8 @@ class NotificationRelayService : NotificationListenerService() {
             importance = if (known) ranking.importance else NotificationFilter.IMPORTANCE_UNSPECIFIED,
             category = n.category,
             template = n.extras.getString(Notification.EXTRA_TEMPLATE),
-            isConversation = known && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && ranking.isConversation,
+            // Android 12 on. On 11 a conversation is a MessagingStyle row, which is never silent either.
+            isConversation = known && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ranking.isConversation,
         )
     }
 

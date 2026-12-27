@@ -19,11 +19,16 @@ public enum PairingSecretPayload {
     }
 
     public struct Decoded: Sendable {
-        public let sessionKey: Data
+        public private(set) var sessionKey: Data
         public let peerId: String
         public let deviceName: String?
         /// Host an older build kept in the payload; nil for v1 and for every payload written now.
         public let legacyLanHost: String?
+
+        /// Overwrites the key; for a pairing that was only read to see whose it is.
+        public mutating func wipe() {
+            sessionKey.resetBytes(in: 0..<sessionKey.count)
+        }
     }
 
     /// Encodes v2 with an empty host field. The caller zeroes the returned buffer after use.

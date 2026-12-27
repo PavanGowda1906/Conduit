@@ -14,8 +14,9 @@
 //!
 //! The phone forwards bridge streams only to `127.0.0.1:<armed_port>`, and only while the
 //! switch is on. The port never travels on the bridge wire itself. Invariants the phone keeps
-//! and this codec enforces: an armed port is always in the dynamic range
-//! [`ARMED_PORT_MIN`]..=[`ARMED_PORT_MAX`], and a port is only ever armed while enabled.
+//! and this codec enforces: an armed port is either [`SHARED_ADB_PORT`] (5555, shared with
+//! Shizuku) or in the dynamic range [`ARMED_PORT_MIN`]..=[`ARMED_PORT_MAX`], and a port is only
+//! ever armed while enabled.
 
 use crate::error::ProtocolError;
 use crate::wire::Reader;
@@ -25,13 +26,19 @@ pub const METHOD_ADB_BRIDGE_ARM: &str = "adb.bridge.arm";
 pub const METHOD_ADB_BRIDGE_DISARM: &str = "adb.bridge.disarm";
 pub const TOPIC_ADB_BRIDGE_STATE: &str = "adb.bridge.state";
 
-/// Lowest port `adb tcpip` is armed on: the start of the IANA dynamic range. Keeps the bridge
-/// away from 5555 and every well-known or registered service port.
+/// adbd's conventional TCP port, which Shizuku's start script also uses. adbd listens on one
+/// TCP port only, so the Mac arms this one and shares it with Shizuku (approved 2026-12-12): one
+/// cable plug-in after a phone reboot then serves both.
+pub const SHARED_ADB_PORT: u16 = 5555;
+
+/// The dynamic range older builds armed in, still accepted so an existing arm keeps working.
 pub const ARMED_PORT_MIN: u16 = 49152;
 pub const ARMED_PORT_MAX: u16 = 65535;
 
+/// [`SHARED_ADB_PORT`] or the dynamic range: never adb's server port 5037, the emulator ports or
+/// any other well-known or registered service port.
 pub fn is_valid_armed_port(port: u16) -> bool {
-    (ARMED_PORT_MIN..=ARMED_PORT_MAX).contains(&port)
+    port == SHARED_ADB_PORT || (ARMED_PORT_MIN..=ARMED_PORT_MAX).contains(&port)
 }
 
 /// The phone's bridge switch and armed port.
@@ -126,6 +133,7 @@ mod tests {
             AdbBridgeStatus { enabled: false, armed_port: None },
             AdbBridgeStatus { enabled: true, armed_port: None },
             AdbBridgeStatus { enabled: true, armed_port: Some(ARMED_PORT_MIN) },
+            AdbBridgeStatus { enabled: true, armed_port: Some(SHARED_ADB_PORT) },
             AdbBridgeStatus { enabled: true, armed_port: Some(64946) },
             AdbBridgeStatus { enabled: true, armed_port: Some(ARMED_PORT_MAX) },
         ] {
@@ -144,8 +152,10 @@ mod tests {
     }
 
     #[test]
-    fn port_outside_the_dynamic_range_is_rejected() {
-        for p in [1u16, 5037, 5555, 27777, ARMED_PORT_MIN - 1] {
+    fn port_outside_the_shared_port_and_dynamic_range_is_rejected() {
+        assert!(is_valid_armed_port(SHARED_ADB_PORT));
+        assert_eq!(decode_arm(&SHARED_ADB_PORT.to_le_bytes()), Ok(SHARED_ADB_PORT));
+        for p in [1u16, 5037, 5554, 5556, 27777, ARMED_PORT_MIN - 1] {
             assert!(!is_valid_armed_port(p));
             assert_eq!(encode_arm(p), Err(ProtocolError::Malformed("armed port out of range")));
             assert_eq!(decode_arm(&p.to_le_bytes()), Err(ProtocolError::Malformed("armed port out of range")));

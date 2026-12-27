@@ -69,21 +69,4 @@ import Testing
         #expect(names == ["battery_alert", "battery_0_bar", "battery_1_bar", "battery_2_bar", "battery_3_bar",
                           "battery_4_bar", "battery_5_bar", "battery_6_bar", "battery_full"])
     }
-
-    @Test func volumeBar() {
-        let v = MediaVolume(level: 7, min: 0, max: 15)
-        #expect(abs(PcModeTrayText.volumeFraction(v) - 7.0 / 15.0) < 1e-9)
-        #expect(PcModeTrayText.volumeLabel(v) == "7/15")
-        #expect(PcModeTrayText.volumeFraction(MediaVolume(level: 0, min: 0, max: 0)) == 0)
-        #expect(PcModeTrayText.volumeFraction(MediaVolume(level: 15, min: 0, max: 15)) == 1)
-        #expect(PcModeTrayText.volumeFraction(MediaVolume(level: 3, min: 1, max: 5)) == 0.5)
-    }
-
-    @Test func steppingStaysInRange() {
-        let v = MediaVolume(level: 7, min: 0, max: 15)
-        #expect(PcModeTrayText.stepped(v, up: true) == MediaVolume(level: 8, min: 0, max: 15))
-        #expect(PcModeTrayText.stepped(v, up: false) == MediaVolume(level: 6, min: 0, max: 15))
-        #expect(PcModeTrayText.stepped(MediaVolume(level: 15, min: 0, max: 15), up: true).level == 15)
-        #expect(PcModeTrayText.stepped(MediaVolume(level: 0, min: 0, max: 15), up: false).level == 0)
-    }
 }

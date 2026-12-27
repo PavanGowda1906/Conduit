@@ -178,6 +178,10 @@ internal fun accessSteps(id: AccessId): List<String> = when (id) {
         "Tap Settings › Installed apps (or Downloaded apps) › Conduit Input › switch it on.",
         "If the switch is greyed out, follow “Blocked by Restricted settings?” below.",
     )
+    AccessId.Nearby -> listOf(
+        "Tap Allow and choose Allow for “Nearby devices”.",
+        "If no dialog appears, turn on Nearby devices under Permissions in App info.",
+    )
 }
 
 /** Numbered steps. */

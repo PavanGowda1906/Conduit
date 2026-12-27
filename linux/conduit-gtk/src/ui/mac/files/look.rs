@@ -6,10 +6,10 @@
 use super::cell::look_of;
 use crate::design::mac::{button, ic, icon, icon_button, small, strong, tinted, Icon, Kind, Tint};
 use crate::design::widgets::text;
-use crate::features::policy;
-use crate::ui::phonefs::preview::{kind_text, preview_kind, read_preview, Preview, PreviewKind};
+pub(crate) use crate::ui::phonefs::preview::facts_of;
+use crate::ui::phonefs::preview::{preview_kind, read_preview, Preview, PreviewKind};
 use crate::ui::phonefs::thumbs::{sample_picture, ThumbKey, ThumbSlot, THUMB_TILE_PX};
-use crate::ui::phonefs::{format_date, place_trail, Ops};
+use crate::ui::phonefs::Ops;
 use conduit_ffi::FileItem;
 use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -65,18 +65,6 @@ impl ThumbSlot for Look {
         self.big_thumb.set_visible(t.is_some());
         self.big.set_visible(t.is_none());
     }
-}
-
-/// `JPG image, 3.4 MB, 18 Dec, 20:12, DCIM › Camera`.
-pub fn facts_of(i: &FileItem, now: i64) -> String {
-    let mut v = vec![kind_text(i)];
-    if !i.is_dir {
-        v.push(policy::format_bytes(i.size));
-    }
-    v.push(format_date(i.mtime_ms, now));
-    v.push(place_trail(&policy::parent_path(&i.path)));
-    v.retain(|s| !s.is_empty());
-    v.join(" · ")
 }
 
 fn arrow(path: &'static str, name: &str, side: gtk::Align) -> gtk::Button {

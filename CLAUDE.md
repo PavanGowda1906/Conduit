@@ -23,8 +23,8 @@ other agents. `.kiro/steering/*.md` is legacy and partly stale; where it disagre
 | Android companion | `android/` | Kotlin + Jetpack Compose, package `com.conduit.companion`, compileSdk/targetSdk 35, minSdk 29. Real device: vivo V2437, **Android 16 (SDK 36) / OriginOS 6**, which runs above targetSdk; test OEM behaviour on the device, not by assumption. |
 
 Ports: control tunnel `27777` (phone). Phone listener is `127.0.0.1:27777` by default and the wildcard
-`*:27777` only when the user enabled Wireless Mode **and** the phone is paired (behind `LanAccessGuard` + v3
-auth). Mac-side listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1` only. Bonjour service `_conduit._tcp`.
+`*:27777` only when Wireless Mode is on **and** the phone is paired (behind `LanAccessGuard` + v3 auth). QR and
+code pairing turn Wireless Mode on; zero-click USB pairing turns it on only if the user never turned it off. Mac-side listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1` only. Bonjour service `_conduit._tcp`.
 
 ## Hard rules (non-negotiable)
 
@@ -36,13 +36,20 @@ auth). Mac-side listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1` only. Bonj
    `-s <serial>`. Select the serial only from `adb devices -l` entries in state `device` that have `usb:` and
    `model:` fields, are not TCP/mDNS/bridge serials, and where `adb -s <s> shell pm path com.conduit.companion`
    succeeds; or use `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`. Zero or several matches means "no phone".
-   Never fall back to plain `adb` or the first listed device. Other ADB devices (an Arduino is attached here; see
+   Never fall back to plain `adb` or the first listed device. (One exception, rule 3: the paired Wireless debugging
+   TLS port, only to arm or re-arm 5555 with no cable.) Other ADB devices (an Arduino is attached here; see
    `CLAUDE.local.md`) must never be addressed. Known gap: `AdbTarget.selector` returns `[]` when no serial is
    known, so `PairingController.runAdb` and `PhoneAppLauncher` can still run plain `adb` (plan Task 6 fixes it).
-3. **Shizuku coexistence.** Never touch TCP port `5555`. Wireless scrcpy arms adbd on a random port in
-   `49152-65535`. USB serial filters must exclude `:5555` and every `host:port` serial, `127.0.0.1:` bridge
-   serials and `._adb-tls-connect._tcp` mDNS serials (`hooks.rs::android_usb_serials` and
-   `valid_usb_serial`; the Swift mirror `AdbDeviceList.androidUsbSerials` is test-only).
+3. **Shizuku coexistence.** adbd's TCP port `5555` is **shared** with Shizuku (user decision, 2026-12-12): Wireless
+   scrcpy arms adbd on `5555` (reusing it when it already listens there), never moves it to another port, and its
+   disarm leaves it open. Never `adb connect <phone-ip>:5555` directly; Conduit reaches it only through the encrypted
+   bridge (`127.0.0.1:<proxy>` on the Mac, `127.0.0.1:5555` on the phone). The one direct network adb connection allowed
+   is the phone's paired, TLS Wireless debugging port, only to arm or re-arm 5555 with no cable (after a reboot, or with the switch on and no user Disarm): found by the serial in its
+   `adb-<serial>-…` Bonjour name, checked against `ro.serialno`, disconnected right after (HANDOFF 10.7e). USB serial
+   filters must exclude `:5555`
+   and every `host:port` serial, `127.0.0.1:` bridge serials and `._adb-tls-connect._tcp` mDNS serials
+   (`hooks.rs::android_usb_serials` and `valid_usb_serial`; the Swift mirror `AdbDeviceList.androidUsbSerials` is
+   test-only).
 4. **scrcpy focus.** Keep `ScrcpySessionManager.environment()` **removing** `SDL_MAC_BACKGROUND_APP`
    (`macos/Conduit/ScrcpySessionManager.swift` ~469-480). Setting it to `1` hides scrcpy windows and blocks
    focus. The old `.kiro` rule asking for `=1` is superseded (approved decision, 2026-12-05).
@@ -64,8 +71,9 @@ auth). Mac-side listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1` only. Bonj
 10. **Dependencies and scope.** No new heavy dependencies (Android: AndroidX + Compose; appcompat, Material
     Components and zxing-core already exist; Rust: no hyper/reqwest). Keep changes scoped to the requested
     slice; no unrequested refactors.
-11. **Live phone tests.** Never toggle the phone's Wi-Fi or Airplane Mode while the Mac is on the phone's
-    hotspot. After Wireless scrcpy testing, remind the user to restore Shizuku (`CLAUDE.local.md`).
+11. **Live phone tests.** Never toggle the phone's Wi-Fi, mobile data, tethering or Airplane Mode, and never reboot
+    it, while the Mac reaches the internet through the phone (its hotspot, or a router the phone Ethernet-tethers:
+    the phone is then hop 2). Wireless scrcpy arms the shared 5555 itself, so there is no Shizuku port to restore.
 12. **Git.** Never commit, push, amend, rebase, reset or switch branches without explicit user approval. This
     checkout is a **git worktree** (branch `ui/pixelos-expressive`); sibling worktrees (`conduit-v2` = `master`,
     `conduit-v2-backend`, `conduit-v2-liquid`) must not be touched.

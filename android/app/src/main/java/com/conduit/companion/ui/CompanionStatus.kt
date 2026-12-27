@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import com.conduit.companion.AndroidVfsBackend
 import com.conduit.companion.CallAwarenessPrefs
 import com.conduit.companion.CompanionPrefs
+import com.conduit.companion.BleBeacon
 import com.conduit.companion.CompanionService
 import com.conduit.companion.ConduitInputAccessibilityService
 import com.conduit.companion.NetworkAddressHelper
@@ -21,13 +22,15 @@ import com.conduit.companion.MediaKind
 import com.conduit.companion.PauseClock
 import com.conduit.companion.PauseState
 import com.conduit.companion.PhoneSetup
+import com.conduit.companion.SurfacesLink
+import com.conduit.companion.SurfacesWire
 import android.app.AppOpsManager
 
 /** How the paired computer is reaching this phone right now. */
-enum class LinkState { ServiceStopped, Paused, Waiting, ConnectedUsb, ConnectedWifi }
+enum class LinkState { ServiceStopped, Paused, Waiting, ConnectedUsb, ConnectedWifi, ConnectedEthernet }
 
 /** R-79: the permissions and settings Conduit depends on; every `when` over it is exhaustive. */
-enum class AccessId { Notifications, Files, Post, Battery, Camera, Input }
+enum class AccessId { Notifications, Files, Post, Battery, Camera, Input, Nearby }
 
 /** One permission or system setting Conduit depends on. */
 @Immutable
@@ -102,12 +105,17 @@ data class CompanionStatus(
     val restricted: PhoneSetup.RestrictedState = PhoneSetup.RestrictedState.Unknown,
     /** While [link] is Paused: minutes until the computer may connect by itself; null when it stays out. */
     val pauseMinutes: Int? = null,
+    /** What the computer can show of this phone and what it shows now; null when it does not say. */
+    val surfaces: SurfacesWire.State? = null,
 ) {
     /** "MyLaptop", or a generic name when the computer sent none. */
     val computerLabel get() = computerName ?: if (paired) "Your computer" else "No computer yet"
     val readyCount get() = access.count { it.granted }
     val paired get() = pairState == PairState.Paired
-    val connected get() = link == LinkState.ConnectedUsb || link == LinkState.ConnectedWifi
+    val connected get() = when (link) {
+        LinkState.ConnectedUsb, LinkState.ConnectedWifi, LinkState.ConnectedEthernet -> true
+        LinkState.ServiceStopped, LinkState.Paused, LinkState.Waiting -> false
+    }
     val attentionCount get() = access.count { it.required && !it.granted }
     /** R-79: null instead of a throw during composition when an item is missing. */
     fun access(id: AccessId): AccessItem? = access.firstOrNull { it.id == id }
@@ -171,7 +179,7 @@ data class CompanionStatus(
             val link = when {
                 !running -> LinkState.ServiceStopped
                 pause != PauseState.None -> LinkState.Paused
-                shownRouteIsLan == true -> LinkState.ConnectedWifi
+                shownRouteIsLan == true -> if (CompanionService.shownRouteIsCable) LinkState.ConnectedEthernet else LinkState.ConnectedWifi
                 shownRouteIsLan == false -> LinkState.ConnectedUsb
                 else -> LinkState.Waiting
             }
@@ -184,6 +192,7 @@ data class CompanionStatus(
             val battery = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
             val camera = has(Manifest.permission.CAMERA)
             val input = ConduitInputAccessibilityService.instance != null
+            val nearby = BleBeacon.nearbyGranted(context)
             val telephony = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
             val callPrefs = CallAwarenessPrefs(context)
 
@@ -218,6 +227,14 @@ data class CompanionStatus(
                     if (input) "Your computer can tap and swipe while mirroring" else "Optional: lets your computer control the phone while mirroring",
                     "touch_app", input, required = false, actionLabel = "Settings",
                 ),
+            ) + listOfNotNull(
+                // Android 12+ only: before that the beacon needs no runtime permission.
+                AccessItem(
+                    AccessId.Nearby, "Nearby devices",
+                    if (nearby) "Your Mac can find this phone over Bluetooth, on any network layout"
+                    else "Optional: lets your Mac find this phone over Bluetooth when Wi-Fi discovery can't",
+                    "bluetooth", nearby, required = false, actionLabel = "Allow",
+                ).takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S },
             )
 
             val bridge = CompanionService.adbBridgeStatus(context)
@@ -245,6 +262,7 @@ data class CompanionStatus(
                 installer = install.second,
                 restricted = restrictedState(context, install.first),
                 pauseMinutes = (pause as? PauseState.Timed)?.let { PauseClock.minutesLeft(it.anchor.leftMs) },
+                surfaces = SurfacesLink.shared.state,
             )
         }
     }

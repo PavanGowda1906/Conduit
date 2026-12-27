@@ -77,6 +77,19 @@ pub fn downloads_dir() -> io::Result<PathBuf> {
     Ok(base.join(DOWNLOADS_SUBDIR))
 }
 
+/// The Desktop folder: `$XDG_DESKTOP_DIR`, else the `user-dirs.dirs` entry, else `$HOME/Desktop`. It may not exist.
+pub fn desktop_dir() -> io::Result<PathBuf> {
+    if let Some(dir) = absolute_env(std::env::var_os("XDG_DESKTOP_DIR")) {
+        return Ok(dir);
+    }
+    let home = home()?;
+    Ok(xdg_base("XDG_CONFIG_HOME", ".config")
+        .ok()
+        .and_then(|config| fs::read_to_string(config.join("user-dirs.dirs")).ok())
+        .and_then(|text| parse_user_dir(&text, "XDG_DESKTOP_DIR", &home))
+        .unwrap_or_else(|| home.join("Desktop")))
+}
+
 /// Parses one `KEY="$HOME/..."` line of `user-dirs.dirs` (the format `xdg-user-dirs` writes:
 /// either `$HOME/relative` or an absolute path, in double quotes). `$HOME` alone means the home
 /// directory itself, which the spec treats as "disabled", so it returns `None`.
@@ -216,6 +229,7 @@ mod tests {
             parse_user_dir(text, "XDG_DOWNLOAD_DIR", home),
             Some(PathBuf::from("/home/u/Fetched"))
         );
+        assert_eq!(parse_user_dir(text, "XDG_DESKTOP_DIR", home), Some(PathBuf::from("/home/u/Desktop")));
         let abs = "XDG_DOWNLOAD_DIR=\"/data/dl\"";
         assert_eq!(parse_user_dir(abs, "XDG_DOWNLOAD_DIR", home), Some(PathBuf::from("/data/dl")));
         assert_eq!(parse_user_dir("XDG_DOWNLOAD_DIR=\"$HOME\"", "XDG_DOWNLOAD_DIR", home), None);

@@ -66,6 +66,7 @@ internal val PixelIconCodepoints: Map<String, Char> = mapOf(
     "sync" to '\ue627',
     "sync_alt" to '\uea18',
     "touch_app" to '\ue913',
+    "bluetooth" to '\ue1a7',
     "upload_file" to '\ue9fc',
     "usb" to '\ue1e0',
     "verified" to '\ue031',

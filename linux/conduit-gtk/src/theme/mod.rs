@@ -8,7 +8,8 @@
 //!   palettes (`PhoneThemeInfo`) and terminal themes.
 //! * [`terminal`]: the bundled 819 Ghostty themes (or a packaged copy in
 //!   `/usr/share/conduit/themes/terminal-themes.json`) plus user theme files, with search and a
-//!   dark/light filter.
+//!   dark/light filter; [`library`] lists the user's files and follows their changes, [`theme_file`] reads
+//!   one.
 //! * [`css`]: the GTK stylesheet (libadwaita named colors + PixelOS shapes, Plus Jakarta Sans when
 //!   installed).
 //! * [`store`]: settings, `adw::StyleManager` (Light / Dark / System), the CSS provider, the
@@ -23,7 +24,7 @@
 //! // app.rs, once the window's Ctx exists (after ui::widgets::install_css()):
 //! crate::theme::install(&ctx);
 //! // ui/settings.rs, inside build():
-//! page.add(&crate::theme::studio_group(ctx));
+//! page.append(&crate::theme::studio::card(ctx, &crate::theme::install(ctx)));
 //! ```
 
 // Parts of the API (search helpers, tone accessors) are used only by tests or the studio.
@@ -31,11 +32,16 @@
 
 pub mod color;
 pub mod css;
+pub mod library;
 pub mod roles;
+pub mod seed;
 pub mod store;
 pub mod studio;
 pub mod terminal;
+mod theme_list;
+pub mod theme_file;
 pub mod tonal;
+pub mod wallpaper;
 
 pub use store::ThemeStore;
 
@@ -61,10 +67,4 @@ pub fn install(ctx: &Ctx) -> Rc<ThemeStore> {
 /// The installed store, if [`install`] ran.
 pub fn store() -> Option<Rc<ThemeStore>> {
     STORE.with(|cell| cell.borrow().clone())
-}
-
-/// The Theme Studio group for the Settings page (installs the store if needed).
-pub fn studio_group(ctx: &Ctx) -> adw::PreferencesGroup {
-    let s = install(ctx);
-    studio::build(ctx, &s)
 }

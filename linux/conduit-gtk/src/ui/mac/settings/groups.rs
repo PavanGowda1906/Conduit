@@ -252,8 +252,8 @@ fn connection(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
     words.set_hexpand(true);
     words.append(&error);
     words.append(&mac::wrapped(mac::small(
-        "Mirror, PC Mode, App windows and Camera over encrypted Wi-Fi through Conduit's own bridge. adb listens on a random \
-         high port, never 5555.",
+        "Mirror, PC Mode, App windows and Camera over encrypted Wi-Fi through Conduit's own bridge. adb listens on port \
+         5555, shared with Shizuku.",
     )));
     foot.append(&words);
     foot.append(&arm);
@@ -316,6 +316,7 @@ fn mirror(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
 
     let p = part(col, "", "Camera");
     let list = shared::switch_list();
+    list.append(&shared::mirror_part::stream_numbers_row(ctx));
     shared::camera_rows(ctx, &list);
     flex(&list, room);
     p.add(&list);
@@ -555,7 +556,7 @@ fn about(col: &gtk::Box) {
     let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
     words.set_valign(gtk::Align::Center);
     words.append(&mac::title("Conduit"));
-    words.append(&mac::muted(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
+    words.append(&mac::muted(&format!("Version {}", shared::VERSION)));
     line.append(&words);
     card.append(&line);
     col.append(&card);

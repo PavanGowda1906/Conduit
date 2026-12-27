@@ -11,6 +11,7 @@
 //! for it, so two servers never fight over the phone's settings.
 
 use super::host::{Host, Route, Speaker, SpeakerFactory, View};
+use crate::features::phone_sound::SoundUse;
 use crate::scrcpy_ui::{Listeners, StreamRoute};
 use crate::video;
 use crate::wireless_video::policy::LinkMonitor;
@@ -18,12 +19,13 @@ use crate::wireless_video::recorder::{Recorder, Sound as RecordedSound, Unit};
 use conduit_adb::Serial;
 use conduit_mirror::keys::Lights;
 use conduit_mirror::{
-    AudioCodec, AudioPacket, EndReason, MirrorControl, MirrorError, MirrorSession, MirrorSink, MirrorStats,
+    AudioChoice, AudioCodec, AudioPacket, EndReason, MirrorControl, MirrorError, MirrorSession, MirrorSink, MirrorStats,
     ServerInstall, SessionOptions, VideoCodec, VideoPacket, VideoSize, VideoSource, VirtualDisplayInfo,
 };
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +34,10 @@ use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use crate::video::lock;
+
+/// A phone without an encoder for compressed sound was here. Uncompressed sound works with every phone, so
+/// nobody needs to find that out twice.
+static RAW_SOUND: AtomicBool = AtomicBool::new(false);
 
 /// Milliseconds before each new try after a lost connection; then it is over.
 const RETRY_DELAYS: [u64; 5] = if cfg!(test) { [10, 20, 20, 20, 20] } else { [300, 600, 1200, 2500, 4000] };
@@ -175,14 +181,29 @@ pub struct Stats {
 // ---- The engine's end ----------------------------------------------------------------------------
 
 enum Msg {
+    /// Android's own encoder, found on a phone whose video chip does not work.
+    Encoder(String),
     Connected(MirrorControl, String),
     Failed(MirrorError),
     Display(VirtualDisplayInfo),
     Clipboard(Zeroizing<String>),
     NoSound,
     Lights(Lights),
+    Panel(bool),
     Ended(EndReason),
 }
+
+/// About the phone's own panel, for the mirror that looks after it.
+pub enum PanelNews {
+    /// A connection to this phone is up.
+    Started(Serial),
+    /// The phone switched its panel.
+    Switched { on: bool },
+    /// The connection is over; resolves when it has left the phone.
+    Ended(Pin<Box<dyn Future<Output = ()>>>),
+}
+
+type PanelHook = Rc<dyn Fn(PanelNews)>;
 
 /// Volume and mute, kept across attempts.
 struct Sound {
@@ -250,6 +271,8 @@ struct Feed {
     tap: Arc<Mutex<Tap>>,
     link: Arc<Mutex<LinkMonitor>>,
     sound: Arc<Sound>,
+    /// The sound is heard here. A camera's is only recorded: it would echo.
+    plays: bool,
     output: Mutex<Output>,
     slot: Mutex<Slot>,
 }
@@ -350,6 +373,9 @@ impl MirrorSink for EngineEnd {
             AudioCodec::Opus => RecordedSound::Opus,
             AudioCodec::RawS16Le => RecordedSound::S16,
         });
+        if !self.feed.plays {
+            return;
+        }
         let channels = u8::try_from(AudioCodec::CHANNELS).unwrap_or(2);
         self.feed.open_speaker(match codec {
             AudioCodec::Opus => video::audio::Format::Opus { channels },
@@ -405,6 +431,10 @@ impl MirrorSink for EngineEnd {
         }
     }
 
+    fn panel(&self, on: bool) {
+        self.feed.report(Msg::Panel(on));
+    }
+
     fn ended(&self, reason: EndReason) {
         self.feed.report(Msg::Ended(reason));
     }
@@ -435,6 +465,8 @@ struct Attempt {
     cleanup: Cleanup,
     serial: Serial,
     control: Option<MirrorControl>,
+    /// What the phone said about its panel before the engine reported the connection.
+    early_panel: Option<bool>,
     /// The first picture arrived (it may do so before the engine reports the connection).
     picture: bool,
     live_since: Option<Instant>,
@@ -475,13 +507,20 @@ pub struct Session {
     display: Cell<Option<VirtualDisplayInfo>>,
     device_name: RefCell<Option<String>>,
     restarts: Cell<u32>,
+    /// This phone's video chip failed; the next attempt looks for Android's own encoder first.
+    find_encoder: Cell<bool>,
     late: Cell<u32>,
     no_sound: Cell<bool>,
+    /// The phone's sound had a stream of its own at the last start, so this one runs without it.
+    left_sound: Cell<bool>,
+    /// A recording needs the sound in here, until the next [`Session::start`].
+    own_sound: Cell<bool>,
     lights: Cell<Option<Lights>>,
     sound: Arc<Sound>,
     link: Arc<Mutex<LinkMonitor>>,
     tap: Arc<Mutex<Tap>>,
     changed: Listeners,
+    panel: RefCell<Option<PanelHook>>,
 }
 
 impl Session {
@@ -508,13 +547,17 @@ impl Session {
             display: Cell::new(None),
             device_name: RefCell::new(None),
             restarts: Cell::new(0),
+            find_encoder: Cell::default(),
             late: Cell::new(0),
             no_sound: Cell::new(false),
+            left_sound: Cell::new(false),
+            own_sound: Cell::new(false),
             lights: Cell::new(None),
             sound,
             tap: Arc::default(),
             link: Arc::default(),
             changed: Listeners::default(),
+            panel: RefCell::default(),
         });
         let weak = Rc::downgrade(&s);
         glib::spawn_future_local(async move {
@@ -544,6 +587,18 @@ impl Session {
     /// virtual display or the paintable.
     pub fn connect_changed(&self, f: impl Fn() + 'static) -> u64 {
         self.changed.add(f)
+    }
+
+    /// `f` hears about the phone's own panel from now on.
+    pub fn connect_panel(&self, f: impl Fn(PanelNews) + 'static) {
+        *self.panel.borrow_mut() = Some(Rc::new(f));
+    }
+
+    fn panel_news(&self, news: PanelNews) {
+        let hook = self.panel.borrow().clone();
+        if let Some(f) = hook {
+            f(news);
+        }
     }
 
     pub fn disconnect_changed(&self, id: u64) {
@@ -661,12 +716,48 @@ impl Session {
         }
     }
 
+    /// The camera runs with the phone's microphone.
+    fn hears(&self) -> bool {
+        self.options.borrow().as_ref().is_some_and(|o| o.is_camera() && o.audio != AudioChoice::Off)
+    }
+
+    /// What this session does with the phone's sound while it runs. A camera's microphone is not that.
+    pub fn sound_use(&self) -> SoundUse {
+        let asked = self.state.borrow().is_active()
+            && self.options.borrow().as_ref().is_some_and(|o| o.audio != AudioChoice::Off && !o.is_camera());
+        SoundUse::of(asked, asked && !self.left_sound.get())
+    }
+
+    /// A recording keeps its sound: a picture that left it to the sound's own stream starts again with it.
+    /// `false` when there is nothing to take back.
+    pub fn take_sound_back(&self) -> bool {
+        if self.sound_use() != SoundUse::LeavesToStream {
+            return false;
+        }
+        self.own_sound.set(true);
+        self.restart();
+        true
+    }
+
     // ---- Recording -------------------------------------------------------------------------------
 
     /// What a recording of the running stream holds; `None` while nothing runs.
     pub fn recording_format(&self) -> Option<(video::Codec, Option<RecordedSound>)> {
         let codec = self.attempt.borrow().as_ref()?.feed.codec;
         Some((video_codec(codec), lock(&self.tap).sound))
+    }
+
+    /// [`Session::recording_format`]; right after [`Session::take_sound_back`], and for a camera with the microphone,
+    /// it waits a moment for the sound.
+    pub async fn recording_format_with_sound(&self) -> Option<(video::Codec, Option<RecordedSound>)> {
+        for _ in 0..30 {
+            let missing = (self.own_sound.get() || self.hears()) && !self.no_sound.get() && lock(&self.tap).sound.is_none();
+            if !missing || !self.state.borrow().is_active() {
+                break;
+            }
+            glib::timeout_future(Duration::from_millis(50)).await;
+        }
+        self.recording_format()
     }
 
     /// Gives `r` everything from the next keyframe on, through reconnects, until `None` is set.
@@ -695,12 +786,11 @@ impl Session {
     /// as [`State::Ended`]. A flexible display takes the size of its view if there is one.
     pub fn start(&self, mut options: SessionOptions) {
         self.retire();
-        if let (VideoSource::NewDisplay(d), Some(size)) = (&mut options.source, self.view_size.get()) {
-            if d.flexible {
-                d.size = Some(size);
-            }
-        }
+        self.fit_view(&mut options);
+        self.left_sound.set(!options.is_camera() && self.host.sound_has_a_stream());
         *self.options.borrow_mut() = Some(options);
+        self.find_encoder.set(false);
+        self.own_sound.set(false);
         self.restarts.set(0);
         self.fresh(None);
         if let Some(why) = self.host.blocker() {
@@ -708,6 +798,15 @@ impl Session {
         }
         self.set_state(State::Starting);
         self.next_try();
+    }
+
+    /// A flexible display has the size of its view, once that is known.
+    fn fit_view(&self, o: &mut SessionOptions) {
+        if let (VideoSource::NewDisplay(d), Some(size)) = (&mut o.source, self.view_size.get()) {
+            if d.flexible {
+                d.size = Some(size);
+            }
+        }
     }
 
     /// Applies another quality. A running stream restarts with the last picture kept; a virtual
@@ -731,6 +830,7 @@ impl Session {
             let Some(o) = o.as_mut() else { return };
             let before = o.clone();
             f(o);
+            self.fit_view(o);
             if *o == before {
                 return;
             }
@@ -869,14 +969,21 @@ impl Session {
     /// Leaves the running attempt, if any.
     fn retire(&self) {
         let Some(a) = self.attempt.borrow_mut().take() else { return };
+        let connected = a.control.is_some() || lock(&a.feed.slot).session.is_some();
         let speaker = a.feed.cut();
         if speaker.is_some() {
             self.host.runtime().spawn_blocking(move || drop(speaker));
         }
         self.display.set(None);
-        let mut c = self.cleanups.borrow_mut();
-        c.retain(Cleanup::pending);
-        c.push(a.cleanup);
+        let left = a.cleanup.clone();
+        {
+            let mut c = self.cleanups.borrow_mut();
+            c.retain(Cleanup::pending);
+            c.push(a.cleanup);
+        }
+        if connected {
+            self.panel_news(PanelNews::Ended(Box::pin(left.wait())));
+        }
     }
 
     /// Runs `f` after `delay` unless something newer happened.
@@ -937,6 +1044,15 @@ impl Session {
         }
     }
 
+    /// The phone's side gave up before the first picture, and `error` says why. A system update can take the
+    /// remembered encoder away. If the chip still fails, it is found again.
+    fn forget_encoder(&self, error: Option<&str>) {
+        let started = self.attempt.borrow().as_ref().is_some_and(|a| a.live_since.is_none());
+        if started && !self.find_encoder.get() && error.is_some_and(conduit_mirror::blames_the_encoder) {
+            self.host.set_software_encoder(None);
+        }
+    }
+
     /// The attempt broke or could not start. `may_retry` is false when trying again can't help.
     fn broken(&self, why: Ended, may_retry: bool) {
         let failed = self.attempt.borrow().as_ref().map(|a| (a.serial.clone(), a.live_since));
@@ -982,10 +1098,20 @@ impl Session {
     }
 
     fn attempt(&self, route: Route) {
-        let (Some(options), Some(scrcpy)) = (self.options.borrow().clone(), self.host.scrcpy()) else {
+        let scrcpy = self.host.scrcpy();
+        let Some(options) = self.options.borrow().clone() else {
             return self.end(Ended::Failed(MirrorError::ScrcpyMissing.to_string()));
         };
         let epoch = self.epoch.get();
+        let mut options = self.host.prepare(options);
+        self.left_sound.set(!self.own_sound.get() && !options.is_camera() && self.host.sound_has_a_stream());
+        if self.left_sound.get() {
+            options.audio = AudioChoice::Off;
+        }
+        let find_encoder = self.find_encoder.get();
+        if find_encoder || options.software_encoder.is_some() {
+            options.video_codec = VideoCodec::H264;
+        }
         let codec = options.video_codec;
         let view = self.view().unwrap_or_else(|| {
             let me = self.me.clone();
@@ -1002,7 +1128,10 @@ impl Session {
         });
         view.begin(video_codec(codec), true);
         let input = view.input();
-        let options = self.host.prepare(options).tuned_for(&route.serial);
+        let mut options = options.tuned_for(&route.serial);
+        if matches!(options.audio, AudioChoice::Auto) && RAW_SOUND.load(Ordering::Relaxed) {
+            options.audio = AudioChoice::Codec(AudioCodec::RawS16Le);
+        }
         let launched = match &options.source {
             VideoSource::NewDisplay(d) if d.flexible => d.size,
             _ => None,
@@ -1027,6 +1156,7 @@ impl Session {
                 Arc::clone(&self.link)
             },
             sound: Arc::clone(&self.sound),
+            plays: !options.is_camera(),
             output: Mutex::default(),
             slot: Mutex::default(),
         });
@@ -1039,7 +1169,14 @@ impl Session {
             async move {
                 let _ = tokio::time::timeout(CLEANUP_WAIT, wait_all(before)).await;
                 let connected = async {
-                    let install = ServerInstall::discover(&scrcpy).await?;
+                    let install = ServerInstall::find(scrcpy.as_deref()).await?;
+                    if find_encoder {
+                        let name = conduit_mirror::find_software_encoder(&route.adb, &route.serial, &install)
+                            .await?
+                            .ok_or(MirrorError::NoEncoder)?;
+                        feed.report(Msg::Encoder(name.clone()));
+                        options.software_encoder = Some(name);
+                    }
                     MirrorSession::connect(&route.adb, &route.serial, &install, options, sink).await
                 };
                 match connected.await {
@@ -1069,6 +1206,7 @@ impl Session {
             cleanup: Cleanup(cleanup),
             serial,
             control: None,
+            early_panel: None,
             picture: false,
             live_since: None,
             launched,
@@ -1081,14 +1219,22 @@ impl Session {
 
     fn handle(&self, m: Msg) {
         match m {
+            Msg::Encoder(name) => {
+                self.find_encoder.set(false);
+                self.host.set_software_encoder(Some(&name));
+            }
             Msg::Connected(control, name) => {
                 *self.device_name.borrow_mut() = Some(name);
-                let picture = {
+                let (picture, serial, dark) = {
                     let mut a = self.attempt.borrow_mut();
                     let Some(a) = a.as_mut() else { return };
                     a.control = Some(control);
-                    a.picture
+                    (a.picture, a.serial.clone(), a.early_panel.take())
                 };
+                self.panel_news(PanelNews::Started(serial));
+                if let Some(on) = dark {
+                    self.panel_news(PanelNews::Switched { on });
+                }
                 if picture {
                     return self.go_live();
                 }
@@ -1106,6 +1252,9 @@ impl Session {
                 self.emit();
             }
             Msg::Failed(e) => {
+                if let MirrorError::ServerExited { summary } = &e {
+                    self.forget_encoder(summary.as_deref());
+                }
                 let (why, may_retry) = start_failure(&e);
                 self.broken(why, may_retry);
             }
@@ -1122,9 +1271,37 @@ impl Session {
                 self.lights.set(Some(l));
                 self.emit();
             }
+            Msg::Panel(on) => {
+                // The log can be faster than the news of the connection.
+                let early = self.attempt.borrow_mut().as_mut().is_some_and(|a| {
+                    let early = a.control.is_none();
+                    if early {
+                        a.early_panel = Some(on);
+                    }
+                    early
+                });
+                if !early {
+                    self.panel_news(PanelNews::Switched { on });
+                }
+            }
             Msg::Ended(reason) => {
+                if let EndReason::ServerFailed(error) = &reason {
+                    self.forget_encoder(error.as_deref());
+                }
                 let (why, may_retry) = match reason {
                     EndReason::Stopped => return,
+                    EndReason::EncoderFailed => {
+                        log::info!("embedded display: this phone's video chip fails, going on with Android's own encoder");
+                        self.find_encoder.set(true);
+                        return self.restart();
+                    }
+                    EndReason::SoundEncoderMissing => {
+                        log::info!("embedded display: this phone can't compress its sound, going on without that");
+                        if !RAW_SOUND.swap(true, Ordering::Relaxed) {
+                            return self.restart();
+                        }
+                        (Ended::Failed("The phone could not send its sound.".into()), true)
+                    }
                     EndReason::Disconnected => (Ended::Disconnected, true),
                     EndReason::ServerFailed(text) => (
                         Ended::Failed(match text {
@@ -1220,6 +1397,15 @@ impl Session {
         }
     }
 
+    /// Switches the light of a camera without a new start. False: there is no connection that could tell it.
+    pub fn camera_torch(&self, on: bool) -> bool {
+        match self.options.borrow_mut().as_mut() {
+            Some(SessionOptions { source: VideoSource::Camera(c), .. }) => c.torch = on,
+            _ => return false,
+        }
+        self.control().is_some_and(|c| c.camera_torch(on))
+    }
+
     fn end(&self, why: Ended) {
         self.next_epoch();
         self.retry.borrow_mut().waiting = false;
@@ -1297,6 +1483,7 @@ fn start_failure(e: &MirrorError) -> (Ended, bool) {
         MirrorError::ScrcpyMissing
         | MirrorError::VersionMismatch
         | MirrorError::InvalidOption(_)
+        | MirrorError::NoEncoder
         | MirrorError::Protocol(_) => (Ended::Failed(sentence(&e.to_string())), false),
         MirrorError::Adb(_) | MirrorError::Io(_) | MirrorError::Cancelled => {
             (Ended::Failed("The phone could not be reached.".into()), true)

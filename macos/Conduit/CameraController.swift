@@ -46,10 +46,10 @@ final class CameraController {
 
     private(set) var isRunning = false
     private(set) var statusLine = ""
-    private(set) var facing: ScrcpyCameraFacing = .back
-    private(set) var orientationMode: OrientationMode = .auto
-    var aspectRatio: ScrcpyCameraAspectRatio? { didSet { optionsChanged() } }
-    var zoom: Double? { didSet { optionsChanged() } }
+    private(set) var facing = savedChoices.facing { didSet { saveChoices() } }
+    private(set) var orientationMode = savedChoices.angle.map(OrientationMode.manual) ?? .auto { didSet { saveChoices() } }
+    var aspectRatio = savedChoices.aspectRatio { didSet { saveChoices(); optionsChanged() } }
+    var zoom = savedChoices.zoom { didSet { saveChoices(); optionsChanged() } }
     /// Per preview: it goes back off whenever the camera stops, so a later start (a recording,
     /// the menu, a shortcut) never lights the LED unasked. `AppEnvironment.toggleCamera` carries
     /// a lit phone flashlight over.
@@ -92,9 +92,26 @@ final class CameraController {
     private var orientationDebounceTask: Task<Void, Never>?
 
     private static let orientationDebounce: Duration = .milliseconds(500)
-    /// Caps high-MP camera sensors (e.g. 4080×3060 / 3264×2448) to 1920px so MediaCodec/VideoToolbox
-    /// stays on 16/32-aligned frames without encoder retries or torn first frames.
-    private static let defaultMaxSize = 1920
+    /// Caps high-MP camera sensors (e.g. 4080×3060 / 3264×2448), to 1920px unless the user picks another, so
+    /// MediaCodec/VideoToolbox stays on 16/32-aligned frames without encoder retries or torn first frames.
+    var quality = CameraQuality(saved: UserDefaults.standard.string(forKey: DefaultsKey.cameraQuality.rawValue)) {
+        didSet {
+            guard quality != oldValue else { return }
+            UserDefaults.standard.set(quality.rawValue, forKey: DefaultsKey.cameraQuality.rawValue)
+            optionsChanged()
+        }
+    }
+
+    private static var savedChoices: SavedCameraChoices {
+        SavedCameraChoices(saved: UserDefaults.standard.dictionary(forKey: DefaultsKey.cameraOptions.rawValue))
+    }
+
+    private func saveChoices() {
+        var angle: String?
+        if case .manual(let degrees) = orientationMode { angle = degrees }
+        UserDefaults.standard.set(SavedCameraChoices(facing: facing, angle: angle, aspectRatio: aspectRatio, zoom: zoom).saved,
+                                  forKey: DefaultsKey.cameraOptions.rawValue)
+    }
 
     /// Typical phone mounting, used until (or if) the phone answers `camera.sensors`.
     private static let fallbackSensors = CameraSensors(backOrientation: 90, frontOrientation: 270, hasBack: true, hasFront: true)
@@ -119,6 +136,8 @@ final class CameraController {
         subscription?.cancel()
         subscription = nil
         client = nil
+        // The next client may be another phone's.
+        sensors = nil
     }
 
     func connectionChanged(active: Bool) {
@@ -289,6 +308,8 @@ final class CameraController {
     private func prepare() async {
         if sensors == nil, tunnelActive, let client {
             sensors = try? await client.getCameraSensors()
+            // The lens was chosen on another phone.
+            if let s = sensors, facing == .front ? !s.hasFront && s.hasBack : !s.hasBack && s.hasFront { facing = facing.toggled }
         }
         if orientationMode == .auto { await enableWatch() }
         // stop() may have run while we were waiting on the phone.
@@ -349,7 +370,7 @@ final class CameraController {
                 physicalDeg: physical
             )
         }
-        return ScrcpyCameraOptions(facing: facing, aspectRatio: aspectRatio, maxSize: Self.defaultMaxSize,
+        return ScrcpyCameraOptions(facing: facing, aspectRatio: aspectRatio, maxSize: quality.maxSize, bitRate: quality.bitRate,
                                    zoom: zoom, torch: torch && facing == .back, captureOrientation: orientation)
     }
 

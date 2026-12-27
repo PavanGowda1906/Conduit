@@ -60,6 +60,9 @@ enum PhoneShell {
 /// main actor.
 actor PhoneTaskClient {
     private var launcherCache: [String: String] = [:]
+    /// Before Android 13 no app may open another one on scrcpy's display, so the trampoline can't: the
+    /// phone drops its start without a word (seen on Android 11).
+    private var launchesByShell = false
 
     /// Stack list plus windowing modes in one round trip.
     func snapshot(serial: String) async throws -> [PhoneTask] {
@@ -84,10 +87,31 @@ actor PhoneTaskClient {
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.focus(component: component, display: display))
     }
 
-    /// Opens `package` through Conduit's trampoline as a freeform window at `bounds` (or the
-    /// phone's cascade position).
+    /// Opens `package` as a freeform window at `bounds` (or a cascade position): through Conduit's
+    /// trampoline, or by the shell itself on a phone that refuses the trampoline.
     func launchWithBounds(serial: String, package: String, display: Int, bounds: PixelRect?) async throws {
+        if launchesByShell {
+            return try await launchByShell(serial: serial, package: package, display: display, bounds: bounds)
+        }
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launchWithBounds(package: package, display: display, bounds: bounds))
+    }
+
+    private func launchByShell(serial: String, package: String, display: Int, bounds: PixelRect?) async throws {
+        let component = try await launcherComponent(serial: serial, package: package)
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launchWindow(component: component, display: display))
+        for wait in [0, 150, 400, 900] {
+            try await Task.sleep(for: .milliseconds(wait))
+            let all = try await snapshot(serial: serial)
+            let windows = PcModeTasks.windows(in: all, display: display)
+            guard let window = windows.first(where: { $0.package == package }) else { continue }
+            // An app that stays full screen has no place to go to.
+            let place = bounds ?? PcModeTasks.cascade(in: all, display: display, index: windows.count - 1)
+            if let place, window.windowingMode != .fullscreen, place != window.bounds {
+                try await resize(serial: serial, entries: [(window.taskId, place)])
+            }
+            return
+        }
+        throw PhoneShellError.failed("The phone did not open it on this display")
     }
 
     /// Brings `package`'s window to the front with its launcher intent. Returns `false` (and sends
@@ -200,17 +224,37 @@ actor PhoneTaskClient {
     /// Returns `false` when the phone has no per-display windowing mode (`cmd window
     /// set-display-windowing-mode` arrived in Android 13): the desktop still starts and apps open
     /// full screen on the PC Mode display instead of as windows.
-    @discardableResult
-    func prepareDesktop(serial: String, display: Int) async throws -> Bool {
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.ignoreOrientationRequests(display: display))
+    /// `styled`: whether the phone app can draw other pictures; an older one draws only its first.
+    func prepareDesktop(serial: String, display: Int,
+                        wallpaper: PcModeWallpaper) async throws -> (freeform: Bool, styled: Bool) {
+        do {
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.ignoreOrientationRequests(display: display))
+        } catch let error as PhoneShellError where error.isUnknownCommand {
+            // Older than Android 12: such an app turns the display, and the desktop still works.
+        }
         var freeform = true
         do {
             _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.setDisplayWindowingMode(display: display, .freeform))
         } catch let error as PhoneShellError where error.isUnknownCommand {
             freeform = false
         }
+        launchesByShell = !freeform
+        // Before it starts, so it opens in its colours. Without them it is still a desktop.
+        let answer = try? await PhoneShell.run(serial: serial, PhoneShellCommand.findDesktopStyle, checkRefusal: false)
+        let styled = answer?.split(whereSeparator: \.isNewline)
+            .contains { $0.trimmingCharacters(in: .whitespaces) == PhoneShellCommand.desktopComponent } ?? false
+        if styled, wallpaper != .clock { try? await style(serial: serial, display: display, wallpaper) }
         _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.startDesktop(display: display))
-        return freeform
+        return (freeform, styled)
+    }
+
+    func style(serial: String, display: Int, _ wallpaper: PcModeWallpaper) async throws {
+        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.styleDesktop(display: display, wallpaper))
+    }
+
+    /// `nil`: the phone app has no icons on its desktop.
+    func desktopIcons(serial: String, _ request: DesktopIconsRequest) async throws -> DesktopIconsAnswer? {
+        DesktopIconsAnswer.parse(try await PhoneShell.run(serial: serial, PhoneShellCommand.desktopIcons(request)))
     }
 
     /// Closes Conduit desktop tasks on `display` (all displays when `nil`). Used before PC Mode

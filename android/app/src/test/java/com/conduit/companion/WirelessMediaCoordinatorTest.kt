@@ -51,8 +51,20 @@ class WirelessMediaCoordinatorTest {
 
     private class FakeInput(var on: Boolean) : InputPlatform {
         val events = CopyOnWriteArrayList<InputEvent>()
+        val touches = CopyOnWriteArrayList<TouchEvent>()
+        val scrolls = CopyOnWriteArrayList<ScrollEvent>()
+        var releases = 0
         override val available: Boolean get() = on
         override fun dispatch(event: InputEvent): Boolean = events.add(event)
+        override fun touch(event: TouchEvent): Boolean = touches.add(event)
+        override fun scroll(event: ScrollEvent): Boolean = scrolls.add(event)
+        override fun release() { releases++ }
+        val keys = CopyOnWriteArrayList<KeyPress>()
+        val textLengths = CopyOnWriteArrayList<Int>()
+        val edits = CopyOnWriteArrayList<EditAction>()
+        override fun key(key: KeyPress): Boolean = keys.add(key)
+        override fun text(text: String): Boolean = textLengths.add(text.length)
+        override fun edit(action: EditAction): Boolean = edits.add(action)
     }
 
     private val camera = FakeCamera()
@@ -131,6 +143,67 @@ class WirelessMediaCoordinatorTest {
         assertEquals(409, assertThrows(DeviceException::class.java) { media.input(Any(), tap) }.status)
         media.input(owner, tap)
         assertEquals(listOf(tap), input.events)
+    }
+
+    @Test
+    fun aRunningMirrorReportsTheLockScreenAndItsEnd() {
+        var locked = true
+        val m = WirelessMediaCoordinator(camera, mirror, input, phoneLocked = { locked })
+        m.mirrorStart(owner, MirrorConfig(1600, 60, 8_000_000), sink)
+        assertTrue(sink.states.last().phoneLocked)
+        mirror.cb!!.phase(MediaPhase.Streaming)
+        locked = false
+        m.lockChanged()
+        assertEquals(MediaPhase.Streaming, sink.states.last().phase)
+        assertFalse(sink.states.last().phoneLocked)
+        // A camera stream never carries the flag, and nothing is sent without a stream.
+        locked = true
+        m.cameraStart(owner, cam, sink)
+        assertFalse(sink.states.last().phoneLocked)
+        val before = sink.states.size
+        m.lockChanged()
+        assertEquals(before, sink.states.size)
+    }
+
+    @Test
+    fun liveTouchAndScrollFollowTheSameGateAndEndWithTheMirror() {
+        val down = TouchEvent(TouchAction.Down, listOf(TouchPoint(100, 200, 0)))
+        val wheel = ScrollEvent(32_768, 32_768, 0, -2_000)
+        assertEquals(503, assertThrows(DeviceException::class.java) { media.touch(owner, down) }.status)
+        input.on = true
+        assertEquals(409, assertThrows(DeviceException::class.java) { media.scroll(owner, wheel) }.status)
+        media.mirrorStart(owner, MirrorConfig(1600, 60, 8_000_000), sink)
+        assertEquals(409, assertThrows(DeviceException::class.java) { media.touch(owner, down) }.status)
+        mirror.cb!!.phase(MediaPhase.Streaming)
+        assertEquals(409, assertThrows(DeviceException::class.java) { media.touch(Any(), down) }.status)
+        media.touch(owner, down)
+        media.scroll(owner, wheel)
+        assertEquals(listOf(down), input.touches)
+        assertEquals(listOf(wheel), input.scrolls)
+        // The phone ended the mirror: a finger still held down is lifted.
+        mirror.cb!!.phase(MediaPhase.Stopped, StopReason.StoppedOnPhone)
+        assertEquals(1, input.releases)
+        // And when the Mac stops it.
+        media.mirrorStart(owner, MirrorConfig(1600, 60, 8_000_000), sink)
+        media.mirrorStop(owner)
+        assertEquals(2, input.releases)
+    }
+
+    @Test
+    fun typingFollowsTheSameGate() {
+        val enter = KeyPress(66, 0)
+        assertEquals(503, assertThrows(DeviceException::class.java) { media.key(owner, enter) }.status)
+        input.on = true
+        assertEquals(409, assertThrows(DeviceException::class.java) { media.text(owner, "hi") }.status)
+        media.mirrorStart(owner, MirrorConfig(1600, 60, 8_000_000), sink)
+        mirror.cb!!.phase(MediaPhase.Streaming)
+        assertEquals(409, assertThrows(DeviceException::class.java) { media.edit(Any(), EditAction.Paste) }.status)
+        media.key(owner, enter)
+        media.text(owner, "hi")
+        media.edit(owner, EditAction.Copy)
+        assertEquals(listOf(enter), input.keys)
+        assertEquals(listOf(2), input.textLengths)
+        assertEquals(listOf(EditAction.Copy), input.edits)
     }
 
     @Test

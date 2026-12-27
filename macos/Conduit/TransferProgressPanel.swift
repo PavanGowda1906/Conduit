@@ -61,6 +61,8 @@ final class TransferMonitor: ObservableObject {
     var onVisibleChange: ((Bool) -> Void)?
     /// The Activity tab's feed: each batch (rows up until they all end) is one entry there.
     weak var activity: ActivityStore?
+    /// The Files page's copies: these can be cancelled here too.
+    weak var jobs: FileJobs?
     private var batch: TransferActivity?
     private var batchId: UInt64?
     /// A share's result that arrived before its rows were polled (small files finish between
@@ -267,12 +269,13 @@ final class TransferMonitor: ObservableObject {
 struct TransferActivityView: View {
     @ObservedObject var monitor: TransferMonitor
     @ObservedObject private var theme = PixelThemeStore.shared
+    @ObservedObject private var look = LookStore.shared
     var onClose: () -> Void
 
     private static let maxRows = 4
 
     var body: some View {
-        let palette = theme.currentAppKitPalette
+        let palette = look.panelPalette(theme.currentAppKitPalette)
         let running = monitor.running
         let receipt = running.isEmpty ? monitor.receipt : nil
         VStack(alignment: .leading, spacing: 12) {
@@ -308,7 +311,7 @@ struct TransferActivityView: View {
 
             VStack(spacing: 10) {
                 ForEach(monitor.rows.prefix(Self.maxRows)) { row in
-                    TransferRowView(row: row, meter: monitor.meter, palette: palette, blurName: monitor.privacyBlur)
+                    TransferRowView(row: row, meter: monitor.meter, palette: palette, blurName: monitor.privacyBlur, jobs: monitor.jobs)
                 }
                 if monitor.rows.count > Self.maxRows {
                     Text("+\(monitor.rows.count - Self.maxRows) more")
@@ -419,6 +422,11 @@ struct TransferRowView: View {
     let meter: TransferRateMeter
     let palette: PixelPalette
     let blurName: Bool
+    var jobs: FileJobs?
+
+    private var wasCancelled: Bool {
+        row.state == .failed && jobs?.wasCancelled(row.snapshot.name, toPhone: !row.snapshot.toMac) == true
+    }
 
     var body: some View {
         let s = row.snapshot
@@ -435,21 +443,31 @@ struct TransferRowView: View {
                 Spacer(minLength: 6)
                 Text(trailing)
                     .font(PixelTypography.numeric(11, weight: .semibold))
-                    .foregroundStyle(row.state == .failed ? palette.error : palette.onSurfaceVariant)
+                    .foregroundStyle(row.state == .failed && !wasCancelled ? palette.error : palette.onSurfaceVariant)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(palette.surfaceContainerHighest)
                     Capsule()
-                        .fill(row.state == .failed ? palette.error : palette.primary)
+                        .fill(wasCancelled ? palette.outline : row.state == .failed ? palette.error : palette.primary)
                         .frame(width: max(6, geo.size.width * CGFloat(row.state == .done ? 1 : s.fraction)))
                         .animation(.linear(duration: 0.25), value: s.doneBytes)
                 }
             }
             .frame(height: 6)
-            Text(caption)
-                .font(PixelTypography.numeric(10, weight: .regular))
-                .foregroundStyle(palette.onSurfaceVariant)
+            HStack(spacing: 8) {
+                Text(caption)
+                    .font(PixelTypography.numeric(10, weight: .regular))
+                    .foregroundStyle(palette.onSurfaceVariant)
+                if row.state == .running, let job = jobs?.job(copying: s.name, toPhone: !s.toMac) {
+                    Spacer(minLength: 0)
+                    Button("Cancel") { jobs?.cancel(job) }
+                        .buttonStyle(.plain)
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.primary)
+                        .help("Stop this copy, with everything that belongs to it")
+                }
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -457,7 +475,7 @@ struct TransferRowView: View {
     private var trailing: String {
         switch row.state {
         case .done: return "Done"
-        case .failed: return "Failed"
+        case .failed: return wasCancelled ? "Cancelled" : "Failed"
         case .running: return "\(Int((row.snapshot.fraction * 100).rounded(.down)))%"
         }
     }
@@ -488,6 +506,7 @@ final class TransferPanelState: ObservableObject {
 struct TransferPanelView: View {
     @ObservedObject var monitor: TransferMonitor
     @ObservedObject var state: TransferPanelState
+    @ObservedObject private var theme = PixelThemeStore.shared
     var onClose: () -> Void
     /// `true` while the pointer drags the panel, `false` once on release.
     var onDrag: (Bool) -> Void
@@ -500,6 +519,7 @@ struct TransferPanelView: View {
                 TransferPillView(monitor: monitor, onClose: onClose)
             }
         }
+        .background { PanelGlassTint(theme: theme.currentAppKitPalette) }
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .global)
@@ -513,10 +533,11 @@ struct TransferPanelView: View {
 struct TransferPillView: View {
     @ObservedObject var monitor: TransferMonitor
     @ObservedObject private var theme = PixelThemeStore.shared
+    @ObservedObject private var look = LookStore.shared
     var onClose: () -> Void
 
     var body: some View {
-        let palette = theme.currentAppKitPalette
+        let palette = look.panelPalette(theme.currentAppKitPalette)
         let running = monitor.running
         let receipt = running.isEmpty ? monitor.receipt : nil
         let failed = running.isEmpty && (receipt?.failed ?? monitor.rows.contains { $0.state == .failed })
@@ -687,7 +708,8 @@ final class TransferProgressPanel: NSPanel {
     private let monitor: TransferMonitor
     private let state: TransferPanelState
     private let hosting: SizeReportingHostingView<TransferPanelView>
-    private let background = HoverTrackingEffectView()
+    private let content: HoverTrackingView
+    private let surface: PanelSurface
 
     /// Saved drop spot; `nil` means the default bottom-right corner.
     private var anchor: PanelAnchor?
@@ -715,6 +737,9 @@ final class TransferProgressPanel: NSPanel {
             onClose: { weakMonitor?.close() },
             onDrag: { moving in weakSelf?.drag(moving: moving) }
         ))
+        let content = HoverTrackingView()
+        self.content = content
+        surface = PanelSurface(content: content, cornerRadius: Self.radius, mask: Self.roundedMask(radius: Self.radius))
         PixelFonts.registerIfNeeded()
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 60),
@@ -734,19 +759,15 @@ final class TransferProgressPanel: NSPanel {
         hasShadow = true
         animationBehavior = .utilityWindow
 
-        background.material = .hudWindow
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.maskImage = Self.roundedMask(radius: Self.radius)
-        background.onHover = { [weak self] inside in self?.hoverChanged(inside) }
-        contentView = background
+        content.onHover = { [weak self] inside in self?.hoverChanged(inside) }
+        surface.attach(to: self)
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(hosting)
+        content.addSubview(hosting)
         NSLayoutConstraint.activate([
-            hosting.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: background.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+            hosting.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            hosting.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            hosting.topAnchor.constraint(equalTo: content.topAnchor),
+            hosting.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
         hosting.onSizeChange = { [weak self] in self?.refit() }
         anchor = Self.loadAnchor()
@@ -781,7 +802,7 @@ final class TransferProgressPanel: NSPanel {
             // A hidden window gets no mouseExited: forget the hover so it can't leak into the
             // next batch (the panel would open expanded with the pointer far away).
             collapseTask?.cancel()
-            background.resetHover()
+            content.resetHover()
             hovering = false
             monitor.holdReceipt = false
             if state.expanded { state.expanded = false }
@@ -923,9 +944,9 @@ final class TransferProgressPanel: NSPanel {
     }
 }
 
-/// The panel's glass background; reports the pointer entering and leaving even while Conduit is
-/// not the active app (`.activeAlways`), which SwiftUI's `onHover` does not guarantee.
-final class HoverTrackingEffectView: NSVisualEffectView {
+/// Reports the pointer entering and leaving even while Conduit is not the active app
+/// (`.activeAlways`), which SwiftUI's `onHover` does not guarantee.
+final class HoverTrackingView: NSView {
     var onHover: ((Bool) -> Void)?
     private var area: NSTrackingArea?
 

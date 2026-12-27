@@ -204,7 +204,7 @@ impl Chrome {
             let title = c.title(m.mode, on);
             let tip = match (m.caps.why_blocked(c), shortcut(c)) {
                 (Some(why), _) => format!("{title}. {why}"),
-                (None, Some(s)) => format!("{title}  {}", shortcut_label(s)),
+                (None, Some(s)) => format!("{title}  {}", shortcut_label(&s)),
                 (None, None) => title.to_owned(),
             };
             set_accessible_label(&x.b, title, false);

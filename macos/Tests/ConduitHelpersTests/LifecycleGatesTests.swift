@@ -145,11 +145,6 @@ private final class Dummy {}
         #expect(!QrPairingPolicy.mayStore(resultGeneration: 3, currentGeneration: 3, cancelledByUser: true))
         #expect(!QrPairingPolicy.mayStore(resultGeneration: 2, currentGeneration: 3, cancelledByUser: false))
     }
-
-    @Test func firstPairingAsksNothing() {
-        #expect(!QrPairingPolicy.needsReplaceConfirmation(isPaired: false))
-        #expect(QrPairingPolicy.needsReplaceConfirmation(isPaired: true))
-    }
 }
 
 /// R-06: sleep ends PC Mode while the phone is reachable; wake probes the tunnel at once.

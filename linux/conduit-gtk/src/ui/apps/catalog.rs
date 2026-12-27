@@ -55,6 +55,8 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 pub(crate) const FILTER_ALL: usize = 0;
 pub(crate) const FILTER_USER: usize = 1;
 pub(crate) const FILTER_SYSTEM: usize = 2;
+/// Not remembered: at the next start nothing runs.
+pub(crate) const FILTER_RUNNING: usize = 3;
 pub(crate) const FILTER_KEYS: [&str; 3] = ["all", "user", "system"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,14 +79,6 @@ impl SortMode {
 
     pub(crate) fn from_key(k: Option<&str>) -> SortMode {
         SortMode::ALL.into_iter().find(|m| Some(m.key()) == k).unwrap_or(SortMode::Name)
-    }
-
-    pub(crate) fn index(self) -> usize {
-        SortMode::ALL.iter().position(|m| *m == self).unwrap_or(0)
-    }
-
-    pub(crate) fn from_index(i: usize) -> SortMode {
-        SortMode::ALL.get(i).copied().unwrap_or(SortMode::Name)
     }
 }
 
@@ -127,6 +121,8 @@ pub(crate) struct Listing {
     pub(crate) packages: Vec<String>,
     pub(crate) total: usize,
     pub(crate) system: usize,
+    /// Open in a window.
+    pub(crate) running: usize,
     pub(crate) in_filter: usize,
 }
 
@@ -300,7 +296,7 @@ impl Catalog {
         if self.demo { demo::symbol(package) } else { None }
     }
 
-    /// Chooses which apps show (all, downloaded, system) and remembers it.
+    /// Chooses which apps show (all, downloaded, system, running) and remembers it.
     pub(crate) fn set_filter(&self, filter: usize) {
         self.filter.set(filter);
         self.save(KEY_FILTER, FILTER_KEYS.get(filter).copied().unwrap_or("all"));
@@ -335,7 +331,9 @@ impl Catalog {
         for a in apps.iter() {
             l.total += 1;
             l.system += usize::from(a.is_system);
-            if filter_matches(a, filter) {
+            let running = self.is_open(&a.package);
+            l.running += usize::from(running);
+            if filter_matches(a, filter, running) {
                 l.in_filter += 1;
                 if policy::app_matches(&a.label, &a.package, query) {
                     v.push(a);
@@ -773,7 +771,7 @@ impl Catalog {
         // USB, or the armed encrypted Wi-Fi bridge.
         let serial = crate::scrcpy_ui::get(&self.ctx)
             .stream_target()
-            .ok_or("This needs the phone on USB, or Wireless scrcpy armed for Wi-Fi")?;
+            .ok_or("This needs the phone on USB or Wireless scrcpy (arm it in Settings).")?;
         Ok((adb, serial))
     }
 
@@ -798,7 +796,7 @@ impl Catalog {
                 Ok(out) => {
                     let text = output_text(&out);
                     match shell::refusal(&text) {
-                        None if out.success() => ctx.toast(&format!("App info for {name} is open on the phone")),
+                        None if out.success() => ctx.toast(&format!("Opened App info for {name} on the phone.")),
                         refused => ctx.toast(&format!(
                             "The phone couldn't open App info: {}",
                             refused.map(str::to_owned).unwrap_or_else(|| format!("adb exited with status {}", out.status))
@@ -817,8 +815,9 @@ impl Catalog {
         if self.demo {
             return self.ctx.toast(&format!("Sample app: {name} stopped"));
         }
-        let Ok(cmd) = shell::apps::force_stop(package) else {
-            return self.ctx.toast("Invalid app identifier");
+        let cmd = match shell::apps::force_stop(package) {
+            Ok(cmd) => cmd,
+            Err(shell::ShellError::InvalidArgument(why)) => return self.ctx.toast(why),
         };
         let (adb, serial) = match self.phone_target() {
             Ok(t) => t,
@@ -836,26 +835,37 @@ impl Catalog {
         );
     }
 
-    /// `pm clear --cache-only`: only the cache goes; `done` runs on success.
+    /// `pm clear --cache-only`, Android 14 and later: only the cache goes; `done` runs on success.
     pub(crate) fn clear_cache(self: &Rc<Self>, package: &str, label: &str, done: impl FnOnce(&Rc<Catalog>) + 'static) {
         let name = name_or_package(label, package).to_owned();
         if self.demo {
             return self.ctx.toast(&format!("Sample app: {name}'s cache cleared"));
         }
-        let Ok(cmd) = shell::apps::clear_cache(package) else {
+        if shell::apps::clear_cache(package, "").is_err() {
             return self.ctx.toast("Invalid app identifier");
-        };
+        }
         let (adb, serial) = match self.phone_target() {
             Ok(t) => t,
             Err(why) => return self.ctx.toast(why),
         };
-        let line = cmd.to_shell_line();
+        let package = package.to_owned();
         let weak = Rc::downgrade(self);
         self.ctx.hub.spawn(
-            async move { adb.shell(&serial, &line, MANAGE_TIMEOUT).await },
-            move |r: Result<AdbOutput, AdbError>| {
+            async move {
+                // Asked of this very phone, right before: an older one would delete all of the app's data.
+                let sdk = adb.shell(&serial, &shell::apps::sdk_level().to_shell_line(), MANAGE_TIMEOUT).await?;
+                match shell::apps::clear_cache(&package, &output_text(&sdk)) {
+                    Ok(Some(cmd)) => adb.shell(&serial, &cmd.to_shell_line(), MANAGE_TIMEOUT).await.map(Some),
+                    _ => Ok(None),
+                }
+            },
+            move |r: Result<Option<AdbOutput>, AdbError>| {
                 let Some(p) = weak.upgrade() else { return };
-                match verdict(r, "The phone did not answer in time") {
+                let answer = match r.transpose() {
+                    Some(r) => verdict(r, "The phone did not answer in time"),
+                    None => return p.ctx.toast("Clearing only the cache needs Android 14 or later on the phone."),
+                };
+                match answer {
                     Ok(()) => {
                         p.ctx.toast(&format!("Cleared {name}'s cache"));
                         done(&p);
@@ -957,7 +967,7 @@ impl Catalog {
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
         let dialog = gtk::FileDialog::new();
-        dialog.set_title("Install apps on the phone");
+        dialog.set_title("Install APK on Phone");
         dialog.set_accept_label(Some("Install"));
         dialog.set_modal(true);
         dialog.set_filters(Some(&filters));
@@ -1193,8 +1203,9 @@ pub(crate) fn name_or_package<'a>(label: &'a str, package: &'a str) -> &'a str {
     }
 }
 
-pub(crate) fn filter_matches(app: &AppInfo, filter: usize) -> bool {
+pub(crate) fn filter_matches(app: &AppInfo, filter: usize, running: bool) -> bool {
     match filter {
+        FILTER_RUNNING => running,
         FILTER_USER => !app.is_system,
         FILTER_SYSTEM => app.is_system,
         _ => true,
@@ -1499,15 +1510,6 @@ pub(crate) fn write_cache(dir: &Path, icons: &[(String, Vec<u8>, i64)]) {
     }
 }
 
-/// The Install APK symbol, with a known fallback when the symbols font is missing.
-pub(crate) fn install_symbol() -> String {
-    if crate::design::fonts::status().symbols {
-        "install_mobile".to_owned()
-    } else {
-        sym::DOWNLOAD.to_owned()
-    }
-}
-
 /// A checked local APK: its path (UTF-8, absolute), file name and size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApkFile {
@@ -1692,12 +1694,14 @@ mod tests {
         .collect();
         // Largest first, unmeasured last.
         assert_eq!(sort(SortMode::Size, &none, &sizes), ["com.c.mid", "com.b.zebra", "com.a.alpha"]);
-        assert!(filter_matches(&apps[0], FILTER_USER) && !filter_matches(&apps[1], FILTER_USER));
-        assert!(filter_matches(&apps[1], FILTER_SYSTEM) && !filter_matches(&apps[0], FILTER_SYSTEM));
-        assert!(apps.iter().all(|a| filter_matches(a, FILTER_ALL)));
+        assert!(filter_matches(&apps[0], FILTER_USER, false) && !filter_matches(&apps[1], FILTER_USER, true));
+        assert!(filter_matches(&apps[1], FILTER_SYSTEM, false) && !filter_matches(&apps[0], FILTER_SYSTEM, true));
+        assert!(apps.iter().all(|a| filter_matches(a, FILTER_ALL, false)));
+        assert!(apps.iter().all(|a| filter_matches(a, FILTER_RUNNING, true) && !filter_matches(a, FILTER_RUNNING, false)));
+        // Running is not a filter to start with.
+        assert_eq!(FILTER_KEYS.get(FILTER_RUNNING), None);
         for m in SortMode::ALL {
             assert_eq!(SortMode::from_key(Some(m.key())), m);
-            assert_eq!(SortMode::from_index(m.index()), m);
         }
         assert_eq!(SortMode::from_key(Some("bogus")), SortMode::Name);
     }

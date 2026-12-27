@@ -30,9 +30,9 @@ struct CameraRecordingPanel: View {
             .help(recordHelp)
 
             HStack(alignment: .top, spacing: 12) {
-                choice("AUDIO", help: "Phone Mic records the phone microphone with the video; it is not played on the Mac. Muted records video only.") {
+                choice("AUDIO", help: "Mic records the phone's microphone with the video; it is not played on the Mac. Muted records video only.") {
                     PixelSegmentedButtons(
-                        [PixelSegment(true, "Phone Mic"), PixelSegment(false, "Muted")],
+                        [PixelSegment(true, "Mic"), PixelSegment(false, "Muted")],
                         selection: settingBinding(\.includeMicrophone),
                         height: 32,
                         trackColor: palette.surfaceContainerHigh
@@ -90,7 +90,7 @@ struct CameraRecordingPanel: View {
     // MARK: Pieces
 
     private var summary: String {
-        "\(recorder.settings.format.title) · \(recorder.settings.includeMicrophone ? "Phone Mic" : "Muted")"
+        "\(recorder.settings.format.title) · \(recorder.settings.includeMicrophone ? "Mic" : "Muted")"
     }
 
     private var folderName: String {
@@ -194,7 +194,7 @@ struct CameraRecordingPanel: View {
 
 /// The large Record / Stop Recording button: a red dot that blinks with the 1 s timer, the
 /// action, and the live `MM:SS · MB` readout while recording.
-private struct CameraRecordButton: View {
+struct CameraRecordButton: View {
     let phase: CameraRecordingController.Phase
     let elapsed: TimeInterval
     let bytes: UInt64

@@ -35,7 +35,8 @@ class CompanionSessionTest {
     private class FakeBackend : NotificationBackend {
         var snapshot = NotificationSnapshot(false, emptyList())
         val calls = mutableListOf<String>()
-        override fun snapshot() = snapshot
+        var missingMethod = false
+        override fun snapshot() = if (missingMethod) throw NoSuchMethodError("not on this Android") else snapshot
         override fun reply(key: String, text: String): Int {
             calls += "reply:$key:$text"
             return if (key == "gone") Rpc.STATUS_NOT_FOUND else Rpc.STATUS_OK
@@ -207,6 +208,16 @@ class CompanionSessionTest {
         val (s2, b2) = call(2, "notif.list")
         assertEquals(200, s2)
         assertArrayEquals(NotificationCodec.encodeSnapshot(backend.snapshot), b2)
+    }
+
+    /** Samsung J6, Android 11 (2026-12-25): a call newer than the phone took the whole app down. */
+    @Test
+    fun aCallThisAndroidDoesNotHaveFailsOnlyThatRequest() {
+        authenticate()
+        backend.missingMethod = true
+        assertEquals(Rpc.STATUS_INTERNAL, call(1, "notif.list").first)
+        backend.missingMethod = false
+        assertEquals(200, call(2, "notif.list").first)
     }
 
     @Test

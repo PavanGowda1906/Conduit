@@ -22,7 +22,9 @@ done
 scrcpy="$("$root/bin/scrcpy" --version | head -n 1 | cut -d' ' -f2)"
 echo "scrcpy $scrcpy"
 # Mirror inside the app works with checked releases only; Arch may ship a newer one any day.
+# Conduit's own server file (share/conduit) then does the mirror.
 grep '^const SUPPORTED' "$here/../../crates/conduit-mirror/src/install.rs" | grep -qF "\"$scrcpy\"" ||
+    ls "$root"/share/conduit/scrcpy-server-* >/dev/null 2>&1 ||
     { echo "scrcpy $scrcpy is not in SUPPORTED (conduit-mirror/src/install.rs): check it and add it" >&2; exit 1; }
 [ -f "$root/share/scrcpy/scrcpy-server" ] || { echo "scrcpy-server is missing" >&2; exit 1; }
 

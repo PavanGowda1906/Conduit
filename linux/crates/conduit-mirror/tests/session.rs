@@ -5,6 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use conduit_mirror::testing::{Behaviour, Clip, FakeConfig, FakePhone};
+use conduit_mirror::find_software_encoder;
 use conduit_mirror::{
     AudioChoice, AudioCodec, AudioPacket, ControlMessage, EndReason, KeyAction, MirrorError, MirrorSession,
     MirrorSink, NewDisplay, ServerInstall, SessionOptions, VideoCodec, VideoPacket, VideoSize, VideoSource,
@@ -21,6 +22,7 @@ enum Seen {
     Audio(usize),
     NoAudio,
     Display(VirtualDisplayInfo),
+    Panel(bool),
     Clipboard(usize),
     Ack(u64),
     Ended(EndReason),
@@ -81,6 +83,9 @@ impl MirrorSink for Recorder {
     }
     fn display(&self, info: VirtualDisplayInfo) {
         self.push(Seen::Display(info));
+    }
+    fn panel(&self, on: bool) {
+        self.push(Seen::Panel(on));
     }
     fn clipboard(&self, text: Zeroizing<String>) {
         self.push(Seen::Clipboard(text.len()));
@@ -255,6 +260,65 @@ async fn unplugging_is_told_apart_from_a_crash() {
     }
 }
 
+/// "Off" and "on" count when the server says so, also when it was not asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_tells_when_it_switched_the_panel() {
+    let phone = FakePhone::start(FakeConfig::default()).await.unwrap();
+    let sink = Arc::new(Recorder::default());
+    let panel = |sink: &Recorder| -> Vec<bool> {
+        sink.all().iter().filter_map(|s| if let Seen::Panel(on) = s { Some(*on) } else { None }).collect()
+    };
+    let session = connect(&phone, SessionOptions { screen_off: true, ..SessionOptions::default() }, &sink).await.unwrap();
+    until("off at the start", || panel(&sink) == [false]).await;
+    session.control().send(ControlMessage::DisplayPower(true));
+    until("on again", || panel(&sink) == [false, true]).await;
+    phone.panel_switched(false);
+    until("by itself", || panel(&sink) == [false, true, false]).await;
+    session.stop().await;
+    assert_eq!((sink.ended(), phone.leftovers()), (vec![EndReason::Stopped], vec![]));
+}
+
+/// Over Wi-Fi the sound is compressed. A phone that can't do that says so, and gets uncompressed sound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_sound_encoder_is_told_and_done_without() {
+    let config = FakeConfig { behaviour: Behaviour::NoOpus, bridge: true, ..FakeConfig::default() };
+    let phone = FakePhone::start(config).await.unwrap();
+    let sink = Arc::new(Recorder::default());
+    let session = connect(&phone, SessionOptions::default(), &sink).await.unwrap();
+    until("the end", || !sink.ended().is_empty()).await;
+    assert_eq!(sink.ended(), [EndReason::SoundEncoderMissing]);
+    session.stop().await;
+
+    let sink = Arc::new(Recorder::default());
+    let raw = SessionOptions { audio: AudioChoice::Codec(AudioCodec::RawS16Le), ..SessionOptions::default() };
+    let session = connect(&phone, raw, &sink).await.unwrap();
+    until("a picture", || frames(&sink) > 3).await;
+    session.stop().await;
+    assert_eq!(sink.ended(), [EndReason::Stopped]);
+}
+
+/// The video chip of the phone does not work: the session says so at once, and Android's own encoder does it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_encoder_is_told_and_replaced() {
+    let phone = FakePhone::start(FakeConfig { behaviour: Behaviour::BrokenEncoder, ..FakeConfig::default() }).await.unwrap();
+    let sink = Arc::new(Recorder::default());
+    let session = connect(&phone, SessionOptions::default(), &sink).await.unwrap();
+    until("the end", || !sink.ended().is_empty()).await;
+    assert_eq!(sink.ended(), [EndReason::EncoderFailed]);
+    assert_eq!(frames(&sink), 0);
+    session.stop().await;
+    assert_eq!(phone.leftovers(), Vec::<&str>::new());
+
+    let name = find_software_encoder(&phone.adb(), &phone.serial(), &phone.install().unwrap()).await.unwrap();
+    assert_eq!(name.as_deref(), Some("OMX.google.h264.encoder"));
+    assert_eq!(phone.leftovers(), Vec::<&str>::new());
+    let sink = Arc::new(Recorder::default());
+    let session = connect(&phone, SessionOptions { software_encoder: name, ..SessionOptions::default() }, &sink).await.unwrap();
+    until("a picture", || frames(&sink) > 3).await;
+    session.stop().await;
+    assert_eq!(sink.ended(), [EndReason::Stopped]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn virtual_display_is_reported_and_resizable() {
     let phone = FakePhone::start(FakeConfig {
@@ -312,6 +376,48 @@ async fn sound_is_optional() {
     assert!(!sink.all().iter().any(|s| matches!(s, Seen::NoAudio | Seen::Audio(_) | Seen::AudioCodec(_))));
     session.stop().await;
     assert_eq!(phone.sessions(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sound_alone_needs_one_socket_and_cleans_up() {
+    for bridge in [false, true] {
+        let phone = FakePhone::start(FakeConfig { bridge, ..FakeConfig::default() }).await.unwrap();
+        let sink = Arc::new(Recorder::default());
+        let session = connect(&phone, SessionOptions::sound_alone(), &sink).await.unwrap();
+        assert_eq!(session.device_name(), "Demo Phone");
+        until("sound", || sink.all().iter().filter(|s| matches!(s, Seen::Audio(_))).count() > 5).await;
+        assert!(sink.all().iter().all(|s| matches!(s, Seen::AudioCodec(AudioCodec::RawS16Le) | Seen::Audio(4096))));
+        session.stop().await;
+        assert_eq!(sink.ended(), [EndReason::Stopped]);
+        assert_eq!(phone.leftovers(), [""; 0]);
+        assert_eq!(phone.received(), []);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sound_alone_ends_with_the_sound() {
+    // The phone can't capture sound: nothing is left to go on with.
+    let phone = FakePhone::start(FakeConfig { audio: false, ..FakeConfig::default() }).await.unwrap();
+    let sink = Arc::new(Recorder::default());
+    let _session = connect(&phone, SessionOptions::sound_alone(), &sink).await.unwrap();
+    until("the end", || !sink.ended().is_empty()).await;
+    assert_eq!(sink.all(), [Seen::NoAudio, Seen::Ended(EndReason::ServerFailed(None))]);
+    until("a clean phone", || phone.leftovers().is_empty()).await;
+
+    let phone = FakePhone::start(FakeConfig::default()).await.unwrap();
+    for (pulled, reason) in [(true, EndReason::Disconnected), (false, EndReason::ServerFailed(None))] {
+        let sink = Arc::new(Recorder::default());
+        let _session = connect(&phone, SessionOptions::sound_alone(), &sink).await.unwrap();
+        until("sound", || sink.all().iter().any(|s| matches!(s, Seen::Audio(_)))).await;
+        if pulled {
+            phone.unplug();
+        } else {
+            phone.crash(1);
+        }
+        until("the end", || !sink.ended().is_empty()).await;
+        assert_eq!(sink.ended(), [reason]);
+        until("a clean phone", || phone.leftovers().is_empty()).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

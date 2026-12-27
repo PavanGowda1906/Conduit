@@ -9,13 +9,15 @@
 //! (`recording::check_file`) before it is reported as saved. File names and folders are shown in
 //! the UI only, never logged.
 
+use super::camera_aspect;
 use super::prefs;
 use super::recording::{self, RecordingCheck};
 use super::Scrcpy;
 use crate::client::ForPhone;
+use crate::mirror::last_take::LastTake;
 use crate::ui::Ctx;
 use conduit_scrcpy::camera::{self as cam, CameraRecordingSettings, CivilTime};
-use conduit_scrcpy::config::{window_title, CameraFacing, CameraOptions, RecordFormat, RecordOptions};
+use conduit_scrcpy::config::{window_title, CameraAspectRatio, CameraFacing, CameraOptions, RecordFormat, RecordOptions};
 use conduit_scrcpy::{ScrcpyConfig, ScrcpyMode, SessionKey};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
@@ -42,6 +44,9 @@ pub struct CameraPlan {
     pub record: Option<RecordOptions>,
     /// Zoom, torch and quality remembered from the camera view (shared with the in-app view).
     pub view: prefs::CameraView,
+    pub aspect: Option<CameraAspectRatio>,
+    /// The turn for Orientation "Auto". A scrcpy window keeps it until its next start.
+    pub upright: u16,
 }
 
 /// Camera options for a plan. Without a sink or a recording the window is always shown (scrcpy
@@ -51,13 +56,13 @@ pub fn camera_options(plan: &CameraPlan) -> CameraOptions {
     let zoom = plan.view.zoom;
     CameraOptions {
         facing: plan.facing,
-        aspect_ratio: None,
+        aspect_ratio: plan.aspect,
         max_size: Some(u32::from(plan.view.quality.max_edge())),
         zoom: (zoom.is_finite() && zoom > 1.0).then_some(zoom),
         fps: None,
         bit_rate: Some(plan.view.quality.bitrate_bps()),
         torch: plan.view.torch,
-        capture_orientation: 0,
+        capture_orientation: plan.view.orientation.unwrap_or(plan.upright),
         render_driver: None,
         audio_enabled: false,
         record: plan.record.clone(),
@@ -80,12 +85,22 @@ pub fn saved_warning(check: RecordingCheck, killed: bool, file: &str) -> Option<
     }
 }
 
+/// The microphone and the camera counted by two clocks of the phone, which only a patched scrcpy puts right: the
+/// file says it is hours long.
+pub fn broken_timeline(seconds: f64, watched: f64, file: &str) -> Option<String> {
+    (watched > 0.0 && seconds > watched + 60.0).then(|| {
+        format!("{file} has a broken timeline: this scrcpy mixes up two clocks of the phone. Record in Conduit's own view, or with the microphone off.")
+    })
+}
+
 pub struct Camera {
     ctx: Ctx,
     owner: Weak<Scrcpy>,
     me: Weak<Camera>,
     take: RefCell<Option<Take>>,
     last_error: RefCell<Option<String>>,
+    /// The last finished recording of either camera, to open it.
+    last_take: RefCell<Option<LastTake>>,
     /// A relaunch (record start/stop, lens change) is in progress.
     switching: Cell<bool>,
     /// The preview was running before the recording; it comes back afterwards.
@@ -103,6 +118,7 @@ impl Camera {
             me: me.clone(),
             take: RefCell::new(None),
             last_error: RefCell::new(None),
+            last_take: RefCell::new(None),
             switching: Cell::new(false),
             preview_after: RefCell::new(None),
             ticker: RefCell::new(None),
@@ -130,6 +146,15 @@ impl Camera {
         self.last_error.borrow().clone()
     }
 
+    pub fn last_take(&self) -> Option<LastTake> {
+        self.last_take.borrow().clone()
+    }
+
+    pub fn keep_last(&self, take: LastTake) {
+        *self.last_take.borrow_mut() = Some(take);
+        self.emit();
+    }
+
     pub fn facing(&self) -> CameraFacing {
         prefs::camera_facing(&self.ctx.settings.borrow().extra)
     }
@@ -144,12 +169,16 @@ impl Camera {
 
     fn plan(&self, record: Option<RecordOptions>) -> CameraPlan {
         let s = self.ctx.settings.borrow();
+        let (facing, sink) = (prefs::camera_facing(&s.extra), prefs::webcam_sink(&s));
         CameraPlan {
-            facing: prefs::camera_facing(&s.extra),
-            sink: prefs::webcam_sink(&s),
+            // A webcam's picture is wide, as the lens gives it.
+            upright: if sink.is_some() { 0 } else { crate::mirror::camera_angle(facing == CameraFacing::Front) },
+            facing,
+            sink,
             show_window: prefs::camera_show_window(&s.extra),
             record,
             view: prefs::camera_view(&s.extra),
+            aspect: camera_aspect::read(&s.extra),
         }
     }
 
@@ -161,7 +190,9 @@ impl Camera {
             return;
         }
         self.ctx.update_settings(move |s| prefs::write_camera_facing(&mut s.extra, f));
-        if let Some(w) = self.in_app() {
+        if crate::mirror::camera_settings_changed() {
+            // It starts again with the other lens.
+        } else if let Some(w) = self.in_app() {
             // flip_lens saves the same key; the setting above already holds the new lens.
             w.flip_lens();
         } else if self.is_running() && self.take.borrow().is_none() {
@@ -170,11 +201,34 @@ impl Camera {
         self.emit();
     }
 
+    pub fn aspect(&self) -> Option<CameraAspectRatio> {
+        camera_aspect::read(&self.ctx.settings.borrow().extra)
+    }
+
+    /// A running scrcpy camera (not recording) starts again in the new shape.
+    pub fn set_aspect(&self, aspect: Option<CameraAspectRatio>) {
+        if self.aspect() == aspect {
+            return;
+        }
+        self.ctx.update_settings(move |s| camera_aspect::write(&mut s.extra, aspect));
+        crate::mirror::camera_shape_changed();
+        if self.in_app().is_none() && self.is_running() && self.take.borrow().is_none() {
+            self.relaunch(None);
+        }
+        self.emit();
+    }
+
+    /// The saved settings for the camera in the app, whose output is the page. It fills in the angle itself.
+    pub fn shaped_options(&self) -> CameraOptions {
+        let o = camera_options(&CameraPlan { sink: None, show_window: false, ..self.plan(None) });
+        CameraOptions { capture_orientation: 0, ..o }
+    }
+
     pub fn view(&self) -> prefs::CameraView {
         prefs::camera_view(&self.ctx.settings.borrow().extra)
     }
 
-    /// Zoom, torch or quality from the Mirror page's camera controls: remembered for both
+    /// Zoom, torch, quality or orientation from the Mirror page's camera controls: remembered for both
     /// camera routes; a running scrcpy camera (not recording) relaunches with it, a running
     /// in-app camera applies it live.
     pub fn set_view(&self, v: prefs::CameraView) {
@@ -182,10 +236,13 @@ impl Camera {
             return;
         }
         self.ctx.update_settings(move |s| prefs::write_camera_view(&mut s.extra, &v));
-        if let Some(w) = self.in_app() {
+        if crate::mirror::camera_settings_changed() {
+            // The light at once, the rest with a new start.
+        } else if let Some(w) = self.in_app() {
             w.set_zoom(v.zoom);
             w.set_torch(v.torch);
             w.set_camera_quality(v.quality);
+            w.set_orientation(v.orientation);
         } else if self.is_running() && self.take.borrow().is_none() {
             self.relaunch(None);
         }
@@ -209,6 +266,7 @@ impl Camera {
         if let Some(v) = self.in_app() {
             v.follow_webcam();
         }
+        crate::mirror::camera_shape_changed();
         if self.is_running() && self.take.borrow().is_none() {
             self.relaunch(None);
         }
@@ -236,6 +294,7 @@ impl Camera {
     }
 
     pub fn start(&self) {
+        crate::features::start(&self.ctx).flashlight.hand_to_camera();
         self.launch(None, |_| {});
     }
 
@@ -254,7 +313,7 @@ impl Camera {
 
     fn launch(&self, record: Option<RecordOptions>, done: impl FnOnce(bool) + 'static) {
         let Some(o) = self.owner.upgrade() else { return done(false) };
-        if let Some(why) = o.blocker() {
+        if let Some(why) = o.scrcpy_blocker() {
             *self.last_error.borrow_mut() = Some(why);
             self.emit();
             return done(false);
@@ -265,12 +324,19 @@ impl Camera {
         *self.last_error.borrow_mut() = None;
         let me = self.me.clone();
         let show = camera_options(&plan).show_window;
+        let shape = camera_aspect::window_aspect(plan.aspect);
         o.start_session(SessionKey::Camera, config, serial, move |r| {
             let Some(c) = me.upgrade() else { return };
             let ok = r.is_ok();
             match r {
-                // Camera sensors are 4:3 landscape: a floating window of that shape, centred.
-                Ok(pid) if show => super::float_scrcpy_window(&c.ctx, window_title::CAMERA, pid, None, 4.0 / 3.0),
+                // A floating window of the picture's shape, centred.
+                Ok(pid) if show => {
+                    let ctx = c.ctx.clone();
+                    let place = move |pid| super::float_scrcpy_window(&ctx, window_title::CAMERA, pid, None, shape);
+                    if let Some(o) = c.owner.upgrade() {
+                        o.opened(SessionKey::Camera, pid, place);
+                    }
+                }
                 Ok(_) => {}
                 Err(e) => *c.last_error.borrow_mut() = Some(format!("The camera did not start: {e}")),
             }
@@ -310,13 +376,32 @@ impl Camera {
     // ---- Recording --------------------------------------------------------------------------
 
     pub fn is_recording(&self) -> bool {
-        self.take.borrow().is_some() || self.in_app().is_some_and(|v| v.is_recording())
+        self.take.borrow().is_some()
+            || self.in_app().is_some_and(|v| v.is_recording())
+            || crate::mirror::shaped_camera().is_some_and(|c| c.is_recording())
+    }
+
+    /// Whether [`Self::toggle_recording`] can start one, given that a camera can be shown at all.
+    pub fn can_record(&self) -> bool {
+        let Some(o) = self.owner.upgrade() else { return false };
+        self.in_app().is_some()
+            || (!self.is_running() && o.camera_in_app())
+            || (!self.switching.get() && o.scrcpy_blocker().is_none())
     }
 
     pub fn toggle_recording(&self) {
-        // The in-app camera records itself (no relaunch, no scrcpy needed).
+        if let Some(c) = crate::mirror::shaped_camera() {
+            return c.toggle_recording();
+        }
+        if crate::mirror::camera_changes_over() {
+            return;
+        }
+        // The in-app camera records itself (no relaunch, no scrcpy needed), but for the phone's microphone.
         if let Some(v) = self.in_app() {
-            return v.toggle_recording();
+            if v.is_recording() || !crate::mirror::record_with_sound() {
+                v.toggle_recording();
+            }
+            return;
         }
         let off = !self.is_running() && self.take.borrow().is_none();
         if off && self.owner.upgrade().is_some_and(|o| o.camera_in_app()) {
@@ -330,13 +415,26 @@ impl Camera {
         }
     }
 
+    /// "Record Phone Camera" of the tray: the camera that is shown in the app, or else scrcpy's.
+    pub fn record_from_tray(&self) {
+        // The menu may be older than a recording.
+        if self.is_recording() || crate::mirror::camera_changes_over() {
+            return;
+        }
+        if crate::mirror::shaped_camera().is_some() || self.in_app().is_some() {
+            self.toggle_recording();
+        } else {
+            self.start_recording();
+        }
+    }
+
     /// Picks a new file in the recording folder (created 0700 if missing) off the main thread,
     /// then relaunches the camera with `--record`.
     pub fn start_recording(&self) {
         if self.is_recording() || self.switching.get() {
             return;
         }
-        if let Some(why) = self.owner.upgrade().and_then(|o| o.blocker()) {
+        if let Some(why) = self.owner.upgrade().and_then(|o| o.scrcpy_blocker()) {
             // Recording goes through scrcpy; the in-app camera over the tunnel can only snapshot.
             let tunnel = self.ctx.state.with(|d| d.is_active());
             *self.last_error.borrow_mut() = Some(if tunnel {
@@ -372,6 +470,7 @@ impl Camera {
                 if c.is_running() {
                     c.relaunch(Some(record));
                 } else {
+                    crate::features::start(&c.ctx).flashlight.hand_to_camera();
                     c.switching.set(true);
                     let me = c.me.clone();
                     c.launch(Some(record), move |ok| {
@@ -388,8 +487,15 @@ impl Camera {
         );
     }
 
-    /// Ends the recording (SIGINT: scrcpy writes the MP4 index), then checks the file.
+    /// Ends the recording, whichever camera makes it (scrcpy gets a SIGINT and writes the MP4 index), then
+    /// checks the file.
     pub fn stop_recording(&self) {
+        if let Some(c) = crate::mirror::shaped_camera().filter(|c| c.is_recording()) {
+            return c.toggle_recording();
+        }
+        if let Some(v) = self.in_app().filter(|v| v.is_recording()) {
+            return v.stop_recording();
+        }
         if !self.is_recording() {
             return;
         }
@@ -447,6 +553,7 @@ impl Camera {
         self.stop_ticking();
         let Some(t) = self.take.borrow_mut().take() else { return };
         let killed = self.killed.get();
+        let watched = t.started.elapsed().as_secs_f64();
         let me = self.me.clone();
         let path = t.path.clone();
         let format = t.format;
@@ -456,10 +563,14 @@ impl Camera {
                 if check == RecordingCheck::Empty {
                     let _ = std::fs::remove_file(&path);
                 }
-                check
+                (check, LastTake::of(&path, check, watched))
             },
-            move |check: RecordingCheck| {
+            move |(check, last)| {
                 let Some(c) = me.upgrade() else { return };
+                let length = last.as_ref().map_or(0.0, LastTake::seconds);
+                if last.is_some() {
+                    *c.last_take.borrow_mut() = last;
+                }
                 let file = t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 match check {
                     RecordingCheck::Missing | RecordingCheck::Empty => {
@@ -470,7 +581,7 @@ impl Camera {
                         });
                     }
                     _ => {
-                        let line = saved_warning(check, killed, &file);
+                        let line = saved_warning(check, killed, &file).or_else(|| broken_timeline(length, watched, &file));
                         c.ctx.toast(&line.unwrap_or_else(|| recording::saved_line(&t.path, check)));
                     }
                 }
@@ -478,7 +589,8 @@ impl Camera {
                 let preview = c.preview_after.take().is_some_and(|p| p.is_current());
                 c.emit();
                 if preview && !c.is_running() {
-                    c.start();
+                    // Not a new start: its light stays as it was.
+                    c.launch(None, |_| {});
                 }
             },
         );
@@ -514,6 +626,9 @@ impl Camera {
     pub fn take_progress(&self) -> Option<(f64, u64)> {
         if let Some(t) = self.take.borrow().as_ref() {
             return Some((t.started.elapsed().as_secs_f64(), t.bytes));
+        }
+        if let Some(r) = crate::mirror::shaped_camera().and_then(|c| c.recording()) {
+            return Some((r.seconds, r.bytes));
         }
         self.in_app().and_then(|v| v.recording_progress())
     }
@@ -551,7 +666,7 @@ mod tests {
 
     #[test]
     fn camera_needs_an_output() {
-        let plan = CameraPlan { facing: CameraFacing::Front, sink: None, show_window: false, record: None, view: prefs::CameraView::default() };
+        let plan = CameraPlan { facing: CameraFacing::Front, sink: None, show_window: false, record: None, view: prefs::CameraView::default(), aspect: None, upright: 0 };
         let o = camera_options(&plan);
         assert!(o.show_window, "no sink and no recording: the window stays");
         let plan = CameraPlan { sink: Some(PathBuf::from("/dev/video9")), ..plan };
@@ -559,6 +674,22 @@ mod tests {
         assert!(!o.show_window);
         assert_eq!(o.v4l2_sink.as_deref(), Some(Path::new("/dev/video9")));
         assert_eq!(o.facing, CameraFacing::Front);
+    }
+
+    #[test]
+    fn a_locked_angle_wins_over_the_way_the_phone_is_held() {
+        let mut plan = CameraPlan {
+            facing: CameraFacing::Back,
+            sink: None,
+            show_window: true,
+            record: None,
+            view: prefs::CameraView::default(),
+            aspect: None,
+            upright: 90,
+        };
+        assert_eq!(camera_options(&plan).capture_orientation, 90);
+        plan.view.orientation = Some(180);
+        assert_eq!(camera_options(&plan).capture_orientation, 180);
     }
 
     #[test]
@@ -573,6 +704,8 @@ mod tests {
                 audio: true,
             }),
             view: prefs::CameraView { zoom: 2.0, torch: true, quality: prefs::CameraQuality::FullHd, orientation: None },
+            aspect: Some(CameraAspectRatio::SIXTEEN_BY_NINE),
+            upright: 0,
         };
         let cfg = ScrcpyConfig::new(ScrcpyMode::Camera(camera_options(&plan))).with_serial("10AD5F1E2B");
         let argv = conduit_scrcpy::arguments(&cfg).expect("argv");
@@ -580,7 +713,7 @@ mod tests {
         assert!(argv.iter().any(|a| a.starts_with("--record=")));
         assert!(!argv.iter().any(|a| a == "--no-window"));
         // The remembered view settings reach scrcpy.
-        for want in ["--camera-zoom=2", "--camera-torch", "--max-size=1920", "--video-bit-rate=10000000"] {
+        for want in ["--camera-ar=16:9", "--camera-zoom=2", "--camera-torch", "--max-size=1920", "--video-bit-rate=10000000"] {
             assert!(argv.iter().any(|a| a == want), "{want} in {argv:?}");
         }
     }
@@ -591,6 +724,8 @@ mod tests {
             .is_some_and(|w| w.contains("incomplete")));
         assert!(saved_warning(RecordingCheck::Complete { bytes: 9 }, true, "a.mp4").is_some());
         assert!(saved_warning(RecordingCheck::Complete { bytes: 9 }, false, "a.mp4").is_none());
+        assert!(broken_timeline(25_000.0, 12.0, "a.mp4").is_some_and(|w| w.starts_with("a.mp4")));
+        assert!(broken_timeline(13.0, 12.0, "a.mp4").is_none());
     }
 
     #[test]

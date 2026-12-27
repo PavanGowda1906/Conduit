@@ -325,7 +325,8 @@ impl SegmentedControl {
         }
         let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
         for l in labels {
-            let b = gtk::ToggleButton::with_label(l);
+            let b = gtk::ToggleButton::new();
+            super::pixel::choice_label(&b, l);
             b.add_css_class("cg-seg");
             if let Some(first) = buttons.first() {
                 b.set_group(Some(first));

@@ -2,6 +2,7 @@ use crate::clipboard::{
     supervise_with_route, AgentLauncher, ClipboardShared, ShellClipboardWatcher, SupervisorConfig,
     SupervisorInputs,
 };
+use crate::dial::{self, Cable};
 use crate::config::{LanEndpoint, SessionSecret, TransportConfig, TransportMode, TransportRoute};
 use crate::error::TransportError;
 use crate::hooks::{AdbHooks, HookError};
@@ -18,6 +19,8 @@ use conduit_protocol::{
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
+use std::net::IpAddr;
+use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,6 +40,8 @@ enum Command {
     /// R-06: the Mac just woke. Prove the session with a short deadline instead of the normal
     /// ping timeout; when not connected, end a backoff wait at once.
     Probe,
+    /// Dial the phone again over the network as it is now, once nothing would be cut.
+    Redial,
     Ping(PingReply),
     Call { method: String, body: Vec<u8>, reply: CallReply },
 }
@@ -125,6 +130,12 @@ fn wrong_key() -> TransportError {
     TransportError::Protocol(ProtocolError::PeerRejected(BAD_PROOF))
 }
 
+/// The other side closed the connection instead of answering.
+fn hung_up(e: &TransportError) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(e, TransportError::Closed | TransportError::Io(K::ConnectionReset | K::ConnectionAborted | K::BrokenPipe))
+}
+
 fn no_phone_on_usb() -> TransportError {
     TransportError::Hook(HookError::NoPhone)
 }
@@ -140,7 +151,7 @@ fn reject_aborted(cmd: Command) {
         Command::Call { reply, .. } => {
             let _ = reply.send(Err(TransportError::Aborted));
         }
-        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged | Command::Probe => {}
+        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged | Command::Probe | Command::Redial => {}
     }
 }
 
@@ -239,6 +250,10 @@ pub struct TransportHandle {
     gate: Arc<UsbGate>,
     busy: Arc<AtomicUsize>,
     route_hold: Arc<AtomicBool>,
+    /// The network cable every LAN dial tries first.
+    pub(crate) cable: Cable,
+    /// This computer's own address on the last LAN connection.
+    lan_local: Arc<Mutex<Option<IpAddr>>>,
 }
 
 impl TransportHandle {
@@ -298,7 +313,11 @@ impl TransportHandle {
         let route_hold = Arc::new(AtomicBool::new(false));
         let lan_refused = LanRefusals::default();
         let refused_lan_wait_min = config.refused_lan_wait_min;
+        let cable = Cable::default();
+        let lan_local = Arc::new(Mutex::new(None));
         let shared = Shared {
+            cable: cable.clone(),
+            lan_local: Arc::clone(&lan_local),
             route_hold: Arc::clone(&route_hold),
             ended_on_usb: AtomicBool::new(false),
             session_tx,
@@ -348,6 +367,8 @@ impl TransportHandle {
             gate,
             busy,
             route_hold,
+            cable,
+            lan_local,
         }
     }
 
@@ -398,6 +419,24 @@ impl TransportHandle {
     /// bridge): while held, Auto mode does not move the session to USB.
     pub fn set_route_hold(&self, hold: bool) {
         self.route_hold.store(hold, Ordering::SeqCst);
+    }
+
+    /// The network cable (its interface index) that new connections to the phone try first; `None`
+    /// leaves the way to the system. A live session stays where it is: see
+    /// [`redial_when_idle`](Self::redial_when_idle).
+    pub fn set_cable(&self, index: Option<NonZeroU32>) {
+        self.cable.set(index);
+    }
+
+    /// Moves a live LAN session to the network as it is now by connecting again, as soon as no
+    /// transfer, stream or call would be cut. Does nothing on USB or while not connected.
+    pub fn redial_when_idle(&self) {
+        let _ = self.cmd.send(Command::Redial);
+    }
+
+    /// This computer's own address on the live LAN session: it names the network that carries it.
+    pub fn lan_local_ip(&self) -> Option<IpAddr> {
+        matches!(self.active_route(), Some(TransportRoute::LanTcp { .. })).then(|| *crate::lock(&self.lan_local)).flatten()
     }
 
     /// Marks a transfer as running until the guard is dropped (see [`BusyGuard`]).
@@ -567,7 +606,7 @@ fn reject(cmd: Command) {
         Command::Call { reply, .. } => {
             let _ = reply.send(Err(TransportError::NotConnected));
         }
-        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged | Command::Probe => {}
+        Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged | Command::Probe | Command::Redial => {}
     }
 }
 
@@ -594,6 +633,8 @@ async fn interruptible<T>(
                 // starts over at once.
                 Some(Command::Probe) if interrupt_on_endpoints => return Err(Interrupt::RetryRoute),
                 Some(Command::Probe) => {}
+                // Not connected yet: the next dial goes the new way anyway.
+                Some(Command::Redial) => {}
                 Some(other) => reject(other),
             },
         }
@@ -619,6 +660,8 @@ fn hook_result(r: Result<Result<(), HookError>, tokio::time::error::Elapsed>) ->
 }
 
 struct Shared {
+    cable: Cable,
+    lan_local: Arc<Mutex<Option<IpAddr>>>,
     config: TransportConfig,
     hooks: Arc<dyn AdbHooks>,
     /// The only publisher of state, route, epoch, peer and problem (R-02). Written through
@@ -815,10 +858,13 @@ impl Shared {
             .cloned()
             .collect();
         let timeout = cfg.lan_connect_timeout;
-        let r = interruptible(cmd_rx, true, race_lan(candidates, timeout)).await;
+        let r = interruptible(cmd_rx, true, race_lan(candidates, timeout, &self.cable)).await;
         match r {
             Err(i) => Err(CycleEnd::Interrupted(i)),
-            Ok(Ok(won)) => Ok(won),
+            Ok(Ok(won)) => {
+                *crate::lock(&self.lan_local) = won.0.local_addr().ok().map(|a| a.ip().to_canonical());
+                Ok(won)
+            }
             Ok(Err(e)) => Err(CycleEnd::Failed(e)),
         }
     }
@@ -927,48 +973,69 @@ impl Shared {
     }
 
     /// Dials the LAN endpoints and runs the session. The first address to answer may belong to
-    /// another device (a reassigned address, another phone's hotspot): when it rejects the key,
-    /// the remaining addresses still get their turn, and the wrong one is left alone for a while.
+    /// another device (a reassigned address, another phone's hotspot, anything else listening on
+    /// the port): the remaining addresses still get their turn, so the fastest impostor cannot
+    /// hide the real phone. One that rejects the key is also left alone for a while. "Paused" and
+    /// "off" are the phone itself speaking and end the cycle at once.
     async fn lan_sessions(
         &self,
         cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
         mut endpoints: Vec<LanEndpoint>,
         backoff: &mut Backoff,
     ) -> Result<Infallible, CycleEnd> {
-        let mut refused = {
+        let mut failed = {
             let known = crate::lock(&self.lan_refused);
             let before = endpoints.len();
             endpoints.retain(|ep| known.get(ep).is_none_or(LanRefusal::is_over));
             (endpoints.len() < before).then(wrong_key)
         };
+        let mut broken_handshakes = 0;
         loop {
-            if endpoints.is_empty() {
-                if let Some(e) = refused {
+            if endpoints.is_empty() || broken_handshakes >= LAN_HANDSHAKE_TRIES {
+                if let Some(e) = failed {
                     return Err(CycleEnd::Failed(e));
                 }
             }
-            let (mut stream, route) = match (self.try_lan(cmd_rx, &endpoints).await, &refused) {
+            let (mut stream, route) = match (self.try_lan(cmd_rx, &endpoints).await, &failed) {
                 (Ok(v), _) => v,
-                // Unreachable addresses explain less than the phone that said no.
-                (Err(CycleEnd::Failed(e)), Some(r)) if !is_refusal(&e) => return Err(CycleEnd::Failed(r.clone())),
+                // Unreachable addresses explain less than the one that answered.
+                (Err(CycleEnd::Failed(_)), Some(first)) => return Err(CycleEnd::Failed(first.clone())),
                 (Err(e), _) => return Err(e),
             };
-            match self.handshake(cmd_rx, &mut stream).await {
+            let mut e = match self.handshake(cmd_rx, &mut stream).await {
                 Ok(cipher) => {
                     if let TransportRoute::LanTcp { host, port } = &route {
                         crate::lock(&self.lan_refused).remove(&LanEndpoint { host: *host, port: *port });
                     }
                     return self.sessions(cmd_rx, stream, cipher, route, backoff).await;
                 }
-                Err(CycleEnd::Failed(e)) if is_wrong_key(&e) => {
-                    if let TransportRoute::LanTcp { host, port } = route {
-                        let ep = LanEndpoint { host, port };
-                        endpoints.retain(|e| *e != ep);
-                        self.leave_alone(ep);
-                    }
-                    refused = Some(e);
-                }
+                Err(CycleEnd::Failed(e)) => e,
                 Err(other) => return Err(other),
+            };
+            if is_paused(&e) || matches!(e, TransportError::PhoneOff) {
+                return Err(CycleEnd::Failed(e));
+            }
+            if let TransportRoute::LanTcp { host, port } = &route {
+                // Once it locked this computer out, the phone that refused only hangs up. One that
+                // is slow to answer is something else: it can be the right phone, asleep.
+                if hung_up(&e) && crate::lock(&self.lan_refused).contains_key(&LanEndpoint { host: *host, port: *port }) {
+                    e = wrong_key();
+                }
+            }
+            let wrong = is_wrong_key(&e);
+            if let TransportRoute::LanTcp { host, port } = route {
+                let ep = LanEndpoint { host, port };
+                endpoints.retain(|other| *other != ep);
+                if wrong {
+                    self.leave_alone(ep);
+                }
+            }
+            if !wrong {
+                broken_handshakes += 1;
+            }
+            // A refusal names the cause; otherwise the first error counts.
+            if failed.as_ref().is_none_or(|f| !is_refusal(f) && is_refusal(&e)) {
+                failed = Some(e);
             }
         }
     }
@@ -1057,6 +1124,11 @@ impl Shared {
             && self.presence.borrow().is_present()
             && self.busy.load(Ordering::SeqCst) == 0
             && !self.route_hold.load(Ordering::SeqCst)
+    }
+
+    /// Nothing runs on this LAN session that connecting again would cut.
+    fn redial_allowed(&self, on_lan: bool, media_idle: bool) -> bool {
+        on_lan && media_idle && self.busy.load(Ordering::SeqCst) == 0 && !self.route_hold.load(Ordering::SeqCst)
     }
 
     async fn active(
@@ -1163,6 +1235,8 @@ impl Shared {
         let mut reader_done = false;
         // R-06: set by a wake probe; cleared by any frame from the phone.
         let mut probe_deadline: Option<tokio::time::Instant> = None;
+        // Asked to move to the network as it is now; done at the first quiet moment.
+        let mut redial = false;
 
         // Introduce ourselves; the answer populates `peer_info`.
         let hello_id = alloc();
@@ -1353,6 +1427,10 @@ impl Shared {
                         None => Err(CycleEnd::Interrupted(Interrupt::Shutdown)),
                         Some(Command::Disconnect) => Err(CycleEnd::Interrupted(Interrupt::Disconnect)),
                         Some(Command::Connect) | Some(Command::EndpointsChanged) => Ok(()),
+                        Some(Command::Redial) => {
+                            redial = true;
+                            Ok(())
+                        }
                         Some(Command::Probe) if holding => Ok(()),
                         Some(Command::Probe) => {
                             if probe_deadline.is_none() {
@@ -1379,6 +1457,10 @@ impl Shared {
                 };
                 if let Err(end) = step {
                     break end;
+                }
+                let committing = prepared.is_some() || finish.is_some() || drained.is_some();
+                if redial && !committing && self.redial_allowed(on_lan, media_idle()) && !pending.values().any(awaits_answer) {
+                    break CycleEnd::Interrupted(Interrupt::RetryRoute);
                 }
                 // Start preparing an upgrade when allowed; checked after every event (a plug-in,
                 // the ping tick that notices a transfer ended, a reply that emptied the queue).
@@ -1454,7 +1536,7 @@ impl Shared {
                     }
                 }
             }
-            Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged | Command::Probe => Ok(()),
+            Command::Connect | Command::Disconnect | Command::ModeChanged | Command::EndpointsChanged | Command::Probe | Command::Redial => Ok(()),
         }
     }
 
@@ -1548,11 +1630,16 @@ fn upgrade_mode_allows_usb(mode: TransportMode) -> bool {
 /// but a stale address (an old USB-tether IP, a previous network) never holds up a reachable one.
 const LAN_DIAL_STAGGER: Duration = Duration::from_millis(250);
 
+/// Handshakes per cycle that may break off (not a wrong key) across the LAN candidates
+/// (`lan_sessions`).
+const LAN_HANDSHAKE_TRIES: usize = 3;
+
 /// Dials every endpoint, starting one every [`LAN_DIAL_STAGGER`] in preference order, and returns
 /// the first that connects. The others are dropped (closing their sockets).
 async fn race_lan(
     endpoints: Vec<LanEndpoint>,
     timeout: Duration,
+    cable: &Cable,
 ) -> Result<(TcpStream, TransportRoute), TransportError> {
     if endpoints.is_empty() {
         return Err(TransportError::Io(std::io::ErrorKind::AddrNotAvailable));
@@ -1560,9 +1647,10 @@ async fn race_lan(
     let mut set = tokio::task::JoinSet::new();
     for (i, ep) in endpoints.into_iter().enumerate() {
         let delay = LAN_DIAL_STAGGER * u32::try_from(i).unwrap_or(u32::MAX);
+        let cable = cable.clone();
         set.spawn(async move {
             tokio::time::sleep(delay).await;
-            let stream = tokio::time::timeout(timeout, TcpStream::connect(ep.socket_addr()))
+            let stream = tokio::time::timeout(timeout, dial::connect(ep.socket_addr(), &cable))
                 .await
                 .map_err(|_| TransportError::Timeout)??;
             stream.set_nodelay(true)?;
@@ -1646,7 +1734,7 @@ mod race_tests {
         let live = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let live_port = live.local_addr().expect("addr").port();
         let dead = closed_port().await;
-        let (_, route) = race_lan(vec![ep(dead), ep(live_port)], Duration::from_secs(2)).await.expect("connect");
+        let (_, route) = race_lan(vec![ep(dead), ep(live_port)], Duration::from_secs(2), &Cable::default()).await.expect("connect");
         assert_eq!(route, TransportRoute::LanTcp { host: IpAddr::V4(Ipv4Addr::LOCALHOST), port: live_port });
     }
 
@@ -1656,17 +1744,17 @@ mod race_tests {
         let b = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let pa = a.local_addr().expect("addr").port();
         let pb = b.local_addr().expect("addr").port();
-        let (_, route) = race_lan(vec![ep(pa), ep(pb)], Duration::from_secs(2)).await.expect("connect");
+        let (_, route) = race_lan(vec![ep(pa), ep(pb)], Duration::from_secs(2), &Cable::default()).await.expect("connect");
         assert_eq!(route, TransportRoute::LanTcp { host: IpAddr::V4(Ipv4Addr::LOCALHOST), port: pa });
     }
 
     #[tokio::test]
     async fn reports_the_failure_when_nothing_answers() {
         let dead = closed_port().await;
-        let err = race_lan(vec![ep(dead)], Duration::from_secs(2)).await.err();
+        let err = race_lan(vec![ep(dead)], Duration::from_secs(2), &Cable::default()).await.err();
         assert_eq!(err, Some(TransportError::Io(std::io::ErrorKind::ConnectionRefused)));
         assert_eq!(
-            race_lan(Vec::new(), Duration::from_secs(1)).await.err(),
+            race_lan(Vec::new(), Duration::from_secs(1), &Cable::default()).await.err(),
             Some(TransportError::Io(std::io::ErrorKind::AddrNotAvailable))
         );
     }
@@ -1696,7 +1784,7 @@ mod race_tests {
         let dead = closed_port().await;
         // 192.0.2.1 (TEST-NET-1) never answers, so it times out after the refusal.
         let blackhole = LanEndpoint { host: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), port: 9 };
-        let err = race_lan(vec![ep(dead), blackhole], Duration::from_millis(400)).await.err();
+        let err = race_lan(vec![ep(dead), blackhole], Duration::from_millis(400), &Cable::default()).await.err();
         assert!(
             matches!(
                 err,

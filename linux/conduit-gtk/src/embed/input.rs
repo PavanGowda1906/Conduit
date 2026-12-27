@@ -2,6 +2,7 @@
 //! connects them to a widget's events and sends the result. An event reaches the engine's queue
 //! inside its own GTK callback: nothing waits for another turn of the main loop.
 
+use super::double_click::DoubleClick;
 use super::game::{self, Game};
 use super::host::ClipboardRules;
 use super::locks::Locks;
@@ -644,6 +645,8 @@ pub struct Input {
     typing: Cell<bool>,
     connected: Cell<bool>,
     game: Rc<Game>,
+    double_click: RefCell<DoubleClick>,
+    on_double_click: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl Input {
@@ -694,6 +697,8 @@ impl Input {
             typing: Cell::new(true),
             connected: Cell::new(false),
             game: Game::new(widget, session),
+            double_click: RefCell::default(),
+            on_double_click: RefCell::default(),
         });
         this.game.belongs_to(Rc::downgrade(&this));
         this.wire(widget);
@@ -714,6 +719,11 @@ impl Input {
     /// Game mode for this view: a locked mouse and a real keyboard, and controllers.
     pub fn game(&self) -> &Rc<Game> {
         &self.game
+    }
+
+    /// `f` runs after a plain double click on the picture; the phone got its clicks as usual.
+    pub fn set_on_double_click(&self, f: impl Fn() + 'static) {
+        *self.on_double_click.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Degrees the view turned the picture by.
@@ -792,6 +802,7 @@ impl Input {
             self.lights.set(None);
         }
         self.sync_gamepads();
+        self.game.picture_here();
     }
 
     /// Controllers act on the phone while the view has the keyboard.
@@ -1050,6 +1061,8 @@ impl Input {
                 }
                 if kind == T::ButtonRelease {
                     p.release(bit, near, &mut out);
+                    drop((p, options));
+                    self.click_ends(bit, e);
                     return GO;
                 }
                 self.kinetic.set(None);
@@ -1057,6 +1070,7 @@ impl Input {
                 let real = options.ctrl_click_middle && control.is_true_mouse();
                 let ctrl = e.modifier_state().contains(gdk::ModifierType::CONTROL_MASK) && !real;
                 p.press(bit, inside, ctrl, &options, &mut out);
+                self.click_begins(bit == button::PRIMARY && inside.is_some() && p.mirrored.is_none(), e);
                 // `grab_focus` runs handlers that use the same cells.
                 drop((p, options));
                 self.focus();
@@ -1105,6 +1119,23 @@ impl Input {
             _ => {}
         }
         GO
+    }
+
+    /// `plain`: the left button on the picture, not a pinch.
+    fn click_begins(&self, plain: bool, e: &gdk::Event) {
+        let mut d = self.double_click.borrow_mut();
+        match self.point(e).filter(|_| plain) {
+            Some((x, y)) => d.press(e.time(), x, y),
+            None => d.reset(),
+        }
+    }
+
+    fn click_ends(&self, bit: u32, e: &gdk::Event) {
+        let Some((x, y)) = self.point(e).filter(|_| bit == button::PRIMARY) else { return };
+        let hook = self.on_double_click.borrow().clone();
+        if let Some(f) = hook.filter(|_| self.double_click.borrow().release(e.time(), x, y)) {
+            f();
+        }
     }
 
     fn focus(&self) {

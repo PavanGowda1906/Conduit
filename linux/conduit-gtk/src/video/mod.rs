@@ -15,6 +15,7 @@
 //! | `pipeline.rs` | [`Pipeline`] and [`Input`] | GStreamer, GTK |
 //! | `screen.rs` | [`Screen`], the paintable a `gtk::Picture` shows | GTK |
 //! | `audio.rs` | [`audio::Player`] | GStreamer |
+//! | `desktop_feed.rs` | this computer's own screen as pictures, for Remote PC | GStreamer |
 //!
 //! On the hardware path a picture never touches the CPU: the decoder's buffer (a dmabuf, or a GL
 //! texture on NVIDIA) is what GTK draws, and the GPU converts colours, scales and rotates it.
@@ -31,6 +32,7 @@
 
 pub mod audio;
 pub mod bitstream;
+pub mod desktop_feed;
 mod meter;
 mod screen;
 pub mod sps;

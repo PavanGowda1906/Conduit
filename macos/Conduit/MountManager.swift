@@ -30,6 +30,8 @@ final class MountManager {
     /// captured at that moment.
     var deviceName: () -> String? = { nil }
     private var graceTask: Task<Void, Never>?
+    /// A drop ejected the volume, not the user: it comes back with the connection.
+    private var resume = false
     /// Mounts waiting for the snapshot that carries `sys.hello` (no polling).
     private var helloWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -55,25 +57,30 @@ final class MountManager {
         graceTask?.cancel()
         graceTask = nil
         peerIdentified()
-        if mountedURL != nil { unmount() }
+        unmount()
         client = nil
     }
 
     /// Feed every tunnel state change. A mount outlives brief reconnects but is ejected after
-    /// `gracePeriod` without an active tunnel (otherwise Finder would hang on a dead server).
+    /// `gracePeriod` without an active tunnel (otherwise Finder would hang on a dead server), and then
+    /// comes back with it.
     func tunnelStateChanged(_ s: ConnState) {
         tunnelActive = s == .active
-        if tunnelActive {
+        switch MountStep.next(isActive: tunnelActive, isMounted: mountedURL != nil, isEjectPending: graceTask != nil, resume: resume) {
+        case .none:
+            break
+        case .keep:
             graceTask?.cancel()
             graceTask = nil
-            return
-        }
-        guard mountedURL != nil, graceTask == nil else { return }
-        graceTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.gracePeriod)
-            guard !Task.isCancelled, let self else { return }
-            self.graceTask = nil
-            if !self.tunnelActive { self.unmount() }
+        case .mountAgain:
+            mount()
+        case .ejectSoon:
+            graceTask = Task { [weak self] in
+                try? await Task.sleep(for: Self.gracePeriod)
+                guard !Task.isCancelled, let self else { return }
+                self.graceTask = nil
+                if !self.tunnelActive { self.eject(resume: true) }
+            }
         }
     }
 
@@ -84,6 +91,7 @@ final class MountManager {
         case .unmounted, .failed: break
         default: return
         }
+        resume = false
         set(.mounting)
         Task { [weak self] in
             guard let self else { return }
@@ -92,22 +100,34 @@ final class MountManager {
             switch result {
             case .success(let mountPoint):
                 self.set(.mounted(mountPoint))
-                // Disconnected while the mount was in progress: undo right away.
-                if !self.tunnelActive { self.unmount() }
+                // Disconnected while the mount was in progress: undo right away. Another phone's volume
+                // does not come back.
+                if self.client !== client { self.unmount() } else if !self.tunnelActive { self.eject(resume: true) }
             case .failure(let message):
                 self.set(.failed(message))
             }
         }
     }
 
-    /// Ejects a finished mount. A mount still in progress re-checks the tunnel when it completes.
+    /// Ejects a finished mount for good. A mount still in progress re-checks the tunnel when it completes.
     func unmount() {
+        resume = false
+        eject(resume: false)
+    }
+
+    private func eject(resume: Bool) {
         guard let mountPoint = mountedURL else { return }
+        self.resume = resume
         let client = self.client
         set(.unmounting)
         Task { [weak self] in
-            await Self.performUnmount(mountPoint: mountPoint, client: client)
-            self?.set(.unmounted)
+            let wasMounted = await Self.performUnmount(mountPoint: mountPoint, client: client)
+            guard let self else { return }
+            // Ejected in Finder before.
+            if !wasMounted { self.resume = false }
+            self.set(.unmounted)
+            // The phone was back before the volume was gone.
+            if self.resume, self.tunnelActive { self.mount() }
         }
     }
 
@@ -145,6 +165,7 @@ final class MountManager {
     func unmountForUnpair() async {
         graceTask?.cancel()
         graceTask = nil
+        resume = false
         let client = self.client
         let mountPoint = mountedURL
         if mountPoint != nil { set(.unmounting) }
@@ -159,6 +180,7 @@ final class MountManager {
     /// `umount` / `diskutil` receive only the mount-point path.
     func unmountAll() {
         graceTask?.cancel()
+        resume = false
         if let mp = mountedURL {
             Self.unmountSync(mp)
         }
@@ -254,10 +276,13 @@ final class MountManager {
         }
     }
 
-    nonisolated private static func performUnmount(mountPoint: URL, client: ConduitClient?) async {
+    /// Whether it was still mounted.
+    nonisolated private static func performUnmount(mountPoint: URL, client: ConduitClient?) async -> Bool {
         await Task.detached(priority: .userInitiated) {
-            unmountSync(mountPoint)
+            let wasMounted = isMountPoint(mountPoint.path)
+            if wasMounted { unmountSync(mountPoint) }
             client?.stopWebdavMountServer()
+            return wasMounted
         }.value
     }
 

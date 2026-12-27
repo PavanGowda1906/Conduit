@@ -155,6 +155,16 @@ class NetworkAddressHelperTest {
         NetworkAddressHelper.isLanPeer(InetAddress.getByName(local), InetAddress.getByName(remote), lanInterfaces)
 
     @Test
+    fun ethernetIsNamedByThePhonesEndOfTheConnection() {
+        for (i in lanInterfaces) {
+            assertEquals(i.name, i.name == "eth0", NetworkAddressHelper.isEthernet(i.addresses.single(), lanInterfaces))
+        }
+        assertFalse(NetworkAddressHelper.isEthernet(null, lanInterfaces))
+        val cellular = iface("seth_lte0", "10.0.0.2", 30)
+        assertFalse(NetworkAddressHelper.isEthernet(cellular.addresses.single(), listOf(cellular)))
+    }
+
+    @Test
     fun wildcardListenerAcceptsOnlyWifiHotspotAndEthernetSubnets() {
         // F-08: the interface that received the socket decides, not only the source range.
         assertTrue(peer("192.168.1.20", "192.168.1.50"))

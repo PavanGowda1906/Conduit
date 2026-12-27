@@ -121,6 +121,8 @@ pub enum ControlMessage {
     StartApp(String),
     /// Asks for a fresh stream that starts with a key frame.
     ResetVideo,
+    /// The camera's light. Only for a camera; the server stops on it for any other source.
+    CameraTorch(bool),
     /// Flexible virtual displays only; the server stops on it for any other source.
     ResizeDisplay { width: u16, height: u16 },
 }
@@ -147,6 +149,7 @@ impl ControlMessage {
             ControlMessage::KeyboardSettings => 15,
             ControlMessage::StartApp(_) => 16,
             ControlMessage::ResetVideo => 17,
+            ControlMessage::CameraTorch(_) => 18,
             ControlMessage::ResizeDisplay { .. } => 21,
         }
     }
@@ -188,7 +191,7 @@ impl ControlMessage {
                 out.push(u8::from(*paste));
                 put_string(out, truncated(text, CLIPBOARD_MAX_BYTES));
             }
-            ControlMessage::DisplayPower(on) => out.push(u8::from(*on)),
+            ControlMessage::DisplayPower(on) | ControlMessage::CameraTorch(on) => out.push(u8::from(*on)),
             ControlMessage::UhidCreate { id, vendor, product, name, descriptor } => {
                 out.extend_from_slice(&id.to_be_bytes());
                 out.extend_from_slice(&vendor.to_be_bytes());
@@ -419,6 +422,7 @@ mod tests {
         assert_eq!(enc(ControlMessage::KeyboardSettings), [15]);
         assert_eq!(enc(ControlMessage::StartApp("a.b".into())), [16, 3, b'a', b'.', b'b']);
         assert_eq!(enc(ControlMessage::ResetVideo), [17]);
+        assert_eq!(enc(ControlMessage::CameraTorch(true)), [18, 1]);
         assert_eq!(enc(ControlMessage::ResizeDisplay { width: 1920, height: 1080 }), [21, 7, 0x80, 4, 0x38]);
     }
 

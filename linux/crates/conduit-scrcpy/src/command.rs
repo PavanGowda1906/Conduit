@@ -397,6 +397,9 @@ fn append_app_window(o: &AppWindowOptions, args: &mut Vec<String>) -> Result<(),
         }
     }
     args.push(format!("--start-app={}", o.package));
+    if !o.audio_enabled {
+        args.push("--no-audio".into());
+    }
     push_render_driver(o.render_driver, args);
     if let Some(k) = o.keyboard {
         args.push(format!("--keyboard={}", k.as_str()));
@@ -674,6 +677,38 @@ mod tests {
                 "--keyboard=uhid",
             ]
         );
+    }
+
+    #[test]
+    fn what_forwards_the_phones_sound() {
+        let forwards = |m: ScrcpyMode| ScrcpyConfig::new(m).forwards_phone_sound();
+        assert!(forwards(ScrcpyMode::Screen(MirrorOptions::default())));
+        assert!(forwards(ScrcpyMode::Desktop(DesktopOptions::default())));
+        assert!(forwards(ScrcpyMode::AppWindow(AppWindowOptions::conduit_default("com.a.b"))));
+        // The microphone, which leaves the phone's own sound alone.
+        assert!(!forwards(ScrcpyMode::Camera(CameraOptions { audio_enabled: true, ..CameraOptions::default() })));
+    }
+
+    /// Two windows that both play it are heard twice.
+    #[test]
+    fn a_window_without_the_phones_sound() {
+        for mode in [
+            ScrcpyMode::Screen(MirrorOptions::default()),
+            ScrcpyMode::Desktop(DesktopOptions::default()),
+            ScrcpyMode::AppWindow(AppWindowOptions::conduit_default("com.a.b")),
+        ] {
+            let config = ScrcpyConfig::new(mode);
+            assert!(!arguments(&config).unwrap_or_default().contains(&"--no-audio".to_string()));
+            let quiet = config.without_phone_sound();
+            assert!(!quiet.forwards_phone_sound());
+            let a = arguments(&quiet.tuned_for_bridge()).unwrap_or_default();
+            assert!(a.contains(&"--no-audio".to_string()));
+            assert!(!a.iter().any(|s| s.starts_with("--audio-buffer")));
+        }
+        // A recording keeps its sound.
+        let take = MirrorOptions { record_path: Some("/tmp/take.mkv".into()), ..MirrorOptions::default() };
+        let take = ScrcpyConfig::new(ScrcpyMode::Screen(take));
+        assert_eq!(take.clone().without_phone_sound(), take);
     }
 
     #[test]

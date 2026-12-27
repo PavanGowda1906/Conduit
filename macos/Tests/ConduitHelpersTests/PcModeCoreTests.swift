@@ -58,9 +58,22 @@ import Testing
 
     /// PC Mode needs freeform windows on and forced desktop decorations off (vivo's launcher
     /// crash-loops on a decorated display above 1080p).
+    /// scrcpy starts again with another encoder: a new display, the same session.
+    @Test func aRestartWaitsForTheNewDisplay() {
+        let first = VirtualDisplayInfo(width: 1920, height: 1080, dpi: 240, displayId: 1)
+        let second = VirtualDisplayInfo(width: 1920, height: 1080, dpi: 240, displayId: 2)
+        let running = PcModePhase.launching.handling(.displayReady(first))
+        #expect(running.handling(.restarting) == .launching)
+        #expect(running.handling(.restarting).handling(.displayReady(second)) == .running(second))
+        #expect(PcModePhase.launching.handling(.restarting) == .launching)
+        #expect(PcModePhase.stopping.handling(.restarting) == .stopping)
+        #expect(PcModePhase.idle.handling(.restarting) == .idle)
+    }
+
+    /// What people would otherwise have to find in Developer options.
     @Test func targetsFreeformOnAndForcedDesktopOff() {
         let targets = Dictionary(uniqueKeysWithValues: FreeformSettingsPlan.targets.map { ($0.setting, $0.value) })
-        #expect(targets == [.enableFreeformSupport: 1, .forceDesktopModeOnExternalDisplays: 0])
+        #expect(targets == [.enableFreeformSupport: 1, .forceDesktopModeOnExternalDisplays: 0, .forceResizableActivities: 1])
     }
 
     @Test func journalsRoundTripAndKeepTheOldestRecord() throws {
@@ -149,6 +162,23 @@ import Testing
             phoneSerialNo: serial, in: FreeformSettingsPlan.removingOriginals(phoneSerialNo: serial, in: both))
         #expect(afterBoth == [other])
         #expect(FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: "R58N123ABC", in: [other]) == [other])
+    }
+
+    @Test func adaptiveBrightnessIsJournaledUntilItIsOnAgain() throws {
+        let serial = "TESTSERIAL00001"
+        let settings = FreeformSettingsJournal(phoneSerialNo: serial, originals: [.enableFreeformSupport: .int(0)])
+        let noted = FreeformSettingsPlan.markingAdaptiveBrightnessOff(phoneSerialNo: serial, in: [settings])
+        #expect(noted == [FreeformSettingsJournal(phoneSerialNo: serial, originals: [.enableFreeformSupport: .int(0)], adaptiveBrightnessOff: true)])
+        // It survives a crash, and the end of everything else.
+        let read = FreeformSettingsPlan.decodeJournals(FreeformSettingsPlan.encodeJournals(noted))
+        #expect(read == noted)
+        let alone = FreeformSettingsPlan.removingOriginals(phoneSerialNo: serial, in: read)
+        #expect(alone == [FreeformSettingsJournal(phoneSerialNo: serial, originals: [:], adaptiveBrightnessOff: true)])
+        #expect(FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serial, in: alone) == alone)
+        #expect(FreeformSettingsPlan.clearingAdaptiveBrightnessOff(phoneSerialNo: serial, in: alone).isEmpty)
+        // A journal of an older version has no such flag.
+        let old = Data(#"[{"phoneSerialNo":"R58N123ABC","originals":{},"displayPoweredOff":true}]"#.utf8)
+        #expect(FreeformSettingsPlan.decodeJournals(old).first?.adaptiveBrightnessOff == false)
     }
 }
 
@@ -287,5 +317,49 @@ import Testing
                                          visibleFrame: CGRect(x: 0, y: 0, width: 200, height: 150), backingScale: 1)
         #expect(DesktopDisplayPlanner.plan(screen: tiny, primaryScreenHeight: 150) == nil)
         #expect(DesktopDisplayPlanner.plan(resolution: .fixed(width: 10, height: 1080, dpi: 160), screen: air, primaryScreenHeight: 956) == nil)
+    }
+}
+
+/// What the PC Mode card says about phone settings that still have to be put back. The journal of one
+/// phone never bothers the user while another one is in use.
+@Suite struct RestoreNoticeTests {
+    @Test func aCleanPhoneClearsTheNoticeEvenWhenAnotherOneStillWaits() {
+        var n = RestoreNotice()
+        n.sessionEnded(.unreachable)
+        #expect(n.pending == .unreachable)
+        n.checked(.clean, on: "bridge-1")
+        #expect(n.pending == nil)
+        // Its journal is another phone's: asking this one again changes nothing.
+        #expect(!n.shouldCheck("bridge-1"))
+        #expect(n.shouldCheck("bridge-2"))
+    }
+
+    /// Found on 27 Dec 2026: one failed question at the start showed a warning for a phone that owed nothing.
+    @Test func aPhoneThatDidNotAnswerIsNoWarningByItself() {
+        var n = RestoreNotice()
+        n.checked(.unreachable, on: "bridge-1")
+        #expect(n.pending == nil)
+        #expect(n.shouldCheck("bridge-1"))
+    }
+
+    @Test func whatIsLeftIsShownUntilItIsDone() {
+        var n = RestoreNotice()
+        n.checked(.partial(displayStillOff: false, settingsLeft: 2), on: "usb")
+        #expect(n.pending == .partial(displayStillOff: false, settingsLeft: 2))
+        // Unplugged during the next try: still owed.
+        n.checked(.unreachable, on: "usb")
+        #expect(n.pending == .partial(displayStillOff: false, settingsLeft: 2))
+        #expect(n.shouldCheck("usb"))
+        n.checked(.clean, on: "usb")
+        #expect(n.pending == nil)
+    }
+
+    @Test func aNewSessionIsCheckedAgain() {
+        var n = RestoreNotice()
+        n.checked(.clean, on: "usb")
+        n.sessionEnded(.partial(displayStillOff: true, settingsLeft: 0))
+        #expect(n.shouldCheck("usb"))
+        n.sessionEnded(.clean)
+        #expect(n.pending == nil)
     }
 }

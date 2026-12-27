@@ -8,7 +8,8 @@ use crate::AdbError;
 /// The Android package whose presence (`pm path`) marks the Conduit phone.
 pub const COMPANION_PACKAGE: &str = "com.conduit.companion";
 
-/// The port Shizuku uses for wireless adb. Conduit never touches it (CLAUDE.md rule 3).
+/// adbd's TCP port, shared with Shizuku (CLAUDE.md rule 3). Conduit arms it with `adb tcpip` and reaches it
+/// only through its own bridge, never directly.
 pub(crate) const SHIZUKU_PORT: u16 = 5555;
 
 /// A validated adb serial: either a USB serial (letters, digits, `.`, `_`, `-`, at most 64 characters, no
@@ -88,10 +89,22 @@ impl Serial {
 
 const MDNS_TLS_SUFFIX: &str = "._adb-tls-connect._tcp";
 
+/// The `ro.serialno` in a Wireless debugging name as the network announces it. A phone that announces itself again
+/// while its old entry is still known gets ` (2)` added; the old name then keeps a port nobody listens on. Such a
+/// name is for looking up an address only, it is no [`Serial`]. A claim only, as in [`Serial::mdns_serial_no`].
+pub fn announced_serial_no(name: &str) -> Option<&str> {
+    let instance = name.strip_suffix('.').unwrap_or(name).strip_suffix(MDNS_TLS_SUFFIX)?;
+    let number = |n: &str| (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
+    let plain = instance.strip_suffix(')').and_then(|i| i.rsplit_once(" (")).filter(|(_, n)| number(n));
+    instance_serial_no(plain.map_or(instance, |(name, _)| name))
+}
+
 fn mdns_serial_no(s: &str) -> Option<&str> {
-    let s = s.strip_suffix('.').unwrap_or(s);
-    let inner = s.strip_prefix("adb-")?.strip_suffix(MDNS_TLS_SUFFIX)?;
-    let (serial_no, id) = inner.rsplit_once('-')?;
+    instance_serial_no(s.strip_suffix('.').unwrap_or(s).strip_suffix(MDNS_TLS_SUFFIX)?)
+}
+
+fn instance_serial_no(instance: &str) -> Option<&str> {
+    let (serial_no, id) = instance.strip_prefix("adb-")?.rsplit_once('-')?;
     let word = |w: &str| !w.is_empty() && w.len() <= 64 && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
     (word(serial_no) && word(id) && !serial_no.starts_with('-')).then_some(serial_no)
 }
@@ -361,6 +374,29 @@ emulator-5554          device product:sdk model:sdk_gphone device:emu transport_
         }
         // Never a USB candidate.
         assert_eq!(Serial::parse("192.168.1.20:41235"), Err(AdbError::InvalidSerial));
+    }
+
+    #[test]
+    fn a_phone_that_announces_itself_again_is_recognised() {
+        let name = |instance: &str| format!("{instance}._adb-tls-connect._tcp");
+        for (instance, want) in [
+            ("adb-10BF000000EXAMPLE-a1B2c3", Some("10BF000000EXAMPLE")),
+            ("adb-10BF000000EXAMPLE-a1B2c3 (2)", Some("10BF000000EXAMPLE")),
+            ("adb-R5CT-12AB-a1b2c3 (11)", Some("R5CT-12AB")),
+            ("adb-ABC-xyz (2) x", None),
+            ("adb-ABC-xyz (x)", None),
+            ("adb-ABC-xyz ()", None),
+            ("adb-ABC-xyz(2)", None),
+            ("adb-ABC-xyz (2222)", None),
+            ("adb-A;B-xyz (2)", None),
+            ("adb-ABC (2)", None),
+        ] {
+            assert_eq!(announced_serial_no(&name(instance)), want, "{instance}");
+        }
+        assert_eq!(announced_serial_no("adb-ABC-xyz (2)._adb-tls-connect._tcp."), Some("ABC"));
+        assert_eq!(announced_serial_no("adb-ABC-xyz (2)._adb._tcp"), None);
+        // Never handed to adb as a serial.
+        assert_eq!(Serial::wifi_adb(&name("adb-ABC-xyz (2)")), Err(AdbError::InvalidSerial));
     }
 
     #[test]

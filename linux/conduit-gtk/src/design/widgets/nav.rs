@@ -26,7 +26,7 @@ pub fn badge_text(count: u32) -> Option<String> {
 
 /// Tooltip with the keyboard shortcut (`Ctrl+1`..`Ctrl+6`).
 pub fn nav_tooltip(s: Section) -> String {
-    format!("{} (Ctrl+{})", s.title(), s.index() + 1)
+    format!("{} (Ctrl+{})", s.title(), s.digit())
 }
 
 /// Accessible name, including the unread count on Alerts.
@@ -55,12 +55,13 @@ pub fn section_symbol(s: Section) -> &'static str {
         Section::Files => sym::FILES,
         Section::Apps => sym::APPS,
         Section::Alerts => sym::ALERTS,
-        Section::Mirror => sym::MIRROR,
+        Section::Mirror => sym::CAMERA,
         Section::Settings => sym::SETTINGS,
         Section::Camera => sym::CAMERA,
         Section::PcMode => sym::DESKTOP,
         Section::Photos => "photo_library",
         Section::Clipboard => sym::CLIPBOARD,
+        Section::Activity => "history",
     }
 }
 
@@ -350,6 +351,7 @@ impl NavPill {
         if self.icons_only.replace(on) == on {
             return;
         }
+        super::pixel::toggle_class(&self.root, "cg-tight", on);
         for it in &self.items {
             it.reveal.set_reveal_child(!on && it.button.is_active());
         }
@@ -433,7 +435,7 @@ impl NavSidebar {
             if side.updating.get() {
                 return;
             }
-            if let Some(s) = row.and_then(|r| Section::from_index(r.index())) {
+            if let Some(s) = row.and_then(|r| Section::ALL.get(usize::try_from(r.index()).ok()?).copied()) {
                 for f in side.callbacks.borrow().iter() {
                     f(s);
                 }
@@ -445,7 +447,8 @@ impl NavSidebar {
 
     pub fn set_active(&self, s: Section) {
         self.updating.set(true);
-        if let Some(row) = self.root.row_at_index(s.index() as i32) {
+        let place = Section::ALL.iter().position(|a| *a == s).and_then(|i| self.root.row_at_index(i as i32));
+        if let Some(row) = place {
             self.root.select_row(Some(&row));
         }
         self.updating.set(false);

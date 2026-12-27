@@ -88,7 +88,11 @@ impl Compositor {
 #[derive(Default)]
 struct State {
     seen: Arc<Mutex<Seen>>,
+    /// The window.
     surface: Option<wl_surface::WlSurface>,
+    /// What was made last: a window, or a tooltip.
+    newest: Option<wl_surface::WlSurface>,
+    tooltip: Option<xdg_surface::XdgSurface>,
     pointers: Vec<wl_pointer::WlPointer>,
     keyboards: Vec<wl_keyboard::WlKeyboard>,
     touches: Vec<wl_touch::WlTouch>,
@@ -423,7 +427,7 @@ requests!(wl_touch::WlTouch, |_s, _me, _r, _i| ());
 requests!(xdg_wm_base::XdgWmBase, |s, _me, r, init| match r {
     xdg_wm_base::Request::GetXdgSurface { id, surface } => {
         init.init(id, ());
-        s.surface = Some(surface);
+        s.newest = Some(surface);
     }
     xdg_wm_base::Request::CreatePositioner { id } => {
         init.init(id, ());
@@ -431,17 +435,30 @@ requests!(xdg_wm_base::XdgWmBase, |s, _me, r, init| match r {
     _ => {}
 });
 requests!(xdg_positioner::XdgPositioner, |_s, _me, _r, _i| ());
-requests!(xdg_popup::XdgPopup, |_s, _me, _r, _i| ());
+requests!(xdg_popup::XdgPopup, |s, me, r, _i| {
+    if let xdg_popup::Request::Reposition { token, .. } = r {
+        me.repositioned(token);
+        me.configure(0, 0, 100, 30);
+        if let Some(on) = s.tooltip.clone() {
+            on.configure(s.serial());
+        }
+    }
+});
 requests!(xdg_surface::XdgSurface, |s, me, r, init| match r {
     xdg_surface::Request::GetToplevel { id } => {
         let t = init.init(id, ());
+        s.surface = s.newest.take();
         let state = u32::from(xdg_toplevel::State::Activated).to_ne_bytes().to_vec();
         t.configure(640, 480, state);
         me.configure(s.serial());
         s.see(|v| v.windows += 1);
     }
+    // GTK waits for the answer before it goes on.
     xdg_surface::Request::GetPopup { id, .. } => {
-        init.init(id, ());
+        let p = init.init(id, ());
+        p.configure(0, 0, 100, 30);
+        me.configure(s.serial());
+        s.tooltip = Some(me.clone());
     }
     _ => {}
 });

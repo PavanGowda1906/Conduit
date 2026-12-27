@@ -24,7 +24,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 use tokio::process::Child;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Notify};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::control::ControlMessage;
@@ -32,6 +32,7 @@ use crate::demux::{
     audio_start, parse_header, read_device_message, read_header, read_payload, video_start, AudioPacket,
     DeviceMessage, DeviceMessageError, Header, StreamStart, VideoPacket,
 };
+use crate::encoder;
 use crate::error::{EndReason, MirrorError};
 use crate::install::ServerInstall;
 use crate::media::{AudioItem, AudioQueue, Limits, Push, VideoItem, VideoQueue};
@@ -113,7 +114,7 @@ impl MirrorSession {
         let (display_tx, display) = watch::channel(None);
         let phone = PhoneSide::new(adb.clone(), serial.clone(), Scid::from_random(random_bits()));
         let shared = Shared {
-            control: MirrorControl::new(options.is_flexible()),
+            control: MirrorControl::of(options.is_flexible(), options.is_camera()),
             counters: Arc::default(),
             video: Arc::new(VideoQueue::new(Limits::VIDEO)),
             sink,
@@ -183,7 +184,7 @@ impl std::fmt::Debug for MirrorSession {
 }
 
 /// Random enough to keep two sessions' socket names apart (it is not a secret).
-fn random_bits() -> u32 {
+pub(crate) fn random_bits() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u32(std::process::id());
@@ -273,9 +274,10 @@ impl Drop for PhoneSide {
 }
 
 struct Sockets {
-    video: TcpStream,
+    /// Both are there or, with sound alone, both are not.
+    video: Option<TcpStream>,
     audio: Option<TcpStream>,
-    control: TcpStream,
+    control: Option<TcpStream>,
     device_name: String,
 }
 
@@ -289,6 +291,8 @@ enum Exit {
     Failed,
     SinkPanicked,
     ServerGone,
+    /// The phone's video chip does not work ([`encoder`]).
+    EncoderFailed,
 }
 
 #[allow(clippy::too_many_arguments)] // Called once; a struct would only rename the list.
@@ -309,7 +313,7 @@ async fn supervise(
     let launched = tokio::select! {
         biased;
         () = handle_dropped(&mut stop) => Err(MirrorError::Cancelled),
-        r = tokio::time::timeout(options.connect_timeout, launch(&mut phone, &install, &params, options.has_audio(), log)) =>
+        r = tokio::time::timeout(options.connect_timeout, launch(&mut phone, &install, &params, &options, log)) =>
             r.unwrap_or(Err(MirrorError::Timeout)),
     };
     let sockets = match launched {
@@ -338,10 +342,10 @@ async fn supervise(
             shared.control.send(ControlMessage::StartApp(package.clone()));
         }
     }
-    let mouse = options.true_mouse.then(|| {
+    let mouse = (options.true_mouse && options.pictures_the_whole_display()).then(|| {
         let target = match options.source {
             VideoSource::NewDisplay(_) => Target::Virtual(display),
-            VideoSource::MainDisplay { .. } => Target::PhoneScreen,
+            VideoSource::MainDisplay { .. } | VideoSource::Camera(_) | VideoSource::Off => Target::PhoneScreen,
         };
         let (adb, serial) = (phone.adb.clone(), phone.serial.clone());
         tokio::spawn(true_mouse::run(adb, serial, phone.scid, target, shared.control.clone()))
@@ -353,6 +357,7 @@ async fn supervise(
     let exit = tokio::select! {
         biased;
         () = handle_dropped(&mut stop) => Exit::Stop,
+        () = log_state.encoder_gave_up(started), if options.software_encoder.is_none() => Exit::EncoderFailed,
         e = pumps.next_exit() => e,
         s = phone.wait_exit(Duration::MAX) => {
             status = s;
@@ -368,6 +373,7 @@ async fn supervise(
         }
         Exit::Protocol(what) => EndReason::Protocol(what),
         Exit::SinkPanicked => EndReason::SinkFailed,
+        Exit::EncoderFailed => EndReason::EncoderFailed,
         Exit::Eof | Exit::Failed | Exit::ServerGone => {
             // The exit status tells a server that gave up from a cable that was pulled.
             if status.is_none() {
@@ -399,6 +405,8 @@ fn reason_kind(r: &EndReason) -> &'static str {
         EndReason::Stopped => "stopped",
         EndReason::Disconnected => "disconnected",
         EndReason::ServerFailed(_) => "server failed",
+        EndReason::EncoderFailed => "encoder failed",
+        EndReason::SoundEncoderMissing => "no sound encoder",
         EndReason::Protocol(_) => "protocol",
         EndReason::SinkFailed => "viewer failed",
     }
@@ -413,7 +421,7 @@ async fn launch(
     phone: &mut PhoneSide,
     install: &ServerInstall,
     params: &[String],
-    audio: bool,
+    options: &SessionOptions,
     log: ServerLog,
 ) -> Result<Sockets, MirrorError> {
     let log_state = log.state.clone();
@@ -433,7 +441,7 @@ async fn launch(
     let out = stdout.map(|s| tokio::spawn(log.clone().read(s, false)));
     let err = stderr.map(|s| tokio::spawn(log.read(s, true)));
 
-    let connecting = connect_sockets(port, audio);
+    let connecting = connect_sockets(port, options.has_picture(), options.has_audio());
     let result = tokio::select! {
         r = connecting => r,
         _ = phone.wait_exit(Duration::MAX) => {
@@ -449,9 +457,9 @@ async fn launch(
 
 /// The forward accepts connections before the server listens, and then closes them; only the server's dummy
 /// byte proves a real connection. The caller bounds the retries with the connect timeout.
-async fn connect_sockets(port: u16, audio: bool) -> Result<Sockets, MirrorError> {
+async fn connect_sockets(port: u16, picture: bool, audio: bool) -> Result<Sockets, MirrorError> {
     let address = (Ipv4Addr::LOCALHOST, port);
-    let mut video = loop {
+    let mut first = loop {
         if let Ok(mut s) = TcpStream::connect(address).await {
             match s.read_u8().await {
                 Ok(0) => break s,
@@ -461,13 +469,18 @@ async fn connect_sockets(port: u16, audio: bool) -> Result<Sockets, MirrorError>
         }
         tokio::time::sleep(CONNECT_RETRY).await;
     };
+    let mut name = [0u8; NAME_BYTES];
+    if !picture {
+        // The greeting and the name come on the first socket there is.
+        first.read_exact(&mut name).await?;
+        return Ok(Sockets { video: None, audio: Some(first), control: None, device_name: parse_name(&name) });
+    }
     // The server accepts in this order and sends its name only after the last one.
     let audio = if audio { Some(TcpStream::connect(address).await?) } else { None };
     let control = TcpStream::connect(address).await?;
     control.set_nodelay(true)?;
-    let mut name = [0u8; NAME_BYTES];
-    video.read_exact(&mut name).await?;
-    Ok(Sockets { video, audio, control, device_name: parse_name(&name) })
+    first.read_exact(&mut name).await?;
+    Ok(Sockets { video: Some(first), audio, control: Some(control), device_name: parse_name(&name) })
 }
 
 fn parse_name(field: &[u8]) -> String {
@@ -487,17 +500,21 @@ impl Pumps {
     fn start(sockets: Sockets, shared: &Shared) -> Pumps {
         let mut tasks = JoinSet::new();
         let mut threads = Vec::new();
-        let sink = shared.sink.clone();
-        let video = shared.video.clone();
-        spawn_consumer("conduit-video", &mut tasks, &mut threads, move || {
-            while let Some(item) = video.pop() {
-                match item {
-                    VideoItem::Codec(c) => sink.video_codec(c),
-                    VideoItem::Size(s) => sink.video_size(s),
-                    VideoItem::Packet(p) => sink.video_packet(p),
+        let alone = sockets.video.is_none();
+        if let Some(socket) = sockets.video {
+            let sink = shared.sink.clone();
+            let video = shared.video.clone();
+            spawn_consumer("conduit-video", &mut tasks, &mut threads, move || {
+                while let Some(item) = video.pop() {
+                    match item {
+                        VideoItem::Codec(c) => sink.video_codec(c),
+                        VideoItem::Size(s) => sink.video_size(s),
+                        VideoItem::Packet(p) => sink.video_packet(p),
+                    }
                 }
-            }
-        });
+            });
+            tasks.spawn(pump_video(socket, shared.video.clone(), shared.control.clone(), shared.counters.clone()));
+        }
         let audio = sockets.audio.map(|socket| {
             let queue = Arc::new(AudioQueue::new(Limits::AUDIO));
             let (sink, items) = (shared.sink.clone(), queue.clone());
@@ -510,22 +527,24 @@ impl Pumps {
                     }
                 }
             });
-            tasks.spawn(pump_audio(socket, queue.clone(), shared.counters.clone()));
+            let pump = pump_audio(socket, queue.clone(), shared.counters.clone());
+            tasks.spawn(async move {
+                let end = pump.await;
+                // Beside a picture it never ends the session: the picture goes on without sound, and if the
+                // whole server is gone the video socket says so.
+                if alone { end } else { std::future::pending().await }
+            });
             queue
         });
-        tasks.spawn(pump_video(
-            sockets.video,
-            shared.video.clone(),
-            shared.control.clone(),
-            shared.counters.clone(),
-        ));
-        let (read, write): (OwnedReadHalf, OwnedWriteHalf) = sockets.control.into_split();
-        tasks.spawn(pump_device_messages(read, shared.sink.clone()));
-        let writer = Some(tokio::spawn(write_messages(shared.control.clone(), write)));
+        let writer = sockets.control.map(|control| {
+            let (read, write): (OwnedReadHalf, OwnedWriteHalf) = control.into_split();
+            tasks.spawn(pump_device_messages(read, shared.sink.clone()));
+            tokio::spawn(write_messages(shared.control.clone(), write))
+        });
         Pumps { tasks, writer, audio, threads }
     }
 
-    /// The first task that ends decides; audio alone never does. Cancel-safe: the writer stays in `self`, the
+    /// The first task that ends decides. Cancel-safe: the writer stays in `self`, the
     /// last key releases go through it.
     async fn next_exit(&mut self) -> Exit {
         loop {
@@ -648,8 +667,6 @@ async fn pump_video(
     }
 }
 
-/// Never ends the session: without sound the picture goes on, and if the whole server is gone the video
-/// socket says so.
 async fn pump_audio(socket: TcpStream, queue: Arc<AudioQueue>, counters: Arc<Counters>) -> Exit {
     let mut socket = BufReader::with_capacity(16 * 1024, socket);
     if let Ok(id) = socket.read_u32().await {
@@ -669,10 +686,11 @@ async fn pump_audio(socket: TcpStream, queue: Arc<AudioQueue>, counters: Arc<Cou
             }
             StreamStart::Disabled | StreamStart::Failed | StreamStart::Unknown => {
                 queue.push(AudioItem::Unavailable, Instant::now());
+                return Exit::Failed;
             }
         }
     }
-    std::future::pending().await
+    Exit::Eof
 }
 
 async fn pump_device_messages(socket: OwnedReadHalf, sink: Arc<dyn MirrorSink>) -> Exit {
@@ -692,6 +710,8 @@ async fn pump_device_messages(socket: OwnedReadHalf, sink: Arc<dyn MirrorSink>) 
 #[derive(Default)]
 struct LogState {
     inner: Mutex<LogFacts>,
+    /// The encoder failed once more after [`encoder::FAILURES_NEEDED`] times.
+    encoder: Notify,
 }
 
 #[derive(Default)]
@@ -701,17 +721,35 @@ struct LogFacts {
     /// Last other line on stderr: adb's or Android's own complaint.
     other: Option<String>,
     version_mismatch: bool,
+    encoder_failures: u32,
+    /// Android's words when the phone lacks the encoder the sound needs.
+    sound_encoder_missing: bool,
 }
 
 impl LogState {
+    /// Resolves when the encoder keeps failing right after the start. Later it is something else.
+    async fn encoder_gave_up(&self, started: Instant) {
+        self.encoder.notified().await;
+        if started.elapsed() > encoder::START_WINDOW {
+            std::future::pending::<()>().await;
+        }
+    }
+
     fn facts(&self) -> std::sync::MutexGuard<'_, LogFacts> {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn line(&self, line: &str, stderr: bool) {
         let mut f = self.facts();
+        f.sound_encoder_missing |= line.contains("Failed to initialize audio/");
         if let Some((_, message)) = line.split_once("[server] ERROR: ") {
             f.version_mismatch |= message.contains("does not match the client");
+            if message.starts_with(encoder::ENCODING_ERROR) {
+                f.encoder_failures += 1;
+                if f.encoder_failures >= encoder::FAILURES_NEEDED {
+                    self.encoder.notify_one();
+                }
+            }
             f.error = Some(message.trim().chars().take(200).collect());
         } else if stderr && !line.starts_with(char::is_whitespace) && !line.contains("[server]") && !line.trim().is_empty()
         {
@@ -735,6 +773,7 @@ impl LogState {
     /// adb; without one the connection broke.
     fn reason(&self, status: Option<i32>, stream_failed: bool) -> EndReason {
         match status {
+            Some(s) if s != ADB_LOST && self.facts().sound_encoder_missing => EndReason::SoundEncoderMissing,
             Some(s) if s != ADB_LOST => EndReason::ServerFailed(self.summary()),
             _ if stream_failed => EndReason::ServerFailed(self.summary()),
             _ => EndReason::Disconnected,
@@ -758,6 +797,8 @@ impl ServerLog {
                 if let Some(info) = VirtualDisplayInfo::parse(&line) {
                     self.display.send_replace(Some(info));
                     self.sink.display(info);
+                } else if let Some(on) = conduit_scrcpy::panel::parse_log_line(&line) {
+                    self.sink.panel(on);
                 } else {
                     self.state.line(&line, stderr);
                 }
@@ -792,6 +833,24 @@ mod tests {
         assert!(matches!(log.launch_error(), MirrorError::VersionMismatch));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_encoder_gave_up_after_its_second_failure() {
+        async fn seen(log: &LogState, started: Instant) -> bool {
+            tokio::time::timeout(Duration::from_millis(50), log.encoder_gave_up(started)).await.is_ok()
+        }
+        let failure = "[server] ERROR: Capture/encoding error: java.lang.IllegalStateException: null";
+        let log = LogState::default();
+        log.line(failure, true);
+        assert!(!seen(&log, Instant::now()).await, "the server asks for another size first");
+        log.line("[server] ERROR: Could not invoke method", true);
+        assert!(!seen(&log, Instant::now()).await);
+        log.line(failure, true);
+        assert!(seen(&log, Instant::now()).await);
+        log.line(failure, true);
+        let Some(long_ago) = Instant::now().checked_sub(Duration::from_secs(60)) else { return };
+        assert!(!seen(&log, long_ago).await);
+    }
+
     #[test]
     fn end_reasons() {
         let log = LogState::default();
@@ -800,6 +859,9 @@ mod tests {
         assert_eq!(log.reason(None, true), EndReason::ServerFailed(None));
         log.line("[server] ERROR: Video socket send timeout", true);
         assert_eq!(log.reason(Some(1), false), EndReason::ServerFailed(Some("Video socket send timeout".into())));
+        log.line("java.lang.IllegalArgumentException: Failed to initialize audio/opus, error 0xfffffffe", true);
+        assert_eq!(log.reason(None, false), EndReason::Disconnected);
+        assert_eq!(log.reason(Some(1), false), EndReason::SoundEncoderMissing);
     }
 
     #[test]

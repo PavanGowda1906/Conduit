@@ -1,0 +1,93 @@
+{
+  "id": "2026.12.27",
+  "items": [
+    {
+      "icon": "palette",
+      "title": "Two looks",
+      "text": "Pixel, solid as before, or Liquid Glass with a slider from Clear to Tinted. Choose in Settings › Wallpaper & Style."
+    },
+    {
+      "icon": "music_note",
+      "title": "A bigger Now Playing",
+      "text": "The artwork fills the card, across the top or at the side, with the player's own buttons. The colours can follow the song."
+    },
+    {
+      "icon": "volume_up",
+      "title": "The phone's sound on {computer}",
+      "text": "Uncompressed, and without mirroring. The button on the Now Playing card picks where it plays."
+    },
+    {
+      "icon": "smartphone",
+      "title": "More than one phone",
+      "text": "Pair several and switch between them: click the phone's name on Home."
+    },
+    {
+      "icon": "tune",
+      "title": "Set up from here",
+      "text": "Settings › Set up your phone allows what Conduit needs, so nobody has to dig through Android's settings."
+    },
+    {
+      "icon": "folder",
+      "title": "Files, several at once",
+      "text": "Copy whole folders both ways, drag and drop, look at a file with Space, and cancel a running copy."
+    },
+    {
+      "icon": "notifications",
+      "title": "Alerts you can sort",
+      "text": "Search and filter them, mute an app, look at earlier ones. A call shows a panel with Answer and Decline."
+    },
+    {
+      "icon": "photo_camera",
+      "title": "Mirror and camera",
+      "text": "Record either one, keep the phone's screen dark while you mirror, and pick the camera's shape and quality."
+    },
+    {
+      "icon": "screen_share",
+      "title": "Start it from the phone",
+      "text": "Mirror, PC Mode and camera now have tiles in the phone app that open and close them on {computer}."
+    },
+    {
+      "icon": "sports_esports",
+      "title": "Game controllers and Game Mode",
+      "text": "A controller at {computer} works on the mirrored phone. Game Mode does the same for mouse and keyboard."
+    },
+    {
+      "icon": "mouse",
+      "title": "Mouse instead of touch",
+      "text": "Dragging selects text instead of scrolling, if you want it, in the Mirror and in PC Mode."
+    },
+    {
+      "icon": "desktop_windows",
+      "title": "PC Mode grew up",
+      "text": "Previews of open windows, a calendar, volume and brightness sliders, wallpapers, app groups and icons on the desktop.",
+      "only": "mac"
+    },
+    {
+      "icon": "touch_app",
+      "title": "Control {computer} from the phone",
+      "text": "The phone as touchpad, keyboard and screen. Off until you allow it, for each phone, in Settings."
+    },
+    {
+      "icon": "search",
+      "title": "Search for everything",
+      "text": "Press {search} to find any page, setting or action. Recent Clips keeps the last hour of the clipboard, in memory only."
+    },
+    {
+      "icon": "lan",
+      "title": "Use the network cable",
+      "text": "With Ethernet next to Wi-Fi, Conduit takes the cable and everything else stays on Wi-Fi. Switch it on in Settings.",
+      "only": "mac"
+    },
+    {
+      "icon": "videocam",
+      "title": "The phone as a webcam",
+      "text": "Its camera shows up as a camera of {computer}, for any app that takes one.",
+      "only": "linux"
+    },
+    {
+      "icon": "check",
+      "title": "Fixed",
+      "text": "The phone app opens on Android 11 again, and wireless mirroring works on phones that list themselves twice or can't send Opus sound."
+    }
+  ]
+}

@@ -200,7 +200,8 @@ async fn a_push_from_the_phone_updates_the_status() {
 #[tokio::test]
 async fn an_out_of_range_port_never_reaches_the_phone() {
     let h = connected(true, AdbBridgeStatus { enabled: true, armed_port: None }).await;
-    assert!(h.adb_bridge_arm(5555).await.is_err());
+    // adb's own server port: never an armed port (5555, shared with Shizuku, is).
+    assert!(h.adb_bridge_arm(5037).await.is_err());
     assert_eq!(h.adb_bridge_status().and_then(|s| s.armed_port), None);
 }
 

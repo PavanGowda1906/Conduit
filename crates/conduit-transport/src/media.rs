@@ -12,9 +12,13 @@ use crate::manager::TransportHandle;
 use conduit_protocol::media::{
     encode_stream_id, METHOD_MEDIA_CAMERA_START, METHOD_MEDIA_CAMERA_STOP,
     METHOD_MEDIA_CAMERA_UPDATE, METHOD_MEDIA_INPUT, METHOD_MEDIA_MIRROR_START, METHOD_MEDIA_MIRROR_STOP,
-    METHOD_MEDIA_REQUEST_KEYFRAME,
+    METHOD_MEDIA_EDIT, METHOD_MEDIA_KEY, METHOD_MEDIA_SCROLL, METHOD_MEDIA_TEXT, METHOD_MEDIA_TOUCH,
+    METHOD_MEDIA_REQUEST_KEYFRAME, METHOD_MEDIA_CLOCK, decode_media_clock,
 };
-use conduit_protocol::{CameraConfig, CameraUpdate, InputEvent, MediaChunk, MirrorConfig, StartReply};
+use conduit_protocol::{
+    encode_text_input, CameraConfig, CameraUpdate, EditAction, InputEvent, KeyPress, MediaChunk, MirrorConfig,
+    ScrollEvent, StartReply, TouchEvent,
+};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Condvar, Mutex};
@@ -324,6 +328,49 @@ impl TransportHandle {
     /// the phone (view-only).
     pub async fn wireless_input(&self, event: &InputEvent) -> Result<(), TransportError> {
         self.media_call(METHOD_MEDIA_INPUT, event.encode()?).await.map(|_| ())
+    }
+
+    /// Sends one live pointer step. The phone queues it for its input thread and answers at once,
+    /// so a caller that awaits each call keeps the steps in order. `Remote(503)`: input is off;
+    /// `Remote(404)`: a phone without live input (check [`Self::peer_supports_live_input`]).
+    pub async fn wireless_touch(&self, event: &TouchEvent) -> Result<(), TransportError> {
+        self.media_call(METHOD_MEDIA_TOUCH, event.encode()?).await.map(|_| ())
+    }
+
+    /// Sends one mouse-wheel step (same replies as [`Self::wireless_touch`]).
+    pub async fn wireless_scroll(&self, event: &ScrollEvent) -> Result<(), TransportError> {
+        self.media_call(METHOD_MEDIA_SCROLL, event.encode()).await.map(|_| ())
+    }
+
+    /// One key press into the phone's focused text field (same replies as [`Self::wireless_touch`]).
+    pub async fn wireless_key(&self, key: &KeyPress) -> Result<(), TransportError> {
+        self.media_call(METHOD_MEDIA_KEY, key.encode()?).await.map(|_| ())
+    }
+
+    /// Typed text for the phone's focused text field. Never logged.
+    pub async fn wireless_text(&self, text: &str) -> Result<(), TransportError> {
+        self.media_call(METHOD_MEDIA_TEXT, encode_text_input(text)?).await.map(|_| ())
+    }
+
+    /// Select all / cut / copy / paste in the phone's focused text field.
+    pub async fn wireless_edit(&self, action: EditAction) -> Result<(), TransportError> {
+        self.media_call(METHOD_MEDIA_EDIT, vec![action as u8]).await.map(|_| ())
+    }
+
+    /// True when the connected phone advertised typing in its `sys.hello`.
+    pub fn peer_supports_keyboard(&self) -> bool {
+        self.peer_info().and_then(|i| i.features).is_some_and(|f| f.supports_keyboard())
+    }
+
+    /// True when the connected phone advertised live pointer input in its `sys.hello`.
+    pub fn peer_supports_live_input(&self) -> bool {
+        self.peer_info().and_then(|i| i.features).is_some_and(|f| f.supports_live_input())
+    }
+
+    /// The phone's monotonic clock in µs (the video timestamps' time base).
+    pub async fn wireless_media_clock(&self) -> Result<u64, TransportError> {
+        let body = self.media_call(METHOD_MEDIA_CLOCK, Vec::new()).await?;
+        Ok(decode_media_clock(&body)?)
     }
 
     pub async fn wireless_request_keyframe(&self, stream_id: u32) -> Result<(), TransportError> {

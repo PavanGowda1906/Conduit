@@ -6,7 +6,10 @@
 //! `async_channel` that the GLib main loop drains, so no GTK call ever happens off the main thread.
 //! Status updates go the other way through a second channel.
 
+use crate::features::choices::Choice;
+use crate::scrcpy_ui::wireless::StatusInputs;
 use async_channel::{Receiver, Sender};
+use conduit_platform::settings::TransportModeSetting;
 use ksni::TrayMethods;
 
 /// What a tray menu entry asks the app to do.
@@ -15,12 +18,26 @@ pub enum TrayCommand {
     Open,
     Connect,
     Disconnect,
+    /// Connection Mode: which links the tunnel may use.
+    Mode(TransportModeSetting),
+    PairCode,
+    /// Asks first.
+    Unpair,
+    Mount,
     Mirror,
+    PcMode,
+    Camera,
+    /// Arm or disarm Wireless scrcpy, whichever the row says.
+    Wireless,
+    Toggle(Choice),
     Ring,
     StartRecording,
     StopRecording,
+    StopScreenRecording,
     AnswerCall,
     EndCall,
+    /// The phone controls this computer, or sees its screen: end that.
+    StopRemoteControl,
     /// Switch to the phone with this [`phone_key`].
     Switch(u64),
     /// Pair another phone.
@@ -50,6 +67,22 @@ pub enum TrayCall {
     },
 }
 
+/// Mirror, PC Mode or the camera: it runs, or it could.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrayStream {
+    pub on: bool,
+    pub usable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrayMount {
+    #[default]
+    Unmounted,
+    Mounting,
+    Mounted,
+    Unmounting,
+}
+
 /// The facts the menu shows.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrayStatus {
@@ -62,11 +95,45 @@ pub struct TrayStatus {
     pub phone: String,
     /// Optional active camera recording line (e.g. `"Stop Camera Recording · 01:23 · 12.4 MB"`).
     pub recording_line: Option<String>,
+    /// The phone's screen is being recorded.
+    pub screen_recording: bool,
     /// The phone is ringing ("Ring phone"): the Ring entry reads "Stop Ringing Phone".
     pub ringing: bool,
     pub call: TrayCall,
+    /// The phone controls this computer, or sees its screen.
+    pub controlled: bool,
     /// The other paired phones: peer id, and the label with its state (`Work · Nearby`).
     pub others: Vec<(String, String)>,
+    /// The phone said its Wireless Mode is off: unplugging USB cannot move to Wi-Fi.
+    pub wireless_off: bool,
+    pub mode: TransportModeSetting,
+    /// A phone is being paired or unpaired.
+    pub pairing: bool,
+    pub mount: TrayMount,
+    pub mirror: TrayStream,
+    pub pc_mode: TrayStream,
+    pub camera: TrayStream,
+    /// Wireless scrcpy's row and whether it can be used now ([`wireless_row`]).
+    pub wireless: (String, bool),
+    /// The choices that are on.
+    pub choices: Vec<Choice>,
+}
+
+/// Arm, Re-arm, Disarm or Close Port, as the Mac's menu says it. Disarming leaves port 5555 open (it
+/// is shared with Shizuku), so it does not promise `adb usb`.
+pub fn wireless_row(w: &StatusInputs) -> (String, bool) {
+    if let Some(op) = w.busy {
+        return (op.label().to_owned(), false);
+    }
+    if w.is_armed() {
+        return ("Disarm Wireless scrcpy".to_owned(), w.can_disarm());
+    }
+    if w.port_may_be_open() {
+        return ("Close Phone adb Port".to_owned(), w.can_disarm());
+    }
+    let verb = if w.needs_rearm() { "Re-arm" } else { "Arm" };
+    let way = if w.arms_over_wifi() { "over Wi-Fi" } else { "via USB" };
+    (format!("{verb} Wireless scrcpy ({way})"), w.can_arm())
 }
 
 /// `Stop Camera Recording · 01:23 · 12.4 MB` (the macOS menu-bar wording).
@@ -89,15 +156,38 @@ pub struct MenuRow {
     pub label: String,
     pub command: Option<TrayCommand>,
     pub enabled: bool,
+    pub mark: Mark,
 }
 
-/// The menu for `s`: a status line, the call (Answer / Decline / End) when there is one, Open,
-/// Connect/Disconnect, Mirror, Ring / Stop Ringing, camera recording, the other phones, Quit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mark {
+    #[default]
+    None,
+    /// An on/off choice with its check mark.
+    Check(bool),
+    /// One of the Connection Mode choices, in a menu of their own.
+    Mode(bool),
+}
+
+/// The three links, in the Mac's words.
+const MODES: [(TransportModeSetting, &str); 3] = [
+    (TransportModeSetting::Auto, "Auto (USB Preferred)"),
+    (TransportModeSetting::UsbOnly, "USB Only"),
+    (TransportModeSetting::WifiOnly, "Wi-Fi Only"),
+];
+
+/// The menu for `s`, in the Mac's order: a status line and what is wrong, the call (Answer / Decline /
+/// End) when there is one; Open, Connect, Connection Mode, the phones and pairing; what runs; the
+/// choices; Quit.
 pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
     let row = |label: &str, command: Option<TrayCommand>, enabled: bool| MenuRow {
         label: label.to_owned(),
         command,
         enabled,
+        mark: Mark::None,
+    };
+    let stream = |on: &str, off: &str, command: TrayCommand, t: TrayStream| {
+        row(if t.on { on } else { off }, Some(command), t.on || t.usable)
     };
     let toggle = if s.client_running && s.paired {
         row("Disconnect", Some(TrayCommand::Disconnect), true)
@@ -105,6 +195,16 @@ pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
         row("Connect", Some(TrayCommand::Connect), s.paired)
     };
     let mut rows = vec![row(&s.line, None, false)];
+    if s.connected && s.wireless_off {
+        rows.push(row("Wireless Mode is off on the phone: USB only", None, false));
+    }
+    if s.controlled {
+        rows.push(row(&format!("Controlled by {}", s.phone), None, false));
+        rows.push(row("Stop Remote Control", Some(TrayCommand::StopRemoteControl), true));
+    }
+    if s.screen_recording {
+        rows.push(row("Stop Screen Recording", Some(TrayCommand::StopScreenRecording), true));
+    }
     match s.call {
         TrayCall::None => {}
         TrayCall::Ringing { incoming, can_control } => {
@@ -123,20 +223,39 @@ pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
             }
         }
     }
+    rows.extend([row("Open Conduit", Some(TrayCommand::Open), true), toggle]);
+    rows.extend(MODES.map(|(mode, label)| MenuRow {
+        mark: Mark::Mode(mode == s.mode),
+        ..row(label, Some(TrayCommand::Mode(mode)), true)
+    }));
+    for (peer, label) in &s.others {
+        rows.push(row(&format!("Switch to {label}"), Some(TrayCommand::Switch(phone_key(peer))), true));
+    }
+    let (mount, mount_ready) = match s.mount {
+        TrayMount::Unmounted => ("Mount in Files", s.connected),
+        TrayMount::Mounting => ("Mounting…", false),
+        TrayMount::Mounted => ("Eject in Files", true),
+        TrayMount::Unmounting => ("Ejecting…", false),
+    };
     rows.extend([
-        row("Open Conduit", Some(TrayCommand::Open), true),
-        toggle,
-        row("Mirror Phone", Some(TrayCommand::Mirror), s.connected),
-        row(if s.ringing { "Stop Ringing Phone" } else { "Ring Phone" }, Some(TrayCommand::Ring), s.connected),
+        row("Pair Phone via QR…", Some(TrayCommand::AddPhone), true),
+        row(if s.pairing { "Pairing…" } else { "Pair via Code…" }, Some(TrayCommand::PairCode), !s.pairing),
+        row("Unpair Device", Some(TrayCommand::Unpair), s.paired && !s.pairing),
+        row(mount, Some(TrayCommand::Mount), mount_ready),
+        stream("Stop Mirror", "Mirror Screen", TrayCommand::Mirror, s.mirror),
+        stream("Stop PC Mode", "PC Mode", TrayCommand::PcMode, s.pc_mode),
+        stream("Stop Phone Camera", "Phone Camera", TrayCommand::Camera, s.camera),
     ]);
     match &s.recording_line {
         Some(rec) => rows.push(row(rec, Some(TrayCommand::StopRecording), true)),
         None => rows.push(row("Record Phone Camera", Some(TrayCommand::StartRecording), s.connected)),
     }
-    for (peer, label) in &s.others {
-        rows.push(row(&format!("Switch to {label}"), Some(TrayCommand::Switch(phone_key(peer))), true));
-    }
-    rows.push(row("Add a Phone…", Some(TrayCommand::AddPhone), true));
+    rows.push(row(&s.wireless.0, Some(TrayCommand::Wireless), s.wireless.1));
+    rows.push(row(if s.ringing { "Stop Ringing Phone" } else { "Ring Phone" }, Some(TrayCommand::Ring), s.connected));
+    rows.extend(Choice::ALL.map(|c| MenuRow {
+        mark: Mark::Check(s.choices.contains(&c)),
+        ..row(c.title(), Some(TrayCommand::Toggle(c)), true)
+    }));
     rows.push(row("Quit Conduit", Some(TrayCommand::Quit), true));
     rows
 }
@@ -150,15 +269,32 @@ pub fn row_icon(command: Option<TrayCommand>, connected: bool) -> &'static str {
         Some(TrayCommand::Open) => Section::Home.icon(),
         Some(TrayCommand::Connect) => "network-transmit-receive-symbolic",
         Some(TrayCommand::Disconnect) => "network-offline-symbolic",
+        // Drawn as a choice or a check mark, without an icon.
+        Some(TrayCommand::Mode(_) | TrayCommand::Toggle(_)) => "emblem-system-symbolic",
+        Some(TrayCommand::PairCode) => "dialog-password-symbolic",
+        Some(TrayCommand::Unpair) => "user-trash-symbolic",
+        Some(TrayCommand::Mount) => "folder-remote-symbolic",
         Some(TrayCommand::Mirror) => Section::Mirror.icon(),
+        Some(TrayCommand::PcMode) => "video-display-symbolic",
+        Some(TrayCommand::Camera) => "camera-web-symbolic",
+        Some(TrayCommand::Wireless) => "network-wireless-symbolic",
         Some(TrayCommand::Ring) => "audio-volume-high-symbolic",
-        Some(TrayCommand::StartRecording) | Some(TrayCommand::StopRecording) => "media-record-symbolic",
+        Some(TrayCommand::StartRecording | TrayCommand::StopRecording | TrayCommand::StopScreenRecording) => {
+            "media-record-symbolic"
+        }
         Some(TrayCommand::AnswerCall) => "call-start-symbolic",
         Some(TrayCommand::EndCall) => "call-stop-symbolic",
+        Some(TrayCommand::StopRemoteControl) => "process-stop-symbolic",
         Some(TrayCommand::Switch(_)) => "phone-symbolic",
         Some(TrayCommand::AddPhone) => "list-add-symbolic",
         Some(TrayCommand::Quit) => "application-exit-symbolic",
     }
+}
+
+/// A line goes above this row: the app and its phones, what runs, the choices, Quit.
+fn starts_a_part(c: Option<TrayCommand>) -> bool {
+    matches!(c, Some(TrayCommand::Open | TrayCommand::Mount | TrayCommand::Quit))
+        || c == Choice::ALL.first().map(|c| TrayCommand::Toggle(*c))
 }
 
 struct ConduitTray {
@@ -183,6 +319,19 @@ impl ksni::Tray for ConduitTray {
         }
     }
 
+    /// Seen without opening the menu: somebody else controls this computer.
+    fn status(&self) -> ksni::Status {
+        if self.status.controlled {
+            ksni::Status::NeedsAttention
+        } else {
+            ksni::Status::Active
+        }
+    }
+
+    fn attention_icon_name(&self) -> String {
+        "video-display-symbolic".into()
+    }
+
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: if self.status.paired && !self.status.phone.is_empty() {
@@ -190,7 +339,11 @@ impl ksni::Tray for ConduitTray {
             } else {
                 "Conduit".into()
             },
-            description: self.status.line.clone(),
+            description: if self.status.controlled {
+                format!("Controlled by {}", self.status.phone)
+            } else {
+                self.status.line.clone()
+            },
             ..Default::default()
         }
     }
@@ -200,25 +353,49 @@ impl ksni::Tray for ConduitTray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        let send = |t: &mut Self, c: Option<TrayCommand>| {
+            if let Some(c) = c {
+                let _ = t.tx.try_send(c);
+            }
+        };
+        let rows = menu_rows(&self.status);
+        let modes: Vec<MenuRow> = rows.iter().filter(|r| matches!(r.mark, Mark::Mode(_))).cloned().collect();
         let mut items: Vec<ksni::MenuItem<Self>> = Vec::new();
-        let mut phones = false;
-        for r in menu_rows(&self.status) {
-            // Separators before the app entries, before the other phones and before Quit.
-            let first_phone = matches!(r.command, Some(TrayCommand::Switch(_) | TrayCommand::AddPhone)) && !std::mem::replace(&mut phones, true);
-            if first_phone || matches!(r.command, Some(TrayCommand::Open | TrayCommand::Quit)) {
+        for r in rows {
+            if starts_a_part(r.command) {
                 items.push(ksni::MenuItem::Separator);
             }
             let cmd = r.command;
+            match r.mark {
+                Mark::None => {}
+                Mark::Check(checked) => {
+                    let activate = Box::new(move |t: &mut Self| send(t, cmd));
+                    items.push(ksni::menu::CheckmarkItem { label: r.label, checked, activate, ..Default::default() }.into());
+                    continue;
+                }
+                // The first one brings the whole menu.
+                Mark::Mode(_) if modes.first() == Some(&r) => {
+                    let commands: Vec<Option<TrayCommand>> = modes.iter().map(|m| m.command).collect();
+                    let group = ksni::menu::RadioGroup {
+                        selected: modes.iter().position(|m| m.mark == Mark::Mode(true)).unwrap_or(0),
+                        select: Box::new(move |t: &mut Self, i| send(t, commands.get(i).copied().flatten())),
+                        options: modes
+                            .iter()
+                            .map(|m| ksni::menu::RadioItem { label: m.label.clone(), ..Default::default() })
+                            .collect(),
+                    };
+                    let label = "Connection Mode".to_owned();
+                    items.push(ksni::menu::SubMenu { label, submenu: vec![group.into()], ..Default::default() }.into());
+                    continue;
+                }
+                Mark::Mode(_) => continue,
+            }
             items.push(
                 ksni::menu::StandardItem {
                     label: r.label,
                     enabled: r.enabled,
                     icon_name: row_icon(cmd, self.status.connected).into(),
-                    activate: Box::new(move |t: &mut Self| {
-                        if let Some(c) = cmd {
-                            let _ = t.tx.try_send(c);
-                        }
-                    }),
+                    activate: Box::new(move |t: &mut Self| send(t, cmd)),
                     ..Default::default()
                 }
                 .into(),
@@ -281,22 +458,136 @@ pub fn spawn(rt: &tokio::runtime::Handle, initial: TrayStatus) -> TrayHandle {
 mod tests {
     use super::*;
 
+    fn find(rows: &[MenuRow], c: TrayCommand) -> Option<MenuRow> {
+        rows.iter().find(|r| r.command == Some(c)).cloned()
+    }
+
+    fn enabled(rows: &[MenuRow], c: TrayCommand) -> bool {
+        find(rows, c).is_some_and(|r| r.enabled)
+    }
+
+    #[test]
+    fn the_menu_is_in_the_macs_order() {
+        let s = TrayStatus { paired: true, wireless: ("Arm Wireless scrcpy (via USB)".into(), true), ..Default::default() };
+        let labels: Vec<String> = menu_rows(&s).into_iter().skip(1).map(|r| r.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Open Conduit", "Connect", "Auto (USB Preferred)", "USB Only", "Wi-Fi Only", "Pair Phone via QR…",
+                "Pair via Code…", "Unpair Device", "Mount in Files", "Mirror Screen", "PC Mode", "Phone Camera",
+                "Record Phone Camera", "Arm Wireless scrcpy (via USB)", "Ring Phone", "Auto-Sync Clipboard",
+                "Photo & Screenshot Popups", "Auto-Copy Photos & Screenshots", "Floating Alerts", "Hide Sensitive Apps",
+                "Quit Conduit",
+            ]
+        );
+    }
+
+    #[test]
+    fn choices_and_the_connection_mode_show_what_is_on() {
+        let s = TrayStatus { mode: TransportModeSetting::WifiOnly, choices: vec![Choice::AutoCopy], ..Default::default() };
+        let rows = menu_rows(&s);
+        let on: Vec<&str> = rows.iter().filter(|r| matches!(r.mark, Mark::Check(true) | Mark::Mode(true))).map(|r| r.label.as_str()).collect();
+        assert_eq!(on, ["Wi-Fi Only", "Auto-Copy Photos & Screenshots"]);
+        assert!(enabled(&rows, TrayCommand::Toggle(Choice::HideSensitive)), "also without a phone");
+    }
+
+    #[test]
+    fn a_controlled_computer_says_so_and_can_stop_it() {
+        let s = TrayStatus { paired: true, connected: true, phone: "Pixel".into(), controlled: true, ..Default::default() };
+        let rows = menu_rows(&s);
+        assert_eq!(rows[1].label, "Controlled by Pixel");
+        assert_eq!((rows[2].command, rows[2].enabled), (Some(TrayCommand::StopRemoteControl), true));
+        assert_eq!(find(&menu_rows(&TrayStatus { controlled: false, ..s }), TrayCommand::StopRemoteControl), None);
+    }
+
+    #[test]
+    fn what_runs_can_be_stopped() {
+        let idle = TrayStatus { paired: true, connected: true, ..Default::default() };
+        let rows = menu_rows(&idle);
+        assert!(enabled(&rows, TrayCommand::Mount));
+        assert!(!enabled(&rows, TrayCommand::PcMode), "no route for it");
+        let on = TrayStream { on: true, usable: false };
+        // The phone went away, and they still run here.
+        let s = TrayStatus { mirror: on, pc_mode: on, camera: on, mount: TrayMount::Mounted, connected: false, ..idle.clone() };
+        let rows = menu_rows(&s);
+        for (c, label) in [
+            (TrayCommand::Mirror, "Stop Mirror"),
+            (TrayCommand::PcMode, "Stop PC Mode"),
+            (TrayCommand::Camera, "Stop Phone Camera"),
+            (TrayCommand::Mount, "Eject in Files"),
+        ] {
+            assert_eq!(find(&rows, c).map(|r| (r.label, r.enabled)), Some((label.to_owned(), true)));
+        }
+        for (mount, label) in [(TrayMount::Mounting, "Mounting…"), (TrayMount::Unmounting, "Ejecting…")] {
+            let rows = menu_rows(&TrayStatus { mount, ..idle.clone() });
+            assert_eq!(find(&rows, TrayCommand::Mount).map(|r| (r.label, r.enabled)), Some((label.to_owned(), false)));
+        }
+    }
+
+    #[test]
+    fn a_screen_recording_is_seen_and_ended_from_here() {
+        let s = TrayStatus { paired: true, controlled: true, screen_recording: true, ..Default::default() };
+        let rows = menu_rows(&s);
+        // Under the status line and what controls this computer, also while the phone is away.
+        assert_eq!((rows[3].label.as_str(), rows[3].command), ("Stop Screen Recording", Some(TrayCommand::StopScreenRecording)));
+        assert!(rows[3].enabled && rows[4].command == Some(TrayCommand::Open));
+        assert!(find(&menu_rows(&TrayStatus::default()), TrayCommand::StopScreenRecording).is_none());
+    }
+
+    #[test]
+    fn pairing_waits_for_the_one_that_runs() {
+        let s = TrayStatus { paired: true, pairing: true, ..Default::default() };
+        let rows = menu_rows(&s);
+        assert_eq!(find(&rows, TrayCommand::PairCode).map(|r| (r.label, r.enabled)), Some(("Pairing…".to_owned(), false)));
+        assert!(!enabled(&rows, TrayCommand::Unpair));
+        assert!(enabled(&menu_rows(&TrayStatus { pairing: false, ..s }), TrayCommand::Unpair));
+        assert!(!enabled(&menu_rows(&TrayStatus::default()), TrayCommand::Unpair));
+    }
+
+    #[test]
+    fn the_phone_says_its_wireless_mode_is_off() {
+        let s = TrayStatus { connected: true, wireless_off: true, ..Default::default() };
+        assert_eq!(menu_rows(&s)[1].label, "Wireless Mode is off on the phone: USB only");
+        // Known from an earlier connection: nothing to say now.
+        assert_eq!(menu_rows(&TrayStatus { connected: false, ..s })[1].command, Some(TrayCommand::Open));
+    }
+
+    #[test]
+    fn wireless_scrcpy_says_what_the_click_does() {
+        let on = StatusInputs {
+            tunnel_active: true,
+            supported: true,
+            peer_known: true,
+            usb_attached: true,
+            ..StatusInputs::default()
+        };
+        assert_eq!(wireless_row(&on), ("Arm Wireless scrcpy (via USB)".to_owned(), true));
+        let air = StatusInputs { usb_attached: false, wifi_adb: true, ..on.clone() };
+        assert_eq!(wireless_row(&air), ("Arm Wireless scrcpy (over Wi-Fi)".to_owned(), true));
+        let none = StatusInputs { usb_attached: false, ..on.clone() };
+        assert!(!wireless_row(&none).1);
+        let again = StatusInputs { enabled: true, remembered_port: true, ..on.clone() };
+        assert_eq!(wireless_row(&again).0, "Re-arm Wireless scrcpy (via USB)");
+        let armed = StatusInputs { enabled: true, armed_port: Some(5555), ..none.clone() };
+        assert_eq!(wireless_row(&armed), ("Disarm Wireless scrcpy".to_owned(), true), "without the cable too");
+        let open = StatusInputs { remembered_port: true, port_is_ours: true, ..on.clone() };
+        assert_eq!(wireless_row(&open), ("Close Phone adb Port".to_owned(), true));
+    }
+
     #[test]
     fn menu_follows_connection() {
         let off = TrayStatus { paired: false, line: "Not paired".into(), ..Default::default() };
         let rows = menu_rows(&off);
-        let find = |rows: &[MenuRow], c: TrayCommand| rows.iter().find(|r| r.command == Some(c)).cloned();
         assert_eq!(rows[0].label, "Not paired");
         assert!(!rows[0].enabled && rows[0].command.is_none());
         assert_eq!(rows[2].command, Some(TrayCommand::Connect));
         assert!(!rows[2].enabled, "nothing to connect to before pairing");
-        assert!(!rows[3].enabled && !rows[4].enabled);
+        assert!(!enabled(&rows, TrayCommand::Mirror) && !enabled(&rows, TrayCommand::Ring));
 
         let on = TrayStatus { paired: true, connected: true, client_running: true, ..Default::default() };
         let rows = menu_rows(&on);
         assert_eq!(rows[2].command, Some(TrayCommand::Disconnect));
-        assert!(rows[3].enabled && rows[4].enabled);
-        assert_eq!(rows[4].label, "Ring Phone");
+        assert_eq!(find(&rows, TrayCommand::Ring).map(|r| (r.label, r.enabled)), Some(("Ring Phone".to_owned(), true)));
         assert!(find(&rows, TrayCommand::StartRecording).is_some_and(|r| r.enabled));
         assert!(find(&rows, TrayCommand::AddPhone).is_some_and(|r| r.enabled));
         assert_eq!(rows.last().and_then(|r| r.command), Some(TrayCommand::Quit));
@@ -319,11 +610,10 @@ mod tests {
             ..Default::default()
         };
         let rows = menu_rows(&s);
-        let n = rows.len();
-        assert_eq!(rows[n - 4].label, "Switch to Work · Nearby");
-        assert_eq!(rows[n - 3].command, Some(TrayCommand::Switch(phone_key("c"))));
-        assert_eq!(rows[n - 2].command, Some(TrayCommand::AddPhone));
-        assert!(rows[n - 4].enabled, "also while the active phone is away");
+        let i = rows.iter().position(|r| r.label == "Switch to Work · Nearby").expect("the first phone");
+        assert!(rows[i].enabled, "also while the active phone is away");
+        assert_eq!(rows[i + 1].command, Some(TrayCommand::Switch(phone_key("c"))));
+        assert_eq!(rows[i + 2].command, Some(TrayCommand::AddPhone));
     }
 
     #[test]
@@ -353,10 +643,19 @@ mod tests {
             Some(TrayCommand::Open),
             Some(TrayCommand::Connect),
             Some(TrayCommand::Disconnect),
+            Some(TrayCommand::Mode(TransportModeSetting::Auto)),
+            Some(TrayCommand::PairCode),
+            Some(TrayCommand::Unpair),
+            Some(TrayCommand::Mount),
             Some(TrayCommand::Mirror),
+            Some(TrayCommand::PcMode),
+            Some(TrayCommand::Camera),
+            Some(TrayCommand::Wireless),
+            Some(TrayCommand::Toggle(Choice::AutoCopy)),
             Some(TrayCommand::Ring),
             Some(TrayCommand::StartRecording),
             Some(TrayCommand::StopRecording),
+            Some(TrayCommand::StopScreenRecording),
             Some(TrayCommand::AnswerCall),
             Some(TrayCommand::EndCall),
             Some(TrayCommand::Switch(1)),

@@ -3,31 +3,46 @@ import CoreGraphics
 import Testing
 
 @Suite struct AppDrawerSearchTests {
-    @Test func emptyQueryMatchesEverything() {
-        #expect(AppDrawerSearch.matches(query: "", label: "Settings", package: "com.android.settings"))
-        #expect(AppDrawerSearch.matches(query: "   ", label: "Settings", package: "com.android.settings"))
-        #expect(AppDrawerSearch.terms("  ").isEmpty)
+    private func rank(_ query: String, _ label: String, _ package: String = "com.example.app") -> Int? {
+        AppDrawerSearch.rank(AppSearchKey(label: label, package: package), terms: AppDrawerSearch.terms(query))
     }
 
-    @Test func matchesLabelOrPackageIgnoringCaseAndDiacritics() {
-        #expect(AppDrawerSearch.matches(query: "SETT", label: "Settings", package: "com.android.settings"))
-        #expect(AppDrawerSearch.matches(query: "cafe", label: "Café Menu", package: "org.example.menu"))
-        #expect(AppDrawerSearch.matches(query: "CAFÉ", label: "Cafe Menu", package: "org.example.menu"))
-        #expect(AppDrawerSearch.matches(query: "maps", label: "Google Karten", package: "com.google.android.apps.maps"))
-        #expect(!AppDrawerSearch.matches(query: "camera", label: "Settings", package: "com.android.settings"))
+    private func search(_ query: String, _ apps: [(String, String)], recent: [String] = []) -> [String] {
+        AppDrawerSearch.search(apps, query: query, recent: recent, key: { AppSearchKey(label: $0.0, package: $0.1) }, package: \.1).map(\.0)
     }
 
-    @Test func everyWordMustMatch() {
-        #expect(AppDrawerSearch.matches(query: "goo map", label: "Google Maps", package: "com.google.android.apps.maps"))
-        #expect(!AppDrawerSearch.matches(query: "goo mail", label: "Google Maps", package: "com.google.android.apps.maps"))
+    @Test func theNameComesBeforeThePackage() {
+        #expect(rank("maps", "Maps") == 0)
+        #expect(rank("maps", "Google Maps") == 1)
+        #expect(rank("gm", "Google Maps") == 2)
+        #expect(rank("map goo", "Google Maps") == 2, "the starts of its words, in any order")
+        #expect(rank("ogle", "Google Maps") == 3)
+        #expect(rank("maps", "Google Karten", "com.google.android.apps.maps") == 4)
+        #expect(rank("camera", "Settings", "com.android.settings") == nil)
+    }
+
+    @Test func caseAccentsAndWidthDoNotMatter() {
+        #expect(rank("SETT", "Settings") == 0)
+        #expect(rank("cafe", "Café Menu") == 0 && rank("CAFÉ", "Cafe Menu") == 0)
+        #expect(rank("menu", "Café-Menü") == 1)
         #expect(AppDrawerSearch.terms(" Goo  MAP ") == ["goo", "map"])
     }
 
-    @Test func precomputedKeyMatchesLikeTheQueryForm() {
-        let key = AppDrawerSearch.key(label: "Café", package: "org.example.cafe")
-        #expect(AppDrawerSearch.matches(terms: AppDrawerSearch.terms("CAFE"), key: key))
-        #expect(AppDrawerSearch.matches(terms: [], key: key))
-        #expect(!AppDrawerSearch.matches(terms: AppDrawerSearch.terms("tea"), key: key))
+    @Test func everyWordMustMatch() {
+        #expect(rank("goo maps", "Karten", "com.google.android.apps.maps") == 4)
+        #expect(rank("goo mail", "Google Maps", "com.google.android.apps.maps") == nil)
+        #expect(rank("c", "Settings", "com.android.settings") == nil, "every package has a c")
+    }
+
+    @Test func theBestMatchIsFirst() {
+        let apps = [("Camera", "com.vivo.camera"), ("Chrome", "com.android.chrome"), ("Music", "com.android.mediacenter"),
+                    ("Paint", "com.example.camera.paint"), ("Video Camera", "com.example.video")]
+        #expect(search("camera", apps) == ["Camera", "Video Camera", "Paint"])
+        #expect(search("c", apps) == ["Camera", "Chrome", "Video Camera", "Music"])
+        // The one opened last wins a tie, but no better match.
+        #expect(search("c", apps, recent: ["com.android.chrome", "com.android.mediacenter"]) == ["Chrome", "Camera", "Video Camera", "Music"])
+        #expect(search("  ", apps) == apps.map(\.0))
+        #expect(search("tea", apps).isEmpty)
     }
 }
 

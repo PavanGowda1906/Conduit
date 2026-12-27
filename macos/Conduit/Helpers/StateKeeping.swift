@@ -139,13 +139,13 @@ public enum LaunchDeadline {
 /// snapshots, going offline, and the battery appearing or disappearing reach every observer.
 public enum TelemetryRouting {
     public enum Kind: Sendable, Equatable {
-        case snapshot, battery, media, call, ring, theme, offline
+        case snapshot, battery, media, player, call, ring, theme, offline
     }
 
     public static func needsAppWideChange(_ kind: Kind, batteryPresenceChanged: Bool) -> Bool {
         switch kind {
         case .battery: return batteryPresenceChanged
-        case .media: return false
+        case .media, .player: return false
         case .snapshot, .call, .ring, .theme, .offline: return true
         }
     }
@@ -221,7 +221,8 @@ public struct ToastLifetime: Sendable, Equatable {
 public struct WorkspaceNavigation<Section: Equatable & Sendable>: Sendable {
     public private(set) var currentSection: Section
     private var pendingSection: Section?
-    public private(set) var pendingFocusSearch = false
+    /// The window whose search field ⌘F asked for.
+    public private(set) var pendingFocusSearch: OpenWindows.Window?
 
     public init(initial: Section) {
         currentSection = initial
@@ -236,12 +237,13 @@ public struct WorkspaceNavigation<Section: Equatable & Sendable>: Sendable {
 
     public mutating func didShow(_ section: Section) { currentSection = section }
 
-    public mutating func requestFocusSearch() { pendingFocusSearch = true }
+    public mutating func requestFocusSearch(in window: OpenWindows.Window) { pendingFocusSearch = window }
 
-    /// True once per request.
-    public mutating func takeFocusSearch() -> Bool {
-        defer { pendingFocusSearch = false }
-        return pendingFocusSearch
+    /// True once per request, and only for the window it was meant for.
+    public mutating func takeFocusSearch(in window: OpenWindows.Window) -> Bool {
+        guard pendingFocusSearch == window else { return false }
+        pendingFocusSearch = nil
+        return true
     }
 }
 
@@ -277,5 +279,26 @@ public struct OrderedReads: Sendable {
         guard ticket > applied else { return false }
         applied = ticket
         return true
+    }
+}
+
+/// Runs async operations strictly one after another, in the order they were submitted, whoever
+/// submits them; a failed one does not stop the next. Do not submit from inside an operation.
+public final class SerialLane: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: Task<Void, Never>?
+
+    public init() {}
+
+    public func submit<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) -> Task<T, Error> {
+        lock.lock()
+        defer { lock.unlock() }
+        let previous = last
+        let task = Task<T, Error> {
+            await previous?.value
+            return try await operation()
+        }
+        last = Task { _ = await task.result }
+        return task
     }
 }

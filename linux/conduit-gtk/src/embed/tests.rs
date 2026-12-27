@@ -3,8 +3,8 @@
 
 use super::super::host::ClipboardRules;
 use super::*;
-use conduit_mirror::testing::{Clip, FakeConfig, FakePhone};
-use conduit_mirror::{AudioChoice, ControlMessage, NewDisplay};
+use conduit_mirror::testing::{Behaviour, Clip, FakeConfig, FakePhone};
+use conduit_mirror::{ControlMessage, NewDisplay};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -75,8 +75,11 @@ pub(crate) struct TestHost {
     pub(crate) real_view: Cell<bool>,
     rules: Cell<ClipboardRules>,
     copied: RefCell<Vec<usize>>,
-    sounds: Arc<Mutex<Vec<String>>>,
+    pub sounds: Arc<Mutex<Vec<String>>>,
+    /// The phone's sound plays from a stream of its own.
+    sound_stream: Cell<bool>,
     pub(crate) game: GameHost,
+    encoder: RefCell<Option<String>>,
 }
 
 /// What game mode asks its host.
@@ -154,12 +157,23 @@ impl Host for TestHost {
         self.rules.get()
     }
 
+    fn sound_has_a_stream(&self) -> bool {
+        self.sound_stream.get()
+    }
+
     fn phone_clipboard(&self, text: Zeroizing<String>) {
         self.copied.borrow_mut().push(text.len());
     }
 
     fn true_mouse(&self, _desktop: bool) -> bool {
         self.game.true_mouse.get()
+    }
+
+    fn software_encoder(&self) -> Option<String> {
+        self.encoder.borrow().clone()
+    }
+    fn set_software_encoder(&self, name: Option<&str>) {
+        *self.encoder.borrow_mut() = name.map(str::to_owned);
     }
 
     fn phone_sdk(&self) -> Option<u32> {
@@ -217,7 +231,9 @@ pub(crate) async fn host(runtime: &tokio::runtime::Handle, phones: Vec<FakeConfi
         rules: Cell::default(),
         copied: RefCell::default(),
         sounds: Arc::default(),
+        sound_stream: Cell::default(),
         game: GameHost::default(),
+        encoder: RefCell::default(),
     })
 }
 
@@ -343,6 +359,54 @@ fn a_quality_restart_keeps_the_picture() {
         assert_eq!(s.stats().restarts, 2);
         s.stop().await;
         assert_eq!(h.phones.borrow()[0].leftovers(), Vec::<&str>::new());
+    });
+}
+
+/// The phone's video chip does not work: Android's own encoder takes over without a word from the user, and
+/// the next start uses it at once.
+#[test]
+fn a_broken_encoder_is_replaced() {
+    run(|rt| async move {
+        let h = host(&rt, vec![FakeConfig { behaviour: Behaviour::BrokenEncoder, ..FakeConfig::default() }]).await;
+        let (s, _) = session(&h);
+        s.start(quiet());
+        live(&s).await;
+        assert_eq!(h.encoder.borrow().as_deref(), Some("OMX.google.h264.encoder"));
+        s.stop().await;
+        let before = h.phones.borrow()[0].adb_calls().len();
+        s.start(quiet());
+        live(&s).await;
+        let calls = h.phones.borrow()[0].adb_calls()[before..].join("\n");
+        assert!(calls.contains("video_encoder=OMX.google.h264.encoder") && !calls.contains("list_encoders"));
+        s.stop().await;
+        assert_eq!(h.phones.borrow()[0].leftovers(), Vec::<&str>::new());
+    });
+}
+
+/// A remembered encoder goes when the phone's side has no use for it, not with any failed start: trying the
+/// broken one again costs seconds and restarts the phone's media service.
+#[test]
+fn a_remembered_encoder_outlives_a_bad_connection() {
+    run(|rt| async move {
+        let exits = |stderr: &str| FakeConfig {
+            behaviour: Behaviour::ExitsAtStart { status: 1, stderr: stderr.into() },
+            ..FakeConfig::default()
+        };
+        let gone = exits("[server] ERROR: Video encoder 'OMX.google.h264.encoder' for h264 not found");
+        for (phone, reachable, kept) in
+            [(FakeConfig::default(), false, true), (gone, true, false), (exits("Aborted"), true, true)]
+        {
+            let h = host(&rt, vec![phone]).await;
+            h.set_software_encoder(Some("OMX.google.h264.encoder"));
+            if !reachable {
+                std::fs::remove_file(h.phones.borrow()[0].adb().path().as_path()).expect("the fake adb");
+            }
+            let (s, _) = session(&h);
+            s.start(quiet());
+            until("over", || !s.state().is_active()).await;
+            assert!(matches!(s.state(), State::Ended(Ended::Failed(_))));
+            assert_eq!(h.encoder.borrow().is_some(), kept);
+        }
     });
 }
 
@@ -525,6 +589,43 @@ fn a_flexible_display_takes_the_size_of_its_view() {
     });
 }
 
+// Two streams of the phone's sound are heard twice.
+#[test]
+fn beside_the_sounds_own_stream_a_picture_starts_without_it() {
+    run(|rt| async move {
+        let h = host(&rt, vec![FakeConfig::default()]).await;
+        let (s, _) = session(&h);
+        assert_eq!(s.sound_use(), SoundUse::None);
+        h.sound_stream.set(true);
+        s.start(SessionOptions::default());
+        assert_eq!(s.sound_use(), SoundUse::LeavesToStream);
+        live(&s).await;
+        assert!(lock(&h.sounds).is_empty());
+        assert_eq!(s.recording_format_with_sound().await.map(|f| f.1), Some(None));
+
+        // A recording keeps its sound.
+        assert!(s.take_sound_back() && !s.take_sound_back());
+        assert_eq!(s.sound_use(), SoundUse::Carries);
+        live(&s).await;
+        assert!(s.recording_format_with_sound().await.is_some_and(|f| f.1.is_some()));
+        until("sound", || lock(&h.sounds).iter().any(|l| l == "sound")).await;
+        s.stop().await;
+        assert_eq!(s.sound_use(), SoundUse::None);
+
+        h.sound_stream.set(false);
+        s.start(SessionOptions::default());
+        live(&s).await;
+        assert_eq!(s.sound_use(), SoundUse::Carries);
+        s.stop().await;
+        // The user wants no sound: there is nothing to leave to the stream.
+        h.sound_stream.set(true);
+        s.start(quiet());
+        live(&s).await;
+        assert_eq!(s.sound_use(), SoundUse::None);
+        s.stop().await;
+    });
+}
+
 #[test]
 fn sound_and_clipboard_follow_the_rules() {
     run(|rt| async move {
@@ -605,7 +706,9 @@ fn on_a_private_display() {
             rules: Cell::default(),
             copied: RefCell::default(),
             sounds: Arc::default(),
+        sound_stream: Cell::default(),
         game: GameHost::default(),
+        encoder: RefCell::default(),
         });
         let (s, _) = session(&h);
         let view = Surface::new(&s, SurfaceOptions::mirror());

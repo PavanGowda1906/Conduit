@@ -7,7 +7,7 @@
 //! | [`package_details`] | `dumpsys package <pkg>` | [`PackageDetails::parse`] |
 //! | [`disk_stats`] | `dumpsys diskstats` | [`parse_disk_stats`] |
 //! | [`force_stop`] | `am force-stop <pkg>` | exit status + [`crate::shell::refusal`] |
-//! | [`clear_cache`] | `pm clear --cache-only <pkg>` | [`crate::shell::package_manager_outcome`] |
+//! | [`clear_cache`] | `pm clear --cache-only <pkg>`, Android 14 and later | [`crate::shell::package_manager_outcome`] |
 //! | [`display_size`] | `wm size` | [`parse_wm_size`] |
 //!
 //! The outputs describe packages (versions, dates, permission names, byte counts) and the
@@ -31,24 +31,31 @@ pub fn disk_stats() -> ShellCommand {
     ShellCommand::words(["dumpsys", "diskstats"])
 }
 
-/// `am force-stop <pkg>`: stops every process of the app (its data stays).
+/// `am force-stop <pkg>`: stops every process of the app (its data stays). Refuses Conduit's own
+/// app, which keeps this computer connected.
 pub fn force_stop(package: &str) -> Result<ShellCommand, ShellError> {
-    Ok(ShellCommand::words([
-        "am".to_string(),
-        "force-stop".into(),
-        package_arg(package)?,
-    ]))
+    let package = package_arg(package)?;
+    if package == super::COMPANION_PACKAGE {
+        return Err(ShellError::InvalidArgument("Conduit on the phone keeps this computer connected"));
+    }
+    Ok(ShellCommand::words(["am".to_string(), "force-stop".into(), package]))
 }
 
-/// `pm clear --cache-only <pkg>`: deletes only the app's cache (Android 14 and later). User data
-/// is never touched; older phones answer with an error line the caller shows as is.
-pub fn clear_cache(package: &str) -> Result<ShellCommand, ShellError> {
-    Ok(ShellCommand::words([
-        "pm".to_string(),
-        "clear".into(),
-        "--cache-only".into(),
-        package_arg(package)?,
-    ]))
+/// The first Android version whose `pm clear` knows `--cache-only` (Android 14). An older one skips
+/// the option it does not know and deletes all of the app's data.
+pub const CLEAR_CACHE_MIN_SDK: u32 = 34;
+
+/// `getprop ro.build.version.sdk`, for [`clear_cache`].
+pub fn sdk_level() -> ShellCommand {
+    ShellCommand::words(["getprop", "ro.build.version.sdk"])
+}
+
+/// `pm clear --cache-only <pkg>`: deletes only the app's cache. `sdk_output` is what this very phone
+/// answered to [`sdk_level`]; `Ok(None)` when it is too old or did not say.
+pub fn clear_cache(package: &str, sdk_output: &str) -> Result<Option<ShellCommand>, ShellError> {
+    let package = package_arg(package)?;
+    let new_enough = sdk_output.trim().parse::<u32>().is_ok_and(|sdk| sdk >= CLEAR_CACHE_MIN_SDK);
+    Ok(new_enough.then(|| ShellCommand::words(["pm".to_string(), "clear".into(), "--cache-only".into(), package])))
 }
 
 /// `wm size`: the phone's display size (physical, and the override when one is set).
@@ -408,16 +415,25 @@ mod tests {
             force_stop("com.example.app").map(|c| c.render()),
             Ok("am force-stop com.example.app".to_string())
         );
-        assert_eq!(
-            clear_cache("com.example.app").map(|c| c.render()),
-            Ok("pm clear --cache-only com.example.app".to_string())
-        );
+        assert!(force_stop(crate::shell::COMPANION_PACKAGE).is_err(), "it would end the connection");
+        assert_eq!(sdk_level().render(), "getprop ro.build.version.sdk");
         assert_eq!(disk_stats().render(), "dumpsys diskstats");
         assert_eq!(display_size().render(), "wm size");
         for bad in ["", "com", "com.example;reboot", "com.ex ample", "-p", "com.a/.B", "$(x).y"] {
             assert!(package_details(bad).is_err(), "{bad}");
             assert!(force_stop(bad).is_err(), "{bad}");
-            assert!(clear_cache(bad).is_err(), "{bad}");
+            assert!(clear_cache(bad, "36").is_err(), "{bad}");
+        }
+    }
+
+    /// Before Android 14 the same line deletes everything the app has.
+    #[test]
+    fn the_cache_is_cleared_only_where_the_phone_knows_how() {
+        let line = |sdk: &str| clear_cache("com.example.app", sdk).map(|c| c.map(|c| c.render()));
+        assert_eq!(line("34\n"), Ok(Some("pm clear --cache-only com.example.app".to_string())));
+        assert_eq!(line("36\r\n"), Ok(Some("pm clear --cache-only com.example.app".to_string())));
+        for old in ["33", "30\n", "29", "", "error: closed", "-1", "34 35"] {
+            assert_eq!(line(old), Ok(None), "{old:?}");
         }
     }
 

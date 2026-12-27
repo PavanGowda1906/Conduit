@@ -373,3 +373,45 @@ async fn pairing_listener_bind_ip_rejects_public_and_learns_remote_host() {
     assert_eq!(outcome.credentials.session_key, client_creds.session_key);
     assert_eq!(outcome.credentials.peer_id, client_creds.peer_id);
 }
+
+/// Plan 1.2: the fastest TCP answer is not the phone (another device on the reused address,
+/// another Conduit phone): its failed handshake drops it, and the real phone behind the next
+/// candidate is reached in the same cycle instead of the impostor winning every race.
+#[tokio::test]
+async fn an_impostor_that_wins_the_race_does_not_hide_the_phone() {
+    let impostor = TcpListener::bind("127.0.0.1:0").await.expect("bind impostor");
+    let impostor_port = impostor.local_addr().expect("addr").port();
+    let impostor_hits = Arc::new(AtomicUsize::new(0));
+    let hits = Arc::clone(&impostor_hits);
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = impostor.accept().await {
+            hits.fetch_add(1, Ordering::SeqCst);
+            // Reads the hello, then hangs up: the handshake fails at once.
+            let _ = read_plain(&mut s).await;
+        }
+    });
+    let phone = TcpListener::bind("127.0.0.1:0").await.expect("bind phone");
+    let phone_port = phone.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = phone.accept().await {
+            tokio::spawn(serve_v3_echo(s, "Phone"));
+        }
+    });
+
+    let mut cfg = TransportConfig::new(1, SECRET.to_vec());
+    cfg.mode = TransportMode::WifiOnly;
+    let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    // The impostor is listed (and so dialled) first.
+    cfg.lan_endpoints = vec![LanEndpoint::new(lo, impostor_port).expect("ep"), LanEndpoint::new(lo, phone_port).expect("ep")];
+    cfg.ping_interval = Duration::from_millis(50);
+    let h = TransportHandle::spawn(cfg, Arc::new(NoopHooks));
+    h.connect();
+    let mut rx = h.subscribe_session();
+    tokio::time::timeout(Duration::from_secs(5), rx.wait_for(|s| s.state == ConnectionState::Active))
+        .await
+        .expect("timeout")
+        .expect("watch");
+    assert_eq!(h.active_route(), Some(TransportRoute::LanTcp { host: lo, port: phone_port }));
+    assert_eq!(impostor_hits.load(Ordering::SeqCst), 1, "one try at the impostor, then the phone");
+    h.disconnect();
+}

@@ -1,0 +1,93 @@
+Conduit: the phone's panel off / on while mirroring, by signal (SIGTTIN / SIGTTOU), sent
+as scrcpy's own SET_DISPLAY_POWER control message. Applies after scrcpy-runtime-rotation.patch.
+--- a/app/src/events.h	2026-12-16 20:23:17
++++ b/app/src/events.h	2026-12-16 20:23:17
+@@ -23,6 +23,7 @@
+     SC_EVENT_DISCONNECTED_ICON_LOADED,
+     SC_EVENT_DISCONNECTED_TIMEOUT,
+     SC_EVENT_ROTATE, // Conduit: user.code 1 = clockwise, -1 = counterclockwise
++    SC_EVENT_SCREEN_POWER, // Conduit: user.code 1 = phone panel on, 0 = off
+ };
+ 
+ bool
+--- a/app/src/scrcpy.c	2026-12-16 20:23:17
++++ b/app/src/scrcpy.c	2026-12-16 20:23:17
+@@ -144,7 +144,11 @@
+ static void
+ sc_rotation_signal_handler(int sig) {
+     int saved_errno = errno;
+-    char c = sig == SIGUSR1 ? 'R' : 'L';
++    // Conduit: SIGTTIN / SIGTTOU turn the phone's panel off / on (see below).
++    char c = sig == SIGUSR1 ? 'R'
++           : sig == SIGUSR2 ? 'L'
++           : sig == SIGTTIN ? 'O'
++           : 'o';
+     // write() is async-signal-safe; the write end is non-blocking. The reader
+     // drains continuously, so the 64 KiB pipe cannot fill in practice.
+     (void) write(sc_rotation_pipe[1], &c, 1);
+@@ -182,6 +186,30 @@
+     sa.sa_flags = SA_RESTART;
+     sigaction(SIGUSR1, &sa, NULL);
+     sigaction(SIGUSR2, &sa, NULL);
++    // Conduit: the phone's panel off / on while mirroring, the same control
++    // message as scrcpy's own MOD+o / MOD+Shift+o (SurfaceControl power mode:
++    // only the panel goes dark, the display keeps composing, so the mirror
++    // keeps streaming; `cmd display power-off` stops composition on Android
++    // 16). scrcpy has no controlling terminal here, so nothing else sends these.
++    sigaction(SIGTTIN, &sa, NULL);
++    sigaction(SIGTTOU, &sa, NULL);
++}
++
++// Set once the controller runs; the event loop sends display power through it.
++static struct sc_controller *sc_power_controller = NULL;
++
++static void
++sc_screen_power_apply(const SDL_Event *event) {
++    if (!sc_power_controller) {
++        LOGW("Screen power request ignored: control is disabled");
++        return;
++    }
++    struct sc_control_msg msg;
++    msg.type = SC_CONTROL_MSG_TYPE_SET_DISPLAY_POWER;
++    msg.set_display_power.on = event->user.code != 0;
++    if (!sc_controller_push_msg(sc_power_controller, &msg)) {
++        LOGW("Could not request display power");
++    }
+ }
+ 
+ static int
+@@ -200,10 +228,12 @@
+             if (buf[i] == SC_ROTATION_STOP) {
+                 return 0;
+             }
++            bool power = buf[i] == 'O' || buf[i] == 'o';
+             SDL_Event event = {
+                 .user = {
+-                    .type = SC_EVENT_ROTATE,
+-                    .code = buf[i] == 'L' ? -1 : 1,
++                    .type = power ? SC_EVENT_SCREEN_POWER : SC_EVENT_ROTATE,
++                    .code = power ? (buf[i] == 'o' ? 1 : 0)
++                                  : (buf[i] == 'L' ? -1 : 1),
+                 }
+             };
+             if (!SDL_PushEvent(&event)) {
+@@ -286,6 +316,9 @@
+                     sc_rotation_apply(&s->screen, &event);
+                 }
+                 break;
++            case SC_EVENT_SCREEN_POWER:
++                sc_screen_power_apply(&event);
++                break;
+ #endif
+             default:
+                 if (has_screen) {
+@@ -945,6 +978,9 @@
+             goto end;
+         }
+         controller_started = true;
++#ifndef _WIN32
++        sc_power_controller = &s->controller;
++#endif
+     }
+ 
+     // There is a controller if and only if control is enabled

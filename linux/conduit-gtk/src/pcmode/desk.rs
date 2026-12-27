@@ -22,7 +22,7 @@ const ICON: i32 = 46;
 /// A window that only touches this much of a cell's sides leaves the icon visible.
 const SIDE: f64 = 20.0;
 const TOP: i32 = 14;
-/// Below the clock that older versions of the app on the phone draw.
+/// Below the clock that the phone draws on its own picture.
 const TOP_CLOCK: i32 = 118;
 const LEFT: i32 = 14;
 /// Farther than this is a drag, not a click.
@@ -254,7 +254,7 @@ impl Desk {
     }
 
     fn top(&self) -> i32 {
-        if self.cx.model().wallpaper.is_some() {
+        if self.cx.model().wallpaper.and_then(Wallpaper::colors).is_some() {
             TOP
         } else {
             TOP_CLOCK

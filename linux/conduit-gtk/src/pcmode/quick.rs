@@ -1,8 +1,10 @@
 //! Quick Settings: the phone's switches, volume and brightness, its screen, ringer and a
 //! screenshot, and PC Mode's own few options. Unknown phone state shows as unavailable, a change
-//! the phone has not confirmed yet pulses.
+//! the phone has not confirmed yet shows as asked for, and pulses.
 
 use super::model::{Level, RingerMode, ShellAction, ShellModel, SystemToggle, Wallpaper};
+use super::osd::Kind;
+use super::quick_more::More;
 use super::shell::Cx;
 use super::style::{self, column, icon_button, line, row, set_class};
 use super::wallpaper::swatch;
@@ -43,30 +45,45 @@ struct Tile {
     state: gtk::Label,
 }
 
-struct Act {
-    button: gtk::Button,
+pub(super) struct Act {
+    pub button: gtk::Button,
     symbol: gtk::Box,
     text: gtk::Label,
+    shown: Cell<&'static str>,
 }
 
-fn act(cx: &Cx, symbol: &str, text: &str, a: ShellAction, close: bool) -> Act {
-    let c = column(5);
-    c.set_valign(gtk::Align::Center);
-    let face = row(0);
-    face.set_halign(gtk::Align::Center);
-    face.append(&style::glyph(symbol, 20));
-    let t = gtk::Label::new(Some(text));
-    c.append(&face);
-    c.append(&t);
-    let b = style::button(&c, text, &["pc-act"]);
+impl Act {
+    pub fn new(symbol: &str, text: &str, click: impl Fn() + 'static) -> Act {
+        let c = column(5);
+        c.set_valign(gtk::Align::Center);
+        let face = row(0);
+        face.add_css_class("pc-face");
+        face.set_halign(gtk::Align::Center);
+        face.append(&style::glyph(symbol, 20));
+        let t = gtk::Label::new(Some(text));
+        c.append(&face);
+        c.append(&t);
+        let b = style::button(&c, text, &["pc-act"]);
+        b.connect_clicked(move |_| click());
+        Act { button: b, symbol: face, text: t, shown: Cell::new("") }
+    }
+
+    pub fn set_symbol(&self, symbol: &'static str) {
+        if self.shown.replace(symbol) != symbol {
+            style::clear(&self.symbol);
+            self.symbol.append(&style::glyph(symbol, 20));
+        }
+    }
+}
+
+pub(super) fn act(cx: &Cx, symbol: &str, text: &str, a: ShellAction, close: bool) -> Act {
     let cx = cx.clone();
-    b.connect_clicked(move |_| {
+    Act::new(symbol, text, move || {
         if close {
             cx.close_panels();
         }
         cx.send(a.clone());
-    });
-    Act { button: b, symbol: face, text: t }
+    })
 }
 
 struct Slider {
@@ -139,6 +156,7 @@ pub struct Quick {
     tiles: Vec<Tile>,
     screen: Act,
     ringer: Act,
+    more: More,
     ringer_now: Cell<Option<RingerMode>>,
     volume: Slider,
     brightness: Slider,
@@ -202,6 +220,8 @@ impl Quick {
         scroll.set_vexpand(true);
         scroll.set_child(Some(&body));
         root.append(&scroll);
+        let more = More::new(cx);
+        body.append(&more.pill);
 
         let grid = gtk::Grid::new();
         grid.set_row_spacing(8);
@@ -239,11 +259,14 @@ impl Quick {
             acts.append(&a.button);
         }
         body.append(&acts);
+        for r in &more.acts {
+            body.append(r);
+        }
 
         let c1 = cx.clone();
-        let volume = Slider::new("volume_up", "Media volume", move |v| c1.send(ShellAction::SetVolume(v)));
+        let volume = Slider::new("volume_up", "Media volume", move |v| c1.slid(Kind::Volume, v));
         let c2 = cx.clone();
-        let brightness = Slider::new("brightness_6", "Phone brightness", move |v| c2.send(ShellAction::SetBrightness(v)));
+        let brightness = Slider::new("brightness_6", "Phone brightness", move |v| c2.slid(Kind::Brightness, v));
         volume.root.set_margin_top(6);
         for s in [&volume.root, &brightness.root] {
             s.set_margin_start(6);
@@ -285,7 +308,7 @@ impl Quick {
             });
         }
 
-        let setting = |title: &str, about: &str| {
+        let setting = |title: &str, about: &gtk::Label| {
             let r = row(12);
             r.set_margin_start(6);
             r.set_margin_end(4);
@@ -293,11 +316,15 @@ impl Quick {
             let words = column(1);
             words.set_hexpand(true);
             words.append(&line(title, &["pc-strong"]));
-            words.append(&line(about, &["pc-muted", "pc-small"]));
+            words.append(about);
             r.append(&words);
             r
         };
-        let game = setting("Game mode", &format!("Mouse and keys play the game. {}", crate::embed::game::SHORTCUT));
+        let about = line("", &["pc-muted", "pc-small"]);
+        crate::shortcuts::follow(&about, crate::shortcuts::ShortcutAction::MirrorGameMode, |l, _| {
+            l.set_text(&format!("Mouse and keys play the game. {}", crate::embed::game::shortcut_text()));
+        });
+        let game = setting("Game mode", &about);
         let start = icon_button("sports_esports", "Start game mode", 18);
         start.set_valign(gtk::Align::Center);
         game.append(&start);
@@ -307,7 +334,7 @@ impl Quick {
             c.close_panels();
             c.send(ShellAction::GameMode);
         });
-        let real = setting("True mouse", "Dragging selects text. From the next start");
+        let real = setting("True mouse", &line("Dragging selects text. From the next start", &["pc-muted", "pc-small"]));
         let mouse = gtk::Switch::new();
         mouse.set_valign(gtk::Align::Center);
         style::name_for_a11y(&mouse, "True mouse in PC Mode, from the next start");
@@ -349,6 +376,7 @@ impl Quick {
             tiles,
             screen,
             ringer,
+            more,
             ringer_now: Cell::new(Some(RingerMode::Normal)),
             volume,
             brightness,
@@ -385,6 +413,7 @@ impl Quick {
         self.status.set_text(&parts.join("  ·  "));
         self.status.set_visible(!parts.is_empty());
 
+        self.more.update(&m.extras);
         let q = &m.quick;
         for t in &self.tiles {
             let v = q.system.get(t.toggle);
@@ -393,8 +422,8 @@ impl Quick {
             set_class(&t.button, "pc-on", v == Some(true));
             set_class(&t.button, "pc-busy", busy);
             let say = match (busy, v) {
-                (true, Some(true)) => "Turning off",
-                (true, _) => "Turning on",
+                (true, Some(true)) => "Turning on",
+                (true, _) => "Turning off",
                 (_, Some(true)) => "On",
                 (_, Some(false)) => "Off",
                 _ => "Unavailable",
@@ -417,8 +446,7 @@ impl Quick {
                 Some(RingerMode::Normal) => ("volume_up", "Ring"),
                 None => ("volume_up", "Ringer"),
             };
-            style::clear(&self.ringer.symbol);
-            self.ringer.symbol.append(&style::glyph(s, 20));
+            self.ringer.set_symbol(s);
             self.ringer.text.set_text(t);
         }
         self.volume.show(q.volume);

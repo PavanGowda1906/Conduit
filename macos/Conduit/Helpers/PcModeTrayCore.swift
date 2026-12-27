@@ -62,22 +62,4 @@ public enum PcModeTrayText {
         if p >= 95 { return "battery_full" }
         return "battery_\(p * 7 / 100)_bar"
     }
-
-    /// How full the volume bar is, 0...1.
-    public static func volumeFraction(_ volume: MediaVolume) -> Double {
-        let span = volume.max - volume.min
-        guard span > 0 else { return 0 }
-        return Double(max(volume.min, min(volume.level, volume.max)) - volume.min) / Double(span)
-    }
-
-    /// `7/15`.
-    public static func volumeLabel(_ volume: MediaVolume) -> String {
-        "\(volume.level)/\(volume.max)"
-    }
-
-    /// The level one volume key press is expected to reach (shown until the phone reports back).
-    public static func stepped(_ volume: MediaVolume, up: Bool) -> MediaVolume {
-        let level = max(volume.min, min(volume.max, volume.level + (up ? 1 : -1)))
-        return MediaVolume(level: level, min: volume.min, max: volume.max)
-    }
 }

@@ -11,21 +11,27 @@
 //! names, texts or keys.
 
 use super::model::*;
+use super::osd::Kind;
+use super::quick_more::{scanner, shown_playing, ExtraAction, Extras, Mount, Track, PLAY_PATIENCE};
 use super::shell::{Panel, Shell};
+use super::time_habits;
+use crate::client::error_text;
 use crate::embed::{self, Cause, Ended, Input, InputOptions, Session, State};
+use crate::features::choices::{self, Choice};
+use crate::features::mount::MountStatus;
 use crate::features::notifications::{self as notes, NotificationStore};
 use crate::scrcpy_ui::pcmode::{self, PcMode};
 use crate::state::{Changes, ListenerId};
 use crate::ui::Ctx;
 use conduit_adb::Serial;
-use conduit_ffi::NotificationItem;
+use conduit_ffi::{MediaAction, NotificationItem};
 use conduit_mirror::ControlMessage;
 use conduit_platform::remote_input::{self, LockMethod};
 use conduit_scrcpy::output::VirtualDisplayInfo;
 use conduit_scrcpy::pcmode::{DesktopWindowStyle, PcModePhase, Resolution};
 use conduit_scrcpy::pcmode_rate::{LinkSample, RateControl};
 use conduit_scrcpy::pcmode_session::{DesktopDisplay, DisplayEvent, DisplayEvents, DisplayStart, LocalFuture};
-use conduit_scrcpy::tasks::PhoneTask;
+use conduit_scrcpy::tasks::{MediaVolume, PhoneTask};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -40,8 +46,9 @@ const READ_WHY: Duration = Duration::from_secs(20);
 /// A phone switch ends the session itself; this is for the case that it does not. Within the four
 /// seconds the engine keeps the display for its owner.
 const SWITCH_GRACE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 3_000 });
-/// A toggle that got no answer is not shown as busy for longer. Radios take their time.
-const BUSY: Duration = Duration::from_secs(15);
+/// The phone's switches are read again this long after a change, and once more as long after that: radios take a
+/// moment.
+const READ_BACK: [Duration; 2] = [Duration::from_millis(700), Duration::from_millis(2_000)];
 /// A display that sends nothing at all is shown empty after this long.
 const NO_PICTURE: Duration = Duration::from_secs(5);
 /// Android lists an attached keyboard a moment after it was attached.
@@ -281,7 +288,8 @@ fn read_quick(old: &QuickState, new: pcmode::QuickState) -> QuickState {
 fn link(serial: Option<&Serial>, live: bool, latency: Option<u64>) -> Link {
     let Some(s) = serial.filter(|_| live) else { return Link::default() };
     let (kind, name) = if s.is_bridge() { (LinkKind::Wifi, "Wi-Fi, encrypted") } else { (LinkKind::Usb, "USB") };
-    Link { kind, detail: latency.map_or_else(|| name.to_owned(), |ms| format!("{name}, {ms} ms")) }
+    let detail = latency.map_or_else(|| name.to_owned(), |ms| format!("{name}, {ms} ms"));
+    Link { kind, detail, latency_ms: latency }
 }
 
 /// The next rate sample from the running totals of a connection.
@@ -362,8 +370,17 @@ pub struct Controller {
     /// The icons of a desktop the user never changed; made once per app list.
     first_icons: RefCell<(u64, Vec<DesktopIcon>)>,
     quick: RefCell<QuickState>,
-    /// Reads of the phone's switches; only the latest one counts.
-    quick_read: Cell<u64>,
+    /// Switches as asked for, until the phone says the same.
+    asked: RefCell<Asked>,
+    /// Reads of the phone's switches: the last one asked for, and the last one answered. An answer to an earlier
+    /// question no longer counts.
+    quick_reads: Cell<(u64, u64)>,
+    /// The switches are read every few seconds, for the open panel.
+    polling: Cell<bool>,
+    /// The levels the keys asked for are being read.
+    levels_read: Cell<[bool; 2]>,
+    /// How the user's answers to notifications went.
+    notes: RefCell<Rc<NoteState>>,
     rate: RefCell<Option<Rate>>,
     apps: RefCell<(u64, Rc<[AppEntry]>)>,
     icons: RefCell<(u64, Rc<HashMap<String, gdk::Texture>>)>,
@@ -376,6 +393,11 @@ pub struct Controller {
     app_watch: Cell<u64>,
     note_watch: Cell<u64>,
     state_watch: Cell<Option<ListenerId>>,
+    mount_watch: Cell<u64>,
+    /// Mount or eject was asked for here: a failure is said here too.
+    mount_asked: Cell<bool>,
+    /// Play or Pause was clicked, and when.
+    play_wish: Cell<Option<(bool, Instant)>>,
     close_timer: RefCell<Option<glib::SourceId>>,
     /// The message about another keyboard layout on the phone.
     layout_message: Cell<Option<u64>>,
@@ -400,7 +422,11 @@ impl Controller {
             wishes: RefCell::default(),
             first_icons: RefCell::new((u64::MAX, Vec::new())),
             quick: RefCell::default(),
-            quick_read: Cell::new(0),
+            asked: RefCell::default(),
+            quick_reads: Cell::new((0, 0)),
+            polling: Cell::new(false),
+            levels_read: Cell::default(),
+            notes: RefCell::default(),
             rate: RefCell::new(None),
             apps: RefCell::new((u64::MAX, Rc::from([]))),
             icons: RefCell::default(),
@@ -411,6 +437,9 @@ impl Controller {
             app_watch: Cell::new(0),
             note_watch: Cell::new(0),
             state_watch: Cell::new(None),
+            mount_watch: Cell::new(0),
+            mount_asked: Cell::new(false),
+            play_wish: Cell::new(None),
             close_timer: RefCell::new(None),
             layout_message: Cell::new(None),
         });
@@ -446,7 +475,7 @@ impl Controller {
         }
         let (weak, linked) = (self.me.clone(), Cell::new(true));
         let state = self.ctx.state.listen(move |d, ch| {
-            if ch.contains(Changes::TELEMETRY | Changes::LATENCY | Changes::PHONE_INFO | Changes::SESSION) {
+            if ch.contains(Changes::TELEMETRY | Changes::LATENCY | Changes::PHONE_INFO | Changes::SESSION | Changes::SETTINGS) {
                 changed();
             }
             let up = d.is_active();
@@ -465,6 +494,12 @@ impl Controller {
             if let Some(c) = weak.upgrade() {
                 c.notifications_stale.set(true);
                 c.refresh_soon();
+            }
+        }));
+        let weak = self.me.clone();
+        self.mount_watch.set(crate::features::start(&self.ctx).mount.changed.add(move || {
+            if let Some(c) = weak.upgrade() {
+                c.mount_changed();
             }
         }));
         // Phone alerts show up here while the desktop is up.
@@ -555,6 +590,11 @@ impl Controller {
         self.screen.borrow().as_ref().map(|s| Rc::clone(&s.session))
     }
 
+    /// The numbers of the running picture.
+    pub fn reading(&self) -> Option<embed::meter::Reading> {
+        embed::meter::Reading::of(&*self.session()?)
+    }
+
     /// The route the display is on now.
     pub fn serial(&self) -> Option<Serial> {
         self.session().and_then(|s| s.serial())
@@ -608,6 +648,7 @@ impl Controller {
             self.ctx.state.unlisten(id);
         }
         self.store.changed.remove(self.note_watch.get());
+        crate::features::start(&self.ctx).mount.changed.remove(self.mount_watch.get());
         if let Some(s) = crate::scrcpy_ui::existing() {
             s.changed.remove(self.app_watch.get());
         }
@@ -653,7 +694,7 @@ impl Controller {
     fn model(&self, pc: &PcMode) -> ShellModel {
         let (apps_state, generation) = pc.apps_state();
         if self.apps.borrow().0 != generation {
-            let list = pc.apps().iter().map(|a| AppEntry::new(&a.package, &a.label, a.is_system)).collect();
+            let list = pc.apps().iter().map(|a| AppEntry::new(&a.package, &a.label, a.is_system).game(a.is_game)).collect();
             *self.apps.borrow_mut() = (generation, list);
         }
         let icons = pc.icons_generation();
@@ -661,9 +702,11 @@ impl Controller {
             *self.icons.borrow_mut() = (icons, Rc::new(pc.icons()));
         }
         if self.notifications_stale.replace(false) {
-            let (alerting, quiet) = self.store.sections();
-            *self.notifications.borrow_mut() = alerting.iter().chain(&quiet).map(notification).collect();
+            *self.notifications.borrow_mut() = self.store.sections().0.iter().map(notification).collect();
         }
+        self.look_at_notes();
+        let viewing = self.shell().is_some_and(|s| s.open_panel() == Some(Panel::Notifications));
+        let unread = pc.unread().borrow_mut().count(&self.notifications.borrow(), viewing);
         let state = self.session().map(|s| s.state()).unwrap_or_default();
         let phase = pc.phase();
         let live = matches!(phase, PcModePhase::Running(_)) && state == State::Live;
@@ -698,10 +741,17 @@ impl Controller {
             layout: pc.layout(),
             link: link(self.serial().as_ref(), live, latency),
             battery,
-            clock: Clock::default(),
+            clock: time_habits::clock(),
+            week_start: time_habits::week_start(),
             notifications: Rc::clone(&self.notifications.borrow()),
-            notifications_blocked: self.store.needs_access(),
-            quick: QuickState { screen_off: pc.is_screen_off(), ..self.quick.borrow().clone() },
+            notes: Rc::clone(&self.notes.borrow()),
+            unread,
+            quick: {
+                let q = self.quick.borrow();
+                let (system, busy) = self.asked.borrow_mut().show(q.system, Instant::now());
+                QuickState { system, busy, screen_off: pc.is_screen_off(), ..q.clone() }
+            },
+            extras: self.extras(desk.auto_tile),
             wallpaper: pc.wallpaper(),
             desktop,
             game: None,
@@ -712,6 +762,109 @@ impl Controller {
             capture_keys: desk.capture_keys,
             true_mouse: embed::host::true_mouse(&self.ctx.settings.borrow().extra, true),
             leave_hint: !desk.hint_seen,
+        }
+    }
+
+    /// Why the notifications may be old, and which reasons on the cards still have one.
+    fn look_at_notes(&self) {
+        let note = if self.store.needs_access() {
+            let text = "Conduit cannot read notifications yet. Allow notification access for Conduit in the phone's settings.";
+            Some(text.to_owned())
+        } else {
+            self.store.not_live()
+        };
+        let (list, shell) = (self.notifications.borrow(), self.shell());
+        let kept = |key: &str| list.iter().any(|n| n.key == key) || shell.as_ref().is_some_and(|s| s.shows_note(key));
+        let old = Rc::clone(&self.notes.borrow());
+        if note != old.note || old.problems.keys().any(|k| !kept(k)) {
+            self.change_notes(|s| {
+                s.note = note;
+                s.problems.retain(|k, _| kept(k));
+            });
+        }
+    }
+
+    fn change_notes(&self, f: impl FnOnce(&mut NoteState)) {
+        f(Rc::make_mut(&mut self.notes.borrow_mut()));
+    }
+
+    /// Sends the user's answer to a notification, one at a time. Until its outcome the card waits; what did not
+    /// work is said on it, or in a message when it is not on screen.
+    fn answer(&self, key: String, send: impl FnOnce(&Rc<NotificationStore>, &str, Box<dyn FnOnce(Option<String>)>), worked: impl FnOnce(&Controller, &str) + 'static) {
+        if self.notes.borrow().busy.contains(&key) {
+            return;
+        }
+        self.change_notes(|s| {
+            s.busy.push(key.clone());
+            s.problems.remove(&key);
+        });
+        self.refresh_soon();
+        let (me, k) = (self.me.clone(), key.clone());
+        let done = move |why: Option<String>| {
+            let Some(c) = me.upgrade() else { return };
+            c.change_notes(|s| s.busy.retain(|b| *b != k));
+            match why {
+                None => worked(&c, &k),
+                Some(why) => {
+                    if c.shell().is_none_or(|s| !s.shows_note(&k)) {
+                        c.say(&why, MessageKind::Problem, None);
+                    }
+                    c.change_notes(|s| {
+                        s.problems.insert(k, why);
+                    });
+                }
+            }
+            c.refresh_soon();
+        };
+        send(&self.store, &key, Box::new(done));
+    }
+
+    fn clear_notifications(&self) {
+        if self.notes.borrow().clearing {
+            return;
+        }
+        self.change_notes(|s| (s.clearing, s.clear_problem) = (true, None));
+        self.refresh_soon();
+        let me = self.me.clone();
+        self.store.clear_all_then(move |why| {
+            let Some(c) = me.upgrade() else { return };
+            c.change_notes(|s| s.clearing = false);
+            let open = c.shell().is_some_and(|s| s.open_panel() == Some(Panel::Notifications));
+            match why {
+                Some(why) if open => c.change_notes(|s| s.clear_problem = Some(why)),
+                Some(why) => {
+                    c.say(&why, MessageKind::Problem, None);
+                }
+                None => {}
+            }
+            c.refresh_soon();
+        });
+    }
+
+    fn extras(&self, auto_tile: bool) -> Extras {
+        let (track, connected) = self.ctx.state.with(|d| {
+            let media = d.telemetry.as_ref().filter(|_| !d.telemetry_stale).map(|t| &t.media).filter(|m| m.available);
+            // The phone does what was asked for: from now on it is right.
+            if media.is_some_and(|m| self.play_wish.get().is_some_and(|(on, _)| on == m.is_playing)) {
+                self.play_wish.set(None);
+            }
+            let track = media.map(|m| Track {
+                title: m.title.clone(),
+                artist: m.artist.clone(),
+                playing: shown_playing(self.play_wish.get(), m.is_playing, Instant::now()),
+                can_previous: m.can_prev,
+                can_next: m.can_next,
+            });
+            (track, d.is_active())
+        });
+        let s = self.ctx.settings.borrow();
+        Extras {
+            track,
+            clipboard_sync: Choice::ClipboardSync.is_on(&s),
+            mount: Mount::of(&crate::features::start(&self.ctx).mount.status(), connected),
+            auto_tile,
+            scanner: scanner(&self.apps.borrow().1),
+            alerts: Choice::FloatingAlerts.is_on(&s),
         }
     }
 
@@ -741,7 +894,7 @@ impl Controller {
         glib::timeout_add_local_once(READ_LAYOUT, move || {
             let Some(c) = me.upgrade() else { return };
             let Some(pc) = c.pc.upgrade().filter(|p| matches!(p.phase(), PcModePhase::Running(_))) else { return };
-            c.quick_changed();
+            c.read_quick();
             let me = c.me.clone();
             pc.keyboard_layout(move |phone| {
                 let Some(c) = me.upgrade() else { return };
@@ -821,7 +974,6 @@ impl Controller {
 
     /// A short line above the taskbar.
     pub fn message(&self, text: &str) {
-        self.quick.borrow_mut().busy.clear();
         self.say(text, MessageKind::Info, None);
     }
 
@@ -831,7 +983,6 @@ impl Controller {
         if let Some(s) = self.shell() {
             s.forget_starting();
         }
-        self.quick.borrow_mut().busy.clear();
         self.say(text, MessageKind::Problem, None);
     }
 
@@ -856,7 +1007,6 @@ impl Controller {
 
     /// Asks before `accept` runs.
     pub fn ask(&self, title: &str, body: &str, button: &str, accept: impl FnOnce() + 'static) {
-        self.quick.borrow_mut().busy.clear();
         let q = Question { title: title.into(), body: body.into(), accept: button.into() };
         *self.question.borrow_mut() = Some((q, Box::new(accept)));
         self.refresh_soon();
@@ -865,6 +1015,24 @@ impl Controller {
     pub fn show_panel(&self, p: Panel) {
         if let Some(s) = self.shell() {
             s.show_panel(p);
+        }
+    }
+
+    /// For the panel's shortcut: opens it, or closes it when it is what the user looks at.
+    pub fn toggle_panel(&self, p: Panel) {
+        let Some(s) = self.shell() else { return };
+        if s.window().is_active() {
+            s.toggle_panel(p);
+        } else {
+            self.present();
+            s.show_panel(p);
+        }
+    }
+
+    /// A shortcut the desktop delivered.
+    pub fn run(&self, c: super::keys::Combo) {
+        if let Some(s) = self.shell() {
+            s.run(c);
         }
     }
 
@@ -883,30 +1051,259 @@ impl Controller {
 
     // MARK: Quick Settings
 
-    /// Something changed on the phone: read its switches and levels again.
-    pub fn quick_changed(&self) {
+    /// Reads the phone's switches and levels.
+    fn read_quick(&self) {
         let Some(pc) = self.pc.upgrade() else { return };
-        let read = self.quick_read.get() + 1;
-        self.quick_read.set(read);
+        let read = self.next_read();
         let me = self.me.clone();
         pc.quick_state(move |q| {
-            let Some(c) = me.upgrade().filter(|c| c.quick_read.get() == read) else { return };
-            let next = read_quick(&c.quick.borrow(), q);
-            *c.quick.borrow_mut() = next;
+            let Some(c) = me.upgrade() else { return };
+            let next = read_quick(&c.quick.borrow(), q.clone());
+            if let Some(b) = q.brightness {
+                c.quick.borrow_mut().adaptive_brightness = b.auto;
+            }
+            if let Some(s) = q.system.filter(|_| c.counts(read)) {
+                c.switches_are(s);
+            }
+            for (k, l) in [(Kind::Volume, q.volume.and(next.volume)), (Kind::Brightness, q.brightness.and(next.brightness))] {
+                if let Some(l) = l {
+                    c.level_is(k, l, false);
+                }
+            }
             c.refresh_soon();
         });
     }
 
-    fn busy(&self, t: SystemToggle) {
-        self.quick.borrow_mut().busy.push(t);
+    fn next_read(&self) -> u64 {
+        let (asked, answered) = self.quick_reads.get();
+        self.quick_reads.set((asked + 1, answered));
+        asked + 1
+    }
+
+    /// Whether the answer to `read` is newer than what is known.
+    fn counts(&self, read: u64) -> bool {
+        let (asked, answered) = self.quick_reads.get();
+        if read > answered {
+            self.quick_reads.set((asked, read));
+        }
+        read > answered
+    }
+
+    fn switches_are(&self, s: SystemState) {
+        self.asked.borrow_mut().answered(&s);
+        self.quick.borrow_mut().system = s;
         self.refresh_soon();
+    }
+
+    /// Reads the switches alone. `done`: whether the phone answered.
+    fn read_switches(&self, done: impl FnOnce(bool) + 'static) {
+        let Some(pc) = self.pc.upgrade() else { return done(false) };
+        let read = self.next_read();
         let me = self.me.clone();
-        glib::timeout_add_local_once(BUSY, move || {
+        pc.system_state(move |s| {
+            if let (Some(c), Some(s)) = (me.upgrade(), s) {
+                if c.counts(read) {
+                    c.switches_are(s);
+                }
+            }
+            done(s.is_some());
+        });
+    }
+
+    fn quick_open(&self) -> bool {
+        self.shell().is_some_and(|s| s.open_panel() == Some(Panel::Quick))
+    }
+
+    /// Quick Settings opened: everything is read now, and the switches again and again while it is open.
+    fn quick_opened(&self) {
+        self.read_quick();
+        if self.polling.replace(true) {
+            return;
+        }
+        let me = self.me.clone();
+        glib::spawn_future_local(async move {
+            let mut failures = 0;
+            loop {
+                glib::timeout_future(poll_after(failures)).await;
+                let Some(c) = me.upgrade() else { return };
+                if !c.quick_open() {
+                    c.polling.set(false);
+                    return;
+                }
+                let (tell, told) = tokio::sync::oneshot::channel();
+                c.read_switches(move |ok| {
+                    let _ = tell.send(ok);
+                });
+                drop(c);
+                failures = if told.await.unwrap_or(false) { 0 } else { failures + 1 };
+            }
+        });
+    }
+
+    /// A switch was changed: the open panel asks the phone how they stand, twice.
+    pub fn quick_changed(&self) {
+        let me = self.me.clone();
+        glib::spawn_future_local(async move {
+            for wait in READ_BACK {
+                glib::timeout_future(wait).await;
+                let Some(c) = me.upgrade().filter(|c| c.quick_open()) else { return };
+                c.read_switches(|_| {});
+            }
+        });
+    }
+
+    /// `t` is being set: shown as asked for until the phone says the same.
+    pub fn asked(&self, t: SystemToggle, on: bool) {
+        self.asked.borrow_mut().toggle(t, on, Instant::now());
+        self.show_asked();
+    }
+
+    fn show_asked(&self) {
+        self.refresh_soon();
+        // Nothing else may come that shows the phone's own state again.
+        let me = self.me.clone();
+        glib::timeout_add_local_once(Asked::KEEP, move || {
             if let Some(c) = me.upgrade() {
-                c.quick.borrow_mut().busy.retain(|b| *b != t);
                 c.refresh_soon();
             }
         });
+    }
+
+    /// The change of a switch (`None`: the ringer) did not happen.
+    pub fn asked_failed(&self, what: Option<SystemToggle>) {
+        match what {
+            Some(t) => self.asked.borrow_mut().forget(t),
+            None => self.asked.borrow_mut().forget_ringer(),
+        }
+        self.refresh_soon();
+    }
+
+    /// The switches as the panel shows them.
+    fn shown_switches(&self) -> SystemState {
+        self.asked.borrow_mut().show(self.quick.borrow().system, Instant::now()).0
+    }
+
+    /// The phone told a level (`settled`: after it was asked to change it).
+    fn level_is(&self, k: Kind, l: Level, settled: bool) {
+        self.set_level(k, l);
+        // Not under a borrow: a key pressed meanwhile sets the next level from here.
+        let shown = self.shell().map_or(l, |s| s.level_answered(k, l, settled));
+        self.set_level(k, shown);
+        self.refresh_soon();
+    }
+
+    fn set_level(&self, k: Kind, l: Level) {
+        let mut q = self.quick.borrow_mut();
+        match k {
+            Kind::Volume => q.volume = Some(l),
+            Kind::Brightness => q.brightness = Some(l),
+        }
+    }
+
+    /// A key needs the phone's level first.
+    fn read_level(&self, pc: &PcMode, k: Kind) {
+        let mut reading = self.levels_read.get();
+        if std::mem::replace(&mut reading[k as usize], true) {
+            return;
+        }
+        self.levels_read.set(reading);
+        let me = self.me.clone();
+        pc.read_level(k == Kind::Volume, move |q| {
+            let Some(c) = me.upgrade() else { return };
+            let mut reading = c.levels_read.get();
+            reading[k as usize] = false;
+            c.levels_read.set(reading);
+            let known = q.volume.is_some() || q.brightness.is_some();
+            let next = read_quick(&c.quick.borrow(), q);
+            c.quick.borrow_mut().adaptive_brightness = next.adaptive_brightness;
+            match if k == Kind::Volume { next.volume } else { next.brightness }.filter(|_| known) {
+                Some(l) => c.level_is(k, l, false),
+                None => {
+                    if let Some(s) = c.shell() {
+                        s.level_failed(k);
+                    }
+                    let what = if k == Kind::Volume { "volume" } else { "brightness" };
+                    c.say(&format!("Couldn't read the phone's {what}"), MessageKind::Problem, None);
+                }
+            }
+        });
+    }
+
+    /// The phone did not take a level: nothing is known about it until it is read again.
+    pub fn level_failed(&self, volume: bool) {
+        if let Some(s) = self.shell() {
+            s.level_failed(if volume { Kind::Volume } else { Kind::Brightness });
+        }
+        self.read_quick();
+    }
+
+    /// What the phone made of the last volume asked for: it may keep it lower (a volume limit).
+    pub fn volume_is(&self, v: MediaVolume) {
+        let now = read_quick(&self.quick.borrow(), pcmode::QuickState { volume: Some(v), ..Default::default() }).volume;
+        if let Some(l) = now {
+            self.level_is(Kind::Volume, l, true);
+        }
+    }
+
+    /// The phone took this brightness.
+    pub fn brightness_is(&self, value: u32) {
+        let known = self.quick.borrow().brightness;
+        if let Some(l) = known {
+            self.level_is(Kind::Brightness, Level { value, ..l }, true);
+        }
+    }
+
+    fn extra(&self, pc: &PcMode, a: ExtraAction) {
+        match a {
+            ExtraAction::PlayPause => {
+                let phone = self.ctx.state.with(|d| d.telemetry.as_ref().is_some_and(|t| t.media.is_playing));
+                let on = !shown_playing(self.play_wish.get(), phone, Instant::now());
+                self.play_wish.set(Some((on, Instant::now())));
+                self.refresh_soon();
+                let me = self.me.clone();
+                glib::timeout_add_local_once(PLAY_PATIENCE, move || {
+                    if let Some(c) = me.upgrade() {
+                        c.refresh_soon();
+                    }
+                });
+                self.media(if on { MediaAction::Play } else { MediaAction::Pause });
+            }
+            ExtraAction::Previous => self.media(MediaAction::Prev),
+            ExtraAction::Next => self.media(MediaAction::Next),
+            ExtraAction::Mount => {
+                let mount = Rc::clone(&crate::features::start(&self.ctx).mount);
+                self.mount_asked.set(true);
+                match mount.status() {
+                    MountStatus::Mounted(_) => mount.unmount_by_user(),
+                    MountStatus::Unmounted => mount.mount(),
+                    MountStatus::Mounting | MountStatus::Unmounting => {}
+                }
+            }
+            ExtraAction::AutoTile => pc.set_auto_tile(!pc.desktop_prefs().auto_tile),
+            ExtraAction::Toggle(c) => choices::toggle(&self.ctx, c),
+        }
+    }
+
+    fn media(&self, action: MediaAction) {
+        let me = self.me.clone();
+        self.ctx.hub.call(
+            move |c| async move { c.media_control(action).await },
+            move |r| {
+                let (Some(c), Err(e)) = (me.upgrade(), r) else { return };
+                c.play_wish.set(None);
+                c.say(&format!("Media control didn't reach the phone: {}", error_text(&e)), MessageKind::Problem, None);
+            },
+        );
+    }
+
+    fn mount_changed(&self) {
+        let mount = &crate::features::start(&self.ctx).mount;
+        if !matches!(mount.status(), MountStatus::Mounting | MountStatus::Unmounting) && self.mount_asked.replace(false) {
+            if let Some(why) = mount.error() {
+                self.say(&why, MessageKind::Problem, None);
+            }
+        }
+        self.refresh_soon();
     }
 
     // MARK: Actions
@@ -966,13 +1363,22 @@ impl Controller {
                 pc.load_apps();
                 self.refresh_soon();
             }
-            ShellAction::ReadQuick => self.quick_changed(),
+            ShellAction::ReadQuick => self.quick_opened(),
+            ShellAction::ReadLevel(k) => self.read_level(&pc, k),
             ShellAction::Toggle(t) => {
-                self.busy(t);
-                pc.toggle_system(t);
+                if let Some(on) = self.shown_switches().get(t) {
+                    pc.set_toggle(t, !on);
+                }
             }
             ShellAction::ToggleScreen => pc.toggle_screen_off(),
-            ShellAction::CycleRinger => pc.cycle_ringer(),
+            ShellAction::CycleRinger => {
+                if let Some(now) = self.shown_switches().ringer {
+                    self.asked.borrow_mut().ringer(now.next(), Instant::now());
+                    self.show_asked();
+                }
+                pc.cycle_ringer();
+            }
+            ShellAction::Extra(a) => self.extra(&pc, a),
             ShellAction::SetVolume(level) => {
                 if let Some(v) = &mut self.quick.borrow_mut().volume {
                     v.value = level;
@@ -980,7 +1386,7 @@ impl Controller {
                 pc.set_volume_level(level);
             }
             ShellAction::SetBrightness(level) => {
-                let max = {
+                let set = {
                     let mut q = self.quick.borrow_mut();
                     q.adaptive_brightness = false;
                     q.brightness.as_mut().map(|b| {
@@ -988,7 +1394,7 @@ impl Controller {
                         b.max
                     })
                 };
-                if let Some(max) = max {
+                if let Some(max) = set {
                     pc.set_brightness(level, max);
                 }
             }
@@ -1010,24 +1416,30 @@ impl Controller {
             ShellAction::SetTrueMouse(on) => embed::host::set_true_mouse(&self.ctx, true, on),
             ShellAction::Captured(_) | ShellAction::Fullscreen(_) => {}
             ShellAction::OpenNotification(key) => {
-                let package = self.notifications.borrow().iter().find(|n| n.key == key).map(|n| n.package.clone());
-                if let Some(p) = package {
-                    pc.launch_app(&p);
+                let from = self.notifications.borrow().iter().find(|n| n.key == key).map(|n| (n.package.clone(), n.app.clone()));
+                if let Some((p, app)) = from {
+                    pc.open_from_notification(p, app);
                 }
             }
-            ShellAction::DismissNotification(key) => self.store.dismiss(&key),
+            ShellAction::DismissNotification(key) => self.answer(key, |s, k, done| s.dismiss_then(k, done), |_, _| {}),
             ShellAction::NotificationButton(key, COPY_CODE) => self.copy_code(&key),
-            ShellAction::NotificationButton(key, index) => self.store.invoke(&key, index),
+            ShellAction::NotificationButton(key, index) => {
+                self.answer(key, move |s, k, done| s.invoke_then(k, index, done), |_, _| {});
+            }
             // The phone takes the first reply action of the notification.
             ShellAction::ReplyNotification(key, _, text) => {
-                let me = self.me.clone();
-                self.store.reply(&key, text, move |sent| {
-                    if let Some(c) = me.upgrade() {
-                        c.message(if sent { "Reply sent" } else { "The reply was not sent" });
+                self.answer(key, move |s, k, done| s.reply_then(k, text, done), |c, k| {
+                    if let Some(s) = c.shell() {
+                        s.reply_sent(k);
                     }
+                    c.say("Reply sent", MessageKind::Done, None);
                 });
             }
-            ShellAction::ClearNotifications => self.store.clear_all(),
+            ShellAction::ClearNotifications => self.clear_notifications(),
+            ShellAction::SeenNotifications => {
+                self.change_notes(|s| s.clear_problem = None);
+                self.refresh_soon();
+            }
             ShellAction::MessageButton(id) if self.layout_message.get() == Some(id) => {
                 self.layout_message.set(None);
                 self.keyboard_settings();
@@ -1205,7 +1617,7 @@ mod tests {
     fn the_link_is_named_only_while_it_works() {
         let usb = Serial::parse("PHONE1").expect("usb");
         let bridge = Serial::bridge(40_001).expect("bridge");
-        assert_eq!(link(Some(&usb), true, Some(4)), Link { kind: LinkKind::Usb, detail: "USB, 4 ms".into() });
+        assert_eq!(link(Some(&usb), true, Some(4)), Link { kind: LinkKind::Usb, detail: "USB, 4 ms".into(), latency_ms: Some(4) });
         assert_eq!(link(Some(&bridge), true, None).kind, LinkKind::Wifi);
         assert_eq!(link(Some(&usb), false, Some(4)), Link::default());
         assert_eq!(link(None, true, None), Link::default());

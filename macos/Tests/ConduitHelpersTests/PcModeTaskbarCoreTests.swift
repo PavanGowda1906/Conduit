@@ -69,7 +69,7 @@ import Testing
                   bounds: PixelRect(left: 0, top: 0, right: 800, bottom: 600)!, isVisible: visible, zOrder: zOrder)
     }
 
-    @Test func pinnedFirstThenRunningInZOrder() {
+    @Test func pinnedFirstThenRunningByAge() {
         let pinned = PinnedApps(["com.android.settings", "org.mozilla.firefox", "com.example.notes"])
         let windows = [
             window(12, "com.example.chat/.Main", zOrder: 0),
@@ -85,6 +85,27 @@ import Testing
         #expect(items[0].taskIds.isEmpty && !items[0].isRunning)
         #expect(items[1].taskIds == [11, 13])
         #expect(items.map(\.isFocused) == [false, false, false, true, false])
+    }
+
+    @Test func buttonsStayWhereTheyAreWhenTheFocusMoves() {
+        func order(_ top: Int) -> [String] {
+            let ids = [top] + [7, 3, 9].filter { $0 != top }
+            let windows = ids.enumerated().map { window($1, "com.example.app\($1)/.Main", zOrder: $0) }
+            return TaskbarItems.make(pinned: PinnedApps(), windows: windows).map(\.package)
+        }
+        for top in [3, 7, 9] { #expect(order(top) == ["com.example.app3", "com.example.app7", "com.example.app9"]) }
+    }
+
+    /// The Linux app's `dock_click`.
+    @Test func whatAClickDoes() {
+        func click(_ ids: [Int], focused: Bool = false, minimized: Bool = false) -> TaskbarClick {
+            TaskbarItem(package: "com.example.chat", isPinned: true, taskIds: ids, isFocused: focused, isMinimized: minimized).click
+        }
+        #expect(click([]) == .launch)
+        #expect(click([5]) == .focus(5))
+        #expect(click([5], minimized: true) == .focus(5))
+        #expect(click([5], focused: true) == .minimize(5))
+        #expect(click([5, 6], focused: true) == .choose && click([5, 6]) == .choose)
     }
 
     @Test func focusNeedsAVisibleTopWindow() {

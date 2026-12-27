@@ -10,7 +10,7 @@ package com.conduit.companion
  * announces itself through [CompanionLiveState] (R-75).
  */
 class SessionRegistry(private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
-    class Active(val session: CompanionSession, val isLan: Boolean)
+    class Active(val session: CompanionSession, val isLan: Boolean, val overCable: Boolean)
 
     private val lock = Any()
     private val admission = AdmissionGate()
@@ -19,7 +19,7 @@ class SessionRegistry(private val clockMs: () -> Long = { System.nanoTime() / 1_
     private var active: Active? = null
 
     /** A session that ended without anyone ending it, and when. */
-    private class Dropped(val isLan: Boolean, val atMs: Long)
+    private class Dropped(val isLan: Boolean, val overCable: Boolean, val atMs: Long)
 
     @Volatile
     private var dropped: Dropped? = null
@@ -34,12 +34,15 @@ class SessionRegistry(private val clockMs: () -> Long = { System.nanoTime() / 1_
     /**
      * Installs [next] unless its admission [token] was revoked meanwhile; false means refused.
      * The replaced session is returned for the caller to close (off the main thread).
+     * [overCable]: it came over the phone's Ethernet, not its Wi-Fi.
      */
-    fun install(next: CompanionSession, isLan: Boolean, token: Int, paused: Boolean, running: Boolean): Install =
+    fun install(
+        next: CompanionSession, isLan: Boolean, token: Int, paused: Boolean, running: Boolean, overCable: Boolean = false,
+    ): Install =
         synchronized(lock) {
             if (!admission.mayInstall(token, paused, running)) return Install.Refused
             val prev = active?.session
-            set(Active(next, isLan))
+            set(Active(next, isLan, overCable))
             Install.Installed(prev?.takeIf { it !== next })
         }
 
@@ -53,7 +56,7 @@ class SessionRegistry(private val clockMs: () -> Long = { System.nanoTime() / 1_
         synchronized(lock) {
             val a = active?.takeIf { it.session === s } ?: return
             // Before the change is announced, so no reader sees a gap.
-            dropped = Dropped(a.isLan, clockMs())
+            dropped = Dropped(a.isLan, a.overCable, clockMs())
             set(null)
         }
     }
@@ -93,8 +96,13 @@ class SessionRegistry(private val clockMs: () -> Long = { System.nanoTime() / 1_
     fun shownRouteIsLan(): Boolean? {
         // Installed only once authenticated; one that is being torn down still holds its place.
         active?.let { return it.isLan }
-        return dropped?.takeIf { clockMs() - it.atMs < RECONNECT_GRACE_MS }?.isLan
+        return recentlyDropped()?.isLan
     }
+
+    /** With [shownRouteIsLan]: over the phone's Ethernet. */
+    fun shownRouteIsCable(): Boolean = active?.overCable ?: recentlyDropped()?.overCable ?: false
+
+    private fun recentlyDropped(): Dropped? = dropped?.takeIf { clockMs() - it.atMs < RECONNECT_GRACE_MS }
 
     private fun set(next: Active?) {
         if (next != null) dropped = null

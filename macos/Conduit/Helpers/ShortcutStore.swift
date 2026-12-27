@@ -49,8 +49,32 @@ public final class ShortcutStore: ObservableObject {
         switch overrides[action] {
         case .combo(let combo): return combo
         case .unassigned: return nil
-        case nil: return ShortcutDefaults.combo(for: action)
+        case nil: break
         }
+        return waitingDefault(for: action) == nil ? ShortcutDefaults.combo(for: action) : nil
+    }
+
+    /// A shipped key that the user gave to other actions.
+    public struct WaitingDefault: Equatable, Sendable {
+        public let combo: KeyCombo
+        public let holders: [ShortcutAction]
+
+        public init(combo: KeyCombo, holders: [ShortcutAction]) {
+            self.combo = combo
+            self.holders = holders
+        }
+    }
+
+    /// An untouched action whose default key the user gave away has no key until that one is free.
+    /// Worked out here and never stored, so it is not mistaken for the user's choice.
+    public func waitingDefault(for action: ShortcutAction) -> WaitingDefault? {
+        guard overrides[action] == nil, let shipped = ShortcutDefaults.combo(for: action) else { return nil }
+        let chosen: [ShortcutAction: KeyCombo] = overrides.compactMapValues { value in
+            if case .combo(let combo) = value { return combo }
+            return nil
+        }
+        let holders = ShortcutConflictChecker.conflicts(for: action, combo: shipped, in: chosen)
+        return holders.isEmpty ? nil : WaitingDefault(combo: shipped, holders: holders)
     }
 
     /// Every assigned action and its combo.
@@ -100,7 +124,7 @@ public final class ShortcutStore: ObservableObject {
     }
 
     public func unassign(_ action: ShortcutAction) {
-        guard combo(for: action) != nil else { return }
+        guard combo(for: action) != nil || waitingDefault(for: action) != nil else { return }
         let cleared: KeyCombo? = nil
         write([action: cleared])
     }
@@ -179,6 +203,14 @@ public final class ShortcutStore: ObservableObject {
             } else {
                 unknownEntries[id] = entry
             }
+        }
+        // ⌘5 to ⌘7 in the old pill's order (Activity, Mirror, Settings) meant "the keys follow the
+        // pill": they go on following it. Any other list is the user's own and stays.
+        func cmd(_ digit: Int) -> ShortcutOverride { .combo(KeyCombo(KeyCode.digits[digit - 1], .command)) }
+        if loaded[.showActivity] == cmd(5), loaded[.showMirror] == cmd(6), unknownEntries["nav.settings"]?.value == cmd(7) {
+            loaded[.showActivity] = nil
+            loaded[.showMirror] = nil
+            unknownEntries["nav.settings"] = nil
         }
         overrides = loaded
     }

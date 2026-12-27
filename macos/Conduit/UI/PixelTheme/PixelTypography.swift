@@ -1,4 +1,5 @@
 import AppKit
+import ConduitHelpers
 import CoreText
 import SwiftUI
 
@@ -9,6 +10,22 @@ public enum PixelFonts {
     nonisolated(unsafe) private static var didRegister = false
     nonisolated(unsafe) private static var symbolsAvailable = false
     nonisolated(unsafe) private static var jakartaAvailable = false
+    /// The user's choice, in memory: it is asked for with every label.
+    nonisolated(unsafe) private static var chosen = InterfaceFont(
+        saved: UserDefaults.standard.string(forKey: DefaultsKey.interfaceFont.rawValue))
+
+    static var interfaceFont: InterfaceFont {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return chosen
+        }
+        set {
+            lock.lock()
+            chosen = newValue
+            lock.unlock()
+        }
+    }
 
     public static func registerIfNeeded() {
         lock.lock()
@@ -67,6 +84,7 @@ public enum PixelFonts {
 
     public static func uiFont(size: CGFloat, weight: Font.Weight = .regular) -> Font {
         registerIfNeeded()
+        if interfaceFont == .system { return .system(size: size, weight: weight) }
         if hasPlusJakartaSans {
             let psName = jakartaPostScriptName(for: weight)
             if let ns = NSFont(name: psName, size: size) {
@@ -79,6 +97,7 @@ public enum PixelFonts {
 
     public static func uiNSFont(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
         registerIfNeeded()
+        if interfaceFont == .system { return NSFont.systemFont(ofSize: size, weight: weight) }
         if hasPlusJakartaSans {
             let ps = jakartaPostScriptName(forNSWeight: weight)
             if let ns = NSFont(name: ps, size: size) {
@@ -147,6 +166,20 @@ public enum PixelFonts {
         var r = 0
         for byte in s.utf8 { r = (r << 8) | Int(byte) }
         return r
+    }
+}
+
+/// The face of labels and headings. Windows follow at once (`PixelPalette.typeface`).
+@MainActor
+final class InterfaceFontStore: ObservableObject {
+    static let shared = InterfaceFontStore()
+
+    @Published var choice = PixelFonts.interfaceFont {
+        didSet {
+            guard choice != oldValue else { return }
+            PixelFonts.interfaceFont = choice
+            UserDefaults.standard.set(choice.rawValue, forKey: DefaultsKey.interfaceFont.rawValue)
+        }
     }
 }
 

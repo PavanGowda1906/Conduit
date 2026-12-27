@@ -22,6 +22,7 @@ class AdbBridgeWireTest {
             AdbBridgeStatus.DISABLED,
             AdbBridgeStatus(enabled = true),
             AdbBridgeStatus(true, AdbBridgeWire.ARMED_PORT_MIN),
+            AdbBridgeStatus(true, AdbBridgeWire.SHARED_ADB_PORT),
             armed,
             AdbBridgeStatus(true, AdbBridgeWire.ARMED_PORT_MAX),
         )) {
@@ -31,13 +32,14 @@ class AdbBridgeWireTest {
 
     @Test
     fun `invariants hold at construction and on the wire`() {
-        for (p in intArrayOf(1, 5037, 5555, 27777, AdbBridgeWire.ARMED_PORT_MIN - 1, 65536)) {
+        assertTrue(AdbBridgeWire.isValidArmedPort(AdbBridgeWire.SHARED_ADB_PORT))
+        for (p in intArrayOf(1, 5037, 5554, 5556, 27777, AdbBridgeWire.ARMED_PORT_MIN - 1, 65536)) {
             assertFalse(AdbBridgeWire.isValidArmedPort(p))
             assertThrows(IllegalArgumentException::class.java) { AdbBridgeStatus(true, p) }
         }
         assertThrows(IllegalArgumentException::class.java) { AdbBridgeStatus(false, 50000) }
-        // 5555 on the wire, and an armed port while disabled.
-        assertThrows(ProtocolException::class.java) { AdbBridgeWire.decodeStatus(byteArrayOf(1, 0xB3.toByte(), 0x15)) }
+        // 5037 on the wire, and an armed port while disabled.
+        assertThrows(ProtocolException::class.java) { AdbBridgeWire.decodeStatus(byteArrayOf(1, 0xAD.toByte(), 0x13)) }
         assertThrows(ProtocolException::class.java) { AdbBridgeWire.decodeStatus(byteArrayOf(0, 0x50, 0xC3.toByte())) }
         assertThrows(ProtocolException::class.java) { AdbBridgeWire.decodeStatus(byteArrayOf(2, 0, 0)) }
         assertThrows(ProtocolException::class.java) { AdbBridgeWire.decodeStatus(byteArrayOf(1, 0)) }
@@ -47,7 +49,8 @@ class AdbBridgeWireTest {
     @Test
     fun `request bodies are strict`() {
         assertEquals(64946, AdbBridgeWire.decodeArm(byteArrayOf(0xB2.toByte(), 0xFD.toByte())))
-        assertThrows(ProtocolException::class.java) { AdbBridgeWire.decodeArm(byteArrayOf(0xB3.toByte(), 0x15)) }
+        assertEquals(5555, AdbBridgeWire.decodeArm(byteArrayOf(0xB3.toByte(), 0x15)))
+        assertThrows(ProtocolException::class.java) { AdbBridgeWire.decodeArm(byteArrayOf(0xAD.toByte(), 0x13)) }
         assertThrows(ProtocolException::class.java) { AdbBridgeWire.decodeArm(byteArrayOf(0, 0)) }
         assertThrows(ProtocolException::class.java) { AdbBridgeWire.decodeArm(byteArrayOf(0xB2.toByte())) }
         assertTrue(AdbBridgeWire.decodeSetEnabled(byteArrayOf(1)))

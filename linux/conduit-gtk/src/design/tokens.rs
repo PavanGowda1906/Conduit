@@ -7,20 +7,19 @@
 //! body text stays at 4.5:1 over the worst-case desktop behind the window (white behind a dark
 //! window, black behind a light one), since a blurred wallpaper can be anything.
 
-use super::glass::GlassLevel;
+use super::glass::{by_tint, GlassLevel, DEFAULT_TINT};
 use crate::theme::color::Rgb;
 use crate::theme::roles::ThemeRoles;
 
 // MARK: Typography
 
-/// Default UI font stack: Inter (bundled `InterVariable.ttf`, OFL, family "Inter Variable"; a
-/// system-installed static "Inter" also matches), then the other bundled faces, GNOME's
-/// Cantarell. The user's "Interface font" choice replaces the head of this stack at runtime
+/// Default UI font stack: Plus Jakarta Sans (bundled, OFL), the Mac app's face, then Inter and
+/// GNOME's Cantarell. The user's "Interface font" choice replaces the head of this stack at runtime
 /// (`fonts::UiFont::stack`); this constant is what a stylesheet gets before that applies.
 pub const FONT_STACK: &str =
-    "\"Inter Variable\", \"Inter\", \"Google Sans Flex\", \"Plus Jakarta Sans\", \"Cantarell\", sans-serif";
+    "\"Plus Jakarta Sans\", \"Inter Variable\", \"Inter\", \"Cantarell\", sans-serif";
 /// What follows the chosen face in every UI stack (`fonts::UiFont::stack`).
-pub const FONT_FALLBACK: &str = "\"Inter Variable\", \"Inter\", \"Cantarell\", sans-serif";
+pub const FONT_FALLBACK: &str = FONT_STACK;
 /// Numerals, codes and readouts: Google Sans Code (bundled, OFL), then common monospace faces.
 pub const MONO_STACK: &str =
     "\"Google Sans Code\", \"JetBrains Mono\", \"Cascadia Code\", \"DejaVu Sans Mono\", monospace";
@@ -42,13 +41,13 @@ pub const TYPE_ROLES: [TypeRole; 4] = [DISPLAY, TITLE, BODY, LABEL];
 /// Which family a Lens type role uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Face {
-    /// The interface face: Inter by default ([`FONT_STACK`]), or the user's choice.
+    /// The interface face: Plus Jakarta Sans by default ([`FONT_STACK`]), or the user's choice.
     Sans,
     /// Google Sans Code ([`MONO_STACK`]), tabular figures.
     Code,
 }
 
-/// A Lens type role: px size, line height, weight, tracking (px) and family. Display sizes also
+/// A type role: px size, line height, weight, tracking (px) and family. Display sizes also
 /// set the variable font's optical size axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LensType {
@@ -64,31 +63,33 @@ const fn lt(class: &'static str, size: f32, line: f32, weight: u32, tracking: f3
     LensType { class, size, line, weight, tracking, face }
 }
 
-/// The Lens type scale (Direction A mockup). `cg-display`, `cg-title`, `cg-body` and `cg-label`
-/// keep their old class names with Lens values.
+/// The type scale of the Mac app (`PixelTypography.swift`), under the class names the pages use.
 pub mod lens_type {
     use super::{lt, Face, LensType};
-    /// The page headline ("Evening, Ada", "Apps"): 46/50, -0.035em.
-    pub const HERO: LensType = lt("cg-hero-title", 46.0, 50.0, 600, -1.6, Face::Sans);
-    pub const DISPLAY: LensType = lt("cg-display", 40.0, 44.0, 600, -0.8, Face::Sans);
-    pub const HEADLINE: LensType = lt("cg-headline", 28.0, 34.0, 600, -0.6, Face::Sans);
-    pub const TITLE: LensType = lt("cg-title", 20.0, 26.0, 600, -0.2, Face::Sans);
-    /// Section headings ("Recent alerts"): 17/600.
-    pub const SECTION: LensType = lt("cg-section-title", 17.0, 22.0, 600, -0.17, Face::Sans);
-    /// Lead paragraph under the hero: 16/25.
-    pub const BODY_LARGE: LensType = lt("cg-body-large", 16.0, 25.0, 400, 0.0, Face::Sans);
-    pub const BODY: LensType = lt("cg-body", 15.0, 22.0, 400, 0.0, Face::Sans);
-    /// List row and card titles: 14.5/600.
-    pub const ROW_TITLE: LensType = lt("cg-row-title", 14.5, 20.0, 600, 0.0, Face::Sans);
-    pub const LABEL: LensType = lt("cg-label", 13.0, 18.0, 500, 0.0, Face::Sans);
-    /// Meta lines ("Bank · now"): 12.5/400.
-    pub const CAPTION: LensType = lt("cg-caption", 12.5, 17.0, 400, 0.1, Face::Sans);
+    /// Home's title, the phone's name: `displaySmall`.
+    pub const HERO: LensType = lt("cg-hero-title", 34.0, 42.0, 600, 0.0, Face::Sans);
+    pub const DISPLAY: LensType = lt("cg-display", 34.0, 42.0, 600, 0.0, Face::Sans);
+    /// Page titles: `headlineMedium`.
+    pub const HEADLINE: LensType = lt("cg-headline", 24.0, 30.0, 600, 0.0, Face::Sans);
+    /// `titleLarge`.
+    pub const TITLE: LensType = lt("cg-title", 20.0, 26.0, 600, 0.0, Face::Sans);
+    /// Section headings ("Quick Controls"): `titleMedium`.
+    pub const SECTION: LensType = lt("cg-section-title", 16.0, 20.0, 600, 0.0, Face::Sans);
+    /// `bodyMedium`.
+    pub const BODY_LARGE: LensType = lt("cg-body-large", 14.0, 19.0, 400, 0.0, Face::Sans);
+    pub const BODY: LensType = lt("cg-body", 14.0, 19.0, 400, 0.0, Face::Sans);
+    /// List row, card and button titles: `labelLarge`.
+    pub const ROW_TITLE: LensType = lt("cg-row-title", 14.0, 18.0, 600, 0.0, Face::Sans);
+    /// `labelMedium`.
+    pub const LABEL: LensType = lt("cg-label", 12.0, 16.0, 500, 0.0, Face::Sans);
+    /// The line under a title: `labelSmall`.
+    pub const CAPTION: LensType = lt("cg-caption", 11.0, 15.0, 500, 0.0, Face::Sans);
     /// StatTile numbers.
-    pub const STAT: LensType = lt("cg-stat", 30.0, 34.0, 600, -0.9, Face::Code);
-    pub const STAT_UNIT: LensType = lt("cg-stat-unit", 16.0, 20.0, 500, 0.0, Face::Code);
+    pub const STAT: LensType = lt("cg-stat", 24.0, 30.0, 600, 0.0, Face::Code);
+    pub const STAT_UNIT: LensType = lt("cg-stat-unit", 14.0, 18.0, 500, 0.0, Face::Code);
     /// Codes, paths, readouts inline with text.
-    pub const MONO: LensType = lt("cg-mono", 14.0, 20.0, 500, 0.0, Face::Code);
-    pub const MONO_SMALL: LensType = lt("cg-mono-small", 12.0, 17.0, 500, 0.0, Face::Code);
+    pub const MONO: LensType = lt("cg-mono", 13.0, 18.0, 500, 0.0, Face::Code);
+    pub const MONO_SMALL: LensType = lt("cg-mono-small", 12.0, 16.0, 500, 0.0, Face::Code);
     /// Lock-screen clock on the hero phone.
     pub const CLOCK: LensType = lt("cg-clock", 88.0, 82.0, 500, -4.4, Face::Sans);
     pub const ALL: [LensType; 15] = [
@@ -182,7 +183,7 @@ pub const ICON: u32 = 20;
 pub const NAV_CLEARANCE: i32 = 88;
 /// Bottom margin of a page's scrolled content: clears the floating dock (nav pill and route
 /// pill) so the last row can scroll above it. Use this instead of hard-coded clearances.
-pub const PAGE_BOTTOM: i32 = 108;
+pub const PAGE_BOTTOM: i32 = NAV_CLEARANCE;
 /// Gap between the pill and the window's bottom edge.
 pub const NAV_MARGIN: i32 = 18;
 /// Below this width (sp) the pill gives way to the sidebar.
@@ -315,20 +316,18 @@ struct Prefs {
     hero_alpha: f64,
 }
 
-fn prefs(r: &ThemeRoles, level: GlassLevel) -> Prefs {
+fn prefs(r: &ThemeRoles, level: GlassLevel, tint: f64) -> Prefs {
     let white = Rgb::WHITE;
     let (alpha, card_a, inner_a) = match (level, r.is_dark) {
-        (GlassLevel::Glass, true) => (0.62, 0.07, 0.06),
-        (GlassLevel::Glass, false) => (0.70, 0.55, 0.45),
-        (GlassLevel::Reduced, true) => (0.96, 0.07, 0.06),
-        (GlassLevel::Reduced, false) => (0.97, 0.55, 0.45),
+        (GlassLevel::Glass, true) => (by_tint(tint, 0.36, 0.62, 0.94), 0.07, 0.06),
+        (GlassLevel::Glass, false) => (by_tint(tint, 0.46, 0.70, 0.95), 0.55, 0.45),
         (GlassLevel::Solid, _) => (1.0, 1.0, 1.0),
     };
     if level == GlassLevel::Solid {
         return Prefs {
             alpha,
-            card: Rgba::opaque(r.surface_container),
-            card_inner: Rgba::opaque(r.surface_container_high),
+            card: Rgba::opaque(r.surface_container_high),
+            card_inner: Rgba::opaque(r.surface_container_low),
             hero_alpha: 1.0,
         };
     }
@@ -344,8 +343,14 @@ impl GlassTokens {
     /// Resolves the tokens. For the translucent levels the window alpha starts at the design
     /// value and rises in 0.01 steps until body text on the bare window, a card and the hero
     /// reaches 4.5:1 over both a white and a black desktop.
+    #[cfg(test)]
     pub fn new(r: &ThemeRoles, level: GlassLevel) -> GlassTokens {
-        let p = prefs(r, level);
+        Self::tinted(r, level, DEFAULT_TINT)
+    }
+
+    /// The tokens with the glass as tinted as the slider says (0..=1).
+    pub fn tinted(r: &ThemeRoles, level: GlassLevel, tint: f64) -> GlassTokens {
+        let p = prefs(r, level, tint);
         let hero = if level == GlassLevel::Solid {
             Rgba::opaque(r.secondary_container)
         } else {
@@ -521,10 +526,30 @@ pub struct LensTokens {
     /// Switch track off / icon tile fill.
     pub track: Rgba,
     pub tile: Rgba,
-    /// Solid (glass Off / high contrast) surfaces.
+    /// Surfaces of the Pixel look, as the Mac app uses them: cards, tiles and buttons on the page
+    /// (`solid`, and `solid_high` for what floats), circles and buttons on a card (`inner`),
+    /// anything under the pointer (`raised`), chips and tracks (`quiet`).
     pub solid: Rgb,
     pub solid_high: Rgb,
+    pub inner: Rgb,
+    pub raised: Rgb,
+    pub quiet: Rgb,
     pub error: Rgb,
+    /// How solid these surfaces are: see-through while the playing picture is behind them.
+    pub solidity: Solidity,
+}
+
+/// The opacity of each of the Pixel look's surfaces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Solidity {
+    pub card: f64,
+    pub inner: f64,
+    pub raised: f64,
+    pub quiet: f64,
+}
+
+impl Solidity {
+    pub const FULL: Solidity = Solidity { card: 1.0, inner: 1.0, raised: 1.0, quiet: 1.0 };
 }
 
 /// What text needs from the plane behind it: a luminance ceiling (dark UI) or floor (light UI).
@@ -580,6 +605,12 @@ fn hsb(h: f64, s: f64, b: f64) -> Rgb {
 
 impl LensTokens {
     pub fn new(r: &ThemeRoles, level: GlassLevel) -> LensTokens {
+        Self::tinted(r, level, DEFAULT_TINT)
+    }
+
+    /// The tokens with the glass as tinted as the slider says (0..=1). The contrast solvers still
+    /// make any surface denser when what is behind it asks for it, so text stays readable at 0.
+    pub fn tinted(r: &ThemeRoles, level: GlassLevel, tint: f64) -> LensTokens {
         let dark = r.is_dark;
         let accent = if dark { r.primary_container } else { r.primary };
         let on_accent = if dark { r.on_primary_container } else { r.on_primary };
@@ -594,7 +625,7 @@ impl LensTokens {
             (
                 n(0.60, 0.107),
                 n(0.43, 0.11),
-                if solid_level { 1.0 } else { 0.56 },
+                if solid_level { 1.0 } else { by_tint(tint, 0.24, 0.56, 0.94) },
                 [n(0.025, 0.98), n(0.035, 0.965), n(0.095, 0.84), n(0.11, 0.77), n(0.13, 0.71)],
                 Rgba::new(white, 0.065),
                 Rgba::new(white, 0.06),
@@ -605,7 +636,7 @@ impl LensTokens {
             (
                 n(0.05, 0.955),
                 n(0.03, 0.995),
-                if solid_level { 1.0 } else { 0.62 },
+                if solid_level { 1.0 } else { by_tint(tint, 0.34, 0.62, 0.95) },
                 [n(0.40, 0.09), n(0.36, 0.12), n(0.24, 0.27), n(0.20, 0.34), n(0.18, 0.39)],
                 Rgba::new(white, 0.18),
                 Rgba::new(black, 0.05),
@@ -613,15 +644,20 @@ impl LensTokens {
                 Rgba::new(white, 0.55),
             )
         };
+        let inks = if solid_level {
+            [r.on_surface, r.on_surface, r.on_surface, r.on_surface_variant, r.on_surface_variant]
+        } else {
+            inks
+        };
         let mut t = LensTokens {
             is_dark: dark,
             level,
             hue: h,
-            base,
+            base: if solid_level { r.surface } else { base },
             scrim: Rgba::new(glass_tint, scrim_a),
             glass_tint,
-            glass_clear: if dark { 0.30 } else { 0.38 },
-            glass_tinted: if dark { 0.62 } else { 0.70 },
+            glass_clear: if dark { by_tint(tint, 0.10, 0.30, 0.82) } else { by_tint(tint, 0.16, 0.38, 0.86) },
+            glass_tinted: if dark { by_tint(tint, 0.34, 0.62, 0.92) } else { by_tint(tint, 0.44, 0.70, 0.94) },
             film,
             ink_strong: inks[0],
             ink: inks[1],
@@ -645,9 +681,13 @@ impl LensTokens {
             shadow: Rgba::new(n(0.6, 0.02), if dark { 0.34 } else { 0.14 }),
             track: Rgba::new(if dark { white } else { black }, if dark { 0.14 } else { 0.12 }),
             tile: Rgba::new(if dark { white } else { black }, if dark { 0.07 } else { 0.05 }),
-            solid: if dark { r.surface_container } else { r.surface_container_low },
-            solid_high: if dark { r.surface_container_high } else { r.surface_container },
+            solid: r.surface_container_high,
+            solid_high: r.surface_container_high,
+            inner: r.surface_container_low,
+            raised: r.surface_container_highest,
+            quiet: r.surface_container,
             error: r.error,
+            solidity: Solidity::FULL,
         };
         // Accent ink on the accent fill, and the tonal ink on tonal-over-glass, stay AA.
         t.on_accent = t.on_accent.ensuring_contrast(TEXT_CONTRAST, t.accent);
@@ -658,17 +698,74 @@ impl LensTokens {
             PlaneLimit::Floor(f) => f,
         });
         let planes = [worst, t.hover.over(worst), t.selected.over(worst), t.film.over(worst)];
-        for ink in [&mut t.ink_strong, &mut t.ink, &mut t.ink_body, &mut t.ink_muted, &mut t.ink_faint] {
-            *ink = ensure_all(*ink, TEXT_CONTRAST, &planes);
+        if !solid_level {
+            for ink in [&mut t.ink_strong, &mut t.ink, &mut t.ink_body, &mut t.ink_muted, &mut t.ink_faint] {
+                *ink = ensure_all(*ink, TEXT_CONTRAST, &planes);
+            }
         }
         let soft_planes = [t.accent_soft.over(worst), t.accent_soft_hover.over(worst)];
         t.accent_soft_ink = ensure_all(t.accent_soft_ink, TEXT_CONTRAST, &soft_planes);
         if solid_level {
             for ink in [&mut t.ink_strong, &mut t.ink, &mut t.ink_body, &mut t.ink_muted, &mut t.ink_faint] {
-                *ink = ensure_all(*ink, TEXT_CONTRAST, &[t.solid, t.solid_high, t.base]);
+                *ink = ensure_all(*ink, TEXT_CONTRAST, &[t.solid, t.inner, t.quiet, t.raised, t.base]);
             }
+            // Tonal, without light: what the Mac app's Pixel look does.
+            t.accent_hover = r.primary;
+            t.on_accent = t.on_accent.ensuring_contrast(TEXT_CONTRAST, t.accent_hover);
+            t.accent_soft = Rgba::opaque(t.raised);
+            t.accent_soft_hover = Rgba::opaque(t.raised);
+            t.accent_soft_ink = r.primary.ensuring_contrast(TEXT_CONTRAST, t.raised);
+            t.accent_line = Rgba::TRANSPARENT;
+            t.hover = Rgba::new(r.on_surface, 0.08);
+            t.pressed = Rgba::new(r.on_surface, 0.12);
+            t.selected = Rgba::opaque(t.raised);
+            t.track = Rgba::opaque(t.raised);
+            t.tile = Rgba::opaque(t.inner);
+            t.shade = Rgba::TRANSPARENT;
         }
         t
+    }
+
+    /// The same colours with the playing picture behind the window (the Mac's `overAmbient`): the Pixel look's
+    /// surfaces let it through. What floats over content stays solid, and glass is see-through already.
+    pub fn over_picture(mut self) -> LensTokens {
+        if self.level != GlassLevel::Solid {
+            return self;
+        }
+        self.solidity = if self.is_dark {
+            Solidity { card: 0.58, inner: 0.46, raised: 0.70, quiet: 0.52 }
+        } else {
+            // The surfaces' own greys would vanish into the picture: white shows.
+            (self.solid, self.inner, self.quiet) = (Rgb::WHITE, Rgb::WHITE, Rgb::WHITE);
+            Solidity { card: 0.46, inner: 0.64, raised: 0.85, quiet: 0.50 }
+        };
+        let raised = Rgba::new(self.raised, self.solidity.raised);
+        (self.accent_soft, self.accent_soft_hover, self.selected, self.track) = (raised, raised, raised, raised);
+        self.tile = Rgba::new(self.inner, self.solidity.inner);
+        let lum = if self.is_dark { super::picture::DARK_CEILING } else { super::picture::LIGHT_FLOOR };
+        let page = grey_of_luminance(lum);
+        let s = self.solidity;
+        let card = Rgba::new(self.solid, s.card).over(page);
+        let planes = [
+            page,
+            card,
+            Rgba::new(self.inner, s.inner).over(card),
+            Rgba::new(self.quiet, s.quiet).over(page),
+            raised.over(page),
+            raised.over(card),
+            self.solid_high,
+        ];
+        for ink in [
+            &mut self.ink_strong,
+            &mut self.ink,
+            &mut self.ink_body,
+            &mut self.ink_muted,
+            &mut self.ink_faint,
+            &mut self.accent_soft_ink,
+        ] {
+            *ink = ensure_all(*ink, TEXT_CONTRAST, &planes);
+        }
+        self
     }
 
     /// The luminance limit for any plane text sits on: the faintest ink keeps 4.5:1 (with a
@@ -716,7 +813,8 @@ mod tests {
         v
     }
 
-    const LEVELS: [GlassLevel; 3] = [GlassLevel::Glass, GlassLevel::Reduced, GlassLevel::Solid];
+    const LEVELS: [GlassLevel; 2] = [GlassLevel::Glass, GlassLevel::Solid];
+    const TINTS: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
     #[test]
     fn rgba_css_and_compositing() {
@@ -771,7 +869,7 @@ mod tests {
         assert!(g.window.a >= 0.62 && g.window.a <= 0.80, "dark glass alpha {}", g.window.a);
         let l = GlassTokens::new(&light, GlassLevel::Glass);
         assert!(l.window.a >= 0.70 && l.window.a <= 0.80, "light glass alpha {}", l.window.a);
-        assert!(GlassTokens::new(&dark, GlassLevel::Reduced).window.a >= 0.94);
+        assert!(GlassTokens::tinted(&dark, GlassLevel::Glass, 1.0).window.a >= 0.94);
         assert_eq!(GlassTokens::new(&dark, GlassLevel::Solid).window.a, 1.0);
     }
 
@@ -779,7 +877,7 @@ mod tests {
     fn solid_is_tonal_material_without_glass_effects() {
         let r = MonetPreset::Sage.roles(true);
         let t = GlassTokens::new(&r, GlassLevel::Solid);
-        assert_eq!(t.card, Rgba::opaque(r.surface_container));
+        assert_eq!(t.card, Rgba::opaque(r.surface_container_high));
         assert_eq!(t.shadow.a, 0.0);
         assert_eq!(t.sheen.a, 0.0);
         assert_eq!(t.highlight.a, 0.0);
@@ -815,22 +913,84 @@ mod tests {
     }
 
     #[test]
-    fn lens_inks_hold_aa_on_every_preset_and_level() {
+    fn inks_hold_aa_on_every_preset_look_and_tint() {
         for r in every_palette() {
-            for level in LEVELS {
-                let t = LensTokens::new(&r, level);
+            for tint in TINTS {
+                let t = LensTokens::tinted(&r, GlassLevel::Glass, tint);
                 let worst = grey_of_luminance(match t.plane_limit() {
                     PlaneLimit::Ceiling(c) => c,
                     PlaneLimit::Floor(f) => f,
                 });
                 for ink in [t.ink_strong, t.ink, t.ink_body, t.ink_muted, t.ink_faint] {
-                    assert!(ink.contrast(worst) >= TEXT_CONTRAST - 1e-6, "{level:?} dark={} {}", r.is_dark, ink.hex());
+                    assert!(ink.contrast(worst) >= TEXT_CONTRAST - 1e-6, "{tint} dark={} {}", r.is_dark, ink.hex());
                     assert!(ink.contrast(t.hover.over(worst)) >= TEXT_CONTRAST - 1e-6);
                 }
                 assert!(t.on_accent.contrast(t.accent) >= TEXT_CONTRAST - 1e-6);
                 assert!(t.accent_soft_ink.contrast(t.accent_soft.over(worst)) >= TEXT_CONTRAST - 1e-6);
+                // Whatever is behind it, the glass itself stays within what the inks need.
+                for lum in [0.0, 0.05, 0.2, 0.5, 0.9, 1.0] {
+                    for tinted in [false, true] {
+                        let a = t.glass_alpha(lum, 0.0, tinted);
+                        let c = t.film.over(Rgba::new(t.glass_tint, a).over(grey_of_luminance(lum)));
+                        assert!(t.plane_limit().satisfied(c.luminance()), "tint {tint} lum {lum} a {a}");
+                    }
+                }
             }
+            let t = LensTokens::new(&r, GlassLevel::Solid);
+            for bg in [t.base, t.solid, t.inner, t.quiet, t.raised] {
+                for ink in [t.ink_strong, t.ink, t.ink_body, t.ink_muted, t.ink_faint] {
+                    assert!(ink.contrast(bg) >= TEXT_CONTRAST - 1e-6, "dark={} {}", r.is_dark, ink.hex());
+                }
+            }
+            assert!(t.on_accent.contrast(t.accent) >= TEXT_CONTRAST - 1e-6);
+            assert!(t.on_accent.contrast(t.accent_hover) >= TEXT_CONTRAST - 1e-6);
         }
+    }
+
+    #[test]
+    fn text_stays_readable_on_cards_that_let_the_picture_through() {
+        for r in every_palette() {
+            let t = LensTokens::new(&r, GlassLevel::Solid).over_picture();
+            assert!(t.solidity.card < 0.6 && t.solidity != Solidity::FULL);
+            assert_eq!(t.solid_high, r.surface_container_high, "what floats stays solid");
+            let lum = if r.is_dark { crate::design::picture::DARK_CEILING } else { crate::design::picture::LIGHT_FLOOR };
+            let page = grey_of_luminance(lum);
+            let card = Rgba::new(t.solid, t.solidity.card).over(page);
+            for bg in [page, card, Rgba::new(t.inner, t.solidity.inner).over(card), Rgba::new(t.raised, t.solidity.raised).over(card)] {
+                for ink in [t.ink_strong, t.ink, t.ink_body, t.ink_muted, t.ink_faint, t.accent_soft_ink] {
+                    assert!(ink.contrast(bg) >= TEXT_CONTRAST - 1e-6, "dark={} {} on {}", r.is_dark, ink.hex(), bg.hex());
+                }
+            }
+            let glass = LensTokens::new(&r, GlassLevel::Glass);
+            assert_eq!(glass.clone().over_picture(), glass);
+        }
+    }
+
+    /// `PixelComponents.swift`: cards High, circles on them Low, hover Highest, chips Container.
+    #[test]
+    fn the_pixel_look_uses_the_macs_surfaces() {
+        for r in every_palette() {
+            let t = LensTokens::new(&r, GlassLevel::Solid);
+            assert_eq!(t.base, r.surface);
+            assert_eq!((t.solid, t.inner), (r.surface_container_high, r.surface_container_low));
+            assert_eq!((t.raised, t.quiet), (r.surface_container_highest, r.surface_container));
+            assert_eq!(t.accent, if r.is_dark { r.primary_container } else { r.primary });
+            assert_eq!(t.accent_line.a, 0.0);
+        }
+    }
+
+    #[test]
+    fn more_tint_covers_more() {
+        let r = MonetPreset::PixelBlue.roles(true);
+        let steps: Vec<LensTokens> = TINTS.iter().map(|t| LensTokens::tinted(&r, GlassLevel::Glass, *t)).collect();
+        for w in steps.windows(2) {
+            assert!(w[0].scrim.a < w[1].scrim.a);
+            assert!(w[0].glass_clear < w[1].glass_clear && w[0].glass_tinted < w[1].glass_tinted);
+        }
+        // The Pixel look does not know the slider.
+        let solid = |t| LensTokens::tinted(&r, GlassLevel::Solid, t);
+        assert_eq!(solid(0.0).scrim, solid(1.0).scrim);
+        assert_eq!(solid(0.0).solid, solid(1.0).solid);
     }
 
     #[test]

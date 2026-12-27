@@ -188,6 +188,10 @@ final class HandoffController: ObservableObject {
             setStatus("Link sent. Tap the notification on your phone to open it")
             activity?.record(.link(url, incoming: false))
             return true
+        } catch ConduitError.Remote(status: 404) {
+            // No file is involved: this phone app knows no links yet.
+            setStatus("Update Conduit on the phone to send links")
+            return false
         } catch {
             setStatus(Self.message(for: error))
             return false
@@ -289,6 +293,9 @@ final class HandoffController: ObservableObject {
         onChange?()
     }
 
+    /// A line where the page shows what happened.
+    func say(_ line: String) { setStatus(line) }
+
     private func setStatus(_ line: String) {
         statusLine = line
         statusClear?.cancel()
@@ -319,7 +326,7 @@ final class HandoffController: ObservableObject {
     }
 
     /// `~/Downloads/Conduit`, created on demand.
-    private static func downloadsRoot() -> URL? {
+    nonisolated static func downloadsRoot() -> URL? {
         guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
             return nil
         }
@@ -333,7 +340,7 @@ final class HandoffController: ObservableObject {
     }
 
     /// Marks a received file as downloaded so Gatekeeper treats it like a browser download.
-    static func markDownloaded(_ url: URL) {
+    nonisolated static func markDownloaded(_ url: URL) {
         var values = URLResourceValues()
         values.quarantineProperties = [
             kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String,

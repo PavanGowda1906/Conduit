@@ -68,7 +68,7 @@ pub trait Speaker: Send {
     fn failed(&self) -> bool;
 }
 
-struct PlayerSpeaker(video::audio::Player, video::audio::Input);
+pub(crate) struct PlayerSpeaker(pub video::audio::Player, pub video::audio::Input);
 
 impl Speaker for PlayerSpeaker {
     fn push(&self, data: Vec<u8>) {
@@ -129,10 +129,21 @@ pub trait Host {
         ClipboardRules::default()
     }
 
+    /// The phone's sound has a stream of its own: a picture beside it starts without, or everything is heard
+    /// twice.
+    fn sound_has_a_stream(&self) -> bool {
+        false
+    }
+
     /// Last changes to the options before a start.
     fn prepare(&self, mut o: SessionOptions) -> SessionOptions {
         o.clipboard_sync = self.clipboard().engine_sync();
         o.true_mouse = self.true_mouse(matches!(o.source, conduit_mirror::VideoSource::NewDisplay(_)));
+        o.software_encoder = self.software_encoder();
+        if o.is_camera() {
+            // The server ends a camera's session on anything meant for a screen.
+            (o.clipboard_sync, o.true_mouse) = (false, false);
+        }
         o
     }
 
@@ -158,6 +169,15 @@ pub trait Host {
     fn game_raw(&self) -> bool {
         true
     }
+    /// Controllers of this computer also work on the phone.
+    fn passes_gamepads(&self) -> bool {
+        true
+    }
+    /// Android's own encoder, when the video chip of the phone in use is known not to work.
+    fn software_encoder(&self) -> Option<String> {
+        None
+    }
+    fn set_software_encoder(&self, _name: Option<&str>) {}
     /// The next session runs Conduit's mouse helper on the phone, for PC Mode's desktop or for the phone's
     /// own screen.
     fn true_mouse(&self, _desktop: bool) -> bool {
@@ -165,8 +185,48 @@ pub trait Host {
     }
 }
 
+/// `Settings.extra` key: `{"<peer id>": {"name": "<encoder>", "since": <seconds>}}`.
+const ENCODER_KEY: &str = "softwareEncoder";
+/// A system update may repair the video chip, so it gets another try after a month.
+const ENCODER_LIFETIME: u64 = 30 * 86_400;
+
+fn known_encoder(extra: &Json, phone: &str, now: u64) -> Option<String> {
+    let e = extra.get(ENCODER_KEY)?.get(phone)?;
+    let since = e.get("since")?.as_u64()?;
+    let name = e.get("name")?.as_str().filter(|n| conduit_mirror::is_valid_encoder(n))?;
+    now.checked_sub(since).filter(|age| *age < ENCODER_LIFETIME).map(|_| name.to_owned())
+}
+
+fn remember_encoder(extra: &mut Json, phone: &str, name: Option<&str>, now: u64) {
+    let Some(phones) = object(extra, ENCODER_KEY) else { return };
+    match name {
+        Some(n) => phones.insert(phone.to_owned(), serde_json::json!({"name": n, "since": now})),
+        None => phones.remove(phone),
+    };
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
 /// `Settings.extra` key of game mode: `{"apps": {"<package>": bool}, "raw": bool}`.
 const GAME_KEY: &str = "gameMode";
+/// `Settings.extra` key of "Game Controllers".
+const GAMEPADS_KEY: &str = "conduit.mirror.gamepads";
+
+/// On before the user said anything, as on the Mac.
+pub(crate) fn passes_gamepads(settings: &Json) -> bool {
+    settings.get(GAMEPADS_KEY).and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// On leaves nothing behind: the row in Settings takes itself for on when switching it on changes nothing.
+pub(crate) fn set_passes_gamepads(settings: &mut Json, on: bool) {
+    if on {
+        settings.remove(GAMEPADS_KEY);
+    } else {
+        settings.insert(GAMEPADS_KEY.into(), false.into());
+    }
+}
 
 /// Whether PC Mode uses the mouse helper before the user said anything. The phone's own screen never does.
 const TRUE_MOUSE_IN_PC_MODE: bool = false;
@@ -240,6 +300,10 @@ impl Host for AppHost {
         crate::features::start(&self.0).clipboard.expect_from_phone(text);
     }
 
+    fn sound_has_a_stream(&self) -> bool {
+        crate::features::phone_sound::has_its_own_stream()
+    }
+
     fn notice(&self, text: &str) {
         self.0.toast(text);
     }
@@ -268,6 +332,22 @@ impl Host for AppHost {
 
     fn set_game_choice(&self, package: &str, choice: Option<bool>) {
         self.0.update_settings(|s| set_game_choice(&mut s.extra, package, choice));
+    }
+
+    fn software_encoder(&self) -> Option<String> {
+        let phone = self.0.state.with(|d| d.paired_summary().map(|p| p.peer_id.clone()))?;
+        known_encoder(&self.0.settings.borrow().extra, &phone, unix_seconds())
+    }
+
+    fn set_software_encoder(&self, name: Option<&str>) {
+        let Some(phone) = self.0.state.with(|d| d.paired_summary().map(|p| p.peer_id.clone())) else { return };
+        if name.is_some() || self.software_encoder().is_some() {
+            self.0.update_settings(|s| remember_encoder(&mut s.extra, &phone, name, unix_seconds()));
+        }
+    }
+
+    fn passes_gamepads(&self) -> bool {
+        passes_gamepads(&self.0.settings.borrow().extra)
     }
 
     fn game_raw(&self) -> bool {
@@ -302,6 +382,30 @@ fn set_game_choice(extra: &mut Json, package: &str, choice: Option<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_software_encoder_is_kept_per_phone_for_a_month() {
+        let mut extra = serde_json::Map::new();
+        remember_encoder(&mut extra, "j6", Some("OMX.google.h264.encoder"), 1_000);
+        assert_eq!(known_encoder(&extra, "j6", 2_000).as_deref(), Some("OMX.google.h264.encoder"));
+        assert_eq!(known_encoder(&extra, "vivo", 2_000), None);
+        assert_eq!(known_encoder(&extra, "j6", 1_000 + ENCODER_LIFETIME), None);
+        assert_eq!(known_encoder(&extra, "j6", 0), None, "the clock went back");
+        remember_encoder(&mut extra, "j6", Some("not a name"), 1_000);
+        assert_eq!(known_encoder(&extra, "j6", 2_000), None);
+        remember_encoder(&mut extra, "j6", None, 1_000);
+        assert_eq!(serde_json::Value::from(extra), serde_json::json!({"softwareEncoder": {}}));
+    }
+
+    #[test]
+    fn controllers_are_passed_on_until_switched_off() {
+        let mut extra = serde_json::Map::new();
+        assert!(passes_gamepads(&extra));
+        set_passes_gamepads(&mut extra, false);
+        assert!(!passes_gamepads(&extra));
+        set_passes_gamepads(&mut extra, true);
+        assert!(passes_gamepads(&extra) && extra.is_empty(), "the same as never touched");
+    }
 
     #[test]
     fn game_choices_are_kept_beside_other_settings() {

@@ -3,50 +3,39 @@
 //! [`CommandBar`] wired to the app's existing actions.
 //!
 //! The header holds search and the window controls (and, while the phone controls this computer,
-//! the Remote PC indicator). The floating dock at the bottom holds the nav pill, the connection
-//! pill ([`PhonePill`]: route and state; it opens the phone switcher) and, when the visible page
-//! set any (`Ctx::set_page_actions`), a third pill of small glass buttons with its quick actions.
-//! The dock has its own lane: no page content ends up under it. A page with video can take the
-//! whole window (`Ctx::set_immersion`).
+//! the Remote PC indicator). The floating dock at the bottom holds the nav pill and the connection
+//! pill ([`PhonePill`]: route and state; a click connects or disconnects, a right-click opens the
+//! phone switcher). It floats over the end of the page, which leaves it room. A page with video can
+//! take the whole window (`Ctx::set_immersion`).
 //!
-//! Sections (Home, Files, Apps, Alerts, Mirror & Camera, Settings; Ctrl+1..6) are built on first
-//! visit so a feature's setup work only runs when the user opens it. Closing the window hides it
-//! when a tray icon exists, else quits.
+//! Sections (Home, Files, Apps, Alerts, Mirror & Camera, Activity; Ctrl+1..6) are built on first
+//! visit (Settings is a window of its own, Ctrl+comma) so a feature's setup work only runs when the
+//! user opens it. Closing the window hides it when a tray icon exists, else quits.
 
 use crate::design::icon::sym;
 use crate::design::widgets::command::CommandBar;
-use crate::design::widgets::lens::SegmentedControl;
-use crate::design::widgets::header::{HeaderActions, PhonePill, PillState, PillTone};
+use crate::design::widgets::header::{PhonePill, PillState, PillTone};
 use crate::design::widgets::nav::NavPill;
 use crate::design::widgets::set_accessible_label;
-use crate::design::widgets::shell::{trim_page_bottom, AppFrame, FrameLayout, COMPACT_MAX_SP, HEADER_H, NARROW_MAX_SP};
+use crate::design::widgets::shell::{AppFrame, FrameLayout, COMPACT_MAX_SP, HEADER_H, NARROW_MAX_SP};
 use crate::design::{self, demo, AmbientLayer};
 use crate::session;
-use crate::state::{battery_icon, battery_line, route_badge, state_label, Changes, StateData};
-use crate::ui::{alerts, apps, files, home, mirror, pairing, pcmode, settings, Ctx, Immersion, Section};
+use crate::shortcuts::ShortcutAction;
+use crate::state::{battery_line, state_label, Changes, StateData};
+use crate::ui::{activity, alerts, apps, files, home, mirror, pairing, settings, Ctx, Immersion, Section};
 use adw::prelude::*;
 use gtk::{gio, glib};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-/// Sub-page picker of the Mirror & Camera section (`"mirror"` or `"pcmode"`).
-type SubPicker = Rc<dyn Fn(&str)>;
-
-thread_local! {
-    static MIRROR_PICK: RefCell<Option<SubPicker>> = const { RefCell::new(None) };
-}
-
-/// Opens the Mirror & Camera section on `sub` (`"mirror"` or `"pcmode"`).
+/// Opens the Mirror & Camera section at `sub`: `"mirror"`, `"pcmode"`, `"camera"` or `"wifi"`.
 pub fn show_mirror_page(ctx: &Ctx, sub: &str) {
     if design::mac::enabled() {
         return ctx.navigate(if sub == "pcmode" { Section::PcMode } else { Section::Mirror });
     }
     ctx.navigate(Section::Mirror);
-    let pick = MIRROR_PICK.with(|p| p.borrow().clone());
-    if let Some(f) = pick {
-        f(sub);
-    }
+    crate::mirror::show_part(sub);
 }
 
 /// What the dock's connection pill says about `d`.
@@ -56,7 +45,7 @@ pub(crate) fn pill_state(d: &StateData) -> PillState {
         None => ("Conduit".to_owned(), "Starting…".to_owned()),
         Some(None) => ("No phone".to_owned(), "Not paired".to_owned()),
         Some(Some(_)) => {
-            let detail = match route_badge(d.session.state, &d.session.route, d.latency_ms) {
+            let detail = match d.route_badge() {
                 Some(badge) => badge,
                 None if !d.client_alive => "Not connected".to_owned(),
                 None => d.problem_label().unwrap_or_else(|| state_label(d.session.state)).to_owned(),
@@ -71,8 +60,19 @@ pub(crate) fn pill_state(d: &StateData) -> PillState {
     } else {
         PillTone::Idle
     };
-    let battery = d.telemetry.as_ref().filter(|_| live).map(|t| (battery_icon(&t.battery), battery_line(&t.battery)));
-    PillState { name, detail, tone, several: d.phones.len() > 1, battery }
+    let label = match tone {
+        PillTone::Live => d.route_label(),
+        PillTone::Busy => "Connecting",
+        PillTone::Idle => "Offline",
+    };
+    let symbol = if tone == PillTone::Live { d.route_symbol() } else { sym::LINK_OFF };
+    let battery = d.telemetry.as_ref().filter(|_| live).map(|t| (t.battery.level_pct.min(100), battery_line(&t.battery)));
+    let click = match (d.is_paired(), tone) {
+        (false, _) => "Pair a phone",
+        (true, PillTone::Idle) => "Connect",
+        _ => "Disconnect",
+    };
+    PillState { name, detail, label, symbol, tone, several: d.phones.len() > 1, battery, click }
 }
 
 pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
@@ -81,7 +81,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     }
     let win = adw::ApplicationWindow::new(&ctx.app);
     win.set_title(Some("Conduit"));
-    win.set_default_size(1280, 820);
+    win.set_default_size(1120, 780);
     win.set_size_request(360, 480);
     design::style_window(&win);
 
@@ -94,18 +94,27 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     let search_btn = gtk::Button::new();
     search_btn.add_css_class("cg-cmd-trigger");
     search_btn.set_valign(gtk::Align::Center);
-    search_btn.set_tooltip_text(Some("Search and commands (Ctrl+K)"));
-    set_accessible_label(&search_btn, "Search and commands", false);
+    set_accessible_label(&search_btn, "Search Everything", false);
     let sbox = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let slabel = gtk::Label::new(Some("Search"));
-    let skey = gtk::Label::new(Some("Ctrl+K"));
+    let skey = gtk::Label::new(None);
     skey.add_css_class("cg-cmd-key");
     skey.add_css_class("cg-numeric");
     skey.set_valign(gtk::Align::Center);
     sbox.append(&design::icon(sym::SEARCH, 15, false));
     sbox.append(&slabel);
-    sbox.append(&skey);
+    // Hidden on a narrow window; the text in it, while there are no keys.
+    let skeys = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    skeys.append(&skey);
+    sbox.append(&skeys);
     search_btn.set_child(Some(&sbox));
+    crate::shortcuts::follow(&search_btn, ShortcutAction::OpenCommands, |b, keys| {
+        b.set_tooltip_text(Some(&crate::shortcuts::with_keys("Search pages, actions and settings", keys)));
+    });
+    crate::shortcuts::follow(&skey, ShortcutAction::OpenCommands, |l, keys| {
+        l.set_visible(keys.is_some());
+        l.set_text(keys.unwrap_or_default());
+    });
     let controls = gtk::WindowControls::new(gtk::PackType::End);
     controls.set_valign(gtk::Align::Center);
     header.append(&spacer);
@@ -134,13 +143,10 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     let nav = NavPill::new();
     nav.root.set_margin_bottom(0);
     let pill = PhonePill::new();
-    let page_actions = HeaderActions::new();
     let dock = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     dock.set_margin_bottom(design::tokens::NAV_MARGIN);
     dock.append(&nav.root);
     dock.append(&pill.root);
-    dock.append(&page_actions.root);
-    let current: Rc<Cell<Section>> = Rc::new(Cell::new(Section::Home));
 
     let frame = AppFrame::new(&pages, &handle, &dock);
     let toasts = adw::ToastOverlay::new();
@@ -159,20 +165,17 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     {
         // One breakpoint is active at a time (the last that fits).
         let apply: Rc<dyn Fn(FrameLayout)> = {
-            let (nav, pill, actions) = (Rc::downgrade(&nav), Rc::downgrade(&pill), Rc::downgrade(&page_actions));
-            let (slabel, skey) = (slabel.downgrade(), skey.downgrade());
+            let (nav, pill) = (Rc::downgrade(&nav), Rc::downgrade(&pill));
+            let (slabel, skeys) = (slabel.upcast::<gtk::Widget>().downgrade(), skeys.upcast::<gtk::Widget>().downgrade());
             Rc::new(move |layout| {
                 let compact = layout == FrameLayout::Compact;
                 if let Some(n) = nav.upgrade() {
                     n.set_icons_only(compact);
                 }
                 if let Some(p) = pill.upgrade() {
-                    p.set_compact(layout != FrameLayout::Dock);
+                    p.set_layout(layout);
                 }
-                if let Some(a) = actions.upgrade() {
-                    a.set_hidden(layout != FrameLayout::Dock);
-                }
-                for l in [&slabel, &skey].into_iter().filter_map(|l| l.upgrade()) {
+                for l in [&slabel, &skeys].into_iter().filter_map(|l| l.upgrade()) {
                     l.set_visible(!compact);
                 }
             })
@@ -192,6 +195,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     }
     follow_contrast(&win);
 
+    toasts.add_css_class(crate::toasts::OVER_DOCK_CLASS);
     ctx.toasts.set_overlay(&toasts);
     ctx.set_window(&win);
     // Fail closed without a home folder: say so instead of writing settings or secrets elsewhere.
@@ -207,16 +211,15 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         let stack = stack.clone();
         let nav = Rc::downgrade(&nav);
         let win = win.downgrade();
-        let page_actions = Rc::downgrade(&page_actions);
-        let current = Rc::clone(&current);
         move |s: Section| {
             let sub = s;
             let s = s.in_old_look();
-            current.set(s);
+            if s == Section::Settings {
+                return crate::ui::settings_window::present(&ctx);
+            }
             let is_new = built.borrow_mut().insert(s.id());
             if is_new {
                 let page = build_section(&ctx, s);
-                trim_page_bottom(&page);
                 stack.add_named(&page, Some(s.id()));
             }
             let changed = stack.visible_child_name().as_deref() != Some(s.id());
@@ -231,31 +234,12 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
                 n.set_active(s);
             }
             ctx.section_shown(s);
-            if let Some(a) = page_actions.upgrade() {
-                a.set(ctx.page_actions(s).unwrap_or_default());
-                a.root.set_tooltip_text(ctx.page_note(s).as_deref());
-            }
-            // PC Mode and Camera are parts of this look's Mirror page.
-            let pick = MIRROR_PICK.with(|p| p.borrow().clone());
-            if let Some(f) = pick.filter(|_| s == Section::Mirror && sub != s) {
-                f(if sub == Section::PcMode { "pcmode" } else { "mirror" });
+            // PC Mode and Camera are cards of this look's Mirror page.
+            if s == Section::Mirror && sub != s {
+                crate::mirror::show_part(sub.id());
             }
         }
     };
-    {
-        let ctx2 = ctx.clone();
-        let page_actions = Rc::downgrade(&page_actions);
-        let current = Rc::clone(&current);
-        ctx.connect_footer_changed(move |s| {
-            if s != current.get() {
-                return;
-            }
-            if let Some(a) = page_actions.upgrade() {
-                a.set(ctx2.page_actions(s).unwrap_or_default());
-                a.root.set_tooltip_text(ctx2.page_note(s).as_deref());
-            }
-        });
-    }
     let show: Rc<dyn Fn(Section)> = Rc::new(show);
     {
         let show = show.clone();
@@ -267,7 +251,13 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     }
     {
         let ctx = ctx.clone();
-        pill.connect_clicked(move || ctx.navigate(Section::Home));
+        pill.connect_clicked(move || {
+            if ctx.state.with(StateData::is_paired) {
+                session::toggle_connection(&ctx);
+            } else {
+                pairing::present_qr(&ctx);
+            }
+        });
     }
 
     let section_action = gio::ActionEntry::builder("section")
@@ -282,17 +272,14 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         })
         .build();
     win.add_action_entries([section_action]);
-    for s in Section::ALL {
-        let i = s.index();
-        ctx.app.set_accels_for_action(&format!("win.section({i})"), &[&format!("<Control>{}", i + 1)]);
-    }
     ctx.app.set_accels_for_action("window.close", &["<Control>w"]);
 
-    // ---- Command bar (Ctrl+K, or the search button) ----
+    // ---- Search Everything (its shortcut, or the search button) ----
     let bar = CommandBar::new();
-    add_commands(ctx, &bar);
+    crate::ui::commands::install(ctx, &bar);
+    crate::ui::transfers::install(ctx, &overlay, &dock);
+    crate::ui::screenshot_card::install(ctx, &overlay, &dock);
     bar.attach(&overlay);
-    bar.install_shortcut(&win);
     {
         let bar = Rc::clone(&bar);
         search_btn.connect_clicked(move |_| bar.open());
@@ -307,9 +294,12 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         pill.set(&PillState {
             name: demo::DEVICE_NAME.to_owned(),
             detail: format!("USB · {} ms", demo::LENS_LATENCY_MS),
+            label: "USB",
+            symbol: sym::USB,
             tone: PillTone::Live,
             several: false,
-            battery: None,
+            battery: Some((82, "82% · Charging (USB)".to_owned())),
+            click: "Disconnect",
         });
         nav.set_unread(home::demo_unread());
     } else {
@@ -352,7 +342,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
     }
     // Keep the handles alive with the window (their closures hold them weakly).
     {
-        let keep = (frame, nav, Rc::clone(&bar), pill, page_actions);
+        let keep = (frame, nav, Rc::clone(&bar), pill);
         win.connect_destroy(move |_| {
             let _ = &keep;
         });
@@ -379,7 +369,7 @@ const PAGE_IN_MS: u32 = 140;
 
 /// High contrast: `cg-hc` on the window switches the stylesheet's outlines and full-strength ink
 /// on (glass is already off then).
-pub(crate) fn follow_contrast(win: &adw::ApplicationWindow) {
+pub(crate) fn follow_contrast(win: &impl IsA<gtk::Widget>) {
     let sm = adw::StyleManager::default();
     let weak = win.downgrade();
     let apply = move |sm: &adw::StyleManager| {
@@ -397,13 +387,14 @@ pub(crate) fn follow_contrast(win: &adw::ApplicationWindow) {
 /// The Ring command's registered title (its key for retitling).
 const RING_KEY: &str = "Ring phone";
 
-/// The Ctrl+K commands: every section and the app's existing actions.
+/// The commands of the second look; this one has [`crate::ui::commands`].
 pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
     use crate::design::widgets::nav::section_symbol;
-    let pages: &[Section] = if design::mac::enabled() { &Section::EVERY } else { &Section::ALL };
-    for &s in pages {
+    let mac = design::mac::enabled();
+    let pages: Vec<Section> = if mac { Section::second_look().collect() } else { Section::ALL.to_vec() };
+    for s in pages {
         let ctx = ctx.clone();
-        let sub = format!("{} · Ctrl+{}", if design::mac::enabled() { "Page" } else { "Section" }, s.digit());
+        let sub = format!("{} · Ctrl+{}", if mac { "Page" } else { "Section" }, s.digit());
         bar.add_command(section_symbol(s), s.title(), &sub, "go open section page", move || ctx.navigate(s));
     }
     let c = ctx.clone();
@@ -454,6 +445,10 @@ pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
         session::set_clipboard_autosync(&c, on);
     });
     let c = ctx.clone();
+    bar.add_command("history", "Recent clips", "What went over the clipboard in the last hour", "clipboard history copy paste clips", move || {
+        crate::ui::recent_clips::present(&c, &crate::features::start(&c).clipboard)
+    });
+    let c = ctx.clone();
     bar.add_command(sym::SETTINGS, "Connection settings", "Mode, Wireless scrcpy and the firewall for QR pairing", "connection firewall wireless scrcpy settings port", move || {
         settings::show_category(&c, "connection")
     });
@@ -463,7 +458,7 @@ pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
     });
 }
 
-/// Lets the screenshot harness open and close the command bar (`win.open-commands`).
+/// Opens and closes the command bar: its shortcut (`win.toggle-commands`) and the screenshot harness.
 pub(crate) fn install_bar_actions(win: &adw::ApplicationWindow, bar: &Rc<CommandBar>) {
     let weak = Rc::downgrade(bar);
     let open = gio::SimpleAction::new("open-commands", None);
@@ -473,6 +468,14 @@ pub(crate) fn install_bar_actions(win: &adw::ApplicationWindow, bar: &Rc<Command
         }
     });
     win.add_action(&open);
+    let weak = Rc::downgrade(bar);
+    let toggle = gio::SimpleAction::new("toggle-commands", None);
+    toggle.connect_activate(move |_, _| {
+        if let Some(b) = weak.upgrade() {
+            b.toggle();
+        }
+    });
+    win.add_action(&toggle);
     let weak = Rc::downgrade(bar);
     let close = gio::SimpleAction::new("close-commands", None);
     close.connect_activate(move |_, _| {
@@ -488,70 +491,17 @@ fn build_section(ctx: &Ctx, s: Section) -> gtk::Widget {
         Section::Files => files::build(ctx),
         Section::Apps => apps::build(ctx),
         Section::Alerts => alerts::build(ctx),
-        Section::Mirror => mirror_and_pcmode(ctx),
-        Section::Settings => settings::build(ctx),
+        Section::Mirror => mirror::build(ctx),
+        Section::Activity => activity::build(ctx),
         _ => home::build(ctx),
     }
-}
-
-/// Mirror & Camera and PC Mode share one section, switched by a glass segmented control.
-fn mirror_and_pcmode(ctx: &Ctx) -> gtk::Widget {
-    let stack = gtk::Stack::new();
-    design::motion::configure_stack(&stack);
-    stack.set_vexpand(true);
-    stack.set_hhomogeneous(false);
-    stack.add_titled(&mirror::build(ctx), Some("mirror"), "Mirror");
-    stack.add_titled(&pcmode::build(ctx), Some("pcmode"), "PC Mode");
-    // One label per level: the nav says "Mirror & Camera", the segments name the two pages.
-    let seg = SegmentedControl::new(&["Mirror", "PC Mode"], 0);
-    seg.root.set_halign(gtk::Align::Center);
-    seg.root.set_margin_top(4);
-    seg.root.set_margin_bottom(4);
-    set_accessible_label(&seg.root, "Mirror or PC Mode", false);
-    {
-        let stack = stack.downgrade();
-        seg.connect_changed(move |i| {
-            if let Some(s) = stack.upgrade() {
-                s.set_visible_child_name(if i == 1 { "pcmode" } else { "mirror" });
-            }
-        });
-    }
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    b.append(&seg.root);
-    b.append(&stack);
-    {
-        let seg = Rc::downgrade(&seg);
-        let pick: SubPicker = Rc::new(move |sub: &str| {
-            if let Some(s) = seg.upgrade() {
-                s.set_selected(usize::from(sub == "pcmode"));
-            }
-        });
-        MIRROR_PICK.with(|p| *p.borrow_mut() = Some(pick));
-    }
-    // Video on stage: the picker goes with the rest of the frame.
-    {
-        let seg = seg.root.downgrade();
-        ctx.connect_immersion_changed(move |m| {
-            if let Some(s) = seg.upgrade() {
-                s.set_visible(!m.is_on());
-            }
-        });
-    }
-    // The control's callbacks hold it weakly: keep it alive with the page.
-    {
-        let seg = Rc::clone(&seg);
-        b.connect_destroy(move |_| {
-            let _ = &seg;
-        });
-    }
-    b.upcast()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::PairedSummary;
-    use conduit_ffi::{ActiveRoute, ConnState};
+    use conduit_ffi::ConnState;
 
     #[test]
     fn pill_names_the_phone_and_tracks_the_session() {
@@ -569,8 +519,28 @@ mod tests {
         d.session.state = ConnState::Connecting;
         assert_eq!(line(&d), ("Phone".into(), "Connecting…".into(), PillTone::Busy));
         d.session.state = ConnState::Active;
-        d.session.route = ActiveRoute::Usb;
+        d.session.route = conduit_ffi::ActiveRoute::Usb;
         d.latency_ms = Some(3);
         assert_eq!(line(&d), ("Phone".into(), "USB · 3 ms".into(), PillTone::Live));
+        let p = pill_state(&d);
+        assert_eq!((p.label, p.symbol, p.click), ("USB", sym::USB, "Disconnect"));
+    }
+
+    #[test]
+    fn the_pill_says_what_the_macs_says_and_what_a_click_does() {
+        let look = |d: &StateData| {
+            let p = pill_state(d);
+            (p.label, p.click)
+        };
+        let mut d = StateData { paired: Some(None), ..Default::default() };
+        assert_eq!(look(&d), ("Offline", "Pair a phone"));
+        d.paired = Some(Some(PairedSummary { peer_id: "p".into(), name: "Phone".into(), last_lan_host: None }));
+        assert_eq!(look(&d), ("Offline", "Connect"));
+        d.client_alive = true;
+        d.session.state = ConnState::Handshaking;
+        assert_eq!(look(&d), ("Connecting", "Disconnect"));
+        d.session.state = ConnState::Active;
+        d.session.route = conduit_ffi::ActiveRoute::Wifi { host: "h".into(), port: 1 };
+        assert_eq!(look(&d), ("Wi-Fi", "Disconnect"));
     }
 }

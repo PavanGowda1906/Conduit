@@ -8,3 +8,4 @@ macos/Conduit/Resources/Fonts/PlusJakartaSans.ttf usr/share/conduit/fonts
 linux/conduit-gtk/data/fonts/GoogleSansFlex.ttf usr/share/conduit/fonts
 linux/conduit-gtk/data/fonts/GoogleSansCode.ttf usr/share/conduit/fonts
 linux/conduit-gtk/data/fonts/InterVariable.ttf usr/share/conduit/fonts
+linux/target/dist/scrcpy-server-5.0.1 usr/share/conduit

@@ -6,9 +6,14 @@ use conduit_protocol::device::{
     METHOD_CLIP_GET_IMAGE, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_IMAGE, METHOD_CLIP_SET_TEXT,
     METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET, METHOD_THEME_GET, METHOD_THEME_SET, MIME_PNG,
 };
+use conduit_protocol::player::{
+    decode_player_artwork_request, decode_player_icon_request, encode_player_icon, METHOD_PLAYER_ARTWORK,
+    METHOD_PLAYER_COMMAND, METHOD_PLAYER_GET, METHOD_PLAYER_ICON,
+};
 use conduit_protocol::{
     new_nonce, BatteryState, CallState, ChargeSource, ClipImage, Frame, FrameKind, Header, HelloInfo,
-    MacTheme, MediaState, PhoneTheme, RpcRequest, RpcResponse, ServerHandshake, SessionCipher, TelemetrySnapshot, HEADER_LEN,
+    MacTheme, MediaState, PeerFeatures, PhoneTheme, PlayerAction, PlayerArtwork, PlayerButton, PlayerCommand, PlayerState,
+    Push, RpcRequest, RpcResponse, ServerHandshake, SessionCipher, TelemetrySnapshot, CAP_PLAYER, HEADER_LEN,
 };
 use conduit_transport::telemetry::{TelemetryEvent, TelemetryFeed};
 use conduit_transport::{NoopHooks, TransportConfig, TransportError, TransportHandle};
@@ -281,4 +286,297 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
     assert_eq!(next(&mut rx).await, TelemetryEvent::Theme(phone_theme(0x40_5060)));
     assert_eq!(handle.theme_get().await.expect("theme"), phone_theme(0x40_5060));
     handle.disconnect();
+}
+
+// ---------------------------------------------------------------- the player's own controls
+
+fn player(package: &str, artwork_id: u32, position_ms: i64) -> PlayerState {
+    PlayerState {
+        available: true,
+        package: package.into(),
+        is_advancing: true,
+        position_ms,
+        duration_ms: 200_000,
+        speed_milli: 1_000,
+        can_seek: true,
+        artwork_id,
+        buttons: vec![PlayerButton { id: "LIKE".into(), label: "Like".into(), icon: 5 }],
+        ..PlayerState::default()
+    }
+}
+
+fn big(id: u32) -> Vec<u8> {
+    [&[0xFF, 0xD8][..], &id.to_le_bytes(), &[0xFF, 0xD9]].concat()
+}
+
+fn song(title: &str, art: Option<u32>) -> MediaState {
+    MediaState { artwork_jpeg: art.map(big), ..media(title, true, false) }
+}
+
+/// Sends the answer that the mock kept back for picture `SLOW`.
+const RELEASE: &str = "test.release";
+/// Closes the connection; the mock takes the next one.
+const DROP: &str = "test.drop";
+const SLOW: u32 = 40;
+/// The first request for it fails.
+const FLAKY: u32 = 50;
+/// Never a usable picture.
+const UNUSABLE: u32 = 99;
+
+/// A phone with `player.*`: `current` is what `player.get` and `player.artwork` answer.
+async fn player_mock(listener: TcpListener, current: Arc<Mutex<PlayerState>>, mut pushes: mpsc::UnboundedReceiver<Push>, seen: Seen) {
+    let mut has_failed = false;
+    'link: loop {
+        let Ok((mut s, _)) = listener.accept().await else { return };
+        let Some(mut cipher) = handshake(&mut s).await else { continue };
+        let mut withheld: Option<Frame> = None;
+        let mut is_released = false;
+        loop {
+            tokio::select! {
+                p = pushes.recv() => {
+                    let Some(p) = p else { return };
+                    if p.topic == RELEASE {
+                        is_released = true;
+                        if let Some(reply) = withheld.take() {
+                            write_encrypted(&mut s, &mut cipher, &reply).await;
+                        }
+                        continue;
+                    }
+                    if p.topic == DROP {
+                        continue 'link;
+                    }
+                    write_encrypted(&mut s, &mut cipher, &p.to_frame().expect("frame")).await;
+                }
+                f = read_encrypted(&mut s, &mut cipher) => {
+                    let Some(f) = f else { continue 'link };
+                    if f.kind == FrameKind::Ping {
+                        write_encrypted(&mut s, &mut cipher, &Frame::pong(f.stream_id)).await;
+                        continue;
+                    }
+                    let Ok(req) = RpcRequest::from_frame(&f) else { continue };
+                    let now = current.lock().expect("lock").clone();
+                    let log = |t: String| seen.lock().expect("lock").push(t);
+                    let (status, body) = match req.method.as_str() {
+                        "sys.hello" => (200, HelloInfo {
+                            protocol_version: conduit_protocol::PROTOCOL_VERSION, sdk_int: 36,
+                            app_version: "t".into(), device_model: "mock".into(),
+                            features: Some(PeerFeatures { capabilities: CAP_PLAYER, adb_bridge: Default::default() }),
+                        }.encode().expect("hello")),
+                        METHOD_TELEMETRY_GET => {
+                            log(format!("telemetry:{}", decode_bool_body(&req.body).expect("bool")));
+                            (200, snapshot(50, media("Song A", true, false)).encode().expect("snap"))
+                        }
+                        METHOD_PLAYER_GET => (200, now.encode().expect("player")),
+                        METHOD_PLAYER_ARTWORK => {
+                            log(format!("artwork:{}:{}", now.artwork_id, decode_player_artwork_request(&req.body).expect("edge")));
+                            match now.artwork_id {
+                                0 | UNUSABLE => (404, vec![]),
+                                FLAKY if !std::mem::replace(&mut has_failed, true) => (503, vec![]),
+                                id => (200, PlayerArtwork { id, jpeg: big(id) }.encode().expect("art")),
+                            }
+                        }
+                        METHOD_PLAYER_ICON => {
+                            let (package, icon) = decode_player_icon_request(&req.body).expect("icon");
+                            log(format!("icon:{package}:{icon}"));
+                            (200, encode_player_icon(&PNG).expect("png"))
+                        }
+                        METHOD_PLAYER_COMMAND => {
+                            let c = PlayerCommand::decode(&req.body).expect("command");
+                            let ok = c.package == now.package;
+                            log(format!("command:{ok}"));
+                            (if ok { 200 } else { 409 }, vec![])
+                        }
+                        _ => (404, vec![]),
+                    };
+                    let reply = RpcResponse { id: req.id, status, body }.to_frame();
+                    if req.method == METHOD_PLAYER_ARTWORK && now.artwork_id == SLOW && !is_released {
+                        withheld = Some(reply);
+                    } else {
+                        write_encrypted(&mut s, &mut cipher, &reply).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A connected feed on a [`player_mock`], with what it reports and what the phone was asked.
+struct PlayerRig {
+    current: Arc<Mutex<PlayerState>>,
+    pushes: mpsc::UnboundedSender<Push>,
+    events: mpsc::UnboundedReceiver<TelemetryEvent>,
+    seen: Seen,
+    handle: TransportHandle,
+}
+
+impl PlayerRig {
+    async fn start(first: PlayerState) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let current = Arc::new(Mutex::new(first));
+        let seen: Seen = Arc::default();
+        let (pushes, push_rx) = mpsc::unbounded_channel();
+        tokio::spawn(player_mock(listener, Arc::clone(&current), push_rx, Arc::clone(&seen)));
+        let handle = TransportHandle::spawn(TransportConfig::new(port, SECRET.to_vec()), Arc::new(NoopHooks));
+        let (tx, events) = mpsc::unbounded_channel();
+        tokio::spawn(TelemetryFeed::run(handle.clone(), move |e| {
+            let _ = tx.send(e);
+        }));
+        handle.connect();
+        Self { current, pushes, events, seen, handle }
+    }
+
+    fn media(&self, title: &str) {
+        self.pushes.send(TelemetryPush::Media(media(title, true, false)).to_push().expect("push")).expect("send");
+    }
+
+    fn player(&self, p: PlayerState) {
+        *self.current.lock().expect("lock") = p.clone();
+        self.pushes.send(TelemetryPush::Player(p).to_push().expect("push")).expect("send");
+    }
+
+    fn tell_mock(&self, topic: &str) {
+        self.pushes.send(Push { topic: topic.into(), body: vec![] }).expect("send");
+    }
+
+    async fn next(&mut self) -> TelemetryEvent {
+        next(&mut self.events).await
+    }
+
+    /// Everything up to the first song with its picture.
+    async fn settle(&mut self) {
+        while self.next().await != TelemetryEvent::Media(song("Song A", Some(1))) {}
+    }
+
+    fn pictures_asked(&self) -> Vec<String> {
+        self.seen.lock().expect("lock").iter().filter(|l| l.starts_with("artwork")).cloned().collect()
+    }
+}
+
+#[tokio::test]
+async fn a_slow_picture_holds_nothing_up() {
+    let mut rig = PlayerRig::start(player("com.music", 1, 1_000)).await;
+    rig.settle().await;
+    rig.media("Song B");
+    rig.player(player("com.music", SLOW, 0));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song B", None)));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", SLOW, 0)));
+    // The picture is still on its way: what the phone says next is shown at once.
+    rig.player(player("com.music", SLOW, 150));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", SLOW, 150)));
+    rig.tell_mock(RELEASE);
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song B", Some(SLOW))));
+    // Asked for once, although two states named it.
+    assert_eq!(rig.pictures_asked(), vec!["artwork:1:1024", "artwork:40:1024"]);
+    rig.handle.disconnect();
+}
+
+#[tokio::test]
+async fn a_picture_that_comes_too_late_is_not_shown_for_the_next_track() {
+    let mut rig = PlayerRig::start(player("com.music", 1, 1_000)).await;
+    rig.settle().await;
+    rig.media("Song B");
+    rig.player(player("com.music", SLOW, 0));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song B", None)));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", SLOW, 0)));
+    rig.media("Song C");
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song C", None)));
+    rig.tell_mock(RELEASE);
+    rig.player(player("com.music", 2, 0));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", 2, 0)));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song C", Some(2))));
+    rig.player(player("com.music", 2, 9_000));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", 2, 9_000)));
+    rig.handle.disconnect();
+}
+
+#[tokio::test]
+async fn a_picture_is_asked_for_again_after_the_link_dropped() {
+    let mut rig = PlayerRig::start(player("com.music", SLOW, 0)).await;
+    for link in 1..=2 {
+        assert_eq!(rig.next().await, TelemetryEvent::Snapshot(snapshot(50, song("Song A", None))), "link {link}");
+        assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", SLOW, 0)), "link {link}");
+        while rig.pictures_asked().len() < link {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if link == 1 {
+            rig.tell_mock(DROP);
+            assert_eq!(rig.next().await, TelemetryEvent::Offline);
+        }
+    }
+    rig.tell_mock(RELEASE);
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song A", Some(SLOW))));
+    assert_eq!(rig.pictures_asked().len(), 2);
+    rig.handle.disconnect();
+}
+
+#[tokio::test]
+async fn a_picture_that_failed_is_asked_for_again_without_a_push() {
+    let mut rig = PlayerRig::start(player("com.music", 1, 1_000)).await;
+    rig.settle().await;
+    rig.media("Song B");
+    rig.player(player("com.music", FLAKY, 0));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song B", None)));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", FLAKY, 0)));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song B", Some(FLAKY))));
+    assert_eq!(rig.pictures_asked(), vec!["artwork:1:1024", "artwork:50:1024", "artwork:50:1024"]);
+    rig.handle.disconnect();
+}
+
+#[tokio::test]
+async fn a_phone_with_player_controls_sends_the_sharp_picture_once_per_id() {
+    let mut rig = PlayerRig::start(player("com.music", 1, 1_000)).await;
+
+    // Connect: nothing waits for the picture.
+    assert_eq!(rig.next().await, TelemetryEvent::Snapshot(snapshot(50, song("Song A", None))));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", 1, 1_000)));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song A", Some(1))));
+
+    // The same track, sought: nothing is fetched.
+    rig.media("Song A");
+    rig.player(player("com.music", 1, 90_000));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song A", Some(1))));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", 1, 90_000)));
+
+    // A new track with a new picture.
+    rig.media("Song B");
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song B", None)));
+    rig.player(player("com.music", 2, 0));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", 2, 0)));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song B", Some(2))));
+
+    // The next track of the same album: the picture is already here.
+    rig.media("Song C");
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song C", None)));
+    rig.player(player("com.music", 2, 0));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", 2, 0)));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song C", Some(2))));
+
+    // A track whose picture comes after its title.
+    rig.media("Song D");
+    rig.player(player("com.music", 0, 0));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song D", None)));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", 0, 0)));
+    rig.player(player("com.music", 3, 700));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", 3, 700)));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song D", Some(3))));
+
+    // A picture the phone cannot send is asked for once, and breaks nothing.
+    rig.media("Song E");
+    rig.player(player("com.music", UNUSABLE, 0));
+    assert_eq!(rig.next().await, TelemetryEvent::Media(song("Song E", None)));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", UNUSABLE, 0)));
+    rig.player(player("com.music", UNUSABLE, 60_000));
+    assert_eq!(rig.next().await, TelemetryEvent::Player(player("com.music", UNUSABLE, 60_000)));
+
+    // Commands and icons.
+    let seek = PlayerAction::Seek { position_ms: 5_000 };
+    rig.handle.player_command("com.music", seek.clone()).await.expect("seek");
+    assert_eq!(rig.handle.player_command("other", seek).await, Err(TransportError::Remote(409)));
+    assert_eq!(rig.handle.player_icon("com.music", 5).await.expect("icon"), PNG.to_vec());
+    assert_eq!(rig.pictures_asked(), vec!["artwork:1:1024", "artwork:2:1024", "artwork:3:1024", "artwork:99:1024"]);
+    let seen = rig.seen.lock().expect("lock").clone();
+    assert!(!seen.contains(&"telemetry:true".to_owned()), "never the small picture");
+    assert_eq!(seen[seen.len() - 3..], ["command:true", "command:false", "icon:com.music:5"]);
+    rig.handle.disconnect();
 }

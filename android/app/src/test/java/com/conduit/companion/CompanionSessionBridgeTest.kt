@@ -143,8 +143,8 @@ class CompanionSessionBridgeTest {
     fun `malformed bridge requests are bad requests`() {
         start(bridge = AdbBridgeController(InMemoryAdbBridgeStore()))
         hello(null)
-        // 5555 is outside the armed range.
-        assertEquals(Rpc.STATUS_BAD_REQUEST, call(AdbBridgeWire.METHOD_ARM, byteArrayOf(0xB3.toByte(), 0x15)).first)
+        // 5037 (adb's server port) is never an armed port.
+        assertEquals(Rpc.STATUS_BAD_REQUEST, call(AdbBridgeWire.METHOD_ARM, byteArrayOf(0xAD.toByte(), 0x13)).first)
         assertEquals(Rpc.STATUS_BAD_REQUEST, call(AdbBridgeWire.METHOD_SET_ENABLED, byteArrayOf(2)).first)
         assertEquals(Rpc.STATUS_BAD_REQUEST, call(AdbBridgeWire.METHOD_DISARM, byteArrayOf(0)).first)
     }

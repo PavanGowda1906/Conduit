@@ -158,6 +158,12 @@ pub struct HelloInfo {
 pub const CAP_SESSION_ROLES: u32 = 1 << 0;
 /// The phone serves `AdbBridge` sessions and the `adb.bridge.*` calls.
 pub const CAP_ADB_BRIDGE: u32 = 1 << 1;
+/// The phone serves `media.touch` and `media.scroll` (live pointer input for the wireless mirror).
+pub const CAP_LIVE_INPUT: u32 = 1 << 2;
+/// The phone types into the focused text field: `media.key`, `media.text`, `media.edit` (Android 13+).
+pub const CAP_KEYBOARD: u32 = 1 << 3;
+/// The phone serves `player.*` and pushes `telemetry.player` (the playing app's own controls).
+pub const CAP_PLAYER: u32 = 1 << 4;
 
 /// Optional `sys.hello` tail: `capabilities u32 | AdbBridgeStatus`.
 ///
@@ -176,6 +182,21 @@ impl PeerFeatures {
     pub fn supports_adb_bridge(&self) -> bool {
         let needed = CAP_SESSION_ROLES | CAP_ADB_BRIDGE;
         self.capabilities & needed == needed
+    }
+
+    /// True when the phone replays live pointer input (`media.touch` / `media.scroll`).
+    pub fn supports_live_input(&self) -> bool {
+        self.capabilities & CAP_LIVE_INPUT != 0
+    }
+
+    /// True when the phone accepts typing (`media.key` / `media.text` / `media.edit`).
+    pub fn supports_keyboard(&self) -> bool {
+        self.capabilities & CAP_KEYBOARD != 0
+    }
+
+    /// True when the phone reports the playing app's own controls (`player.*`).
+    pub fn supports_player(&self) -> bool {
+        self.capabilities & CAP_PLAYER != 0
     }
 }
 

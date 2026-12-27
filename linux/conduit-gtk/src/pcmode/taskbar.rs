@@ -5,6 +5,7 @@
 //! Buttons are updated in place; only an app that comes or goes adds or removes one.
 
 use super::model::{badge, dock_click, dock_items, Clock, DockClick, DockItem, LinkKind, ShellAction, ShellModel, TileLayout, TileSnap, WindowInfo, DesktopIcon, MAX_ICONS};
+use super::layouts::{route_text, title, LayoutSwitcher};
 use super::shell::{Cx, Panel};
 use super::style::{self, app_icon, column, icon_button, item, menu, row, set_class, MenuItem};
 use crate::design::icon::sym;
@@ -42,10 +43,12 @@ pub struct Taskbar {
     layouts: gtk::Button,
     layout_glyph: gtk::DrawingArea,
     layout: Rc<Cell<Option<TileLayout>>>,
+    switcher: LayoutSwitcher,
     game: gtk::Button,
     released: gtk::Button,
     tray: gtk::Button,
     link: gtk::Box,
+    route: gtk::Label,
     link_symbol: Cell<&'static str>,
     battery: gtk::Label,
     battery_icon: gtk::Box,
@@ -117,17 +120,6 @@ pub fn draw_layout(area: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: i32, h:
         };
         cr.set_source_rgba(f64::from(c.red()), f64::from(c.green()), f64::from(c.blue()), alpha);
         let _ = cr.fill();
-    }
-}
-
-fn layout_name(l: Option<TileLayout>) -> &'static str {
-    match l {
-        None => "Free",
-        Some(TileLayout::Split50) => "Halves",
-        Some(TileLayout::Split60) => "Wide and narrow",
-        Some(TileLayout::MasterStack) => "Main and stack",
-        Some(TileLayout::Grid2x2) => "Quarters",
-        Some(TileLayout::Monocle) => "One at a time",
     }
 }
 
@@ -212,12 +204,17 @@ impl Taskbar {
         let layouts = style::button(&layout_glyph, "Window layout", &["pc-icon"]);
         layouts.set_tooltip_text(Some("Window layout"));
         layouts.set_valign(gtk::Align::Center);
+        layouts.set_visible(false);
+        let switcher = LayoutSwitcher::new(cx);
 
         let inside = row(6);
         let link = row(0);
+        let route = style::label("", &["pc-num"]);
+        route.set_margin_end(4);
         let battery_icon = row(0);
         let battery = style::label("", &["pc-num"]);
         inside.append(&link);
+        inside.append(&route);
         inside.append(&battery_icon);
         inside.append(&battery);
         let tray = style::button(&inside, "Quick Settings", &["pc-tray"]);
@@ -260,6 +257,7 @@ impl Taskbar {
         right.append(&released);
         right.append(&game);
         right.append(&layouts);
+        right.append(&switcher.root);
         right.append(&separator());
         right.append(&tray);
         right.append(&bell);
@@ -296,10 +294,12 @@ impl Taskbar {
             layouts: layouts.clone(),
             layout_glyph,
             layout,
+            switcher,
             game,
             released,
             tray,
             link,
+            route,
             link_symbol: Cell::new(""),
             battery,
             battery_icon,
@@ -323,13 +323,16 @@ impl Taskbar {
         t
     }
 
-    /// 0: everything. 1: no date and no desktop button. 2: only what a narrow window needs.
+    /// 0: everything. 1: one button for the layouts, the route as a symbol. 2: no date and no desktop
+    /// button. 3: only what a narrow window needs.
     pub fn set_density(&self, level: u8) {
-        self.date.set_visible(level < 1);
-        self.home.set_visible(level < 1);
-        self.battery_icon.set_visible(level < 1);
-        self.layouts.set_visible(level < 2);
-        self.tasks.set_visible(level < 2);
+        self.switcher.root.set_visible(level < 1);
+        self.route.set_visible(level < 1);
+        self.layouts.set_visible((1..3).contains(&level));
+        self.date.set_visible(level < 2);
+        self.home.set_visible(level < 2);
+        self.battery_icon.set_visible(level < 2);
+        self.tasks.set_visible(level < 3);
     }
 
     /// Marks the button of the open panel.
@@ -378,8 +381,9 @@ impl Taskbar {
         self.game.set_tooltip_text(Some(tip));
         if self.layout.replace(m.layout) != m.layout {
             self.layout_glyph.queue_draw();
-            self.layouts.set_tooltip_text(Some(&format!("Window layout: {}", layout_name(m.layout))));
+            self.layouts.set_tooltip_text(Some(&format!("Window layout: {}", title(m.layout))));
         }
+        self.switcher.set(m.layout);
 
         let symbol = match m.link.kind {
             LinkKind::Usb => sym::USB,
@@ -388,6 +392,7 @@ impl Taskbar {
         };
         swap(&self.link, &self.link_symbol, symbol, 18);
         set_class(&self.link, "pc-lost", m.link.kind == LinkKind::Lost);
+        self.route.set_text(&route_text(&m.link).unwrap_or_default());
         self.battery.set_visible(m.battery.is_some());
         if let Some(b) = m.battery {
             swap(&self.battery_icon, &self.battery_symbol, battery_symbol(b.percent, b.charging), 18);
@@ -401,14 +406,13 @@ impl Taskbar {
             self.tray.set_tooltip_text(Some(&tip));
         }
 
-        let n = m.notifications.len();
-        let text = badge(n);
+        let text = badge(m.unread);
         self.count.set_visible(text.is_some());
         self.count.set_text(text.as_deref().unwrap_or_default());
-        let say = match n {
+        let say = match m.unread {
             0 => "Notifications".to_owned(),
-            1 => "1 notification".to_owned(),
-            n => format!("{n} notifications"),
+            1 => "1 unread notification".to_owned(),
+            n => format!("{n} unread notifications"),
         };
         if self.bell.tooltip_text().as_deref() != Some(say.as_str()) {
             style::name_for_a11y(&self.bell, &say);
@@ -573,8 +577,8 @@ impl Taskbar {
             pic.set_draw_func(move |a, cr, w, h| draw_layout(a, cr, w, h, l));
             let col = column(7);
             col.append(&pic);
-            col.append(&gtk::Label::new(Some(layout_name(l))));
-            let b = style::button(&col, layout_name(l), &["pc-layout"]);
+            col.append(&gtk::Label::new(Some(title(l))));
+            let b = style::button(&col, title(l), &["pc-layout"]);
             set_class(&b, "pc-on", self.layout.get() == l);
             let (cx, weak) = (self.cx.clone(), pop.downgrade());
             b.connect_clicked(move |_| {

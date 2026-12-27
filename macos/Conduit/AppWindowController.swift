@@ -61,7 +61,8 @@ final class AppWindowController {
         return scrcpy.isRunning(.app(package)) ? .open : .closed
     }
 
-    func open(package: String, label: String) {
+    /// `landscape`: a display as wide as the phone is tall, for games, video and tablet layouts.
+    func open(package: String, label: String, landscape: Bool = false) {
         guard AndroidName.isValidPackage(package) else {
             report("\(label) can't be opened in a window (invalid app identifier)")
             return
@@ -75,7 +76,7 @@ final class AppWindowController {
         opening.insert(package)
         openClickedAt[package] = Date()
         onChange?()
-        let config = ScrcpyConfig(
+        var config = ScrcpyConfig(
             mode: .appWindow(.conduitDefault(package: package)),
             serial: serial,
             windowTitle: ConduitWindowTitle.appWindow(name: label, fallback: package)
@@ -89,6 +90,10 @@ final class AppWindowController {
             defer {
                 self.opening.remove(package)
                 self.onChange?()
+            }
+            if landscape {
+                let size = await PhoneAppInspector.displaySize(serial: serial).landscape
+                config.mode = .appWindow(.landscape(package: package, width: size.width, height: size.height))
             }
             // A window closed a moment ago may still be shutting down; scrcpy ignores a start for
             // a key it still holds.

@@ -106,6 +106,8 @@ pub struct PairingSessionHandle {
     result_rx: AsyncMutex<Option<oneshot::Receiver<Result<PairingOutcome, ConduitError>>>>,
     cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
     abort: AbortHandle,
+    /// Reverse dial (plan 1.3): connections this Mac opens to the phone join the same session.
+    dialer: conduit_transport::ReverseDialer,
 }
 
 impl Drop for PairingSessionHandle {
@@ -121,6 +123,17 @@ impl Drop for PairingSessionHandle {
 impl PairingSessionHandle {
     pub fn uri(&self) -> String {
         self.uri.clone()
+    }
+
+    /// The phone could not reach this Mac and published its pairing listener over Bluetooth:
+    /// dial it (private addresses only), answer its knock, and run the pairing on that
+    /// connection inside this session (same limits, same single success).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn dial_phone(&self, host: String, port: u16) -> Result<(), ConduitError> {
+        let ip = host.trim().parse::<IpAddr>().map_err(|_| ConduitError::InvalidArgument {
+            reason: "host must be an IP address".into(),
+        })?;
+        self.dialer.dial(std::net::SocketAddr::new(ip, port)).await.map_err(map_pairing_err)
     }
 
     pub fn cancel(&self) {
@@ -182,9 +195,10 @@ pub async fn start_pairing_session_on_port(
         .map_err(|_| ConduitError::InvalidArgument {
             reason: "bind_host must be a private, link-local, or loopback IP address".into(),
         })?;
-    let listener = PairingListener::bind_ip_preferring(bind_ip, &device_name, Some(preferred_port))
+    let mut listener = PairingListener::bind_ip_preferring(bind_ip, &device_name, Some(preferred_port))
         .await
         .map_err(map_pairing_err)?;
+    let dialer = listener.reverse_dialer().map_err(map_pairing_err)?;
     let uri = listener.uri_string();
 
     let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -202,6 +216,7 @@ pub async fn start_pairing_session_on_port(
         result_rx: AsyncMutex::new(Some(res_rx)),
         cancel_tx: Mutex::new(Some(cancel_tx)),
         abort: task.abort_handle(),
+        dialer,
     }))
 }
 

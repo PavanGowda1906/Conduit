@@ -17,9 +17,15 @@ public enum ScrcpyCommandBuilder {
         case .desktop(let o): try appendDesktop(o, tuning: config.wifiTuning, to: &args)
         case .camera(let o): try appendCamera(o, to: &args)
         case .appWindow(let o): try appendAppWindow(o, to: &args)
+        case .sound: appendSound(to: &args)
         }
         if let tuning = config.wifiTuning {
             try appendWifiTuning(tuning, mode: config.mode, to: &args)
+        }
+        try appendInput(config, to: &args)
+        if let name = config.videoEncoder, config.mode != .sound { try useSoftwareEncoder(name, limits: config.softwareLimits, in: &args) }
+        if config.avoidsOpus, !args.contains(where: { $0 == "--no-audio" || $0.hasPrefix("--audio-codec=") }) {
+            args.append("--audio-codec=" + (config.recordPath == nil ? "raw" : "aac"))
         }
         if let title = config.windowTitle.map(sanitizedTitle), !title.isEmpty {
             args.append("--window-title=\(title)")
@@ -27,11 +33,30 @@ public enum ScrcpyCommandBuilder {
         return args
     }
 
+    /// Replaces the session's codec, and caps its picture size and rate: smaller wishes stay.
+    private static func useSoftwareEncoder(_ name: String, limits: (size: Int, fps: Int),
+                                           in args: inout [String]) throws {
+        guard !name.isEmpty, name.utf8.count <= 64,
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }) else {
+            throw ScrcpyConfigError.invalidValue("videoEncoder")
+        }
+        func capped(_ option: String, _ limit: Int) -> String {
+            let asked = args.first { $0.hasPrefix(option) }.flatMap { Int($0.dropFirst(option.count)) }
+            return option + String(min(asked ?? limit, limit))
+        }
+        let own = [capped("--max-size=", limits.size), capped("--max-fps=", limits.fps),
+                   "--video-codec=h264", "--video-encoder=\(name)"]
+        args.removeAll { a in ["--max-size=", "--max-fps=", "--video-codec="].contains { a.hasPrefix($0) } }
+        args += own
+    }
+
     // MARK: Wi-Fi bridge tuning
 
     private static let bufferRange = 0...1000
 
     private static func appendWifiTuning(_ t: ScrcpyWifiTuning, mode: ScrcpyMode, to args: inout [String]) throws {
+        // It has neither a picture nor a keyboard, and its own buffer.
+        if mode == .sound { return }
         // The camera source has no input to control; PC Mode and App Windows may set their own keyboard.
         if let keyboard = t.keyboard, !isCamera(mode), ownKeyboard(mode) == nil {
             args.append("--keyboard=\(keyboard.rawValue)")
@@ -56,7 +81,8 @@ public enum ScrcpyCommandBuilder {
         switch mode {
         case .screen(let o): return o.bitRate != nil
         case .desktop(let o): return o.bitRate != nil
-        case .camera, .appWindow: return false
+        case .camera(let o): return o.bitRate != nil
+        case .appWindow, .sound: return false
         }
     }
 
@@ -74,7 +100,7 @@ public enum ScrcpyCommandBuilder {
         switch mode {
         case .desktop(let o): return o.keyboard
         case .appWindow(let o): return o.keyboard
-        case .screen, .camera: return nil
+        case .screen, .camera, .sound: return nil
         }
     }
 
@@ -84,7 +110,8 @@ public enum ScrcpyCommandBuilder {
         case .screen(let o): return o.audioEnabled
         case .desktop(let o): return o.audioEnabled
         case .camera(let o): return o.playsAudio
-        case .appWindow: return false
+        case .appWindow(let o): return o.audioEnabled
+        case .sound: return true
         }
     }
 
@@ -110,10 +137,9 @@ public enum ScrcpyCommandBuilder {
         if o.screenOff { args.append("--turn-screen-off") }
         if o.alwaysOnTop { args.append("--always-on-top") }
         if o.borderless { args.append("--window-borderless") }
-        if let path = o.recordPath {
-            guard isValidRecordPath(path) else { throw ScrcpyConfigError.invalidValue("recordPath") }
-            args.append("--record=\(path)")
-        }
+        let format = try appendRecording(path: o.recordPath, format: nil, to: &args)
+        // As for the camera: AAC plays everywhere an MP4 does.
+        if format == .mp4, o.audioEnabled { args.append("--audio-codec=aac") }
     }
 
     private static func appendDesktop(_ o: ScrcpyDesktopOptions, tuning: ScrcpyWifiTuning?, to args: inout [String]) throws {
@@ -181,6 +207,10 @@ public enum ScrcpyCommandBuilder {
             guard (64...8192).contains(m) else { throw ScrcpyConfigError.invalidValue("maxSize") }
             args.append("--max-size=\(m)")
         }
+        if let b = o.bitRate {
+            guard (100_000...200_000_000).contains(b) else { throw ScrcpyConfigError.invalidValue("bitRate") }
+            args.append("--video-bit-rate=\(b)")
+        }
         if let zoom = o.zoom {
             guard zoom.isFinite, (0.1...100).contains(zoom) else { throw ScrcpyConfigError.invalidValue("zoom") }
             args.append("--camera-zoom=\(formatDecimal(zoom))")
@@ -245,6 +275,16 @@ public enum ScrcpyCommandBuilder {
             args.append("--mouse-bind=\(bind)")
         }
         if let ime = o.imePolicy { args.append("--display-ime-policy=\(ime.rawValue)") }
+        if !o.audioEnabled { args.append("--no-audio") }
+    }
+
+    /// The phone's mix goes over the link uncompressed: 48 kHz, 16 bit, stereo. scrcpy then plays it up to
+    /// 2 % faster or slower to keep the buffer level, as the two clocks differ.
+    private static let soundBufferMs = 200
+
+    private static func appendSound(to args: inout [String]) {
+        args += ["--no-video", "--no-window", "--no-control", "--require-audio", "--audio-codec=raw",
+                 "--audio-buffer=\(soundBufferMs)"]
     }
 
     // MARK: Helpers

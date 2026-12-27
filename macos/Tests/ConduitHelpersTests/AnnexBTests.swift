@@ -65,11 +65,23 @@ struct AnnexBTests {
     @Test func routesUsbToScrcpyAndWifiToEncryptedH264() {
         #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: false, usbAdbAttached: true, scrcpyAvailable: true) == .usbScrcpy)
         #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: true, usbAdbAttached: true, scrcpyAvailable: true) == .usbScrcpy)
-        #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: true, usbAdbAttached: false, scrcpyAvailable: true) == .wirelessH264)
-        #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: true, usbAdbAttached: false, scrcpyAvailable: false) == .wirelessH264)
+        // Off the cable without the scrcpy bridge: never the H.264 fallback, a reason instead.
+        #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: true, usbAdbAttached: false, scrcpyAvailable: true)
+            == .unavailable(PhoneStreamRoute.bridgeNeededHint))
+        #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: true, usbAdbAttached: false, scrcpyAvailable: true,
+                                        bridgeHint: "restarted") == .unavailable("restarted"))
+        #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: true, usbAdbAttached: false, scrcpyAvailable: false)
+            == .unavailable("scrcpy missing"))
         #expect(PhoneStreamRoute.choose(tunnelActive: false, wifiRoute: false, usbAdbAttached: true, scrcpyAvailable: false) == .unavailable("scrcpy missing"))
         #expect(PhoneStreamRoute.choose(tunnelActive: false, wifiRoute: false, usbAdbAttached: false, scrcpyAvailable: true) == .unavailable("Connect your phone"))
-        #expect(PhoneStreamRoute.wirelessH264.subtitle == "Encrypted Wi-Fi H.264")
-        #expect(PhoneStreamRoute.usbScrcpy.subtitle == "USB scrcpy")
+        #expect(PhoneStreamRoute.usbScrcpy.subtitle(over: "USB") == "USB scrcpy")
+    }
+
+    /// The phone may be on a network cable: then "Wi-Fi" is wrong.
+    @Test func theRouteIsNamedAfterWhatCarriesIt() {
+        #expect(PhoneStreamRoute.bridgeScrcpy.subtitle(over: "Wi-Fi") == "Encrypted Wi-Fi scrcpy")
+        #expect(PhoneStreamRoute.bridgeScrcpy.subtitle(over: "Ethernet") == "Encrypted Ethernet scrcpy")
+        #expect(PhoneStreamRoute.wirelessH264.subtitle(over: "Ethernet") == "Encrypted Ethernet H.264")
+        #expect(PhoneStreamRoute.unavailable("Connect your phone").subtitle(over: "Wi-Fi") == "Connect your phone")
     }
 }

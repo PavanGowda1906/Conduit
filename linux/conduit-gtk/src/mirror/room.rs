@@ -148,13 +148,13 @@ pub fn turn_window(ctx: &Ctx, w: &adw::Window, title: &'static str, aspect: f64)
     }
 }
 
-/// The phone's own window stays above the others. Only Hyprland can be asked for that.
-pub fn keep_on_top(ctx: &Ctx, title: &'static str) {
+/// The phone's own window, or scrcpy's, stays above the others. Only Hyprland can be asked for that.
+pub fn keep_on_top(ctx: &Ctx, title: &'static str, pid: u32) {
     ctx.hub.spawn(
         async move {
             let Ok(hypr) = Hyprland::connect().await else { return };
-            let me = i64::from(std::process::id());
-            let is = |w: &HyprWindow| w.pid == me && w.mapped && w.floating && w.conduit_title.as_deref() == Some(title);
+            let owner = i64::from(pid);
+            let is = |w: &HyprWindow| w.pid == owner && w.mapped && w.floating && w.conduit_title.as_deref() == Some(title);
             if let Some(w) = hypr.clients().await.ok().and_then(|l| l.into_iter().find(is)) {
                 let _ = hypr.request(&pin_request(&w.address, hypr.syntax())).await;
             }

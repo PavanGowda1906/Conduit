@@ -1,0 +1,26 @@
+Conduit: report a double click on the mirrored picture as one log line. Nothing is held back: every
+click is sent as usual. The app decides what it means (macos/Conduit/MirrorDoubleTap.swift).
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -953,6 +953,21 @@ sc_input_manager_process_mouse_button(struct sc_input_manager *im,
+     assert(im->mp->ops->process_mouse_click);
+     im->mp->ops->process_mouse_click(im->mp, &evt);
+ 
++    // Conduit: report a plain double click on the picture once its second click
++    // is over: a press that lasts or moves is a long press or a drag.
++    static SDL_MouseButtonEvent press;
++    if (down) {
++        press = *event;
++    } else if (event->button == SDL_BUTTON_LEFT && event->clicks == 2
++            && press.button == SDL_BUTTON_LEFT
++            && event->timestamp - press.timestamp < SDL_MS_TO_NS(300)
++            && SDL_fabsf(event->x - press.x) < 8
++            && SDL_fabsf(event->y - press.y) < 8
++            && !use_finger && !im->mp->relative_mode) {
++        LOGI("Conduit: double click");
++        fflush(stdout); // a pipe is fully buffered
++    }
++
+     if (im->mp->relative_mode) {
+         assert(!im->vfinger_down); // vfinger must not be used in relative mode
+         // No pinch-to-zoom simulation

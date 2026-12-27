@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -202,6 +202,8 @@ pub struct BridgeConfig {
     pub secret: crate::config::SessionSecret,
     /// The phone's companion endpoint, `<phone-ip>:27777`.
     pub phone: SocketAddr,
+    /// The network cable to dial it over, when there is one; read at each dial.
+    pub cable: crate::Cable,
     pub connect_timeout: Duration,
     pub ping_interval: Duration,
     pub ping_timeout: Duration,
@@ -216,6 +218,7 @@ impl BridgeConfig {
         Self {
             secret: secret.into(),
             phone,
+            cable: crate::Cable::default(),
             connect_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(10),
             ping_timeout: Duration::from_secs(30),
@@ -495,7 +498,7 @@ async fn connect_session(
     config: &BridgeConfig,
     tasks: &mut JoinSet<()>,
 ) -> Result<Arc<Session>, BridgeError> {
-    let socket = tokio::time::timeout(config.connect_timeout, TcpStream::connect(config.phone))
+    let socket = tokio::time::timeout(config.connect_timeout, crate::dial::connect(config.phone, &config.cable))
         .await
         .map_err(|_| BridgeError::Transport(TransportError::Timeout))??;
     let mut socket = socket;
@@ -837,7 +840,9 @@ impl TransportHandle {
             return Err(BridgeError::Unsupported);
         }
         // The copy is a `Zeroizing` too, wiped with the bridge's config.
-        start(BridgeConfig::new(SessionSecret::clone(&self.secret), SocketAddr::new(host, port))).await
+        let mut config = BridgeConfig::new(SessionSecret::clone(&self.secret), SocketAddr::new(host, port));
+        config.cable = self.cable.clone();
+        start(config).await
     }
 }
 

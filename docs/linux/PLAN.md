@@ -16,7 +16,7 @@ Every hard rule in `CLAUDE.md` applies on Linux too:
   `pm path com.conduit.companion` succeeds. `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL` override. Zero or several
   matches means "no phone". There's never a fallback to plain `adb`. The Linux selector returns `None`, never
   an empty argument list, so the macOS "known gap" (`AdbTarget.selector == []`) can't exist here.
-- **Shizuku**: never touch port 5555. Wireless arming uses a random port in 49152-65535.
+- **Shizuku**: wireless arming shares port 5555 with it: reused when open, never moved, never closed.
 - **No `panic = "abort"`** and no `.unwrap()` / `.expect()` outside tests.
 - **Argv only**: `std::process::Command` / `tokio::process::Command` with argument vectors, and no `sh -c` with
   interpolated strings. Phone shell strings come only from the vetted `PhoneShellCommand` builders.
@@ -68,7 +68,7 @@ linux/                        separate Cargo workspace (keeps GTK out of the mac
 | Clipboard | NSPasteboard poll | `wl-paste --watch` / `wl-copy` on Wayland, `xclip` on X11 (argv only) | No compositor-specific code |
 | Bonjour | NWBrowser | `mdns-sd` (pure Rust) | No avahi dependency |
 | Camera | scrcpy window + record | the same, **plus** `--v4l2-sink=/dev/videoN` when v4l2loopback is loaded (the phone becomes a webcam for any app) | Linux-only bonus |
-| scrcpy | bundled patched build | distro `scrcpy` (Arch has 5.1). The patches are optional (runtime rotation falls back to a restart) | |
+| scrcpy | bundled patched build | distro `scrcpy` (Arch has 5.x). The patches are optional (runtime rotation falls back to a restart) | |
 | Global hotkeys | Carbon | `org.freedesktop.portal.GlobalShortcuts` (phase L4) | Wayland-correct |
 | Wireless H.264 fallback | VideoToolbox | GStreamer `avdec_h264` via gtk4 `GtkMediaStream`, or skip (phase L4) | Rarely needed now that the ADB bridge carries scrcpy |
 

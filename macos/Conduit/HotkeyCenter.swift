@@ -18,6 +18,8 @@ import ConduitHelpers
 final class HotkeyCenter {
     /// A registered shortcut was pressed.
     var onAction: ((ShortcutAction) -> Void)?
+    /// Its key was let go (not reported when the shortcut was unregistered meanwhile).
+    var onRelease: ((ShortcutAction) -> Void)?
     /// `failures` changed.
     var onFailuresChange: (() -> Void)?
 
@@ -116,9 +118,10 @@ final class HotkeyCenter {
     private func installHandlerIfNeeded() -> Bool {
         Self.current = self
         if handler != nil { return true }
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let kinds = [kEventHotKeyPressed, kEventHotKeyReleased]
+        let specs = kinds.map { EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0)) }
         var ref: EventHandlerRef?
-        let status = InstallEventHandler(GetApplicationEventTarget(), conduitHotKeyHandler, 1, &spec, nil, &ref)
+        let status = InstallEventHandler(GetApplicationEventTarget(), conduitHotKeyHandler, specs.count, specs, nil, &ref)
         guard status == noErr, let ref else { return false }
         handler = ref
         return true
@@ -131,11 +134,11 @@ final class HotkeyCenter {
     }
 
     /// From the Carbon callback, on the main thread.
-    fileprivate static func dispatch(id: UInt32) {
+    fileprivate static func dispatch(id: UInt32, released: Bool) {
         guard let center = current, !center.isPaused, let scope = center.activeScope,
               let action = ShortcutAction(hotkeyId: id), action.scope == scope,
               center.registeredBindings[action] != nil else { return }
-        center.onAction?(action)
+        if released { center.onRelease?(action) } else { center.onAction?(action) }
     }
 }
 
@@ -151,8 +154,9 @@ private func conduitHotKeyHandler(_ next: EventHandlerCallRef?, _ event: EventRe
         return OSStatus(eventNotHandledErr)
     }
     let id = hotKeyID.id
+    let released = GetEventKind(event) == UInt32(kEventHotKeyReleased)
     MainActor.assumeIsolated {
-        HotkeyCenter.dispatch(id: id)
+        HotkeyCenter.dispatch(id: id, released: released)
     }
     return noErr
 }

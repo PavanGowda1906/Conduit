@@ -29,6 +29,10 @@ impl ExternalDisplay {
         self.pid.get()
     }
 
+    pub fn opened(&self, pid: u32) {
+        self.pid.set(Some(pid));
+    }
+
     /// scrcpy printed its display line. Lines of a process that was replaced are ignored.
     pub fn display_ready(&self, info: VirtualDisplayInfo) {
         let Some(owner) = self.owner.upgrade() else { return };
@@ -75,7 +79,12 @@ impl DesktopDisplay for ExternalDisplay {
             let r = rx.recv().await.unwrap_or_else(|_| Err("scrcpy did not start".into()));
             match r {
                 Ok(pid) => {
-                    self.pid.set(Some(pid));
+                    let me = self.owner.clone();
+                    owner.opened(SessionKey::Desktop, pid, move |pid| {
+                        if let Some(o) = me.upgrade() {
+                            o.pcmode.window_opened(pid);
+                        }
+                    });
                     Ok(())
                 }
                 Err(e) => {

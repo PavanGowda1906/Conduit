@@ -196,7 +196,10 @@ impl Info {
         self.quality.set("tune", m.quality.title(m.mode));
         let (sym, label) = match m.route.as_ref().map(|r| r.kind) {
             Some(RouteKind::Usb) => ("usb", "USB"),
-            Some(_) => ("wifi", "Wi-Fi"),
+            Some(_) => match m.route.as_ref().map_or("Wi-Fi", |r| r.link) {
+                "Wi-Fi" => ("wifi", "Wi-Fi"),
+                link => ("lan", link),
+            },
             None => ("link", "Connection"),
         };
         self.connection.set(sym, label);

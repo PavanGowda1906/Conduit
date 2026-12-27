@@ -1,5 +1,6 @@
-//! Bundled fonts, loaded for this process only (nothing is installed system-wide): Inter
-//! (`InterVariable.ttf`, variable: opsz 14-32, wght 100-900; OFL-1.1) as the default interface
+//! Bundled fonts, loaded for this process only (nothing is installed system-wide): Plus Jakarta Sans,
+//! the Mac app's face, as the default; Inter
+//! (`InterVariable.ttf`, variable: opsz 14-32, wght 100-900; OFL-1.1) as an interface
 //! face, Google Sans Flex (variable: wght, wdth, opsz, slnt, ROND; OFL-1.1) and Plus Jakarta Sans
 //! (OFL-1.1) as interface choices, Google Sans Code (variable wght; OFL-1.1) for numerals and
 //! codes, and Material Symbols Rounded (variable: FILL, wght, GRAD, opsz; Apache-2.0) for icons.
@@ -33,7 +34,7 @@ pub const SYMBOLS_FAMILY: &str = "Material Symbols Rounded";
 pub const TEXT_FAMILY: &str = "Plus Jakarta Sans";
 /// Google Sans Flex (bundled interface choice).
 pub const UI_FAMILY: &str = "Google Sans Flex";
-/// Inter, the default interface face (the family name inside `InterVariable.ttf`).
+/// Inter (the family name inside `InterVariable.ttf`).
 pub const INTER_FAMILY: &str = "Inter Variable";
 /// The Lens numerals / code face.
 pub const CODE_FAMILY: &str = "Google Sans Code";
@@ -223,22 +224,22 @@ fn load_uncached() -> FontStatus {
 /// The interface face the user picked.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UiFont {
-    /// Inter (bundled; the default).
+    /// Plus Jakarta Sans (bundled; the default, as in the Mac app).
     #[default]
+    PlusJakartaSans,
+    /// Inter (bundled).
     Inter,
     /// Google Sans Flex (bundled).
     GoogleSansFlex,
-    /// Plus Jakarta Sans (bundled).
-    PlusJakartaSans,
     /// Any installed family, by fontconfig family name.
     System(String),
 }
 
 impl UiFont {
     /// The bundled choices, in picker order.
-    pub const BUNDLED: [UiFont; 3] = [UiFont::Inter, UiFont::GoogleSansFlex, UiFont::PlusJakartaSans];
+    pub const BUNDLED: [UiFont; 3] = [UiFont::PlusJakartaSans, UiFont::Inter, UiFont::GoogleSansFlex];
 
-    /// Parses a [`KEY_UI_FONT`] value. Unknown ids and unusable family names give Inter.
+    /// Parses a [`KEY_UI_FONT`] value. Unknown ids and unusable family names give the default.
     pub fn from_id(id: &str) -> UiFont {
         let id = id.trim();
         match id {
@@ -247,7 +248,7 @@ impl UiFont {
             "plus-jakarta-sans" => UiFont::PlusJakartaSans,
             _ => match id.strip_prefix("system:").map(str::trim) {
                 Some(f) if valid_family(f) => UiFont::bundled_named(f).unwrap_or_else(|| UiFont::System(f.to_owned())),
-                _ => UiFont::Inter,
+                _ => UiFont::default(),
             },
         }
     }
@@ -264,7 +265,7 @@ impl UiFont {
             if valid_family(family) {
                 UiFont::System(family.trim().to_owned())
             } else {
-                UiFont::Inter
+                UiFont::default()
             }
         })
     }
@@ -300,7 +301,7 @@ impl UiFont {
     /// The CSS `font-family` stack: the chosen face, then [`super::tokens::FONT_FALLBACK`].
     pub fn stack(&self) -> String {
         match self {
-            UiFont::Inter => super::tokens::FONT_STACK.to_owned(),
+            UiFont::PlusJakartaSans => super::tokens::FONT_STACK.to_owned(),
             other => format!("\"{}\", {}", other.family(), super::tokens::FONT_FALLBACK),
         }
     }
@@ -409,7 +410,7 @@ pub fn stylesheet(font: &UiFont) -> String {
 }
 
 thread_local! {
-    static CURRENT: std::cell::RefCell<UiFont> = const { std::cell::RefCell::new(UiFont::Inter) };
+    static CURRENT: std::cell::RefCell<UiFont> = const { std::cell::RefCell::new(UiFont::PlusJakartaSans) };
     static PROVIDER: OnceCell<gtk::CssProvider> = const { OnceCell::new() };
 }
 
@@ -504,10 +505,10 @@ mod tests {
         let sys = UiFont::from_id("system:Noto Sans");
         assert_eq!(sys, UiFont::System("Noto Sans".to_owned()));
         assert_eq!(sys.id(), "system:Noto Sans");
-        assert_eq!(UiFont::default(), UiFont::Inter);
-        // Unknown, empty and unsafe values fall back to Inter.
+        assert_eq!(UiFont::default(), UiFont::PlusJakartaSans);
+        // Unknown, empty and unsafe values fall back to it.
         for bad in ["", "sf-pro", "system:", "system:  ", "system:a\";}x{", "system:a\nb"] {
-            assert_eq!(UiFont::from_id(bad), UiFont::Inter, "{bad:?}");
+            assert_eq!(UiFont::from_id(bad), UiFont::PlusJakartaSans, "{bad:?}");
         }
         // Picking a bundled family from the installed list is the bundled choice.
         assert_eq!(UiFont::from_id("system:Inter Variable"), UiFont::Inter);
@@ -516,11 +517,11 @@ mod tests {
     }
 
     #[test]
-    fn stacks_lead_with_the_choice_and_keep_inter_as_fallback() {
-        assert_eq!(UiFont::Inter.stack(), crate::design::tokens::FONT_STACK);
-        assert!(UiFont::Inter.stack().starts_with("\"Inter Variable\""));
+    fn stacks_lead_with_the_choice_and_fall_back_to_the_default() {
+        assert_eq!(UiFont::PlusJakartaSans.stack(), crate::design::tokens::FONT_STACK);
+        assert!(UiFont::Inter.stack().starts_with("\"Inter Variable\", \"Plus Jakarta Sans\""));
         let g = UiFont::GoogleSansFlex.stack();
-        assert!(g.starts_with("\"Google Sans Flex\", \"Inter Variable\""), "{g}");
+        assert!(g.starts_with("\"Google Sans Flex\", \"Plus Jakarta Sans\""), "{g}");
         assert!(g.ends_with("sans-serif"));
         let s = UiFont::System("Noto Sans".to_owned()).stack();
         assert!(s.starts_with("\"Noto Sans\", "), "{s}");
@@ -537,9 +538,9 @@ mod tests {
         assert!(css.contains("window.cg-glass-window"));
         // The hero headline is tight; captions are not.
         assert!(css.contains(".cg-hero-title { font-family: \"Inter Variable\""));
-        assert!(css.contains("letter-spacing: -1.13px; font-variation-settings: \"opsz\" 32;"), "{css}");
-        assert!(css.contains(".cg-caption { font-family: \"Inter Variable\", \"Inter\", \"Google Sans Flex\", \"Plus Jakarta Sans\", \"Cantarell\", sans-serif; letter-spacing: 0.04px; font-variation-settings: \"opsz\" 14; }"), "{css}");
-        // Other faces only change the family (the tokens are tuned for Google Sans Flex).
+        assert!(css.contains("letter-spacing: -0.69px; font-variation-settings: \"opsz\" 32;"), "{css}");
+        assert!(css.contains("letter-spacing: 0.04px; font-variation-settings: \"opsz\" 14; }"), "{css}");
+        // Other faces only change the family (the scale is the Mac app's).
         let g = stylesheet(&UiFont::GoogleSansFlex);
         assert!(!g.contains("letter-spacing"));
         assert!(g.contains(".cg-display { font-family: \"Google Sans Flex\""));

@@ -14,6 +14,16 @@ struct NotificationCardEntry: Identifiable, Equatable {
     /// The notification has a reply action (messaging apps).
     let canReply: Bool
     let postTimeMs: Int64
+    let package: String
+    /// The notification's own buttons, without the one that takes a reply.
+    let buttons: [CardButton]
+    /// It holds a one-time code, which Copy Code puts on the clipboard. The code itself is not here.
+    let hasCode: Bool
+
+    struct CardButton: Equatable {
+        let index: UInt8
+        let title: String
+    }
 
     var id: String { key }
 
@@ -31,12 +41,16 @@ struct NotificationCardEntry: Identifiable, Equatable {
         isOngoing = item.isOngoing
         canReply = item.actions.contains { $0.hasReply }
         postTimeMs = item.postTimeMs
+        package = item.package
+        buttons = item.redacted ? [] : item.actions.filter { !$0.hasReply && !$0.title.isEmpty }.prefix(3)
+            .map { CardButton(index: $0.index, title: String($0.title.prefix(18))) }
+        hasCode = item.otp != nil && !item.redacted
     }
 
     static func == (a: NotificationCardEntry, b: NotificationCardEntry) -> Bool {
         a.key == b.key && a.appLabel == b.appLabel && a.icon === b.icon && a.title == b.title && a.text == b.text
             && a.redacted == b.redacted && a.isOngoing == b.isOngoing && a.canReply == b.canReply
-            && a.postTimeMs == b.postTimeMs
+            && a.postTimeMs == b.postTimeMs && a.package == b.package && a.buttons == b.buttons && a.hasCode == b.hasCode
     }
 }
 
@@ -45,6 +59,11 @@ struct NotificationCardEntry: Identifiable, Equatable {
 protocol NotificationsPopoverActions: AnyObject {
     func replyToNotification(key: String, text: String)
     func dismissNotification(key: String)
+    /// Its app, in PC Mode.
+    func openNotification(package: String)
+    func pressNotificationButton(key: String, index: UInt8)
+    func copyNotificationCode(key: String)
+    func clearNotifications()
 }
 
 /// State the notifications popover renders. Memory only: nothing here is logged or persisted, and
@@ -59,6 +78,9 @@ final class NotificationsPopoverModel: ObservableObject {
     @Published var replyingKey: String?
     @Published var replyText = ""
     @Published var busyKeys: Set<String> = []
+    @Published var isClearing = false
+    /// Why Clear All did not clear all.
+    @Published var clearError: String?
     /// Short, content-free errors per card.
     @Published var errors: [String: String] = [:]
     /// Bumped when a reply field opens, so it takes focus.
@@ -88,6 +110,7 @@ final class NotificationsPopoverModel: ObservableObject {
     func resetTransientState() {
         cancelReply()
         set(\.errors, [:])
+        set(\.clearError, nil)
         set(\.busyKeys, [])
     }
 }
@@ -177,6 +200,24 @@ struct NotificationsPopoverView: View {
                     .foregroundColor(PcModeStyle.onSurfaceVariant)
             }
             Spacer(minLength: 0)
+            if let error = model.clearError {
+                Text(error)
+                    .font(PcModeStyle.labelSm)
+                    .foregroundColor(PcModeStyle.onSurfaceVariant)
+                    .lineLimit(1)
+            }
+            if model.cards.contains(where: { !$0.isOngoing }) {
+                Button { model.actions?.clearNotifications() } label: {
+                    Text("Clear All")
+                        .font(PcModeStyle.labelMd)
+                        .foregroundColor(PcModeStyle.onSurface)
+                        .padding(.horizontal, PcModeStyle.spaceMD)
+                        .frame(height: 28)
+                }
+                .buttonStyle(PcModeFlatButtonStyle())
+                .disabled(model.isClearing)
+                .help("Dismiss every notification on the phone")
+            }
         }
     }
 }
@@ -199,6 +240,26 @@ private struct NotificationCardView: View {
     private var isReplying: Bool { model.replyingKey == card.key }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: PcModeStyle.spaceSM) {
+            Button { model.actions?.openNotification(package: card.package) } label: { content }
+                .buttonStyle(.plain)
+                .help("Open \(card.appLabel)")
+                .accessibilityHint("Opens the app")
+            if isReplying {
+                replyField
+            }
+            actionRow
+        }
+        .padding(PcModeStyle.spaceMD)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: PcModeStyle.radiusLG, style: .continuous)
+            .fill(PcModeStyle.containerHigh.opacity(0.7)))
+        .overlay(RoundedRectangle(cornerRadius: PcModeStyle.radiusLG, style: .continuous)
+            .strokeBorder(PcModeStyle.outline, lineWidth: 1))
+        .animation(PixelMotion.defaultEffects, value: isReplying)
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: PcModeStyle.spaceSM) {
             HStack(spacing: PcModeStyle.spaceSM) {
                 TaskbarAppIcon(icon: card.icon, size: 16)
@@ -225,18 +286,9 @@ private struct NotificationCardView: View {
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if isReplying {
-                replyField
-            }
-            actionRow
         }
-        .padding(PcModeStyle.spaceMD)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: PcModeStyle.radiusLG, style: .continuous)
-            .fill(PcModeStyle.containerHigh.opacity(0.7)))
-        .overlay(RoundedRectangle(cornerRadius: PcModeStyle.radiusLG, style: .continuous)
-            .strokeBorder(PcModeStyle.outline, lineWidth: 1))
-        .animation(PixelMotion.defaultEffects, value: isReplying)
+        .contentShape(Rectangle())
     }
 
     private var replyField: some View {
@@ -267,8 +319,30 @@ private struct NotificationCardView: View {
         .overlay(Capsule().strokeBorder(PcModeStyle.outline, lineWidth: 1))
     }
 
+    /// The notification's own buttons can be long, so they may take a second line.
     private var actionRow: some View {
+        VStack(alignment: .leading, spacing: PcModeStyle.spaceSM) {
+            if !card.buttons.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: PcModeStyle.spaceSM) { ownButtons }
+                    VStack(alignment: .leading, spacing: PcModeStyle.spaceSM) { ownButtons }
+                }
+            }
+            mainButtons
+        }
+    }
+
+    @ViewBuilder private var ownButtons: some View {
+        ForEach(card.buttons, id: \.index) { button in
+            pill(button.title) { model.actions?.pressNotificationButton(key: card.key, index: button.index) }
+        }
+    }
+
+    private var mainButtons: some View {
         HStack(spacing: PcModeStyle.spaceSM) {
+            if card.hasCode {
+                pill("Copy Code") { model.actions?.copyNotificationCode(key: card.key) }
+            }
             if card.canReply {
                 if isReplying {
                     pill("Cancel") { model.cancelReply() }

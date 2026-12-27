@@ -1125,7 +1125,7 @@ impl View {
             MenuItem::new("Hide bank, wallet and code apps", None, move || {
                 ctx.update_settings(move |s| s.hide_sensitive_apps = !hide);
                 ctx.hub.set_hide_sensitive_apps(!hide);
-                ctx.toast(if hide { "Sensitive apps are shown in new alerts" } else { "Sensitive apps are hidden from new alerts" });
+                ctx.toast(if hide { "Alerts of sensitive apps are shown" } else { "Alerts of sensitive apps are hidden" });
             })
             .checked(hide),
         );

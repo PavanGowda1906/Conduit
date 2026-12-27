@@ -26,7 +26,7 @@ final class FloatingToastController {
     private var themeCancellable: AnyCancellable?
 
     init() {
-        themeCancellable = PixelThemeStore.shared.objectWillChange.sink { [weak self] _ in
+        themeCancellable = LookStore.panelChanges.sink { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.panels.forEach { $0.applyTheme() }
             }
@@ -149,16 +149,16 @@ private final class ToastPanel: ConduitToastPanel {
 
     override var canBecomeKey: Bool { true }
 
-    // Single window-level NSVisualEffectView blur (the base's) + flat Monet 28pt tonal surface.
+    // The base's single surface (blur or glass) + flat Monet 28pt tonal surface.
     private func buildViews() {
         tonalTintView.wantsLayer = true
         tonalTintView.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(tonalTintView)
+        content.addSubview(tonalTintView)
         NSLayoutConstraint.activate([
-            tonalTintView.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            tonalTintView.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            tonalTintView.topAnchor.constraint(equalTo: background.topAnchor),
-            tonalTintView.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+            tonalTintView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            tonalTintView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            tonalTintView.topAnchor.constraint(equalTo: content.topAnchor),
+            tonalTintView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
 
         stack.orientation = .vertical
@@ -166,11 +166,11 @@ private final class ToastPanel: ConduitToastPanel {
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(stack)
+        content.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: background.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.widthAnchor.constraint(equalToConstant: FloatingToastController.width),
         ])
 
@@ -264,9 +264,9 @@ private final class ToastPanel: ConduitToastPanel {
     func applyTheme() {
         let theme = PixelThemeStore.shared
         appearance = theme.nsAppearance
-        let p = theme.currentAppKitPalette
+        let p = LookStore.shared.panelPalette(theme.currentAppKitPalette)
 
-        tonalTintView.layer?.backgroundColor = p.nsSurfaceContainerHigh.withAlphaComponent(0.94).cgColor
+        tonalTintView.layer?.backgroundColor = tint(p, pixel: 0.94)
         badgeView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
         badgeImageView.image = PixelIcon.nsImage(
             item.redacted ? "lock" : (item.otp != nil ? "security" : "notifications_active"),

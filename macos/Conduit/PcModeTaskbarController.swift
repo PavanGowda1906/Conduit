@@ -28,6 +28,13 @@ struct TaskbarWindowEntry: Identifiable, Equatable {
     var id: Int { window.taskId }
     /// Hidden behind the desktop (minimized, or Home).
     var isMinimized: Bool { !window.isVisible }
+    /// Its state and size.
+    var subtitle: String {
+        let size = "\(window.bounds.width) × \(window.bounds.height)"
+        if isMinimized { return "Minimized · \(size)" }
+        if isMaximized { return isFocused ? "Focused · Maximized" : "Maximized" }
+        return isFocused ? "Focused · \(size)" : size
+    }
 
     static func == (a: TaskbarWindowEntry, b: TaskbarWindowEntry) -> Bool {
         a.window == b.window && a.label == b.label && a.icon === b.icon && a.isFocused == b.isFocused
@@ -45,6 +52,8 @@ enum TaskbarAnchor: Hashable {
     case notifications
     /// The tray's Quick Settings button.
     case quickSettings
+    /// The tray's clock (calendar).
+    case clock
 }
 
 /// What the taskbar's buttons do. Implemented by `PcModeTaskbarController`.
@@ -52,10 +61,12 @@ enum TaskbarAnchor: Hashable {
 protocol TaskbarActions: AnyObject {
     func toggleDrawer()
     func toggleOverview()
+    func toggleGameMode()
     func showDesktop()
     func goBack()
-    /// Click: focus the app's top window (restoring it when minimized), or open a pinned app that
-    /// is not running.
+    /// A click on the app's button: what `TaskbarItem.click` says.
+    func click(_ item: TaskbarItem)
+    /// Focuses the app's top window (restoring it when minimized), or opens an app that is not running.
     func activate(_ item: TaskbarItem)
     func closeTopWindow(of item: TaskbarItem)
     func focusWindow(_ window: PhoneTask)
@@ -70,10 +81,13 @@ protocol TaskbarActions: AnyObject {
     func toggleMaximizeWindow(_ window: PhoneTask)
     func snapWindow(_ side: TileSnap, window: PhoneTask)
     func togglePin(_ package: String)
+    func toggleDesktopIcon(_ package: String)
     /// The active layout again switches to Floating.
     func selectLayout(_ layout: TileLayout)
     func toggleNotifications()
     func toggleQuickSettings()
+    func toggleCalendar()
+    func showShortcutList()
 }
 
 /// State the PC Mode taskbar and its popovers render. Values are only assigned when they change,
@@ -87,6 +101,8 @@ final class TaskbarModel: ObservableObject {
     @Published var layout: TileLayout?
     @Published var autoTile = true
     @Published var pinnedFull = false
+    /// Apps with an icon on the desktop; nil where there are no icons.
+    @Published var onDesktop: Set<String>?
     @Published var isDrawerOpen = false
     @Published var isOverviewOpen = false
     /// App Drawer button tooltip; names PC Mode shortcuts macOS refused to register.
@@ -122,6 +138,9 @@ final class TaskbarTrayModel: ObservableObject {
     @Published var batteryCharging = false
     @Published var isNotificationsOpen = false
     @Published var isQuickSettingsOpen = false
+    @Published var isCalendarOpen = false
+    /// Whether Game Mode is on; nil: it is not offered, as no game is in front.
+    @Published var gameMode: Bool?
 
     weak var actions: TaskbarActions?
 
@@ -151,9 +170,12 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     var onContextChange: ((Bool) -> Void)?
 
     private(set) var pinned: PinnedApps
+    private var recent: RecentApps
     private let environment: AppEnvironment
     /// The right zone: notifications popover, route and battery, Quick Settings.
     private lazy var tray = PcModeTrayController(taskbar: self, environment: environment, tiling: tiling)
+    /// Window switcher and pictures, calendar, list of shortcuts, level bars, swipes.
+    private lazy var extras = PcModeExtras(taskbar: self, tray: tray, environment: environment)
     private var pcMode: PcModeController { environment.pcMode }
     private var scrcpy: ScrcpySessionManager { environment.scrcpy }
     private var appCatalog: AppCatalogStore { environment.appCatalog }
@@ -163,6 +185,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     private var drawerPanel: TaskbarPopoverPanel?
     /// Failed taskbar and window actions (memory only).
     private let toastModel = TaskbarToastModel()
+    let shortcutList = ShortcutListModel()
     private var toastPanel: TaskbarToastPanel?
     private static let toastDuration: TimeInterval = 4.5
     /// The catalog the drawer's tiles were built from (rebuilt only when it changes).
@@ -170,7 +193,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     private var drawerSourceIconCount = 0
     private var popovers: [TaskbarPopoverPanel] = []
     /// A popover is replacing another; its dismissal must not hand focus back to scrcpy.
-    private var presenting = false
+    private(set) var presenting = false
     private var observers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var sessionActive = false
@@ -186,6 +209,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         self.environment = environment
         self.tiling = tiling
         pinned = PinnedApps.decode(UserDefaults.standard.data(forKey: PinnedApps.defaultsKey))
+        recent = RecentApps(UserDefaults.standard.stringArray(forKey: DefaultsKey.pcModeRecentPackages.rawValue) ?? [])
         model.actions = self
         drawerModel.actions = self
         tiling.onChange = { [weak self] in self?.refresh() }
@@ -227,6 +251,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     /// App termination: close every panel and stop observing.
     func tearDown() {
         isTornDown = true
+        let hadSession = sessionActive
         sessionActive = false
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
@@ -235,6 +260,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         dismissPopovers(animated: false)
         taskbarPanel?.orderOut(nil)
         toastPanel?.hide(animated: false)
+        if hadSession { extras.endSession() }
     }
 
     func isPinned(_ package: String) -> Bool { pinned.contains(package) }
@@ -257,6 +283,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         model.tray.set(\.isQuickSettingsOpen, false)
         drawerModel.set(\.query, "")
         tray.endSession()
+        extras.endSession()
         setContextActive(false)
     }
 
@@ -289,11 +316,23 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         model.set(\.layout, tiling.layout)
         model.set(\.autoTile, tiling.autoTile)
         model.set(\.pinnedFull, pinned.isFull)
+        model.set(\.onDesktop, pcMode.desktopIcons.packages.map(Set.init))
+        fillDesktop()
         model.set(\.isOverviewOpen, overviewPanel.map { $0.isVisible && !$0.isDismissing } ?? false)
         let drawerOpen = drawerPanel.map { $0.isVisible && !$0.isDismissing } ?? false
         model.set(\.isDrawerOpen, drawerOpen)
         if drawerOpen { updateDrawerModel() }
+        model.tray.set(\.gameMode, offersGameMode(in: windows, focused: focusedId))
         tray.update(model.tray)
+        extras.update()
+    }
+
+    /// A phone whose desktop was never arranged gets a few icons as soon as its apps are known.
+    private func fillDesktop() {
+        guard pcMode.desktopIcons.wantsFirst, !appCatalog.apps.isEmpty else { return }
+        updateDrawerModel()
+        pcMode.desktopIcons.putFirst(FirstDesktopIcons.pick(pinned: pinned.packages,
+                                                            apps: drawerModel.apps.map { ($0.package, $0.category) }))
     }
 
     private func catalogLabels(for packages: Set<String>) -> [String: String] {
@@ -432,6 +471,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         if let panel = taskbarPanel { return panel }
         PixelFonts.registerIfNeeded()
         let panel = TaskbarPanel(rootView: TaskbarView(model: model))
+        panel.onScroll = { [weak self] event in self?.extras.scrolled(event) }
         taskbarPanel = panel
         return panel
     }
@@ -464,6 +504,24 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
             popover.show(trailingEdge: strip.maxX - inset, above: strip)
         }
     }
+
+    /// Shows `popover` in the middle of the PC Mode window (window switcher, list of shortcuts), closing
+    /// any other popover.
+    func presentCentred(_ popover: TaskbarPopoverPanel) {
+        guard sessionActive, let area = pcModeArea() else { return }
+        popover.centre = area
+        showExclusively(popover) {
+            popover.fitToContent()
+            popover.show(size: popover.frame.size, centeredIn: area)
+        }
+    }
+
+    /// The taskbar's place on the screen while PC Mode runs.
+    var strip: CGRect? { sessionActive && !isTornDown ? taskbarPanel?.frame ?? targetFrame() : nil }
+    var isToastVisible: Bool { toastPanel?.isVisible ?? false }
+    var isPopoverOpen: Bool { popovers.contains { $0.isVisible && !$0.isDismissing } }
+    /// Also while it fades out.
+    var isOverviewVisible: Bool { overviewPanel?.isVisible ?? false }
 
     /// Closes every other popover (without handing focus back to scrcpy), then runs `show`.
     private func showExclusively(_ popover: TaskbarPopoverPanel, _ show: () -> Void) {
@@ -505,7 +563,8 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
 
     private func ensureOverview() -> TaskbarPopoverPanel {
         if let panel = overviewPanel { return panel }
-        let panel = makePopover(rootView: TaskbarOverviewView(model: model), width: TaskbarOverviewView.width)
+        let panel = makePopover(rootView: TaskbarOverviewView(model: model, extras: extras, pictures: extras.pictures),
+                                width: TaskbarOverviewView.width)
         overviewPanel = panel
         return panel
     }
@@ -547,14 +606,17 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         drawerModel.set(\.size, size)
         drawerModel.set(\.query, "")
         drawerModel.set(\.filter, .all)
+        drawerModel.set(\.category, nil)
         updateDrawerModel()
         drawerModel.openCount += 1
+        // The user may have removed some on the desktop itself.
+        pcMode.desktopIcons.refresh()
         showExclusively(panel) { panel.show(size: size, centeredIn: area) }
     }
 
     /// The PC Mode window in AppKit coordinates: the located scrcpy window (windowed style), else
     /// the planned window rect.
-    private func pcModeArea() -> CGRect? {
+    func pcModeArea() -> CGRect? {
         guard let plan = pcMode.plan else { return nil }
         if !plan.borderless, let frame = scrcpyWindowFrame { return frame }
         guard let primary = NSScreen.screens.first else { return nil }
@@ -576,14 +638,18 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
                 let label = app.label.isEmpty ? Self.fallbackLabel(app.package) : app.label
                 entries.append(AppDrawerEntry(package: app.package, label: label, icon: icons[app.package],
                                               isSystem: app.isSystem,
-                                              searchKey: AppDrawerSearch.key(label: label, package: app.package)))
+                                              category: .of(label: label, package: app.package, isSystem: app.isSystem,
+                                                            isGame: app.isGame),
+                                              searchKey: AppSearchKey(label: label, package: app.package)))
             }
             entries.sort { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
             drawerModel.set(\.apps, entries)
         }
         drawerModel.set(\.installedCount, apps.count)
         drawerModel.set(\.pinned, Set(pinned.packages))
+        drawerModel.set(\.recent, recent.packages)
         drawerModel.set(\.pinnedFull, pinned.isFull)
+        drawerModel.set(\.onDesktop, pcMode.desktopIcons.packages.map(Set.init))
         drawerModel.set(\.isLoading, appCatalog.isLoading)
         drawerModel.set(\.catalogError, appCatalog.lastError)
     }
@@ -592,6 +658,7 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     /// shortcuts macOS refused to register (`failed`) are named in the tooltip, and a refused
     /// drawer shortcut dims the chip.
     func updateShortcutNotes(failed: [ShortcutAction], store: ShortcutStore) {
+        shortcutList.update(bindings: store.bindings(in: .pcMode), unavailable: Set(failed))
         let drawerKey = store.combo(for: .pcToggleAppDrawer)?.displayString
         drawerModel.set(\.shortcutLabel, drawerKey)
         let drawerFailed = failed.contains(.pcToggleAppDrawer)
@@ -615,24 +682,45 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
     func launchFromDrawer(_ package: String) {
         guard sessionActive, AndroidName.isValidPackage(package) else { return }
         drawerPanel?.dismiss()
+        open(package)
+    }
+
+    /// Shows the app's window when it has one, or opens it.
+    func open(_ package: String) {
+        guard sessionActive, AndroidName.isValidPackage(package) else { return }
         if let window = pcMode.windows.first(where: { $0.package == package }) {
+            noteOpened(package)
             focus(window)
         } else {
-            // PcModeController.perform asks for fast polls once the launch went through.
-            pcMode.launch(package: package, bounds: tiling.slotForNewWindow())
-            reactivateScrcpy()
+            openNew(package)
         }
+    }
+
+    private func openNew(_ package: String) {
+        noteOpened(package)
+        // PcModeController.perform asks for fast polls once the launch went through.
+        pcMode.launch(package: package, bounds: tiling.slotForNewWindow())
+        reactivateScrcpy()
+    }
+
+    private func noteOpened(_ package: String) {
+        recent.opened(package)
+        UserDefaults.standard.set(recent.packages, forKey: DefaultsKey.pcModeRecentPackages.rawValue)
     }
 
     func togglePinFromDrawer(_ package: String) {
         togglePin(package)
     }
 
+    func toggleDesktopIcon(_ package: String) {
+        pcMode.desktopIcons.toggle(package)
+    }
+
     // MARK: Keyboard shortcuts
 
     /// A PC Mode shortcut was pressed (only delivered while the context is active).
     func performShortcut(_ action: ShortcutAction) {
-        guard sessionActive, contextActive, action.scope == .pcMode else { return }
+        guard sessionActive, contextActive, action.scope == .pcMode, !extras.perform(action) else { return }
         // Window shortcuts act on the PC Mode desktop, so an open drawer or Overview closes first.
         func act(_ body: () -> Void) {
             dismissPopovers(animated: true)
@@ -690,11 +778,17 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
             tray.toggleScreenOff { [weak self] error, isOff in
                 self?.showToast(error ?? (isOff ? "Phone screen off" : "Phone screen on"))
             }
+        case .pcGameMode:
+            toggleGameMode()
         case .pcStop:
             tray.stopPcMode()
         default:
             break
         }
+    }
+
+    func shortcutReleased(_ action: ShortcutAction) {
+        extras.released(action)
     }
 
     /// Copies the PC Mode display to the Mac clipboard and says so in the toast.
@@ -733,8 +827,26 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         toggleAppDrawer(fromHotkey: false)
     }
 
+    /// The pointer goes to the window, so nothing may be open above it.
+    func toggleGameMode() {
+        dismissPopovers(animated: true)
+        environment.gameMode.togglePcMode()
+        reactivateScrcpy()
+    }
+
+    /// Offered while a game is in front and it can be switched on; always while it is on.
+    private func offersGameMode(in windows: [PhoneTask], focused: Int?) -> Bool? {
+        let game = environment.gameMode
+        if game.isOnInPcMode { return true }
+        guard let front = windows.first(where: { $0.taskId == focused })?.package,
+              appCatalog.apps.contains(where: { $0.package == front && $0.isGame }), game.pcModeProblem == nil else { return nil }
+        return false
+    }
+
     func toggleOverview() {
-        toggle(ensureOverview(), anchor: .overview)
+        let panel = ensureOverview()
+        if !panel.isVisible, !panel.wasJustDismissed { extras.startPictures() }
+        toggle(panel, anchor: .overview)
     }
 
     func showDesktop() {
@@ -748,12 +860,34 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         reactivateScrcpy()
     }
 
+    func click(_ item: TaskbarItem) {
+        switch item.click {
+        case .launch, .focus: activate(item)
+        case .minimize: toggleMinimize(item)
+        case .choose: chooseWindow(of: item)
+        }
+    }
+
+    /// The app has several windows: a menu at the pointer lists them.
+    private func chooseWindow(of item: TaskbarItem) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for entry in model.windows where entry.window.package == item.package {
+            let row = WindowMenuItem(title: "\(entry.label) · \(entry.subtitle)") { [weak self] in self?.focusWindow(entry.window) }
+            row.state = entry.isFocused ? .on : .off
+            menu.addItem(row)
+        }
+        var point = NSEvent.mouseLocation
+        // Pressed by VoiceOver, with the pointer elsewhere.
+        if let strip, !strip.contains(point) { point = CGPoint(x: strip.midX, y: strip.maxY) }
+        menu.popUp(positioning: nil, at: point, in: nil)
+    }
+
     func activate(_ item: TaskbarItem) {
         if let window = topWindow(of: item) {
             focus(window)
         } else if item.isPinned {
-            pcMode.launch(package: item.package, bounds: tiling.slotForNewWindow())
-            reactivateScrcpy()
+            openNew(item.package)
         }
     }
 
@@ -835,7 +969,15 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         tray.toggleQuickSettings()
     }
 
-    private func focus(_ window: PhoneTask) {
+    func toggleCalendar() {
+        extras.toggleCalendar()
+    }
+
+    func showShortcutList() {
+        extras.toggleShortcutList()
+    }
+
+    func focus(_ window: PhoneTask) {
         setOptimisticFocus(window.taskId)
         tiling.noteFocused(taskId: window.taskId)
         pcMode.focus(tiling.raising(window))
@@ -851,4 +993,20 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         guard let id = item.taskIds.first else { return nil }
         return pcMode.windows.first { $0.taskId == id }
     }
+}
+
+/// A menu row that runs a closure.
+private final class WindowMenuItem: NSMenuItem {
+    private let run: () -> Void
+
+    init(title: String, run: @escaping () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(chosen), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func chosen() { run() }
 }

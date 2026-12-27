@@ -94,13 +94,13 @@ object NotificationFilter {
     const val VISIBILITY_SECRET = -1
 
     /**
-     * Drops group summaries (their children are relayed individually) and Conduit's own
-     * ongoing service row. Keys too long for the wire are dropped rather than truncated, since a
-     * truncated key could never be acted on.
+     * Drops group summaries (their children are relayed individually) and all of Conduit's own: the
+     * service row, and what the computer itself caused, such as a link it sent. Keys too long for the
+     * wire are dropped rather than truncated, since a truncated key could never be acted on.
      */
-    fun shouldRelay(key: String, packageName: String, id: Int, flags: Int, ownPackage: String, ownServiceId: Int): Boolean {
+    fun shouldRelay(key: String, packageName: String, flags: Int, ownPackage: String): Boolean {
         if (flags and FLAG_GROUP_SUMMARY != 0) return false
-        if (packageName == ownPackage && (id == ownServiceId || flags and FLAG_ONGOING_EVENT != 0)) return false
+        if (packageName == ownPackage) return false
         if (key.isEmpty() || Utf8.length(key) > NotificationCodec.MAX_KEY_LEN) return false
         if (packageName.isEmpty() || Utf8.length(packageName) > NotificationCodec.MAX_PACKAGE_LEN) return false
         return true

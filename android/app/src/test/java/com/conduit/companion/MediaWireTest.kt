@@ -21,6 +21,68 @@ class MediaWireTest {
         assertEquals(MediaWire.HEADER_LEN, header.size)
     }
 
+    /** Byte layout the Rust `TouchEvent` / `ScrollEvent` codecs write (little-endian). */
+    @Test
+    fun touchAndScrollDecodeTheRustLayout() {
+        val down = byteArrayOf(1, 0, 1, 9, 0, 0xFF.toByte(), 0xFF.toByte(), 0, 0)
+        assertEquals(TouchEvent(TouchAction.Down, listOf(TouchPoint(9, 65_535, 0))), MediaWire.decodeTouch(down))
+        val move = byteArrayOf(2, 0, 2, 1, 0, 2, 0, 8, 0, 3, 0, 4, 0, 16, 0)
+        assertEquals(
+            TouchEvent(TouchAction.Move, listOf(TouchPoint(1, 2, 8), TouchPoint(3, 4, 16))),
+            MediaWire.decodeTouch(move),
+        )
+        assertEquals(TouchEvent(TouchAction.Cancel, emptyList()), MediaWire.decodeTouch(byteArrayOf(4, 0, 0)))
+        // dx -5, dy 32767.
+        val wheel = byteArrayOf(0, 0x80.toByte(), 100, 0, 0xFB.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x7F)
+        assertEquals(ScrollEvent(32_768, 100, -5, 32_767), MediaWire.decodeScroll(wheel))
+    }
+
+    @Test
+    fun touchRejectsBadCountsPointersAndSteps() {
+        val bad = listOf(
+            byteArrayOf(3, 0, 0),                              // Up without a point
+            byteArrayOf(2, 0, 0),                              // Move without a point
+            byteArrayOf(4, 0, 1, 0, 0, 0, 0, 0, 0),            // Cancel with a point
+            byteArrayOf(1, 1, 1, 0, 0, 0, 0, 0, 0),            // second pointer
+            byteArrayOf(2, 0, 33),                             // too many points
+            byteArrayOf(2, 0, 2, 1, 0, 1, 0, 1, 0),            // truncated second point
+            byteArrayOf(1, 0, 1, 0, 0, 0, 0, 0x11, 0x27),      // 10001 ms step
+            byteArrayOf(9, 0, 0),                              // unknown action
+            byteArrayOf(1, 0, 1, 9, 0, 0, 0, 0, 0, 7),         // trailing byte
+        )
+        for (b in bad) assertThrows(ProtocolException::class.java) { MediaWire.decodeTouch(b) }
+        assertThrows(ProtocolException::class.java) { MediaWire.decodeScroll(ByteArray(7)) }
+    }
+
+    /** Rust `KeyPress` writes keycode u16 | meta u32; text is raw UTF-8; edit is one byte. */
+    @Test
+    fun keyTextAndEditDecodeTheRustLayout() {
+        assertEquals(KeyPress(66, 1), MediaWire.decodeKey(byteArrayOf(66, 0, 1, 0, 0, 0)))
+        assertEquals("héllo ✓", MediaWire.decodeText("héllo ✓".toByteArray()))
+        assertEquals(EditAction.Paste, MediaWire.decodeEdit(byteArrayOf(4)))
+        val badKeys = listOf(
+            byteArrayOf(0, 0, 0, 0, 0, 0),                         // keycode 0
+            byteArrayOf(0x91.toByte(), 0x01, 0, 0, 0, 0),          // keycode 401
+            byteArrayOf(66, 0, 4, 0, 0, 0),                        // META_SYM_ON
+            byteArrayOf(66, 0, 0),                                 // truncated
+        )
+        for (b in badKeys) assertThrows(ProtocolException::class.java) { MediaWire.decodeKey(b) }
+        assertThrows(ProtocolException::class.java) { MediaWire.decodeText(ByteArray(0)) }
+        assertThrows(ProtocolException::class.java) { MediaWire.decodeText(ByteArray(MediaWire.MAX_TEXT_INPUT_BYTES + 1) { 'a'.code.toByte() }) }
+        assertThrows(ProtocolException::class.java) { MediaWire.decodeText(byteArrayOf(0xC3.toByte())) }
+        assertThrows(ProtocolException::class.java) { MediaWire.decodeEdit(byteArrayOf(5)) }
+        assertThrows(ProtocolException::class.java) { MediaWire.decodeEdit(byteArrayOf(1, 1)) }
+    }
+
+    @Test
+    fun keysWithoutATextFieldMoveFocusAndEditsUseTheFieldsOwnMenu() {
+        assertEquals(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_DPAD_UP, KeyRouting.dpadAction(19))
+        assertEquals(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_DPAD_CENTER, KeyRouting.dpadAction(66))
+        assertEquals(null, KeyRouting.dpadAction(67))
+        assertEquals(android.R.id.paste, KeyRouting.menuId(EditAction.Paste))
+        assertEquals(android.R.id.selectAll, KeyRouting.menuId(EditAction.SelectAll))
+    }
+
     @Test
     fun headerRejectsInvalidValues() {
         assertThrows(ProtocolException::class.java) { MediaWire.header(0, 0, 0, 16, 16, 0, 4) }
@@ -68,11 +130,21 @@ class MediaWireTest {
     }
 
     @Test
+    fun clockLayoutMatchesRust() {
+        // Rust `encode_media_clock(0x0102030405060708)`.
+        assertEquals("0807060504030201", hex(MediaWire.encodeClock(0x0102030405060708L)))
+    }
+
+    @Test
     fun replyAndStateLayoutsMatchRust() {
         assertEquals("0900000002", hex(MediaWire.encodeStartReply(9, MediaPhase.AwaitingConsent)))
         val state = StreamState(3, MediaKind.Mirror, MediaPhase.Stopped, StopReason.StoppedOnPhone, inputAvailable = true)
-        // stream_id | kind | phase | reason | input | torch | max_zoom_x100 | lens
-        assertEquals("03000000" + "02" + "04" + "02" + "01" + "00" + "6400" + "00", hex(MediaWire.encodeState(state)))
+        // stream_id | kind | phase | reason | input | torch | max_zoom_x100 | lens | phone_locked
+        assertEquals("03000000" + "02" + "04" + "02" + "01" + "00" + "6400" + "00" + "00", hex(MediaWire.encodeState(state)))
+        assertEquals(
+            "03000000" + "02" + "03" + "00" + "00" + "00" + "6400" + "00" + "01",
+            hex(MediaWire.encodeState(StreamState(3, MediaKind.Mirror, MediaPhase.Streaming, phoneLocked = true))),
+        )
     }
 
     @Test

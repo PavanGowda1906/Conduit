@@ -21,6 +21,12 @@ object CompanionPrefs {
 
     fun isWirelessEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_WIRELESS_ENABLED, false)
 
+    /** The stored Wireless Mode choice, or null when nothing was ever written. */
+    fun storedWirelessEnabled(context: Context): Boolean? {
+        val p = prefs(context)
+        return if (p.contains(KEY_WIRELESS_ENABLED)) p.getBoolean(KEY_WIRELESS_ENABLED, false) else null
+    }
+
     /**
      * Writes `wireless_enabled`. [commitNow] blocks on disk (call off the main thread) so the
      * flag survives the process being killed right after pairing.

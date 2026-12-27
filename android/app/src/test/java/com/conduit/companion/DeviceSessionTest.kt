@@ -3,6 +3,7 @@ package com.conduit.companion
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -50,6 +51,35 @@ class DeviceSessionTest {
         override fun theme() = phoneTheme
         var receivedMacTheme: MacTheme? = null
         override fun setMacTheme(theme: MacTheme) { receivedMacTheme = theme }
+
+        val commands = mutableListOf<PlayerCommand>()
+        val icons = mutableListOf<Pair<String, Int>>()
+        var artworkEdge = 0
+        var playerError: DeviceException? = null
+        override fun player() = playing
+        override fun playerCommand(command: PlayerCommand) {
+            playerError?.let { throw it }
+            commands += command
+        }
+        override fun playerIcon(packageName: String, icon: Int): ByteArray {
+            playerError?.let { throw it }
+            icons += packageName to icon
+            return PNG
+        }
+        override fun playerArtwork(maxEdgePx: Int): PlayerArtwork {
+            playerError?.let { throw it }
+            artworkEdge = maxEdgePx
+            return PlayerArtwork(0xCAFEF00D.toInt(), JPEG)
+        }
+    }
+
+    private companion object {
+        val PNG = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 1)
+        val JPEG = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+        val playing = PlayerState.NONE.copy(
+            available = true, packageName = "app", isAdvancing = true, positionMs = 1_000, durationMs = 60_000, speedMilli = 1_000,
+            canSeek = true, buttons = listOf(PlayerButton("LIKE", "Like", 7)),
+        )
     }
 
     private val device = FakeDevice()
@@ -186,6 +216,71 @@ class DeviceSessionTest {
         assertEquals(200, call(4, "ring.stop").first)
         assertEquals(400, call(5, "ring.start", byteArrayOf(1)).first)
         assertEquals(listOf("media:2", "ring:30000", "ring_stop"), device.calls)
+    }
+
+    @Test
+    fun playerRpcs() {
+        val (s0, state) = call(1, "player.get")
+        assertEquals(200, s0)
+        assertEquals(playing, PlayerCodec.decodeState(state))
+        assertEquals(400, call(2, "player.get", byteArrayOf(1)).first)
+
+        val like = PlayerCommand("app", PlayerAction.Button("LIKE"))
+        val (s1, empty) = call(3, "player.command", PlayerCodec.encodeCommand(like))
+        assertEquals(200, s1)
+        assertEquals(0, empty.size)
+        assertEquals(listOf(like), device.commands)
+        assertEquals(400, call(4, "player.command", byteArrayOf(0, 0, 9)).first)
+
+        val (s2, icon) = call(5, "player.icon", PlayerCodec.encodeIconRequest("app", 0x7F080011))
+        assertEquals(200, s2)
+        assertArrayEquals(PNG, PlayerCodec.decodeIcon(icon))
+        assertEquals(listOf("app" to 0x7F080011), device.icons)
+        assertEquals(400, call(6, "player.icon", byteArrayOf(1)).first)
+
+        val (s3, art) = call(7, "player.artwork", PlayerCodec.encodeArtworkRequest(1024))
+        assertEquals(200, s3)
+        assertEquals(1024, device.artworkEdge)
+        assertEquals(0xCAFEF00D.toInt(), PlayerCodec.decodeArtwork(art).id)
+        assertArrayEquals(JPEG, PlayerCodec.decodeArtwork(art).jpeg)
+        assertEquals(400, call(8, "player.artwork").first)
+    }
+
+    @Test
+    fun playerErrorsReachTheMac() {
+        var id = 1L
+        for (status in listOf(404, 409, 503)) {
+            device.playerError = DeviceException(status, "refused")
+            val seek = PlayerCodec.encodeCommand(PlayerCommand("app", PlayerAction.Seek(5_000)))
+            assertEquals(status, call(id++, "player.command", seek).first)
+            assertEquals(status, call(id++, "player.icon", PlayerCodec.encodeIconRequest("app", 7)).first)
+            assertEquals(status, call(id++, "player.artwork", PlayerCodec.encodeArtworkRequest(512)).first)
+        }
+        assertTrue(device.commands.isEmpty())
+        for (call in listOf<(DeviceBackend) -> Any>(
+            { it.player() }, { it.playerCommand(PlayerCommand("app", PlayerAction.Seek(0))) },
+            { it.playerIcon("app", 7) }, { it.playerArtwork(512) },
+        )) assertEquals(503, assertThrows(DeviceException::class.java) { call(DeviceBackend.Unavailable) }.status)
+    }
+
+    @Test
+    fun playerPushFollowsTheMediaPush() {
+        fun next(): String {
+            val p = recv()
+            assertEquals(FrameKind.Push, p.kind)
+            return WireReader(p.payload).string(128)
+        }
+        var now = 0L
+        val pushes = PlaybackPushes({ session.pushTelemetry(it) }, { now })
+        val song = device.snapshot.media
+        pushes.changed(song) { playing }
+        assertEquals("telemetry.media", next())
+        assertEquals("telemetry.player", next())
+        // Only time went by: the media push alone, as ever.
+        now = 3_000
+        pushes.changed(song) { playing.copy(positionMs = 4_000) }
+        pushes.changed(song) { playing.copy(positionMs = 40_000) }
+        assertEquals(listOf("telemetry.media", "telemetry.media", "telemetry.player"), List(3) { next() })
     }
 
     @Test

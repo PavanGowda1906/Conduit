@@ -53,7 +53,7 @@ pub fn offer(m: &StageModel, page: StageMode) -> Option<Offer> {
     let phone = m.phone.clone().unwrap_or_else(|| "Your phone".into());
     let start = if camera { "Start camera" } else { "Start mirroring" };
     let of = |title: &str, detail: &str, button, main, act| Some(Offer { title: title.into(), detail: detail.into(), button, main, act });
-    let route = m.route.as_ref().map_or_else(|| "Ready".into(), |r| format!("Ready over {}", r.kind.label()));
+    let route = m.route.as_ref().map_or_else(|| "Ready".into(), |r| format!("Ready over {}", r.link));
     if m.phase == Phase::NoPhone && m.note.is_some() {
         // Only the phone can end this: there is nothing to press here.
         return of("No phone connected", m.note.as_deref().unwrap_or(""), "", false, Act::Connect);

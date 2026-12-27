@@ -1,5 +1,6 @@
 package com.conduit.companion
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Build
@@ -488,6 +489,7 @@ class AndroidVfsBackend(
         }
 
         /** The one All Files Access predicate the backend and the UI share (Task 15). */
+        @SuppressLint("NewApi") // `allFilesAccess` asks only from Android 11 on
         fun hasAllFilesAccess(): Boolean = allFilesAccess(Build.VERSION.SDK_INT) { Environment.isExternalStorageManager() }
 
         /**

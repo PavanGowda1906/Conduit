@@ -115,6 +115,19 @@ class MainActivity : ComponentActivity(), CompanionActions {
             refresh()
         }
 
+    private val requestNearbyPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                permissionRouter.afterResult(
+                    Manifest.permission.BLUETOOTH_ADVERTISE,
+                    BleBeacon.nearbyGranted(this),
+                    R.string.permission_settings_nearby,
+                )
+            }
+            CompanionService.onNearbyPermissionChanged()
+            refresh()
+        }
+
     private val callPrefs by lazy { CallAwarenessPrefs(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -354,6 +367,14 @@ class MainActivity : ComponentActivity(), CompanionActions {
                 requestCameraPermission.launch(Manifest.permission.CAMERA)
             }
             AccessId.Input -> tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            AccessId.Nearby -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || BleBeacon.nearbyGranted(this)) {
+                openAppInfo()
+            } else {
+                permissionRouter.beforeLaunch(Manifest.permission.BLUETOOTH_ADVERTISE)
+                requestNearbyPermissions.launch(
+                    arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT),
+                )
+            }
         }
     }
 
@@ -370,6 +391,8 @@ class MainActivity : ComponentActivity(), CompanionActions {
         CompanionService.stopCameraFromApp(this)
         handler.postDelayed({ refresh() }, 300)
     }
+
+    override fun showOnComputer(surface: PhoneSurface, on: Boolean) = SurfacesLink.shared.request(surface, on)
 
     override fun openBatterySettings() {
         if (!tryStart(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) openAppInfo()

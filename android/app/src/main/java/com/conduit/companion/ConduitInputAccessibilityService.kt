@@ -6,11 +6,12 @@ import android.graphics.Path
 import android.view.accessibility.AccessibilityEvent
 
 /**
- * Opt-in wireless touch and navigation control while the Mac mirrors this screen. Off until the
- * user enables "Conduit Input" in Accessibility settings. It reads no window content (no
- * `canRetrieveWindowContent`, no event types) and only injects taps, swipes and Back / Home /
- * Recents that [WirelessMediaCoordinator] accepted from the mirroring Mac session. When it is
- * off, mirroring is view-only.
+ * Opt-in wireless touch, typing and navigation control while the Mac mirrors this screen. Off
+ * until the user enables "Conduit Input" in Accessibility settings. It reads no window content (no
+ * `canRetrieveWindowContent`, no event types) and only injects taps, swipes, live pointer strokes
+ * ([LiveInput]), Back / Home / Recents, and (Android 13+, `flagInputMethodEditor`) keys and text
+ * into the focused text field, all accepted by [WirelessMediaCoordinator] from the mirroring Mac
+ * session. Typed text is never logged or stored. When it is off, mirroring is view-only.
  */
 class ConduitInputAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
@@ -84,6 +85,41 @@ object AccessibilityInputPlatform : InputPlatform {
         }
 
     override val available: Boolean get() = ConduitInputAccessibilityService.instance != null
+
+    override fun touch(event: TouchEvent): Boolean {
+        val svc = ConduitInputAccessibilityService.instance ?: return false
+        LiveInput.touch(svc, event)
+        return true
+    }
+
+    override fun scroll(event: ScrollEvent): Boolean {
+        val svc = ConduitInputAccessibilityService.instance ?: return false
+        LiveInput.scroll(svc, event)
+        return true
+    }
+
+    override fun key(key: KeyPress): Boolean {
+        val svc = ConduitInputAccessibilityService.instance ?: return false
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return false
+        LiveInput.key(svc, key)
+        return true
+    }
+
+    override fun text(text: String): Boolean {
+        val svc = ConduitInputAccessibilityService.instance ?: return false
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return false
+        LiveInput.text(svc, text)
+        return true
+    }
+
+    override fun edit(action: EditAction): Boolean {
+        val svc = ConduitInputAccessibilityService.instance ?: return false
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return false
+        LiveInput.edit(svc, action)
+        return true
+    }
+
+    override fun release() = LiveInput.release()
 
     override fun dispatch(event: InputEvent): Boolean {
         val svc = ConduitInputAccessibilityService.instance ?: return false

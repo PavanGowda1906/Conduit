@@ -12,6 +12,16 @@ interface DeviceBackend {
     fun mediaControl(action: Int)
     fun callControl(action: Int)
 
+    /** The playing app's own controls; [PlayerState.NONE] when nothing plays. */
+    fun player(): PlayerState
+
+    /** 409 when another app than the command's plays by now, or it no longer offers this. */
+    fun playerCommand(command: PlayerCommand)
+
+    /** White PNG of a button the playing app shows right now. 409 for every other icon, 404 when it is no use as one. */
+    fun playerIcon(packageName: String, icon: Int): ByteArray
+    fun playerArtwork(maxEdgePx: Int): PlayerArtwork
+
     /** Returns the effective duration after clamping to `1_000..=30_000` ms. */
     fun ringStart(durationMs: Long): Long
     fun ringStop()
@@ -32,6 +42,10 @@ interface DeviceBackend {
         override fun telemetry(includeArtwork: Boolean): TelemetrySnapshot = unavailable()
         override fun mediaControl(action: Int) = unavailable()
         override fun callControl(action: Int) = unavailable()
+        override fun player(): PlayerState = unavailable()
+        override fun playerCommand(command: PlayerCommand) = unavailable()
+        override fun playerIcon(packageName: String, icon: Int): ByteArray = unavailable()
+        override fun playerArtwork(maxEdgePx: Int): PlayerArtwork = unavailable()
         override fun ringStart(durationMs: Long): Long = unavailable()
         override fun ringStop() = unavailable()
     }
@@ -47,6 +61,10 @@ class DefaultDeviceBackend(
     override fun getClipImage() = clipboard.getImage()
     override fun telemetry(includeArtwork: Boolean) = telemetry.snapshot(includeArtwork)
     override fun mediaControl(action: Int) = telemetry.media.control(action)
+    override fun player() = telemetry.player()
+    override fun playerCommand(command: PlayerCommand) = telemetry.media.command(command)
+    override fun playerIcon(packageName: String, icon: Int) = telemetry.media.icon(packageName, icon)
+    override fun playerArtwork(maxEdgePx: Int) = telemetry.media.artwork(maxEdgePx)
 
     override fun callControl(action: Int) = when (action) {
         DeviceCodec.CALL_ANSWER -> telemetry.call.answer()

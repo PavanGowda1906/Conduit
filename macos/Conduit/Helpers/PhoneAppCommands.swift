@@ -1,5 +1,18 @@
 import Foundation
 
+/// Why an app did not open on the phone (`PhoneAppLauncher`).
+public enum AppOpening {
+    /// `status`: how `adb shell monkey` ended; -1 when the phone never answered.
+    public static func failure(status: Int32) -> String {
+        switch status {
+        // "No activities found to run": nothing of the app is in the launcher.
+        case 252: return "This app has no screen to open on the phone."
+        case -1: return "Couldn't open the app: the phone did not answer."
+        default: return "Couldn't open the app on the phone. It needs USB or Wireless scrcpy (adb status \(status))"
+        }
+    }
+}
+
 /// adb arguments (after `-s <serial>`) for the Apps tab's App Info, Uninstall and Install APK
 /// actions. Every value placed in a command is validated here; the caller runs them as an argument
 /// array, never a host shell string.

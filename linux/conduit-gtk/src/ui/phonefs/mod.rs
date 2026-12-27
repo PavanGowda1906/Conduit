@@ -69,11 +69,11 @@ impl Place {
         }
     }
 
-    /// Pictures read best as tiles; everything else as rows. The switch stays the user's.
+    /// Folders as rows, every kind of media as tiles, until the user chooses otherwise.
     pub(crate) fn default_view(&self) -> View {
         match self {
-            Place::Kind(i) if KINDS.get(*i).is_some_and(|k| k.tiles) => View::Grid,
-            _ => View::List,
+            Place::Folder(_) => View::List,
+            Place::Kind(_) => View::Grid,
         }
     }
 }
@@ -86,26 +86,44 @@ pub(crate) enum View {
     Columns,
 }
 
+/// The settings keys of the one choice for folders and the one for media.
+pub(crate) const KEY_FOLDER_VIEW: &str = "files_layout";
+pub(crate) const KEY_MEDIA_VIEW: &str = "files_media_layout";
+
+impl View {
+    pub(crate) fn id(self) -> Option<&'static str> {
+        match self {
+            View::List => Some("list"),
+            View::Grid => Some("tiles"),
+            View::Columns => None,
+        }
+    }
+
+    pub(crate) fn stored(extra: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<View> {
+        let id = extra.get(key)?.as_str()?;
+        [View::List, View::Grid].into_iter().find(|v| v.id() == Some(id))
+    }
+}
+
 pub(crate) struct Kind {
     pub(crate) symbol: &'static str,
     pub(crate) label: &'static str,
     pub(crate) cat: MediaCategory,
-    pub(crate) tiles: bool,
 }
 
-pub(crate) const fn kind(symbol: &'static str, label: &'static str, cat: MediaCategory, tiles: bool) -> Kind {
-    Kind { symbol, label, cat, tiles }
+pub(crate) const fn kind(symbol: &'static str, label: &'static str, cat: MediaCategory) -> Kind {
+    Kind { symbol, label, cat }
 }
 
 /// The browser's media types; 1..=4 are also the storage breakdown (see [`BREAKDOWN`]).
 pub(crate) const KINDS: [Kind; 7] = [
-    kind("schedule", "Recent", MediaCategory::Recent, false),
-    kind("image", "Photos", MediaCategory::Images, true),
-    kind("movie", "Videos", MediaCategory::Videos, true),
-    kind("music_note", "Audio", MediaCategory::Audio, false),
-    kind("description", "Documents", MediaCategory::Documents, false),
-    kind(sym::CHAT, "WhatsApp", MediaCategory::WhatsApp, true),
-    kind(sym::DOWNLOAD, "Downloads", MediaCategory::Downloads, false),
+    kind("schedule", "Recent", MediaCategory::Recent),
+    kind("photo", "Images", MediaCategory::Images),
+    kind("movie", "Videos", MediaCategory::Videos),
+    kind("graphic_eq", "Audio", MediaCategory::Audio),
+    kind("description", "Documents", MediaCategory::Documents),
+    kind(sym::CHAT, "WhatsApp", MediaCategory::WhatsApp),
+    kind(sym::DOWNLOAD, "Downloads", MediaCategory::Downloads),
 ];
 
 /// The storage breakdown: indices into [`KINDS`], in a fixed order (tints are never cycled).
@@ -130,22 +148,27 @@ pub(crate) enum SortBy {
     Size,
 }
 
-/// Folders first, then by `by`; equal ones by name (pure). Lower-cased names are made once per
-/// item: folders with thousands of files sort on every keystroke of the filter.
+/// Orders names as a person would: `photo2` before `photo10`, whatever the case (pure).
+pub(crate) fn name_key(name: &str) -> (glib::FilenameCollationKey, String) {
+    (glib::FilenameCollationKey::from(name.to_lowercase()), name.to_owned())
+}
+
+/// Folders first, then by `by`; equal ones by name (pure). The keys are made once per item: folders
+/// with thousands of files sort on every keystroke of the filter.
 pub(crate) fn sort_items(items: &mut [FileItem], by: SortBy, down: bool) {
     match by {
         SortBy::Name => {
-            items.sort_by_cached_key(|i| i.name.to_lowercase());
+            items.sort_by_cached_key(|i| name_key(&i.name));
             if down {
                 items.reverse();
             }
         }
         SortBy::Date => {
-            items.sort_by_cached_key(|i| i.name.to_lowercase());
+            items.sort_by_cached_key(|i| name_key(&i.name));
             items.sort_by(|a, b| if down { b.mtime_ms.cmp(&a.mtime_ms) } else { a.mtime_ms.cmp(&b.mtime_ms) });
         }
         SortBy::Size => {
-            items.sort_by_cached_key(|i| i.name.to_lowercase());
+            items.sort_by_cached_key(|i| name_key(&i.name));
             items.sort_by(|a, b| if down { b.size.cmp(&a.size) } else { a.size.cmp(&b.size) });
         }
     }
@@ -155,6 +178,32 @@ pub(crate) fn sort_items(items: &mut [FileItem], by: SortBy, down: bool) {
 pub(crate) fn filter_items(items: &[FileItem], query: &str) -> Vec<FileItem> {
     let q = query.trim().to_lowercase();
     items.iter().filter(|i| q.is_empty() || i.name.to_lowercase().contains(&q)).cloned().collect()
+}
+
+/// The fewest characters the whole phone is searched for.
+pub(crate) const MIN_QUERY: usize = 2;
+
+/// How well `name` fits `query`: 0 the whole name, 1 the name without its ending, 2 its start, 3 the
+/// start of a word in it, 4 anywhere, 5 not as one piece (pure; the Mac's `FileSearch.matchRank`).
+pub(crate) fn match_rank(name: &str, query: &str) -> u8 {
+    let (n, q) = (name.to_lowercase(), query.trim().to_lowercase());
+    let Some(first) = n.find(&q).filter(|_| !q.is_empty()) else { return 5 };
+    if n == q {
+        return 0;
+    }
+    if split_name(&n).0 == q {
+        return 1;
+    }
+    if first == 0 {
+        return 2;
+    }
+    let word = |at: usize| n[..at].ends_with([' ', '-', '_', '.', '(', ')', '[', ']']);
+    if n.match_indices(&q).any(|(at, _)| word(at)) { 3 } else { 4 }
+}
+
+/// Best matches first, then those nearest the top of the storage, then by name (pure).
+pub(crate) fn rank_matches(items: &mut [FileItem], query: &str) {
+    items.sort_by_cached_key(|i| (match_rank(&i.name, query), i.path.matches('/').count(), name_key(&i.name)));
 }
 
 /// `(position, removed, added)`: the one splice that turns `old` into `new`, leaving the common
@@ -182,14 +231,6 @@ pub(crate) fn group_digits(n: usize) -> String {
     let rev: Vec<char> = n.to_string().chars().rev().collect();
     let groups: Vec<String> = rev.chunks(3).map(|c| c.iter().rev().collect()).collect();
     groups.into_iter().rev().collect::<Vec<_>>().join(",")
-}
-
-/// `"168.4 GB"` -> `("168.4", "GB")` for the big readout (pure).
-pub(crate) fn split_amount(s: &str) -> (String, String) {
-    match s.trim().rsplit_once(' ') {
-        Some((n, u)) => (n.to_owned(), u.to_owned()),
-        None => (s.trim().to_owned(), String::new()),
-    }
 }
 
 /// The count beside a place: `None` = the folder isn't on this phone (pure).

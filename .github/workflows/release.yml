@@ -16,11 +16,11 @@
 #     does without a certificate). Not notarized: Gatekeeper blocks the first open (macOS 13-14:
 #     Control-click > Open; macOS 15 and later: try to open it once, then System Settings >
 #     Privacy & Security > Open Anyway), and an ad-hoc identity may make macOS ask for Local
-#     Network and Keychain access again. The patched scrcpy helper is not bundled; mirroring falls
-#     back to Homebrew scrcpy.
+#     Network and Keychain access again. Conduit's own scrcpy client is in it, for both kinds of Mac
+#     and with its libraries linked in (scripts/build-scrcpy.sh --standalone); only adb is needed.
 #   - Linux: x86_64 packages and an AppImage that brings its own libraries, not signed. The .deb is built on Ubuntu 24.04, the .rpm on the current
 #     Fedora and the Arch package on the day's Arch; an older system than that may refuse them. The
-#     package version comes from linux/Cargo.toml, the release tag only names the file.
+#     package version comes from linux/Cargo.toml; the release tag names the file and is what About shows.
 #
 # Supply chain: every action is pinned to a full commit SHA (tag in the trailing comment), no
 # build cache is restored into a release job, only the publish job can write to the repository,
@@ -144,9 +144,62 @@ jobs:
           path: dist/*.apk
           retention-days: 14
 
+  # The app's mirroring client. Its libraries are built from source, so each half is built on its own kind
+  # of Mac and the app gets both in one file.
+  scrcpy:
+    name: scrcpy client (${{ matrix.arch }})
+    needs: [version]
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, os: macos-26 }
+          - { arch: x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tools
+        # Homebrew has no ready-made packages for Intel any more. Its meson and the upgrades of what the runner
+        # has would compile OpenSSL and Python there, for longer than this job may take.
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          brew install ninja nasm wget autoconf automake libtool pkgconf
+          python3 -m venv "$RUNNER_TEMP/meson"
+          echo "meson==1.11.1 --hash=sha256:9b3a023657e393dbc5335b95c561337d49b7a458f5541e47ec44f2cc566e0d80" > "$RUNNER_TEMP/meson.txt"
+          "$RUNNER_TEMP/meson/bin/pip" install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/meson.txt"
+          echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
+
+      - name: Client and its libraries
+        env:
+          # As the app: macos/project.yml
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+          ARCH: ${{ matrix.arch }}
+        run: |
+          bash scripts/build-scrcpy.sh --standalone
+          [ "$(lipo -archs macos/.build/scrcpy/scrcpy-conduit)" = "$ARCH" ]
+          vtool -show-build macos/.build/scrcpy/scrcpy-conduit | grep -E 'minos 13\.'
+          macos/.build/scrcpy/scrcpy-conduit --version
+          # By these the app tells what its client can do; without one it hides that feature and says nothing.
+          for mark in "Screen power request ignored" "Conduit: double click" /data/local/tmp/conduit-scrcpy- \
+              CONDUIT_PICTURE_DELAY "Conduit: game mode " CONDUIT_TRUE_MOUSE; do
+            grep -aqF -- "$mark" macos/.build/scrcpy/scrcpy-conduit || { echo "::error::missing: $mark"; exit 1; }
+          done
+          tar -C macos/.build/scrcpy -cf "scrcpy-$ARCH.tar" .
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scrcpy-${{ matrix.arch }}
+          path: scrcpy-*.tar
+          retention-days: 14
+
   macos:
     name: macOS app
-    needs: [version]
+    needs: [version, scrcpy]
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -193,16 +246,33 @@ jobs:
             -derivedDataPath macos/.build ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
             build CODE_SIGNING_ALLOWED=NO | tail -20
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: scrcpy-*
+          path: scrcpy
+          merge-multiple: true
+
+      - name: Put the scrcpy client into the app
+        run: |
+          RES=macos/.build/Build/Products/Release/Conduit.app/Contents/Resources
+          for arch in arm64 x86_64; do mkdir "scrcpy/$arch"; tar -C "scrcpy/$arch" -xf "scrcpy/scrcpy-$arch.tar"; done
+          cmp scrcpy/arm64/scrcpy-server scrcpy/x86_64/scrcpy-server
+          cp -R scrcpy/arm64/scrcpy-server scrcpy/arm64/scrcpy-icons scrcpy/arm64/scrcpy-licenses "$RES/"
+          lipo -create scrcpy/arm64/scrcpy-conduit scrcpy/x86_64/scrcpy-conduit -output "$RES/scrcpy-conduit"
+          chmod 755 "$RES/scrcpy-conduit"
+
       - name: Sign ad hoc with Info.plist bound
         run: |
           APP=macos/.build/Build/Products/Release/Conduit.app
           BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
+          codesign --force --timestamp=none --sign - --identifier "$BUNDLE_ID.scrcpy" "$APP/Contents/Resources/scrcpy-conduit"
           codesign --force --deep --timestamp=none --sign - --identifier "$BUNDLE_ID" "$APP"
           SIG="$(codesign -dvvv "$APP" 2>&1)"
           if grep -q "Info.plist=not bound" <<<"$SIG"; then echo "Info.plist not bound" >&2; exit 1; fi
           grep -qx "Identifier=$BUNDLE_ID" <<<"$SIG"
           codesign --verify --strict --deep "$APP"
           lipo -info "$APP/Contents/MacOS/Conduit"
+          "$APP/Contents/Resources/scrcpy-conduit" --version
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$APP/Contents/Info.plist"
 
       - name: Build DMG
@@ -240,6 +310,7 @@ jobs:
 
       - name: makepkg (this commit, with its tests)
         env:
+          CONDUIT_VERSION: ${{ needs.version.outputs.name }}  # what About shows
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
@@ -251,11 +322,13 @@ jobs:
           chown -R builder: /home/builder
           sudo -u builder --set-home env \
             CONDUIT_GIT_URL=file:///home/builder/conduit.git CONDUIT_GIT_REF="commit=$GITHUB_SHA" \
+            CONDUIT_VERSION="$CONDUIT_VERSION" \
             bash -c 'cd ~/pkg && makepkg --syncdeps --noconfirm'
           mkdir -p dist
           pkg="$(find /home/builder/pkg -maxdepth 1 -name 'conduit-git-*.pkg.tar.zst' ! -name '*-debug-*')"
           test -f "$pkg"
           pacman -Qlp "$pkg" | grep -q ' /usr/bin/conduit$'
+          tar -xOf "$pkg" usr/bin/conduit | grep -aF "$CONDUIT_VERSION" >/dev/null
           cp "$pkg" "dist/Conduit-Linux-Arch-$TAG-x86_64.pkg.tar.zst"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -290,11 +363,13 @@ jobs:
 
       - name: dpkg-buildpackage (offline from vendored crates, with its tests)
         env:
+          CONDUIT_VERSION: ${{ needs.version.outputs.name }}  # what About shows
           TAG: ${{ needs.version.outputs.tag }}
           CODE: ${{ needs.version.outputs.code }}
         run: |
           set -euo pipefail
           bash linux/scripts/vendor-crates.sh --extract
+          bash linux/scripts/fetch-scrcpy-server.sh linux/target/dist
           cp -r linux/packaging/debian debian
           # A newer release has to be a newer version for apt.
           sed -i "1s/(\([^)]*\))/(\1+r$CODE)/" debian/changelog
@@ -305,8 +380,11 @@ jobs:
           cp ../conduit_*_amd64.deb "dist/Conduit-Linux-Ubuntu-Debian-$TAG-amd64.deb"
 
       - name: It installs and its libraries resolve
+        env:
+          CONDUIT_VERSION: ${{ needs.version.outputs.name }}
         run: |
           sudo apt-get install -y ./dist/*.deb
+          grep -aqF "$CONDUIT_VERSION" /usr/bin/conduit
           ! ldd /usr/bin/conduit | grep "not found"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -328,7 +406,7 @@ jobs:
           dnf install -y git rpm-build cargo rust cargo-rpm-macros gcc python3 tar xz gtk4-devel libadwaita-devel \
             fontconfig-devel pango-devel gstreamer1-devel gstreamer1-plugins-base-devel \
             gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav \
-            desktop-file-utils libappstream-glib
+            desktop-file-utils libappstream-glib dbus-daemon
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -336,6 +414,7 @@ jobs:
 
       - name: rpmbuild (offline from vendored crates, with its tests)
         env:
+          CONDUIT_VERSION: ${{ needs.version.outputs.name }}  # what About shows
           TAG: ${{ needs.version.outputs.tag }}
           CODE: ${{ needs.version.outputs.code }}
         run: |
@@ -345,11 +424,13 @@ jobs:
           mkdir -p "$top/SOURCES" dist
           git archive --prefix="Conduit-$GITHUB_SHA/" -o "$top/SOURCES/Conduit-$GITHUB_SHA.tar.gz" HEAD
           bash linux/scripts/vendor-crates.sh --out "$top/SOURCES"
+          bash linux/scripts/fetch-scrcpy-server.sh "$top/SOURCES"
           rpmbuild -bb --define "_topdir $top" --define "commit $GITHUB_SHA" \
             --define "release_code $CODE" linux/packaging/fedora/conduit.spec
           rpm="$(find "$top/RPMS" -name 'conduit-0*.rpm' ! -name '*debug*')"
           test -f "$rpm"
           dnf install -y "$rpm"
+          grep -aqF "$CONDUIT_VERSION" /usr/bin/conduit
           ! ldd /usr/bin/conduit | grep "not found"
           cp "$rpm" "dist/Conduit-Linux-Fedora-$TAG-x86_64.rpm"
 
@@ -442,7 +523,9 @@ jobs:
 
       - name: Checksums
         working-directory: dist
-        run: sha256sum * > SHA256SUMS.txt
+        run: |
+          rm -f scrcpy-*.tar   # inside the Mac app already
+          sha256sum * > SHA256SUMS.txt
 
       - name: Create release
         env:
@@ -459,17 +542,18 @@ jobs:
             First launch: on macOS 13-14 Control-click Conduit and choose Open; on macOS 15 and later open it once,
             then go to System Settings > Privacy & Security and click Open Anyway. macOS may ask again for
             Local Network and Keychain access.
-            Phone mirroring uses Homebrew `scrcpy` (the patched helper isn't bundled).
+            Mirroring is inside; it needs `adb`: `brew install android-platform-tools`.
           - **Conduit-Linux-*-x86_64.AppImage**: any 64-bit (x86_64) Linux, old or new (preview). Nothing to install:
             `chmod +x <file>`, then start it. adb and scrcpy are inside. If the phone doesn't appear over USB, install
             your system's adb USB rules (Ubuntu, Debian: `android-sdk-platform-tools-common`; Fedora: `android-tools`).
           - **Conduit-Linux-Arch-*.pkg.tar.zst**: Arch, CachyOS and other Arch-based systems (preview, x86_64).
             Install with `sudo pacman -U <file>`.
           - **Conduit-Linux-Ubuntu-Debian-*.deb**: Ubuntu 24.04+ and Debian 13+ (preview, x86_64). Install with
-            `sudo apt install ./<file>`. Ubuntu 24.04's scrcpy (1.25) is too old for Mirror, Camera, App Windows and
-            PC Mode: use the AppImage there.
+            `sudo apt install ./<file>`. Ubuntu 24.04's scrcpy (1.25) is too old for App Windows and the camera: use
+            the AppImage there.
           - **Conduit-Linux-Fedora-*.rpm**: the current Fedora (preview, x86_64). Install with
-            `sudo dnf install ./<file>`. scrcpy comes from the COPR `zeno/scrcpy`, H.264 decoding from RPM Fusion.
+            `sudo dnf install ./<file>`. H.264 decoding: `sudo dnf install gstreamer1-plugin-openh264`.
+            App Windows and the camera also need scrcpy, which Fedora doesn't package.
           - **SHA256SUMS.txt**: checksums.
 
           Known limit on Linux: on GNOME with Wayland, text copied on the computer isn't sent to the phone by itself

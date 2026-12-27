@@ -417,7 +417,7 @@ async fn adb_launcher_runs_validated_argument_array_and_kills_on_drop() {
          if [ \"$1\" = -s ]; then shift 2; fi\n\
          case \"$1$2\" in\n\
            shellpm) echo 'package:/data/app/~~tok==/com.conduit.companion-x==/base.apk' ;;\n\
-           *exec-out*|exec-out*) echo $$ > '{pid}'; printf '\\114\\103\\001\\002\\000\\000\\000hi'; exec cat >/dev/null ;;\n\
+           *exec-out*|exec-out*) echo $$ > '{pid}'; printf '\\114\\103\\001\\002\\000\\000\\000hi'; exec sleep 30 ;;\n\
          esac\n",
         log = log.display(),
         pid = pid.display()
@@ -480,7 +480,7 @@ async fn adb_launcher_uses_the_bridge_serial_when_no_phone_is_on_usb() {
          if [ \"$1\" = -s ]; then shift 2; fi\n\
          case \"$1$2\" in\n\
            shellpm) echo 'package:/data/app/~~tok==/com.conduit.companion-x==/base.apk' ;;\n\
-           *exec-out*|exec-out*) printf '\\114\\103\\001\\002\\000\\000\\000hi'; exec cat >/dev/null ;;\n\
+           *exec-out*|exec-out*) printf '\\114\\103\\001\\002\\000\\000\\000hi'; exec sleep 30 ;;\n\
          esac\n",
         log = log.display(),
     );

@@ -65,8 +65,12 @@ import Testing
         #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.insertGlobal(.enableFreeformSupport, -1) }
         #expect(PhoneShellCommand.screencapExecOut(surfaceFlingerId: 11_529_215_047_526_643_762)
             == ["exec-out", "screencap", "-d", "11529215047526643762", "-p"])
-        #expect(PhoneShellCommand.volumeKey(up: false) == ["input", "keyevent", "25"])
-        #expect(PhoneShellCommand.displayPowerReset == ["cmd", "display", "power-reset", "0"])
+        #expect(try PhoneShellCommand.setMediaVolume(7) == ["cmd", "audio", "set-volume", "3", "7"])
+        #expect(try PhoneShellCommand.setMediaVolume(0).last == "0")
+        for bad in [-1, 1_001] {
+            #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.setMediaVolume(bad) }
+        }
+        #expect(PhoneShellCommand.displayPowerReset.last?.hasSuffix("done; cmd display power-reset 0") == true)
         #expect(try PhoneShellCommand.startDesktop(display: 137) == [
             "cmd", "activity", "start-activity", "--display", "137", "--activityType", "2", "-n", "com.conduit.companion/.DesktopActivity",
         ])
@@ -111,6 +115,12 @@ import Testing
         #expect(try PhoneShellCommand.showDesktop(display: 91) == [
             "cmd", "activity", "start-activity", "--display", "91", "-n", "com.conduit.companion/.DesktopActivity",
         ])
+    }
+
+    @Test func launchWindowAsksForAWindowWithTheIntentOfTheRaises() throws {
+        #expect(try PhoneShellCommand.launchWindow(component: "com.a.b/.Main", display: 8)
+            == PhoneShellCommand.focusLauncher(component: "com.a.b/.Main", display: 8) + ["--windowingMode", "5"])
+        #expect(throws: PhoneShellCommand.Failure.self) { try PhoneShellCommand.launchWindow(component: "evil;x", display: 8) }
     }
 
     @Test func launchWithBoundsAndFocusLauncherRejectBadInput() throws {

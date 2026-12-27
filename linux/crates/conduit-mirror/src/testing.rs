@@ -80,6 +80,10 @@ pub enum Behaviour {
     NeverListens,
     /// Prints this on stderr and exits before listening.
     ExitsAtStart { status: i32, stderr: String },
+    /// Its video chip does not work: no picture without `video_encoder=`.
+    BrokenEncoder,
+    /// Has no Opus encoder: the server dies of it a moment after the start.
+    NoOpus,
     /// Keeps running after the client disconnected, like a hung server.
     IgnoresDisconnect,
 }
@@ -103,6 +107,8 @@ pub struct FakeConfig {
     pub behaviour: Behaviour,
     /// Conduit's mouse helper can run on this phone.
     pub mouse_helper: bool,
+    /// The server says when it switched the phone's panel, as the real one does.
+    pub reports_panel: bool,
     /// Stamp every picture with [`clock_us`] at the moment it is sent, to measure delays with.
     pub real_stamps: bool,
 }
@@ -125,6 +131,7 @@ impl Default for FakeConfig {
             start_delay: Duration::ZERO,
             behaviour: Behaviour::Normal,
             mouse_helper: true,
+            reports_panel: true,
             real_stamps: false,
         }
     }
@@ -161,13 +168,22 @@ impl State {
 
     /// Lets the `adb shell` that runs the server exit with `status`. No effect when none waits.
     fn exit_server(&self, status: i32) {
+        self.to_server(&status.to_string());
+    }
+
+    /// Lets the server print a line of its log.
+    fn server_says(&self, line: &str) {
+        self.to_server(&format!("say {line}"));
+    }
+
+    fn to_server(&self, order: &str) {
         /// `O_NONBLOCK`: opening fails instead of waiting for a reader.
         const NONBLOCK: i32 = 0o4000;
         use std::io::Write;
         if let Ok(mut f) =
             std::fs::OpenOptions::new().write(true).custom_flags(NONBLOCK).open(self.dir.join("exit"))
         {
-            let _ = writeln!(f, "{status}");
+            let _ = f.write_all(format!("{order}\n").as_bytes());
         }
     }
 }
@@ -238,6 +254,11 @@ impl FakePhone {
     /// The user copies text on the phone.
     pub fn copy_text(&self, text: &str) {
         let _ = self.state.events.send(Event::Clipboard(text.to_owned()));
+    }
+
+    /// scrcpy's server switches the panel by itself, or says so again.
+    pub fn panel_switched(&self, on: bool) {
+        self.state.server_says(&format!("[server] INFO: Device display turned {}", if on { "on" } else { "off" }));
     }
 
     /// The lights of the attached keyboard change: bit 0 Num Lock, bit 1 Caps Lock.
@@ -313,14 +334,22 @@ fn write_script(path: &Path, body: &str) -> io::Result<()> {
 }
 
 /// The adb side: files stand for what a real phone would hold, and the server process is a script that waits
-/// on a pipe for its exit status.
+/// on a pipe for its exit status. It holds the pipe open from before the first connection, so that no status
+/// is written while nobody reads.
 fn adb_script(dir: &Path, port: u16, serial: &str, config: &FakeConfig) -> String {
     let start = match &config.behaviour {
         Behaviour::ExitsAtStart { status, stderr } => {
-            format!("printf '%s\\n' '{}' >&2; rm -f server; exit {status}", stderr.replace('\'', ""))
+            format!("printf '%s\\n' '{}' >&2; rm -f server; exit {status}", stderr.replace('\'', r"'\''"))
         }
         _ => format!(
-            "sleep {delay}; echo \"$*\" > params; echo x >> starts; read -r status < exit; rm -f server; exit \"$status\"",
+            "{broken}sleep {delay}; exec 3<>exit; echo \"$*\" > params; echo x >> starts; while read -r status <&3; do case \"$status\" in \"say \"*) echo \"${{status#say }}\" ;; *) break ;; esac; done; rm -f server; exit \"$status\"",
+            broken = if config.behaviour == Behaviour::NoOpus {
+                r#"case "$*" in *audio_codec=raw*|*audio=false*) ;; *) (sleep 0.3; echo "[server] ERROR: Exception on thread Thread[audio-encoder,5,main]" >&2; echo "java.lang.IllegalArgumentException: Failed to initialize audio/opus, error 0xfffffffe" >&2; sleep 0.1; echo 1 > exit) & ;; esac; "#
+            } else if config.behaviour == Behaviour::BrokenEncoder {
+                r#"case "$*" in *video_encoder=*) ;; *) (sleep 0.3; for n in 1 2 3; do echo "[server] ERROR: Capture/encoding error: java.lang.IllegalStateException: null" >&2; done) & ;; esac; "#
+            } else {
+                ""
+            },
             delay = config.start_delay.as_secs_f32()
         ),
     };
@@ -342,6 +371,12 @@ case "$1 $2" in
   "forward tcp:0") touch forward; echo {port} ;;
   "forward --remove") rm -f forward ;;
   "shell CLASSPATH="*)
+    case "$*" in *list_encoders=true*)
+      echo "[server] INFO: List of video encoders:"
+      echo "    --video-codec=h264 --video-encoder=OMX.demo.AVC.Encoder    (hw) [vendor]"
+      echo "    --video-codec=h264 --video-encoder=OMX.google.h264.encoder (sw)"
+      rm -f jar; exit 0 ;;
+    esac
     [ -e exit ] || mkfifo exit
     touch server
     echo "[server] INFO: Device: [demo] demo Demo (Android 16)"
@@ -376,24 +411,52 @@ async fn accept_loop(listener: TcpListener, state: Arc<State>) {
 }
 
 struct Params {
+    picture: bool,
     audio: bool,
     raw_audio: bool,
     h265: bool,
     flexible: bool,
     display: Option<String>,
+    software: bool,
 }
 
 impl Params {
     fn parse(line: &str) -> Params {
         let value = |key: &str| line.split(' ').find_map(|w| w.strip_prefix(key)?.strip_prefix('='));
         Params {
+            picture: value("video") != Some("false"),
             audio: value("audio") != Some("false"),
             raw_audio: value("audio_codec") == Some("raw"),
             h265: value("video_codec") == Some("h265"),
             flexible: value("flex_display") == Some("true"),
             display: value("new_display").map(str::to_owned),
+            software: value("video_encoder").is_some(),
         }
     }
+}
+
+fn name_field(state: &State) -> [u8; 64] {
+    let mut name = [0u8; 64];
+    let n = state.config.device_name.len().min(63);
+    name[..n].copy_from_slice(&state.config.device_name.as_bytes()[..n]);
+    name
+}
+
+/// `video=false control=false`: one socket, which also gets the greeting and the name. The server leaves when
+/// the sound ends.
+async fn serve_sound(mut audio: TcpStream, raw: bool, state: &Arc<State>) -> io::Result<()> {
+    audio.write_all(&name_field(state)).await?;
+    state.sessions.fetch_add(1, Ordering::Relaxed);
+    let state = state.clone();
+    let mut events = state.events.subscribe();
+    tokio::spawn(async move {
+        stream_audio(audio, raw, state.clone(), state.events.subscribe()).await;
+        // A pulled cable or a crash brings its own exit status.
+        if !std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Hangup)) {
+            state.exit_server(0);
+        }
+    });
+    Ok(())
 }
 
 async fn serve(mut video: TcpStream, listener: &TcpListener, state: &Arc<State>) -> io::Result<()> {
@@ -401,12 +464,12 @@ async fn serve(mut video: TcpStream, listener: &TcpListener, state: &Arc<State>)
     // The real server removes its own file as soon as it runs.
     let _ = std::fs::remove_file(state.dir.join("jar"));
     video.write_u8(0).await?;
+    if !params.picture {
+        return serve_sound(video, params.raw_audio, state).await;
+    }
     let audio = if params.audio { Some(listener.accept().await?.0) } else { None };
     let control = listener.accept().await?.0;
-    let mut name = [0u8; 64];
-    let n = state.config.device_name.len().min(63);
-    name[..n].copy_from_slice(&state.config.device_name.as_bytes()[..n]);
-    video.write_all(&name).await?;
+    video.write_all(&name_field(state)).await?;
     state.sessions.fetch_add(1, Ordering::Relaxed);
 
     let (read, write) = control.into_split();
@@ -415,7 +478,16 @@ async fn serve(mut video: TcpStream, listener: &TcpListener, state: &Arc<State>)
     if let Some(audio) = audio {
         tokio::spawn(stream_audio(audio, params.raw_audio, state.clone(), state.events.subscribe()));
     }
-    tokio::spawn(stream_video(video, state.clone(), state.events.subscribe(), params.display.is_some(), params.h265));
+    if state.config.behaviour == Behaviour::BrokenEncoder && !params.software {
+        let mut events = state.events.subscribe();
+        tokio::spawn(async move {
+            // Open, and silent.
+            let _video = video;
+            while !matches!(events.recv().await, Ok(Event::Hangup) | Err(broadcast::error::RecvError::Closed)) {}
+        });
+    } else {
+        tokio::spawn(stream_video(video, state.clone(), state.events.subscribe(), params.display.is_some(), params.h265));
+    }
     let state = state.clone();
     tokio::spawn(async move {
         let mut read = BufReader::new(read);
@@ -435,6 +507,10 @@ async fn serve(mut video: TcpStream, listener: &TcpListener, state: &Arc<State>)
                         break;
                     }
                     let _ = state.events.send(Event::Resize(*width, *height));
+                }
+                ControlMessage::DisplayPower(on) if state.config.reports_panel => {
+                    let on = if *on { "on" } else { "off" };
+                    state.server_says(&format!("[server] INFO: Device display turned {on}"));
                 }
                 ControlMessage::SetClipboard { sequence, .. } if *sequence != 0 => {
                     let _ = acks.send(*sequence);
@@ -725,6 +801,7 @@ pub async fn read_control_message<R: AsyncRead + Unpin>(r: &mut R) -> io::Result
             ControlMessage::StartApp(String::from_utf8(read_bytes(r, usize::from(len)).await?).map_err(|_| bad())?)
         }
         17 => ControlMessage::ResetVideo,
+        18 => ControlMessage::CameraTorch(r.read_u8().await? != 0),
         21 => ControlMessage::ResizeDisplay { width: r.read_u16().await?, height: r.read_u16().await? },
         _ => return Err(bad()),
     })
@@ -879,6 +956,7 @@ mod tests {
             ControlMessage::GetClipboard(CopyKey::Cut),
             ControlMessage::SetClipboard { sequence: 7, text: Zeroizing::new("x".into()), paste: true },
             ControlMessage::DisplayPower(true),
+            ControlMessage::CameraTorch(false),
             ControlMessage::Rotate,
             crate::hid::keyboard_create(),
             crate::hid::mouse_create(),

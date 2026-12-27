@@ -40,6 +40,7 @@
 //! | `display.rs` | the picture, 1:1 on physical pixels |
 //! | `desk.rs` | icons on the desktop, its menu, dragging windows to an edge |
 //! | `taskbar.rs`, `launcher.rs`, `quick.rs`, `notifications.rs`, `taskview.rs`, `splash.rs` | the parts |
+//! | `time_habits.rs` | 12 or 24 hours and the first day of the week, as this desktop has them |
 //! | `phone_desktop.rs`, `wallpaper.rs`, `style.rs` | the desktop's picture, stylesheet and small builders |
 //!
 //! Privacy: notification text and app names are shown, never logged.
@@ -49,17 +50,20 @@ mod desk;
 mod display;
 mod keys;
 mod launcher;
+mod layouts;
 mod model;
 mod notifications;
 mod osd;
 mod phone_desktop;
 mod quick;
+mod quick_more;
 mod shell;
 mod shortcut_sheet;
 mod splash;
 mod style;
 mod taskbar;
 mod taskview;
+mod time_habits;
 mod wallpaper;
 
 #[cfg(test)]
@@ -70,10 +74,11 @@ mod browser;
 mod shots;
 
 pub use controller::Controller;
-pub use model::AppsState;
+pub use model::{AppsState, Unread};
 pub use shell::Panel;
 #[cfg(test)]
-pub use keys::{combo, shortcut_key};
+pub use keys::combo;
+pub use keys::{of_action, shortcut_key, Combo};
 #[cfg(test)]
 pub use {shell::Shell, shots::{bench_shell, sample_apps}};
 pub use style::BAR_HEIGHT;

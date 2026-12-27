@@ -4,7 +4,10 @@ use super::*;
 use crate::embed::host::{Host, OnVideo, PushVideo, Route as AdbRoute, View};
 use crate::video;
 use conduit_mirror::testing::{FakeConfig, FakePhone};
-use conduit_mirror::{AudioChoice, VideoCodec};
+use conduit_mirror::{AudioChoice, NewDisplay, VideoCodec, VideoSource};
+use conduit_scrcpy::config::RotationLock;
+use conduit_scrcpy::shell::{self, ShellCommand};
+use crate::mirror::double_tap::{self, DoubleTap, Phone as _};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -59,10 +62,31 @@ struct World {
     paused: Cell<bool>,
     external: Cell<bool>,
     prefers_external: Cell<bool>,
+    /// The camera is open in a scrcpy window.
+    camera_window: Cell<bool>,
     keep: Cell<bool>,
     h265: Cell<bool>,
     fps: Cell<u32>,
+    source: RefCell<Option<VideoSource>>,
     notices: RefCell<Vec<String>>,
+    panel: Glass,
+}
+
+/// The phone's own panel, as the app remembers and lights it.
+#[derive(Default)]
+struct Glass {
+    dark: Cell<bool>,
+    /// Serial and "wake it if it sleeps" of every relight.
+    lights: RefCell<Vec<(String, bool)>>,
+    /// The phone does not light up.
+    broken: Cell<bool>,
+    outcomes: RefCell<Vec<Outcome>>,
+    /// What PC Mode and the shortcut were told.
+    shared: Cell<bool>,
+    /// Powered off by command.
+    by_command: Cell<bool>,
+    /// "Turn Screen Off" as it is saved.
+    saved: Cell<bool>,
 }
 
 impl Host for World {
@@ -120,6 +144,7 @@ impl Env for World {
             audio: AudioChoice::Off,
             video_codec: if self.h265.get() { VideoCodec::H265 } else { VideoCodec::H264 },
             max_fps: Some(self.fps.get()),
+            source: self.source.borrow().clone().unwrap_or(SessionOptions::default().source),
             ..SessionOptions::default()
         }
     }
@@ -142,10 +167,12 @@ impl Env for World {
         self.linked.get()
     }
     fn external_camera(&self) -> ExternalCamera {
-        ExternalCamera::Off
+        if self.camera_window.get() { ExternalCamera::On("The camera is your webcam.".into()) } else { ExternalCamera::Off }
     }
     fn start_external_camera(&self) {}
-    fn stop_external_camera(&self) {}
+    fn stop_external_camera(&self) {
+        self.camera_window.set(false);
+    }
     fn camera_recording(&self) -> Option<Recording> {
         None
     }
@@ -158,6 +185,12 @@ impl Env for World {
         true
     }
     fn set_stay_awake(&self, _: bool) {}
+    fn starts_dark(&self) -> bool {
+        self.panel.saved.get()
+    }
+    fn set_starts_dark(&self, on: bool) {
+        self.panel.saved.set(on);
+    }
     fn edit_quality(&self, e: QualityEdit) {
         if let QualityEdit::Fps(f) = e {
             self.fps.set(f);
@@ -171,6 +204,95 @@ impl Env for World {
     fn notice(&self, text: &str) {
         self.notices.borrow_mut().push(text.to_owned());
     }
+    fn remember_dark(&self, dark: bool) {
+        self.panel.dark.set(dark);
+    }
+    fn left_dark(&self) -> Option<Serial> {
+        self.panel.dark.get().then(|| self.route.get().map(|i| self.phones.borrow()[i].serial())).flatten()
+    }
+    fn light(&self, phone: Serial, wake: bool) -> LocalFuture<'static, bool> {
+        self.panel.lights.borrow_mut().push((phone.as_str().to_owned(), wake));
+        let ok = !self.panel.broken.get();
+        Box::pin(async move {
+            pause(10).await;
+            ok
+        })
+    }
+    fn panel_changed(&self, off: bool) {
+        self.panel.shared.set(off);
+    }
+    fn panel_outcome(&self, o: Outcome) {
+        self.panel.outcomes.borrow_mut().push(o);
+    }
+    fn power_on_by_command(&self, panel_off: bool) -> bool {
+        !panel_off && self.panel.by_command.take()
+    }
+}
+
+/// vivo's home screen, whose double-tap setting the view takes over.
+#[derive(Default)]
+struct Home {
+    /// What the watcher's lines go to, while one runs.
+    hear: RefCell<Option<double_tap::Hear>>,
+    record: RefCell<Vec<String>>,
+    /// An app is in front.
+    in_app: Cell<bool>,
+    checks: Cell<u32>,
+    off_by_command: Cell<bool>,
+}
+
+struct HomeWatcher(double_tap::Hear);
+
+impl double_tap::Watcher for HomeWatcher {
+    fn close(&self) {
+        let hear = Rc::clone(&self.0);
+        after(Duration::ZERO, move || hear(None));
+    }
+}
+
+impl double_tap::Phone for Home {
+    fn run(&self, _: &Serial, c: ShellCommand) -> LocalFuture<'static, Option<String>> {
+        let answer = if c == shell::home_in_front() {
+            self.checks.set(self.checks.get() + 1);
+            if self.in_app.get() { "" } else { "HOME" }
+        } else {
+            "ABC123\n1\n"
+        };
+        Box::pin(async move {
+            pause(20).await;
+            Some(answer.to_owned())
+        })
+    }
+    fn open(
+        &self,
+        _: &Serial,
+        _: ShellCommand,
+        hear: double_tap::Hear,
+    ) -> LocalFuture<'static, Option<Rc<dyn double_tap::Watcher>>> {
+        *self.hear.borrow_mut() = Some(Rc::clone(&hear));
+        let first = Rc::clone(&hear);
+        after(Duration::ZERO, move || first(Some("HELD".into())));
+        Box::pin(async move { Some(Rc::new(HomeWatcher(hear)) as Rc<dyn double_tap::Watcher>) })
+    }
+    fn current(&self) -> Option<Serial> {
+        None
+    }
+    fn load(&self) -> Vec<String> {
+        self.record.borrow().clone()
+    }
+    fn save(&self, held: Vec<String>) {
+        *self.record.borrow_mut() = held;
+    }
+    fn off_by_command(&self) -> bool {
+        self.off_by_command.get()
+    }
+}
+
+impl Home {
+    fn says(&self, line: &str) {
+        let hear = self.hear.borrow().clone().expect("a watcher runs");
+        hear(Some(line.to_owned()));
+    }
 }
 
 /// The basic view: goes live a moment after it was started.
@@ -182,6 +304,8 @@ struct FakeTunnel {
     log: RefCell<Vec<&'static str>>,
     follow: RefCell<Option<Weak<Controller>>>,
     why: Cell<Option<&'static str>>,
+    /// Its recording: none, asked for, running.
+    record: Cell<u8>,
 }
 
 impl FakeTunnel {
@@ -263,9 +387,14 @@ impl Tunnel for FakeTunnel {
     fn zoom(&self, _: f64) {}
     fn lens(&self, _: usize) {}
     fn recording(&self) -> Option<Recording> {
-        None
+        (self.record.get() == 2).then_some(Recording { seconds: 1.0, bytes: 1 })
     }
-    fn toggle_recording(&self) {}
+    fn toggle_recording(&self) {
+        self.record.set(if self.record.get() == 2 { 0 } else { 2 });
+    }
+    fn recording_soon(&self) -> bool {
+        self.record.get() == 1
+    }
 }
 
 struct Setup {
@@ -334,10 +463,13 @@ fn run<F: Future<Output = ()>>(phones: Vec<FakeConfig>, f: impl FnOnce(Setup) ->
             paused: Cell::new(false),
             external: Cell::new(false),
             prefers_external: Cell::new(false),
+            camera_window: Cell::new(false),
             keep: Cell::new(false),
             h265: Cell::new(false),
             fps: Cell::new(60),
+            source: RefCell::default(),
             notices: RefCell::default(),
+            panel: Glass::default(),
         });
         let tunnel = Rc::new(FakeTunnel::default());
         *tunnel.me.borrow_mut() = Rc::downgrade(&tunnel);
@@ -372,12 +504,6 @@ fn starts_on_the_cable_and_stops_cleanly() {
         assert_eq!(s.c.phase(), Phase::Starting);
         s.live_over(RouteKind::Usb).await;
         assert!(s.c.takes_input() && s.c.screen_running() && s.tunnel.log.borrow().iter().all(|l| *l == "go on"));
-        s.c.press(Control::ScreenOff);
-        assert!(s.c.model().toggles.screen_off);
-        until("the panel goes off", || {
-            s.world.phones.borrow()[0].received().contains(&ControlMessage::DisplayPower(false))
-        })
-        .await;
         s.c.stop();
         assert_eq!(s.c.phase(), Phase::Idle);
         s.c.session().stop().await;
@@ -424,6 +550,34 @@ fn a_cable_under_the_basic_view_takes_over_without_a_gap() {
         s.live_over(RouteKind::Usb).await;
         assert_eq!(gaps.get(), 0, "one source is always up");
         assert_eq!(s.tunnel.did("stop"), 1);
+    });
+}
+
+#[test]
+fn the_basic_view_started_by_hand_stays_until_the_full_one_is_asked_for() {
+    run(one(), |s| async move {
+        // Without the link there is nothing to try.
+        s.c.start_basic();
+        assert_eq!(s.c.phase(), Phase::Idle);
+        s.link(true);
+        s.world.prefers_external.set(true);
+        s.c.start_basic();
+        s.live_over(RouteKind::Companion).await;
+        s.world.prefers_external.set(false);
+        s.c.follow();
+        pause(100).await;
+        assert!(s.servers(0).is_empty() && !s.world.external.get(), "adb is there, and not used");
+        s.c.start_basic();
+        assert_eq!(s.tunnel.did("start"), 1, "it runs already");
+        assert_eq!(s.c.model().route.and_then(|r| r.step).as_deref(), Some("Use the full view"));
+        assert!(s.c.improve_route());
+        s.live_over(RouteKind::Usb).await;
+        // From a running full view, and gone with the next ordinary start.
+        s.c.start_basic();
+        s.live_over(RouteKind::Companion).await;
+        s.c.stop();
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
     });
 }
 
@@ -604,6 +758,90 @@ fn the_basic_view_rests_in_the_tray() {
 }
 
 #[test]
+fn a_recording_that_is_about_to_begin_keeps_the_basic_view_in_the_tray() {
+    run(vec![], |s| async move {
+        s.link(true);
+        s.c.start(StageMode::Screen);
+        until("live", || s.tunnel.phase() == TunnelPhase::Live).await;
+        // Record was pressed just before the window went away.
+        s.tunnel.record.set(1);
+        s.c.set_shown(false);
+        until("paused", || s.tunnel.did("pause") == 1).await;
+        s.tunnel.record.set(2);
+        pause(900).await;
+        assert_eq!(s.tunnel.did("stop"), 0, "it is not cut off");
+        s.tunnel.record.set(0);
+        until("ended", || s.tunnel.did("stop") == 1).await;
+    });
+}
+
+#[test]
+fn a_screen_recording_begins_although_the_window_was_closed_meanwhile() {
+    run(vec![], |s| async move {
+        s.link(true);
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        s.tunnel.phase.set(TunnelPhase::Starting);
+        s.c.set_shown(false);
+        until("recording", || s.tunnel.record.get() == 2).await;
+        assert!(!s.c.record_first.get());
+        until("paused", || s.tunnel.log.borrow().last() == Some(&"pause")).await;
+        assert_eq!(s.tunnel.did("stop"), 0);
+    });
+}
+
+#[test]
+fn a_mirror_that_waits_for_the_phone_waits_for_the_window_too() {
+    run(vec![], |s| async move {
+        s.link(true);
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Companion).await;
+        s.c.set_shown(false);
+        until("paused", || s.tunnel.did("pause") == 1).await;
+        // Disconnect on the phone.
+        s.world.linked.set(false);
+        s.world.paused.set(true);
+        s.tunnel.set(TunnelPhase::Off);
+        pause(700).await;
+        s.world.paused.set(false);
+        s.link(true);
+        pause(300).await;
+        assert_eq!(s.tunnel.did("start"), 1, "nothing starts while nobody can see it");
+        s.c.set_shown(true);
+        s.live_over(RouteKind::Companion).await;
+    });
+}
+
+#[test]
+fn a_recording_of_the_basic_view_is_not_cut_by_a_better_way() {
+    run(one(), |s| async move {
+        s.route(None);
+        s.link(true);
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Companion).await;
+        s.tunnel.record.set(2);
+        s.route(Some(0));
+        pause(400).await;
+        assert_eq!((s.tunnel.did("stop"), s.servers(0).len()), (0, 0));
+        s.tunnel.record.set(0);
+        s.c.follow();
+        s.live_over(RouteKind::Usb).await;
+    });
+}
+
+#[test]
+fn a_wish_to_record_is_for_one_phone() {
+    run(vec![], |s| async move {
+        s.link(true);
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        *s.world.active.borrow_mut() = "B".into();
+        s.c.follow();
+        pause(200).await;
+        assert!(!s.c.record_first.get());
+        assert_eq!(s.tunnel.record.get(), 0, "the other phone is not recorded");
+    });
+}
+
+#[test]
 fn opening_the_page_starts_only_when_asked_to() {
     run(one(), |s| async move {
         s.c.opened();
@@ -648,6 +886,27 @@ fn the_camera_takes_the_place_of_the_screen() {
         s.c.stop();
         s.c.set_mode(StageMode::Camera);
         assert_eq!(s.c.phase(), Phase::Idle);
+    });
+}
+
+#[test]
+fn the_page_knows_both_modes_at_once() {
+    run(one(), |s| async move {
+        s.link(true);
+        s.world.camera_window.set(true);
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        assert_eq!(s.c.phase_of(StageMode::Screen), Phase::Live);
+        assert_eq!(s.c.phase_of(StageMode::Camera), Phase::Elsewhere("The camera is your webcam.".into()));
+        s.c.stop_of(StageMode::Camera);
+        assert_eq!(s.c.phase_of(StageMode::Camera), Phase::Idle);
+        assert_eq!(s.c.phase_of(StageMode::Screen), Phase::Live, "the screen goes on");
+        // Why the camera ended is no news about the screen.
+        s.c.stop_of(StageMode::Screen);
+        s.c.set_mode(StageMode::Camera);
+        s.c.inner.borrow_mut().ended = Some("Stopped on the phone".into());
+        assert!(matches!(s.c.phase_of(StageMode::Camera), Phase::Ended(_)));
+        assert_eq!(s.c.phase_of(StageMode::Screen), Phase::Idle);
     });
 }
 
@@ -708,6 +967,58 @@ fn a_recording_goes_on_in_a_new_file_with_a_new_codec() {
 
 #[cfg(feature = "wireless-video")]
 #[test]
+fn a_recording_from_outside_the_page_opens_the_screen_first() {
+    run(one(), |s| async move {
+        let taking = || s.c.take.borrow().is_some();
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        assert!(s.c.screen_running() && !s.c.records_screen() && !taking(), "asked for, with no picture yet");
+        s.live_over(RouteKind::Usb).await;
+        until("recording", taking).await;
+        assert!(s.c.records_screen());
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        assert!(!taking() && !s.c.records_screen() && s.c.screen_running(), "the mirror stays");
+        assert!(s.c.toggle_screen_recording().is_err(), "the file is still being written");
+        until("saved", || !s.c.take_busy.get()).await;
+        // It runs already: at once.
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        until("recording again", taking).await;
+        s.c.stop_screen();
+        until("saved with the mirror", || !taking() && !s.c.take_busy.get()).await;
+        assert!(!s.c.records_screen());
+
+        // Changed their mind before the picture came, or the mirror was closed.
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        s.live_over(RouteKind::Usb).await;
+        pause(100).await;
+        assert!(!taking() && !s.c.records_screen());
+        s.c.stop_screen();
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        s.c.stop_screen();
+        assert!(!s.c.record_first.get(), "closed before the picture came");
+        // scrcpy's own window can't be recorded by Conduit.
+        s.world.prefers_external.set(true);
+        assert!(s.c.toggle_screen_recording().is_err() && !s.c.screen_running());
+    });
+}
+
+#[test]
+fn nothing_waits_to_record_a_phone_that_is_not_there() {
+    run(vec![], |s| async move {
+        assert!(s.c.toggle_screen_recording().is_err());
+        assert!(!s.c.screen_running() && !s.c.record_first.get());
+        // The basic view: it waits for the phone's own question, and a no there ends the wait.
+        s.link(true);
+        assert_eq!(s.c.toggle_screen_recording(), Ok(()));
+        assert_eq!(s.c.model().note.as_deref(), Some("Allow screen sharing on your phone"));
+        assert!(!s.c.records_screen() && s.c.record_first.get());
+        s.c.stop_screen();
+        assert!(!s.c.record_first.get());
+    });
+}
+
+#[cfg(feature = "wireless-video")]
+#[test]
 fn quitting_gets_the_recording_that_runs_or_is_being_finished() {
     run(one(), |s| async move {
         s.c.start(StageMode::Screen);
@@ -728,5 +1039,266 @@ fn quitting_gets_the_recording_that_runs_or_is_being_finished() {
         assert!(s.c.recording_for_quit().is_some(), "it is still being written");
         until("saved", || !s.c.take_busy.get()).await;
         assert!(s.c.recording_for_quit().is_none());
+    });
+}
+
+#[test]
+fn a_rotation_lock_and_a_flex_display_reach_the_running_view() {
+    run(one(), |s| async move {
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        s.world.source.replace(Some(VideoSource::MainDisplay { rotation: RotationLock::Locked(90) }));
+        s.c.apply_settings();
+        until("locked", || s.servers(0).last().is_some_and(|c| c.contains("capture_orientation=@90"))).await;
+        s.live_over(RouteKind::Usb).await;
+        assert!(!s.c.model().flexible);
+        // The view told its size before anybody asked for a display of that size.
+        s.c.session().resize_display(900, 1600);
+        let flexible = NewDisplay { flexible: true, ..NewDisplay::default() };
+        s.world.source.replace(Some(VideoSource::NewDisplay(flexible)));
+        s.c.apply_settings();
+        let made = |c: &String| c.contains("new_display=900x1600") && c.contains("flex_display=true");
+        until("a display of its own", || s.servers(0).last().is_some_and(made)).await;
+        s.live_over(RouteKind::Usb).await;
+        assert!(s.c.model().flexible);
+        // Another size is no new start, and neither is an edit that changes nothing.
+        s.c.session().resize_display(1000, 1600);
+        s.c.apply_settings();
+        pause(100).await;
+        assert_eq!(s.servers(0).len(), 3);
+    });
+}
+
+// ---- The phone's own panel ----------------------------------------------------------------------------
+
+impl Setup {
+    /// Every display power message phone `i` got.
+    fn panel_orders(&self, i: usize) -> Vec<bool> {
+        let all = self.world.phones.borrow()[i].received();
+        all.iter().filter_map(|m| if let ControlMessage::DisplayPower(on) = m { Some(*on) } else { None }).collect()
+    }
+    fn outcomes(&self) -> Vec<Outcome> {
+        self.world.panel.outcomes.borrow().clone()
+    }
+}
+
+#[test]
+fn off_counts_when_the_phone_confirms_it_and_on_when_it_is_lit() {
+    run(one(), |s| async move {
+        let glass = &s.world.panel;
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        s.c.press(Control::ScreenOff);
+        assert!(s.c.model().toggles.screen_off && glass.shared.get(), "where it is heading");
+        assert!(glass.dark.get(), "remembered before the phone is asked");
+        until("confirmed", || s.outcomes() == [Outcome::TurnedOff]).await;
+        assert_eq!(s.panel_orders(0), [false]);
+        assert!(s.c.toggle_screen_off());
+        assert!(!s.c.model().toggles.screen_off);
+        until("lit", || s.outcomes() == [Outcome::TurnedOff, Outcome::TurnedOn]).await;
+        assert_eq!(s.panel_orders(0), [false, true]);
+        assert!(!glass.dark.get() && !glass.shared.get());
+        assert_eq!(*glass.lights.borrow(), [("FAKE0001".to_owned(), true)]);
+    });
+}
+
+#[test]
+fn turn_screen_off_acts_on_a_running_mirror_and_is_saved() {
+    run(one(), |s| async move {
+        // Nothing runs: only the next start hears of it.
+        s.c.set_screen_off(true);
+        assert!(s.c.screen_off() && s.world.panel.saved.get());
+        s.c.set_screen_off(false);
+        assert!(!s.c.screen_off() && !s.world.panel.saved.get());
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        assert!(s.panel_orders(0).is_empty());
+        s.c.set_screen_off(true);
+        assert!(s.c.screen_off() && s.world.panel.saved.get());
+        until("dark", || s.outcomes() == [Outcome::TurnedOff]).await;
+        assert_eq!(s.panel_orders(0), [false]);
+        assert_eq!(s.servers(0).len(), 1, "the same view goes on");
+        // The switch shows the real panel, whatever switched it, and a repeat changes nothing.
+        s.c.set_screen_off(true);
+        s.c.press(Control::ScreenOff);
+        assert!(!s.c.screen_off() && s.world.panel.saved.get());
+        until("lit", || s.outcomes() == [Outcome::TurnedOff, Outcome::TurnedOn]).await;
+        assert_eq!(s.panel_orders(0), [false, true]);
+    });
+}
+
+#[test]
+fn a_view_that_ends_leaves_the_phone_lit() {
+    run(one(), |s| async move {
+        let glass = &s.world.panel;
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        s.c.press(Control::ScreenOff);
+        until("confirmed", || !s.outcomes().is_empty()).await;
+        let world = Rc::clone(&s.world);
+        s.c.stop();
+        assert!(glass.lights.borrow().is_empty(), "the server first leaves the phone");
+        until("lit", || !glass.dark.get()).await;
+        assert!(world.phones.borrow()[0].leftovers().is_empty());
+        assert_eq!(*glass.lights.borrow(), [("FAKE0001".to_owned(), true)]);
+        // Lit as far as Conduit knows; the phone may still be asleep.
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        s.c.stop();
+        until("looked after", || glass.lights.borrow().len() == 2).await;
+    });
+}
+
+#[test]
+fn a_phone_that_does_not_confirm_is_asked_twice_then_lit() {
+    run(vec![FakeConfig { reports_panel: false, ..FakeConfig::default() }], |s| async move {
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        s.c.press(Control::ScreenOff);
+        until("given up", || s.outcomes() == [Outcome::OffFailed]).await;
+        until("asked", || s.panel_orders(0) == [false, false, true]).await;
+        until("lit", || !s.world.panel.dark.get()).await;
+        assert!(!s.c.model().toggles.screen_off);
+    });
+}
+
+#[test]
+fn a_view_that_connects_again_keeps_the_panel_dark() {
+    run(one(), |s| async move {
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        s.c.press(Control::ScreenOff);
+        until("dark", || s.outcomes().len() == 1).await;
+        s.c.edit_quality(QualityEdit::Fps(30));
+        until("dark again", || s.servers(0).len() == 2 && s.outcomes().len() == 2).await;
+        assert!(s.c.model().toggles.screen_off && s.world.panel.dark.get());
+        assert_eq!(s.panel_orders(0), [false, false]);
+        // A new view starts lit.
+        s.c.stop();
+        until("lit", || !s.world.panel.dark.get()).await;
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        pause(150).await;
+        assert!(!s.c.model().toggles.screen_off);
+    });
+}
+
+#[test]
+fn a_lost_phone_is_lit_when_it_is_back() {
+    run(one(), |s| async move {
+        let glass = &s.world.panel;
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        s.c.press(Control::ScreenOff);
+        until("dark", || s.outcomes().len() == 1).await;
+        glass.broken.set(true);
+        s.world.route.set(None);
+        s.world.phones.borrow()[0].unplug();
+        s.phase("over", |p| matches!(p, Phase::Ended(_))).await;
+        until("tried", || !glass.lights.borrow().is_empty()).await;
+        pause(50).await;
+        assert!(glass.dark.get() && s.c.panel().lit().is_some());
+        s.c.panel().recover_if_needed();
+        assert_eq!(glass.lights.borrow().len(), 1, "it is not in reach");
+        glass.broken.set(false);
+        s.route(Some(0));
+        s.c.panel().recover_if_needed();
+        // A sleeping phone lights by itself when it is next woken.
+        assert_eq!(glass.lights.borrow().last().map(|l| l.1), Some(false));
+        until("lit", || !glass.dark.get()).await;
+        assert!(s.c.panel().lit().is_none());
+        s.c.panel().recover_if_needed();
+        assert_eq!(glass.lights.borrow().len(), 2);
+    });
+}
+
+#[test]
+fn a_display_that_was_off_by_command_comes_back_that_way() {
+    run(one(), |s| async move {
+        s.world.panel.by_command.set(true);
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        assert!(s.c.toggle_screen_off());
+        assert!(!s.world.panel.by_command.get());
+        pause(50).await;
+        assert!(s.panel_orders(0).is_empty());
+        s.c.toggle_screen_off();
+        until("then the panel", || s.panel_orders(0) == [false]).await;
+    });
+}
+
+#[test]
+fn closing_the_app_lights_a_dark_panel_first() {
+    run(one(), |s| async move {
+        assert!(s.c.panel().close().is_none(), "nothing runs");
+    });
+    run(one(), |s| async move {
+        s.c.start(StageMode::Screen);
+        s.live_over(RouteKind::Usb).await;
+        s.c.press(Control::ScreenOff);
+        until("dark", || s.outcomes().len() == 1).await;
+        assert_eq!(s.c.panel().close().map(|p| p.as_str().to_owned()).as_deref(), Some("FAKE0001"));
+        until("told", || s.panel_orders(0) == [false, true]).await;
+        s.c.session().stop().await;
+        pause(100).await;
+        assert!(s.world.panel.lights.borrow().is_empty(), "the caller lights it");
+    });
+}
+
+// ---- The double-tap on the phone's home screen --------------------------------------------------------
+
+async fn at_home(s: &Setup) -> (Rc<Home>, Rc<DoubleTap>) {
+    let home = Rc::new(Home::default());
+    let d = DoubleTap::new(Rc::clone(s.c.panel()), Rc::clone(s.c.session()), home.clone());
+    s.c.start(StageMode::Screen);
+    s.live_over(RouteKind::Usb).await;
+    until("held", || home.hear.borrow().is_some() && !home.load().is_empty()).await;
+    pause(50).await;
+    (home, d)
+}
+
+#[test]
+fn a_double_tap_at_home_switches_only_the_panel() {
+    run(one(), |s| async move {
+        let (home, d) = at_home(&s).await;
+        // On the glass: the phone has checked already that home is in front.
+        home.says("TAP2");
+        assert!(s.c.panel().is_off());
+        until("dark", || s.outcomes() == [Outcome::TurnedOff]).await;
+        home.says("WAKE");
+        until("lit", || !s.world.panel.dark.get()).await;
+        assert_eq!(home.checks.get(), 0);
+        // In the mirror: only at home, asked once for one gesture.
+        home.in_app.set(true);
+        d.double_clicked();
+        d.double_clicked();
+        pause(80).await;
+        assert!(!s.c.panel().is_off() && home.checks.get() == 1);
+        home.in_app.set(false);
+        d.double_clicked();
+        until("dark by a click", || s.c.panel().is_off()).await;
+        until("confirmed", || s.outcomes().len() == 3).await;
+        d.double_clicked();
+        until("lit by a click", || !s.c.panel().is_off()).await;
+        until("told", || s.panel_orders(0) == [false, true, false, true]).await;
+        // The view ends: vivo's own gesture is back.
+        s.c.stop();
+        until("given back", || home.load().is_empty()).await;
+    });
+}
+
+#[test]
+fn a_display_that_is_off_by_command_is_not_touched() {
+    run(one(), |s| async move {
+        let (home, d) = at_home(&s).await;
+        home.off_by_command.set(true);
+        home.says("TAP2");
+        d.double_clicked();
+        pause(80).await;
+        assert!(!s.c.panel().is_off() && home.checks.get() == 0 && s.panel_orders(0).is_empty());
+        // Quitting: this computer makes sure of the setting itself.
+        assert_eq!(d.close().map(|p| p.as_str().to_owned()).as_deref(), Some("FAKE0001"));
+        home.says("TAP2");
+        assert!(!s.c.panel().is_off() && d.close().is_none());
     });
 }

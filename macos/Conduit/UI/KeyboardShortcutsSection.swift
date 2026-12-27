@@ -106,13 +106,11 @@ final class ShortcutRecorder: ObservableObject {
 /// Settings › Keyboard Shortcuts: every bindable action by scope, with search, in-place recording,
 /// clear and per-row reset, conflict warnings with one-click Reassign, and Reset to Defaults.
 struct KeyboardShortcutsSection: View {
-    static let scrollID = "settings.keyboardShortcuts"
 
     @EnvironmentObject private var env: AppEnvironment
 
     var body: some View {
         KeyboardShortcutsEditor(commands: env.commands)
-            .id(Self.scrollID)
     }
 }
 
@@ -186,18 +184,6 @@ private struct KeyboardShortcutsEditor: View {
                 .foregroundStyle(palette.onSurfaceVariant)
                 .padding(.horizontal, 4)
         }
-        .onReceive(commands.requests) { request in
-            guard request == .focusSearch else { return }
-            _ = commands.takePendingFocusSearch()
-            searchFocused = true
-        }
-        .onAppear {
-            // A ⌘F that opened the Workspace on Settings (A2). Taken on the next turn, after
-            // SettingsView's own onAppear has seen it and scrolled here.
-            DispatchQueue.main.async {
-                if commands.takePendingFocusSearch() { searchFocused = true }
-            }
-        }
         .onDisappear { recorder.stop() }
         .alert("Reset all keyboard shortcuts?", isPresented: $confirmingResetAll) {
             Button("Reset", role: .destructive) {
@@ -234,7 +220,7 @@ private struct KeyboardShortcutsEditor: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 44)
-        .background(palette.surfaceContainerHigh, in: Capsule())
+        .pixelSurface(palette.surfaceContainerHigh, in: Capsule())
     }
 
     private func scopeHeader(_ scope: ShortcutScope) -> some View {
@@ -280,6 +266,12 @@ private struct KeyboardShortcutsEditor: View {
                         }
                         .help("Keep \(combo.displayString) here and unassign it from \(Self.names(conflicts))")
                     }
+                    if let waiting = store.waitingDefault(for: action), pendingHere == nil, !isRecording {
+                        PixelPillButton("Reassign", role: .surface, height: 30) {
+                            store.reassign(waiting.combo, to: action)
+                        }
+                        .help("Use \(waiting.combo.displayString) here and unassign it from \(Self.names(waiting.holders))")
+                    }
                     if store.isCustomized(action) && !isRecording {
                         iconButton("restart_alt", help: "Restore default (\(ShortcutDefaults.combo(for: action)?.displayString ?? "Unassigned"))") {
                             rowErrors[action] = nil
@@ -321,6 +313,10 @@ private struct KeyboardShortcutsEditor: View {
         }
         if unavailable, let combo {
             return Status(text: "macOS or another app already uses \(combo.displayString); pick another", isWarning: true)
+        }
+        if let waiting = store.waitingDefault(for: action) {
+            return Status(text: "Its default, \(waiting.combo.displayString), is assigned to \(Self.names(waiting.holders))",
+                          isWarning: false)
         }
         return nil
     }

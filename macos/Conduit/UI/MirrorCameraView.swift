@@ -36,12 +36,13 @@ struct MirrorCameraView: View {
                     warningBanner(ScrcpySessionManager.LaunchError.scrcpyNotFound.errorDescription ?? "scrcpy not found")
                 }
                 if env.streamRoute == .bridgeScrcpy {
-                    routeBanner("Connected over Wi-Fi: scrcpy runs through the encrypted bridge, with Mirror, PC Mode, App Windows, Camera, audio and a full keyboard.")
+                    routeBanner("No cable needed: Mirror, PC Mode, App Windows, Camera, sound and keyboard all run over the encrypted \(env.tunnel.routeShortName) connection.")
                 }
-                if env.streamRoute == .wirelessH264 {
-                    routeBanner(env.wirelessScrcpy.needsRearm
-                        ? "Your phone restarted, so Wireless scrcpy needs the cable once to re-arm (Settings → Wireless scrcpy). Until then Screen Mirror and Phone Camera stream as encrypted H.264 through the paired tunnel."
-                        : "Connected over Wi-Fi: Screen Mirror and Phone Camera stream as encrypted H.264 through the paired tunnel. Arm Wireless scrcpy in Settings (cable once) for full scrcpy over Wi-Fi.")
+                if env.tunnel.state == .active, env.tunnel.isWifiRoute, case .unavailable(let why) = env.streamRoute {
+                    routeBanner(why)
+                }
+                if env.tunnel.state == .active, env.tunnel.isWifiRoute {
+                    noAdbMirrorRow
                 }
                 if let error = scrcpyError ?? env.scrcpy.lastError {
                     warningBanner(error)
@@ -80,6 +81,13 @@ struct MirrorCameraView: View {
         .onPreferenceChange(MirrorWidthKey.self) { w in
             if w > 0 { containerWidth = w }
         }
+        .onAppear {
+            if MirrorAutostart.shouldStart(isWanted: UserDefaults.standard.bool(forKey: DefaultsKey.mirrorStartOnOpen.rawValue),
+                                           isIdle: !env.isMirroring && !env.pcMode.isActive && !env.isCameraRunning && !env.screenRecording.isActive,
+                                           scrcpyReachesPhone: env.streamRoute.isScrcpy) {
+                env.toggleMirror(ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+            }
+        }
     }
 
     // MARK: - Header
@@ -91,7 +99,7 @@ struct MirrorCameraView: View {
                 Text("Mirror & Camera")
                     .font(PixelTypography.headlineMedium)
                     .foregroundStyle(palette.onSurface)
-                Text("scrcpy display streaming, PC Mode virtual desktop & upright phone webcam")
+                Text("The phone's screen in a window, a desktop of its own, and its camera")
                     .font(PixelTypography.bodyMedium)
                     .foregroundStyle(palette.onSurfaceVariant)
             }
@@ -135,10 +143,11 @@ struct MirrorCameraView: View {
                             .font(PixelTypography.titleLarge)
                             .foregroundStyle(palette.onSurface)
                         Text(wireless
-                             ? "Encrypted Wi-Fi H.264 · MediaProjection + VideoToolbox"
-                             : "\(env.streamRoute == .bridgeScrcpy ? "Encrypted Wi-Fi scrcpy" : "USB scrcpy") · pinned \(env.scrcpy.screenOptions.renderDriver.rawValue.capitalized) renderer")
+                             ? "\(PhoneStreamRoute.wirelessH264.subtitle(over: env.tunnel.routeShortName)) · without scrcpy"
+                             : "\(scrcpyRoute) · the phone's screen and sound in a window")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
+                        if running, !wireless { StreamNumbersLine(meter: env.streamMeter, key: .screen) }
                     }
 
                     Spacer()
@@ -155,14 +164,19 @@ struct MirrorCameraView: View {
 
                 // Quality Preset Segmented Strip
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("STREAMING PRESET")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
+                    HStack {
+                        Text("STREAMING PRESET")
+                        Spacer()
+                        // None of the three is marked then.
+                        if presetBinding.wrappedValue == nil { Text("Your own values") }
+                    }
+                    .font(PixelTypography.labelSmall)
+                    .foregroundStyle(palette.outline)
 
                     segmentedStrip(items: [
-                        (.balanced, "Balanced"),
-                        (.sharp, "Sharp"),
-                        (.lowLatency, "Low Latency"),
+                        (ScrcpyQualityPreset?.some(.balanced), "Balanced"),
+                        (.some(.sharp), "Sharp"),
+                        (.some(.lowLatency), "Low Latency"),
                     ], selection: presetBinding)
                 }
 
@@ -180,15 +194,21 @@ struct MirrorCameraView: View {
                             .pixelNumericTransition(value: Int(mbps))
                     }
                     PixelSlider(value: bitRateMbpsBinding, in: 4...24, step: 4, stopCount: 6)
-                    HStack {
-                        Text("4 Mbps")
-                        Spacer()
-                        Text("16 Mbps")
-                        Spacer()
-                        Text("24 Mbps")
+                    // One number under each stop.
+                    HStack(spacing: 0) {
+                        ForEach([4, 8, 12, 16, 20, 24], id: \.self) { stop in
+                            if stop > 4 { Spacer(minLength: 0) }
+                            Text("\(stop)").frame(width: 20)
+                        }
                     }
                     .font(PixelTypography.numeric(11, weight: .regular))
                     .foregroundStyle(palette.onSurfaceVariant)
+                    if let note = ScrcpyRouteTuning.bitRateNote(env.scrcpy.screenOptions, route: env.scrcpy.routeNow) {
+                        Text(note)
+                            .font(PixelTypography.bodyMedium)
+                            .foregroundStyle(palette.onSurfaceVariant)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(14)
                 .background(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -216,7 +236,7 @@ struct MirrorCameraView: View {
                         }
                     }
 
-                    Text("MAX FPS & CODEC")
+                    Text("MAX FPS")
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.outline)
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -234,7 +254,14 @@ struct MirrorCameraView: View {
                                 }
                             }
                             }
+                        }
+                    }
 
+                    Text("CODEC")
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.outline)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
                             PixelGlideScope("mirror.codec") {
                             PixelFilterChip("H.264", isSelected: env.scrcpy.screenOptions.codec == .h264) {
                                 env.scrcpy.screenOptions.codec = .h264
@@ -276,12 +303,17 @@ struct MirrorCameraView: View {
                 PixelSegmentedGroup {
                     switchRow("Audio Passthrough", subtitle: "Stream phone audio to Mac", position: .first, isOn: screenToggle(\.audioEnabled))
                     switchRow("Stay Awake", subtitle: "Keep device awake while plugged in", position: .middle, isOn: screenToggle(\.stayAwake))
-                    switchRow("Turn Screen Off", subtitle: "Conserve battery on phone display", position: .middle, isOn: screenToggle(\.screenOff))
+                    switchRow("Turn Screen Off", subtitle: "Phone screen dark while mirroring; it stays unlocked. Applies now if a mirror runs", position: .middle, isOn: screenOffBinding)
                     switchRow("Always on Top", subtitle: "Float mirror window above other apps", position: .middle, isOn: screenToggle(\.alwaysOnTop))
-                    switchRow("Borderless Window", subtitle: "Hide window title bar chrome", position: .middle, isOn: screenToggle(\.borderless))
+                    switchRow("Borderless Window", subtitle: "Hide the window's title bar", position: .middle, isOn: screenToggle(\.borderless))
+                    GameModeRow(gameMode: env.gameMode, options: env.scrcpy.screenOptions)
+                        .disabled(env.screenRecording.isActive)
                     switchRow("Flex Display", subtitle: "Resizable virtual display mirror", position: .last, isOn: screenToggle(\.flexDisplay))
                 }
                 }
+
+                ScreenRecordingPanel(recorder: env.screenRecording, refusal: env.screenRecording.refusal,
+                                     place: "\(env.screenRecording.format.title) in \(env.screenRecording.folder.lastPathComponent)")
 
                 PixelPillButton(
                     running ? "Stop Mirror" : (wireless ? "Start Wireless Mirror" : "Start Mirror"),
@@ -322,6 +354,7 @@ struct MirrorCameraView: View {
                         Text(pc.statusLine ?? "Desktop-sized virtual display with freeform app windows")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
+                        if pc.display != nil { StreamNumbersLine(meter: env.streamMeter, key: .desktop) }
                     }
                     Spacer()
 
@@ -369,6 +402,11 @@ struct MirrorCameraView: View {
 
                 if pc.settings.resolution == .matchScreen {
                     VStack(alignment: .leading, spacing: 8) {
+                        if let match = env.pcMode.previewPlan(resolution: .matchScreen) {
+                            Text("\(String(match.width)) × \(String(match.height)) · \(match.dpi) dpi on the chosen screen")
+                                .font(PixelTypography.numeric(12, weight: .medium))
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
                         Text("DENSITY")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.outline)
@@ -471,11 +509,9 @@ struct MirrorCameraView: View {
         var id: Int { taskId }
     }
 
-    /// "Match Screen" (computed for the chosen screen) followed by the fixed presets.
+    /// "Match Screen" followed by the fixed presets.
     private var desktopChoices: [DesktopChoice] {
-        let match = env.pcMode.previewPlan(resolution: .matchScreen)
-        let matchLabel = match.map { "Match Screen · \($0.width) × \($0.height) · \($0.dpi) dpi" } ?? "Match Screen"
-        return [DesktopChoice(id: "match", label: matchLabel, resolution: .matchScreen)]
+        [DesktopChoice(id: "match", label: "Match Screen", resolution: .matchScreen)]
             + desktopPresets.map {
                 DesktopChoice(id: $0.id, label: $0.label, resolution: .fixed(width: $0.width, height: $0.height, dpi: $0.dpi))
             }
@@ -535,8 +571,8 @@ struct MirrorCameraView: View {
                             .font(PixelTypography.titleLarge)
                             .foregroundStyle(palette.onSurface)
                         Text(wireless
-                             ? "Encrypted Wi-Fi H.264 · Camera2 + VideoToolbox"
-                             : "\(env.streamRoute == .bridgeScrcpy ? "Encrypted Wi-Fi scrcpy" : "USB scrcpy") · upright preview with auto gravity tracking")
+                             ? "\(PhoneStreamRoute.wirelessH264.subtitle(over: env.tunnel.routeShortName)) · without scrcpy"
+                             : "\(scrcpyRoute) · the picture stays upright when the phone turns")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
                     }
@@ -588,7 +624,7 @@ struct MirrorCameraView: View {
                             .foregroundStyle(palette.outline)
                         Spacer()
                         if env.camera.orientationMode == .auto {
-                            Text("Physical: \(env.camera.physicalDeg)°")
+                            Text("Phone turned \(env.camera.physicalDeg)°")
                                 .font(PixelTypography.numeric(11, weight: .semibold))
                                 .foregroundStyle(palette.primary)
                                 .pixelNumericTransition(value: env.camera.physicalDeg)
@@ -615,7 +651,7 @@ struct MirrorCameraView: View {
                     }
                     }
 
-                    Text("Auto tracks phone rotation; pick a fixed angle to lock.")
+                    Text("Auto turns the picture with the phone. Pick an angle to keep it.")
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
@@ -645,6 +681,22 @@ struct MirrorCameraView: View {
                             }
                         }
                     }
+                    }
+                }
+                .disabled(locked)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("QUALITY")
+                        .font(PixelTypography.labelSmall)
+                        .foregroundStyle(palette.outline)
+                    PixelGlideScope("camera.quality") {
+                        HStack(spacing: 8) {
+                            ForEach(CameraQuality.allCases, id: \.self) { quality in
+                                PixelFilterChip(quality.title, isSelected: env.camera.quality == quality) {
+                                    env.camera.quality = quality
+                                }
+                            }
+                        }
                     }
                 }
                 .disabled(locked)
@@ -729,6 +781,10 @@ struct MirrorCameraView: View {
 
     // MARK: - Reusable Pieces
 
+    private var scrcpyRoute: String {
+        (env.streamRoute == .bridgeScrcpy ? PhoneStreamRoute.bridgeScrcpy : .usbScrcpy).subtitle(over: env.tunnel.routeShortName)
+    }
+
     private func segmentedStrip<T: Hashable>(items: [(T, String)], selection: Binding<T>) -> some View {
         PixelSegmentedButtons(
             items.map { PixelSegment($0.0, $0.1) },
@@ -748,6 +804,7 @@ struct MirrorCameraView: View {
                     Text(subtitle)
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 PixelSwitch(isOn: isOn)
@@ -767,15 +824,17 @@ struct MirrorCameraView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous), tone: .error)
     }
 
     // MARK: - Bindings
 
-    private var presetBinding: Binding<ScrcpyQualityPreset> {
+    /// The preset whose values are in use; nil after one of them was changed by hand.
+    private var presetBinding: Binding<ScrcpyQualityPreset?> {
         Binding(
-            get: { env.scrcpy.selectedPreset ?? .balanced },
+            get: { env.scrcpy.screenOptions.matchingPreset },
             set: { preset in
+                guard let preset else { return }
                 env.scrcpy.selectedPreset = preset
                 env.scrcpy.screenOptions = env.scrcpy.screenOptions.applying(preset)
             }
@@ -787,6 +846,19 @@ struct MirrorCameraView: View {
             get: { Double(env.scrcpy.screenOptions.bitRate ?? 8_000_000) / 1_000_000.0 },
             set: { mbps in
                 env.scrcpy.screenOptions.bitRate = Int(round(mbps)) * 1_000_000
+            }
+        )
+    }
+
+    /// The launch option, and live on a running mirror (scrcpy's own display power, so the
+    /// mirror keeps streaming and the phone stays unlocked).
+    private var screenOffBinding: Binding<Bool> {
+        Binding(
+            // The real state while a mirror runs, whatever switched it.
+            get: { env.scrcpy.isRunning(.screen) ? PhoneScreenPower.shared.isOff : env.scrcpy.screenOptions.screenOff },
+            set: { off in
+                env.scrcpy.screenOptions.screenOff = off
+                _ = env.setMirrorPanel?(off)
             }
         )
     }
@@ -848,6 +920,19 @@ struct MirrorCameraView: View {
         .foregroundStyle(palette.onSurfaceVariant)
     }
 
+    /// The no-adb mirror, offered by hand on any Wi-Fi route until it measures up to scrcpy:
+    /// after a phone restart it is the only mirror, and with scrcpy armed it is the comparison.
+    private var noAdbMirrorRow: some View {
+        HStack(spacing: 10) {
+            PixelPillButton("Try the no-adb mirror (beta)", icon: "screen_share", role: .tonal, height: 36) {
+                env.wireless.startMirror()
+            }
+            Text("Live touch, scrolling and typing from this Mac's keyboard. Needs Conduit Input on the phone for control.")
+                .font(PixelTypography.labelMedium)
+                .foregroundStyle(palette.onSurfaceVariant)
+        }
+    }
+
     private func routeBanner(_ text: String) -> some View {
         HStack(spacing: 10) {
             PixelIcon("lock", size: 18, isFilled: true)
@@ -858,7 +943,7 @@ struct MirrorCameraView: View {
             Spacer(minLength: 0)
         }
         .padding(14)
-        .background(palette.primaryContainer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .pixelSurface(palette.primaryContainer, in: RoundedRectangle(cornerRadius: 20, style: .continuous), tone: .primary)
     }
 }
 

@@ -27,7 +27,12 @@ pacman -U --noconfirm "$pkg"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-wget -qO quick-sharun "https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/$rev/useful-tools/quick-sharun.sh"
+# The first address refuses GitHub's own machines now and then. The checksum below makes the second one as good.
+for from in "https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/$rev" \
+    "https://cdn.jsdelivr.net/gh/pkgforge-dev/Anylinux-AppImages@$rev"; do
+    wget -nv --tries=4 --waitretry=10 --retry-on-http-error=429,500,502,503,504 \
+        -O quick-sharun "$from/useful-tools/quick-sharun.sh" && break
+done
 echo "$sum  quick-sharun" | sha256sum -c -
 chmod +x quick-sharun
 

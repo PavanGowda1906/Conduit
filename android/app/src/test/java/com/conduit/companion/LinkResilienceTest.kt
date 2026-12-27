@@ -69,10 +69,6 @@ class LinkResilienceTest {
         assertFalse(RevivalPolicy.shouldRevive(running = false, userDisabled = true, paired = true))
         assertFalse(RevivalPolicy.shouldRevive(running = false, userDisabled = false, paired = false))
 
-        assertTrue(RevivalPolicy.shouldStartOnBoot(userDisabled = false, paired = true, wireless = true))
-        assertFalse(RevivalPolicy.shouldStartOnBoot(userDisabled = false, paired = true, wireless = false))
-        assertFalse(RevivalPolicy.shouldStartOnBoot(userDisabled = true, paired = true, wireless = true))
-
         // startForegroundService() promised a foreground start: never serve on without it.
         assertFalse(RevivalPolicy.mayServeUnpromoted(startedForForeground = true, listenerBound = true))
         assertFalse(RevivalPolicy.mayServeUnpromoted(startedForForeground = false, listenerBound = false))

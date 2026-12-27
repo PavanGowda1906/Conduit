@@ -44,6 +44,22 @@ final class AppCatalogStore {
             onChange?()
         }
         client = nil
+        // The next client may be another phone's.
+        guard !apps.isEmpty else { return }
+        apps = []
+        icons = [:]
+        includesSystemApps = false
+        onChange?()
+    }
+
+    /// Whether `package` can be opened on the phone, `nil` when it does not say. An app newer than the list
+    /// is asked for, and then the list is loaded again.
+    func lists(_ package: String, device: String?) async -> Bool? {
+        if apps.contains(where: { $0.package == package }) { return true }
+        guard let client, let now = try? await client.listApps(includeSystem: true), self.client === client else { return nil }
+        let found = now.contains { $0.package == package }
+        if found, !isLoading { refresh(device: device) }
+        return found
     }
 
     /// Loads the app list, then icons: disk cache first, missing or stale ones from the phone in

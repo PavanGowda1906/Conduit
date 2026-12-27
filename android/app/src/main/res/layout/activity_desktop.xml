@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Stitch Home Screen desktop: procedural wallpaper + scrim, live clock and date top-left,
-     "Conduit · <model>" status pill top-right; both hidden on a plain desktop. DesktopActivity sets the clock and pill weights on
+     "Conduit · <model>" status pill top-right; both hidden on a plain desktop. The user's app icons are between
+     them and the picture, when the computer asks for them. DesktopActivity sets the clock and pill weights on
      the variable font's wght axis. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -11,6 +12,11 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:importantForAccessibility="no" />
+
+    <com.conduit.companion.DesktopIconLayer
+        android:id="@+id/desktop_icons"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 
     <LinearLayout
         android:id="@+id/desktop_now"

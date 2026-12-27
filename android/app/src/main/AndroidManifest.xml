@@ -6,6 +6,16 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android 14+: without it ACQUIRE_CAUSES_WAKEUP is refused (app-op TURN_SCREEN_ON) and a
+         mirror started on a sleeping phone stays black. -->
+    <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
+    <!-- Anywhere-link Phase 1: a BLE beacon tells the paired Mac this phone's LAN addresses.
+         Advertising and serving GATT only; no scanning, so no location access. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Wireless Phone Camera / Screen Mirroring: these types are added to the running service
@@ -16,10 +26,14 @@
     <!-- Prerequisite permission Android requires for the connectedDevice foreground service type. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- Listen again after a phone restart, so the paired computer finds the phone without the app
-         being opened. Only with Wireless Mode on and never after "turned off by you". -->
+    <!-- A paired phone brings the companion back after a reboot or an app update (BootReceiver). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Never granted by Android to this app: only a deliberate `pm grant` over adb. It lets
+         AdbWifiKeeper turn Wireless debugging back on after a reboot (Wireless scrcpy on, paired,
+         on Wi-Fi), so the Mac can re-arm adb with no cable. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Optional on-demand QR scanner camera for pairing; manual code paste works without it. -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -218,16 +232,6 @@
             android:exported="false"
             android:grantUriPermissions="true" />
 
-        <!-- System broadcasts only (BootReceiver checks the action). -->
-        <receiver
-            android:name=".BootReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
-
         <!-- "Reconnect" on the ongoing notification; only Conduit's own PendingIntent reaches it. -->
         <receiver
             android:name=".ReconnectReceiver"
@@ -243,6 +247,16 @@
             </intent-filter>
         </receiver>
 
+        <!-- The icons on the PC Mode desktop, asked for by the computer over adb (DUMP, as above). -->
+        <receiver
+            android:name=".DesktopIconsReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.conduit.companion.action.DESKTOP_ICONS" />
+            </intent-filter>
+        </receiver>
+
         <!-- Exported but guarded by DUMP (adb shell, system, or an app granted it over adb), so the
              Mac can run `am start-foreground-service` while other apps cannot start it. -->
         <service
@@ -250,6 +264,17 @@
             android:exported="true"
             android:foregroundServiceType="connectedDevice|camera|mediaProjection"
             android:permission="android.permission.DUMP" />
+
+        <!-- Restarts the companion for a paired phone after a reboot or an app update; never
+             for an unpaired phone or one whose user turned Conduit off. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Per-session screen-capture consent for wireless mirroring. -->
         <activity

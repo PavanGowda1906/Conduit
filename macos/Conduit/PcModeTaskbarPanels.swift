@@ -19,6 +19,9 @@ final class PcModeHostingView<Content: View>: NSHostingView<Content> {
 /// Conduit or takes keyboard focus from scrcpy. Its content view is the panel's only
 /// NSVisualEffectView; the SwiftUI bar inside draws flat fills.
 final class TaskbarPanel: NSPanel {
+    /// Scrolling over the bar, which has nothing to scroll itself (`PcModeExtras` makes swipes of it).
+    var onScroll: ((NSEvent) -> Void)?
+
     init<Content: View>(rootView: Content) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 960, height: PcModeStyle.taskbarHeight),
                    styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
@@ -54,6 +57,11 @@ final class TaskbarPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .scrollWheel, let onScroll { return onScroll(event) }
+        super.sendEvent(event)
+    }
 }
 
 /// A floating PC Mode popover (Overview, App Drawer, notifications, Quick Settings) shown above
@@ -65,6 +73,8 @@ final class TaskbarPopoverPanel: NSPanel {
     var onDismiss: (() -> Void)?
     /// Make the panel key when it is shown (needed for Esc and for typing).
     var becomesKeyOnShow = true
+    /// Stays centred here when its content changes size, instead of keeping its bottom edge.
+    var centre: CGRect?
     /// Set when a dismissal starts. A click on the taskbar button that toggles this popover
     /// dismisses it on mouse-down; the button's action then sees this and does not reopen it.
     private(set) var lastDismissStart: Date?
@@ -221,6 +231,7 @@ final class TaskbarPopoverPanel: NSPanel {
         var f = frame
         f.origin.x += (f.width - size.width) / 2
         f.size = size
+        if let centre { f.origin.y = (centre.midY - size.height / 2).rounded() }
         if let visible = screen?.visibleFrame, f.maxY > visible.maxY { f.origin.y = max(visible.minY, visible.maxY - f.height) }
         setFrame(f, display: true)
         invalidateShadow()
@@ -283,6 +294,8 @@ final class TaskbarPopoverPanel: NSPanel {
 final class TaskbarToastPanel: NSPanel {
     private let host: PcModeHostingView<AnyView>
     private var hideTask: Task<Void, Never>?
+    /// It fades; still visible for the window server.
+    private var isLeaving = false
 
     init<Content: View>(rootView: Content) {
         host = PcModeHostingView(rootView: AnyView(rootView))
@@ -330,7 +343,9 @@ final class TaskbarToastPanel: NSPanel {
         let visible = screen?.visibleFrame ?? strip
         let x = max(visible.minX + 8, min(centerX - size.width / 2, visible.maxX - size.width - 8))
         let y = min(strip.maxY + PcModeStyle.popoverGap, visible.maxY - size.height)
-        let appearing = !isVisible
+        // On its way out counts as gone, or that fade would still take it off the screen.
+        let appearing = !isVisible || isLeaving
+        isLeaving = false
         setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height), display: true)
         invalidateShadow()
         orderFrontRegardless()
@@ -348,10 +363,13 @@ final class TaskbarToastPanel: NSPanel {
         hideTask = nil
         guard isVisible else { return }
         if animated {
+            isLeaving = true
             PixelPanelMotion.springOut(self, offset: CGVector(dx: 0, dy: -6), scale: 0.97) { [weak self] in
+                self?.isLeaving = false
                 self?.orderOut(nil)
             }
         } else {
+            isLeaving = false
             orderOut(nil)
         }
     }

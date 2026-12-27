@@ -1,9 +1,12 @@
 import ConduitHelpers
 import Foundation
+import os
 import Security
 
-/// Persists the paired `(sessionKey, peerId, deviceName)` credentials in the macOS Keychain
-/// (`kSecClassGenericPassword`). The item lives in the login (file-based) keychain, which ignores
+/// Persists the paired `(sessionKey, peerId, deviceName)` credentials of every phone in the macOS
+/// Keychain (`kSecClassGenericPassword`, laid out by `PhoneVault`) and the list of phones, without
+/// secrets, in UserDefaults (`PhoneRoster`). Everything that says "the pairing" means the phone in
+/// use. The items live in the login (file-based) keychain, which ignores
 /// `kSecAttrAccessible` (F-59): the item is protected by the keychain's lock and its access list,
 /// not by a data-protection class. The attribute is still set so a later move to the
 /// data-protection keychain keeps the intended class.
@@ -58,7 +61,6 @@ enum SessionSecretStore {
     }
 
     private static let defaultService = "com.conduit.mac.session"
-    private static let account = "paired-device"
     private static let legacyPeerId = "legacy-usb"
     private static let minKeyLen = PairingSecretPayload.minKeyLength
 
@@ -76,6 +78,63 @@ enum SessionSecretStore {
         return try body()
     }
 
+    // MARK: Phones
+
+    /// The list has a lock of its own, never held during Keychain work (which can wait for a
+    /// prompt) or while saving, so the main actor may read it at any time.
+    private static let phoneList = PhoneRosterStore(load: { PhoneRoster.load(from: .standard) },
+                                                    save: { $0.save(to: .standard) })
+
+    /// Every paired phone, without keys.
+    static var roster: PhoneRoster { phoneList.roster }
+
+    /// `body` must not call back into this store.
+    @discardableResult
+    static func updateRoster<T>(_ body: (inout PhoneRoster) -> T) -> T { phoneList.update(body) }
+
+    /// Makes a stored phone the one in use. Throws, with nothing changed, when it has no key.
+    static func activate(_ peerId: String) throws -> PairedPhone {
+        try locked {
+            guard let phone = roster.phone(peerId) else { throw StoreError.missing(fileURL) }
+            let d: PairingSecretPayload.Decoded
+            do { d = try vault().use(peerId) } catch { throw mapped(error) }
+            let leftPeer = lanHosts.recordedPeerId
+            let leftHost = leftPeer.flatMap { lanHosts.host(forPeer: $0) }
+            updateRoster { r in
+                if let leftPeer, leftPeer != peerId { r.setLanHost(leftHost, for: leftPeer) }
+                r.activate(peerId)
+            }
+            lanHosts.record(peerId: peerId, host: phone.lastLanHost)
+            cache.store(Paired(sessionKey: d.sessionKey, peerId: d.peerId, deviceName: d.deviceName))
+            return phone
+        }
+    }
+
+    /// A phone that was paired again and has another id now.
+    struct Move: Sendable {
+        let old: String
+        let new: String
+    }
+
+    private static let moves = OSAllocatedUnfairLock<[Move]>(initialState: [])
+
+    /// Those since the last call: what is kept for each phone goes with it.
+    static func takeMoves() -> [Move] {
+        moves.withLock { all in
+            defer { all = [] }
+            return all
+        }
+    }
+
+    /// The user says `new` is the phone listed as `old`: one entry, and the old key goes.
+    static func merge(old: String, into new: String) throws {
+        try locked {
+            guard updateRoster({ $0.merge(old: old, into: new) }) else { return }
+            moves.withLock { $0.append(Move(old: old, new: new)) }
+            try vault().remove(old)
+        }
+    }
+
     static var fileURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Conduit", isDirectory: true)
@@ -84,8 +143,14 @@ enum SessionSecretStore {
 
     /// Records the phone's LAN address after a Wi-Fi route came up. Touches only UserDefaults,
     /// never the Keychain, and only while `expectedPeerId` (when given) is still the paired peer.
+    /// The phone list gets it as well: whatever phone comes into use next must know where this one is.
     static func updateLastLanHost(_ host: String?, expectedPeerId: String?) {
-        locked { _ = lanHosts.update(host: host, expectedPeerId: expectedPeerId) }
+        locked {
+            lanHosts.update(host: host, expectedPeerId: expectedPeerId)
+            guard let peerId = lanHosts.recordedPeerId, (expectedPeerId ?? peerId) == peerId else { return }
+            let now = lanHosts.host(forPeer: peerId)
+            updateRoster { $0.setLanHost(now, for: peerId) }
+        }
     }
 
     static func load(
@@ -106,6 +171,7 @@ enum SessionSecretStore {
             let paired = try cache.value {
                 do {
                     let c = try loadCredentialsUncached(from: legacyURL, service: service)
+                    updateRoster { _ = $0.adopt(peerId: c.peerId, name: c.deviceName, lanHost: c.lastLanHost) }
                     return Paired(sessionKey: c.sessionKey, peerId: c.peerId, deviceName: c.deviceName)
                 } catch StoreError.missing {
                     return nil
@@ -151,138 +217,111 @@ enum SessionSecretStore {
         }
     }
 
-    /// Stores a new pairing. `lastLanHost` goes to UserDefaults, bound to `peerId`.
+    /// Stores a pairing. The other phones keep theirs; an entry with the same USB serial is the
+    /// same phone and is replaced. `inUse: false` adds the phone next to the one in use. Returns
+    /// whether it is the phone in use now. `lastLanHost` goes to UserDefaults, bound to `peerId`.
+    @discardableResult
     static func save(
         sessionKey: Data,
         peerId: String,
         deviceName: String? = nil,
         lastLanHost: String? = nil,
+        usbSerial: String? = nil,
+        inUse: Bool = true,
         legacyURL: URL = fileURL,
         service: String = defaultService
-    ) throws {
+    ) throws -> Bool {
         try locked {
+            guard sessionKey.count >= minKeyLen else { throw StoreError.tooShort }
+            guard !peerId.isEmpty else { throw StoreError.corrupted }
             let isDefault = legacyURL == fileURL && service == defaultService
-            try saveLocked(
-                sessionKey: sessionKey,
-                peerId: peerId,
-                deviceName: deviceName,
-                legacyURL: legacyURL,
-                service: service,
-                previous: isDefault ? cache.cached : nil
-            )
-            lanHosts.record(peerId: peerId, host: lastLanHost)
-            if legacyURL == fileURL, service == defaultService {
+            // A phone an older build paired is only in the Keychain until it was read once.
+            if isDefault, roster.phones.isEmpty, var known = try? loadFromKeychain(service: service) {
+                known.wipe()
+                updateRoster { _ = $0.adopt(peerId: known.peerId, name: known.deviceName, lanHost: lanHosts.host(forPeer: known.peerId)) }
+            }
+            var next = isDefault ? roster : PhoneRoster()
+            let replaced = next.paired(peerId: peerId, name: deviceName ?? "Phone", usbSerial: usbSerial,
+                                       lanHost: lastLanHost, inUse: inUse)
+            let nowInUse = next.inUse?.peerId == peerId
+            var encoded: Data
+            do {
+                encoded = try PairingSecretPayload.encode(sessionKey: sessionKey, peerId: peerId, deviceName: deviceName)
+            } catch {
+                throw mapped(error)
+            }
+            defer { zeroize(&encoded) }
+            let keys = vault(service)
+            do { try keys.save(encoded, peerId: peerId, inUse: nowInUse) } catch { throw mapped(error) }
+            if FileManager.default.fileExists(atPath: legacyURL.path) { scrubAndRemove(at: legacyURL) }
+            guard isDefault else { return nowInUse }
+            // Not `next`: what was learned about a phone meanwhile stays.
+            updateRoster { _ = $0.paired(peerId: peerId, name: deviceName ?? "Phone", usbSerial: usbSerial,
+                                         lanHost: lastLanHost, inUse: inUse) }
+            // Its old key opens nothing any more; one that stays behind harms nothing either.
+            for old in replaced {
+                try? keys.remove(old)
+                moves.withLock { $0.append(Move(old: old, new: peerId)) }
+            }
+            if nowInUse {
+                lanHosts.record(peerId: peerId, host: lastLanHost)
                 cache.store(Paired(sessionKey: sessionKey, peerId: peerId, deviceName: deviceName))
             }
+            return nowInUse
         }
     }
 
-    private static func saveLocked(
-        sessionKey: Data,
-        peerId: String,
-        deviceName: String?,
-        legacyURL: URL,
-        service: String,
-        previous: Paired? = nil
-    ) throws {
-        guard sessionKey.count >= minKeyLen else { throw StoreError.tooShort }
-        guard !peerId.isEmpty else { throw StoreError.corrupted }
-
-        var encoded: Data
-        do {
-            encoded = try PairingSecretPayload.encode(sessionKey: sessionKey, peerId: peerId, deviceName: deviceName)
-        } catch {
-            throw mapped(error)
-        }
-        defer { zeroize(&encoded) }
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let itemAttrs: [String: Any] = [
-            kSecAttrLabel as String: "Conduit Session Key",
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: encoded,
-        ]
-
-        // F-22: delete, then add. Updating in place would keep the item's access list, so a tool
-        // once granted "Always Allow" (for example `/usr/bin/security`, run by the probe) could
-        // keep reading every later pairing's key without a prompt. A fresh item starts with only
-        // this app on its list.
-        let deleteStatus = SecItemDelete(query as CFDictionary)
-        guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
-            throw StoreError.keychain(deleteStatus)
-        }
-        var addAttrs = query
-        for (k, v) in itemAttrs { addAttrs[k] = v }
-        let addStatus = SecItemAdd(addAttrs as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            // F-02 holds through F-22: a failed add must not leave the Mac with no pairing. Put the
-            // previous pairing (from memory, no Keychain read) back, best effort.
-            if let previous, var old = try? PairingSecretPayload.encode(
-                sessionKey: previous.sessionKey, peerId: previous.peerId, deviceName: previous.deviceName) {
-                var restore = query
-                for (k, v) in itemAttrs { restore[k] = v }
-                restore[kSecValueData as String] = old
-                _ = SecItemAdd(restore as CFDictionary, nil)
-                zeroize(&old)
-            }
-            throw StoreError.keychain(addStatus)
-        }
-
-        if FileManager.default.fileExists(atPath: legacyURL.path) {
-            scrubAndRemove(at: legacyURL)
-        }
-    }
-
-    static func unpair(legacyURL: URL = fileURL, service: String = defaultService) throws {
+    /// Unpairs one phone and leaves the others. Returns the phone in use afterwards, if any.
+    static func unpair(_ peerId: String) throws -> PairedPhone? {
         try locked {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-            ]
-            let status = SecItemDelete(query as CFDictionary)
-            if status != errSecSuccess && status != errSecItemNotFound {
-                throw StoreError.keychain(status)
-            }
+            let wasInUse = roster.inUse?.peerId == peerId
+            do { try vault().remove(peerId) } catch { throw mapped(error) }
+            if FileManager.default.fileExists(atPath: fileURL.path) { scrubAndRemove(at: fileURL) }
+            updateRoster { $0.remove(peerId) }
+            guard wasInUse else { return roster.inUse }
             lanHosts.clear()
-            if FileManager.default.fileExists(atPath: legacyURL.path) {
-                scrubAndRemove(at: legacyURL)
-            }
             // The in-memory key goes with the Keychain item (zeroized, Task 13).
-            if legacyURL == fileURL, service == defaultService { cache.clear() }
+            cache.clear()
+            guard let next = roster.inUse else { return nil }
+            return try activate(next.peerId)
         }
     }
 
     // MARK: - Keychain & Encoding Helpers
 
     private static func loadFromKeychain(service: String) throws -> PairingSecretPayload.Decoded? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw StoreError.keychain(status) }
-        guard var data = result as? Data else { throw StoreError.corrupted }
-        defer { zeroize(&data) }
         do {
-            return try PairingSecretPayload.decode(data)
+            return try vault(service)
+                .current(expected: service == defaultService ? roster.inUse?.peerId : nil)
         } catch {
             throw mapped(error)
         }
     }
 
+    private static func vault(_ service: String = defaultService) -> PhoneVault {
+        PhoneVault(items: KeychainItems(service: service), writer: buildName,
+                   onKeys: service == defaultService ? { links.update($0) } : nil)
+    }
+
+    /// Recognises what any paired phone announces on the network.
+    static let links = PhoneLinks()
+
+    /// Different for every build of the app: when its binary was written.
+    private static let buildName: String = {
+        guard let path = Bundle.main.executablePath,
+              let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { return "" }
+        return String(Int(date.timeIntervalSince1970))
+    }()
+
     private static func mapped(_ error: Error) -> StoreError {
-        if let codec = error as? PairingSecretPayload.CodecError, codec == .tooShort { return .tooShort }
-        return .corrupted
+        switch error {
+        case let e as StoreError: return e
+        case let e as KeychainItems.Failure: return .keychain(e.status)
+        case PairingSecretPayload.CodecError.tooShort: return .tooShort
+        case PhoneVault.VaultError.unknownPhone: return .missing(fileURL)
+        case PhoneVault.VaultError.notStored: return .keychain(errSecIO)
+        default: return .corrupted
+        }
     }
 
     private static func scrubAndRemove(at url: URL) {

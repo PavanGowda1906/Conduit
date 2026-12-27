@@ -6,12 +6,27 @@ import android.net.nsd.NsdServiceInfo
 
 /**
  * Registers `_conduit._tcp.` on Android's local mDNS responder (`NsdManager`) strictly when
- * Wireless Mode is enabled AND the device is paired. TXT records contain ONLY `v=3` and
- * `id=<peer_id>` — never serials, MAC addresses, or secrets.
+ * Wireless Mode is enabled AND the device is paired. The instance name and TXT carry only `v=3`
+ * and a tag that rotates every 15 minutes (`t=`, [BleKeys.mdnsTag], anywhere-link plan 1.4) and
+ * that only the paired Mac recognises: never the stable peer id, serials, MAC addresses or
+ * secrets, so the advert cannot be followed across slots by anyone else on the network.
  */
-class NsdAdvertiser(context: Context) {
+class NsdAdvertiser(
+    context: Context,
+    /** The paired 32-byte session secret (null when unpaired); the caller's copy is wiped. */
+    private val loadSecret: () -> ByteArray? = { null },
+) {
     private val nsdManager: NsdManager? = context.applicationContext.getSystemService(NsdManager::class.java)
     private val core: NsdAdvertCore? = nsdManager?.let { NsdAdvertCore(AndroidNsdPort(it)) }
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val lock = Any()
+    private var keys: BleKeys? = null
+    private var keysPeer: String? = null
+    private var last: Triple<Boolean, String?, Int>? = null
+    private val rotate = Runnable {
+        val (enabled, peerId, port) = synchronized(lock) { last } ?: return@Runnable
+        sync(enabled, peerId, port)
+    }
 
     fun sync(enabled: Boolean, peerId: String?, port: Int = CompanionService.PORT) {
         core?.sync(advertOf(enabled, peerId, port))
@@ -25,21 +40,60 @@ class NsdAdvertiser(context: Context) {
         core?.reannounce()
     }
 
+    /** The rotation timer does not run while the CPU sleeps: re-sync on screen-on (no-op if current). */
+    fun rotateIfDue() {
+        val (enabled, peerId, port) = synchronized(lock) { last } ?: return
+        sync(enabled, peerId, port)
+    }
+
     fun stop() {
+        handler.removeCallbacks(rotate)
+        synchronized(lock) {
+            last = null
+            keys?.close()
+            keys = null
+            keysPeer = null
+        }
         core?.stop()
     }
 
-    private fun advertOf(enabled: Boolean, peerId: String?, port: Int): NsdAdvert? =
-        if (enabled && !peerId.isNullOrBlank()) NsdAdvert(peerId, port) else null
+    private fun advertOf(enabled: Boolean, peerId: String?, port: Int): NsdAdvert? {
+        handler.removeCallbacks(rotate)
+        if (!enabled || peerId.isNullOrBlank()) {
+            synchronized(lock) { last = null }
+            return null
+        }
+        val now = System.currentTimeMillis()
+        val tag = synchronized(lock) {
+            last = Triple(enabled, peerId, port)
+            if (keys == null || keysPeer != peerId) {
+                keys?.close()
+                keys = loadSecret()?.let { secret ->
+                    try {
+                        BleKeys.derive(secret)
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    } finally {
+                        java.util.Arrays.fill(secret, 0)
+                    }
+                }
+                keysPeer = peerId
+            }
+            keys?.mdnsTag(BleWire.slot(now / 1000))
+        } ?: return null
+        // The next slot brings the next tag: re-register then.
+        handler.postDelayed(rotate, BleBeaconTiming.untilNextSlotMs(now))
+        return NsdAdvert(tag, port)
+    }
 
     private class AndroidNsdPort(private val manager: NsdManager) : NsdPort {
         override fun register(advert: NsdAdvert, events: NsdPort.Events): Any? {
             val info = NsdServiceInfo().apply {
                 serviceType = SERVICE_TYPE
-                serviceName = "Conduit-${advert.peerId.take(8)}"
+                serviceName = "Conduit-${advert.tag}"
                 setPort(advert.port)
                 setAttribute("v", PROTOCOL_VERSION_STR)
-                setAttribute("id", advert.peerId)
+                setAttribute("t", advert.tag)
             }
             val listener = object : NsdManager.RegistrationListener {
                 override fun onServiceRegistered(info: NsdServiceInfo) = events.registered(this)
@@ -64,7 +118,7 @@ class NsdAdvertiser(context: Context) {
 }
 
 /** What is advertised; equal adverts are never re-registered by [NsdAdvertCore.sync]. */
-data class NsdAdvert(val peerId: String, val port: Int)
+data class NsdAdvert(val tag: String, val port: Int)
 
 /** The two `NsdManager` calls [NsdAdvertCore] makes, faked in JVM tests. */
 interface NsdPort {

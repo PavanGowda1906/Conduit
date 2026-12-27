@@ -10,7 +10,7 @@ Every hard rule in `CLAUDE.md` applies while testing. The ones that matter most 
 - **One phone, always `-s`.** Resolve the serial with `linux/scripts/probes/phone-serial.sh` (or set
   `CONDUIT_PHONE_SERIAL`). Never run bare `adb <cmd>`. The Arduino that is also attached must never be
   addressed; the resolver skips it because it has no `model:` field.
-- **Never touch port 5555** (Shizuku). Wireless scrcpy uses a random port in 49152-65535.
+- **Port 5555 is shared with Shizuku.** Wireless scrcpy arms it, or reuses it when it is open, and never closes it.
 - **Privacy in notes.** Record outcomes, timings, counts and lengths. Never paste notification text, OTPs,
   clipboard contents, file contents or keys into notes, issues or `scripts/probes/results/`.
 - **Hotspot.** Never toggle the phone's Wi-Fi or Airplane Mode while this machine is on the phone's hotspot.
@@ -26,6 +26,15 @@ bash linux/scripts/test-linux.sh                       # linux workspace + the c
 cargo test --workspace                                 # core, at the repo root, must stay green
 bash linux/scripts/probes/phone-serial.sh --self-test  # serial resolver against canned device lists
 bash -n linux/scripts/probes/*.sh                      # and `shellcheck linux/scripts/probes/*.sh` if installed
+```
+
+The whole app, connected, without a phone (about a minute; on a system with KWin). It runs in networks of its own,
+so it can't reach a phone, and leaves pictures of every page in `linux/target/pretend-phone`:
+
+```sh
+cargo build --release --manifest-path linux/Cargo.toml -p conduit-gtk
+cargo build --manifest-path linux/Cargo.toml -p conduit-e2e --example pretend_phone
+linux/scripts/pretend-phone/run.sh
 ```
 
 Performance (Release build, no phone; see section 5):
@@ -57,7 +66,7 @@ Linux prerequisites per feature (the app must report each missing one honestly, 
 |---|---|
 | Alerts | a notification daemon (`swaync`, `mako`, GNOME Shell, Plasma); in-app toasts otherwise |
 | Clipboard | `wl-clipboard` on Wayland, `xclip` on X11 |
-| Files mount | `fuse3` and `/dev/fuse`; otherwise the loopback WebDAV URL |
+| Files mount | `fuse3` and `/dev/fuse` |
 | Mirror, App Windows, Camera, PC Mode | `scrcpy` (Arch 5.x) |
 | Phone as webcam | `v4l2loopback` module loaded (`sudo modprobe v4l2loopback exclusive_caps=1 card_label="Conduit Camera"`) |
 | Tray | a StatusNotifierItem host (KDE, waybar `tray`, GNOME + AppIndicator); the app stays a window otherwise |
@@ -122,7 +131,7 @@ desktop session (`$XDG_SESSION_TYPE` / `$XDG_CURRENT_DESKTOP`).
 | 5.4 | Mount (FUSE) and open in Nautilus/Dolphin; read a file, write a new file, rename, delete it | All work; mount at `$XDG_RUNTIME_DIR/conduit/<device>`. |
 | 5.5 | Try to delete/rename `/sdcard` or `/storage` through the mount | Refused (hard block). |
 | 5.6 | Unplug with no Wi-Fi | Mount goes away cleanly within a few seconds; no hung file manager. |
-| 5.7 | No `/dev/fuse` | Honest message; WebDAV URL offered instead. |
+| 5.7 | No `/dev/fuse` | The app says what is missing and how to install it. |
 | 5.8 | All Files Access revoked | Reported honestly with Restricted Settings guidance. |
 
 ### L-6 Apps
@@ -164,18 +173,17 @@ desktop session (`$XDG_SESSION_TYPE` / `$XDG_CURRENT_DESKTOP`).
 
 ### L-10 Wireless scrcpy (encrypted ADB bridge)
 
-Ask before arming: it runs `adb -s <serial> tcpip <port>` with a random port in 49152-65535 and replaces
-Shizuku's 5555 listener until disarmed.
+Ask before arming: unless adb already listens on 5555 it runs `adb -s <serial> tcpip 5555`, which restarts adbd.
 
 | # | Check | Expected |
 |---|---|---|
-| 10.1 | Arm on the cable | Port in 49152-65535 (never 5555); bridge switch on in the companion. |
+| 10.1 | Arm on the cable | Port 5555; no adbd restart when Shizuku has it open; bridge switch on in the companion. |
 | 10.2 | Unplug; start Mirror, App Window, Camera | Run through `127.0.0.1:<port>` only after `ro.serialno` matches; Wi-Fi preset/bridge tuning applied. |
 | 10.3 | Clipboard off the cable | Works through the bridge serial. |
-| 10.4 | Disarm (USB and through the bridge) | `adb usb`; bridge serial disconnected. |
+| 10.4 | Disarm (USB and through the bridge) | Bridge serial disconnected; 5555 still open. |
 | 10.5 | Idle Auto-Disarm (30 min) | Disarms on time. |
 | 10.6 | Phone reboot while armed | App notices, offers re-arm; falls back honestly. |
-| 10.7 | **Restore Shizuku** | Restart Shizuku per `CLAUDE.local.md` and confirm it runs. Always remind the user at the end. |
+| 10.7 | **Shizuku** | It still runs after arm, use and disarm. |
 
 ### L-11 PC Mode
 

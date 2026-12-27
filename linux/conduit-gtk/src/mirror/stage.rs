@@ -14,7 +14,7 @@ use super::model::{
 };
 use super::popovers::{ConnectionPanel, Kind, MoreMenu, Open, OptionsPanel, Panel, WebcamPanel};
 use super::quality::QualityPanel;
-use super::rail::{control_for_key, set_class, Rail, SHORTCUTS, THICKNESS};
+use super::rail::{control_for_key, editable, set_class, shortcut, Rail, SHORTCUTS, THICKNESS};
 use super::screen::{Body, ScreenView};
 use crate::design::{mac, motion};
 use crate::design::widgets::lens::{action_pill, link_button, PillKind};
@@ -728,6 +728,10 @@ impl Stage {
     /// Width / height of what the stage shows or is about to show, as the user sees it.
     pub fn aspect(&self) -> f64 {
         let m = self.model.borrow();
+        if m.flexible {
+            // The display follows the view, not the other way round.
+            return m.outline_aspect();
+        }
         let stream = self.screen.picture_aspect().filter(|_| self.shows_picture(&m));
         stream.map_or_else(|| m.outline_aspect(), |a| turned_aspect(a, m.turn))
     }
@@ -852,8 +856,11 @@ impl Stage {
         if let Some(c) = &self.chrome {
             return self.place_cased(c, w, h);
         }
-        let immersive = self.model.borrow().is_bare();
-        let aspect = self.aspect();
+        let (immersive, flexible) = (self.model.borrow().is_bare(), self.model.borrow().flexible);
+        let mut aspect = self.aspect();
+        if flexible {
+            aspect = super::window_rows::flex_aspect(immersive, aspect, f64::from(w), f64::from(h));
+        }
         let origin = self.origin();
         let (full_len, least) = self.rail.lengths();
         let (info_w, _, _, _) = self.column.root.measure(gtk::Orientation::Horizontal, -1);
@@ -1224,15 +1231,27 @@ impl Stage {
         // The same shortcuts wherever the focus is in this window.
         let global = gtk::ShortcutController::new();
         global.set_scope(gtk::ShortcutScope::Global);
-        for (c, accel) in SHORTCUTS {
+        for (c, _) in SHORTCUTS {
             let weak = Rc::downgrade(self);
-            global.add_shortcut(gtk::Shortcut::new(
-                gtk::ShortcutTrigger::parse_string(accel),
+            let trigger = move || shortcut(c).and_then(|a| gtk::ShortcutTrigger::parse_string(&a));
+            let one = gtk::Shortcut::new(
+                trigger(),
                 Some(gtk::CallbackAction::new(move |_, _| {
                     let done = weak.upgrade().is_some_and(|s| s.view.is_mapped() && s.shortcut(c));
                     if done { glib::Propagation::Stop } else { glib::Propagation::Proceed }
                 })),
-            ));
+            );
+            global.add_shortcut(one.clone());
+            if let Some(a) = editable(c) {
+                let weak = Rc::downgrade(self);
+                crate::shortcuts::follow(&self.view, a, move |v, _| {
+                    one.set_trigger(trigger());
+                    // The tooltips beside the picture name the keys.
+                    if let Some(s) = weak.upgrade().filter(|_| v.is_mapped()) {
+                        s.follow(false);
+                    }
+                });
+            }
         }
         self.view.add_controller(global);
     }

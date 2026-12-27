@@ -6,14 +6,15 @@
 #   commit=$(git rev-parse HEAD)
 #   git archive --prefix="Conduit-$commit/" -o ~/rpmbuild/SOURCES/Conduit-$commit.tar.gz HEAD
 #   bash linux/scripts/vendor-crates.sh --out ~/rpmbuild/SOURCES          # conduit-vendor-<version>.tar.xz
+#   bash linux/scripts/fetch-scrcpy-server.sh ~/rpmbuild/SOURCES          # scrcpy-server-<version>, checked
 #   rpmbuild -ba --define "commit $commit" linux/packaging/fedora/conduit.spec
-#   (or: fedpkg/mock with the same two sources; COPR: upload the SRPM, networking can stay off)
+#   (or: fedpkg/mock with the same sources; COPR: upload the SRPM, networking can stay off)
 #
 # The License tag lists Conduit (GPL-3.0-or-later), the bundled fonts (Apache-2.0, OFL-1.1) and every crate linked
 # into the binary. Regenerate it after a Cargo.lock change with: bash linux/scripts/vendor-crates.sh --licenses
 #
-# scrcpy is not in the Fedora repositories (COPR zeno/scrcpy provides it), so it is a weak dependency here and the
-# app reports it as missing when absent. FUSE and D-Bus are pure Rust (fuser's fusermount3 mount, zbus): no libfuse
+# scrcpy is not in the Fedora repositories, so it is a weak dependency here: only App Windows and the camera need it.
+# The mirror and PC Mode use scrcpy's own release file (Source2). FUSE and D-Bus are pure Rust (fuser's fusermount3 mount, zbus): no libfuse
 # or libdbus headers are needed at build time, only fuse3 (fusermount3) and a session bus at run time.
 
 %global appid io.conduit.Conduit
@@ -35,6 +36,8 @@ URL:            https://github.com/PavanGowda1906/Conduit
 Source0:        %{url}/archive/%{commit}/Conduit-%{commit}.tar.gz
 # bash linux/scripts/vendor-crates.sh --out <SOURCES>: vendor/, LICENSE.dependencies, cargo-vendor.txt
 Source1:        conduit-vendor-%{version}.tar.xz
+# https://github.com/Genymobile/scrcpy/releases (Apache-2.0), fetched and checked by fetch-scrcpy-server.sh.
+Source2:        scrcpy-server-5.0.1
 
 ExclusiveArch:  x86_64 aarch64
 
@@ -57,6 +60,8 @@ BuildRequires:  pkgconfig(gstreamer-video-1.0) >= 1.20
 BuildRequires:  gstreamer1-plugins-good
 BuildRequires:  gstreamer1-plugins-bad-free
 BuildRequires:  gstreamer1-plugin-libav
+# The keyring tests in %%check. Fedora itself runs dbus-broker.
+BuildRequires:  dbus-daemon
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 
@@ -70,9 +75,13 @@ Requires:       gstreamer1-plugins-base
 Requires:       gstreamer1-plugins-good
 Requires:       gstreamer1-plugins-bad-free
 # Fedora's own FFmpeg and Mesa builds leave H.264/H.265 out: phone video needs ffmpeg-libs (and
-# mesa-va-drivers-freeworld on AMD) from RPM Fusion. The app says so when nothing can decode.
+# mesa-va-drivers-freeworld on AMD) from RPM Fusion, or Cisco's H.264 decoder from Fedora's own
+# fedora-cisco-openh264 repository. The app says so when nothing can decode.
 Requires:       gstreamer1-plugin-libav
+Recommends:     gstreamer1-plugin-openh264
 Recommends:     gstreamer1-plugin-gtk4
+# The phone sees this screen (Remote PC) on GNOME and KDE.
+Recommends:     pipewire-gstreamer
 Recommends:     scrcpy
 Suggests:       xclip
 Suggests:       v4l2loopback
@@ -123,6 +132,7 @@ install -Dm644 linux/packaging/%{appid}.metainfo.xml %{buildroot}%{_metainfodir}
 install -Dm644 linux/packaging/%{appid}-autostart.desktop %{buildroot}%{_datadir}/conduit/%{appid}-autostart.desktop
 mkdir -p %{buildroot}%{_datadir}/icons
 cp -a linux/packaging/icons/hicolor %{buildroot}%{_datadir}/icons/
+install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/conduit/scrcpy-server-5.0.1
 # Fonts for this process only; design/fonts.rs looks in /usr/share/conduit/fonts.
 install -Dm644 -t %{buildroot}%{_datadir}/conduit/fonts \
     macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf \
@@ -144,9 +154,13 @@ cp -p linux/conduit-gtk/data/fonts/LICENSE-MaterialSymbols-Apache-2.0.txt \
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{appid}.desktop
 appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{appid}.metainfo.xml
 export CARGO_HOME="$PWD/.cargo-home"
-export RUSTFLAGS="%{?build_rustflags}"
-export CARGO_PROFILE_RELEASE_DEBUG=1
-export CARGO_PROFILE_RELEASE_STRIP=none
+# Built on its own and lightly, without Fedora's flags: optimising the test program as a whole takes more
+# than 16 GB of memory.
+export CARGO_TARGET_DIR="$PWD/linux/target/check"
+export RUSTFLAGS=
+export CARGO_PROFILE_RELEASE_LTO=off
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=1
 # Nothing here talks to a phone, the Secret Service, a display or the clipboard (loopback sockets only).
 cargo test --release --locked --offline --manifest-path linux/Cargo.toml %{cargo_pkgs}
 
@@ -162,6 +176,7 @@ cargo test --release --locked --offline --manifest-path linux/Cargo.toml %{cargo
 %dir %{_datadir}/conduit
 %{_datadir}/conduit/%{appid}-autostart.desktop
 %{_datadir}/conduit/fonts/
+%{_datadir}/conduit/scrcpy-server-5.0.1
 %{_datadir}/icons/hicolor/*/apps/%{appid}.png
 %{_datadir}/icons/hicolor/scalable/apps/%{appid}.svg
 %{_datadir}/icons/hicolor/symbolic/apps/%{appid}-symbolic.svg

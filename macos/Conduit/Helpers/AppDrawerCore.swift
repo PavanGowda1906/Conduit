@@ -3,17 +3,26 @@ import Foundation
 
 // Pure App Drawer logic: search matching and the drawer's size over the PC Mode window. No I/O.
 
-/// App Drawer search. A query matches an app when each of its words appears in the app's label or
-/// package name, ignoring case, diacritics and character width ("cafe" finds "Café", "maps"
-/// finds `com.google.android.apps.maps`). An empty query matches every app.
+/// What an app is found by, folded once per app and not on every key.
+public struct AppSearchKey: Equatable, Sendable {
+    let name: String
+    let words: [String]
+    let initials: String
+    let package: String
+
+    public init(label: String, package: String) {
+        name = AppDrawerSearch.fold(label)
+        words = name.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        initials = String(words.compactMap(\.first))
+        self.package = AppDrawerSearch.fold(package)
+    }
+}
+
+/// App Drawer search, ignoring case, diacritics and character width ("cafe" finds "Café"). The best
+/// match comes first (the Linux app's `match_rank`): the app's own name before its package name.
 public enum AppDrawerSearch {
     public static func fold(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-    }
-
-    /// Precomputed search key of one app, so filtering never folds the same label twice.
-    public static func key(label: String, package: String) -> String {
-        fold(label) + "\n" + fold(package)
     }
 
     /// The query's folded words.
@@ -25,8 +34,31 @@ public enum AppDrawerSearch {
         terms.allSatisfy { key.contains($0) }
     }
 
-    public static func matches(query: String, label: String, package: String) -> Bool {
-        matches(terms: terms(query), key: key(label: label, package: package))
+    /// Smaller is better, nil is no match: the name's start, a word's start, initials or the starts of
+    /// several words, anywhere in the name, then the package name. `terms` as `terms(_:)` makes them.
+    public static func rank(_ app: AppSearchKey, terms: [String]) -> Int? {
+        let query = terms.joined(separator: " ")
+        if app.name.hasPrefix(query) { return 0 }
+        if app.words.contains(where: { $0.hasPrefix(query) }) { return 1 }
+        if query.count > 1, app.initials.hasPrefix(query) { return 2 }
+        if terms.count > 1, terms.allSatisfy({ t in app.words.contains { $0.hasPrefix(t) } }) { return 2 }
+        if app.name.contains(query) { return 3 }
+        // Two letters are in the package names of half the apps.
+        guard query.count > 2, terms.allSatisfy({ app.name.contains($0) || app.package.contains($0) }) else { return nil }
+        return 4
+    }
+
+    /// The matching apps, best first; the ones opened last win ties, then the order of `apps`.
+    public static func search<App>(_ apps: [App], query: String, recent: [String], key: (App) -> AppSearchKey,
+                                   package: (App) -> String) -> [App] {
+        let terms = terms(query)
+        guard !terms.isEmpty else { return apps }
+        let hits = apps.enumerated().compactMap { index, app in
+            rank(key(app), terms: terms).map { rank in
+                (app: app, order: (rank, recent.firstIndex(of: package(app)) ?? Int.max, index))
+            }
+        }
+        return hits.sorted { $0.order < $1.order }.map(\.app)
     }
 }
 

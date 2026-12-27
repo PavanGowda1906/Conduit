@@ -33,7 +33,7 @@
 //! matrix, no mask, only clips nested inside each other. A relayout redraws only the surfaces that moved ([`redraw_moved`]). While video plays,
 //! hold a [`quiet_glass`] guard: no lensing rings, no pointer light, no tick callbacks.
 //!
-//! Glass level `Reduced` or `Solid`, or no ambient ancestor: a tonal surface with a static rim
+//! Glass level `Solid`, or no ambient ancestor: a tonal surface with a static rim
 //! (no refraction, no pointer light). `gtk-enable-animations = false`: no pointer light, no
 //! spring motion (values jump).
 //!
@@ -222,10 +222,7 @@ pub fn ring_reach(r: f32, band: f32) -> f32 {
 pub fn card_fill(t: &LensTokens, variant: GlassVariant, level: GlassLevel) -> Rgba {
     let white = crate::theme::color::Rgb::WHITE;
     if level == GlassLevel::Solid {
-        return Rgba::opaque(match variant {
-            GlassVariant::Tinted => t.solid_high,
-            _ => t.solid,
-        });
+        return solid_fill(t, variant);
     }
     let a = match (t.is_dark, variant) {
         (true, GlassVariant::Tinted) => 0.075,
@@ -234,6 +231,15 @@ pub fn card_fill(t: &LensTokens, variant: GlassVariant, level: GlassLevel) -> Rg
         (false, _) => 0.66,
     };
     Rgba::new(white, a)
+}
+
+/// A card's own fill in the Pixel look.
+fn solid_fill(t: &LensTokens, variant: GlassVariant) -> Rgba {
+    match variant {
+        // The high surface is for what floats; with a picture behind the window, cards are cards.
+        GlassVariant::Tinted if t.solidity.card >= 1.0 => Rgba::opaque(t.solid_high),
+        _ => Rgba::new(t.solid, t.solidity.card),
+    }
 }
 
 /// The 1 px card outline.
@@ -1092,11 +1098,9 @@ impl GlassSurface {
                     }
                 }
                 None => {
-                    let base = match key.variant {
-                        GlassVariant::Tinted => t.solid_high,
-                        _ => t.solid,
-                    };
-                    snap.append_color(&rgba_a(base, 1.0), &bounds);
+                    // The highest one lies over other content.
+                    let base = if key.elevation >= 3 { Rgba::opaque(t.solid_high) } else { solid_fill(t, key.variant) };
+                    snap.append_color(&rgba(base), &bounds);
                     if key.variant == GlassVariant::Accent {
                         snap.append_color(&rgba(t.accent_soft), &bounds);
                     }

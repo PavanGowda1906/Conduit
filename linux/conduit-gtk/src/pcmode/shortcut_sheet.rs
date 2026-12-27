@@ -24,11 +24,32 @@ pub struct Sheet {
     swipes: gtk::Label,
 }
 
+/// The user's own keys, or that there are none: so it can be found out that Settings has it.
+fn own_keys(b: &gtk::Box, a: crate::shortcuts::ShortcutAction) {
+    match keys::own_keys(a) {
+        Some(k) => fill(b, &[k]),
+        None => {
+            fill(b, &[]);
+            let none = line("Not set", &["pc-muted", "pc-small"]);
+            none.set_tooltip_text(Some("Settings › Keyboard Shortcuts"));
+            b.append(&none);
+        }
+    }
+}
+
 /// Keys of one or two chords.
 fn chords(all: &[Vec<String>]) -> gtk::Box {
     let b = row(4);
     b.set_halign(gtk::Align::End);
     b.set_valign(gtk::Align::Center);
+    fill(&b, all);
+    b
+}
+
+fn fill(b: &gtk::Box, all: &[Vec<String>]) {
+    while let Some(w) = b.first_child() {
+        b.remove(&w);
+    }
     for (i, chord) in all.iter().enumerate() {
         if i > 0 {
             b.append(&line("or", &["pc-muted", "pc-small"]));
@@ -37,7 +58,6 @@ fn chords(all: &[Vec<String>]) -> gtk::Box {
             b.append(&line(k, &["pc-key"]));
         }
     }
-    b
 }
 
 fn entry(text: &str, right: &gtk::Box) -> gtk::Box {
@@ -100,8 +120,17 @@ impl Sheet {
         let sides = [column(18), column(18)];
         for g in Group::ALL {
             let b = group(g.title());
-            for (text, k) in keys::lines(g) {
-                b.append(&entry(text, &chords(&k)));
+            for s in keys::rows(g) {
+                let right = chords(&keys::shown(s));
+                if let Some(a) = keys::editable(s.combo) {
+                    crate::shortcuts::follow(&right, a, |b, _| fill(b, &keys::shown(s)));
+                }
+                b.append(&entry(s.text, &right));
+            }
+            for (_, a, text) in keys::OWN_ONLY.into_iter().filter(|(o, ..)| *o == g) {
+                let right = chords(&[]);
+                crate::shortcuts::follow(&right, a, move |b, _| own_keys(b, a));
+                b.append(&entry(text, &right));
             }
             sides[usize::from(matches!(g, Group::Phone | Group::Computer))].append(&b);
         }
@@ -110,6 +139,13 @@ impl Sheet {
         swipes.set_max_width_chars(48);
         swipes.set_margin_top(4);
         let b = group("Mouse and touchpad");
+        let game = line("", &["pc-muted"]);
+        crate::shortcuts::follow(&game, crate::shortcuts::ShortcutAction::MirrorGameMode, |l, _| {
+            l.set_text(&crate::embed::game::shortcut_text());
+        });
+        let right = row(4);
+        right.append(&game);
+        b.append(&entry("Game mode, or free the mouse", &right));
         words(&b, &keys::POINTER);
         words(&b, &keys::SWIPES);
         b.append(&swipes);

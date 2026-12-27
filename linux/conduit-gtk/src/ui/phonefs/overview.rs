@@ -1,5 +1,5 @@
 //! What is on the phone in numbers: how full it is, how many files of each type, how full the
-//! usual folders are, and the latest photos. Shown as the answers arrive.
+//! usual folders are. Shown as the answers arrive.
 
 use super::ops::Ops;
 use super::*;
@@ -7,16 +7,12 @@ use conduit_ffi::StorageInfo;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// Photos in [`Overview::photos`].
-pub(crate) const LATEST: u32 = 10;
-
 /// Entries on the first page and whether there are more; `None` = the folder isn't on this phone.
 type Listed = Option<(usize, bool)>;
 
 enum Part {
     /// How many files of a [`KINDS`] entry the phone has.
     Count(usize, u32),
-    Photos(Vec<FileItem>),
     /// A [`PLACES`] entry.
     Place(usize, Listed),
 }
@@ -28,7 +24,6 @@ pub(crate) struct Overview {
     pub(crate) storage_failed: Cell<bool>,
     /// Per [`KINDS`] entry, where it was asked ([`BREAKDOWN`] and [`WHATSAPP`]).
     pub(crate) counts: Cell<[Option<u32>; KINDS.len()]>,
-    pub(crate) photos: RefCell<Option<Vec<FileItem>>>,
     /// Per [`PLACES`] entry; `None` = not known yet.
     pub(crate) places: RefCell<[Option<Listed>; PLACES.len()]>,
     gen: Cell<u64>,
@@ -42,7 +37,6 @@ impl Overview {
             storage: RefCell::new(None),
             storage_failed: Cell::new(false),
             counts: Cell::new([None; KINDS.len()]),
-            photos: RefCell::new(None),
             places: RefCell::new([None; PLACES.len()]),
             gen: Cell::new(0),
             listeners: RefCell::default(),
@@ -60,23 +54,12 @@ impl Overview {
         }
     }
 
-    /// The four parts of the storage breakdown, once all are known.
-    pub(crate) fn breakdown(&self) -> Option<[u32; 4]> {
-        let c = self.counts.get();
-        let mut out = [0; 4];
-        for (o, k) in out.iter_mut().zip(BREAKDOWN) {
-            *o = c[k]?;
-        }
-        Some(out)
-    }
-
     /// Another phone is the active one. Tells nobody.
     pub(crate) fn forget(&self) {
         self.gen.set(self.gen.get() + 1);
         self.storage.replace(None);
         self.storage_failed.set(false);
         self.counts.set([None; KINDS.len()]);
-        self.photos.replace(None);
         self.places.replace([None; PLACES.len()]);
     }
 
@@ -108,7 +91,6 @@ impl Overview {
                 counts[k] = Some(n);
             }
             self.counts.set(counts);
-            self.photos.replace(Some(demo::demo_media(MediaCategory::Images).into_iter().take(LATEST as usize).collect()));
             self.places.replace(demo::DEMO_PLACE_COUNTS.map(|n| Some(Some((n, false)))));
             return self.tell();
         }
@@ -118,13 +100,8 @@ impl Overview {
         let Some(c) = self.ops.ctx.hub.client() else { return };
         self.ops.ctx.hub.runtime().spawn(async move {
             for k in BREAKDOWN.into_iter().chain([WHATSAPP]) {
-                // The photos come with the count they need anyway.
-                let n = if k == BREAKDOWN[0] { LATEST } else { 1 };
-                let Ok(p) = c.media_query(KINDS[k].cat, String::new(), 0, n).await else { continue };
+                let Ok(p) = c.media_query(KINDS[k].cat, String::new(), 0, 1).await else { continue };
                 if tx.send(Part::Count(k, p.total_count)).await.is_err() {
-                    return;
-                }
-                if k == BREAKDOWN[0] && tx.send(Part::Photos(p.entries)).await.is_err() {
                     return;
                 }
             }
@@ -149,9 +126,6 @@ impl Overview {
                         let mut c = o.counts.get();
                         c[k] = Some(n);
                         o.counts.set(c);
-                    }
-                    Part::Photos(v) => {
-                        o.photos.replace(Some(v));
                     }
                     Part::Place(i, listed) => o.places.borrow_mut()[i] = Some(listed),
                 }

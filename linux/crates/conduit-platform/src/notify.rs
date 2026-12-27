@@ -79,6 +79,8 @@ pub struct Alert {
     pub persistent: bool,
     /// Placeholder for the inline reply field.
     pub reply_placeholder: Option<String>,
+    /// How far something is, 0 to 100: servers that know the `value` hint draw a bar.
+    pub progress: Option<u8>,
 }
 
 impl std::fmt::Debug for Alert {
@@ -256,6 +258,9 @@ impl Notifier {
         if alert.inline_reply && self.supports_inline_reply() {
             let placeholder = alert.reply_placeholder.clone().unwrap_or_else(|| "Reply".to_owned());
             hints.insert("x-kde-reply-placeholder-text", Value::from(placeholder));
+        }
+        if let Some(p) = alert.progress {
+            hints.insert("value", Value::I32(i32::from(p.min(100))));
         }
         if let Some(icon) = alert.icon_png.as_deref().and_then(decode_icon) {
             hints.insert(

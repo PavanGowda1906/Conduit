@@ -33,14 +33,17 @@ public enum ProcessRunner {
         public var errorLimit: Int
         /// Stop the child as soon as stdout exceeds `outputLimit` (a binary capture).
         public var stopWhenTruncated: Bool
+        /// The child's whole environment; `nil`: this process's own.
+        public var environment: [String: String]?
 
         public init(timeout: TimeInterval, outputLimit: Int = 0, mergeStderr: Bool = false,
-                    errorLimit: Int = 0, stopWhenTruncated: Bool = false) {
+                    errorLimit: Int = 0, stopWhenTruncated: Bool = false, environment: [String: String]? = nil) {
             self.timeout = timeout
             self.outputLimit = outputLimit
             self.mergeStderr = mergeStderr
             self.errorLimit = errorLimit
             self.stopWhenTruncated = stopWhenTruncated
+            self.environment = environment
         }
     }
 
@@ -95,6 +98,7 @@ public enum ProcessRunner {
             stderr = CappedBuffer(limit: options.mergeStderr ? 0 : options.errorLimit)
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
+            if let environment = options.environment { process.environment = environment }
             process.standardInput = FileHandle.nullDevice
             if options.outputLimit > 0 {
                 let p = Pipe()

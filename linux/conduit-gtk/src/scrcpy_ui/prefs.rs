@@ -42,6 +42,8 @@ pub fn preset_key(p: Preset) -> &'static str {
         Preset::Max => "max",
         Preset::Balanced => "balanced",
         Preset::Sharp => "sharp",
+        // `low_latency` in older files means Data saver, see below.
+        Preset::LowLatency => "low_latency_60",
         Preset::Game => "game",
         Preset::Wifi => "wifi",
     }
@@ -52,9 +54,10 @@ pub fn preset_from_key(key: &str) -> Preset {
     match key.trim() {
         "sharp" | "high" => Preset::Sharp,
         "data_saver" | "dataSaver" => Preset::DataSaver,
+        "low_latency_60" => Preset::LowLatency,
         "max" => Preset::Max,
         "game" => Preset::Game,
-        // The old Low Latency preset (1280 px, 4 Mbit/s) is closest to Data saver now.
+        // Older files; it has read as Data saver since that preset came, and a saved choice stays.
         "low_latency" | "lowLatency" => Preset::DataSaver,
         _ => Preset::Balanced,
     }
@@ -86,6 +89,7 @@ pub fn mirror_options(s: &Settings) -> MirrorOptions {
         o.codec = c;
     }
     o.audio_enabled = MirrorSwitch::Sound.read(&s.extra);
+    super::mirror_prefs::apply(&s.extra, &mut o);
     o
 }
 
@@ -119,6 +123,12 @@ pub enum MirrorSwitch {
     Sound,
     /// Start when the Mirror page is opened.
     StartOnOpen,
+    /// The phone's window stays above the others, where the desktop can be asked for that.
+    AlwaysOnTop,
+    /// scrcpy's window has no title bar.
+    Borderless,
+    /// A virtual display that takes the size of its window, instead of the phone's own screen.
+    FlexDisplay,
 }
 
 impl MirrorSwitch {
@@ -127,6 +137,9 @@ impl MirrorSwitch {
         match self {
             MirrorSwitch::Sound => ("conduit.mirror.sound", true),
             MirrorSwitch::StartOnOpen => ("conduit.mirror.startOnOpen", false),
+            MirrorSwitch::AlwaysOnTop => ("conduit.mirror.alwaysOnTop", false),
+            MirrorSwitch::Borderless => ("conduit.mirror.borderless", false),
+            MirrorSwitch::FlexDisplay => ("conduit.mirror.flexDisplay", false),
         }
     }
 
@@ -151,6 +164,12 @@ pub struct WirelessPrefs {
     /// `127.0.0.1:<port>` this app last connected; removed at the next start after a crash.
     pub last_bridge_serial: Option<String>,
     pub idle: IdleAutoDisarm,
+    /// The user turned Wireless scrcpy off: nothing arms by itself.
+    pub switched_off: bool,
+    /// The user pressed Disarm and has not armed since.
+    pub user_disarmed: bool,
+    /// adbd listens on the shared port again after the phone restarts (read back from the phone).
+    pub port_persistent: bool,
 }
 
 pub fn idle_key(i: IdleAutoDisarm) -> &'static str {
@@ -177,6 +196,7 @@ impl WirelessPrefs {
         let Some(o) = extra.get(KEY_WIRELESS).and_then(Value::as_object) else {
             return WirelessPrefs::default();
         };
+        let flag = |key: &str| o.get(key).and_then(Value::as_bool).unwrap_or(false);
         WirelessPrefs {
             armed_serial_no: o
                 .get("armedSerialNo")
@@ -194,6 +214,9 @@ impl WirelessPrefs {
                 .filter(|s| is_bridge_serial(s))
                 .map(str::to_owned),
             idle: idle_from_key(o.get("idleAutoDisarm").and_then(Value::as_str).unwrap_or("off")),
+            switched_off: flag("switchedOff"),
+            user_disarmed: flag("userDisarmed"),
+            port_persistent: flag("portPersistent"),
         }
     }
 
@@ -209,6 +232,15 @@ impl WirelessPrefs {
             o.insert("lastBridgeSerial".into(), Value::from(s.as_str()));
         }
         o.insert("idleAutoDisarm".into(), Value::from(idle_key(self.idle)));
+        for (key, on) in [
+            ("switchedOff", self.switched_off),
+            ("userDisarmed", self.user_disarmed),
+            ("portPersistent", self.port_persistent),
+        ] {
+            if on {
+                o.insert(key.into(), Value::from(true));
+            }
+        }
         extra.insert(KEY_WIRELESS.into(), Value::Object(o));
     }
 }
@@ -218,7 +250,7 @@ impl WirelessPrefs {
 pub fn take_armed(extra: &mut Map<String, Value>) -> Option<Value> {
     let o = extra.get_mut(KEY_WIRELESS)?.as_object_mut()?;
     let armed: Map<String, Value> =
-        ["armedSerialNo", "armedPort"].iter().filter_map(|k| Some(((*k).to_owned(), o.remove(*k)?))).collect();
+        ["armedSerialNo", "armedPort", "userDisarmed", "portPersistent"].iter().filter_map(|k| Some(((*k).to_owned(), o.remove(*k)?))).collect();
     (!armed.is_empty()).then_some(Value::Object(armed))
 }
 
@@ -340,8 +372,8 @@ pub fn display_path(p: &Path) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CameraQuality {
     Saver,
-    #[default]
     Hd,
+    #[default]
     FullHd,
     Max,
 }
@@ -419,7 +451,7 @@ pub struct CameraView {
 
 impl Default for CameraView {
     fn default() -> Self {
-        CameraView { zoom: 1.0, torch: false, quality: CameraQuality::Hd, orientation: None }
+        CameraView { zoom: 1.0, torch: false, quality: CameraQuality::default(), orientation: None }
     }
 }
 
@@ -436,7 +468,7 @@ pub fn camera_view(extra: &Map<String, Value>) -> CameraView {
     CameraView {
         zoom,
         torch: o.get("torch").and_then(Value::as_bool).unwrap_or(false),
-        quality: CameraQuality::from_key(o.get("quality").and_then(Value::as_str).unwrap_or("hd")),
+        quality: o.get("quality").and_then(Value::as_str).map_or_else(CameraQuality::default, CameraQuality::from_key),
         orientation,
     }
 }
@@ -519,7 +551,11 @@ mod tests {
         }
         assert_eq!(preset_from_key("wifi"), Preset::Balanced);
         assert_eq!(preset_from_key("nonsense"), Preset::Balanced);
-        assert_eq!(preset_from_key("low_latency"), Preset::DataSaver);
+        // Files of today keep their meaning.
+        for (key, p) in [("data_saver", Preset::DataSaver), ("sharp", Preset::Sharp), ("max", Preset::Max), ("game", Preset::Game), ("low_latency", Preset::DataSaver)] {
+            assert_eq!(preset_from_key(key), p);
+        }
+        assert_eq!(preset_values(Preset::LowLatency), (4, 60));
         assert_eq!(preset_values(Preset::Balanced), (8, 60));
         assert_eq!(preset_values(Preset::Sharp), (16, 60));
         assert_eq!(preset_values(Preset::DataSaver), (2, 30));
@@ -559,6 +595,9 @@ mod tests {
             armed_port: Some(50123),
             last_bridge_serial: Some("127.0.0.1:40001".into()),
             idle: IdleAutoDisarm::TwoHours,
+            switched_off: true,
+            user_disarmed: true,
+            port_persistent: true,
         };
         p.write(&mut extra);
         assert_eq!(WirelessPrefs::read(&extra), p);
@@ -568,7 +607,7 @@ mod tests {
             KEY_WIRELESS.into(),
             serde_json::json!({
                 "armedSerialNo": "a b; rm",
-                "armedPort": 5555,
+                "armedPort": 5556,
                 "lastBridgeSerial": "192.168.1.5:5555",
                 "idleAutoDisarm": "forever"
             }),
@@ -585,6 +624,8 @@ mod tests {
             armed_port: Some(50123),
             last_bridge_serial: None,
             idle: IdleAutoDisarm::TwoHours,
+            port_persistent: true,
+            ..WirelessPrefs::default()
         };
         p.write(&mut extra);
         let armed = take_armed(&mut extra).expect("armed");
@@ -634,7 +675,7 @@ mod tests {
         assert_eq!(camera_view(&extra), v);
         extra.insert(KEY_CAMERA_VIEW.into(), serde_json::json!({"zoom": -4, "quality": "8k", "orientation": 45}));
         let bad = camera_view(&extra);
-        assert_eq!((bad.zoom, bad.quality, bad.orientation), (1.0, CameraQuality::Hd, None));
+        assert_eq!((bad.zoom, bad.quality, bad.orientation), (1.0, CameraQuality::FullHd, None));
         for q in CameraQuality::ALL {
             assert_eq!(CameraQuality::from_key(q.key()), q);
             assert!((320..=2560).contains(&q.max_edge()) && q.bitrate_bps() <= 20_000_000);

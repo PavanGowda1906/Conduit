@@ -40,6 +40,11 @@ class SessionLifetimeTest {
             return MediaWire.encodeStartReply(12, MediaPhase.AwaitingConsent)
         }
         override fun mirrorStop(owner: Any) = Unit
+        override fun touch(owner: Any, event: TouchEvent) = Unit
+        override fun scroll(owner: Any, event: ScrollEvent) = Unit
+        override fun key(owner: Any, key: KeyPress) = Unit
+        override fun text(owner: Any, text: String) = Unit
+        override fun edit(owner: Any, action: EditAction) = Unit
         override fun input(owner: Any, event: InputEvent) {
             if (interruptInput) {
                 // What latch.await throws when close() interrupts the worker mid-dispatch.

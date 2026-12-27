@@ -110,6 +110,53 @@ pub fn mp4_has_moov<R: Read + Seek>(r: &mut R, len: u64) -> bool {
     false
 }
 
+/// How long the recording at `path` says it is; `None` when it doesn't (an MKV, or one cut short).
+pub fn seconds_of(path: &Path) -> Option<f64> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    mp4_seconds(&mut f, len)
+}
+
+/// The body of the first box called `kind` between `at` and `end`.
+fn find_box<R: Read + Seek>(r: &mut R, mut at: u64, end: u64, kind: &[u8; 4]) -> Option<(u64, u64)> {
+    for _ in 0..MAX_BOXES {
+        if at.checked_add(8)? > end {
+            return None;
+        }
+        r.seek(SeekFrom::Start(at)).ok()?;
+        let mut head = [0u8; 8];
+        r.read_exact(&mut head).ok()?;
+        let (mut size, mut skip) = (u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]])), 8);
+        if size == 1 {
+            let mut large = [0u8; 8];
+            r.read_exact(&mut large).ok()?;
+            (size, skip) = (u64::from_be_bytes(large), 16);
+        }
+        let next = at.checked_add(size).filter(|n| size >= skip && *n <= end)?;
+        if head[4..] == kind[..] {
+            return Some((at + skip, next));
+        }
+        at = next;
+    }
+    None
+}
+
+/// The length in the movie header of an MP4.
+fn mp4_seconds<R: Read + Seek>(r: &mut R, len: u64) -> Option<f64> {
+    let (at, end) = find_box(r, 0, len, b"moov")?;
+    let (at, _) = find_box(r, at, end, b"mvhd")?;
+    r.seek(SeekFrom::Start(at)).ok()?;
+    let mut version = [0u8; 4];
+    r.read_exact(&mut version).ok()?;
+    // Made and changed, then ticks a second and the length; the times are longer in version 1.
+    let mut b = [0u8; 28];
+    let long = version[0] == 1;
+    r.read_exact(&mut b[..if long { 28 } else { 16 }]).ok()?;
+    let short = |i: usize| u64::from(u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]));
+    let (scale, ticks) = if long { (short(16), (short(20) << 32) | short(24)) } else { (short(8), short(12)) };
+    (scale > 0 && ticks > 0).then(|| ticks as f64 / scale as f64)
+}
+
 pub fn mkv_has_header<R: Read>(r: &mut R) -> bool {
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic).is_ok() && magic == EBML_MAGIC
@@ -169,6 +216,41 @@ mod tests {
         data.extend(boxed(b"moov", 4));
         let len = data.len() as u64;
         assert!(mp4_has_moov(&mut Cursor::new(data), len));
+    }
+
+    #[test]
+    fn mp4_tells_how_long_it_is() {
+        let file = |mvhd: &[u8]| {
+            let mut head = boxed(b"mvhd", 0);
+            head.extend_from_slice(mvhd);
+            let n = head.len() as u32;
+            head[..4].copy_from_slice(&n.to_be_bytes());
+            let mut moov = boxed(b"free", 4);
+            moov.extend(head);
+            let mut data = boxed(b"ftyp", 16);
+            data.extend(((moov.len() + 8) as u32).to_be_bytes());
+            data.extend_from_slice(b"moov");
+            data.extend(moov);
+            data
+        };
+        let read = |d: Vec<u8>| {
+            let len = d.len() as u64;
+            mp4_seconds(&mut Cursor::new(d), len)
+        };
+        let mut v0 = vec![0u8; 12];
+        v0.extend(1000u32.to_be_bytes());
+        v0.extend(83_500u32.to_be_bytes());
+        assert_eq!(read(file(&v0)), Some(83.5));
+        let mut v1 = vec![1, 0, 0, 0];
+        v1.extend([0u8; 16]);
+        v1.extend(90_000u32.to_be_bytes());
+        v1.extend(180_000u64.to_be_bytes());
+        assert_eq!(read(file(&v1)), Some(2.0));
+        // Written in pieces: the header has no length. Cut short, or no index: nothing either.
+        v0[16..].fill(0);
+        assert_eq!(read(file(&v0)), None);
+        assert_eq!(read(file(&v1[..10])), None);
+        assert_eq!(read(boxed(b"mdat", 40)), None);
     }
 
     #[test]

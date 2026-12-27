@@ -28,6 +28,9 @@ pub enum MirrorError {
     ServerExited { summary: Option<String> },
     #[error("the phone did not answer in time")]
     Timeout,
+    /// Its video chip does not work and Android's own encoder is not there either.
+    #[error("this phone cannot make a video of its screen")]
+    NoEncoder,
     /// The caller gave up (the `connect` future was dropped or the runtime shut down).
     #[error("cancelled")]
     Cancelled,
@@ -54,6 +57,11 @@ pub enum EndReason {
     /// The server on the phone gave up. Holds its last error line when it printed one: phone output,
     /// to show but not to log.
     ServerFailed(Option<String>),
+    /// The phone's video chip does not work. Start again with [`crate::SessionOptions::software_encoder`].
+    EncoderFailed,
+    /// The phone has no encoder for compressed sound, which ends the server. Start again with
+    /// [`crate::AudioCodec::RawS16Le`].
+    SoundEncoderMissing,
     /// The stream could not be understood.
     Protocol(&'static str),
     /// The consumer's video or audio callback panicked.

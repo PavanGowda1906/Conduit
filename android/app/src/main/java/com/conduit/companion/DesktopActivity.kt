@@ -3,10 +3,13 @@ package com.conduit.companion
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.ContextMenu
 import android.view.View
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * The Conduit PC Mode desktop (`scrcpy --new-display`), after Stitch's Home Screen: a procedural
@@ -14,13 +17,13 @@ import androidx.appcompat.app.AppCompatActivity
  * It gives phones whose OEM secondary-display launcher is blank (e.g. vivo) a real desktop.
  *
  * The Mac starts it as the display's home task (`--activityType 2`), so it stays behind the app
- * windows without a caption bar, and relaunches it for Home ("show desktop"). It launches no apps
- * itself: the Mac opens them through [DesktopLaunchActivity] as freeform windows with bounds,
- * because delivering an intent to this singleTask home task would bring it to the front and hide
- * every freeform window.
+ * windows without a caption bar, and relaunches it for Home ("show desktop"). The Mac opens apps
+ * through [DesktopLaunchActivity] as freeform windows with bounds, because delivering an intent to
+ * this singleTask home task would bring it to the front and hide every freeform window.
  *
  * A computer whose PC Mode has its own bar asks for a plain desktop instead: only a picture, in the
- * colours it sends ([DesktopStyle]).
+ * colours it sends ([DesktopStyle]). One that asks for them also gets the user's app icons here
+ * ([DesktopIconsRequest]), below the windows.
  *
  * Back never closes it. A finished desktop leaves the display without a home task, and the next
  * plain relaunch came back as a standard task, which OriginOS 6 draws with a full-width maximized
@@ -29,6 +32,14 @@ import androidx.appcompat.app.AppCompatActivity
 class DesktopActivity : AppCompatActivity() {
     private var densityDpi = 0
     private val restyle = ::showStyle
+    private val icons by lazy { DesktopIconStore.of(this) }
+    private val iconsChanged = ::showIcons
+    private val launcher = DesktopLauncher(this)
+
+    /** Names and pictures of the icons' apps, and the packages they were looked up for. */
+    private var faces: Map<String, DesktopIconLayer.Face> = emptyMap()
+    private val lookedUp = HashSet<String>()
+    private val loader = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,10 +54,13 @@ class DesktopActivity : AppCompatActivity() {
         })
         bindContent()
         DesktopStyles.listen(restyle)
+        icons.listen(iconsChanged)
     }
 
     override fun onDestroy() {
         DesktopStyles.unlisten(restyle)
+        icons.unlisten(iconsChanged)
+        loader.shutdownNow()
         super.onDestroy()
     }
 
@@ -66,9 +80,7 @@ class DesktopActivity : AppCompatActivity() {
         if (newConfig.densityDpi != densityDpi) bindContent() else showStyle()
     }
 
-    @Suppress("DEPRECATION") // Activity.getDisplay() is API 30; minSdk is 29.
-    private fun currentDisplayId(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.displayId ?: 0 else windowManager.defaultDisplay.displayId
+    private fun currentDisplayId(): Int = launcher.displayId()
 
     private fun bindContent() {
         densityDpi = resources.configuration.densityDpi
@@ -80,6 +92,11 @@ class DesktopActivity : AppCompatActivity() {
         val pill = findViewById<TextView>(R.id.desktop_status_pill)
         pill.setFontVariationSettings(WEIGHT_PILL)
         pill.text = getString(R.string.desktop_status_pill, Build.MODEL)
+        findViewById<DesktopIconLayer>(R.id.desktop_icons).run {
+            onOpen = ::openApp
+            onMoved = icons::set
+            onMenu = ::iconMenu
+        }
         showStyle()
     }
 
@@ -89,6 +106,61 @@ class DesktopActivity : AppCompatActivity() {
         val label = if (style == null) View.VISIBLE else View.GONE
         findViewById<View>(R.id.desktop_now).visibility = label
         findViewById<View>(R.id.desktop_status).visibility = label
+        showIcons()
+    }
+
+    private fun showIcons() {
+        val shown = icons.shown(currentDisplayId())
+        findViewById<DesktopIconLayer>(R.id.desktop_icons).run {
+            topSpace = resources.getDimensionPixelSize(
+                if (DesktopStyles.of(currentDisplayId()) == null) R.dimen.desktop_icons_below_clock else R.dimen.desktop_icons_top,
+            )
+            show(shown, faces)
+        }
+        val missing = shown.map { it.packageName }.filter(lookedUp::add)
+        if (missing.isEmpty()) return
+        try {
+            loader.execute {
+                val found = missing.mapNotNull { pkg -> face(pkg)?.let { pkg to it } }.toMap()
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    faces = faces + found
+                    showIcons()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            // Closing.
+        }
+    }
+
+    /** `null` for an app that is not installed any more. Off the main thread: pictures take a moment. */
+    private fun face(packageName: String): DesktopIconLayer.Face? = runCatching {
+        val app = DesktopLauncher.launcherActivity(packageManager, packageName)?.applicationInfo ?: return null
+        DesktopIconLayer.Face(app.loadLabel(packageManager).toString(), app.loadIcon(packageManager))
+    }.getOrNull()
+
+    /** An app that has a window is shown where it is. */
+    private fun openApp(packageName: String) {
+        // Any failure only drops this launch; an uncaught exception would kill the companion process.
+        runCatching { launcher.open(DesktopLaunchRequest(packageName, icons.window(packageName))) }
+    }
+
+    private fun iconMenu(menu: ContextMenu, packageName: String?) {
+        fun item(title: Int, run: () -> Unit) {
+            menu.add(title).setOnMenuItemClickListener {
+                run()
+                true
+            }
+        }
+        val shown = icons.shown(currentDisplayId())
+        if (packageName != null) {
+            item(R.string.desktop_icon_open) { openApp(packageName) }
+            item(R.string.desktop_icon_remove) { icons.set(DesktopIcons.remove(shown, packageName)) }
+        } else if (shown.isNotEmpty()) {
+            item(R.string.desktop_icons_arrange) {
+                icons.set(DesktopIcons.arranged(shown) { faces[it]?.label ?: it })
+            }
+        }
     }
 
     private companion object {

@@ -75,6 +75,17 @@ object NetworkAddressHelper {
         return false
     }
 
+    /** Whether [local], the phone's end of a connection, is an address of its Ethernet adapter. */
+    fun isEthernet(local: InetAddress?): Boolean = isEthernet(local, snapshotInterfaces())
+
+    internal fun isEthernet(local: InetAddress?, interfaces: List<InterfaceSnapshot>): Boolean {
+        val l = local?.address?.let(::unmapIpv4) ?: return false
+        return interfaces.any { iface ->
+            iface.isUp && iface.name.startsWith("eth", ignoreCase = true) &&
+                iface.addresses.any { unmapIpv4(it.address).contentEquals(l) }
+        }
+    }
+
     /**
      * `interface|IPv4 address` for each Wi-Fi, hotspot and Ethernet interface that is up (see
      * [LanChangeTracker]). IPv6 addresses come seconds after the IPv4 one and rotate, so an
