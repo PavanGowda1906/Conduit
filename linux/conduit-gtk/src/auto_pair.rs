@@ -528,11 +528,19 @@ impl AutoPair {
             self.ctx.state.update(Changes::SESSION, |d| d.paired_at = Some(Instant::now()));
         }
         self.say(format!("Paired with {phone} over USB"));
-        let (me, named) = (Rc::downgrade(self), phone.clone());
-        crate::ui::settings::phone_setup::after_pairing(&self.ctx, serial, move |left| {
+        let (me, named, owner) = (Rc::downgrade(self), phone.clone(), peer.clone());
+        if in_use {
+            crate::ui::phone_ready::set_up_over(&self.ctx, serial);
+        }
+        crate::ui::settings::phone_setup::after_pairing(&self.ctx, serial, move |after, locked| {
             let Some(me) = me.upgrade() else { return };
-            me.say(setup_line(&named, left.as_deref()));
-            session::refresh_phone_info(&me.ctx);
+            crate::ui::phone_ready::set_up(&me.ctx, &owner, &after, locked);
+            // Unplugged meanwhile: nothing is known about the phone.
+            if !after.is_empty() {
+                let left = crate::ui::settings::phone_setup::refused(&after);
+                me.say(setup_line(&named, left.as_deref()));
+                session::refresh_phone_info(&me.ctx);
+            }
         });
         self.ctx.toasts.note(
             &format!("Paired with {phone}"),

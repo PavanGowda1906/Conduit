@@ -39,9 +39,10 @@ struct HomeView: View {
                     callCard(call)
                 }
 
-                Observing(env.firstSteps) { guide in
-                    if let phone = guide.justPaired, env.pairing.isPaired {
-                        PhoneReadyCard(phone: phone) { withAnimation(PixelMotion.defaultSpatial) { guide.justPaired = nil } }
+                Observing(env.firstSteps.ready) { ready in
+                    if ready.isOpen {
+                        PhoneReadyCard(ready: ready, phone: env.pairing.pairedDeviceName ?? "",
+                                       calls: env.telemetry.call.flatMap { $0.supported ? $0.enabled && $0.permissionGranted : nil })
                     }
                 }
 

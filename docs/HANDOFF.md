@@ -1639,11 +1639,16 @@ table. The window has to do that itself, as it holds off the desktop's shortcuts
 Goal: from the download to a paired phone with one click, on the Mac and on Linux. Measured with a Samsung J6 (Android 11) that
 had no Conduit: one click, installed, paired and connected a few seconds later, 5 of 5 automatic grants in place. The Linux guide
 was clicked through on Fedora 44 (ARM) with a pretend adb, `linux/scripts/pretend-phone/run.sh
-linux/scripts/pretend-phone/guide.py` (21 checks, Home only: its copy in Settings was not looked at); the changed packages were never built yet. **A POCO M3
+linux/scripts/pretend-phone/guide.py` (21 checks, Home only: its copy in Settings was not looked at); all packages were built by a trial run
+of `release.yml` that published nothing, and none was installed on a real x86-64 PC yet. **A POCO M3
 (Android 12, MIUI 14) without Conduit was set up from Fedora by hand: one click, connected 14 s later, 6 of 7 grants.**
 What that run found: Android's `content` tool takes 2.6 to 5.2 s on that phone and was cut off after 5 (now
 `hooks.rs` `ASK_COMPANION`, 12 s), and a phone that was just paired refuses for a moment, which Linux called "isn't
 running on the phone" (now `StateData::just_paired`).
+A second run on that phone started with USB debugging off and the computer not allowed: 114 s from the first window to
+everything ready, most of it finding the switch, about 12 s from the click on Install to connected. Xiaomi's two extra
+switches were on; a Xiaomi phone with them off was never tried. What that run found: nobody had asked for the camera, which
+is now the grant `camera`, with a question of its own on the card.
 
 | Part | Where | How |
 |---|---|---|
@@ -1651,7 +1656,7 @@ running on the phone" (now `StateData::just_paired`).
 | What the plugged-in phone still needs | `usb_watch.rs` `NewPhone` / `new_phone`, FFI `NewUsbPhone`, `UsbPhoneWatcher.subscribe_new_phone` | Beside `UsbPresence`, which stays the only judge of which phone is *the* phone. "Not installed" only when `pm path` ends with 1 and says nothing; an error or no answer is "checking" |
 | Brand's own way to USB debugging | `ConduitHelpers/PhoneMaker.swift`, `UsbMakerWatch` | USB vendor number from IOKit, read only while the guide is on screen. A hint: some makers also sell drives |
 | One-click install | `FirstStepsController.installApp` | Rule 2's exception. Asks `adb devices -l` again right before; `install --streaming -r`; then starts the watch afresh, because it stops asking a phone after five answers. Never uninstalls anything |
-| Right after pairing | `PhoneReadyCard` | The two grants that need a yes (`PhoneSetup.needsExplicitConsent`) |
+| Right after pairing, by cable, QR or code | `PhoneReady` / `shell/phone_ready.rs` (rules), `PhoneReadyController` / `ui/phone_ready.rs`, `PhoneReadyCard` | Every feature: ready, needs a yes here (`needsExplicitConsent`), or refused, with the place to tap on the phone. Stays until closed, per phone (`conduit.setup.cards`; `PhoneEntry::setup`). Paired without adb: sets up by itself, once, when a cable first reaches the phone |
 | adb inside the app | `scripts/build-adb.sh` (android-tools source, universal, macOS 13, 13 MB), `TunnelModel.locateADB` | An adb already on the Mac comes first. Google's ready-made one may not be passed on. mDNS is off in it |
 | Phone app inside the app | `Resources/Conduit-Companion.apk` (`release.yml`; `run-macos.sh` takes `app-optimized.apk` if it is there) | Without it the guide shows the download page's QR code |
 | Permanent signing key | `android/app/build.gradle.kts` `published`, `release.yml` | Secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`; the certificate's SHA-256 is pinned in the workflow. A publishing run without them fails |
@@ -1662,8 +1667,10 @@ Linux: `linux/crates/conduit-scrcpy/src/first_steps.rs` (logic, words, the insta
 `install_app`, `pair_now`). One state more than the Mac: `NewUsbPhone::NoAccess`, when the udev rules are missing. The
 packages bring the phone app as `/usr/share/conduit/Conduit-Companion.apk`, always optional: `CONDUIT_PHONE_APK`
 (PKGBUILD), `linux/target/dist/` (Debian), `--define "phone_app …"` (Fedora). The AppImage names its own copy with
-`CONDUIT_PHONE_APP`, because its `/usr/share` leads through `/tmp`. Not on Linux: the card right after pairing that asks
-for the two grants that need a yes (Settings › Set up everything has them).
+`CONDUIT_PHONE_APP`, because its `/usr/share` leads through `/tmp`. The card after
+pairing: `linux/scripts/pretend-phone/ready.py` clicks through it. MIUI allows autostart (op 10008) by default and Android
+drops an entry that goes back to its default, so one `appops set … allow` read back as "No operations." and counted as
+refused; it is set twice now. After a restart of the phone it may read like that again (not tried).
 scrcpy: the Fedora and Debian packages bring scrcpy's own x86-64 build (`fetch-scrcpy-client.sh`, pinned) in
 `/usr/lib/conduit/scrcpy`; `caps.rs` `find_scrcpy` takes that copy before the system's. Nobody is asked for a path.
 

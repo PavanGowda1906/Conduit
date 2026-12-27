@@ -24,12 +24,13 @@ public enum PhoneSetup {
         case wirelessDebuggingKeeper = "Keep Wireless debugging on"
         case screenCaptureNoPrompt = "Mirror without a tap on the phone"
         case conduitInput = "Control and type from the Mac"
+        case camera = "Phone camera"
 
         public var id: String { rawValue }
 
-        /// Silent screen capture and remote input: only when the user clicks to set them up,
+        /// Silent screen capture, remote input and the camera: only when the user clicks to set them up,
         /// never as part of the automatic run after a USB pairing.
-        public var needsExplicitConsent: Bool { self == .screenCaptureNoPrompt || self == .conduitInput }
+        public var needsExplicitConsent: Bool { [.screenCaptureNoPrompt, .conduitInput, .camera].contains(self) }
 
         /// What the automatic post-pairing setup grants.
         public static var automatic: [Grant] { allCases.filter { !$0.needsExplicitConsent } }
@@ -68,6 +69,18 @@ public enum PhoneSetup {
 
     /// MIUI's own app-op for "Autostart"; it has a number but no name.
     static let autostartOp = "10008"
+
+    // MARK: Xiaomi's switch
+
+    /// Asks a Xiaomi phone that refused something whether its "USB debugging (Security settings)" is on: MIUI keeps
+    /// some of this from adb while it is off. nil: nothing to ask.
+    public static func lockArguments(serial: String, allowBridge: Bool = false, after: [Grant: Bool]) -> [String]? {
+        guard usable(serial, allowBridge: allowBridge), after[.autostart] != nil,
+              after.contains(where: { !$0.value && !$0.key.needsExplicitConsent }) else { return nil }
+        return ["-s", serial, "shell", "getprop", "persist.security.adbinput"]
+    }
+
+    public static func isLocked(_ output: String) -> Bool { output.trimmingCharacters(in: .whitespacesAndNewlines) != "1" }
 
     // MARK: Reading the answers
 
@@ -108,7 +121,7 @@ public enum PhoneSetup {
         case .conduitInput: return ["-s", serial, "shell", "settings", "get", "secure", "enabled_accessibility_services"]
         case .notificationAccess: return ["-s", serial, "shell", "settings", "get", "secure", "enabled_notification_listeners"]
         case .allFilesAccess: return ["-s", serial, "shell", "appops", "get", "--uid", package, "MANAGE_EXTERNAL_STORAGE"]
-        case .postNotifications: return ["-s", serial, "shell", "dumpsys", "package", package]
+        case .postNotifications, .camera: return ["-s", serial, "shell", "dumpsys", "package", package]
         }
     }
 
@@ -120,7 +133,11 @@ public enum PhoneSetup {
         guard usable(serial, allowBridge: allowBridge) else { return nil }
         switch grant {
         case .batteryUnrestricted: return ["-s", serial, "shell", "cmd", "deviceidle", "whitelist", "+\(package)"]
-        case .autostart: return ["-s", serial, "shell", "appops", "set", package, autostartOp, "allow"]
+        case .autostart:
+            // Twice: MIUI allows it by default, and Android drops an entry that goes back to the default. Reading
+            // it then says "No operations.", as if nothing was allowed. The second call writes it down again.
+            let once = "appops set \(package) \(autostartOp) allow"
+            return ["-s", serial, "shell", "\(once); \(once)"]
         case .screenWake: return ["-s", serial, "shell", "appops", "set", package, "TURN_SCREEN_ON", "allow"]
         case .screenCaptureNoPrompt: return ["-s", serial, "shell", "appops", "set", package, "PROJECT_MEDIA", "allow"]
         case .wirelessDebuggingKeeper:
@@ -142,6 +159,7 @@ public enum PhoneSetup {
         case .notificationAccess: return ["-s", serial, "shell", "cmd", "notification", "allow_listener", listenerComponent]
         case .allFilesAccess: return ["-s", serial, "shell", "appops", "set", "--uid", package, "MANAGE_EXTERNAL_STORAGE", "allow"]
         case .postNotifications: return ["-s", serial, "shell", "pm", "grant", package, "android.permission.POST_NOTIFICATIONS"]
+        case .camera: return ["-s", serial, "shell", "pm", "grant", package, "android.permission.CAMERA"]
         }
     }
 
@@ -178,6 +196,8 @@ public enum PhoneSetup {
             }
         case .postNotifications:
             return checkOutput.contains("android.permission.POST_NOTIFICATIONS: granted=true")
+        case .camera:
+            return checkOutput.contains("android.permission.CAMERA: granted=true")
         }
     }
 }

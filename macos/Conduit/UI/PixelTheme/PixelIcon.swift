@@ -389,6 +389,7 @@ public struct PixelIcon: View {
         case "volume_down": return "speaker.wave.1"
         case "push_pin": return filled ? "pin.fill" : "pin"
         case "block": return "nosign"
+        case "touch_app": return "hand.tap"
         case "cleaning_services": return "paintbrush"
         default: return "circle"
         }

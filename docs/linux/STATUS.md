@@ -109,6 +109,7 @@ Columns:
 | Phone-free end-to-end harness (`linux/crates/conduit-e2e`, mock v3 companion) | 3 pass | |
 | The release app against that companion (`linux/scripts/pretend-phone/run.sh`) | 2026-12-26 on Fedora 44 (ARM): all 45 steps; 2026-12-27 again with a debug build | Alerts with reply, a call, music, ringing, clipboard, downloads and uploads, new folder, rename, delete, a download cut off half way, reconnecting, a phone that forgot the pairing, unpairing. Not the mirror, PC Mode, camera, a mount or anything over adb |
 | The guide for a new user, with a pretend adb (`linux/scripts/pretend-phone/guide.py`) | 2026-12-27 on Fedora 44 (ARM): all 21 checks | Cable, missing udev rules, USB debugging question, two phones, install, a refusal, pairing that gets no answer, both looks. Not a real phone, and not a pairing that succeeds |
+| The card after a pairing, with a pretend adb (`linux/scripts/pretend-phone/ready.py`) | 2026-12-27 on Fedora 44 (ARM): all 16 checks | No cable, plugged in, a refusal, the yes, restarts, closed for good. The phone answers like a POCO M3 with MIUI 14 |
 | Packaging lint (`test-linux.sh --lint-only`) | passes (desktop files, AppStream, icons, `bash -n`; shellcheck skipped when not installed) | |
 | `phone-serial.sh --self-test` | 21/21 pass, no device | |
 | Arch `PKGBUILD` (`conduit-git`, builds `main`) | first-class | |

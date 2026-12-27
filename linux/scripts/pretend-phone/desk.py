@@ -79,9 +79,9 @@ def walk(n, depth=0):
 def name(n):
     try:
         t = n.get_name() or ""
-        if not t and n.get_text_iface(): t = Atspi.Text.get_text(n.get_text_iface(), 0, 120)
+        if not t and n.get_text_iface(): t = Atspi.Text.get_text(n.get_text_iface(), 0, 600)
     except Exception: t = ""
-    return t.replace("\n", " ")[:110]
+    return t.replace("\n", " ")[:600]
 BUTTONS = {"button", "push button", "toggle button", "check box", "switch", "radio button", "menu item", "list item", "link", "check menu item", "tab", "page tab"}
 def texts():
     out = []

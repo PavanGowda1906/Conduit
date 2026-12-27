@@ -77,7 +77,7 @@ import Testing
         #expect(PhoneSetup.checkArguments(.autostart, serial: "S1")
             == ["-s", "S1", "shell", "appops", "get", PhoneSetup.package, "10008"])
         #expect(PhoneSetup.grantArguments(.autostart, serial: "S1")
-            == ["-s", "S1", "shell", "appops", "set", PhoneSetup.package, "10008", "allow"])
+            == ["-s", "S1", "shell", "appops set com.conduit.companion 10008 allow; appops set com.conduit.companion 10008 allow"])
         // MIUI, HyperOS, neither, no answer.
         #expect(PhoneSetup.system("31\nV140\n\n").map { "\($0)" } == "\((sdk: 31, xiaomi: true))")
         #expect(PhoneSetup.system("35\n\nOS2.0\n").map { "\($0)" } == "\((sdk: 35, xiaomi: true))")
@@ -120,6 +120,10 @@ import Testing
     /// Automatic setup never grants silent capture or remote input; the bridge only on request.
     @Test func consentAndBridgeRules() {
         #expect(!PhoneSetup.Grant.automatic.contains(.screenCaptureNoPrompt))
+        #expect(!PhoneSetup.Grant.automatic.contains(.camera))
+        #expect(PhoneSetup.grantArguments(.camera, serial: "S1") == ["-s", "S1", "shell", "pm", "grant", PhoneSetup.package, "android.permission.CAMERA"])
+        #expect(PhoneSetup.isGranted(.camera, checkOutput: "android.permission.CAMERA: granted=true, flags=[ USER_SET ]"))
+        #expect(!PhoneSetup.isGranted(.camera, checkOutput: "android.permission.CAMERA\nandroid.permission.CAMERA: granted=false"))
         #expect(!PhoneSetup.Grant.automatic.contains(.conduitInput))
         #expect(PhoneSetup.checkArguments(.screenWake, serial: "127.0.0.1:40000") == nil)
         #expect(PhoneSetup.checkArguments(.screenWake, serial: "127.0.0.1:40000", allowBridge: true)?.prefix(2) == ["-s", "127.0.0.1:40000"])

@@ -21,6 +21,7 @@ use crate::tasks::{snapshot, DisplayWindowingMode, PixelRect};
 pub mod apps;
 mod levels;
 mod double_tap;
+pub mod phone_ready;
 pub mod phone_setup;
 mod screen;
 pub use double_tap::{give_back_double_tap, hold_double_tap, home_in_front, read_double_tap};

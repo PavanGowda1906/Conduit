@@ -7,13 +7,13 @@ import IOKit.usb
 import os
 
 /// The guide on Home until a phone is paired (`FirstSteps`): what is plugged in, putting the phone app on it
-/// with one click, and what comes right after the first pairing.
+/// with one click, and what comes right after a pairing.
 @MainActor
 final class FirstStepsController: ObservableObject {
     @Published private(set) var install: FirstSteps.Work = .none
     @Published private(set) var maker: PhoneMaker?
-    /// The phone paired a moment ago, until the user closes the card about it.
-    @Published var justPaired: String?
+    /// What comes right after a pairing.
+    let ready: PhoneReadyController
 
     static let downloadPage = "https://github.com/PavanGowda1906/Conduit/releases/latest"
     private static let log = Logger(subsystem: "com.conduit.mac", category: "firstSteps")
@@ -26,7 +26,9 @@ final class FirstStepsController: ObservableObject {
     init(autoConnect: AutoConnectController, pairing: PairingController) {
         self.autoConnect = autoConnect
         self.pairing = pairing
-        autoConnect.onFirstPairing = { [weak self] name in self?.justPaired = name }
+        ready = PhoneReadyController(pairing: pairing)
+        autoConnect.onSettingUp = { [ready] in ready.settingUp(over: $0) }
+        autoConnect.onSetUp = { [ready] in ready.setUp($0) }
         autoConnect.$newPhone.removeDuplicates().sink { [weak self] phone in self?.phoneChanged(phone) }.store(in: &subscriptions)
         // The app can also get onto the phone some other way: look again when the user comes back here.
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)

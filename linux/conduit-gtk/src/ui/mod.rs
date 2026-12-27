@@ -10,6 +10,7 @@ pub mod apps;
 pub mod commands;
 pub mod files;
 pub mod first_steps;
+pub mod phone_ready;
 pub mod home;
 pub mod mac;
 pub mod mirror;

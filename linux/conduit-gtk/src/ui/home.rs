@@ -681,6 +681,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     body.append(&head);
     body.append(&notices);
     body.append(&call);
+    body.append(&crate::ui::phone_ready::build(ctx));
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
     scroll.set_vexpand(true);

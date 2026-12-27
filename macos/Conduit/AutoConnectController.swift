@@ -25,8 +25,10 @@ final class AutoConnectController: ObservableObject {
     /// Why the phone on the cable is not being paired by itself; nil while it is.
     @Published private(set) var pairingWaits: String?
     @Published private(set) var hasAdb = true
-    /// This Mac's first phone was paired over the cable (its name).
-    var onFirstPairing: ((String) -> Void)?
+    /// The phone in use was paired over this cable and is being set up.
+    var onSettingUp: ((_ serial: String) -> Void)?
+    /// What the phone allows after that; empty when it is gone.
+    var onSetUp: (([PhoneSetup.Grant: Bool]) -> Void)?
 
     private static let log = Logger(subsystem: "com.conduit.mac", category: "autoconnect")
 
@@ -128,7 +130,6 @@ final class AutoConnectController: ObservableObject {
         }
         Self.log.info("usb auto-pair: \(String(describing: trigger), privacy: .public)")
         pairingProblem = nil
-        let isFirst = trigger == .firstPairing
         attemptTask = Task { [weak self] in
             guard let self else { return }
             let result = await self.pairing.autoPairOverUsb(serial: serial)
@@ -139,8 +140,7 @@ final class AutoConnectController: ObservableObject {
                 Self.log.info("usb auto-pair: paired")
                 self.lastAutoPairSummary = "Paired with \(name.isEmpty ? "your phone" : name) over USB"
                 self.showPairedToast(name: name, nowInUse: nowInUse)
-                if isFirst { self.onFirstPairing?(name) }
-                self.setUpPhone(serial: serial, name: name)
+                self.setUpPhone(serial: serial, name: name, isInUse: nowInUse)
             case .failure(let error):
                 let outcome = UsbAutoPairPolicy.outcome(errorReason: Self.reason(error))
                 self.policy.finished(outcome, serial: serial, now: Date())
@@ -154,15 +154,17 @@ final class AutoConnectController: ObservableObject {
     /// After a zero-click pairing (a trust event), grants what the phone would otherwise send the
     /// user into Settings for, reading each back (`PhoneSetup`). Runs once per such pairing, so a
     /// permission the user revokes later stays revoked.
-    private func setUpPhone(serial: String, name: String) {
+    private func setUpPhone(serial: String, name: String, isInUse: Bool) {
         guard let adb = TunnelModel.locateADB() else { return }
+        if isInUse { onSettingUp?(serial) }
         Task { [weak self] in
             let after = await Task.detached(priority: .utility) {
                 await PhoneSetupController.grant(PhoneSetup.Grant.automatic, adb: adb, serial: serial, allowBridge: false)
             }.value
             guard let self else { return }
+            if isInUse { self.onSetUp?(after) }
             let missing = PhoneSetup.Grant.automatic.filter { after[$0] == false }
-            Self.log.info("phone setup: \(after.count - missing.count, privacy: .public) of \(after.count, privacy: .public) granted")
+            Self.log.info("phone setup: \(missing.count, privacy: .public) refused, \(after.count, privacy: .public) known")
             // Unplugged meanwhile: paired all the same, and nothing is known about the rest.
             guard !after.isEmpty else { return }
             let phone = name.isEmpty ? "your phone" : name

@@ -46,7 +46,7 @@ final class PhoneSetupController: ObservableObject {
         }
     }
 
-    /// Grants everything missing, including the two that need consent (this click is it).
+    /// Grants everything missing, including those that need consent (this click is it).
     func setUpEverything() {
         guard !busy, let serial = AdbTarget.shared.streamingSerial, let adb = TunnelModel.locateADB() else { return }
         busy = true
@@ -68,7 +68,7 @@ final class PhoneSetupController: ObservableObject {
         }
     }
 
-    /// Grants what is missing of `wanted` and reads everything back. Empty when the phone is gone.
+    /// Grants what is missing of `wanted`, then reads everything. Empty when the phone is gone.
     nonisolated static func grant(_ wanted: [PhoneSetup.Grant], adb: String, serial: String,
                                   allowBridge: Bool) async -> [PhoneSetup.Grant: Bool] {
         for grant in needed(wanted, adb: adb, serial: serial, allowBridge: allowBridge) {
@@ -77,7 +77,14 @@ final class PhoneSetupController: ObservableObject {
             else { continue }
             _ = await ProcessRunner.run(adb, args, options: .init(timeout: 10))
         }
-        return checkAll(wanted, adb: adb, serial: serial, allowBridge: allowBridge)
+        return checkAll(PhoneSetup.Grant.allCases, adb: adb, serial: serial, allowBridge: allowBridge)
+    }
+
+    /// `PhoneSetup.lockArguments`, asked. No answer says nothing.
+    nonisolated static func isLocked(_ after: [PhoneSetup.Grant: Bool], adb: String, serial: String, allowBridge: Bool) async -> Bool {
+        guard let args = PhoneSetup.lockArguments(serial: serial, allowBridge: allowBridge, after: after) else { return false }
+        let r = await ProcessRunner.run(adb, args, options: .init(timeout: 10, outputLimit: 256))
+        return r.map { $0.succeeded && PhoneSetup.isLocked($0.outputString) } ?? false
     }
 
     nonisolated private static func checkAll(_ wanted: [PhoneSetup.Grant], adb: String, serial: String,

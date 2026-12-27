@@ -1,0 +1,147 @@
+import AppKit
+import Combine
+import ConduitHelpers
+import Foundation
+import os
+
+/// The card on Home after a pairing (`PhoneReady`): sets the phone up as soon as adb reaches it, knows what came
+/// of it, and keeps the card until it is closed, also after a restart.
+@MainActor
+final class PhoneReadyController: ObservableObject {
+    private enum Step: String {
+        /// adb has not reached the phone yet.
+        case waits
+        /// What needs no question was allowed, once: what the user takes away later stays away.
+        case allowed
+    }
+
+    @Published private(set) var granted: [PhoneSetup.Grant: Bool] = [:]
+    /// Something is being allowed, or the phone is asked for the first time.
+    @Published private(set) var isBusy = false
+    @Published private(set) var isAway = true
+    /// The user has said yes to the grants that need one.
+    @Published private(set) var asked = false
+    @Published private(set) var isLocked = false
+    /// The open cards, by the phone's id.
+    @Published private var steps: [String: String]
+
+    private static let log = Logger(subsystem: "com.conduit.mac", category: "phoneReady")
+    private static let key = DefaultsKey.phoneSetupCards.rawValue
+
+    private let pairing: PairingController
+    private let defaults: UserDefaults
+    /// The phone all of this is about.
+    private var about: String?
+    /// The cable it was paired over, until the tunnel names the phone.
+    private var cable: String?
+    private var isAsking = false
+    private var notBefore = Date.distantPast
+    private var subscription: AnyCancellable?
+
+    init(pairing: PairingController, defaults: UserDefaults = .standard) {
+        self.pairing = pairing
+        self.defaults = defaults
+        steps = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+        pairing.onNewPhone = { [weak self] peerId in
+            self?.forget()
+            self?.remember(peerId, .waits)
+        }
+        // Back from the phone, where something may have been allowed by hand.
+        subscription = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in self?.lookAgain() }
+    }
+
+    /// The phone in use, while its card is open.
+    private var peer: String? { pairing.pairedPeerId.flatMap { steps[$0] == nil ? nil : $0 } }
+    var isOpen: Bool { peer != nil }
+    private var target: String? { AdbTarget.shared.streamingSerial ?? cable }
+
+    func close() {
+        if let peer { remember(peer, nil) }
+    }
+
+    /// The phone in use was just paired over this cable, and is being set up.
+    func settingUp(over serial: String) {
+        about = pairing.pairedPeerId
+        cable = serial
+        isAsking = true
+        isBusy = true
+        isAway = false
+    }
+
+    /// What came of it.
+    func setUp(_ after: [PhoneSetup.Grant: Bool]) {
+        guard let peer, peer == about else { return }
+        answered(peer, PhoneSetup.Grant.automatic, after, isLocked: false)
+        // Whether a switch on the phone was in the way.
+        if after.contains(where: { !$0.value && !$0.key.needsExplicitConsent }) { run([]) }
+    }
+
+    /// Called every now and then while the card shows. As soon as adb reaches the phone: allows what needs no
+    /// question, once, and looks at the rest.
+    func goOn() {
+        guard let peer else { return }
+        if about != peer {
+            forget()
+            about = peer
+        }
+        if isAway != (target == nil) { isAway = target == nil }
+        guard granted.isEmpty, Date() >= notBefore else { return }
+        run(steps[peer] == Step.waits.rawValue ? PhoneSetup.Grant.automatic : [])
+    }
+
+    func lookAgain() {
+        if !granted.isEmpty { run([]) }
+    }
+
+    /// Everything missing, with those that need a yes: this click is it.
+    func allowEverything() { run(PhoneSetup.Grant.allCases) }
+
+    private func run(_ wanted: [PhoneSetup.Grant]) {
+        guard !isAsking, let peer, let serial = target, let adb = TunnelModel.locateADB() else { return }
+        isAsking = true
+        isBusy = !wanted.isEmpty || granted.isEmpty
+        Task { [weak self] in
+            let (after, isLocked) = await Task.detached(priority: .userInitiated) {
+                let after = await PhoneSetupController.grant(wanted, adb: adb, serial: serial, allowBridge: true)
+                return (after, await PhoneSetupController.isLocked(after, adb: adb, serial: serial, allowBridge: true))
+            }.value
+            // Not when another phone took its place meanwhile.
+            guard let self, self.peer == peer, self.about == peer else { return }
+            self.answered(peer, wanted, after, isLocked: isLocked)
+        }
+    }
+
+    private func answered(_ peer: String, _ wanted: [PhoneSetup.Grant], _ after: [PhoneSetup.Grant: Bool], isLocked: Bool) {
+        isAsking = false
+        isBusy = false
+        self.isLocked = isLocked
+        guard !after.isEmpty else {
+            cable = nil
+            notBefore = Date().addingTimeInterval(5)
+            return
+        }
+        granted = after
+        guard !wanted.isEmpty else { return }
+        Self.log.info("phone setup: \(after.count { $0.value }, privacy: .public) of \(after.count, privacy: .public) in place")
+        if wanted.contains(where: \.needsExplicitConsent) { asked = true }
+        remember(peer, .allowed)
+    }
+
+    private func forget() {
+        about = nil
+        cable = nil
+        granted = [:]
+        isAsking = false
+        isBusy = false
+        isLocked = false
+        asked = false
+        notBefore = .distantPast
+    }
+
+    private func remember(_ peer: String, _ step: Step?) {
+        guard steps[peer] != step?.rawValue else { return }
+        steps[peer] = step?.rawValue
+        defaults.set(steps, forKey: Self.key)
+    }
+}

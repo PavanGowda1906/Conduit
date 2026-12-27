@@ -41,6 +41,8 @@ final class PairingController: ObservableObject {
     /// phone's LAN address when pairing ran over the network (nil for USB-forwarded codes).
     var onPairingCompleted: ((_ peerId: String, _ remoteHost: String?) -> Void)?
     var onRequestPairViaCode: (() -> Void)?
+    /// A phone was paired, in whatever way; it need not be the one in use.
+    var onNewPhone: ((_ peerId: String) -> Void)?
 
     private let tunnel: TunnelModel
     /// Runs before the client is torn down on Unpair; awaited, so the Finder volume is ejected
@@ -234,6 +236,7 @@ final class PairingController: ObservableObject {
     private func pairedByUser(peerId: String, name: String, lanHost: String?, nowInUse: Bool) {
         lastError = nil
         reloadPhones()
+        onNewPhone?(peerId)
         guard !nowInUse else {
             pairedPeerId = peerId
             pairedDeviceName = self.name(of: peerId)
@@ -358,6 +361,7 @@ final class PairingController: ObservableObject {
         case .success(let (creds, nowInUse)):
             lastError = nil
             reloadPhones()
+            onNewPhone?(creds.peerId)
             if nowInUse {
                 pairedPeerId = creds.peerId
                 pairedDeviceName = name(of: creds.peerId)

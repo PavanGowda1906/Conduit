@@ -150,6 +150,7 @@ fn connection(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
     phones.add(&paired);
     let first = crate::ui::first_steps::build(ctx);
     phones.add(&first);
+    phones.add(&crate::ui::phone_ready::build(ctx));
 
     // ---- How ----
     let how = part(col, "connection", "Connection");

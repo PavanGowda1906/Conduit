@@ -341,8 +341,9 @@ struct SettingsView: View {
                                     .font(PixelTypography.bodyMedium)
                                     .foregroundStyle(palette.onSurface)
                                 Spacer()
-                                if grant.needsExplicitConsent && !ok {
-                                    Text("Remote control")
+                                if !ok {
+                                    // What it is for.
+                                    Text(PhoneReady.feature(of: grant))
                                         .font(PixelTypography.labelSmall)
                                         .foregroundStyle(palette.onSurfaceVariant)
                                 }
@@ -356,7 +357,7 @@ struct SettingsView: View {
                             s.setUpEverything()
                         }
                         .disabled(s.busy || !s.reachable || s.missing.isEmpty)
-                        .help("Grants what is missing over the encrypted link and checks each one: notifications, files, background, Bluetooth finder, screen wake, Wireless debugging keeper, and remote control (mirror without a tap, control and typing from the Mac).")
+                        .help("Grants what is missing over the encrypted link and checks each one: notifications, files, background, Bluetooth finder, screen wake, Wireless debugging keeper, the camera, and remote control (mirror without a tap, control and typing from the Mac).")
                         PixelPillButton("Check again", icon: "refresh", role: .tonal, height: 38) {
                             s.refresh()
                         }

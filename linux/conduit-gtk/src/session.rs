@@ -884,6 +884,7 @@ pub fn after_pairing(ctx: &Ctx, new: PairedSummary, usb_serial: Option<String>, 
         _ => None,
     };
     leave_active(ctx);
+    crate::ui::phone_ready::forget();
     let peer = new.peer_id.clone();
     let (id, old) = (peer.clone(), replaces.clone());
     let summary = new.clone();
@@ -891,6 +892,7 @@ pub fn after_pairing(ctx: &Ctx, new: PairedSummary, usb_serial: Option<String>, 
         let e = s.phone_entry(&id);
         e.name = summary.name;
         e.last_lan_host = conduit_platform::settings::normalize_host(summary.last_lan_host.as_deref());
+        e.setup = Some(conduit_platform::settings::SetupCard::Waits);
         if let Some(old) = old {
             s.replace_phone(&old, &id);
         }
@@ -932,7 +934,10 @@ pub fn after_auto_pairing(ctx: &Ctx, new: PairedSummary, serial: String) -> (boo
     };
     let (gone, name) = (old.clone(), new.name.clone());
     ctx.update_settings(move |s| {
-        s.phone_entry(&id).name = name;
+        let e = s.phone_entry(&id);
+        e.name = name;
+        // Shown once it is the phone in use.
+        e.setup = Some(conduit_platform::settings::SetupCard::Waits);
         if let Some(old) = gone {
             s.replace_phone(&old, &id);
         }

@@ -1,0 +1,84 @@
+import Testing
+@testable import ConduitHelpers
+
+/// The card after a pairing. `phone_ready.rs` has the same tests.
+@Suite struct PhoneReadyTests {
+    private func all(sdk: Int, xiaomi: Bool = false, except: Set<PhoneSetup.Grant> = []) -> [PhoneSetup.Grant: Bool] {
+        Dictionary(uniqueKeysWithValues: PhoneSetup.needed(sdk: sdk, xiaomi: xiaomi).map { ($0, !except.contains($0)) })
+    }
+
+    private func mark(_ card: PhoneReady, _ title: String) -> PhoneReady.Mark? { card.lines.first { $0.title == title }?.mark }
+
+    @Test func everyGrantBelongsToAFeatureAndHasAWayOut() {
+        for grant in PhoneSetup.Grant.allCases {
+            #expect(!PhoneReady.feature(of: grant).isEmpty)
+            let missing = PhoneReady(phone: "X", granted: [grant: false]).lines[0]
+            #expect(!missing.detail.isEmpty && (missing.mark == .yourYes) == grant.needsExplicitConsent, "\(grant)")
+            #expect((PhoneReady.onAccessPage(grant) == nil) != (PhoneReady.elsewhere(grant) == nil), "\(grant)")
+        }
+    }
+
+    @Test func aPhoneWithEverythingIsReady() {
+        let card = PhoneReady(phone: "V2437", granted: all(sdk: 36))
+        #expect(card.title == "V2437 is ready" && card.button == nil && card.isDone && card.toDo.isEmpty)
+        #expect(card.lines.count == 7 && card.lines.allSatisfy { $0.mark == .ready })
+    }
+
+    @Test func rightAfterPairingOnlyAYesIsLeft() {
+        let granted = all(sdk: 36, except: [.screenCaptureNoPrompt, .conduitInput])
+        let card = PhoneReady(phone: "", granted: granted)
+        #expect(card.title == "Your phone is ready" && card.button == "Allow" && !card.isDone)
+        // The camera is a question of its own.
+        let both = PhoneReady(phone: "", granted: all(sdk: 36, except: [.screenCaptureNoPrompt, .conduitInput, .camera]))
+        #expect(both.lines[1].title == "Phone camera" && both.lines[1].mark == .yourYes && both.button == "Allow both")
+        #expect(both.lines[1].detail.contains("the phone's camera") && both.detail.hasPrefix("Two questions"))
+        #expect(card.lines[0].title == "Screen and control" && card.lines[0].mark == .yourYes)
+        // Said yes, and the phone refused all the same: the same question again would lead nowhere.
+        let refused = PhoneReady(phone: "", granted: granted, asked: true)
+        #expect(mark(refused, "Screen and control") == .onPhone && refused.button == "Try again")
+    }
+
+    /// The Mac's old card said "You can unplug it" here.
+    @Test func whatThePhoneRefusedSaysWhereToTap() {
+        let card = PhoneReady(phone: "X", granted: all(sdk: 35, except: [.notificationAccess]))
+        #expect(card.title == "X is paired. One thing is left" && card.button == "Try again")
+        #expect(card.lines[0].detail == "On the phone, open Conduit › Access and allow Notification access.")
+        #expect(!card.detail.contains("unplug") && !card.detail.contains("Security settings"))
+        let refused = all(sdk: 31, xiaomi: true, except: [.autostart, .batteryUnrestricted, .allFilesAccess])
+        let xiaomi = PhoneReady(phone: "X", granted: refused)
+        #expect(xiaomi.title == "X is paired. 2 things are left" && !xiaomi.detail.contains("Security settings"))
+        #expect(PhoneReady(phone: "X", granted: refused, isLocked: true).detail.contains("Security settings"))
+        #expect(xiaomi.lines[1].detail.contains("allow Unrestricted battery.") && xiaomi.lines[1].detail.contains("switch on Autostart"))
+    }
+
+    @Test func onlyAXiaomiPhoneThatRefusedIsAskedAboutItsSwitch() {
+        #expect(PhoneSetup.lockArguments(serial: "S1", after: all(sdk: 31, xiaomi: true, except: [.allFilesAccess]))
+            == ["-s", "S1", "shell", "getprop", "persist.security.adbinput"])
+        #expect(PhoneSetup.lockArguments(serial: "S1", after: all(sdk: 31, xiaomi: true, except: [.conduitInput])) == nil)
+        #expect(PhoneSetup.lockArguments(serial: "S1", after: all(sdk: 31, except: [.allFilesAccess])) == nil)
+        #expect(PhoneSetup.isLocked("\n") && PhoneSetup.isLocked("0\n") && !PhoneSetup.isLocked("1\n"))
+    }
+
+    @Test func whatThisAndroidDoesNotHaveIsNotMentioned() {
+        let card = PhoneReady(phone: "Old", granted: all(sdk: 29))
+        #expect(mark(card, "Files and photos") == nil && mark(card, "Phone nearby") == nil && card.isDone)
+    }
+
+    @Test func callsAreOfferedAndNeverNaggedAbout() {
+        #expect(mark(PhoneReady(phone: "X", granted: all(sdk: 36)), "Calls") == nil)
+        #expect(mark(PhoneReady(phone: "X", granted: all(sdk: 36), calls: true), "Calls") == .ready)
+        let off = PhoneReady(phone: "X", granted: all(sdk: 36), calls: false)
+        #expect(mark(off, "Calls") == .optional && off.isDone)
+    }
+
+    /// Paired by QR code: nothing but a cable gets any further.
+    @Test func aPhoneOutOfReachIsToldToBePluggedIn() {
+        let card = PhoneReady(phone: "X", granted: [:])
+        #expect(card.title == "X is paired" && card.button == nil && !card.isDone)
+        #expect(card.lines.count == 1 && card.lines[0].detail.contains("Conduit › Access"))
+        #expect(card.detail.contains("USB cable") && card.toDo.count == 3)
+        let away = PhoneReady(phone: "X", granted: all(sdk: 36, except: [.conduitInput]), isAway: true)
+        #expect(away.detail.hasPrefix("Plug the phone in again") && away.button == nil && away.lines.count == 7)
+        #expect(PhoneReady(phone: "X", granted: [:], isBusy: true).title.hasPrefix("Setting up"))
+    }
+}

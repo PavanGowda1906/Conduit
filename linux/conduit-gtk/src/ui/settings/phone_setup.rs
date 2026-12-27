@@ -26,21 +26,38 @@ impl rules::Phone for OverAdb {
 }
 
 /// After a pairing over the cable: allows what the phone would otherwise send the user into its settings
-/// for, except silent capture and remote input. Runs once per pairing, so what the user takes away later
+/// for, except silent capture, remote input and the camera. Runs once per pairing, so what the user takes away later
 /// stays away.
-pub fn after_pairing(ctx: &Ctx, serial: &str, done: impl FnOnce(Option<String>) + 'static) {
+pub fn after_pairing(ctx: &Ctx, serial: &str, done: impl FnOnce(Granted, bool) + 'static) {
     let Some((adb, serial)) = ctx.adb().zip(Serial::parse(serial).ok()) else { return };
+    run_on(ctx, adb, serial, Some(Wanted::Automatic), done);
+}
+
+/// Allows what is `wanted`, or only looks, and says what is in place then; nothing when the phone is gone. The flag:
+/// [`rules::is_locked`].
+pub(crate) fn run_on(ctx: &Ctx, adb: Adb, serial: Serial, wanted: Option<Wanted>, done: impl FnOnce(Granted, bool) + 'static) {
     let phone = OverAdb { adb, serial };
     ctx.hub.spawn(
-        async move { rules::grant_all(&phone, Wanted::Automatic).await },
-        move |after| {
-            log::info!("phone setup: {} of {} in place", after.values().filter(|on| **on).count(), after.len());
-            // Unplugged meanwhile: nothing is known about the phone.
-            if !after.is_empty() {
-                done(still_needed(&after));
+        async move {
+            let after = match wanted {
+                Some(wanted) => rules::grant_all(&phone, wanted).await,
+                None => rules::check_all(&phone).await,
+            };
+            let locked = rules::is_locked(&phone, &after).await;
+            (after, locked)
+        },
+        move |(after, locked)| {
+            if wanted.is_some() {
+                log::info!("phone setup: {} of {} in place", after.values().filter(|on| **on).count(), after.len());
             }
+            done(after, locked);
         },
     );
+}
+
+/// What the phone refused of what needs no question.
+pub(crate) fn refused(after: &Granted) -> Option<String> {
+    still_needed(&after.iter().filter(|(g, _)| !g.needs_explicit_consent()).map(|(g, on)| (*g, *on)).collect())
 }
 
 /// What is left to do on the phone, if anything.
@@ -150,7 +167,7 @@ impl Setup {
         }
     }
 
-    /// Grants everything missing, with the two that need consent: this click is it.
+    /// Grants everything missing, with those that need consent: this click is it.
     fn set_up_everything(self: &Rc<Self>) {
         if self.facts.borrow().busy {
             return;
@@ -166,35 +183,25 @@ impl Setup {
         self.facts.borrow_mut().busy = true;
         self.show();
         let (weak, serial) = (Rc::downgrade(self), phone.serial.clone());
-        self.ctx.hub.spawn(
-            async move {
-                if grant {
-                    rules::grant_all(&phone, Wanted::Everything).await
-                } else {
-                    rules::check_all(&phone).await
-                }
-            },
-            move |after| {
-                let Some(s) = weak.upgrade() else { return };
-                s.facts.borrow_mut().busy = false;
-                if s.target().as_ref() != Some(&serial) {
-                    return s.refresh();
-                }
-                if grant {
-                    let done = after.values().filter(|on| **on).count();
-                    log::info!("phone setup: {done} of {} in place", after.len());
-                    s.facts.borrow_mut().message = Some(outcome(&after));
-                    // The checklist further down shows what the phone app says.
-                    session::refresh_phone_info(&s.ctx);
-                }
-                {
-                    let mut f = s.facts.borrow_mut();
-                    f.reachable = !after.is_empty();
-                    f.granted = after;
-                }
-                s.show();
-            },
-        );
+        run_on(&self.ctx, phone.adb, phone.serial, grant.then_some(Wanted::Everything), move |after, locked| {
+            let Some(s) = weak.upgrade() else { return };
+            s.facts.borrow_mut().busy = false;
+            if s.target().as_ref() != Some(&serial) {
+                return s.refresh();
+            }
+            if grant {
+                s.facts.borrow_mut().message = Some(outcome(&after));
+                // The checklist further down shows what the phone app says.
+                session::refresh_phone_info(&s.ctx);
+                crate::ui::phone_ready::set_up_in_settings(&s.ctx, &after, locked);
+            }
+            {
+                let mut f = s.facts.borrow_mut();
+                f.reachable = !after.is_empty();
+                f.granted = after;
+            }
+            s.show();
+        });
     }
 
     fn show(&self) {
@@ -208,7 +215,7 @@ impl Setup {
             r.root.set_visible(f.lists(r.grant));
             let on = on == Some(true);
             r.mark.set_text(if on { "✓" } else { "•" });
-            r.remote.set_visible(!on && r.grant.needs_explicit_consent());
+            r.remote.set_visible(!on);
             set_accessible_label(&r.root, &format!("{}: {}", r.grant.title(), if on { "allowed" } else { "to do" }), false);
         }
         self.set_up.set_sensitive(!f.busy && f.reachable && f.missing() > 0);
@@ -234,7 +241,8 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
         mark.set_width_chars(2);
         let title = wrap_label(grant.title(), &["cg-label"]);
         title.set_hexpand(true);
-        let remote = text("Remote control", &["cg-caption", "cg-ink-muted"]);
+        // What it is for.
+        let remote = text(grant.feature(), &["cg-caption", "cg-ink-muted"]);
         line.append(&mark);
         line.append(&title);
         line.append(&remote);
@@ -245,7 +253,7 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
     let set_up = PillButton::new("auto_awesome", "Set up everything", Role::Primary).button;
     set_up.set_tooltip_text(Some(
         "Grants what is missing over the encrypted link and checks each one: notifications, files, background, \
-         Bluetooth finder, screen wake, Wireless debugging keeper, and remote control (mirror without a tap, control \
+         Bluetooth finder, screen wake, Wireless debugging keeper, the camera, and remote control (mirror without a tap, control \
          and typing from this computer).",
     ));
     let again = PillButton::new("refresh", "Check again", Role::Tonal).button;

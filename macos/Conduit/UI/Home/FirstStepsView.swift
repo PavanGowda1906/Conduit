@@ -145,57 +145,99 @@ struct FirstStepsView: View {
     }
 }
 
-/// Right after the first pairing over the cable: what is allowed by now, and the two things that need a yes.
+/// After a pairing: what works now, what needs a yes, and what only the phone's owner can do.
 struct PhoneReadyCard: View {
     @Environment(\.pixelPalette) private var palette
-    @StateObject private var setup = PhoneSetupController()
-    @State private var gaveUp = false
+    @ObservedObject var ready: PhoneReadyController
     let phone: String
-    let close: () -> Void
+    /// The phone's own switch for calls; nil while it has not said.
+    let calls: Bool?
 
     var body: some View {
-        let asks = setup.missing.filter(\.needsExplicitConsent)
-        // Until the phone has answered, nothing is known to be left or done.
-        let isKnown = !setup.granted.isEmpty
-        HStack(alignment: .top, spacing: 14) {
-            PixelIcon("check_circle", size: 22, isFilled: true)
-                .foregroundStyle(palette.primary)
-                .frame(width: 40, height: 40)
-                .background(palette.surfaceContainerLow, in: Circle())
-            VStack(alignment: .leading, spacing: 8) {
-                Text("\(phone.isEmpty ? "Your phone" : phone) is ready")
-                    .font(PixelTypography.titleMedium)
-                    .foregroundStyle(palette.onSurface)
-                Text(setup.message ?? (!isKnown
-                    ? (gaveUp ? "To see what it still needs, open Settings and press Set up everything." : "Looking at what it still needs…")
-                    : asks.isEmpty
-                    ? "You can unplug it: Conduit goes on over Wi-Fi."
-                    : "One more yes: may this Mac show the phone's screen without asking there each time, and click and type on it?"))
-                    .font(PixelTypography.bodyMedium)
-                    .foregroundStyle(palette.onSurfaceVariant)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    if !asks.isEmpty {
-                        PixelPillButton(setup.busy ? "Allowing…" : "Allow both", icon: "touch_app", role: .primary, height: 38) {
-                            setup.setUpEverything()
-                        }
-                        .disabled(setup.busy)
+        let card = PhoneReady(phone: phone, granted: ready.granted, isAway: ready.isAway, isBusy: ready.isBusy,
+                              isLocked: ready.isLocked, asked: ready.asked, calls: calls)
+        PixelSegmentedGroup {
+            PixelGroupRow(position: card.lines.isEmpty ? .single : .first) { head(card) }
+            ForEach(card.lines) { line in
+                PixelGroupRow(position: line.id == card.lines.last?.id ? .last : .middle) {
+                    row(symbol(line.mark), stands: line.mark == .yourYes || line.mark == .onPhone) {
+                        Text(line.title)
+                            .font(PixelTypography.titleMedium)
+                            .foregroundStyle(palette.onSurface)
+                        detail(line.detail, stands: line.mark == .yourYes || line.mark == .onPhone)
                     }
-                    PixelPillButton(!isKnown ? "Close" : asks.isEmpty ? "Done" : "Not now", role: .tonal, height: 38, action: close)
+                    .accessibilityElement(children: .combine)
                 }
             }
+        }
+        .animation(PixelMotion.defaultSpatial, value: card)
+        .task {
+            ready.lookAgain()
+            // Whether adb reaches the phone is not announced; this only reads two variables.
+            while !Task.isCancelled {
+                ready.goOn()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func head(_ card: PhoneReady) -> some View {
+        row(card.isDone ? "check_circle" : "smartphone", stands: true) {
+            Text(card.title)
+                .font(PixelTypography.titleMedium)
+                .foregroundStyle(palette.onSurface)
+                .accessibilityAddTraits(.isHeader)
+            detail(card.detail, stands: false)
+            ForEach(Array(card.toDo.enumerated()), id: \.offset) { index, line in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(index + 1).")
+                        .font(PixelTypography.numeric(13, weight: .medium))
+                        .foregroundStyle(palette.onSurfaceVariant)
+                    detail(line, stands: true)
+                }
+            }
+            HStack(spacing: 10) {
+                if let button = card.button {
+                    PixelPillButton(ready.isBusy ? "Setting up…" : button, icon: "touch_app", role: .primary, height: 38) {
+                        ready.allowEverything()
+                    }
+                    .disabled(ready.isBusy)
+                }
+                PixelPillButton(card.isDone ? "Done" : "Not now", role: card.isDone ? .primary : .tonal, height: 38) {
+                    withAnimation(PixelMotion.defaultSpatial) { ready.close() }
+                }
+                if ready.isBusy { ProgressView().controlSize(.small) }
+            }
+            .padding(.top, 6)
+        }
+    }
+
+    private func row(_ icon: String, stands: Bool, @ViewBuilder _ words: () -> some View) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            PixelIcon(icon, size: 19, isFilled: stands)
+                .foregroundStyle(stands ? palette.onPrimaryContainer : palette.primary)
+                .frame(width: 36, height: 36)
+                .background(stands ? palette.primaryContainer : palette.surfaceContainerLow, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4, content: words)
+                .frame(minHeight: 36, alignment: .center)
             Spacer(minLength: 0)
         }
-        .padding(18)
-        .pixelSurface(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .task {
-            // The Mac still allows the rest by itself, and the link only just came up.
-            for _ in 0..<10 where setup.granted.isEmpty {
-                setup.refresh()
-                try? await Task.sleep(for: .seconds(2))
-                if Task.isCancelled { return }
-            }
-            gaveUp = setup.granted.isEmpty
+    }
+
+    private func detail(_ text: String, stands: Bool) -> some View {
+        Text(text)
+            .font(PixelTypography.bodyMedium)
+            .foregroundStyle(stands ? palette.onSurface : palette.onSurfaceVariant)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func symbol(_ mark: PhoneReady.Mark) -> String {
+        switch mark {
+        case .ready: return "check"
+        case .yourYes: return "touch_app"
+        case .onPhone: return "warning"
+        case .optional: return "info"
         }
     }
 }
