@@ -41,7 +41,8 @@ impl Ask {
 /// What the phone in this session knows. Every change of session starts afresh.
 #[derive(Debug, Default)]
 struct Told {
-    active: bool,
+    /// Its epoch, `None` while not connected. Moving from Wi-Fi to the cable gives a new one without a gap.
+    session: Option<u64>,
     state: Option<PhoneSurfacesState>,
     /// Its app is older than this: it is not asked again in this session.
     too_old: bool,
@@ -50,13 +51,20 @@ struct Told {
 }
 
 impl Told {
-    fn session(&mut self, active: bool) {
-        *self = Told { active, number: self.number, ..Told::default() };
+    /// The session as it is now; a phone that lost its own copy with the old one is told again.
+    fn session(&mut self, session: Option<u64>) {
+        if self.session != session {
+            self.afresh(session);
+        }
+    }
+
+    fn afresh(&mut self, session: Option<u64>) {
+        *self = Told { session, number: self.number, ..Told::default() };
     }
 
     /// The number of the message to send now, if there is something new to say.
     fn next(&mut self, now: &PhoneSurfacesState) -> Option<u64> {
-        if !self.active || self.too_old || self.sending.is_some() || self.state.as_ref() == Some(now) {
+        if self.session.is_none() || self.too_old || self.sending.is_some() || self.state.as_ref() == Some(now) {
             return None;
         }
         self.number += 1;
@@ -121,10 +129,7 @@ impl Surfaces {
         let weak = Rc::downgrade(&this);
         ctx.state.listen(move |d, _| {
             let Some(this) = weak.upgrade() else { return };
-            let active = d.is_active();
-            if this.told.borrow().active != active {
-                this.told.borrow_mut().session(active);
-            }
+            this.told.borrow_mut().session(d.is_active().then_some(d.session.epoch));
             this.look_soon();
         });
         this
@@ -134,8 +139,8 @@ impl Surfaces {
         if let Some(s) = self.sub.borrow_mut().take() {
             s.cancel();
         }
-        let active = self.told.borrow().active;
-        self.told.borrow_mut().session(active);
+        let session = self.told.borrow().session;
+        self.told.borrow_mut().afresh(session);
         let Some(client) = self.ctx.hub.client().filter(|_| alive) else { return };
         let (tx, generation) = (self.requests.clone(), self.ctx.hub.generation());
         let sub = client.subscribe_surface_requests(move |surface, on| {
@@ -247,13 +252,14 @@ mod tests {
         let (a, b) = (state(&[Mirror], &[]), state(&[Mirror], &[Mirror]));
         let mut told = Told::default();
         assert_eq!(told.next(&a), None, "not connected");
-        told.session(true);
+        told.session(Some(1));
         let first = told.next(&a).expect("news");
         assert_eq!(told.next(&b), None, "one at a time");
         assert!(told.sent(first, a.clone(), Some(true)), "look again");
-        assert_eq!(told.next(&a), None);
+        told.session(Some(1));
+        assert_eq!(told.next(&a), None, "nothing new in the same session");
         let second = told.next(&b).expect("a change");
-        told.session(true);
+        told.session(Some(2)); // from Wi-Fi to the cable, connected all the while
         assert!(!told.sent(second, b.clone(), Some(true)), "an answer from the session before");
         let third = told.next(&b).expect("a new session is told again");
         assert!(!told.sent(third, b.clone(), None));

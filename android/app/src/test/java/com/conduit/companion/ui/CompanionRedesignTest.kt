@@ -96,6 +96,17 @@ class CompanionRedesignTest {
     }
 
     @Test
+    fun aQuickSecondTapIsNotSent() {
+        var now = 5L
+        val hold = RequestHold { now }
+        assertTrue(hold.take())
+        now += 1_000 // the computer still leaves this one out
+        assertFalse(hold.take())
+        now += RequestHold.HOLD_MS - 1_000
+        assertTrue("and the refused tap did not make it longer", hold.take())
+    }
+
+    @Test
     fun aTileThatCannotStartSaysWhy() {
         val why = "PC Mode needs the cable or Wireless scrcpy."
         val some = SurfacesWire.State(setOf(PhoneSurface.Mirror, PhoneSurface.Camera), emptySet(), why)

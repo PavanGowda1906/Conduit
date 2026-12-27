@@ -1,5 +1,6 @@
 package com.conduit.companion.ui
 
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,6 +54,27 @@ internal fun surfaceTile(status: CompanionStatus, surface: PhoneSurface, asked: 
     return SurfaceTile(subtitle, live, enabled = live || tap !is SurfaceTap.Explain, tap)
 }
 
+/**
+ * After a request the tile takes no other for a moment, even when it was done at once: the computer
+ * leaves out a second one that comes within a second ([HOLD_MS] is a little more), and the tile would
+ * wait for it in vain.
+ */
+internal class RequestHold(private val clockMs: () -> Long) {
+    private var until: Long? = null
+
+    /** Whether a request may go out now. */
+    fun take(): Boolean {
+        val now = clockMs()
+        if (until?.let { now < it } == true) return false
+        until = now + HOLD_MS
+        return true
+    }
+
+    companion object {
+        const val HOLD_MS = 1_500L
+    }
+}
+
 /** Starts and stops [surface] on the connected computer, and shows whether it runs there. */
 @Composable
 internal fun SurfaceCard(
@@ -60,6 +82,7 @@ internal fun SurfaceCard(
 ) {
     val feedback = LocalFeedback.current
     var asked by remember { mutableStateOf<Boolean?>(null) }
+    val hold = remember { RequestHold(SystemClock::elapsedRealtime) }
     val tile = surfaceTile(status, surface, asked)
     LaunchedEffect(asked, tile.live) {
         val want = asked ?: return@LaunchedEffect
@@ -71,7 +94,7 @@ internal fun SurfaceCard(
     }
     val act = {
         when (val tap = tile.tap) {
-            is SurfaceTap.Ask -> if (asked == null) {
+            is SurfaceTap.Ask -> if (asked == null && hold.take()) {
                 asked = tap.on
                 actions.showOnComputer(surface, tap.on)
             }
