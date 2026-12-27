@@ -25,6 +25,7 @@
 //! | [`pcmode_watch`] | the pace of the window list reads and the desktop repair |
 //! | [`pcmode_queue`] | window actions, one at a time in click order |
 //! | [`phone_tiler`] | tiling the windows on the PC Mode display |
+//! | [`first_steps`] | the guide until a phone is paired: its steps, words and the phone app's place |
 //! | [`guard`] | the freeform settings guard: journal file, apply and restore on the phone |
 //! | [`keyboard_layout`] | the layout the phone uses for the attached keyboard |
 //! | [`system`] | Quick Settings toggles model and parser |
@@ -47,6 +48,7 @@ pub mod config;
 pub mod double_tap;
 pub mod encoder;
 pub mod error;
+pub mod first_steps;
 pub mod guard;
 pub mod keyboard_layout;
 pub mod line_process;

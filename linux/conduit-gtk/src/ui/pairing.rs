@@ -160,7 +160,7 @@ fn compare_code(ctx: &Ctx, name: &str, sas: &str, then: impl FnOnce() + 'static)
     alert.present(ctx.front_window().as_ref());
 }
 
-fn texture_for(uri: &str) -> Option<gdk::MemoryTexture> {
+pub fn texture_for(uri: &str) -> Option<gdk::MemoryTexture> {
     let (px, side) = qr_rgb(uri, 8)?;
     let side_i = i32::try_from(side).ok()?;
     Some(gdk::MemoryTexture::new(

@@ -4,6 +4,7 @@
 # desktop or this user's settings.
 #
 #   linux/scripts/pretend-phone/run.sh [STEPS.py]      default: tour.py; exit code 0 when every step passed
+#   linux/scripts/pretend-phone/run.sh linux/scripts/pretend-phone/guide.py    a new user's first start, with a pretend adb
 #
 # Pictures and logs land in linux/target/pretend-phone. Needs KWin, dbus-broker, python3-gobject, at-spi2-core,
 # wl-clipboard and unprivileged user namespaces (a Fedora or Arch KDE system has them).

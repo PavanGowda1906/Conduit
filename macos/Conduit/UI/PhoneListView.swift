@@ -213,7 +213,7 @@ struct HomePhoneTitle: View {
     }
 
     private var title: some View {
-        Text(env.phoneName ?? "No Device Connected")
+        Text(env.phoneName ?? (env.pairing.isMetadataLoaded && !env.pairing.isPaired ? "Welcome to Conduit" : "No Device Connected"))
             .font(PixelTypography.displaySmall)
             .foregroundStyle(palette.onSurface)
             .lineLimit(1)

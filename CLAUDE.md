@@ -37,7 +37,9 @@ code pairing turn Wireless Mode on; zero-click USB pairing turns it on only if t
    `model:` fields, are not TCP/mDNS/bridge serials, and where `adb -s <s> shell pm path com.conduit.companion`
    succeeds; or use `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`. Zero or several matches means "no phone".
    Never fall back to plain `adb` or the first listed device. (One exception, rule 3: the paired Wireless debugging
-   TLS port, only to arm or re-arm 5555 with no cable.) Other ADB devices (an Arduino is attached here; see
+   TLS port, only to arm or re-arm 5555 with no cable. A second one, for a new phone (user decision, 2026-12-27):
+   installing the companion, only on the user's click that names the model, only when exactly one Android phone is on USB
+   by the same entry rules and none with the companion is; several or none installs nothing.) Other ADB devices (an Arduino is attached here; see
    `CLAUDE.local.md`) must never be addressed. Known gap: `AdbTarget.selector` returns `[]` when no serial is
    known, so `PairingController.runAdb` and `PhoneAppLauncher` can still run plain `adb` (plan Task 6 fixes it).
 3. **Shizuku coexistence.** adbd's TCP port `5555` is **shared** with Shizuku (user decision, 2026-12-12): Wireless
@@ -117,7 +119,9 @@ bash scripts/webdav-mount-check.sh
 
 `scripts/build-scrcpy.sh` (called by `run-macos.sh`) clones scrcpy v5.0.1 from GitHub at build time and applies
 `scripts/scrcpy-*.patch`; it falls back to Homebrew scrcpy if meson/ninja/brew are missing.
-The `optimized` build type is signed with the debug key so it installs over a debug build without losing pairing.
+`scripts/build-adb.sh` builds the adb that releases bring (about 2 min, once); `run-macos.sh` puts it and a built
+`app-optimized.apk` into the app when they are there.
+The `optimized` build type is signed with the debug key (releases: the permanent key, `CONDUIT_KEYSTORE`) so it installs over a debug build without losing pairing.
 `adb install` and every other device command needs `-s`; the README already uses `-s <serial>`.
 
 ## Working agreements

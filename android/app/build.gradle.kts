@@ -21,6 +21,18 @@ android {
         resourceConfigurations += "en"
     }
 
+    // The one permanent key of the published builds; release.yml hands it over from GitHub's secrets. An update
+    // only installs over a build with the same key. Everywhere else `optimized` keeps this computer's debug key.
+    val releaseKey = System.getenv("CONDUIT_KEYSTORE")?.takeIf { it.isNotEmpty() }
+    if (releaseKey != null) {
+        signingConfigs.create("published") {
+            storeFile = file(releaseKey)
+            storePassword = System.getenv("CONDUIT_KEYSTORE_PASSWORD")
+            keyAlias = "conduit"
+            keyPassword = System.getenv("CONDUIT_KEYSTORE_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -36,7 +48,7 @@ android {
         create("optimized") {
             initWith(getByName("release"))
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("published") ?: signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
         }
     }

@@ -49,7 +49,7 @@ pub use session_feed::{run_session_feed, SessionDown, SessionFeed};
 pub use state::{ConnectionState, SessionSnapshot};
 pub use usb_pair::{pair_over_usb, parse_usb_pair_output, UsbPairOffer};
 pub use usb_gate::{UsbCable, UsbPolicy};
-pub use usb_watch::{presence_channel, spawn_adb_usb_watch, UsbPresence, UsbWatch};
+pub use usb_watch::{presence_channel, spawn_adb_new_phone_watch, spawn_adb_usb_watch, NewPhone, UsbPresence, UsbWatch};
 pub use conduit_protocol::{is_allowed_lan_ip, PairedCredentials, PairingUri};
 
 pub use apps_camera::{CameraOrientationFeed, OrientationUpdate};

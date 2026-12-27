@@ -145,6 +145,28 @@ import Testing
         #expect(p.trigger(enabled: true, serial: "PHONE2", owner: .undecided, isPaired: false, keyRejected: false, busy: false, now: t0) == .firstPairing)
     }
 
+    /// "Pair now" in the guide: after Unpair, and after Conduit gave up.
+    @Test func theUsersOwnClickEndsLeavingAlone() {
+        func trigger(_ p: inout UsbAutoPairPolicy, at: TimeInterval) -> UsbAutoPairPolicy.Trigger? {
+            p.trigger(enabled: true, serial: "PHONE1", owner: .undecided, isPaired: false, keyRejected: false, busy: false, now: t0 + at)
+        }
+        var p = UsbAutoPairPolicy()
+        #expect(!p.isLeftAlone("PHONE1"))
+        p.userUnpaired(serial: "PHONE1")
+        #expect(trigger(&p, at: 0) == nil && p.isLeftAlone("PHONE1"))
+        p.userAsked()
+        #expect(trigger(&p, at: 1) == .firstPairing)
+        for at in [1.0, 10, 40] {
+            p.finished(.failed, serial: "PHONE1", now: t0 + at)
+            if at < 40 { #expect(!p.isLeftAlone("PHONE1") && trigger(&p, at: at + 25) == .firstPairing) }
+        }
+        #expect(p.isLeftAlone("PHONE1") && trigger(&p, at: 1000) == nil, "gave up")
+        p.userAsked()
+        #expect(trigger(&p, at: 1001) == .firstPairing)
+        p.finished(.paired, serial: "PHONE1", now: t0 + 1002)
+        #expect(!p.isLeftAlone("PHONE1"), "paired is not left alone")
+    }
+
     @Test func mapsFfiReasons() {
         #expect(UsbAutoPairPolicy.outcome(errorReason: "phone_off") == .refusedByPhone)
         #expect(UsbAutoPairPolicy.outcome(errorReason: "phone_paused") == .refusedByPhone)

@@ -20,6 +20,13 @@ final class AutoConnectController: ObservableObject {
     @Published private(set) var autoPairOverUsb: Bool
     /// Last zero-click pairing, for Settings ("Paired with V2437 over USB").
     @Published private(set) var lastAutoPairSummary: String?
+    /// What the phone on the cable still needs, while this Mac has none (`FirstSteps`).
+    @Published private(set) var newPhone: NewUsbPhone = .unknown
+    /// Why the phone on the cable is not being paired by itself; nil while it is.
+    @Published private(set) var pairingWaits: String?
+    @Published private(set) var hasAdb = true
+    /// This Mac's first phone was paired over the cable (its name).
+    var onFirstPairing: ((String) -> Void)?
 
     private static let log = Logger(subsystem: "com.conduit.mac", category: "autoconnect")
 
@@ -29,6 +36,8 @@ final class AutoConnectController: ObservableObject {
     private var policy = UsbAutoPairPolicy()
     private var watcher: UsbPhoneWatcher?
     private var watcherSubscription: FfiSubscription?
+    private var newPhoneSubscription: FfiSubscription?
+    private var pairingProblem: String?
     /// The phone the standalone watcher reports (only while there is no tunnel client).
     private var standaloneSerial: String?
     private var attemptTask: Task<Void, Never>?
@@ -76,8 +85,26 @@ final class AutoConnectController: ObservableObject {
         policy.userUnpaired(serial: tunnel.cable.serial)
     }
 
+    /// The button in the guide: pairs the phone on the cable even if Conduit would leave it alone.
+    func pairNow() {
+        guard !pairing.isPaired else { return }
+        policy.userAsked()
+        pairingProblem = nil
+        evaluate(asked: true)
+    }
+
+    /// Starts the watch afresh: every phone is asked once more whether it has the app.
+    func lookAgain() {
+        guard !tunnel.hasClient, attemptTask == nil else { return }
+        stopWatcher()
+        evaluate()
+    }
+
     /// Call on every tunnel or pairing change. Cheap: no I/O unless an attempt starts.
-    func evaluate() {
+    func evaluate() { evaluate(asked: false) }
+
+    private func evaluate(asked: Bool) {
+        defer { updatePairingWaits() }
         // Runs whenever there is no pairing, even with auto-pairing off: code pairing needs the
         // phone's serial for its `adb -s ... forward`.
         let wantWatcher = pairing.isMetadataLoaded && !pairing.isPaired && !tunnel.hasClient
@@ -88,7 +115,7 @@ final class AutoConnectController: ObservableObject {
         let owner = tunnel.hasClient ? SessionSecretStore.roster.owner(of: tunnel.cable) : .undecided
         let now = Date()
         guard let trigger = policy.trigger(
-            enabled: autoPairOverUsb,
+            enabled: autoPairOverUsb || asked,
             serial: serial,
             owner: owner,
             isPaired: pairing.isPaired,
@@ -100,6 +127,8 @@ final class AutoConnectController: ObservableObject {
             return
         }
         Self.log.info("usb auto-pair: \(String(describing: trigger), privacy: .public)")
+        pairingProblem = nil
+        let isFirst = trigger == .firstPairing
         attemptTask = Task { [weak self] in
             guard let self else { return }
             let result = await self.pairing.autoPairOverUsb(serial: serial)
@@ -110,10 +139,12 @@ final class AutoConnectController: ObservableObject {
                 Self.log.info("usb auto-pair: paired")
                 self.lastAutoPairSummary = "Paired with \(name.isEmpty ? "your phone" : name) over USB"
                 self.showPairedToast(name: name, nowInUse: nowInUse)
+                if isFirst { self.onFirstPairing?(name) }
                 self.setUpPhone(serial: serial, name: name)
             case .failure(let error):
                 let outcome = UsbAutoPairPolicy.outcome(errorReason: Self.reason(error))
                 self.policy.finished(outcome, serial: serial, now: Date())
+                self.pairingProblem = FirstSteps.pairingProblem(reason: Self.reason(error), triesAgain: !self.policy.isLeftAlone(serial))
                 Self.log.notice("usb auto-pair: \(String(describing: outcome), privacy: .public)")
             }
             self.evaluate()
@@ -160,8 +191,24 @@ final class AutoConnectController: ObservableObject {
         }
     }
 
+    private func updatePairingWaits() {
+        var why = pairingProblem
+        if let serial = standaloneSerial, attemptTask == nil, why == nil {
+            if policy.isLeftAlone(serial) {
+                why = "You unpaired this phone, so Conduit leaves it alone until you say so."
+            } else if !autoPairOverUsb {
+                why = "Pairing by itself is off in Settings."
+            }
+        }
+        if attemptTask != nil { why = nil }
+        if pairingWaits != why { pairingWaits = why }
+    }
+
     private func startWatcherIfNeeded() {
-        guard watcher == nil, let adb = TunnelModel.locateADB() else { return }
+        guard watcher == nil else { return }
+        let adb = TunnelModel.locateADB()
+        if hasAdb != (adb != nil) { hasAdb = adb != nil }
+        guard let adb else { return }
         guard let w = try? UsbPhoneWatcher(adbPath: adb) else { return }
         watcher = w
         watcherSubscription = FfiSubscription(
@@ -169,12 +216,22 @@ final class AutoConnectController: ObservableObject {
             subscribe: { w.subscribe(listener: $0).cancel },
             handle: { [weak self] presence in self?.applyStandalonePresence(presence) }
         )
+        newPhoneSubscription = FfiSubscription(
+            FfiStream<NewUsbPhone>(),
+            subscribe: { w.subscribeNewPhone(listener: $0).cancel },
+            handle: { [weak self] phone in
+                guard let self, phone != self.newPhone else { return }
+                self.newPhone = phone
+            }
+        )
     }
 
     private func stopWatcher() {
         guard watcher != nil else { return }
         watcherSubscription?.cancel()
         watcherSubscription = nil
+        newPhoneSubscription?.cancel()
+        newPhoneSubscription = nil
         watcher?.stop()
         watcher = nil
         standaloneSerial = nil
@@ -185,6 +242,7 @@ final class AutoConnectController: ObservableObject {
         let serial = presence.state == .present ? presence.serial : nil
         guard serial != standaloneSerial else { return }
         standaloneSerial = serial
+        pairingProblem = nil
         // Code pairing (`adb forward`) addresses the same phone, never "the only device".
         AdbTarget.shared.serial = serial
         evaluate()

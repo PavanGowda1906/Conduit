@@ -82,6 +82,19 @@ else
   echo "warning: no patched scrcpy; the camera falls back to Homebrew scrcpy (relaunch on rotation)" >&2
 fi
 
+# adb (scripts/build-adb.sh) and the phone app, when they have been built here. Without them Conduit uses the
+# adb of this Mac, and its guide shows where to download the phone app.
+if [ -x "$ROOT/macos/.build/adb/adb" ]; then
+  cp "$ROOT/macos/.build/adb/adb" "$APP/Contents/Resources/adb"
+  cp -R "$ROOT/macos/.build/adb/adb-licenses" "$APP/Contents/Resources/adb-licenses"
+  echo "== bundled adb"
+fi
+PHONE_APP="$ROOT/android/app/build/outputs/apk/optimized/app-optimized.apk"
+if [ -f "$PHONE_APP" ]; then
+  cp "$PHONE_APP" "$APP/Contents/Resources/Conduit-Companion.apk"
+  echo "== bundled the phone app"
+fi
+
 echo "== code signing"
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
 
@@ -104,6 +117,10 @@ echo "identity: $IDENTITY_NAME"
 if [ -f "$HELPER" ]; then
   codesign --force --timestamp=none --sign "$IDENTITY" --identifier "$BUNDLE_ID.scrcpy" "$HELPER" \
     || fail "could not sign $HELPER"
+fi
+if [ -f "$APP/Contents/Resources/adb" ]; then
+  codesign --force --timestamp=none --sign "$IDENTITY" --identifier "$BUNDLE_ID.adb" "$APP/Contents/Resources/adb" \
+    || fail "could not sign adb"
 fi
 codesign --force --deep --timestamp=none --sign "$IDENTITY" --identifier "$BUNDLE_ID" "$APP" \
   || fail "could not sign $APP"

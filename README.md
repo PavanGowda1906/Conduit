@@ -35,20 +35,24 @@ The full feature inventory, protocol reference and known issues are in [`docs/HA
 
 Prebuilt builds are on the [Releases](../../releases) page:
 
-- **`Conduit-macOS-<version>.dmg`**: open it and drag Conduit to Applications. It runs on Apple silicon and Intel
-  Macs with macOS 13 or later. Install `adb` (`brew install android-platform-tools`); mirroring is inside.
+**On a Mac this is all you need:** download the DMG, open Conduit, plug in the phone and follow the three steps it
+shows. Conduit puts its app on the phone, pairs it and allows what it needs.
 
-  The app is signed ad hoc and isn't notarized, so Gatekeeper blocks the first launch:
-  - **macOS 15 or later:** open Conduit once and dismiss the warning, then go to **System Settings > Privacy &
-    Security**, scroll to Security, click **Open Anyway** next to the Conduit message and confirm with your
-    password. Control-click > Open no longer bypasses Gatekeeper on these versions.
-  - **macOS 13 and 14:** Control-click (or right-click) Conduit in Applications, choose **Open**, then **Open**
-    again in the dialog.
+- **`Conduit-macOS-<version>.dmg`**: open it and drag Conduit to Applications. It runs on Apple silicon and Intel
+  Macs with macOS 13 or later. Mirroring, `adb` and the phone app are inside; if this Mac has its own `adb`, Conduit
+  uses that one.
+
+  The app is signed ad hoc and isn't notarized, so macOS blocks the first start:
+
+  ![Opening Conduit the first time: drag it to Applications and open it, click Done; click Open Anyway in System Settings under Privacy & Security; confirm](docs/images/open-conduit.png)
+
+  On **macOS 13 and 14**, Control-click (or right-click) Conduit in Applications, choose **Open**, then **Open**
+  again in the dialog.
 
   Check the DMG against `SHA256SUMS.txt` first (`shasum -a 256 Conduit-macOS-<version>.dmg`). Because the
   signature is ad hoc, macOS may ask again for Local Network and Keychain access after you install a new version.
-- **`Conduit-Companion-<version>.apk`**: the Android companion (Android 10 or later). Install it with
-  `adb -s <serial> install -r Conduit-Companion-<version>.apk`, or open it on the phone.
+- **`Conduit-Companion-<version>.apk`**: the Android companion (Android 10 or later), for setting up without a cable:
+  open it on the phone, or `adb -s <serial> install -r Conduit-Companion-<version>.apk`.
 - **`Conduit-Linux-…`** (preview, x86_64, from the first release that includes the Linux port): see [Linux](#linux).
   - `.AppImage`: any distribution, nothing to install (`chmod +x <file>`, then start it)
   - `.pkg.tar.zst`: Arch (`sudo pacman -U <file>`)
@@ -132,12 +136,13 @@ scrcpy are in `Conduit.app/Contents/Resources/scrcpy-licenses`.
 
 ### First connection
 
-1. Install the companion, open it, and grant Notification access and All Files Access (on Android 15/16, allow
-   Restricted Settings first; the app shows how).
-2. Launch Conduit on the computer and plug the phone in with USB debugging enabled. It is paired by itself and gets the
-   permissions that adb may grant.
-3. Without a cable, pair with **Pair Phone via QR** (or the pairing code). Wi-Fi needs pairing plus **Wireless Mode** on
-   the phone.
+1. Open Conduit on the Mac. Until a phone is paired, Home shows three steps and only asks for the next one: it says how
+   to switch on USB debugging on the plugged-in phone's brand, installs the companion with one click
+   (**Install on …**), and pairs by itself. The companion gets the permissions that adb may grant.
+2. On Linux it is the same guide (preview).
+3. Without a cable, install the companion on the phone, pair with **Pair via QR** (or the pairing code) and allow
+   Notification access and All Files Access on the phone (on Android 15/16, allow Restricted Settings first; the app
+   shows how). Wi-Fi needs pairing plus **Wireless Mode** on the phone.
 
 ## CI/CD
 
@@ -162,8 +167,10 @@ git push origin v0.2.0
 ```
 
 Limits of the CI-built artifacts:
-- The APK is signed with the CI runner's throwaway debug key. It won't install over a locally built companion;
-  uninstall that first, which drops pairing.
+- The APK is signed with one permanent key, kept in the repository secrets `ANDROID_KEYSTORE_BASE64` and
+  `ANDROID_KEYSTORE_PASSWORD`, so each release installs over the one before; without the secrets the workflow refuses to
+  publish. It won't install over a locally built companion or a release up to v2026.12.27: uninstall that first, which
+  drops pairing.
 - The macOS app is not notarized. First launch: see [Download](#download) (Privacy & Security > Open Anyway on
   macOS 15 and later). Because it is signed ad hoc, macOS may ask again for Local Network and Keychain access.
 

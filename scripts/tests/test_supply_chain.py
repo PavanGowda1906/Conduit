@@ -70,16 +70,44 @@ class WorkflowPinning(unittest.TestCase):
             self.assertIsNotNone(block, name)
             return block.group(1)
 
-        for name, needs in (("android", "version"), ("scrcpy", "version"), ("macos", "version, scrcpy")):
+        for name, needs in (("android", "version"), ("scrcpy", "version"), ("adb", "version"),
+                            ("macos", "version, android, scrcpy, adb")):
             self.assertIn(f"needs: [{needs}]", job(name), name)
             self.assertNotIn("contents: write", job(name), name)
         # It collects every artifact; these are parts of the Mac app, not downloads.
-        self.assertIn("rm -f scrcpy-*.tar", job("publish"))
+        self.assertIn("rm -f scrcpy-*.tar adb.tar", job("publish"))
         self.assertIn("build-scrcpy.sh --standalone", job("scrcpy"))
         publish = job("publish")
         self.assertIn("if: needs.version.outputs.publish == 'true'", publish)
         self.assertIn("contents: write", publish)
         self.assertRegex(release, r"(?m)^permissions:\n  contents: read")
+
+    def test_no_release_without_the_permanent_key(self):
+        release = read(".github", "workflows", "release.yml")
+        android = re.search(r"^  android:\n(.*?)(?=^  \S)", release, re.M | re.S).group(1)
+        self.assertRegex(android, r'if \[ "\$PUBLISH" = true \]; then\n\s+echo "::error::.*\n\s+exit 1')
+        self.assertRegex(android, r"CERT=[0-9a-f]{64}\n")
+        self.assertIn("certificate SHA-256 digest: $CERT", android)
+        # Secrets reach a step only through its environment, never its text.
+        for line in release.splitlines():
+            if "secrets." in line:
+                self.assertRegex(line, r"^\s+[A-Z_]+: \$\{\{ secrets\.[A-Z0-9_]+ \}\}$")
+        gradle = read("android", "app", "build.gradle.kts")
+        self.assertIn('System.getenv("CONDUIT_KEYSTORE")', gradle)
+        self.assertNotRegex(gradle, r'storePassword = "')
+
+    def test_every_package_brings_the_same_phone_app(self):
+        with open(os.path.join(WORKFLOWS, "release.yml"), encoding="utf-8") as f:
+            text = f.read()
+        jobs = {m.group(1): m.group(0) for m in re.finditer(r"(?ms)^  ([a-z-]+):\n.*?(?=^  [a-z-]+:\n|\Z)", text)}
+        for job in ("macos", "linux-arch", "linux-deb", "linux-rpm"):
+            self.assertRegex(jobs[job], r"needs: \[version, android\b", job)
+            self.assertIn("name: android-apk", jobs[job], job)
+        # Compared with the signed one after packaging, so no packaging tool changed it.
+        for job in ("linux-arch", "linux-deb", "linux-rpm"):
+            self.assertRegex(jobs[job], r"cmp .*Conduit-Companion", job)
+        with open(os.path.join(ROOT, "linux", "packaging", "debian", "rules"), encoding="utf-8") as f:
+            self.assertIn("dh_strip_nondeterminism -XConduit-Companion.apk", f.read())
 
     def test_rust_toolchain_is_explicit(self):
         for name in self.workflow_files():
@@ -93,6 +121,17 @@ class GradleWrapper(unittest.TestCase):
         props = read("android", "gradle", "wrapper", "gradle-wrapper.properties")
         self.assertRegex(props, r"(?m)^distributionSha256Sum=[0-9a-f]{64}$")
         self.assertRegex(props, r"(?m)^distributionUrl=https\\://services\.gradle\.org/")
+
+
+class AdbBuild(unittest.TestCase):
+    def test_every_source_is_pinned(self):
+        script = read("scripts", "build-adb.sh")
+        for name in ("ADB", "PROTOBUF", "ZSTD", "LZ4"):
+            self.assertRegex(script, rf'(?m)^{name}_SHA256="[0-9a-f]{{64}}"$')
+            self.assertIn(f'fetch "${name}_URL" "${name}_SHA256"', script)
+        self.assertRegex(script, r'(?m)^BROTLI_COMMIT="[0-9a-f]{40}"$')
+        # A second program that searches the network would make macOS ask about it.
+        self.assertIn("-DANDROID_TOOLS_ADB_ENABLE_MDNS=OFF", script)
 
 
 class ScrcpyBuild(unittest.TestCase):

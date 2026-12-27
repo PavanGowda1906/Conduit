@@ -1634,6 +1634,39 @@ library outside macOS. `release.yml` builds it on an Apple silicon and on an Int
 **PC Mode's shortcuts on Linux** go through `pcmode/keys.rs::meaning`: first the user's own from Settings, then the fixed
 table. The window has to do that itself, as it holds off the desktop's shortcuts, and with them the portal's.
 
+### 10.7p Onboarding (2026-12-27)
+
+Goal: from the download to a paired phone with one click, on the Mac and on Linux. Measured with a Samsung J6 (Android 11) that
+had no Conduit: one click, installed, paired and connected a few seconds later, 5 of 5 automatic grants in place. The Linux guide
+was clicked through on Fedora 44 (ARM) with a pretend adb, `linux/scripts/pretend-phone/run.sh
+linux/scripts/pretend-phone/guide.py` (21 checks); **no real phone was set up from Linux yet, and the changed packages
+were never built.**
+
+| Part | Where | How |
+|---|---|---|
+| Guide on Home until a phone is paired | `ConduitHelpers/FirstSteps.swift` (pure: three steps, exactly one is "now"), `UI/Home/FirstStepsView.swift`, `FirstStepsController.swift` | Replaces the dashboard and the Pair/Connect buttons. The Workspace opens by itself on a start by hand while nothing is paired, never at login (`AppDelegate.connectIfPaired`) |
+| What the plugged-in phone still needs | `usb_watch.rs` `NewPhone` / `new_phone`, FFI `NewUsbPhone`, `UsbPhoneWatcher.subscribe_new_phone` | Beside `UsbPresence`, which stays the only judge of which phone is *the* phone. "Not installed" only when `pm path` ends with 1 and says nothing; an error or no answer is "checking" |
+| Brand's own way to USB debugging | `ConduitHelpers/PhoneMaker.swift`, `UsbMakerWatch` | USB vendor number from IOKit, read only while the guide is on screen. A hint: some makers also sell drives |
+| One-click install | `FirstStepsController.installApp` | Rule 2's exception. Asks `adb devices -l` again right before; `install --streaming -r`; then starts the watch afresh, because it stops asking a phone after five answers. Never uninstalls anything |
+| Right after pairing | `PhoneReadyCard` | The two grants that need a yes (`PhoneSetup.needsExplicitConsent`) |
+| adb inside the app | `scripts/build-adb.sh` (android-tools source, universal, macOS 13, 13 MB), `TunnelModel.locateADB` | An adb already on the Mac comes first. Google's ready-made one may not be passed on. mDNS is off in it |
+| Phone app inside the app | `Resources/Conduit-Companion.apk` (`release.yml`; `run-macos.sh` takes `app-optimized.apk` if it is there) | Without it the guide shows the download page's QR code |
+| Permanent signing key | `android/app/build.gradle.kts` `published`, `release.yml` | Secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`; the certificate's SHA-256 is pinned in the workflow. A publishing run without them fails |
+| Opening it the first time | `scripts/make-open-guide.swift` -> `macos/dmg/How to open Conduit.pdf`, `docs/images/open-conduit.png` | Not notarized (user decision: no Apple Developer account) |
+
+Linux: `linux/crates/conduit-scrcpy/src/first_steps.rs` (logic, words, the install; its tests also run on the Mac),
+`conduit-gtk/src/ui/first_steps.rs` (Home in both looks, Settings), `conduit-gtk/src/auto_pair.rs` (`guide`,
+`install_app`, `pair_now`). One state more than the Mac: `NewUsbPhone::NoAccess`, when the udev rules are missing. The
+packages bring the phone app as `/usr/share/conduit/Conduit-Companion.apk`, always optional: `CONDUIT_PHONE_APK`
+(PKGBUILD), `linux/target/dist/` (Debian), `--define "phone_app …"` (Fedora). The AppImage names its own copy with
+`CONDUIT_PHONE_APP`, because its `/usr/share` leads through `/tmp`. Not on Linux: the card right after pairing that asks
+for the two grants that need a yes (Settings › Set up everything has them).
+
+To see it as a new user without unpairing: copy the built app, change `CFBundleIdentifier` in the copy, sign it again. It then
+has its own settings and its own Keychain item (`SessionSecretStore.defaultService` follows the bundle identifier).
+`conduit.tools.adbPath` in its defaults can point at a script that plays a phone. Quit the real Conduit before plugging a
+real phone in for this, or both pair with it.
+
 ### 10.8 Considered and rejected (do not re-propose)
 
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).

@@ -495,11 +495,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// A paired Mac reconnects on launch (USB or encrypted Wi-Fi) without a click.
     private func connectIfPaired() {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = event?.eventID == kAEOpenApplication
+            && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         Task { [weak self] in
             let paired = await Task.detached(priority: .utility) {
                 (try? SessionSecretStore.loadCredentials()) != nil
             }.value
-            guard paired, let self, self.model.state == .disconnected else { return }
+            guard let self else { return }
+            // Nothing in the menu bar tells a new user what to do; at login Conduit stays quiet all the same.
+            if !paired, !atLogin { self.workspaceController.show() }
+            guard paired, self.model.state == .disconnected else { return }
             self.model.connect()
         }
     }

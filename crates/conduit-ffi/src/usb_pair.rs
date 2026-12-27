@@ -3,8 +3,8 @@
 //! pairing token and session key are never logged.
 
 use crate::pairing::PairedCredentials;
-use crate::{ConduitError, StateSubscription, UsbPhonePresence, UsbPresenceListener};
-use conduit_transport::{AdbCliHooks, HookError, TransportError, UsbPresence, UsbWatch};
+use crate::{ConduitError, NewUsbPhone, NewUsbPhoneListener, StateSubscription, UsbPhonePresence, UsbPresenceListener};
+use conduit_transport::{AdbCliHooks, HookError, NewPhone, TransportError, UsbPresence, UsbWatch};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
@@ -46,6 +46,7 @@ pub struct UsbPhoneWatcher {
     runtime: Option<Runtime>,
     watch: UsbWatch,
     rx: watch::Receiver<UsbPresence>,
+    news: watch::Receiver<NewPhone>,
 }
 
 #[uniffi::export]
@@ -59,11 +60,12 @@ impl UsbPhoneWatcher {
             .build()
             .map_err(|e| ConduitError::Transport { message: e.to_string() })?;
         let (tx, rx) = conduit_transport::presence_channel();
+        let (news_tx, news) = watch::channel(NewPhone::Unknown);
         let watch = {
             let _guard = runtime.enter();
-            conduit_transport::spawn_adb_usb_watch(adb_path, AdbCliHooks::DEFAULT_PACKAGE.to_owned(), tx)
+            conduit_transport::spawn_adb_new_phone_watch(adb_path, AdbCliHooks::DEFAULT_PACKAGE.to_owned(), tx, news_tx)
         };
-        Ok(Arc::new(Self { runtime: Some(runtime), watch, rx }))
+        Ok(Arc::new(Self { runtime: Some(runtime), watch, rx, news }))
     }
 
     pub fn presence(&self) -> UsbPhonePresence {
@@ -79,6 +81,21 @@ impl UsbPhoneWatcher {
             while rx.changed().await.is_ok() {
                 let p = UsbPhonePresence::from(&*rx.borrow_and_update());
                 listener.on_usb_presence(p);
+            }
+        };
+        let task = crate::FeedTask::new(self.runtime.as_ref().map(|rt| rt.spawn(fut).abort_handle()));
+        Arc::new(StateSubscription { task })
+    }
+
+    /// Streams what a phone that can't be used yet still needs (current value first), for the guide.
+    pub fn subscribe_new_phone(&self, listener: Arc<dyn NewUsbPhoneListener>) -> Arc<StateSubscription> {
+        let mut rx = self.news.clone();
+        let fut = async move {
+            let first = NewUsbPhone::from(&*rx.borrow_and_update());
+            listener.on_new_usb_phone(first);
+            while rx.changed().await.is_ok() {
+                let p = NewUsbPhone::from(&*rx.borrow_and_update());
+                listener.on_new_usb_phone(p);
             }
         };
         let task = crate::FeedTask::new(self.runtime.as_ref().map(|rt| rt.spawn(fut).abort_handle()));

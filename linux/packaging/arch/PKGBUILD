@@ -107,6 +107,12 @@ package() {
 
   install -Dm644 "$srcdir/scrcpy-server-$_scrcpy" "$pkgdir/usr/share/conduit/scrcpy-server-$_scrcpy"
 
+  # The phone app, for the one-click install of a new phone. The release workflow builds it and says where it is;
+  # without it Conduit shows where to download it.
+  if [[ -n ${CONDUIT_PHONE_APK:-} ]]; then
+    install -Dm644 "$CONDUIT_PHONE_APK" "$pkgdir/usr/share/conduit/Conduit-Companion.apk"
+  fi
+
   # Fonts the app loads for its own process (design/fonts.rs looks in /usr/share/conduit/fonts).
   install -Dm644 -t "$pkgdir/usr/share/conduit/fonts" \
     macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf \

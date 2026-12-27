@@ -27,7 +27,7 @@ use crate::ui::{pairing, Ctx, Section};
 use crate::wireless_video::controller::Phase as Stream;
 use adw::prelude::*;
 use conduit_adb::Serial;
-use conduit_ffi::{ActiveRoute, ConnState, NotificationItem, StorageInfo, TransportMode, UsbPhoneState, WirelessStreamKind};
+use conduit_ffi::{ActiveRoute, ConnState, NotificationItem, StorageInfo, TransportMode, WirelessStreamKind};
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::system::SystemToggle;
 use gtk::{gdk, glib};
@@ -350,8 +350,6 @@ pub struct HeadView {
     pub battery: Option<BatteryView>,
     /// "Pair via QR", and how strongly it is offered.
     pub pair: Option<Role>,
-    /// "Pair via code", for a computer without a phone.
-    pub code: bool,
     /// Connect / Disconnect: icon, word, role.
     pub link: Option<(&'static str, String, Role)>,
     /// More than one phone is paired: the name opens the switcher.
@@ -362,15 +360,13 @@ pub fn head_view(d: &StateData, now_ms: i64) -> HeadView {
     let ph = phase(d);
     let live = ph == Phase::Live;
     let title = match ph {
-        Phase::Loading | Phase::NotPaired => "No Device Connected".to_owned(),
+        Phase::Loading => "No Device Connected".to_owned(),
+        Phase::NotPaired => "Welcome to Conduit".to_owned(),
         _ => d.phone_name(),
     };
     let status = match ph {
         Phase::Loading => loading_line(d).to_owned(),
-        Phase::NotPaired if d.usb.state == UsbPhoneState::Present => {
-            "A phone with Conduit is plugged in. Pair it once and it connects by itself.".to_owned()
-        }
-        Phase::NotPaired => "Pair via QR to connect over encrypted Wi-Fi or USB".to_owned(),
+        Phase::NotPaired => "Your phone and this computer, together. No account, no server".to_owned(),
         Phase::Live => match &d.session.peer {
             Some(p) => match android_release(p.sdk_int) {
                 Some(r) => format!("Android {r}"),
@@ -401,11 +397,10 @@ pub fn head_view(d: &StateData, now_ms: i64) -> HeadView {
             }
         }),
         pair: match ph {
-            Phase::Live | Phase::Loading => None,
-            Phase::NotPaired => Some(Role::Primary),
+            // The guide below has its own ways to pair.
+            Phase::Live | Phase::Loading | Phase::NotPaired => None,
             _ => Some(Role::Tonal),
         },
-        code: ph == Phase::NotPaired,
         link: match ph {
             Phase::Loading | Phase::NotPaired => None,
             _ if running => Some((sym::LINK_OFF, "Disconnect".to_owned(), Role::Tonal)),
@@ -490,7 +485,6 @@ struct Home {
     batt_more: gtk::Label,
     batt_trend: Cell<Option<BatteryTrend>>,
     pair_qr: PillButton,
-    pair_code: gtk::Button,
     link: PillButton,
     gear: gtk::Button,
     /// What needs attention, most important first (hidden when nothing does).
@@ -498,6 +492,8 @@ struct Home {
     shown_notices: RefCell<Vec<Notice>>,
     media: Rc<NowPlaying>,
     place: Rc<Dashboard>,
+    /// Stands in the dashboard's place until a phone is paired.
+    guide: gtk::Widget,
     // Quick controls.
     count: gtk::Label,
     t_mount: Tile,
@@ -597,12 +593,11 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     who.append(&line);
     let pair_qr = PillButton::new("qr_code_2", "Pair via QR", Role::Primary);
     pair_qr.button.set_tooltip_text(Some("Show a QR code to pair your phone over encrypted Wi-Fi"));
-    let pair_code = PillButton::new(sym::KEYBOARD, "Pair via code", Role::Tonal).button;
     let link = PillButton::new(sym::LINK, "Connect", Role::Primary);
     let gear = pixel::round_button(sym::SETTINGS, 19, "Settings (Ctrl+,)");
     gear.add_css_class("px-head");
     let actions = hbox(12);
-    for b in [&pair_code, &pair_qr.button, &link.button, &gear] {
+    for b in [&pair_qr.button, &link.button, &gear] {
         actions.append(b);
     }
     let head = hbox(12);
@@ -705,6 +700,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let cards = [&c_shots.root, &c_clip.root, &c_store.root];
     let place = Dashboard::new(ctx, &media, &body, &head, &quick, &tiles, &more_tiles, &alerts, cards);
     place.follow(&bin, &scroll);
+    let guide = crate::ui::first_steps::build(ctx);
+    body.append(&guide);
 
     let home = Rc::new(Home {
         root: bin.upcast_ref::<gtk::Widget>().downgrade(),
@@ -724,13 +721,13 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         batt_more,
         batt_trend: Cell::new(None),
         pair_qr,
-        pair_code,
         link,
         gear,
         notices,
         shown_notices: RefCell::default(),
         media,
         place,
+        guide,
         count,
         t_mount,
         t_mirror,
@@ -830,7 +827,6 @@ impl Home {
         };
         go(&self.switcher, |h| h.ctx.run_surface(crate::ui::SurfaceCommand::PhoneSwitcher));
         go(&self.pair_qr.button, |h| pairing::present_qr(&h.ctx));
-        go(&self.pair_code, |h| pairing::present_code(&h.ctx));
         go(&self.link.button, |h| session::toggle_connection(&h.ctx));
         go(&self.gear, |h| h.ctx.navigate(Section::Settings));
 
@@ -1170,6 +1166,9 @@ impl Home {
 
     fn render(self: &Rc<Self>) {
         self.syncing.set(true);
+        let new = !self.demo && self.ctx.state.with(|d| phase(d) == Phase::NotPaired);
+        self.guide.set_visible(new);
+        self.place.root.set_visible(!new);
         self.render_head();
         self.render_notices();
         self.media.render();
@@ -1193,7 +1192,6 @@ impl Home {
                 over_adb: true,
                 battery: Some(BatteryView { charging: true, level: "82%".into(), more: "(USB) · 31.0 °C".into() }),
                 pair: None,
-                code: false,
                 link: Some((sym::LINK_OFF, "Disconnect".to_owned(), Role::Tonal)),
                 several: false,
             }
@@ -1236,7 +1234,6 @@ impl Home {
         if let Some(role) = v.pair {
             self.pair_qr.set("qr_code_2", "Pair via QR", role);
         }
-        self.pair_code.set_visible(v.code);
         self.link.button.set_visible(v.link.is_some());
         if let Some((symbol, word, role)) = &v.link {
             self.link.set(symbol, word, *role);
@@ -2036,14 +2033,13 @@ mod tests {
 
     #[test]
     fn the_head_offers_what_helps() {
-        let mut d = StateData { paired: Some(None), ..Default::default() };
-        let v = head_view(&d, 0);
-        assert_eq!((v.title.as_str(), v.pair, v.code, v.link), ("No Device Connected", Some(Role::Primary), true, None));
-        d.usb.state = UsbPhoneState::Present;
-        assert!(head_view(&d, 0).status.contains("plugged in"));
+        // A new user: the guide under the head has the buttons.
+        let v = head_view(&StateData { paired: Some(None), ..Default::default() }, 0);
+        assert_eq!((v.title.as_str(), v.pair, v.link), ("Welcome to Conduit", None, None));
+        assert_eq!(head_view(&StateData::default(), 0).title, "No Device Connected", "nobody knows yet");
 
         let v = head_view(&paired(), 0);
-        assert_eq!((v.pair, v.code, v.live), (Some(Role::Tonal), false, false));
+        assert_eq!((v.pair, v.live), (Some(Role::Tonal), false));
         assert_eq!(v.link.map(|l| l.2), Some(Role::Primary));
 
         let mut d = live();

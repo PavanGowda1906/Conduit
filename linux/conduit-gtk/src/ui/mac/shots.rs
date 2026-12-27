@@ -205,7 +205,7 @@ fn mac_parts() {
                 p.set_child(None::<&gtk::Widget>);
                 alone(&w, &["mc-panel"], 420, &dir, &format!("switcher-{scheme}"));
             }
-            alone(&super::welcome::build(&ctx), &[], 620, &dir, &format!("welcome-{scheme}"));
+            alone(&crate::ui::first_steps::build(&ctx), &[], 620, &dir, &format!("welcome-{scheme}"));
         }
     }
 }

@@ -15,8 +15,8 @@
 //! installed, even when it is the only one. Zero or several verified phones mean "no phone".
 //! Other adb devices (boards that speak adb, emulators) are never addressed beyond that check.
 
-use crate::hooks::{adb_command, android_usb_serials, valid_package};
-use std::collections::HashMap;
+use crate::hooks::{adb_command, android_usb_serials, valid_package, valid_usb_serial};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -56,6 +56,29 @@ impl UsbPresence {
     pub fn is_present(&self) -> bool {
         matches!(self, Self::Present(_))
     }
+}
+
+/// What the cable shows a computer that has no phone yet, for the guide that leads a new user. Only
+/// for showing: which phone is *the* phone stays with [`UsbPresence`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewPhone {
+    /// adb is missing or restarting.
+    Unknown,
+    /// No Android device that speaks adb: nothing plugged in, a cable that only charges, or USB
+    /// debugging is off.
+    Nothing,
+    /// The phone asks its user whether to allow USB debugging.
+    AsksForPermission,
+    /// adb sees something on USB that this computer keeps from it: Linux without the udev rules.
+    NoAccess,
+    /// An authorized phone that has not said yet whether it has the companion.
+    Checking,
+    /// The only Android phone on USB, and it said that the companion is not installed.
+    NeedsApp { serial: String, model: String },
+    /// More than one: nothing is done to any of them.
+    Several,
+    /// A phone with the companion is there.
+    Ready,
 }
 
 /// A presence channel: the watcher owns the sender, the manager and hooks hold receivers.
@@ -102,6 +125,52 @@ fn presence_of(candidates: &[String], verified: &HashMap<String, bool>) -> UsbPr
         1 => pick_phone(candidates, verified).map_or(UsbPresence::Absent, UsbPresence::Present),
         n => UsbPresence::Several(n),
     }
+}
+
+/// `missing`: the candidates that said they do not have the companion; one that has not answered is
+/// in neither set.
+fn new_phone(devices_l: &str, candidates: &[String], verified: &HashMap<String, bool>, missing: &HashSet<String>) -> NewPhone {
+    match candidates.iter().filter(|s| verified.get(*s).copied().unwrap_or(false)).count() {
+        0 => {}
+        1 => return NewPhone::Ready,
+        _ => return NewPhone::Several,
+    }
+    match candidates {
+        [] if asks_for_permission(devices_l) => NewPhone::AsksForPermission,
+        [] if keeps_adb_out(devices_l) => NewPhone::NoAccess,
+        [] => NewPhone::Nothing,
+        [one] if missing.contains(one) => {
+            NewPhone::NeedsApp { serial: one.clone(), model: model_of(devices_l, one).unwrap_or_default() }
+        }
+        [_] => NewPhone::Checking,
+        _ => NewPhone::Several,
+    }
+}
+
+/// A device on USB that waits for its user. It has no `model:` yet, so it may be something else than a
+/// phone; it is never addressed.
+fn asks_for_permission(devices_l: &str) -> bool {
+    devices_l.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next().is_some_and(valid_usb_serial)
+            && fields.next() == Some("unauthorized")
+            && fields.any(|f| f.starts_with("usb:"))
+    })
+}
+
+/// `no permissions (missing udev rules? …); see […] usb:1-2 …`. adb may not even know its serial.
+fn keeps_adb_out(devices_l: &str) -> bool {
+    devices_l.lines().any(|line| {
+        let mut fields = line.split_whitespace().skip(1);
+        fields.next() == Some("no") && fields.next() == Some("permissions") && fields.any(|f| f.starts_with("usb:"))
+    })
+}
+
+/// The name the phone gives itself, as words (`SM_A057F` is "SM A057F").
+fn model_of(devices_l: &str, serial: &str) -> Option<String> {
+    let line = devices_l.lines().find(|l| l.split_whitespace().next() == Some(serial))?;
+    let model = line.split_whitespace().find_map(|f| f.strip_prefix("model:"))?;
+    Some(model.replace('_', " "))
 }
 
 /// Turns raw observations into the debounced presence: `Absent` / `Unknown` pass through at
@@ -168,6 +237,16 @@ impl Drop for UsbWatch {
 /// Runs `adb track-devices -l` until stopped and reports the debounced presence of the phone
 /// that has `package` installed on `out`.
 pub fn spawn_adb_usb_watch(adb_path: String, package: String, out: watch::Sender<UsbPresence>) -> UsbWatch {
+    spawn_adb_new_phone_watch(adb_path, package, out, watch::channel(NewPhone::Unknown).0)
+}
+
+/// The same, and what a phone that can't be used yet still needs on `news`.
+pub fn spawn_adb_new_phone_watch(
+    adb_path: String,
+    package: String,
+    out: watch::Sender<UsbPresence>,
+    news: watch::Sender<NewPhone>,
+) -> UsbWatch {
     let child: Arc<Mutex<Option<tokio::process::Child>>> = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&child);
     let task = tokio::spawn(async move {
@@ -181,9 +260,10 @@ pub fn spawn_adb_usb_watch(adb_path: String, package: String, out: watch::Sender
         let mut verified: HashMap<String, bool> = HashMap::new();
         loop {
             let ran_for = std::time::Instant::now();
-            track_once(&adb_path, &package, &raw_tx, &mut verified, &slot).await;
+            track_once(&adb_path, &package, &raw_tx, &news, &mut verified, &slot).await;
             // adb missing, killed or restarting: say so, then try again with a capped backoff.
             raw_tx.send_replace(UsbPresence::Unknown);
+            news.send_replace(NewPhone::Unknown);
             if ran_for.elapsed() > Duration::from_secs(30) {
                 restart = RESTART_MIN;
             }
@@ -202,6 +282,7 @@ async fn track_once(
     adb_path: &str,
     package: &str,
     raw: &watch::Sender<UsbPresence>,
+    news: &watch::Sender<NewPhone>,
     verified: &mut HashMap<String, bool>,
     slot: &Arc<Mutex<Option<tokio::process::Child>>>,
 ) {
@@ -221,7 +302,7 @@ async fn track_once(
         let (adb, pkg) = (adb.clone(), pkg.clone());
         async move { has_package(&adb, &serial, &pkg).await }
     };
-    track_stream(&mut stdout, verify, raw, verified).await;
+    track_stream(&mut stdout, verify, raw, news, verified).await;
 }
 
 /// An unverified candidate with attempts left and no check running.
@@ -240,22 +321,26 @@ fn needs_check(
 /// (`pm path`) on separate tasks, so a slow check (a second Android device whose adbd is still
 /// settling: up to 5 s) never delays the next device list, and an unplug is reported at once
 /// (F-49). A check whose device left meanwhile is ignored; at most one check per serial runs.
+/// `verify` gives `None` when the phone did not answer.
 async fn track_stream<R, V, Fut>(
     stdout: &mut R,
     verify: V,
     raw: &watch::Sender<UsbPresence>,
+    news: &watch::Sender<NewPhone>,
     verified: &mut HashMap<String, bool>,
 ) where
     R: AsyncRead + Unpin,
     V: Fn(String) -> Fut,
-    Fut: Future<Output = bool> + Send + 'static,
+    Fut: Future<Output = Option<bool>> + Send + 'static,
 {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
     let mut candidates: Vec<String> = Vec::new();
+    let mut devices = String::new();
+    let mut missing: HashSet<String> = HashSet::new();
     let mut attempts: HashMap<String, u32> = HashMap::new();
     // Running checks, by task id (a failed task still names its serial).
-    let mut checks: JoinSet<(String, bool)> = JoinSet::new();
+    let mut checks: JoinSet<(String, Option<bool>)> = JoinSet::new();
     let mut in_flight: HashMap<tokio::task::Id, String> = HashMap::new();
     loop {
         // Re-check unverified candidates now and then: `pm path` can fail for a moment right
@@ -267,24 +352,31 @@ async fn track_stream<R, V, Fut>(
                 Ok(n) => {
                     buf.extend_from_slice(&chunk[..n]);
                     let Ok(blocks) = take_track_blocks(&mut buf) else { return };
-                    let Some(latest) = blocks.last() else { continue };
-                    candidates = android_usb_serials(latest);
+                    let Some(latest) = blocks.into_iter().next_back() else { continue };
+                    devices = latest;
+                    candidates = android_usb_serials(&devices);
                     // Forget devices that left so a re-attached one is verified afresh.
                     verified.retain(|s, _| candidates.contains(s));
+                    missing.retain(|s| candidates.contains(s));
                     attempts.retain(|s, _| candidates.contains(s));
                     true
                 }
             },
             Some(done) = checks.join_next_with_id(), if !checks.is_empty() => {
                 let (id, result) = match done {
-                    Ok((id, (serial, ok))) => (id, Some((serial, ok))),
+                    Ok((id, (serial, answer))) => (id, Some((serial, answer))),
                     Err(e) => (e.id(), None),
                 };
                 in_flight.remove(&id);
-                if let Some((serial, ok)) = result {
+                if let Some((serial, answer)) = result {
                     // The device may have left while it was being checked.
                     if candidates.contains(&serial) {
-                        verified.insert(serial, ok);
+                        match answer {
+                            Some(false) => { missing.insert(serial.clone()); }
+                            Some(true) => { missing.remove(&serial); }
+                            None => {}
+                        }
+                        verified.insert(serial, answer == Some(true));
                     }
                 }
                 // A failed check is retried on the next list or after `VERIFY_RETRY`, not now.
@@ -303,16 +395,19 @@ async fn track_stream<R, V, Fut>(
                 in_flight.insert(handle.id(), s);
             }
         }
-        let next = presence_of(&candidates, verified);
-        raw.send_if_modified(|cur| {
-            if *cur == next {
-                false
-            } else {
-                *cur = next.clone();
-                true
-            }
-        });
+        send_changed(raw, presence_of(&candidates, verified));
+        send_changed(news, new_phone(&devices, &candidates, verified, &missing));
     }
+}
+
+fn send_changed<T: PartialEq>(to: &watch::Sender<T>, next: T) {
+    to.send_if_modified(|cur| {
+        let changed = *cur != next;
+        if changed {
+            *cur = next;
+        }
+        changed
+    });
 }
 
 /// Holds the child in the shared slot for one `track_once` run and kills it when the run ends.
@@ -333,16 +428,25 @@ impl Drop for ChildSlot<'_> {
     }
 }
 
-async fn has_package(adb_path: &str, serial: &str, package: &str) -> bool {
+/// Whether the companion is installed; `None` when the phone did not say.
+async fn has_package(adb_path: &str, serial: &str, package: &str) -> Option<bool> {
     let mut cmd = adb_command(adb_path);
     cmd.args(["-s", serial, "shell", "pm", "path", package])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    match tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
-        Ok(Ok(o)) => o.status.success() && String::from_utf8_lossy(&o.stdout).contains("package:"),
-        _ => false,
+    let out = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await.ok()?.ok()?;
+    installed(out.status.code(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+}
+
+/// `pm path` names the files of an app that is there. For one that is not it says nothing at all and ends
+/// with 1; a phone that is starting up, or gone, ends with an error in words.
+fn installed(code: Option<i32>, stdout: &str, stderr: &str) -> Option<bool> {
+    match code {
+        Some(0) if stdout.contains("package:") => Some(true),
+        Some(0 | 1) if stdout.trim().is_empty() && stderr.trim().is_empty() => Some(false),
+        _ => None,
     }
 }
 
@@ -444,17 +548,18 @@ mod tests {
     async fn a_slow_verification_never_delays_unplug_detection() {
         let (mut adb_out, mut stdout) = tokio::io::duplex(4096);
         let (raw_tx, mut raw_rx) = watch::channel(UsbPresence::Unknown);
+        let (news_tx, news_rx) = watch::channel(NewPhone::Unknown);
         let verify = |serial: String| async move {
             if serial == "OTHER0001" {
                 // A device whose adbd is still settling: the check takes seconds.
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                return true;
+                return Some(true);
             }
-            serial == PHONE
+            Some(serial == PHONE)
         };
         let task = tokio::spawn(async move {
             let mut verified = HashMap::new();
-            track_stream(&mut stdout, verify, &raw_tx, &mut verified).await;
+            track_stream(&mut stdout, verify, &raw_tx, &news_tx, &mut verified).await;
             verified
         });
         async fn wait_for(rx: &mut watch::Receiver<UsbPresence>, want: UsbPresence, within: Duration) {
@@ -471,6 +576,7 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         adb_out.write_all(&framed(&listing())).await.expect("list");
         wait_for(&mut raw_rx, UsbPresence::Present(PHONE.into()), Duration::from_secs(2)).await;
+        assert_eq!(*news_rx.borrow(), NewPhone::Ready);
         // A second Android device appears (its check is slow), then everything is unplugged.
         let two = format!("{}OTHER0001 device usb:1-2 product:o model:Other device:o transport_id:3\n", listing());
         adb_out.write_all(&framed(&two)).await.expect("two");
@@ -479,12 +585,74 @@ mod tests {
         adb_out.write_all(&framed("")).await.expect("empty");
         wait_for(&mut raw_rx, UsbPresence::Absent, Duration::from_secs(1)).await;
         assert!(t.elapsed() < Duration::from_millis(900), "unplug waited for the slow check");
+        assert_eq!(*news_rx.borrow(), NewPhone::Nothing);
         // The slow check finishing later must not resurrect a device that left.
         tokio::time::sleep(Duration::from_millis(3200)).await;
         assert_eq!(*raw_rx.borrow(), UsbPresence::Absent);
         drop(adb_out);
         let verified = task.await.expect("tracker ends with the stream");
         assert!(verified.is_empty(), "no stale verification kept: {verified:?}");
+    }
+
+    fn only(serial: &str) -> (Vec<String>, HashSet<String>) {
+        (vec![serial.to_string()], HashSet::from([serial.to_string()]))
+    }
+
+    #[test]
+    fn a_new_phone_is_offered_the_app_only_when_it_said_it_has_none() {
+        let list = listing();
+        let (one, missing) = only(PHONE);
+        let none = HashMap::new();
+        assert_eq!(new_phone(&list, &one, &none, &HashSet::new()), NewPhone::Checking, "no answer is not a no");
+        assert_eq!(new_phone(&list, &one, &none, &missing),
+                   NewPhone::NeedsApp { serial: PHONE.into(), model: "Demo Phone".into() });
+        assert_eq!(new_phone(&list, &one, &HashMap::from([(PHONE.to_string(), true)]), &missing), NewPhone::Ready);
+    }
+
+    /// Rule 2: with more than one phone there is no telling which one is meant.
+    #[test]
+    fn several_new_phones_get_nothing() {
+        let list = format!("{}OTHER0001 device usb:1-2 product:o model:Other device:o transport_id:3\n", listing());
+        let two = android_usb_serials(&list);
+        assert_eq!(two.len(), 2);
+        let missing: HashSet<String> = two.iter().cloned().collect();
+        assert_eq!(new_phone(&list, &two, &HashMap::new(), &missing), NewPhone::Several);
+        let has = |s: &[&str]| s.iter().map(|s| (s.to_string(), true)).collect::<HashMap<_, _>>();
+        assert_eq!(new_phone(&list, &two, &has(&["OTHER0001"]), &missing), NewPhone::Ready, "one of them has it");
+        assert_eq!(new_phone(&list, &two, &has(&["OTHER0001", PHONE]), &missing), NewPhone::Several);
+    }
+
+    #[test]
+    fn a_board_or_a_wireless_phone_is_nobody_new() {
+        for list in [
+            "BOARD0001 device usb:2-1 transport_id:1\n",
+            "192.168.1.5:5555 device product:p model:Phone device:d\n",
+            "adb-PHONE0002._adb-tls-connect._tcp unauthorized transport_id:4\n",
+            "127.0.0.1:41234 device product:p model:Phone device:d\n",
+            "PHONE0003 offline usb:3-1 transport_id:4\n",
+            "",
+        ] {
+            assert_eq!(new_phone(list, &android_usb_serials(list), &HashMap::new(), &HashSet::new()), NewPhone::Nothing, "{list}");
+        }
+        let asks = "PHONE0003 unauthorized usb:3-1 transport_id:4\n";
+        assert_eq!(new_phone(asks, &android_usb_serials(asks), &HashMap::new(), &HashSet::new()), NewPhone::AsksForPermission);
+        // Linux without the udev rules; the phone that asks comes first.
+        let kept = "????????????  no permissions (missing udev rules? user is in the plugdev group); see [http://x.y/z] usb:1-2 transport_id:9\n";
+        for (list, says) in [(kept.to_string(), NewPhone::NoAccess), (format!("{kept}{asks}"), NewPhone::AsksForPermission)] {
+            assert_eq!(android_usb_serials(&list), Vec::<String>::new());
+            assert_eq!(new_phone(&list, &[], &HashMap::new(), &HashSet::new()), says);
+        }
+    }
+
+    /// Read from phones: Android 16, and adb itself when the phone is gone.
+    #[test]
+    fn only_silence_means_not_installed() {
+        assert_eq!(installed(Some(0), "package:/data/app/x/base.apk\n", ""), Some(true));
+        assert_eq!(installed(Some(1), "", ""), Some(false));
+        assert_eq!(installed(Some(1), "", "adb: device 'PHONE0001' not found\n"), None);
+        assert_eq!(installed(Some(20), "", "cmd: Can't find service: package\n"), None);
+        assert_eq!(installed(Some(1), "Error: Could not access the Package Manager\n", ""), None);
+        assert_eq!(installed(None, "", ""), None);
     }
 
     /// `stop` kills the adb child synchronously (the app may be exiting right after).

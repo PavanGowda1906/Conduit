@@ -51,6 +51,9 @@ export OUTPATH="$work/out" OUTNAME VERSION
 # quick-sharun points /usr/share at a link in /tmp, which on a shared computer may belong to someone else.
 # shellcheck disable=SC2016  # sharun expands it at start
 echo 'CONDUIT_FONT_DIR=${SHARUN_DIR}/share/conduit/fonts' >>AppDir/.env
+# What is found here goes onto the user's phone, so it must never come from that link (first_steps.rs, phone_app).
+# shellcheck disable=SC2016
+echo 'CONDUIT_PHONE_APP=${SHARUN_DIR}/share/conduit/Conduit-Companion.apk' >>AppDir/.env
 ./quick-sharun --make-appimage
 install -Dm755 "$OUTPATH/$OUTNAME" "$out"
 ls -lh "$out"

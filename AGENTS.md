@@ -44,7 +44,9 @@ Android compile/target SDK 35, min SDK 29, real device Android 16 (SDK 36) / Ori
   RFC 1918 / link-local / ULA.
 - **ADB isolation:** every device-level adb command uses `-s <serial>` for the paired phone only (USB, `model:`
   present, `pm path com.conduit.companion` succeeds, or `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`). Never plain
-  `adb`, never "first device". Other ADB devices (Arduino, SBCs, other phones) are never addressed.
+  `adb`, never "first device". Other ADB devices (Arduino, SBCs, other phones) are never addressed. One exception for a
+  new phone (user decision 2026-12-27): installing the companion, only on the user's click that names the model, only
+  when exactly one Android phone is on USB by the same entry rules and it has no companion.
 - **Shizuku:** adbd's TCP 5555 is shared with Shizuku (user decision 2026-12-12). Wireless scrcpy arms 5555, never
   moves adbd to another port, never closes it on disarm, and reaches it only through the encrypted bridge (never
   `adb connect <phone-ip>:5555`). The only direct network adb connection is the paired TLS Wireless debugging port,

@@ -58,6 +58,8 @@ final class AppEnvironment: ObservableObject {
     let whatsNew = WhatsNewStore()
     /// Open at Login and zero-click USB pairing (Settings rows).
     let autoConnect: AutoConnectController
+    /// The guide on Home until a phone is paired.
+    let firstSteps: FirstStepsController
     /// Menu bar shortcuts to the Workspace (section, Focus Search, shortcut recording).
     let commands = WorkspaceCommands()
 
@@ -130,6 +132,7 @@ final class AppEnvironment: ObservableObject {
         self.theme = theme
         self.activity = activity
         self.autoConnect = autoConnect
+        firstSteps = FirstStepsController(autoConnect: autoConnect, pairing: pairing)
 
         fileBrowserCancellable = fileBrowser.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()

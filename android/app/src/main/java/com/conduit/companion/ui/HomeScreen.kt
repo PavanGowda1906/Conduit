@@ -418,7 +418,7 @@ internal fun heroLine(status: CompanionStatus): String = when (status.link) {
     LinkState.ConnectedWifi -> "Linked over encrypted Wi-Fi"
     LinkState.ConnectedEthernet -> "Linked over encrypted Ethernet"
     LinkState.ConnectedUsb -> "Linked over USB"
-    LinkState.Waiting -> if (status.paired) "Open Conduit on your computer, or plug in USB" else "Scan the QR code from Conduit on your computer"
+    LinkState.Waiting -> if (status.paired) "Open Conduit on your computer, or plug in USB" else "Plug this phone into your computer, or scan the QR code that Conduit shows there"
     LinkState.Paused -> status.pauseMinutes?.let { "Disconnected by you. Your computer can reconnect in $it min" }
         ?: "Disconnected by you. Your computer can't reconnect until you tap Reconnect"
     LinkState.ServiceStopped -> "Turn Conduit on so your computer can connect"

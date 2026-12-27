@@ -35,6 +35,7 @@ so it can't reach a phone, and leaves pictures of every page in `linux/target/pr
 cargo build --release --manifest-path linux/Cargo.toml -p conduit-gtk
 cargo build --manifest-path linux/Cargo.toml -p conduit-e2e --example pretend_phone
 linux/scripts/pretend-phone/run.sh
+linux/scripts/pretend-phone/run.sh linux/scripts/pretend-phone/guide.py   # a new user's first start, with a pretend adb
 ```
 
 Performance (Release build, no phone; see section 5):

@@ -145,11 +145,12 @@ Build needs Rust stable, `pkg-config`, and the GTK4 + libadwaita development fil
 
 ## Phone setup
 
-1. Install the Conduit companion APK on the phone.
-2. Turn on USB debugging (Developer options), connect the cable and accept the RSA prompt on the phone.
-3. Start Conduit. The phone on the cable is paired by itself (*Pair Automatically over USB* in Settings), and Conduit
-   allows on the phone what it needs: Notification access, All Files Access and the like. You can also scan the QR
-   code shown on screen, or use the pairing code over USB.
+1. Start Conduit and plug the phone in. Until a phone is paired, Home shows three steps and only asks for the next one:
+   how to switch on USB debugging on this brand of phone, and then **Install on …**, which copies the companion over the
+   cable. The release packages and the AppImage bring it; with a build of your own, Home shows where to download it.
+2. The phone is paired by itself (*Pair Automatically over USB* in Settings), and Conduit allows on it what it needs:
+   Notification access, All Files Access and the like.
+3. Without a cable, install the companion on the phone, then scan the QR code or use the pairing code.
 4. *Set up everything* in Settings allows the rest with one click: mirroring without a tap on the phone, and
    controlling the phone from here.
 
@@ -171,7 +172,8 @@ Your distro provides the udev rules that let your user reach the phone without r
 | Fedora | `android-tools` (ships the rules) |
 | Ubuntu/Debian | `android-sdk-platform-tools-common` |
 
-If `adb devices -l` shows the phone as `no permissions`, install that package and reconnect the cable.
+If `adb devices -l` shows the phone as `no permissions`, install that package and reconnect the cable. Home says so too
+while no phone is paired.
 
 ### Phone files (FUSE)
 

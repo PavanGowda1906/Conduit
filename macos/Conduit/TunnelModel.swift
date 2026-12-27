@@ -569,6 +569,7 @@ final class TunnelModel {
     nonisolated static func locateADB() -> String? {
         let candidates = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb",
                           NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb"]
-        return ToolPath.adb.find(candidates)
+        // Conduit's own comes last: whoever has adb goes on with that one, for everything on this Mac.
+        return ToolPath.adb.find(candidates + [Bundle.main.path(forResource: "adb", ofType: nil)].compactMap { $0 })
     }
 }

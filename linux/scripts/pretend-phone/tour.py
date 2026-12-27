@@ -20,8 +20,8 @@ say("the phone's battery, song and alerts", all(has(t) for t in ("64%", "Sample 
 phone("notify 7 New sender|Something new"); say("a new alert reaches the desktop", bool(until(lambda: notes, 6)))
 emit("NotificationReplied", GLib.Variant("(us)", (max(notes, default=0), "hello")))
 say("the reply reaches the phone", until(lambda: "replies [5]" in phone("state"), 6))
-n = len(notes); phone("call"); say("a call shows, with its buttons", until(lambda: has("Answer") and len(notes) > n, 6)); picture("call")
-phone("hang-up"); say("and goes", until(lambda: not has("Answer"), 5))
+n = len(notes); phone("call"); say("a call shows, with its buttons", until(lambda: "Answer" in texts() and len(notes) > n, 6)); picture("call")
+phone("hang-up"); say("and goes", until(lambda: "Answer" not in texts(), 5))
 phone("battery 9"); say("a low battery", until(lambda: has("9%"), 5))
 
 click("Pause"); say("the phone pauses", becomes("playing", "false"))
@@ -68,7 +68,7 @@ wait(3); say("asked once, or the phone would lock this computer out", state("wro
 click("Settings (Ctrl+,)"); wait(1.8); picture("settings"); say("settings know where the key is", has("private file only you can read"))
 click("Unpair"); wait(1.2); picture("unpair")
 [b for b, _ in walk(app()) if b.get_role_name() in BUTTONS and name(b) == "Unpair"][-1].get_action_iface().do_action(0)
-say("unpaired", until(lambda: has("No Device Connected"), 8)); picture("unpaired")
+say("unpaired", until(lambda: has("Welcome to Conduit"), 8)); picture("unpaired")
 left = [f for _, _, fs in os.walk(DATA + "/conduit") for f in fs]
 say("nothing left of the phone", not left and not json.load(open(CONFIG + "/conduit/settings.json"))["phones"])
 say("still running", app_.poll() is None); app_.terminate(); app_.wait()

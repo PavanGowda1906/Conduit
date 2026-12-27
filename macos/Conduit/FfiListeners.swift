@@ -13,6 +13,10 @@ extension FfiStream: UsbPresenceListener where Event == UsbPhonePresence {
     public func onUsbPresence(presence: UsbPhonePresence) { yield(presence) }
 }
 
+extension FfiStream: NewUsbPhoneListener where Event == NewUsbPhone {
+    public func onNewUsbPhone(phone: NewUsbPhone) { yield(phone) }
+}
+
 extension FfiStream: UsbCableListener where Event == UsbCableInfo {
     public func onUsbCable(cable: UsbCableInfo) { yield(cable) }
 }

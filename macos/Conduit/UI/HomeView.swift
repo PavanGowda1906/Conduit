@@ -39,10 +39,20 @@ struct HomeView: View {
                     callCard(call)
                 }
 
-                // Only whether something plays changes the layout (Task 11): not every track.
-                Observing(env.telemetry.mediaPresence) { presence in
-                    dashboard(HomeArrangement(style: PlayerStyle(saved: savedPlayerStyle), width: containerWidth,
-                                              hasMedia: presence.hasMedia))
+                Observing(env.firstSteps) { guide in
+                    if let phone = guide.justPaired, env.pairing.isPaired {
+                        PhoneReadyCard(phone: phone) { withAnimation(PixelMotion.defaultSpatial) { guide.justPaired = nil } }
+                    }
+                }
+
+                if isNew {
+                    FirstStepsView(guide: env.firstSteps, autoConnect: env.autoConnect)
+                } else {
+                    // Only whether something plays changes the layout (Task 11): not every track.
+                    Observing(env.telemetry.mediaPresence) { presence in
+                        dashboard(HomeArrangement(style: PlayerStyle(saved: savedPlayerStyle), width: containerWidth,
+                                                  hasMedia: presence.hasMedia))
+                    }
                 }
             }
             // Behind the content, not a row in it: a zero-height row would double the spacing.
@@ -184,6 +194,9 @@ struct HomeView: View {
 
     private var phoneName: String { env.phoneName ?? "Phone" }
 
+    /// No phone has been paired: the guide is shown, and it has the buttons for pairing.
+    private var isNew: Bool { env.pairing.isMetadataLoaded && !env.pairing.isPaired }
+
     // MARK: - Header
 
     @ViewBuilder
@@ -195,7 +208,7 @@ struct HomeView: View {
             Spacer(minLength: 12)
 
             // Unknown yet whether a phone is paired: offer neither.
-            if !active, env.pairing.isMetadataLoaded {
+            if !active, env.pairing.isMetadataLoaded, !isNew {
                 PixelPillButton(
                     env.pairing.isPairing ? "Pairing…" : "Pair via QR",
                     icon: "qr_code_2",
@@ -207,16 +220,18 @@ struct HomeView: View {
                 .help("Show a QR code to pair your phone over encrypted Wi-Fi")
             }
 
-            PixelPillButton(
-                env.tunnel.state == .disconnected ? "Connect" : "Disconnect",
-                icon: env.tunnel.state == .disconnected ? "link" : "link_off",
-                role: env.tunnel.state == .disconnected && env.pairing.isPaired ? .primary : .tonal,
-                height: 36
-            ) {
-                if env.tunnel.state == .disconnected {
-                    env.tunnel.connect()
-                } else {
-                    env.tunnel.disconnect()
+            if !isNew {
+                PixelPillButton(
+                    env.tunnel.state == .disconnected ? "Connect" : "Disconnect",
+                    icon: env.tunnel.state == .disconnected ? "link" : "link_off",
+                    role: env.tunnel.state == .disconnected && env.pairing.isPaired ? .primary : .tonal,
+                    height: 36
+                ) {
+                    if env.tunnel.state == .disconnected {
+                        env.tunnel.connect()
+                    } else {
+                        env.tunnel.disconnect()
+                    }
                 }
             }
 
@@ -754,7 +769,7 @@ struct HomeView: View {
             if env.pairing.isPaired, let name = env.pairing.pairedDeviceName {
                 return "Paired with \(name) · Connect over encrypted Wi-Fi or USB"
             }
-            return "Pair via QR to connect over encrypted Wi-Fi or USB"
+            return "Your phone and this Mac, together. No account, no server"
         default:
             return stateLabel(env.tunnel.state)
         }

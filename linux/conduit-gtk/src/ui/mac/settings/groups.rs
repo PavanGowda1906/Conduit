@@ -7,7 +7,6 @@ use crate::design::widgets::set_accessible_label;
 use crate::features::mount::MountStatus;
 use crate::session;
 use crate::state::{Changes, PairingActivity, StateData};
-use crate::ui::mac::welcome;
 use crate::ui::settings::{self as shared, Capability, Health, SettingRow, StatusChip};
 use crate::ui::{pairing, Ctx, Section as Goto};
 use gtk::prelude::*;
@@ -149,7 +148,7 @@ fn connection(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
     let state = note("");
     paired.append(&state);
     phones.add(&paired);
-    let first = welcome::build(ctx);
+    let first = crate::ui::first_steps::build(ctx);
     phones.add(&first);
 
     // ---- How ----

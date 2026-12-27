@@ -91,6 +91,19 @@ public struct UsbAutoPairPolicy: Sendable {
         unpairedSeenAttached = false
     }
 
+    /// The user asks for it: nothing that kept Conduit from pairing `serial` by itself counts any more.
+    public mutating func userAsked() {
+        unpairedSerial = nil
+        doneForThisPlug = false
+        failures = 0
+        nextAttemptAt = .distantPast
+    }
+
+    /// Conduit does not pair `serial` by itself any more, until it is plugged in again or the user asks.
+    public func isLeftAlone(_ serial: String) -> Bool {
+        serial == unpairedSerial || (serial == self.serial && doneForThisPlug && lastPaired?.serial != serial)
+    }
+
     /// `serial` is the phone the attempt paired with (the one `trigger` was given).
     public mutating func finished(_ outcome: Outcome, serial: String, now: Date) {
         inFlight = false

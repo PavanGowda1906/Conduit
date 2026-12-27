@@ -50,6 +50,10 @@ fun AccessScreen(status: CompanionStatus, actions: CompanionActions) {
         if (status.attentionCount == 0) "Everything Conduit needs is allowed." else "What Conduit can do on this phone, as Android reports it.",
     ) { ProgressRing(status.readyCount, status.access.size) }
 
+    // First of all what saves the user every step below it.
+    val computerHelps = status.attentionCount > 0
+    if (computerHelps) UsbSetupCard(status, actions)
+
     val required = status.access.filter { it.required }
     val optional = status.access.filter { !it.required }
     AccessGroup("Required", required, actions)
@@ -76,7 +80,7 @@ fun AccessScreen(status: CompanionStatus, actions: CompanionActions) {
         }
     }
 
-    UsbSetupCard(status, actions)
+    if (!computerHelps) UsbSetupCard(status, actions)
 }
 
 /** "3/6" inside a ring that fills on the default spatial spring. */
@@ -239,8 +243,8 @@ internal fun restrictedSummary(status: CompanionStatus): String {
 }
 
 /**
- * The USB route: installs made by the computer over adb are not marked "restricted", and the
- * computer can grant what Android allows granting over adb. The command list is copyable.
+ * The USB route: Conduit on the computer grants what Android allows granting over adb, by itself for a new
+ * phone and with one click later. The same commands can be copied, for a computer without Conduit's help.
  */
 @Composable
 private fun UsbSetupCard(status: CompanionStatus, actions: CompanionActions) {
@@ -251,12 +255,12 @@ private fun UsbSetupCard(status: CompanionStatus, actions: CompanionActions) {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             PixelIcon("usb", tint = p.primary, size = 20.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                PixelText("Set up from your computer over USB", PixelType.labelLarge, p.onSurface)
+                PixelText("Let your computer do this", PixelType.labelLarge, p.onSurface)
                 PixelText(
-                    if (status.installSource == PhoneSetup.InstallSource.Usb) {
-                        "Conduit was installed over USB, so Restricted settings should not apply. Your computer can also grant access for you."
+                    if (status.paired) {
+                        "Plug this phone into your computer with USB debugging on. In Conduit there, open Settings and press Set up everything: it allows what is missing here."
                     } else {
-                        "Android usually doesn't restrict apps installed over USB. With USB debugging on, Conduit on your computer can reinstall this app (pairing is kept) and grant access for you."
+                        "Plug this phone into your computer with USB debugging on, and open Conduit there. It pairs by itself and allows what is missing here."
                     },
                     PixelType.bodySmall, p.onSurfaceVariant,
                 )

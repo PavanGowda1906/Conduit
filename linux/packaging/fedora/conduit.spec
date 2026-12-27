@@ -133,6 +133,11 @@ install -Dm644 linux/packaging/%{appid}-autostart.desktop %{buildroot}%{_datadir
 mkdir -p %{buildroot}%{_datadir}/icons
 cp -a linux/packaging/icons/hicolor %{buildroot}%{_datadir}/icons/
 install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/conduit/scrcpy-server-5.0.1
+# The phone app, for the one-click install of a new phone: --define "phone_app <file>" (the release workflow).
+# Without it Conduit shows where to download it.
+%if 0%{?phone_app:1}
+install -Dm644 %{phone_app} %{buildroot}%{_datadir}/conduit/Conduit-Companion.apk
+%endif
 # Fonts for this process only; design/fonts.rs looks in /usr/share/conduit/fonts.
 install -Dm644 -t %{buildroot}%{_datadir}/conduit/fonts \
     macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf \
@@ -177,6 +182,9 @@ cargo test --release --locked --offline --manifest-path linux/Cargo.toml %{cargo
 %{_datadir}/conduit/%{appid}-autostart.desktop
 %{_datadir}/conduit/fonts/
 %{_datadir}/conduit/scrcpy-server-5.0.1
+%if 0%{?phone_app:1}
+%{_datadir}/conduit/Conduit-Companion.apk
+%endif
 %{_datadir}/icons/hicolor/*/apps/%{appid}.png
 %{_datadir}/icons/hicolor/scalable/apps/%{appid}.svg
 %{_datadir}/icons/hicolor/symbolic/apps/%{appid}-symbolic.svg

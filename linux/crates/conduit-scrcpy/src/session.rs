@@ -830,11 +830,11 @@ mod tests {
         fake_scrcpy(
             dir,
             &format!(
-                "case \"$*\" in\n*--list-encoders*) {list}; exit 0;;\n*--video-encoder=gone*) \
+                "trap 'exit 0' INT\ncase \"$*\" in\n*--list-encoders*) {list}; exit 0;;\n*--video-encoder=gone*) \
                  echo \"[server] ERROR: Video encoder 'gone' for h264 not found\"; exit 1;;\n\
                  *--video-encoder=*) echo \"$*\" > '{}/argv';;\n\
                  *) for i in 1 2 3; do echo '[server] ERROR: Capture/encoding error: java.lang.IllegalStateException: null'; done;;\n\
-                 esac\ntrap 'exit 0' INT\nwhile :; do sleep 0.1; done",
+                 esac\nwhile :; do sleep 0.1; done",
                 dir.display()
             ),
         )

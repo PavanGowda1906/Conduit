@@ -439,6 +439,49 @@ impl From<&conduit_transport::UsbPresence> for UsbPhonePresence {
     }
 }
 
+/// What the cable shows a computer that has no phone yet (`UsbPhoneWatcher::subscribe_new_phone`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NewUsbPhone {
+    /// adb is missing or restarting.
+    Unknown,
+    /// Nothing that speaks adb: nothing plugged in, a cable that only charges, or USB debugging is off.
+    Nothing,
+    /// The phone asks its user whether to allow USB debugging.
+    AsksForPermission,
+    /// adb sees something on USB that this computer keeps from it: Linux without the udev rules.
+    NoAccess,
+    /// It has not said yet whether it has the companion.
+    Checking,
+    /// The only Android phone on USB, without the companion.
+    NeedsApp { serial: String, model: String },
+    /// More than one phone: nothing is done to any of them.
+    Several,
+    /// A phone with the companion is there.
+    Ready,
+}
+
+impl From<&conduit_transport::NewPhone> for NewUsbPhone {
+    fn from(p: &conduit_transport::NewPhone) -> Self {
+        use conduit_transport::NewPhone as N;
+        match p {
+            N::Unknown => Self::Unknown,
+            N::Nothing => Self::Nothing,
+            N::AsksForPermission => Self::AsksForPermission,
+            N::NoAccess => Self::NoAccess,
+            N::Checking => Self::Checking,
+            N::NeedsApp { serial, model } => Self::NeedsApp { serial: serial.clone(), model: model.clone() },
+            N::Several => Self::Several,
+            N::Ready => Self::Ready,
+        }
+    }
+}
+
+/// Receives what a new phone needs on subscribe, then every change.
+#[uniffi::export(with_foreign)]
+pub trait NewUsbPhoneListener: Send + Sync {
+    fn on_new_usb_phone(&self, phone: NewUsbPhone);
+}
+
 /// Receives the current USB presence on subscribe, then every change.
 #[uniffi::export(with_foreign)]
 pub trait UsbPresenceListener: Send + Sync {
