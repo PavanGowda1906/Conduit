@@ -1,10 +1,11 @@
 import ConduitHelpers
 import SwiftUI
 
-/// The search in the Settings header. A result jumps to its row. ⌘F stays with the shortcut search further down.
+/// The search in the Settings header (⌘F). A result jumps to its row.
 struct SettingsSearchField: View {
     @Environment(\.pixelPalette) private var palette
     @Binding var query: String
+    var focused: FocusState<Bool>.Binding
     let pick: (SettingsEntry) -> Void
 
     var body: some View {
@@ -13,6 +14,7 @@ struct SettingsSearchField: View {
                 .foregroundStyle(palette.onSurfaceVariant)
             TextField("Search settings…", text: $query)
                 .textFieldStyle(.plain)
+                .focused(focused)
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurface)
                 .onSubmit { if let first = SettingsSearch.results(query).first { pick(first) } }

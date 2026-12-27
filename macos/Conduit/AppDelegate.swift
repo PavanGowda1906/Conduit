@@ -73,7 +73,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         autoConnect: autoConnect
     )
     private lazy var workspaceController = WorkspaceWindowController(environment: environment)
-    private lazy var settingsController = SettingsWindowController(environment: environment)
+    private lazy var settingsController = {
+        let settings = SettingsWindowController(environment: environment)
+        settings.workspace = { [weak self] in self?.workspaceController.window }
+        return settings
+    }()
     private lazy var pcModeTiling = PcModeTilingController(pcMode: pcMode)
     private lazy var pcModeTaskbar = PcModeTaskbarController(environment: environment, tiling: pcModeTiling)
     private lazy var phoneActions = PhoneQuickActions(environment: environment)
@@ -172,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        environment.whatsNew.launched()
         PixelFonts.registerIfNeeded()
         setupMainMenu()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -375,6 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         wirelessScrcpy.activityProbe = { [weak self] in self?.scrcpy.hasActiveSessions ?? false }
         wirelessScrcpy.cleanupStaleEntry()
         notifications.onChange = { [weak self] in self?.storeDidChange() }
+        notifications.screenshotsAreShown = { [weak self] in self?.environment.screenshotHandoff.enabled ?? false }
         mounts.onChange = { [weak self] in self?.storeDidChange() }
         mounts.deviceName = { [weak self] in self?.model.deviceModel }
         camera.onChange = { [weak self] in self?.storeDidChange() }
@@ -851,10 +857,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         input.placeholderString = "conduit://pair?v=1&..."
         alert.accessoryView = input
 
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let code = input.stringValue
         Task { [weak self] in
-            guard let self else { return }
+            guard await Dialogs.ask(alert) == .alertFirstButtonReturn, let self else { return }
+            let code = input.stringValue
             let result = await self.pairing.pair(uri: code)
             self.activateForDialog()
             let done = NSAlert()
@@ -868,7 +873,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 done.informativeText = error.localizedDescription
             }
             done.addButton(withTitle: "OK")
-            _ = await done.runBesideTheRest()
+            _ = await Dialogs.ask(done)
         }
     }
 
@@ -881,8 +886,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         alert.informativeText = "Removes this phone's session key from Keychain and disconnects it. Other paired phones stay paired."
         alert.addButton(withTitle: "Unpair")
         alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn {
-            pairing.unpair(peerId)
+        Task {
+            if await Dialogs.ask(alert) == .alertFirstButtonReturn { pairing.unpair(peerId) }
         }
     }
 
@@ -904,7 +909,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             alert.informativeText = "This ends \(running.formatted(.list(type: .and))) on \(pairing.pairedDeviceName ?? "this phone")."
             alert.addButton(withTitle: "End and Switch")
             alert.addButton(withTitle: "Stay")
-            guard await alert.runBesideTheRest() == .alertFirstButtonReturn else { return nil }
+            guard await Dialogs.ask(alert) == .alertFirstButtonReturn else { return nil }
         }
         await cameraRecording.finishForTermination()
         await environment.screenRecording.finishForTermination()
@@ -935,7 +940,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let alert = NSAlert()
         alert.messageText = "Couldn't Switch Phones"
         alert.informativeText = why
-        _ = await alert.runBesideTheRest()
+        _ = await Dialogs.ask(alert)
     }
 
     private static func wait(seconds: Int, until done: @MainActor () -> Bool) async {

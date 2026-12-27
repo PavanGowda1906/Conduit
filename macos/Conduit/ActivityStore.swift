@@ -35,6 +35,8 @@ enum ActivityItem {
     case transfer(TransferActivity)
     /// A phone screenshot; `status` is the last Copy / Save result shown on the row.
     case screenshot(ScreenshotInfo, status: String?)
+    /// The phone's screen, copied to the Mac's clipboard from here.
+    case screenCopy(width: Int, height: Int, bytes: Int)
     case link(URL, incoming: Bool)
     case text(String, incoming: Bool)
     case clipboard(characters: Int, copied: Bool)

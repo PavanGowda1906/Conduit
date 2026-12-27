@@ -26,7 +26,8 @@ final class PcModeController {
     private(set) var lastError: String?
     /// The phone still holds PC Mode's settings (or its screen off) because the last restore did
     /// not finish (R-31). Shown on the PC Mode card with a Restore Now action; nil when clean.
-    private(set) var pendingRestore: SettingsRestoreOutcome?
+    var pendingRestore: SettingsRestoreOutcome? { restoreNotice.pending }
+    private var restoreNotice = RestoreNotice()
     /// Placement of the running session's window and taskbar strip.
     private(set) var plan: DesktopDisplayPlan?
     /// The screen this session's plan was made for (R-35).
@@ -199,12 +200,13 @@ final class PcModeController {
     /// phone is reachable again.
     func recoverIfNeeded() {
         guard phase == .idle, recoveryTask == nil, FreeformSettingsGuard.hasPendingRestore,
-              let serial = AdbTarget.shared.streamingSerial else { return }
+              let serial = AdbTarget.shared.streamingSerial, restoreNotice.shouldCheck(serial) else { return }
         // A journal for a phone that is not connected stays put; retry at most every 30 s.
         if let last = lastRecoveryAttempt, Date().timeIntervalSince(last) < 30 { return }
         lastRecoveryAttempt = Date()
         recoveryTask = Task {
-            publishRestore(await freeform.restore(serial: serial))
+            let outcome = await freeform.restore(serial: serial)
+            publishRestore { $0.checked(outcome, on: serial) }
             recoveryTask = nil
         }
     }
@@ -219,29 +221,25 @@ final class PcModeController {
         }
         lastRecoveryAttempt = Date()
         recoveryTask = Task {
-            publishRestore(await freeform.restore(serial: serial))
+            let outcome = await freeform.restore(serial: serial)
+            publishRestore { $0.checked(outcome, on: serial) }
             recoveryTask = nil
         }
     }
 
     /// R-31: a restore's outcome is shown, never discarded. A pending restore is retried every
     /// 30 s while a phone is reachable (`recoverIfNeeded` checks which one).
-    private func publishRestore(_ outcome: SettingsRestoreOutcome) {
-        // `.clean` can come from a different phone (no journal for it); another phone's journal
-        // still waits then.
-        if outcome.isClean && !FreeformSettingsGuard.hasPendingRestore {
-            restoreRetry?.cancel()
-            restoreRetry = nil
-            guard pendingRestore != nil else { return }
-            let shown = pendingRestore?.message
-            pendingRestore = nil
-            if lastError == shown { lastError = nil }
-        } else if !outcome.isClean {
-            pendingRestore = outcome
-            lastError = outcome.message
+    private func publishRestore(_ change: (inout RestoreNotice) -> Void) {
+        let shown = pendingRestore
+        change(&restoreNotice)
+        if let pending = pendingRestore {
+            lastError = pending.message
             scheduleRestoreRetry()
         } else {
-            return
+            restoreRetry?.cancel()
+            restoreRetry = nil
+            guard let shown else { return }
+            if lastError == shown.message { lastError = nil }
         }
         onChange?()
     }
@@ -564,13 +562,13 @@ final class PcModeController {
             lastError = "Could not enable desktop windows on the phone: \(error.localizedDescription)"
             let outcome = await freeform.restore(serial: serial)
             transition(phase == .stopping ? .ended : .failed)
-            publishRestore(outcome)
+            publishRestore { $0.sessionEnded(outcome) }
             return
         }
         guard phase == .preparing else {
             let outcome = await freeform.restore(serial: serial)
             transition(.ended)
-            publishRestore(outcome)
+            publishRestore { $0.sessionEnded(outcome) }
             return
         }
         transition(.prepared)
@@ -584,7 +582,7 @@ final class PcModeController {
             lastError = error.localizedDescription
             let outcome = await freeform.restore(serial: serial)
             transition(phase == .stopping ? .ended : .failed)
-            publishRestore(outcome)
+            publishRestore { $0.sessionEnded(outcome) }
         }
     }
 
@@ -685,7 +683,7 @@ final class PcModeController {
         }
         windows = []
         transition(.ended)
-        publishRestore(outcome)
+        publishRestore { $0.sessionEnded(outcome) }
     }
 
     private func transition(_ event: PcModePhase.Event) {

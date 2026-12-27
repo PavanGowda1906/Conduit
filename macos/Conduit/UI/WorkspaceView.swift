@@ -41,6 +41,12 @@ struct WorkspaceView: View {
             // A Go menu shortcut that opened the window.
             if let section = env.commands.takePendingSection() { select(section) }
         }
+        // After an update, once the window stands.
+        .task {
+            guard env.whatsNew.isDue else { return }
+            try? await Task.sleep(for: .milliseconds(700))
+            if !Task.isCancelled, env.commands.sheet == nil { env.commands.sheet = .whatsNew }
+        }
         // ⌘1–⌘6 and the other Go menu shortcuts while the window exists.
         .onReceive(env.commands.sectionRequests) { _ in
             if let section = env.commands.takePendingSection() { select(section) }
@@ -67,12 +73,12 @@ struct WorkspaceView: View {
     }
 
     /// Directional 10pt slide + cross-fade in, subtle depth fade out.
+    /// The old page is gone before the new one shows: two pages of text through each other cannot be read.
     private var tabTransition: AnyTransition {
-        if PixelMotion.reduceMotion { return .opacity }
-        return .asymmetric(
-            insertion: .offset(x: 10 * navDirection).combined(with: .opacity),
-            removal: .scale(scale: 0.985).combined(with: .opacity)
-        )
+        let leave = AnyTransition.opacity.animation(.easeOut(duration: 0.07))
+        let arrive = AnyTransition.opacity.animation(.easeOut(duration: 0.16).delay(0.07))
+        guard !PixelMotion.reduceMotion else { return .asymmetric(insertion: arrive, removal: leave) }
+        return .asymmetric(insertion: .offset(x: 10 * navDirection).combined(with: arrive), removal: leave)
     }
 
     private func select(_ target: Section) {

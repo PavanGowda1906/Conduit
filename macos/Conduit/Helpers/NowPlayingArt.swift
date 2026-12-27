@@ -53,6 +53,14 @@ public enum AmbientRule {
     public static func isOn(followsNowPlaying: Bool, isPlaying: Bool, hasArtwork: Bool) -> Bool {
         followsNowPlaying && isPlaying && hasArtwork
     }
+
+    /// Between two songs, and while one loads, the phone reports a pause: the colours stay this long.
+    public static let pauseGrace = 5.0
+
+    /// Only the music stopped: the colours wait for it instead of leaving at once.
+    public static func waits(followsNowPlaying: Bool, isPlaying: Bool, hasArtwork: Bool, wasOn: Bool) -> Bool {
+        wasOn && !isPlaying && followsNowPlaying && hasArtwork
+    }
 }
 
 /// A small RGB picture.

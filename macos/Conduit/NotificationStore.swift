@@ -141,6 +141,8 @@ final class NotificationStore {
 
     private let defaults = UserDefaults.standard
     private let toasts = FloatingToastController()
+    /// Screenshot Handoff puts a new screenshot on the Mac's screen itself.
+    var screenshotsAreShown: () -> Bool = { false }
     /// A ringing call has its own panel (`CallToastController`): the phone app's alert would say it twice.
     var callIsShown = false {
         didSet {
@@ -190,7 +192,7 @@ final class NotificationStore {
         if let line = health.statusLine(at: Date()) { return line }
         switch listenerBound {
         case .none: return "Phone notifications: waiting for phone"
-        case .some(true): return "Phone notifications: \(active.count) active"
+        case .some(true): return AlertsList.count(alerts: alerting.count, quiet: quiet.count)
         case .some(false):
             if permissions?.notificationListenerGranted == false {
                 return "Phone notifications: access not granted on phone"
@@ -213,7 +215,8 @@ final class NotificationStore {
         case .toast(let item):
             shelf.keep(item, hiding: hideSensitiveApps)
             let isShownAsCall = callIsShown && CallPopup.isCallApp(item.package)
-            if floatingAlertsEnabled, !muted.contains(item.package), !isShownAsCall { toasts.show(item) }
+            let isShownAsPicture = screenshotsAreShown() && AlertsList.repeatsScreenshot(package: item.package)
+            if floatingAlertsEnabled, !muted.contains(item.package), !isShownAsCall, !isShownAsPicture { toasts.show(item) }
         case .changed(let item):
             shelf.keep(item, hiding: hideSensitiveApps)
         case .removed(let key):
@@ -311,7 +314,7 @@ final class NotificationStore {
         let text = "Your Conduit verification code is 482913."
         let item = NotificationItem(
             key: Self.testKeyPrefix + UUID().uuidString,
-            package: "com.google.android.apps.messaging",
+            package: PhoneAppCommands.companionPackage,
             appLabel: "Conduit test",
             postTimeMs: Int64(Date().timeIntervalSince1970 * 1000),
             isOngoing: false,
@@ -352,6 +355,9 @@ final class NotificationStore {
         }
         return await dismiss(active.values.filter { !$0.isOngoing && !$0.isTest }, on: client)
     }
+
+    /// "Clear all" has something to do; ongoing alerts stay.
+    var hasClearable: Bool { active.values.contains { !$0.isOngoing } }
 
     /// The alerts of one app that can be dismissed.
     func clearable(of package: String) -> [NotificationItem] {
@@ -410,7 +416,12 @@ final class NotificationStore {
 
 extension NotificationStore: ToastActionHandler {
     private func perform(_ key: String, _ op: @escaping (ConduitClient) async throws -> Void) async -> String? {
-        if key.hasPrefix(Self.testKeyPrefix) { return nil }
+        if key.hasPrefix(Self.testKeyPrefix) {
+            // Answered: gone, as on the phone.
+            shelf.drop(key)
+            onChange?()
+            return nil
+        }
         guard let client else { return "Phone not connected" }
         do {
             try await op(client)

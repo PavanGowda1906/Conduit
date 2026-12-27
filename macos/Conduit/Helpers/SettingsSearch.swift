@@ -55,6 +55,7 @@ public enum SettingsSearch {
         entry(.tools, "adb", "path android platform tools homebrew program"),
         entry(.tools, "scrcpy", "path homebrew program mirror"),
         entry(.about, "About Conduit", "version licence"),
+        entry(.about, "What's New", "changelog changes update release notes"),
     ]
 
     private static func entry(_ part: SettingsPart, _ title: String, _ words: String) -> SettingsEntry {

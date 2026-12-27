@@ -209,11 +209,12 @@ public enum PhoneStreamRoute: Equatable, Sendable {
         self == .usbScrcpy || self == .bridgeScrcpy
     }
 
-    public var subtitle: String {
+    /// `medium`: what carries the connection ("Wi-Fi", "Ethernet"; `TunnelModel.routeShortName`).
+    public func subtitle(over medium: String) -> String {
         switch self {
         case .usbScrcpy: return "USB scrcpy"
-        case .bridgeScrcpy: return "Encrypted Wi-Fi scrcpy"
-        case .wirelessH264: return "Encrypted Wi-Fi H.264"
+        case .bridgeScrcpy: return "Encrypted \(medium) scrcpy"
+        case .wirelessH264: return "Encrypted \(medium) H.264"
         case .unavailable(let why): return why
         }
     }

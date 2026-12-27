@@ -251,11 +251,11 @@ struct ThemeStudioCard: View {
             .disabled(forced != nil)
             .opacity(forced != nil ? 0.5 : 1)
 
-            if let forced {
-                Text("\(theme.staticThemeDisplayName) has a \(forced ? "dark" : "light") background, so it sets the appearance.")
-                    .font(PixelTypography.labelSmall)
-                    .foregroundStyle(palette.onSurfaceVariant)
-            }
+            // Always one line: the page must not move when the colours change with the music.
+            Text(forced.map { "\(theme.staticThemeDisplayName) has a \($0 ? "dark" : "light") background, so it sets the appearance." }
+                 ?? "Auto goes with this Mac's appearance.")
+                .font(PixelTypography.labelSmall)
+                .foregroundStyle(palette.onSurfaceVariant)
         }
     }
 
@@ -586,15 +586,17 @@ private struct UserThemesPanel: View {
         panel.allowsOtherFileTypes = true
         let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
         if FileManager.default.fileExists(atPath: config.path) { panel.directoryURL = config }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let id = try library.importTheme(from: url)
-            importError = nil
-            withAnimation(PixelMotion.defaultEffects) {
-                env.theme.staticTheme = .custom(id)
+        Task {
+            guard await Dialogs.choose(panel), let url = panel.url else { return }
+            do {
+                let id = try library.importTheme(from: url)
+                importError = nil
+                withAnimation(PixelMotion.defaultEffects) {
+                    env.theme.staticTheme = .custom(id)
+                }
+            } catch {
+                importError = "Couldn't import \(url.lastPathComponent): \(error.localizedDescription)"
             }
-        } catch {
-            importError = "Couldn't import \(url.lastPathComponent): \(error.localizedDescription)"
         }
     }
 

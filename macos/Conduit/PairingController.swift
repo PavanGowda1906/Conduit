@@ -193,7 +193,7 @@ final class PairingController: ObservableObject {
         alert.informativeText = "A phone with that name is already paired. If this is the same phone, its old entry is removed."
         alert.addButton(withTitle: "Same Phone")
         alert.addButton(withTitle: "Another Phone")
-        guard await alert.runBesideTheRest() == .alertFirstButtonReturn else { return false }
+        guard await Dialogs.ask(alert) == .alertFirstButtonReturn else { return false }
         // One of them may have been unpaired while the question was open.
         let now = SessionSecretStore.roster
         guard now.phone(old.peerId) != nil, now.phone(peerId) != nil else { return false }

@@ -101,3 +101,55 @@ import Testing
         #expect(WindowPlacement.isReachable(CGRect(x: 1600, y: 200, width: 960, height: 640), screens: [screen, second]))
     }
 }
+
+/// Settings belongs to the window its gear is in: on the same screen, not wherever it was closed last.
+@Suite struct WindowOpeningTests {
+    private let desk = CGRect(x: 0, y: 0, width: 1440, height: 870)
+    private let laptop = CGRect(x: 77, y: -832, width: 1280, height: 804)
+    private var screens: [CGRect] { [desk, laptop] }
+
+    @Test func settingsFollowsTheWorkspaceToItsScreen() {
+        let home = CGRect(x: 90, y: -800, width: 1006, height: 721)
+        let far = CGRect(x: 223, y: 80, width: 980, height: 740)
+        let placed = WindowPlacement.opening(far, over: home, screens: screens)
+        #expect(placed.size == far.size)
+        #expect(laptop.contains(placed))
+        #expect(abs(placed.midX - home.midX) <= 1)
+    }
+
+    @Test func onTheSameScreenItStaysWhereTheUserPutIt() {
+        let home = CGRect(x: 10, y: 10, width: 1006, height: 721)
+        let mine = CGRect(x: 440, y: 120, width: 980, height: 740)
+        #expect(WindowPlacement.opening(mine, over: home, screens: screens) == mine)
+    }
+
+    /// A window manager parks the windows of a hidden desktop in a corner.
+    @Test func aParkedWindowComesBack() {
+        let home = CGRect(x: 10, y: 10, width: 1006, height: 721)
+        let parked = CGRect(x: 1439, y: -739, width: 980, height: 740)
+        let placed = WindowPlacement.opening(parked, over: home, screens: [desk])
+        #expect(desk.contains(placed))
+    }
+
+    @Test func aWindowLargerThanTheScreenIsMadeToFit() {
+        let home = CGRect(x: 90, y: -800, width: 1006, height: 721)
+        let huge = CGRect(x: 0, y: 0, width: 1400, height: 860)
+        #expect(laptop.contains(WindowPlacement.opening(huge, over: home, screens: screens)))
+    }
+
+    /// Opened without the Workspace (⌘, in another app): its own place, or the middle when that is gone.
+    @Test func withoutAWorkspaceItKeepsItsPlace() {
+        let mine = CGRect(x: 223, y: 80, width: 980, height: 740)
+        #expect(WindowPlacement.opening(mine, over: nil, screens: screens) == mine)
+        let lost = CGRect(x: 4000, y: 80, width: 980, height: 740)
+        #expect(desk.contains(WindowPlacement.opening(lost, over: nil, screens: screens)))
+        #expect(WindowPlacement.opening(lost, over: nil, screens: []) == lost)
+    }
+
+    /// The Workspace itself is parked: it says nothing about where the user looks.
+    @Test func aParkedWorkspaceIsNoAnchor() {
+        let mine = CGRect(x: 223, y: 80, width: 980, height: 740)
+        let parked = CGRect(x: 1439, y: -739, width: 1006, height: 721)
+        #expect(WindowPlacement.opening(mine, over: parked, screens: [desk]) == mine)
+    }
+}

@@ -11,6 +11,31 @@ public enum WindowPlacement {
             return !shown.isNull && shown.width * shown.height >= area / 2
         }
     }
+
+    /// Where a window opens that belongs to another one, like Settings to the Workspace: its own place
+    /// while that is on the same screen, else over the other window. Without one (`anchor` nil, or parked
+    /// off screen by a window manager) its own place, or the middle of the first screen when it has none.
+    public static func opening(_ frame: CGRect, over anchor: CGRect?, screens: [CGRect]) -> CGRect {
+        guard let first = screens.first else { return frame }
+        let anchor = anchor.flatMap { isReachable($0, screens: screens) ? $0 : nil }
+        let home = anchor.map { screen(of: $0, among: screens) ?? first }
+        if isReachable(frame, screens: home.map { [$0] } ?? screens) { return frame }
+        let place = home ?? first
+        let size = CGSize(width: min(frame.width, place.width), height: min(frame.height, place.height))
+        let middle = anchor ?? place
+        func clamp(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat { min(max(value, low), high) }
+        return CGRect(x: clamp((middle.midX - size.width / 2).rounded(), place.minX, place.maxX - size.width),
+                      y: clamp((middle.midY - size.height / 2).rounded(), place.minY, place.maxY - size.height),
+                      width: size.width, height: size.height)
+    }
+
+    private static func screen(of frame: CGRect, among screens: [CGRect]) -> CGRect? {
+        func shown(_ screen: CGRect) -> CGFloat {
+            let part = frame.intersection(screen)
+            return part.isNull ? 0 : part.width * part.height
+        }
+        return screens.max { shown($0) < shown($1) }
+    }
 }
 
 /// Conduit's own two windows, the Workspace and Settings: which are open and which was used last.

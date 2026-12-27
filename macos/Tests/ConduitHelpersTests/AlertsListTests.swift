@@ -195,3 +195,22 @@ import Testing
         #expect(shelf.earlier.entries.isEmpty)
     }
 }
+
+@Suite struct AlertCountTests {
+    /// Home, the Alerts page and its bottom bar say the same thing in the same words.
+    @Test func alertsAndQuietOnesAreCountedApart() {
+        #expect(AlertsList.count(alerts: 0, quiet: 0) == "No alerts")
+        #expect(AlertsList.count(alerts: 1, quiet: 0) == "1 alert")
+        #expect(AlertsList.count(alerts: 3, quiet: 1) == "3 alerts · 1 ongoing or silent")
+        #expect(AlertsList.count(alerts: 0, quiet: 4) == "No alerts · 4 ongoing or silent")
+    }
+
+    /// The phone's own "Screenshot saved" would lie on top of the picture Conduit shows.
+    @Test func thePhonesOwnScreenshotNoteStaysBehindThePreview() {
+        #expect(AlertsList.repeatsScreenshot(package: "com.vivo.smartshot"))
+        #expect(AlertsList.repeatsScreenshot(package: "com.samsung.android.app.smartcapture"))
+        #expect(!AlertsList.repeatsScreenshot(package: "com.whatsapp"))
+        // Everything else the system says must not get lost.
+        #expect(!AlertsList.repeatsScreenshot(package: "com.android.systemui"))
+    }
+}

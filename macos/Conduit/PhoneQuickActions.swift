@@ -74,6 +74,9 @@ final class PhoneQuickActions {
             guard let self else { return }
             self.screenshotInFlight = false
             if let png, clipboard.copyImageToPasteboard(mime: "image/png", bytes: png) {
+                if let size = PngProbe.dimensions(of: png) {
+                    self.environment.activity.record(.screenCopy(width: size.width, height: size.height, bytes: png.count))
+                }
                 self.toast.show(icon: "screenshot", title: "Screenshot copied", detail: "The phone screen is on the Mac clipboard.")
             } else {
                 self.toast.show(icon: "error", title: "Screenshot failed", detail: "The phone could not capture its screen.")

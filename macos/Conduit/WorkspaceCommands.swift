@@ -45,7 +45,7 @@ final class WorkspaceCommands: ObservableObject {
 
     /// A sheet over the Workspace.
     enum Sheet: String, Identifiable {
-        case sendToPhone, recentClips, phones
+        case sendToPhone, recentClips, phones, whatsNew
         var id: String { rawValue }
     }
 
@@ -92,7 +92,7 @@ final class WorkspaceCommands: ObservableObject {
 
     func hasPendingFocusSearch(in window: OpenWindows.Window) -> Bool { navigation.pendingFocusSearch == window }
 
-    /// A search field (or Settings' shortcut search) takes a pending ⌘F meant for its window.
+    /// A search field takes a pending ⌘F meant for its window.
     /// True once per request.
     func takePendingFocusSearch(in window: OpenWindows.Window) -> Bool {
         navigation.takeFocusSearch(in: window)

@@ -74,6 +74,9 @@ actor FreeformSettingsGuard {
             do {
                 try await powerOnDisplay(serial: serial)
                 Self.updateJournals { FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
+            } catch let error as PhoneShellError where error.isUnknownCommand {
+                // A phone without the command never went dark by it (Android 11).
+                Self.updateJournals { FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
             } catch {
                 // The flag stays, so the next restore tries again; the settings are still put back.
                 displayOff = true
@@ -160,8 +163,10 @@ actor FreeformSettingsGuard {
                 let refusal = PhoneShellOutput.refusal(in: r.output)
                 return (r.succeeded && refusal == nil, refusal?.hasPrefix("Unknown command") == true)
             }
-            let reset = send(PhoneShellCommand.displayPowerReset)
-            if reset.ok || (reset.unknown && send(PhoneShellCommand.displayPowerOnLegacy).ok) {
+            var lit = send(PhoneShellCommand.displayPowerReset)
+            if lit.unknown { lit = send(PhoneShellCommand.displayPowerOnLegacy) }
+            // Neither is known: the phone never went dark by command either.
+            if lit.ok || lit.unknown {
                 updateJournals { FreeformSettingsPlan.clearingDisplayPoweredOff(phoneSerialNo: serialNo, in: $0) }
             }
         }

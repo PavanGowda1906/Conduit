@@ -55,6 +55,7 @@ final class AppEnvironment: ObservableObject {
     let nowPlayingArt = NowPlayingArtStore()
     /// The Activity tab's feed. Not forwarded into `objectWillChange`: only that tab observes it.
     let activity: ActivityStore
+    let whatsNew = WhatsNewStore()
     /// Open at Login and zero-click USB pairing (Settings rows).
     let autoConnect: AutoConnectController
     /// Menu bar shortcuts to the Workspace (section, Focus Search, shortcut recording).

@@ -316,6 +316,39 @@ public struct PcModeSettings: Equatable, Sendable, Codable {
     }
 }
 
+/// What the PC Mode card says about settings that still have to go back, and when to look again.
+///
+/// The journal can hold another phone's settings. Those wait for that phone and are never shown or
+/// asked for while a different one is in use.
+public struct RestoreNotice: Equatable, Sendable {
+    /// Shown until it is done; never `.clean`.
+    public private(set) var pending: SettingsRestoreOutcome?
+    /// The adb serial of a phone that owes nothing: not asked again.
+    private var cleanSerial: String?
+
+    public init() {}
+
+    /// A PC Mode session put its phone's settings back, or tried.
+    public mutating func sessionEnded(_ outcome: SettingsRestoreOutcome) {
+        cleanSerial = nil
+        pending = outcome.isClean ? nil : outcome
+    }
+
+    /// A phone was asked what an earlier session left behind.
+    public mutating func checked(_ outcome: SettingsRestoreOutcome, on serial: String) {
+        switch outcome {
+        case .clean:
+            cleanSerial = serial
+            pending = nil
+        // It did not say which phone it is, so it may owe nothing. What is shown already stays.
+        case .unreachable: break
+        case .partial: pending = outcome
+        }
+    }
+
+    public func shouldCheck(_ serial: String) -> Bool { serial != cleanSerial }
+}
+
 /// What putting the phone's PC Mode settings back achieved (R-31). Published by the PC Mode
 /// controller instead of being discarded, so the user sees when the phone kept PC Mode's settings.
 public enum SettingsRestoreOutcome: Equatable, Sendable {

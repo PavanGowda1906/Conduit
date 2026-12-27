@@ -52,6 +52,7 @@ final class CommandCenter {
         case .ring: env.telemetry.toggleRing()
         case .sendToPhone: env.commands.sheet = .sendToPhone
         case .recentClips: env.commands.sheet = .recentClips
+        case .whatsNew: env.commands.sheet = .whatsNew
         case .quit: hooks.quit()
         }
     }

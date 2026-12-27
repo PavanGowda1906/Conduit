@@ -468,9 +468,11 @@ final class FileBrowserStore: ObservableObject {
         panel.nameFieldStringValue = item.name
         panel.canCreateDirectories = true
         let phone = phoneGeneration
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard phone == phoneGeneration else { return fail(Self.otherPhone) }
-        jobs.save(item, to: url)
+        Task {
+            guard await Dialogs.choose(panel), let url = panel.url else { return }
+            guard phone == phoneGeneration else { return fail(Self.otherPhone) }
+            jobs.save(item, to: url)
+        }
     }
 
     /// Opens a file with its app: the file itself while the phone is mounted, else a copy.
@@ -494,9 +496,11 @@ final class FileBrowserStore: ObservableObject {
         panel.message = "Choose files or whole folders to copy to the phone"
         panel.prompt = "Upload"
         let phone = phoneGeneration
-        guard panel.runModal() == .OK else { return }
-        guard phone == phoneGeneration else { return fail(Self.otherPhone) }
-        upload(panel.urls, to: directory)
+        Task {
+            guard await Dialogs.choose(panel) else { return }
+            guard phone == phoneGeneration else { return fail(Self.otherPhone) }
+            upload(panel.urls, to: directory)
+        }
     }
 
     /// Files and whole folders, from the panel or dropped.

@@ -34,6 +34,7 @@ final class NowPlayingArtStore: ObservableObject {
     /// The track `clearLater` waits for.
     private var awaited: [String]?
     private var ambientAllowed = false
+    private var pauseEnds: Task<Void, Never>?
     private var isPresent = false
     private var ambientLater: Task<Void, Never>?
     /// When Home has made room for the player, or closed the gap it left.
@@ -52,8 +53,23 @@ final class NowPlayingArtStore: ObservableObject {
             layoutSettles = .now + Self.layoutTime
         }
         let jpeg = present ? media?.artworkJpeg : nil
-        ambientAllowed = AmbientRule.isOn(followsNowPlaying: followsNowPlaying, isPlaying: media?.isPlaying == true,
-                                          hasArtwork: present)
+        let playing = media?.isPlaying == true
+        if AmbientRule.waits(followsNowPlaying: followsNowPlaying, isPlaying: playing, hasArtwork: present, wasOn: ambientAllowed) {
+            // Every song change passes through a short pause.
+            if pauseEnds == nil {
+                pauseEnds = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(AmbientRule.pauseGrace))
+                    guard !Task.isCancelled, let self else { return }
+                    self.pauseEnds = nil
+                    self.ambientAllowed = false
+                    self.publishAmbient()
+                }
+            }
+        } else {
+            pauseEnds?.cancel()
+            pauseEnds = nil
+            ambientAllowed = AmbientRule.isOn(followsNowPlaying: followsNowPlaying, isPlaying: playing, hasArtwork: present)
+        }
         if let jpeg, !jpeg.isEmpty {
             clearLater?.cancel()
             clearLater = nil

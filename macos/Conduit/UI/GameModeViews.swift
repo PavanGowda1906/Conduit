@@ -19,6 +19,7 @@ struct GameModeRow: View {
                     Text(subtitle)
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 PixelSwitch(isOn: Binding(get: { gameMode.isOn }, set: { gameMode.set($0) }))
@@ -29,7 +30,7 @@ struct GameModeRow: View {
 
     private var subtitle: String {
         guard gameMode.isOn else {
-            return "For games that take a mouse and keyboard; many take only touch or a controller. Both act as if plugged into the phone, and the pointer is locked in the window. A running mirror may start again"
+            return "For games that take a mouse and keyboard; many phone games take only touch or a controller. Locks the pointer in the window. A running mirror may restart"
         }
         if let problem = gameMode.problem(with: options) { return problem }
         guard let combo = ShortcutStore.shared.combo(for: .mirrorGameMode) else { return GameModeController.howToLeave }

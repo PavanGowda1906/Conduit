@@ -71,7 +71,7 @@ struct AlertsView: View {
                     Circle()
                         .fill(env.tunnel.state == .active && env.notifications.isLive ? palette.accent : palette.outline)
                         .frame(width: 8, height: 8)
-                    Text("\(sortedNotifications.count) active notifications")
+                    Text(AlertsList.count(alerts: sortedNotifications.count, quiet: 0))
                         .font(PixelTypography.numeric(12, weight: .medium))
                         .foregroundStyle(palette.onSurfaceVariant)
                         .pixelNumericTransition(value: sortedNotifications.count)
@@ -85,14 +85,14 @@ struct AlertsView: View {
                 PixelPillButton(
                     "Clear all",
                     icon: "clear_all",
-                    role: hasAnyNotification ? .primary : .tonal,
+                    role: env.notifications.hasClearable ? .primary : .tonal,
                     height: 44
                 ) {
                     Task {
                         statusBanner = await env.notifications.clearAll()
                     }
                 }
-                .disabled(!hasAnyNotification)
+                .disabled(!env.notifications.hasClearable)
                 .help("Dismisses every notification on the phone, also those a search leaves out. Ongoing ones stay.")
             }
             .modifier(SolidSurfaces())
@@ -131,13 +131,15 @@ struct AlertsView: View {
                     .font(PixelTypography.headlineMedium)
                     .foregroundStyle(palette.onSurface)
 
-                Text("\(sortedNotifications.count) Active")
+                Text("\(sortedNotifications.count)")
                     .font(PixelTypography.numeric(12, weight: .semibold))
                     .foregroundStyle(palette.primary)
                     .pixelNumericTransition(value: sortedNotifications.count)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(palette.surfaceContainerHigh, in: Capsule())
+                    // The line below says it in words.
+                    .accessibilityHidden(true)
             }
 
             Text(env.tunnel.state == .active ? env.notifications.statusLine : "Connect your phone to receive live notifications.")

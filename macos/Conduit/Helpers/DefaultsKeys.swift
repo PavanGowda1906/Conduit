@@ -17,6 +17,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case switchPhoneAutomatically = "conduit.phones.switchAutomatically"
     /// Set once the first launch made its Open at Login decision (`LoginItemPolicy`).
     case loginItemDecided = "conduit.loginItem.decided"
+    /// Id of the notes shown last (`WhatsNew`).
+    case whatsNewSeen = "conduit.whatsNew.seen"
     /// Look for the phone one hop past this Mac's router, when the phone tethers it (default off).
     case findPhoneBehindRouter = "conduit.lan.findPhoneBehindRouter"
     /// Peer id of the phone last found there (`LanEndpointHelpers.hopsForPhone`).

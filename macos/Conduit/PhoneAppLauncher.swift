@@ -14,7 +14,7 @@ enum PhoneAppLauncher {
             switch self {
             case .invalidPackage: return "Invalid app identifier"
             case .adbNotFound: return "adb not found"
-            case .failed(let code): return "Couldn't open the app on the phone. It needs USB or Wireless scrcpy (adb status \(code))"
+            case .failed(let code): return AppOpening.failure(status: code)
             }
         }
     }

@@ -187,23 +187,15 @@ final class CameraRecordingController: ObservableObject {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.directoryURL = directoryURL
-        if #available(macOS 14.0, *) {
-            NSApp.activate()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        panel.begin { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if CameraRecordingPlanner.isUsableDirectoryPath(url.path) {
-                    self.settings.directoryPath = url.path
-                    self.lastError = nil
-                } else {
-                    self.lastError = "That folder can't be used for recordings; pick another one."
-                }
-                self.onChange?()
+        Task {
+            guard await Dialogs.choose(panel), let url = panel.url else { return }
+            if CameraRecordingPlanner.isUsableDirectoryPath(url.path) {
+                settings.directoryPath = url.path
+                lastError = nil
+            } else {
+                lastError = "That folder can't be used for recordings; pick another one."
             }
+            onChange?()
         }
     }
 

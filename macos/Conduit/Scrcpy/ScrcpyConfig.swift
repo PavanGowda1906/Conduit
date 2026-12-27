@@ -117,6 +117,11 @@ public struct ScrcpyScreenOptions: Equatable, Sendable {
         return o
     }
 
+    /// The preset on the Mirror page whose values these are; nil once one of them was changed by hand.
+    public var matchingPreset: ScrcpyQualityPreset? {
+        [ScrcpyQualityPreset.balanced, .sharp, .lowLatency].first { applying($0) == self }
+    }
+
     /// The quality knobs are exactly Balanced's, i.e. the user has not chosen anything else.
     public var isUntouchedBalanced: Bool {
         applying(.balanced) == self

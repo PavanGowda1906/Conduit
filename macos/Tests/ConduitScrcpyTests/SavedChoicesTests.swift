@@ -52,6 +52,19 @@ import Testing
         #expect(SavedMirrorChoices(saved: ["mbps": 0]).options.bitRate == 4_000_000)
     }
 
+    /// "Balanced" is only marked while the values are Balanced's.
+    @Test func aPresetIsNamedOnlyWhileItsValuesAreInUse() {
+        for preset in [ScrcpyQualityPreset.balanced, .sharp, .lowLatency] {
+            #expect(ScrcpyScreenOptions.preset(preset).matchingPreset == preset)
+        }
+        var o = ScrcpyScreenOptions.preset(.balanced)
+        o.bitRate = 12_000_000
+        #expect(o.matchingPreset == nil)
+        o.bitRate = 8_000_000
+        o.alwaysOnTop = true
+        #expect(o.matchingPreset == .balanced)
+    }
+
     @Test func aRecordingsPathAndTheRendererAreNotKept() {
         var o = ScrcpyScreenOptions.preset(.balanced)
         o.recordPath = "/tmp/a.mp4"

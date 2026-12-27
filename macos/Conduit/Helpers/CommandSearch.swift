@@ -80,7 +80,7 @@ public struct SearchCommand: Identifiable, Equatable, Sendable {
         case settings(SettingsPart)
         /// Another paired phone becomes the one in use.
         case phone(peerId: String)
-        case connect, pairQr, pairCode, ring, sendToPhone, recentClips, quit
+        case connect, pairQr, pairCode, ring, sendToPhone, recentClips, whatsNew, quit
     }
 
     public let act: Act
@@ -203,6 +203,8 @@ public enum CommandSearch {
             SearchCommand(.settings($0), title: $0.title, subtitle: "Settings · " + $0.subtitle, icon: $0.icon,
                           keywords: "settings preferences " + $0.keywords, isQuiet: true)
         }
+        list.append(SearchCommand(.whatsNew, title: "What's New", subtitle: "What the last update brought", icon: "auto_awesome",
+                                  keywords: "changelog changes release notes version", isQuiet: true))
         list.append(SearchCommand(.quit, title: "Quit Conduit", subtitle: "Disconnect and close the app", icon: "close",
                                   keywords: "exit", isQuiet: true))
         return list

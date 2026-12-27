@@ -29,7 +29,12 @@ final class PhoneScreenPower {
         let guardian = FreeformSettingsGuard.shared
         if off {
             try await guardian.markDisplayPoweredOff(serial: serial)
-            try await run(serial: serial, PhoneShellCommand.displayPowerOff, timeout: PhoneShellCommand.displayPowerTimeout)
+            do {
+                try await run(serial: serial, PhoneShellCommand.displayPowerOff, timeout: PhoneShellCommand.displayPowerTimeout)
+            } catch let error as PhoneShellError where error.isUnknownCommand {
+                try await guardian.clearDisplayPoweredOff(serial: serial)
+                throw PhoneShellError.failed("this phone's Android has no command for it. It works while the Mirror is open.")
+            }
         } else {
             try await guardian.powerOnDisplay(serial: serial)
             try await guardian.clearDisplayPoweredOff(serial: serial)

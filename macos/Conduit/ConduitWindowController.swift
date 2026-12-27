@@ -14,6 +14,7 @@ class ConduitWindowController: NSWindowController, NSWindowDelegate {
     /// This window's own refresh rate and visibility (continuous animation pauses when hidden).
     let display: DisplayRefreshObserver
     private let minSize: NSSize
+    private let autosaveName: String
 
     init(environment: AppEnvironment, kind: OpenWindows.Window, title: String, size: NSSize, minSize: NSSize,
          autosaveName: String, display: DisplayRefreshObserver) {
@@ -21,19 +22,10 @@ class ConduitWindowController: NSWindowController, NSWindowDelegate {
         self.kind = kind
         self.display = display
         self.minSize = minSize
+        self.autosaveName = autosaveName
         PixelFonts.registerIfNeeded()
 
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = title
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isReleasedWhenClosed = false
-        window.isMovableByWindowBackground = false
+        let window = Self.makeWindow(title: title, size: size)
         super.init(window: window)
 
         applyTheme()
@@ -50,6 +42,41 @@ class ConduitWindowController: NSWindowController, NSWindowDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    private static func makeWindow(title: String, size: NSSize) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = title
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.isMovableByWindowBackground = false
+        return window
+    }
+
+    /// Opens at `frame`. A window that is open somewhere else is replaced by a new one: a tiling window
+    /// manager ties a window to a screen and a desktop and would put it straight back.
+    func show(at frame: NSRect) {
+        if let old = window, old.isVisible, !old.styleMask.contains(.fullScreen) {
+            willClose()
+            old.delegate = nil
+            old.setFrameAutosaveName("")
+            old.contentViewController = nil
+            old.close()
+            let new = Self.makeWindow(title: old.title, size: old.contentLayoutRect.size)
+            window = new
+            setContent(in: new)
+            new.setFrameAutosaveName(autosaveName)
+            new.delegate = self
+            display.attach(to: new)
+        }
+        window?.setFrame(frame, display: false)
+        show()
     }
 
     /// A fresh SwiftUI tree, never smaller than `minimum`.

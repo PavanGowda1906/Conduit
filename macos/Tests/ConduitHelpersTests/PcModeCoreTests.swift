@@ -319,3 +319,47 @@ import Testing
         #expect(DesktopDisplayPlanner.plan(resolution: .fixed(width: 10, height: 1080, dpi: 160), screen: air, primaryScreenHeight: 956) == nil)
     }
 }
+
+/// What the PC Mode card says about phone settings that still have to be put back. The journal of one
+/// phone never bothers the user while another one is in use.
+@Suite struct RestoreNoticeTests {
+    @Test func aCleanPhoneClearsTheNoticeEvenWhenAnotherOneStillWaits() {
+        var n = RestoreNotice()
+        n.sessionEnded(.unreachable)
+        #expect(n.pending == .unreachable)
+        n.checked(.clean, on: "bridge-1")
+        #expect(n.pending == nil)
+        // Its journal is another phone's: asking this one again changes nothing.
+        #expect(!n.shouldCheck("bridge-1"))
+        #expect(n.shouldCheck("bridge-2"))
+    }
+
+    /// Found on 27 Dec 2026: one failed question at the start showed a warning for a phone that owed nothing.
+    @Test func aPhoneThatDidNotAnswerIsNoWarningByItself() {
+        var n = RestoreNotice()
+        n.checked(.unreachable, on: "bridge-1")
+        #expect(n.pending == nil)
+        #expect(n.shouldCheck("bridge-1"))
+    }
+
+    @Test func whatIsLeftIsShownUntilItIsDone() {
+        var n = RestoreNotice()
+        n.checked(.partial(displayStillOff: false, settingsLeft: 2), on: "usb")
+        #expect(n.pending == .partial(displayStillOff: false, settingsLeft: 2))
+        // Unplugged during the next try: still owed.
+        n.checked(.unreachable, on: "usb")
+        #expect(n.pending == .partial(displayStillOff: false, settingsLeft: 2))
+        #expect(n.shouldCheck("usb"))
+        n.checked(.clean, on: "usb")
+        #expect(n.pending == nil)
+    }
+
+    @Test func aNewSessionIsCheckedAgain() {
+        var n = RestoreNotice()
+        n.checked(.clean, on: "usb")
+        n.sessionEnded(.partial(displayStillOff: true, settingsLeft: 0))
+        #expect(n.shouldCheck("usb"))
+        n.sessionEnded(.clean)
+        #expect(n.pending == nil)
+    }
+}

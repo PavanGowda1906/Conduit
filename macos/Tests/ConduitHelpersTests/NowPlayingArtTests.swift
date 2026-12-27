@@ -128,4 +128,13 @@ private let hardPictures: [(String, ArtPixels)] = [
         #expect(!AmbientRule.isOn(followsNowPlaying: true, isPlaying: false, hasArtwork: true))
         #expect(!AmbientRule.isOn(followsNowPlaying: true, isPlaying: true, hasArtwork: false))
     }
+
+    /// Between two songs the phone reports a pause: the whole app must not turn grey and back for that.
+    @Test func aShortPauseKeepsTheColours() {
+        #expect(AmbientRule.waits(followsNowPlaying: true, isPlaying: false, hasArtwork: true, wasOn: true))
+        #expect(!AmbientRule.waits(followsNowPlaying: true, isPlaying: false, hasArtwork: true, wasOn: false))
+        #expect(!AmbientRule.waits(followsNowPlaying: false, isPlaying: false, hasArtwork: true, wasOn: true))
+        #expect(!AmbientRule.waits(followsNowPlaying: true, isPlaying: false, hasArtwork: false, wasOn: true))
+        #expect(!AmbientRule.waits(followsNowPlaying: true, isPlaying: true, hasArtwork: true, wasOn: true))
+    }
 }

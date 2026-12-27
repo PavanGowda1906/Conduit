@@ -106,13 +106,11 @@ final class ShortcutRecorder: ObservableObject {
 /// Settings › Keyboard Shortcuts: every bindable action by scope, with search, in-place recording,
 /// clear and per-row reset, conflict warnings with one-click Reassign, and Reset to Defaults.
 struct KeyboardShortcutsSection: View {
-    static let scrollID = "settings.keyboardShortcuts"
 
     @EnvironmentObject private var env: AppEnvironment
 
     var body: some View {
         KeyboardShortcutsEditor(commands: env.commands)
-            .id(Self.scrollID)
     }
 }
 
@@ -185,18 +183,6 @@ private struct KeyboardShortcutsEditor: View {
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.onSurfaceVariant)
                 .padding(.horizontal, 4)
-        }
-        .onReceive(commands.requests) { request in
-            guard request == .focusSearch(.settings) else { return }
-            _ = commands.takePendingFocusSearch(in: .settings)
-            searchFocused = true
-        }
-        .onAppear {
-            // A ⌘F asked for before this view existed (A2). Taken on the next turn, after
-            // SettingsView's own onAppear has seen it and scrolled here.
-            DispatchQueue.main.async {
-                if commands.takePendingFocusSearch(in: .settings) { searchFocused = true }
-            }
         }
         .onDisappear { recorder.stop() }
         .alert("Reset all keyboard shortcuts?", isPresented: $confirmingResetAll) {

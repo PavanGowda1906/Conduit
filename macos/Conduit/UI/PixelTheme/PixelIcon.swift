@@ -54,6 +54,9 @@ public struct PixelIcon: View {
     // Verified Unicode scalars from MaterialSymbolsRounded.codepoints
     private static let codepoints: [String: UnicodeScalar] = [
         "hub": "\u{e9f4}",
+        "touch_app": "\u{e913}",
+        "router": "\u{e328}",
+        "hourglass_empty": "\u{e88b}",
         "home": "\u{e9b2}",
         "folder": "\u{e2c7}",
         "folder_open": "\u{e2c8}",

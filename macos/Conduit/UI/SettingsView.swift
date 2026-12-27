@@ -11,11 +11,17 @@ struct SettingsView: View {
     @State private var unpairingInUse: String?
     @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
     @State private var searchQuery = ""
+    @FocusState private var searchFocused: Bool
+    @State private var showsWhatsNew = false
+    /// Also the permissions the phone already gave.
+    @State private var showsAllGrants = false
     /// The row the search jumped to, marked for a moment.
     @State private var foundRow: String?
     /// The phone (not in use) the user is asked about.
     @State private var unpairing: PairedPhone?
     @StateObject private var phoneSetup = PhoneSetupController()
+
+    private static let topID = "settings.top"
 
     private static let localNetworkSettingsURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
@@ -29,7 +35,7 @@ struct SettingsView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    headerBar { jump(to: $0, proxy) }
+                    headerBar { jump(to: $0, proxy) }.id(Self.topID)
                     pairingSection.id(SettingsPart.phones)
                     phoneSetupSection.id(SettingsPart.phoneSetup)
                     remotePcSection.id(SettingsPart.controlPc)
@@ -47,12 +53,11 @@ struct SettingsView: View {
                 .padding(.top, 20)
                 .padding(.bottom, 28)
             }
-            // Focus Search (⌘F) jumps to the shortcut editor's search field.
+            // Focus Search (⌘F): the search at the top.
             .onReceive(env.commands.requests) { request in
-                guard request == .focusSearch(.settings) else { return }
-                withAnimation(PixelMotion.defaultSpatial) {
-                    proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
-                }
+                guard request == .focusSearch(.settings), env.commands.takePendingFocusSearch(in: .settings) else { return }
+                withAnimation(PixelMotion.defaultSpatial) { proxy.scrollTo(Self.topID, anchor: .bottom) }
+                searchFocused = true
             }
             // The command search (⌘K) jumps to a part.
             .onReceive(env.commands.settingsRequests) { _ in
@@ -63,10 +68,9 @@ struct SettingsView: View {
                 if let part = env.commands.takePendingSettingsPart() {
                     DispatchQueue.main.async { proxy.scrollTo(part, anchor: .top) }
                 }
-                // A ⌘F asked for before this view existed (A2); the shortcut search takes the focus itself.
-                guard env.commands.hasPendingFocusSearch(in: .settings) else { return }
-                DispatchQueue.main.async {
-                    proxy.scrollTo(KeyboardShortcutsSection.scrollID, anchor: .top)
+                // A ⌘F asked for before this view existed (A2).
+                if env.commands.takePendingFocusSearch(in: .settings) {
+                    DispatchQueue.main.async { searchFocused = true }
                 }
             }
         }
@@ -90,7 +94,7 @@ struct SettingsView: View {
                     .font(PixelTypography.headlineMedium)
                     .foregroundStyle(palette.onSurface)
                 Spacer()
-                SettingsSearchField(query: $searchQuery, pick: pick)
+                SettingsSearchField(query: $searchQuery, focused: $searchFocused, pick: pick)
             }
             Text("Pairing & wireless, wallpaper & style, phone permissions, continuity toggles, keyboard shortcuts & local tools")
                 .font(PixelTypography.bodyMedium)
@@ -325,8 +329,9 @@ struct SettingsView: View {
                                    positive: s.reachable && s.missing.isEmpty, isError: false)
                     }
                 }
+                // Only what is left to do: nine rows that say "fine" come and go with the connection.
                 ForEach(PhoneSetup.Grant.allCases) { grant in
-                    if let ok = s.granted[grant] {
+                    if let ok = s.granted[grant], showsAllGrants || !ok {
                         PixelGroupRow(position: .middle) {
                             HStack(spacing: 10) {
                                 Text(ok ? "✓" : "•")
@@ -357,6 +362,11 @@ struct SettingsView: View {
                         }
                         .disabled(s.busy)
                         Spacer()
+                        if !s.granted.isEmpty {
+                            PixelPillButton(showsAllGrants ? "Hide allowed" : "Show all", role: .tonal, height: 38) {
+                                withAnimation(PixelMotion.defaultSpatial) { showsAllGrants.toggle() }
+                            }
+                        }
                     }
                 }
             }
@@ -527,7 +537,7 @@ struct SettingsView: View {
                     .foregroundStyle(palette.onSurfaceVariant)
                     .padding(.horizontal, 4)
             }
-            Text("All scrcpy traffic stays inside the encrypted Conduit tunnel. Once armed, the phone's adb port 5555 (shared with Shizuku) stays open on every network it joins until it restarts; other devices can only ask the phone to approve them for USB debugging. After a phone restart, plug it into this Mac for a few seconds and it re-arms by itself.")
+            Text("All scrcpy traffic stays inside the encrypted Conduit tunnel. Once armed, the phone's adb port 5555 (shared with Shizuku) stays open on every network it joins until it restarts; other devices can only ask the phone to approve them for USB debugging. After a phone restart Conduit turns it on again by itself while Wireless debugging is on in the phone's Developer options; otherwise plug the phone in for a few seconds.")
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.onSurfaceVariant)
                 .padding(.horizontal, 4)
@@ -738,7 +748,8 @@ struct SettingsView: View {
                     } else if !call.enabled {
                         statusChip("Disabled on Phone", positive: false, isError: false)
                     } else {
-                        statusChip(call.canControl ? "Enabled (Full Control)" : "Enabled (Read Only)", positive: true, isError: false)
+                        // The phone offers answer and hang up only while there is a call.
+                        statusChip("Enabled", positive: true, isError: false)
                     }
                 } else {
                     statusChip(env.tunnel.state == .active ? "Waiting for telemetry…" : "Phone not connected", positive: false, isError: false)
@@ -980,6 +991,11 @@ struct SettingsView: View {
 
     // MARK: - About Conduit
 
+    private var connectionLine: String {
+        guard env.tunnel.state == .active else { return "Not connected" }
+        return env.tunnel.isWifiRoute ? "Encrypted \(env.tunnel.routeShortName)" : env.tunnel.routeShortName
+    }
+
     @ViewBuilder
     private var aboutCard: some View {
         PixelCard(radius: 28, padding: 22, surfaceColor: palette.surfaceContainerHigh) {
@@ -1019,8 +1035,16 @@ struct SettingsView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
                     aboutCell(label: "APPLICATION", value: "Conduit v2")
                     aboutCell(label: "VERSION", value: appVersion)
-                    aboutCell(label: "TRANSPORT", value: "USB loopback · encrypted LAN (v3 PFS)")
+                    aboutCell(label: "CONNECTION", value: connectionLine)
                     aboutCell(label: "CONNECTED PEER", value: env.tunnel.peerDescription ?? "Not connected")
+                }
+
+                if env.whatsNew.notes != nil {
+                    PixelPillButton("What's New", icon: "auto_awesome", role: .tonal, height: 38) { showsWhatsNew = true }
+                        .settingsRow("What's New")
+                        .sheet(isPresented: $showsWhatsNew) {
+                            WhatsNewSheet().environmentObject(env).modifier(SolidInGlass())
+                        }
                 }
             }
         }
@@ -1036,6 +1060,8 @@ struct SettingsView: View {
                 .font(PixelTypography.titleMedium)
                 .foregroundStyle(palette.onSurface)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .help(value)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

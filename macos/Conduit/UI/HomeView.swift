@@ -309,10 +309,10 @@ struct HomeView: View {
                     .font(PixelTypography.titleMedium)
                     .foregroundStyle(palette.onSurface)
                 Spacer()
-                Text(activeCount > 0 ? "\(activeCount) active" : "6 controls")
+                Text(activeCount > 0 ? "\(activeCount) active" : "\(showsMoreControls ? 9 : 6) controls")
                     .font(PixelTypography.numeric(12, weight: .medium))
                     .foregroundStyle(palette.onSurfaceVariant)
-                    .pixelNumericTransition(value: activeCount)
+                    .pixelNumericTransition(value: activeCount > 0 ? activeCount : showsMoreControls ? 9 : 6)
                 Text("·")
                     .foregroundStyle(palette.outline)
                 Button(showsMoreControls ? "Less" : "More") {
@@ -408,17 +408,20 @@ struct HomeView: View {
     private var clipboardCard: some View {
         HomeCard(icon: "content_paste", isHighlighted: false, title: "Clipboard",
                  subtitle: env.clipboard.statusLine.isEmpty ? "Copy across once" : env.clipboard.statusLine) {
-            HStack(spacing: 8) {
-                HomeIconButton(icon: "arrow_upward", label: "Push", help: "Push: send this Mac's clipboard to the phone") {
-                    env.clipboard.pushToPhone()
+            // One tight row: three buttons and the title share a narrow card.
+            HStack(spacing: 4) {
+                Group {
+                    HomeIconButton(icon: "arrow_upward", label: "Push", help: "Push: send this Mac's clipboard to the phone") {
+                        env.clipboard.pushToPhone()
+                    }
+                    HomeIconButton(icon: "arrow_downward", label: "Pull", help: "Pull: copy the phone's clipboard to this Mac") {
+                        env.clipboard.pullFromPhone()
+                    }
                 }
-                HomeIconButton(icon: "arrow_downward", label: "Pull", help: "Pull: copy the phone's clipboard to this Mac") {
-                    env.clipboard.pullFromPhone()
+                .disabled(env.tunnel.state != .active)
+                HomeIconButton(icon: "history", label: "Recent Clips", help: "Recent Clips: what went over the clipboard in the last hour") {
+                    env.commands.sheet = .recentClips
                 }
-            }
-            .disabled(env.tunnel.state != .active)
-            HomeIconButton(icon: "history", label: "Recent Clips", help: "Recent Clips: what went over the clipboard in the last hour") {
-                env.commands.sheet = .recentClips
             }
         }
     }
@@ -469,8 +472,8 @@ struct HomeView: View {
                 }
                 .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(4)))
                 .font(PixelTypography.labelSmall)
-                .foregroundStyle(env.notifications.active.isEmpty ? palette.outline : palette.onSurfaceVariant)
-                .disabled(env.notifications.active.isEmpty)
+                .foregroundStyle(env.notifications.hasClearable ? palette.onSurfaceVariant : palette.outline)
+                .disabled(!env.notifications.hasClearable)
             }
 
             if items.isEmpty {
@@ -488,9 +491,7 @@ struct HomeView: View {
                                 Text("No recent alerts")
                                     .font(PixelTypography.labelLarge)
                                     .foregroundStyle(palette.onSurface)
-                                Text(env.tunnel.state == .active
-                                     ? env.notifications.statusLine
-                                     : "Connect your phone to receive live alerts")
+                                Text(noAlertsLine)
                                     .font(PixelTypography.labelSmall)
                                     .foregroundStyle(palette.onSurfaceVariant)
                             }
@@ -703,30 +704,37 @@ struct HomeView: View {
         }
     }
 
+    private var noAlertsLine: String {
+        let store = env.notifications
+        guard env.tunnel.state == .active else { return "Connect your phone to receive live alerts" }
+        guard store.isLive, store.listenerBound == true else { return store.statusLine }
+        return store.quiet.isEmpty ? "New ones show up here" : "\(store.quiet.count) ongoing or silent"
+    }
+
     private var streamRouteUsable: Bool {
         if case .unavailable = env.streamRoute { return false }
         return true
     }
 
-    /// The active route (`USB scrcpy`, `Encrypted Wi-Fi scrcpy`, `Encrypted Wi-Fi H.264`), or
+    /// The active route (`USB scrcpy`, `Encrypted Ethernet scrcpy`, `Encrypted Wi-Fi H.264`), or
     /// what the live wireless stream is doing.
     private func streamSubtitle(running: Bool, wireless: Bool) -> String {
         if wireless {
             switch env.wireless.phase {
             case .awaitingConsent: return "Allow on phone…"
             case .starting: return "Starting…"
-            case .streaming: return "Encrypted Wi-Fi H.264 · live"
+            case .streaming: return PhoneStreamRoute.wirelessH264.subtitle(over: env.tunnel.routeShortName) + " · live"
             case .idle: break
             }
         }
-        if running { return "\(env.streamRoute.subtitle) · live" }
-        return env.streamRoute.subtitle
+        let route = env.streamRoute.subtitle(over: env.tunnel.routeShortName)
+        return running ? "\(route) · live" : route
     }
 
     private var pcModeSubtitle: String {
         switch env.streamRoute {
         case .usbScrcpy: return "USB · desktop window"
-        case .bridgeScrcpy: return "Encrypted Wi-Fi · desktop window"
+        case .bridgeScrcpy: return "Encrypted \(env.tunnel.routeShortName) · desktop window"
         case .wirelessH264:
             return env.wirelessScrcpy.needsRearm ? "Phone restarted · re-arm with the cable once" : "Arm Wireless scrcpy, or connect a cable"
         case .unavailable(let why): return why
@@ -830,7 +838,7 @@ private struct HomeCard<Control: View>: View {
                 }
                 if let progress { bar(progress) }
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
             control.fixedSize()
         }
         .padding(.horizontal, 14)

@@ -91,7 +91,6 @@ final class PhoneSwitchController: ObservableObject {
     /// Asks for a name; an empty one goes back to the phone's own. Only this Mac knows it.
     func askRename(_ peerId: String) {
         guard let phone = phones.first(where: { $0.peerId == peerId }) else { return }
-        if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         let alert = NSAlert()
         alert.messageText = "Rename Phone"
         alert.informativeText = "The name shows on this Mac only."
@@ -103,13 +102,14 @@ final class PhoneSwitchController: ObservableObject {
         input.setAccessibilityLabel("Name on this Mac")
         alert.accessoryView = input
         alert.window.initialFirstResponder = input
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        pairing.rename(peerId, to: input.stringValue)
+        Task {
+            guard await Dialogs.ask(alert) == .alertFirstButtonReturn else { return }
+            pairing.rename(peerId, to: input.stringValue)
+        }
     }
 
     func askUnpair(_ peerId: String) {
         guard let phone = phones.first(where: { $0.peerId == peerId }) else { return }
-        if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Unpair \(phone.name)?"
@@ -118,8 +118,10 @@ final class PhoneSwitchController: ObservableObject {
             : "Removes that phone's session key from Keychain. The phone in use stays connected."
         alert.addButton(withTitle: "Unpair")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        pairing.unpair(peerId)
+        Task {
+            guard await Dialogs.ask(alert) == .alertFirstButtonReturn else { return }
+            pairing.unpair(peerId)
+        }
     }
 
     // MARK: Offering another phone

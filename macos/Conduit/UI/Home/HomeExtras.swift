@@ -41,9 +41,12 @@ struct MoreQuickControls: View {
         reading?.cancel()
         reading = Task {
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let serial = AdbTarget.shared.streamingSerial else { return state = PhoneSystemState() }
+            // A newer reading took over: what is shown stays until that one is done.
+            guard !Task.isCancelled else { return }
+            guard let serial = AdbTarget.shared.streamingSerial else { return state = PhoneSystemState() }
             let now = try? await PhoneTaskClient().systemState(serial: serial)
-            if !Task.isCancelled { state = now ?? PhoneSystemState() }
+            // One question the phone did not answer in time says nothing about its settings.
+            if !Task.isCancelled, let now { state = now }
         }
     }
 }

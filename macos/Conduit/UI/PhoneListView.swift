@@ -4,6 +4,8 @@ import SwiftUI
 /// Every paired phone with what it is doing, one click to use it: behind the phone's name on Home, and as a
 /// sheet for the shortcut. The number keys pick a phone while it is open.
 struct PhoneListView: View {
+    /// A sheet does not close with a click beside it, as the popover does.
+    var isSheet = false
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
     let close: () -> Void
@@ -11,11 +13,26 @@ struct PhoneListView: View {
     var body: some View {
         let phones = env.phones.phones
         VStack(alignment: .leading, spacing: 4) {
-            Text("Phones")
-                .font(PixelTypography.labelMedium)
-                .foregroundStyle(palette.onSurfaceVariant)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
+            HStack {
+                Text("Phones")
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
+                Spacer()
+                if isSheet {
+                    Button(action: close) {
+                        PixelIcon("close", size: 16)
+                            .foregroundStyle(palette.onSurface)
+                            .frame(width: 28, height: 28)
+                            .background(palette.surfaceContainerLow, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
+                    .help("Close")
+                    .accessibilityLabel("Close")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
             ForEach(Array(phones.enumerated()), id: \.element.id) { index, phone in
                 PhoneListRow(phone: phone, line: env.phones.line(phone), close: close)
                     .background { numberKey(index + 1) }

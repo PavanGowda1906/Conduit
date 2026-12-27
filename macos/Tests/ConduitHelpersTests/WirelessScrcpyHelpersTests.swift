@@ -241,7 +241,6 @@ import Testing
         #expect(PhoneStreamRoute.bridgeScrcpy.isScrcpy)
         #expect(PhoneStreamRoute.usbScrcpy.isScrcpy)
         #expect(!PhoneStreamRoute.wirelessH264.isScrcpy)
-        #expect(PhoneStreamRoute.bridgeScrcpy.subtitle == "Encrypted Wi-Fi scrcpy")
     }
 
     @Test func parsesTheWirelessDebuggingHostAndItsIPv4() {

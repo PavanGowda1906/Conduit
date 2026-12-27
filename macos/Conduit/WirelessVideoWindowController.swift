@@ -539,7 +539,7 @@ private struct WirelessStatusPill: View {
     }
 
     private var streamingLine: String {
-        var parts = ["Encrypted Wi-Fi H.264"]
+        var parts = ["Encrypted H.264"]
         if let g = controller.videoGeometry { parts.append("\(Int(g.displayWidth))×\(Int(g.displayHeight))") }
         if controller.framesPerSecond > 0 { parts.append("\(controller.framesPerSecond) fps") }
         return parts.joined(separator: " · ")

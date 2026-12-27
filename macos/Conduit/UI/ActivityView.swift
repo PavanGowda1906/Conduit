@@ -236,6 +236,10 @@ private struct ActivityEntryView: View {
             return Description(icon: "screenshot", title: "Screenshot from phone",
                                detail: "\(s.width) × \(s.height) · \(FormatHelpers.formatBytes(s.sizeBytes))",
                                detailIsPrivate: false)
+        case .screenCopy(let width, let height, let bytes):
+            return Description(icon: "screenshot", title: "Phone screen copied",
+                               detail: "\(width) × \(height) · \(FormatHelpers.formatBytes(UInt64(bytes)))",
+                               detailIsPrivate: false)
         case .link(let url, let incoming):
             return Description(icon: "link", title: incoming ? "Link from phone" : "Link sent to phone",
                                detail: url.host ?? url.absoluteString)
@@ -258,6 +262,10 @@ private struct ActivityEntryView: View {
             transferPreview(t)
         case .screenshot(let s, let status):
             screenshotPreview(s, status: status)
+        case .screenCopy:
+            Text("The picture was put on the Mac clipboard. Paste it where you need it.")
+                .font(PixelTypography.labelMedium)
+                .foregroundStyle(palette.onSurfaceVariant)
         case .link(let url, _):
             VStack(alignment: .leading, spacing: 10) {
                 Text(url.absoluteString)

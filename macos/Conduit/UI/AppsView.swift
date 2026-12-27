@@ -406,8 +406,10 @@ struct AppsView: View {
         } else if filteredApps.isEmpty {
             PixelEmptyState(
                 icon: "apps",
-                title: searchText.isEmpty ? "No Apps Found" : "No Matching Apps",
-                message: searchText.isEmpty ? "Tap Refresh to load phone apps." : "Try a different search term."
+                title: !searchText.isEmpty ? "No Matching Apps" : filter == .running ? "No App Windows Open" : "No Apps Found",
+                message: !searchText.isEmpty ? "Try a different search term."
+                    : filter == .running ? "Open an app from the list in its own window, and it shows up here."
+                    : "Tap Refresh to load phone apps."
             )
             .padding(.bottom, PixelLayout.floatingNavClearance)
         } else {
@@ -673,15 +675,15 @@ struct AppsView: View {
         panel.allowsMultipleSelection = false
         if let apk = UTType(filenameExtension: "apk") { panel.allowedContentTypes = [apk] }
         let phone = env.pairing.pairedPeerId
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard phone == env.pairing.pairedPeerId else {
-            actionError = FileBrowserStore.otherPhone
-            return
-        }
-        let name = url.lastPathComponent
-        installingName = name
-        actionNotice = "Installing \(name) on the phone…"
         Task {
+            guard await Dialogs.choose(panel), let url = panel.url else { return }
+            guard phone == env.pairing.pairedPeerId else {
+                actionError = FileBrowserStore.otherPhone
+                return
+            }
+            let name = url.lastPathComponent
+            installingName = name
+            actionNotice = "Installing \(name) on the phone…"
             defer { installingName = nil }
             do {
                 try await PhoneAppActions.install(apkPath: url.path)

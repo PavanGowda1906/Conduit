@@ -36,7 +36,7 @@ struct MirrorCameraView: View {
                     warningBanner(ScrcpySessionManager.LaunchError.scrcpyNotFound.errorDescription ?? "scrcpy not found")
                 }
                 if env.streamRoute == .bridgeScrcpy {
-                    routeBanner("Connected over Wi-Fi: scrcpy runs through the encrypted bridge, with Mirror, PC Mode, App Windows, Camera, audio and a full keyboard.")
+                    routeBanner("No cable needed: Mirror, PC Mode, App Windows, Camera, sound and keyboard all run over the encrypted \(env.tunnel.routeShortName) connection.")
                 }
                 if env.tunnel.state == .active, env.tunnel.isWifiRoute, case .unavailable(let why) = env.streamRoute {
                     routeBanner(why)
@@ -99,7 +99,7 @@ struct MirrorCameraView: View {
                 Text("Mirror & Camera")
                     .font(PixelTypography.headlineMedium)
                     .foregroundStyle(palette.onSurface)
-                Text("scrcpy display streaming, PC Mode virtual desktop & upright phone webcam")
+                Text("The phone's screen in a window, a desktop of its own, and its camera")
                     .font(PixelTypography.bodyMedium)
                     .foregroundStyle(palette.onSurfaceVariant)
             }
@@ -143,8 +143,8 @@ struct MirrorCameraView: View {
                             .font(PixelTypography.titleLarge)
                             .foregroundStyle(palette.onSurface)
                         Text(wireless
-                             ? "Encrypted Wi-Fi H.264 · MediaProjection + VideoToolbox"
-                             : "\(env.streamRoute == .bridgeScrcpy ? "Encrypted Wi-Fi scrcpy" : "USB scrcpy") · pinned \(env.scrcpy.screenOptions.renderDriver.rawValue.capitalized) renderer")
+                             ? "\(PhoneStreamRoute.wirelessH264.subtitle(over: env.tunnel.routeShortName)) · without scrcpy"
+                             : "\(scrcpyRoute) · the phone's screen and sound in a window")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
                         if running, !wireless { StreamNumbersLine(meter: env.streamMeter, key: .screen) }
@@ -164,14 +164,19 @@ struct MirrorCameraView: View {
 
                 // Quality Preset Segmented Strip
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("STREAMING PRESET")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
+                    HStack {
+                        Text("STREAMING PRESET")
+                        Spacer()
+                        // None of the three is marked then.
+                        if presetBinding.wrappedValue == nil { Text("Your own values") }
+                    }
+                    .font(PixelTypography.labelSmall)
+                    .foregroundStyle(palette.outline)
 
                     segmentedStrip(items: [
-                        (.balanced, "Balanced"),
-                        (.sharp, "Sharp"),
-                        (.lowLatency, "Low Latency"),
+                        (ScrcpyQualityPreset?.some(.balanced), "Balanced"),
+                        (.some(.sharp), "Sharp"),
+                        (.some(.lowLatency), "Low Latency"),
                     ], selection: presetBinding)
                 }
 
@@ -189,12 +194,12 @@ struct MirrorCameraView: View {
                             .pixelNumericTransition(value: Int(mbps))
                     }
                     PixelSlider(value: bitRateMbpsBinding, in: 4...24, step: 4, stopCount: 6)
-                    HStack {
-                        Text("4 Mbps")
-                        Spacer()
-                        Text("16 Mbps")
-                        Spacer()
-                        Text("24 Mbps")
+                    // One number under each stop.
+                    HStack(spacing: 0) {
+                        ForEach([4, 8, 12, 16, 20, 24], id: \.self) { stop in
+                            if stop > 4 { Spacer(minLength: 0) }
+                            Text("\(stop)").frame(width: 20)
+                        }
                     }
                     .font(PixelTypography.numeric(11, weight: .regular))
                     .foregroundStyle(palette.onSurfaceVariant)
@@ -397,6 +402,11 @@ struct MirrorCameraView: View {
 
                 if pc.settings.resolution == .matchScreen {
                     VStack(alignment: .leading, spacing: 8) {
+                        if let match = env.pcMode.previewPlan(resolution: .matchScreen) {
+                            Text("\(String(match.width)) × \(String(match.height)) · \(match.dpi) dpi on the chosen screen")
+                                .font(PixelTypography.numeric(12, weight: .medium))
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
                         Text("DENSITY")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.outline)
@@ -499,11 +509,9 @@ struct MirrorCameraView: View {
         var id: Int { taskId }
     }
 
-    /// "Match Screen" (computed for the chosen screen) followed by the fixed presets.
+    /// "Match Screen" followed by the fixed presets.
     private var desktopChoices: [DesktopChoice] {
-        let match = env.pcMode.previewPlan(resolution: .matchScreen)
-        let matchLabel = match.map { "Match Screen · \($0.width) × \($0.height) · \($0.dpi) dpi" } ?? "Match Screen"
-        return [DesktopChoice(id: "match", label: matchLabel, resolution: .matchScreen)]
+        [DesktopChoice(id: "match", label: "Match Screen", resolution: .matchScreen)]
             + desktopPresets.map {
                 DesktopChoice(id: $0.id, label: $0.label, resolution: .fixed(width: $0.width, height: $0.height, dpi: $0.dpi))
             }
@@ -563,8 +571,8 @@ struct MirrorCameraView: View {
                             .font(PixelTypography.titleLarge)
                             .foregroundStyle(palette.onSurface)
                         Text(wireless
-                             ? "Encrypted Wi-Fi H.264 · Camera2 + VideoToolbox"
-                             : "\(env.streamRoute == .bridgeScrcpy ? "Encrypted Wi-Fi scrcpy" : "USB scrcpy") · upright preview with auto gravity tracking")
+                             ? "\(PhoneStreamRoute.wirelessH264.subtitle(over: env.tunnel.routeShortName)) · without scrcpy"
+                             : "\(scrcpyRoute) · the picture stays upright when the phone turns")
                             .font(PixelTypography.labelSmall)
                             .foregroundStyle(palette.onSurfaceVariant)
                     }
@@ -773,6 +781,10 @@ struct MirrorCameraView: View {
 
     // MARK: - Reusable Pieces
 
+    private var scrcpyRoute: String {
+        (env.streamRoute == .bridgeScrcpy ? PhoneStreamRoute.bridgeScrcpy : .usbScrcpy).subtitle(over: env.tunnel.routeShortName)
+    }
+
     private func segmentedStrip<T: Hashable>(items: [(T, String)], selection: Binding<T>) -> some View {
         PixelSegmentedButtons(
             items.map { PixelSegment($0.0, $0.1) },
@@ -792,6 +804,7 @@ struct MirrorCameraView: View {
                     Text(subtitle)
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 PixelSwitch(isOn: isOn)
@@ -816,10 +829,12 @@ struct MirrorCameraView: View {
 
     // MARK: - Bindings
 
-    private var presetBinding: Binding<ScrcpyQualityPreset> {
+    /// The preset whose values are in use; nil after one of them was changed by hand.
+    private var presetBinding: Binding<ScrcpyQualityPreset?> {
         Binding(
-            get: { env.scrcpy.selectedPreset ?? .balanced },
+            get: { env.scrcpy.screenOptions.matchingPreset },
             set: { preset in
+                guard let preset else { return }
                 env.scrcpy.selectedPreset = preset
                 env.scrcpy.screenOptions = env.scrcpy.screenOptions.applying(preset)
             }

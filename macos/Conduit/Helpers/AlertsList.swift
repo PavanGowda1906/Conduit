@@ -23,6 +23,21 @@ public struct AlertFields: Equatable, Sendable {
 }
 
 public enum AlertsList {
+    /// "3 alerts · 1 ongoing or silent": the same words on Home and on the Alerts page.
+    public static func count(alerts: Int, quiet: Int) -> String {
+        let first = alerts == 0 ? "No alerts" : alerts == 1 ? "1 alert" : "\(alerts) alerts"
+        return quiet == 0 ? first : "\(first) · \(quiet) ongoing or silent"
+    }
+
+    /// The phone's screenshot tools: their "Screenshot saved" says what Screenshot Handoff's preview shows,
+    /// and lies on top of it. Android's own comes from the system UI, which says many other things too.
+    private static let screenshotTools: Set<String> = [
+        "com.vivo.smartshot", "com.miui.screenshot", "com.samsung.android.app.smartcapture", "com.oplus.screenshot",
+        "com.coloros.screenshot", "com.oneplus.screenshot", "com.realme.screenshot", "com.huawei.screenrecorder",
+    ]
+
+    public static func repeatsScreenshot(package: String) -> Bool { screenshotTools.contains(package) }
+
     /// Every word of the search is in the app's name, its package, the title or the text, whatever
     /// the case or accents. A hidden alert is found by its app only.
     public static func matches(_ alert: AlertFields, query: String) -> Bool {

@@ -21,6 +21,8 @@ struct NowPlayingCard: View {
     /// What the card showed last. Playback that stops empties the model at once; the card keeps this
     /// while it fades out.
     @State private var last: (media: MediaInfo, picture: NowPlayingArtStore.Art?, state: PlayerState?)?
+    /// Every song change passes through a short pause; "Paused" is for one that lasts.
+    @State private var showsPaused = false
 
     var body: some View {
         let live = model.media.flatMap { $0.isPresent ? $0 : nil }
@@ -29,6 +31,11 @@ struct NowPlayingCard: View {
                 card(media, picture: live == nil ? last?.picture : art.art,
                      state: live == nil ? last?.state : state(for: media))
             }
+        }
+        .task(id: live?.isPlaying) {
+            guard live?.isPlaying == false else { return showsPaused = false }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled { showsPaused = true }
         }
         .onReceive(model.$media) { media in
             if let media, media.isPresent { last = (media, art.art, state(for: media)) }
@@ -118,7 +125,7 @@ struct NowPlayingCard: View {
             SoundOutputButton(sound: sound, phoneName: phoneName, ink: ink)
             Spacer()
             // The narrow card has no room for both; its play button says the same.
-            if !media.isPlaying, !isTall || volume == nil {
+            if showsPaused, !media.isPlaying, !isTall || volume == nil {
                 Text("Paused")
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -131,7 +138,7 @@ struct NowPlayingCard: View {
         }
         .font(PixelTypography.labelMedium)
         .foregroundStyle(ink.text)
-        .animation(PixelMotion.defaultEffects, value: media.isPlaying)
+        .animation(PixelMotion.defaultEffects, value: showsPaused)
     }
 
     private func titles(_ media: MediaInfo, _ ink: Ink) -> some View {

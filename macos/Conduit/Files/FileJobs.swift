@@ -356,39 +356,13 @@ final class FileJobs: ObservableObject {
         alert.addButton(withTitle: "Replace").hasDestructiveAction = true
         alert.addButton(withTitle: "Skip")
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        let answer: NSApplication.ModalResponse
-        // A drop from Finder leaves Finder in front, and Conduit without a main window.
-        let window = NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeMain && !$0.isSheet }
-        if let window {
-            if !NSApp.isActive {
-                if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
-                window.makeKeyAndOrderFront(nil)
-            }
-            answer = await withTaskCancellationHandler {
-                await alert.beginSheetModal(for: window)
-            } onCancel: {
-                // The phone went away: the question is over.
-                Task { @MainActor in window.endSheet(alert.window, returnCode: .cancel) }
-            }
-        } else {
-            answer = await alert.runBesideTheRest()
-        }
+        // Ends by itself when the phone went away: the question is over then.
+        let answer = await Dialogs.ask(alert)
         switch answer {
         case .alertFirstButtonReturn: return .keepBoth
         case .alertSecondButtonReturn: return .replace
         case .alertThirdButtonReturn: return .skip
         default: return nil
-        }
-    }
-}
-
-extension NSAlert {
-    /// `runModal` inside a Task or a main-queue block holds up everything else on the main actor until it is
-    /// answered. From the run loop it does not.
-    @MainActor
-    func runBesideTheRest() async -> NSApplication.ModalResponse {
-        await withCheckedContinuation { answered in
-            RunLoop.main.perform { MainActor.assumeIsolated { answered.resume(returning: self.runModal()) } }
         }
     }
 }
