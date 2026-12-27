@@ -271,9 +271,7 @@ private struct FilePicture: View {
             if let image {
                 Color.clear
                     .overlay {
-                        Image(decorative: image, scale: 1)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
+                        FillingPicture(image: image)
                     }
                     .clipped()
                     .transition(.opacity)

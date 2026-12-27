@@ -89,7 +89,7 @@ private struct ClipRow: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.surfaceContainerHigh)
                 if let picture {
-                    Image(decorative: picture, scale: 1).resizable().scaledToFill()
+                    FillingPicture(image: picture)
                 } else {
                     PixelIcon(icon, size: 19).foregroundStyle(palette.onSurfaceVariant)
                 }

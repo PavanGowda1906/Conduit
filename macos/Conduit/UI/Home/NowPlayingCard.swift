@@ -300,6 +300,7 @@ private struct ArtworkBackdrop: View {
             }
         }
         .animation(PixelMotion.slowEffects, value: picture?.id)
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
@@ -329,10 +330,7 @@ private struct ArtworkBackdrop: View {
     }
 
     private func cover(_ image: CGImage) -> some View {
-        Image(decorative: image, scale: 1)
-            .resizable()
-            .interpolation(.high)
-            .aspectRatio(contentMode: .fill)
+        FillingPicture(image: image, interpolation: .high)
     }
 
     @ViewBuilder
