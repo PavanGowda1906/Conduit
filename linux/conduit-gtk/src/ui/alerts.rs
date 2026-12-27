@@ -69,18 +69,8 @@ pub fn apps_of(items: &[NotificationItem]) -> Vec<(String, String)> {
 }
 
 /// The header's second line.
-pub fn summary_line(alerting: usize, quiet: usize, apps: usize, live: bool) -> String {
-    let mut s = match alerting {
-        0 => "Nothing new".to_owned(),
-        1 => "1 notification".to_owned(),
-        n => format!("{n} notifications"),
-    };
-    if alerting > 0 && apps > 1 {
-        s.push_str(&format!(" from {apps} apps"));
-    }
-    if quiet > 0 {
-        s.push_str(&format!(" · {quiet} silent"));
-    }
+pub fn summary_line(alerting: usize, quiet: usize, live: bool) -> String {
+    let mut s = notifications::count_text(alerting, quiet);
     if !live {
         s.push_str(" · not live");
     }
@@ -488,15 +478,6 @@ pub fn blocks(items: Vec<NotificationItem>, by_app: bool) -> Vec<(String, Vec<No
         (true, _) => Vec::new(),
         (_, true) => group_by_app(&items),
         (_, false) => vec![(String::new(), items)],
-    }
-}
-
-/// The pill under the list.
-pub fn count_line(n: usize, narrow: bool) -> String {
-    match (n, narrow) {
-        (n, true) => format!("{n} active"),
-        (1, _) => "1 active notification".to_owned(),
-        (n, _) => format!("{n} active notifications"),
     }
 }
 
@@ -1149,20 +1130,20 @@ impl Page {
         let access = self.render_notices(link);
 
         let n = alerting.len();
-        self.head.set_count(&format!("{n} Active"));
+        self.head.set_count(&n.to_string());
         self.head.subtitle.set_text(&match link {
             _ if self.demo => "Sample data, not real alerts.".to_owned(),
             Link::Starting => String::new(),
             _ if offline => "Connect your phone to receive live notifications.".to_owned(),
             // "Waiting for the phone", or why its listener is silent.
             Link::Live if self.store.listener_bound() != Some(true) => self.store.status_line(),
-            _ => summary_line(n, quiet.len(), apps_of(&alerting).len(), live),
+            _ => summary_line(n, quiet.len(), live),
         });
         pixel::toggle_class(&self.dot, "cg-route-usb", live);
         pixel::toggle_class(&self.dot, "cg-offline", !live);
-        self.count.set_text(&count_line(n, self.narrow.get()));
-        // Silent ones count too, as on the Mac.
-        let clearable = live && !(alerting.is_empty() && quiet.is_empty());
+        self.count.set_text(&notifications::count_text(n, 0));
+        // Silent ones count too, as on the Mac; ongoing ones stay.
+        let clearable = live && alerting.iter().chain(&quiet).any(|i| !i.is_ongoing);
         self.clear_all.set("clear_all", "Clear all", if clearable { Role::Primary } else { Role::Tonal });
         self.clear_all.button.set_sensitive(clearable);
 
@@ -2041,12 +2022,6 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_counts_plainly() {
-        assert_eq!((count_line(0, false), count_line(1, false)), ("0 active notifications".into(), "1 active notification".into()));
-        assert_eq!((count_line(5, false), count_line(5, true)), ("5 active notifications".into(), "5 active".into()));
-    }
-
-    #[test]
     fn a_hidden_alert_shows_a_lock_even_with_a_code() {
         assert_eq!([tile_symbol(true, true), tile_symbol(false, true), tile_symbol(false, false)], [sym::LOCK, "security", "notifications_active"]);
     }
@@ -2079,10 +2054,9 @@ mod tests {
 
     #[test]
     fn summary_wording() {
-        assert_eq!(summary_line(0, 0, 0, true), "Nothing new");
-        assert_eq!(summary_line(1, 0, 1, true), "1 notification");
-        assert_eq!(summary_line(5, 2, 3, true), "5 notifications from 3 apps · 2 silent");
-        assert_eq!(summary_line(2, 0, 1, false), "2 notifications · not live");
+        assert_eq!(summary_line(0, 0, true), "No alerts");
+        assert_eq!(summary_line(5, 2, true), "5 alerts · 2 ongoing or silent");
+        assert_eq!(summary_line(2, 0, false), "2 alerts · not live");
     }
 
     #[test]

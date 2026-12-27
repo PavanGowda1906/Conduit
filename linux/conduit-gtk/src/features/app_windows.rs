@@ -58,6 +58,15 @@ pub fn launch_args(package: &str) -> Option<Vec<String>> {
     )
 }
 
+/// Why an app did not open on the phone: how `adb shell monkey` ended.
+pub fn not_opened(status: i32) -> &'static str {
+    match status {
+        // "No activities found to run": nothing of the app is in the launcher.
+        252 => "This app has no screen to open on the phone",
+        _ => "The phone couldn't open the app",
+    }
+}
+
 /// The App Window configuration for `package` on a `display` (width, height) virtual display.
 pub fn window_config(package: &str, label: &str, display: (u32, u32)) -> ScrcpyConfig {
     let options = AppWindowOptions {
@@ -392,11 +401,11 @@ impl AppWindows {
         self.ctx.hub.spawn(
             async move {
                 let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-                adb.run(Some(&serial), &argv, LAUNCH_TIMEOUT).await.map(|o| o.success())
+                adb.run(Some(&serial), &argv, LAUNCH_TIMEOUT).await.map(|o| o.status)
             },
             move |r| match r {
-                Ok(true) => {}
-                Ok(false) => refused("The phone couldn't open the app".to_owned()),
+                Ok(0) => {}
+                Ok(status) => refused(not_opened(status).to_owned()),
                 Err(e) => refused(format!("Couldn't open the app on the phone: {e}")),
             },
         );
@@ -503,6 +512,12 @@ async fn settle(hypr: &Hyprland, pid: u32, title: &str, want: Option<Geometry>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_without_a_screen_is_not_called_a_failure() {
+        assert_eq!(not_opened(252), "This app has no screen to open on the phone");
+        assert_eq!(not_opened(1), "The phone couldn't open the app");
+    }
 
     #[test]
     fn launch_args_validate_the_package() {

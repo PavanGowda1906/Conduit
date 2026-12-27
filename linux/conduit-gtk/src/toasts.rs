@@ -396,6 +396,9 @@ impl Toasts {
             if !s.floating_alerts {
                 return;
             }
+            if s.screenshot_popups && crate::features::notifications::repeats_screenshot(&item.package) {
+                return;
+            }
             // Per-app mute from the Alerts page: the alert is still listed, just not floated.
             if crate::features::notifications::muted_apps(&s.extra).contains(&item.package) {
                 return;

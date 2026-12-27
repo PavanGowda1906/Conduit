@@ -126,12 +126,40 @@ pub fn stale_banner(stale: Option<(Staleness, i64)>, now_ms: i64, time: impl Fn(
     Some(format!("Not live: {why}. Showing notifications as of {}.", time(since)))
 }
 
-/// The summary line above the list (pure): why the list is not live, else what the listener says.
+/// "3 alerts · 1 ongoing or silent": the same words on Home and on the Alerts page.
+pub fn count_text(alerts: usize, quiet: usize) -> String {
+    let first = match alerts {
+        0 => "No alerts".to_owned(),
+        1 => "1 alert".to_owned(),
+        n => format!("{n} alerts"),
+    };
+    if quiet == 0 { first } else { format!("{first} · {quiet} ongoing or silent") }
+}
+
+/// The phone's screenshot tools: their "Screenshot saved" says what Screenshot Handoff's preview shows, and lies
+/// on top of it. Android's own comes from the system UI, which says many other things too.
+const SCREENSHOT_TOOLS: [&str; 8] = [
+    "com.vivo.smartshot",
+    "com.miui.screenshot",
+    "com.samsung.android.app.smartcapture",
+    "com.oplus.screenshot",
+    "com.coloros.screenshot",
+    "com.oneplus.screenshot",
+    "com.realme.screenshot",
+    "com.huawei.screenrecorder",
+];
+
+pub fn repeats_screenshot(package: &str) -> bool {
+    SCREENSHOT_TOOLS.contains(&package)
+}
+
+/// The summary line above the list (pure): why the list is not live, else what is there. `count`: alerts, and
+/// ongoing or silent ones.
 pub fn status_line(
     stale: Option<(Staleness, i64)>,
     now_ms: i64,
     listener_bound: Option<bool>,
-    count: usize,
+    count: (usize, usize),
     access_granted: Option<bool>,
 ) -> String {
     let words = match (stale.filter(|(_, since)| now_ms - since >= STALE_GRACE_MS), listener_bound) {
@@ -141,7 +169,7 @@ pub fn status_line(
         }
         (Some((Staleness::SyncFailed, _)), _) => "not live (retrying)".to_owned(),
         (_, None) => "waiting for phone".to_owned(),
-        (_, Some(true)) => format!("{count} active"),
+        (_, Some(true)) => return count_text(count.0, count.1),
         (_, Some(false)) if access_granted == Some(false) => "access not granted on phone".to_owned(),
         (_, Some(false)) => "listener not connected on phone".to_owned(),
     };
@@ -679,7 +707,22 @@ impl NotificationStore {
             .ctx
             .state
             .with(|d| d.permissions.map(|p| p.notification_listener_granted));
-        status_line(self.stale.get(), policy::now_ms(), self.listener_bound.get(), self.count(), granted)
+        let (alerting, quiet) = self.sections();
+        status_line(self.stale.get(), policy::now_ms(), self.listener_bound.get(), (alerting.len(), quiet.len()), granted)
+    }
+
+    /// Under "No recent alerts" while the phone is connected.
+    pub fn no_alerts_line(&self) -> String {
+        match (self.not_live(), self.sections().1.len()) {
+            (Some(why), _) => why,
+            (None, 0) => "New ones show up here".to_owned(),
+            (None, quiet) => format!("{quiet} ongoing or silent"),
+        }
+    }
+
+    /// "Clear all" has something to do; ongoing alerts stay.
+    pub fn has_clearable(&self) -> bool {
+        self.shelf.borrow().active().values().any(|i| !i.is_ongoing)
     }
 
     pub fn stale_banner(&self) -> Option<String> {
@@ -848,7 +891,7 @@ impl NotificationStore {
         let otp = conduit_ffi::extract_otp(title.clone(), text.clone());
         let item = NotificationItem {
             key: format!("{TEST_KEY_PREFIX}{}", policy::now_ms()),
-            package: "com.google.android.apps.messaging".into(),
+            package: crate::ui::settings::COMPANION.into(),
             app_label: "Conduit test".into(),
             post_time_ms: policy::now_ms(),
             is_ongoing: false,
@@ -908,13 +951,14 @@ mod tests {
     #[test]
     fn status_lines() {
         let live = |bound, count, granted| status_line(None, 0, bound, count, granted);
-        assert_eq!(live(None, 0, None), "Phone notifications: waiting for phone");
-        assert_eq!(live(Some(true), 0, None), "Phone notifications: 0 active");
-        assert_eq!(live(Some(true), 3, None), "Phone notifications: 3 active");
-        assert_eq!(live(Some(false), 0, Some(false)), "Phone notifications: access not granted on phone");
-        assert_eq!(live(Some(false), 0, Some(true)), "Phone notifications: listener not connected on phone");
-        let stale = |why, now| status_line(Some((why, 0)), now, Some(true), 2, Some(true));
-        assert_eq!(stale(Staleness::Disconnected, 4_900), "Phone notifications: 2 active", "a quick failover is never shown");
+        assert_eq!(live(None, (0, 0), None), "Phone notifications: waiting for phone");
+        assert_eq!(live(Some(true), (0, 0), None), "No alerts");
+        assert_eq!(live(Some(true), (1, 0), None), "1 alert");
+        assert_eq!(live(Some(true), (3, 1), None), "3 alerts · 1 ongoing or silent");
+        assert_eq!(live(Some(false), (0, 0), Some(false)), "Phone notifications: access not granted on phone");
+        assert_eq!(live(Some(false), (0, 0), Some(true)), "Phone notifications: listener not connected on phone");
+        let stale = |why, now| status_line(Some((why, 0)), now, Some(true), (2, 0), Some(true));
+        assert_eq!(stale(Staleness::Disconnected, 4_900), "2 alerts", "a quick failover is never shown");
         assert_eq!(stale(Staleness::Disconnected, 30_000), "Phone notifications: not live (phone disconnected)");
         assert_eq!(stale(Staleness::SyncFailed, 21_000), "Phone notifications: not live (retrying)");
         assert_eq!(stale(Staleness::ListenerOff, 21_000), "Phone notifications: not live (listener not connected on phone)");
@@ -928,6 +972,12 @@ mod tests {
         assert_eq!(drawn_code(code, true), "48••••");
         assert_eq!(drawn_text(text, Some(code), true), "Your code is 48••••.");
         assert_eq!(drawn_text("Lunch at 1?", None, true), "Lunch at 1?");
+    }
+
+    #[test]
+    fn only_screenshot_tools_repeat_the_preview() {
+        assert!(repeats_screenshot("com.vivo.smartshot"));
+        assert!(!repeats_screenshot("com.android.systemui") && !repeats_screenshot(""));
     }
 
     #[test]

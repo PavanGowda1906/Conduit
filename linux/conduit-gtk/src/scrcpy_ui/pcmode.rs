@@ -274,6 +274,8 @@ pub struct PcMode {
     recovering: Cell<bool>,
     /// The phone (by its route) and time of the last one.
     last_recovery: RefCell<Option<(Serial, Instant)>>,
+    /// A phone that has nothing to put back: the journal is another one's, so it is not asked again.
+    owes_nothing: RefCell<Option<Serial>>,
     restore_retry: RefCell<Option<glib::SourceId>>,
     /// The journal file holds something (read off the main thread).
     has_pending: Cell<bool>,
@@ -374,6 +376,7 @@ impl PcMode {
             held: Cell::new(false),
             recovering: Cell::new(false),
             last_recovery: RefCell::new(None),
+            owes_nothing: RefCell::new(None),
             restore_retry: RefCell::new(None),
             has_pending: Cell::new(false),
             settings: RefCell::new(settings),
@@ -978,7 +981,8 @@ impl PcMode {
             let host = Host { p: Rc::clone(&me), serial: serial.clone(), guard };
             let start = DisplayStart { serial, plan, options };
             let outcome = pcmode_session::run(&host, &*engine, start, inbox).await;
-            me.publish_restore(outcome);
+            me.owes_nothing.replace(None);
+            me.publish_restore(outcome, after_restore(outcome, me.has_pending.get()));
             me.finished(outcome);
         });
     }
@@ -1262,7 +1266,9 @@ impl PcMode {
             return;
         }
         let Some(serial) = self.owner().and_then(|o| o.stream_target()) else { return };
-        if recovery_too_soon(self.last_recovery.borrow().as_ref(), &serial, Instant::now()) {
+        if self.owes_nothing.borrow().as_ref() == Some(&serial)
+            || recovery_too_soon(self.last_recovery.borrow().as_ref(), &serial, Instant::now())
+        {
             return;
         }
         self.run_restore(serial);
@@ -1292,35 +1298,45 @@ impl PcMode {
                 me.recovering.set(false);
                 return me.emit();
             };
+            let asked = serial.clone();
             let r = me
                 .ctx
                 .hub
                 .run(async move { (guard.recover(&serial).await, guard.has_pending_restore()) })
                 .await;
             me.recovering.set(false);
+            let shown = me.pending_restore.get().is_some();
             match r {
                 Some((Some(outcome), pending)) => {
                     me.has_pending.set(pending);
-                    me.publish_restore(outcome);
+                    if outcome.is_clean() {
+                        me.owes_nothing.replace(Some(asked));
+                    }
+                    me.publish_restore(outcome, after_check(outcome, pending, shown));
                 }
                 // A session runs on that phone by now; its end puts the settings back.
                 Some((None, _)) => me.emit(),
-                None => me.publish_restore(SettingsRestoreOutcome::Unreachable),
+                None => {
+                    let outcome = SettingsRestoreOutcome::Unreachable;
+                    me.publish_restore(outcome, after_check(outcome, me.has_pending.get(), shown));
+                }
             }
         });
     }
 
     /// R-31: an outcome is shown, never discarded; while a journal is left it is retried every 31 s.
-    fn publish_restore(&self, outcome: SettingsRestoreOutcome) {
-        match after_restore(outcome, self.has_pending.get()) {
+    fn publish_restore(&self, outcome: SettingsRestoreOutcome, after: AfterRestore) {
+        if after != AfterRestore::Left {
+            if let Some(prev) = self.pending_restore.take() {
+                if *self.last_error.borrow() == prev.message() {
+                    *self.last_error.borrow_mut() = None;
+                }
+            }
+        }
+        match after {
             AfterRestore::Done => {
                 if let Some(id) = self.restore_retry.borrow_mut().take() {
                     id.remove();
-                }
-                if let Some(prev) = self.pending_restore.take() {
-                    if *self.last_error.borrow() == prev.message() {
-                        *self.last_error.borrow_mut() = None;
-                    }
                 }
             }
             // The phone that answered is fine; another one still has a journal.
@@ -2348,6 +2364,16 @@ fn after_restore(outcome: SettingsRestoreOutcome, pending: bool) -> AfterRestore
     }
 }
 
+/// The same for a phone that was only asked what an earlier session left. `shown`: the page already says that
+/// something is not put back.
+fn after_check(outcome: SettingsRestoreOutcome, pending: bool, shown: bool) -> AfterRestore {
+    match outcome {
+        // It did not say which phone it is, so it may owe nothing.
+        SettingsRestoreOutcome::Unreachable if pending && !shown => AfterRestore::OtherPhone,
+        _ => after_restore(outcome, pending),
+    }
+}
+
 /// A phone is asked at most every [`RECOVERY_INTERVAL`]; another phone may be asked at once.
 fn recovery_too_soon(last: Option<&(Serial, Instant)>, serial: &Serial, now: Instant) -> bool {
     last.is_some_and(|(s, at)| s == serial && now.saturating_duration_since(*at) < RECOVERY_INTERVAL)
@@ -2588,6 +2614,10 @@ mod tests {
         assert_eq!(after_restore(Unreachable, true), AfterRestore::Left);
         // Nothing was changed, so nothing is left: the real reason stays on the page.
         assert_eq!(after_restore(Unreachable, false), AfterRestore::Done);
+        // Only asked: a phone that does not answer may owe nothing, but what is shown already stays.
+        assert_eq!(after_check(Unreachable, true, false), AfterRestore::OtherPhone);
+        assert_eq!(after_check(Unreachable, true, true), AfterRestore::Left);
+        assert_eq!(after_check(Clean, true, true), AfterRestore::OtherPhone);
         // Asking one phone does not make the other one wait.
         let now = Instant::now();
         let (a, b) = (Serial::parse("PHONE1").expect("a"), Serial::parse("PHONE2").expect("b"));

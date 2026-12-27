@@ -41,7 +41,7 @@ pub(crate) async fn display_off(adb: &Adb, serial: &Serial) -> Result<(), PhoneE
 /// says so gets the older one: any other refusal (the screen is still changing) stands.
 pub(crate) async fn display_on(adb: &Adb, serial: &Serial) -> Result<(), PhoneError> {
     match send(adb, serial, shell::display_power_reset(), shell::DISPLAY_POWER_TIMEOUT).await {
-        Err(PhoneError::Refused(why)) if why.starts_with("Unknown command") => {
+        Err(e) if e.is_unknown_command() => {
             send(adb, serial, shell::display_power_on_legacy(), shell::DISPLAY_POWER_TIMEOUT).await
         }
         r => r,

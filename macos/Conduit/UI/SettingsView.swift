@@ -296,7 +296,7 @@ struct SettingsView: View {
         if SessionSecretStore.roster.owner(of: env.tunnel.cable) == .stored(phone.peerId) { return "Paired · on the USB cable" }
         if env.lanDiscovery.nearbyPhones.contains(phone.peerId) { return "Paired · nearby" }
         guard let seen = phone.lastSeen else { return "Paired" }
-        return "Paired · last used \(seen.formatted(.relative(presentation: .named)))"
+        return "Paired · last seen \(PhoneSwitching.ago(-seen.timeIntervalSinceNow))"
     }
 
     // MARK: - Phone setup

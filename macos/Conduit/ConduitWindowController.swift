@@ -59,25 +59,32 @@ class ConduitWindowController: NSWindowController, NSWindowDelegate {
         return window
     }
 
-    /// Opens at `frame`. A window that is open somewhere else is replaced by a new one: a tiling window
-    /// manager ties a window to a screen and a desktop and would put it straight back.
+    /// Opens at `frame`, as a new window once it was shown before: a tiling window manager ties a window to a
+    /// desktop, also a closed one, and would put it straight back.
     func show(at frame: NSRect) {
-        if let old = window, old.isVisible, !old.styleMask.contains(.fullScreen) {
+        if wasShown, let old = window, !old.styleMask.contains(.fullScreen) {
             willClose()
             old.delegate = nil
             old.setFrameAutosaveName("")
             old.contentViewController = nil
-            old.close()
-            let new = Self.makeWindow(title: old.title, size: old.contentLayoutRect.size)
+            let new = Self.makeWindow(title: old.title, size: frame.size)
             window = new
             setContent(in: new)
             new.setFrameAutosaveName(autosaveName)
             new.delegate = self
             display.attach(to: new)
+            if old.isVisible || old.isMiniaturized {
+                // Both have to be there for a moment, or the manager takes the new one for the old.
+                old.alphaValue = 0
+                old.ignoresMouseEvents = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { old.close() }
+            }
         }
         window?.setFrame(frame, display: false)
         show()
     }
+
+    private var wasShown = false
 
     /// A fresh SwiftUI tree, never smaller than `minimum`.
     func makeContent(minimum: NSSize) -> NSViewController {
@@ -108,6 +115,7 @@ class ConduitWindowController: NSWindowController, NSWindowDelegate {
 
     func show() {
         guard let window else { return }
+        wasShown = true
         if window.contentViewController == nil {
             // Rebuilt after a close released it; keep the frame the user left.
             let frame = window.frame

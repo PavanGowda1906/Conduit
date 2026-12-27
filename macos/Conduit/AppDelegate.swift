@@ -177,6 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         environment.whatsNew.launched()
+        Dialogs.workspace = { [weak self] in self?.workspaceController.window }
         PixelFonts.registerIfNeeded()
         setupMainMenu()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

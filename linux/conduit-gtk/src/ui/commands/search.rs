@@ -160,6 +160,7 @@ pub enum Act {
     Ring,
     SendToPhone,
     RecentClips,
+    WhatsNew,
     Quit,
 }
 
@@ -355,6 +356,14 @@ pub fn commands(
         let (sub, words) = (format!("Settings · {}", p.subtitle()), format!("settings preferences {}", p.keywords()));
         SearchCommand::new(Act::Settings(*p), p.title(), &sub, p.icon(), &words).quiet()
     }));
+    let news = SearchCommand::new(
+        Act::WhatsNew,
+        "What's New",
+        "What the last update brought",
+        "auto_awesome",
+        "changelog changes release notes version",
+    );
+    list.push(news.quiet());
     list.push(SearchCommand::new(Act::Quit, "Quit Conduit", "Disconnect and close the app", "close", "exit").quiet());
     list
 }
@@ -510,6 +519,7 @@ mod tests {
             ("history", Act::RecentClips),
             ("connection", Act::Settings(SettingsPart::Connection)),
             ("firewall", Act::Settings(SettingsPart::Firewall)),
+            ("changelog", Act::WhatsNew),
             ("exit", Act::Quit),
         ] {
             assert!(results(query, &list).iter().any(|c| c.act == act), "{query}");

@@ -182,6 +182,10 @@ pub fn fallback_name(symbol: &str) -> &'static str {
         "volume_off" => "audio-volume-muted-symbolic",
         "airplay" => "audio-speakers-symbolic",
         "laptop_mac" => "computer-symbolic",
+        "tune" => "preferences-other-symbolic",
+        "sports_esports" => "input-gaming-symbolic",
+        "mouse" | "touch_app" => "input-mouse-symbolic",
+        "auto_awesome" => "starred-symbolic",
         _ => "image-missing-symbolic",
     }
 }

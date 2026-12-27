@@ -469,7 +469,7 @@ final class FileBrowserStore: ObservableObject {
         panel.canCreateDirectories = true
         let phone = phoneGeneration
         Task {
-            guard await Dialogs.choose(panel), let url = panel.url else { return }
+            guard await Dialogs.choose(panel, on: .workspace), let url = panel.url else { return }
             guard phone == phoneGeneration else { return fail(Self.otherPhone) }
             jobs.save(item, to: url)
         }
@@ -497,7 +497,7 @@ final class FileBrowserStore: ObservableObject {
         panel.prompt = "Upload"
         let phone = phoneGeneration
         Task {
-            guard await Dialogs.choose(panel) else { return }
+            guard await Dialogs.choose(panel, on: .workspace) else { return }
             guard phone == phoneGeneration else { return fail(Self.otherPhone) }
             upload(panel.urls, to: directory)
         }

@@ -188,7 +188,7 @@ final class CameraRecordingController: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.directoryURL = directoryURL
         Task {
-            guard await Dialogs.choose(panel), let url = panel.url else { return }
+            guard await Dialogs.choose(panel, on: .workspace), let url = panel.url else { return }
             if CameraRecordingPlanner.isUsableDirectoryPath(url.path) {
                 settings.directoryPath = url.path
                 lastError = nil

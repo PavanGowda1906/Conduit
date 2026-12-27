@@ -194,6 +194,14 @@ impl StateData {
         route_label(&self.session.route, self.medium)
     }
 
+    /// What carries the encrypted link, for "Encrypted … scrcpy". Without one, what it mostly is.
+    pub fn link_name(&self) -> &'static str {
+        match self.session.route {
+            ActiveRoute::Disconnected => InterfaceKind::Wifi.label(),
+            _ => self.route_label(),
+        }
+    }
+
     /// `USB · 3 ms` while active, else `None`.
     pub fn route_badge(&self) -> Option<String> {
         if !self.is_active() || self.session.route == ActiveRoute::Disconnected {
@@ -582,14 +590,14 @@ pub fn phone_line(d: &StateData, p: &PhoneInfo, now_ms: i64) -> String {
     }
 }
 
-/// `just now`, `5 min ago`, `3 h ago`, `yesterday`, `12 days ago`.
+/// `just now`, `5 min ago`, `3 h ago`, `1 day ago`, `12 days ago`.
 pub fn ago(ms: i64) -> String {
     let min = ms.max(0) / 60_000;
     match min {
         0 => "just now".to_owned(),
         1..60 => format!("{min} min ago"),
         60..1440 => format!("{} h ago", min / 60),
-        1440..2880 => "yesterday".to_owned(),
+        1440..2880 => "1 day ago".to_owned(),
         _ => format!("{} days ago", min / 1440),
     }
 }
@@ -913,7 +921,7 @@ pub(crate) mod tests {
         d.session.state = ConnState::Active;
         d.phones[1].last_seen_ms = Some(HOUR);
         assert_eq!(phone_line(&d, &d.phones[1], 3 * HOUR), "Last seen 2 h ago");
-        assert_eq!(phone_line(&d, &d.phones[1], 30 * HOUR), "Last seen yesterday");
+        assert_eq!(phone_line(&d, &d.phones[1], 30 * HOUR), "Last seen 1 day ago");
         d.phones[1].nearby = true;
         assert_eq!(phone_line(&d, &d.phones[1], 3 * HOUR), "Nearby");
         assert_eq!(d.other_phones().count(), 1);

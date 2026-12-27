@@ -416,41 +416,42 @@ pub fn head_view(d: &StateData, now_ms: i64) -> HeadView {
 }
 
 /// The line under Mirror Screen and Phone Camera: what would carry the picture, or does. `wireless` is what the
-/// stream over the encrypted link does, while there is one.
-pub fn stream_line(wireless: Option<Stream>, running: bool, live: bool, usb: bool, adb: bool) -> String {
+/// stream over the encrypted link does, while there is one. `air`: what carries that link ("Wi-Fi", "Ethernet").
+pub fn stream_line(wireless: Option<Stream>, running: bool, live: bool, usb: bool, adb: bool, air: &str) -> String {
     match wireless {
         Some(Stream::AwaitingConsent) => return "Allow on phone…".to_owned(),
         Some(Stream::Starting) => return "Starting…".to_owned(),
         Some(Stream::Reconnecting) => return "Reconnecting…".to_owned(),
-        Some(Stream::Streaming) => return "Encrypted Wi-Fi H.264 · live".to_owned(),
+        Some(Stream::Streaming) => return format!("Encrypted {air} H.264 · live"),
         Some(Stream::Idle) | None => {}
     }
     let route = match (usb, adb, live) {
-        (true, ..) => "USB scrcpy",
-        (_, true, _) => "Encrypted Wi-Fi scrcpy",
-        (_, _, true) => "Encrypted Wi-Fi H.264",
+        (true, ..) => "USB scrcpy".to_owned(),
+        (_, true, _) => format!("Encrypted {air} scrcpy"),
+        (_, _, true) => format!("Encrypted {air} H.264"),
         _ if running => return "Starting…".to_owned(),
         _ => return "Connect your phone".to_owned(),
     };
-    if running { format!("{route} · live") } else { route.to_owned() }
+    if running { format!("{route} · live") } else { route }
 }
 
 /// The line under PC Mode: its state, or the route it would take, or what a start still needs.
-pub fn pc_line(on: bool, starting: bool, live: bool, route: Option<StreamRoute>, needs_rearm: bool) -> &'static str {
+pub fn pc_line(on: bool, starting: bool, live: bool, route: Option<StreamRoute>, needs_rearm: bool, air: &str) -> String {
     match route {
+        Some(StreamRoute::Bridge) if !starting && !on => return format!("Encrypted {air} · desktop window"),
         _ if starting => "Starting…",
         _ if on => "Virtual display active",
-        Some(StreamRoute::Bridge) => "Encrypted Wi-Fi · desktop window",
         Some(_) => "USB · desktop window",
         None if needs_rearm => "Phone restarted · re-arm with the cable once",
         None if live => "Arm Wireless scrcpy, or connect a cable",
         None => "Connect your phone",
     }
+    .to_owned()
 }
 
-/// "2 active", or how many there are.
-pub fn controls_text(active: usize) -> String {
-    if active > 0 { format!("{active} active") } else { "6 controls".to_owned() }
+/// "2 active", or how many there are; `more`: with those behind "More".
+pub fn controls_text(active: usize, more: bool) -> String {
+    if active > 0 { format!("{active} active") } else { format!("{} controls", if more { 9 } else { 6 }) }
 }
 
 // MARK: The page
@@ -869,6 +870,7 @@ impl Home {
             h.more_tiles.set_visible(on);
             h.more.set_label(if on { "Less" } else { "More" });
             h.place.arrange();
+            h.render_controls();
             if on {
                 h.read_dnd();
             }
@@ -1312,14 +1314,15 @@ impl Home {
         self.t_mount.set(mounted, mounted || (live && !busy && !no_fuse), &line, no_fuse.then_some("FUSE is missing on this computer"));
         let wireless =
             |kind| crate::wireless_video::existing().filter(|v| v.is_active(kind)).map(|v| v.phase());
-        let line = stream_line(wireless(WirelessStreamKind::Mirror), mirror_on, live, usb, adb);
+        let air = self.ctx.state.with(|d| d.link_name());
+        let line = stream_line(wireless(WirelessStreamKind::Mirror), mirror_on, live, usb, adb, air);
         self.t_mirror.set(mirror_on, video || mirror_on, &line, need_link.filter(|_| !mirror_on));
-        let line = stream_line(wireless(WirelessStreamKind::Camera), camera_on, live, usb, adb);
+        let line = stream_line(wireless(WirelessStreamKind::Camera), camera_on, live, usb, adb, air);
         self.t_camera.set(camera_on, video || camera_on, &line, need_link.filter(|_| !camera_on));
         self.t_pc.set(
             pc_on || pc_starting,
             pc_on || pc_starting || (paired && pc_blocker.is_none() && pc_route.is_some()),
-            pc_line(pc_on, pc_starting, live, pc_route, needs_rearm),
+            &pc_line(pc_on, pc_starting, live, pc_route, needs_rearm, air),
             if paired { pc_blocker.as_deref() } else { need_link },
         );
         self.t_ring.set_title(if ringing { "Ringing Phone" } else { "Ring Phone" });
@@ -1330,7 +1333,8 @@ impl Home {
             if can_send { "Link or file, or drop one here" } else { "Connect to send" }.to_owned()
         });
         self.t_send.set(sending, can_send, &send, None);
-        self.count.set_text(&controls_text([mounted, mirror_on, pc_on, camera_on, ringing].into_iter().filter(|on| *on).count()));
+        let active = [mounted, mirror_on, pc_on, camera_on, ringing].into_iter().filter(|on| *on).count();
+        self.count.set_text(&controls_text(active, self.more_tiles.is_visible()));
 
         // A cable or bridge that just came: read what the tiles show. Without one nothing is known.
         if self.had_adb.replace(adb) != adb && !self.demo {
@@ -1443,7 +1447,8 @@ impl Home {
         for w in [self.see_all.upcast_ref::<gtk::Widget>(), self.see_dot.upcast_ref()] {
             w.set_visible(any);
         }
-        self.clear_all.set_sensitive(live && any);
+        let clearable = if self.demo { any } else { self.f.notifications.has_clearable() };
+        self.clear_all.set_sensitive(live && clearable);
         let blocked = !self.demo && self.f.notifications.needs_access();
         let fresh = live && !blocked && self.f.notifications.stale_banner().is_none();
         let note = if fresh { String::new() } else { self.f.notifications.status_line() };
@@ -1463,7 +1468,7 @@ impl Home {
         self.alerts_note.set_visible(!note.is_empty() && !lines.is_empty());
         if lines.is_empty() {
             let why = if live {
-                self.f.notifications.status_line()
+                self.f.notifications.no_alerts_line()
             } else {
                 "Connect your phone to receive live alerts".to_owned()
             };
@@ -2065,25 +2070,29 @@ mod tests {
 
     #[test]
     fn the_tiles_name_what_carries_the_picture() {
-        assert_eq!(stream_line(None, false, true, true, true), "USB scrcpy");
-        assert_eq!(stream_line(None, true, true, true, true), "USB scrcpy · live");
-        assert_eq!(stream_line(None, false, true, false, true), "Encrypted Wi-Fi scrcpy");
-        assert_eq!(stream_line(None, true, true, false, false), "Encrypted Wi-Fi H.264 · live");
-        assert_eq!(stream_line(None, false, false, false, false), "Connect your phone");
+        let line = |w, running, live, usb, adb| stream_line(w, running, live, usb, adb, "Wi-Fi");
+        assert_eq!(line(None, false, true, true, true), "USB scrcpy");
+        assert_eq!(line(None, true, true, true, true), "USB scrcpy · live");
+        assert_eq!(line(None, false, true, false, true), "Encrypted Wi-Fi scrcpy");
+        assert_eq!(line(None, true, true, false, false), "Encrypted Wi-Fi H.264 · live");
+        assert_eq!(line(None, false, false, false, false), "Connect your phone");
         // The stream over the encrypted link says what it waits for.
-        assert_eq!(stream_line(Some(Stream::AwaitingConsent), true, true, false, false), "Allow on phone…");
-        assert_eq!(stream_line(Some(Stream::Streaming), true, true, true, true), "Encrypted Wi-Fi H.264 · live");
+        assert_eq!(line(Some(Stream::AwaitingConsent), true, true, false, false), "Allow on phone…");
+        assert_eq!(line(Some(Stream::Streaming), true, true, true, true), "Encrypted Wi-Fi H.264 · live");
+
+        assert_eq!(stream_line(None, false, true, false, true, "Ethernet"), "Encrypted Ethernet scrcpy");
 
         // PC Mode needs an adb route, so the in-app video link alone is not one.
-        let idle = |live, route, rearm| pc_line(false, false, live, route, rearm);
+        let idle = |live, route, rearm| pc_line(false, false, live, route, rearm, "Wi-Fi");
         assert_eq!(idle(true, Some(StreamRoute::Usb), false), "USB · desktop window");
         assert_eq!(idle(true, Some(StreamRoute::Bridge), false), "Encrypted Wi-Fi · desktop window");
         assert_eq!(idle(true, None, false), "Arm Wireless scrcpy, or connect a cable");
         assert_eq!(idle(true, None, true), "Phone restarted · re-arm with the cable once");
         assert_eq!(idle(false, None, false), "Connect your phone");
-        assert_eq!(pc_line(true, false, true, None, false), "Virtual display active");
-        assert_eq!(pc_line(false, true, true, Some(StreamRoute::Usb), false), "Starting…");
-        assert_eq!((controls_text(0), controls_text(2)), ("6 controls".into(), "2 active".into()));
+        assert_eq!(pc_line(true, false, true, Some(StreamRoute::Bridge), false, "Wi-Fi"), "Virtual display active");
+        assert_eq!(pc_line(false, true, true, Some(StreamRoute::Bridge), false, "Wi-Fi"), "Starting…");
+        let counts = [controls_text(0, false), controls_text(0, true), controls_text(2, true)];
+        assert_eq!(counts, ["6 controls", "9 controls", "2 active"]);
     }
 
     #[test]

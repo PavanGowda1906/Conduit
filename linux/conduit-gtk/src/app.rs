@@ -286,6 +286,7 @@ impl Controller {
         }
         let w = ui::window::build(&self.ctx);
         w.set_application(Some(app));
+        ui::whats_new::offer(&self.ctx, &w);
         if std::env::var_os(TRACE_STARTUP_ENV).is_some() {
             w.connect_map(|_| trace_first_window());
         }

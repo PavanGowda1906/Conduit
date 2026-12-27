@@ -77,14 +77,14 @@ public enum PhoneSwitching {
         }
     }
 
-    /// `just now`, `5 min ago`, `3 h ago`, `yesterday`, `12 days ago`.
-    static func ago(_ seconds: TimeInterval) -> String {
+    /// `just now`, `5 min ago`, `3 h ago`, `1 day ago`, `12 days ago`.
+    public static func ago(_ seconds: TimeInterval) -> String {
         let min = Int(max(seconds, 0) / 60)
         switch min {
         case 0: return "just now"
         case 1..<60: return "\(min) min ago"
         case 60..<1440: return "\(min / 60) h ago"
-        case 1440..<2880: return "yesterday"
+        case 1440..<2880: return "1 day ago"
         default: return "\(min / 1440) days ago"
         }
     }

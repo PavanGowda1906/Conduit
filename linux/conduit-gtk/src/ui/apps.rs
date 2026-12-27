@@ -462,7 +462,7 @@ impl Page {
         if query.is_empty() {
             let running = self.cat.filter.get() == FILTER_RUNNING;
             let (title, body) = if running {
-                ("No Apps Running", "Open an app in a window and it shows up here.")
+                ("No App Windows Open", "Open an app from the list in its own window, and it shows up here.")
             } else {
                 ("No Apps Found", "Choose All to see every app.")
             };

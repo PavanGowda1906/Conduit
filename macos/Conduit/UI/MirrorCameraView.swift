@@ -305,7 +305,7 @@ struct MirrorCameraView: View {
                     switchRow("Stay Awake", subtitle: "Keep device awake while plugged in", position: .middle, isOn: screenToggle(\.stayAwake))
                     switchRow("Turn Screen Off", subtitle: "Phone screen dark while mirroring; it stays unlocked. Applies now if a mirror runs", position: .middle, isOn: screenOffBinding)
                     switchRow("Always on Top", subtitle: "Float mirror window above other apps", position: .middle, isOn: screenToggle(\.alwaysOnTop))
-                    switchRow("Borderless Window", subtitle: "Hide window title bar chrome", position: .middle, isOn: screenToggle(\.borderless))
+                    switchRow("Borderless Window", subtitle: "Hide the window's title bar", position: .middle, isOn: screenToggle(\.borderless))
                     GameModeRow(gameMode: env.gameMode, options: env.scrcpy.screenOptions)
                         .disabled(env.screenRecording.isActive)
                     switchRow("Flex Display", subtitle: "Resizable virtual display mirror", position: .last, isOn: screenToggle(\.flexDisplay))
@@ -624,7 +624,7 @@ struct MirrorCameraView: View {
                             .foregroundStyle(palette.outline)
                         Spacer()
                         if env.camera.orientationMode == .auto {
-                            Text("Physical: \(env.camera.physicalDeg)°")
+                            Text("Phone turned \(env.camera.physicalDeg)°")
                                 .font(PixelTypography.numeric(11, weight: .semibold))
                                 .foregroundStyle(palette.primary)
                                 .pixelNumericTransition(value: env.camera.physicalDeg)
@@ -651,7 +651,7 @@ struct MirrorCameraView: View {
                     }
                     }
 
-                    Text("Auto tracks phone rotation; pick a fixed angle to lock.")
+                    Text("Auto turns the picture with the phone. Pick an angle to keep it.")
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }

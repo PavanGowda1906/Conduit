@@ -76,7 +76,7 @@ struct SendToPhoneSheet: View {
         panel.prompt = "Send"
         let phone = env.pairing.pairedPeerId
         Task {
-            guard await Dialogs.choose(panel), let url = panel.url else { return }
+            guard await Dialogs.choose(panel, on: .workspace), let url = panel.url else { return }
             // Conduit can switch to another phone by itself meanwhile.
             guard phone == env.pairing.pairedPeerId else { return env.handoff.say(FileBrowserStore.otherPhone) }
             await env.handoff.sendFile(url)

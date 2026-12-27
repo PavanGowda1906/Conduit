@@ -32,3 +32,10 @@ pub enum PhoneError {
     #[error("journal file: {0}")]
     Io(#[from] std::io::Error),
 }
+
+impl PhoneError {
+    /// The phone's Android does not have this command.
+    pub fn is_unknown_command(&self) -> bool {
+        matches!(self, PhoneError::Refused(why) if why.starts_with("Unknown command"))
+    }
+}

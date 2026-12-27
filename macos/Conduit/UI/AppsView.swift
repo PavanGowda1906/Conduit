@@ -676,7 +676,7 @@ struct AppsView: View {
         if let apk = UTType(filenameExtension: "apk") { panel.allowedContentTypes = [apk] }
         let phone = env.pairing.pairedPeerId
         Task {
-            guard await Dialogs.choose(panel), let url = panel.url else { return }
+            guard await Dialogs.choose(panel, on: .workspace), let url = panel.url else { return }
             guard phone == env.pairing.pairedPeerId else {
                 actionError = FileBrowserStore.otherPhone
                 return

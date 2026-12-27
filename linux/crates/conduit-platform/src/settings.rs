@@ -118,6 +118,9 @@ pub struct Settings {
     pub scrcpy_path: Option<String>,
     /// `system`, `light` or `dark`.
     pub theme: String,
+    /// The id of the What's New notes shown last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whats_new_seen: Option<String>,
     /// Keys this build does not know, preserved verbatim.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -153,6 +156,7 @@ impl Default for Settings {
             scrcpy_path: None,
             // As the Mac app starts.
             theme: "dark".to_owned(),
+            whats_new_seen: None,
             extra: serde_json::Map::new(),
         }
     }

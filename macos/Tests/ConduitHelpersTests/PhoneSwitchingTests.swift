@@ -28,7 +28,7 @@ import Testing
         #expect(line(0, .trying(problem: "Paused on the phone", hadSession: true)) == "Paused on the phone")
         d[1].lastSeen = t0 + hour
         #expect(line(1, trying, at: 3 * hour) == "Last seen 2 h ago")
-        #expect(line(1, trying, at: 30 * hour) == "Last seen yesterday")
+        #expect(line(1, trying, at: 30 * hour) == "Last seen 1 day ago")
         #expect(line(1, trying, at: 30) == "Last seen just now", "a clock that went back")
         #expect(line(1, trying, at: 24 * 12 * hour) == "Last seen 11 days ago")
         d[1].isNearby = true

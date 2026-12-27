@@ -357,7 +357,7 @@ final class FileJobs: ObservableObject {
         alert.addButton(withTitle: "Skip")
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         // Ends by itself when the phone went away: the question is over then.
-        let answer = await Dialogs.ask(alert)
+        let answer = await Dialogs.ask(alert, on: .workspace)
         switch answer {
         case .alertFirstButtonReturn: return .keepBoth
         case .alertSecondButtonReturn: return .replace

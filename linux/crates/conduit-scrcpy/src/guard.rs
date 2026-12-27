@@ -27,6 +27,8 @@ use crate::phone;
 use crate::screen_power;
 use crate::shell::{self, GlobalSetting, ShellCommand};
 
+const NO_DISPLAY_COMMAND: &str = "this phone's Android has no command for it. It works while the Mirror is open.";
+
 /// One guard per app, shared by PC Mode and the Screen Off quick action, so every journal update
 /// is serialized through the same lock.
 pub struct FreeformSettingsGuard {
@@ -140,7 +142,12 @@ impl FreeformSettingsGuard {
         };
         let mut display_off = false;
         if journal.display_powered_off {
-            match screen_power::display_on(&self.adb, serial).await {
+            let lit = match screen_power::display_on(&self.adb, serial).await {
+                // A phone without the command never went dark by it (Android 11).
+                Err(e) if e.is_unknown_command() => Ok(()),
+                r => r,
+            };
+            match lit {
                 Ok(()) => {
                     let list = plan::clearing_display_powered_off(
                         &serial_no,
@@ -221,7 +228,14 @@ impl FreeformSettingsGuard {
         let list =
             plan::marking_display_powered_off(&serial_no, &load_journals(&self.journal_path));
         save_journals(&self.journal_path, &list)?;
-        screen_power::display_off(&self.adb, serial).await
+        match screen_power::display_off(&self.adb, serial).await {
+            Err(e) if e.is_unknown_command() => {
+                let list = plan::clearing_display_powered_off(&serial_no, &load_journals(&self.journal_path));
+                save_journals(&self.journal_path, &list)?;
+                Err(PhoneError::Failed(NO_DISPLAY_COMMAND.into()))
+            }
+            r => r,
+        }
     }
 
     /// Powers the display on, then forgets the flag (and the journal when nothing else is pending).
@@ -430,6 +444,22 @@ esac
         std::fs::write(dir.join("power-reset"), "Unknown command: power-reset\n").unwrap();
         guard.power_on_display(&phone).await.unwrap();
         assert_eq!(log(&dir)[2..], ["power-reset", "power-on"]);
+        assert!(!guard.has_pending_restore());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Android 11 knows none of the display power commands: nothing was changed, so nothing is waited for.
+    #[tokio::test]
+    async fn a_phone_without_the_command_owes_nothing() {
+        let (dir, guard, phone) = display_rig("display-unknown");
+        for verb in ["power-off", "power-reset", "power-on"] {
+            std::fs::write(dir.join(verb), format!("Unknown command: {verb}\n")).unwrap();
+        }
+        assert!(matches!(guard.power_off_display(&phone).await, Err(PhoneError::Failed(_))));
+        assert!(!guard.has_pending_restore());
+        // Left behind by an older Conduit.
+        save_journals(guard.journal_path(), &plan::marking_display_powered_off("HW1", &[])).unwrap();
+        assert!(guard.recover(&phone).await.is_some_and(|o| o.is_clean()));
         assert!(!guard.has_pending_restore());
         let _ = std::fs::remove_dir_all(&dir);
     }

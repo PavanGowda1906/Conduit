@@ -32,7 +32,7 @@ use output::SoundOutputButton;
 use serde_json::{Map, Value};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // MARK: The setting
 
@@ -259,6 +259,8 @@ pub struct NowPlaying {
     sleeve: Sleeve,
     app: gtk::Label,
     paused: gtk::Box,
+    /// When the pause began that shows, or is about to: every song change passes through a short one.
+    paused_at: Cell<Option<Instant>>,
     volume: gtk::Box,
     volume_icon: gtk::Widget,
     mute: gtk::Button,
@@ -301,6 +303,8 @@ pub struct NowPlaying {
 
 /// How long a click on play may wait for the phone to agree.
 const PLAY_PATIENCE: i64 = 4_000;
+/// How long a pause lasts before the card says so.
+const PAUSE_LASTS: Duration = Duration::from_millis(1_500);
 
 impl NowPlaying {
     pub fn new(ctx: &Ctx, f: &Rc<Features>) -> Rc<NowPlaying> {
@@ -420,6 +424,7 @@ impl NowPlaying {
             sleeve,
             app,
             paused,
+            paused_at: Cell::new(None),
             volume,
             volume_icon,
             mute,
@@ -663,7 +668,7 @@ impl NowPlaying {
         let shape = self.shape.get();
         let max = player.as_ref().map_or(0, |p| p.info.volume_max);
         // The narrow card has no room for both; its play button says the same.
-        self.paused.set_visible(!playing && (!shape.tall || max == 0));
+        self.paused.set_visible(self.pause_lasts(playing) && (!shape.tall || max == 0));
         self.volume.set_visible(max > 0);
         self.steps.set_visible(max == 0 && !self.demo && adb_available(&self.ctx));
         if let Some(p) = player.as_ref().filter(|_| max > 0) {
@@ -943,6 +948,25 @@ impl NowPlaying {
         self.pending_play.set(Some((want, clock_ms())));
         self.render();
         self.command(if want { MediaAction::Play } else { MediaAction::Pause });
+    }
+
+    /// "Paused" is for a pause that lasts, not for the one between two songs.
+    fn pause_lasts(self: &Rc<Self>, playing: bool) -> bool {
+        if playing {
+            self.paused_at.set(None);
+            return false;
+        }
+        if let Some(at) = self.paused_at.get() {
+            return self.demo || at.elapsed() + Duration::from_millis(20) >= PAUSE_LASTS;
+        }
+        self.paused_at.set(Some(Instant::now()));
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(PAUSE_LASTS, move || {
+            if let Some(card) = weak.upgrade().filter(|c| c.paused_at.get().is_some()) {
+                card.render();
+            }
+        });
+        self.demo
     }
 
     /// The click wins until the phone agrees, for some seconds at most.

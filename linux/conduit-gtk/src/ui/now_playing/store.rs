@@ -16,6 +16,8 @@ use std::time::Duration;
 
 /// The old picture stays this long under a new title: the new one takes a moment to arrive.
 const PATIENCE: Duration = Duration::from_millis(1_500);
+/// Between two songs, and while one loads, the phone reports a pause: the colours stay this long.
+const PAUSE_GRACE: Duration = Duration::from_millis(if cfg!(test) { 600 } else { 5_000 });
 
 pub struct ArtStore {
     ctx: Ctx,
@@ -25,6 +27,8 @@ pub struct ArtStore {
     /// Of the picture behind the windows; 0 without one.
     ambient: Cell<u64>,
     wait: Cell<Option<glib::SourceId>>,
+    /// Running while the colours wait out a pause.
+    leaving: Cell<Option<glib::SourceId>>,
     /// The track `wait` waits for.
     awaited: RefCell<Option<Track>>,
     observers: Observers,
@@ -38,6 +42,7 @@ impl ArtStore {
             key: Cell::new(0),
             ambient: Cell::new(0),
             wait: Cell::default(),
+            leaving: Cell::default(),
             awaited: RefCell::default(),
             observers: Observers::default(),
         });
@@ -106,7 +111,7 @@ impl ArtStore {
     }
 
     /// Sizes and yes or no only.
-    fn set(&self, art: Option<Art>) {
+    fn set(self: &Rc<Self>, art: Option<Art>) {
         log::debug!("artwork: decoded {}, a colour {}", art.is_some(), art.as_ref().is_some_and(|a| a.seed.is_some()));
         self.art.replace(art);
         self.publish(self.is_playing());
@@ -124,7 +129,7 @@ impl ArtStore {
         }
     }
 
-    fn clear(&self) {
+    fn clear(self: &Rc<Self>) {
         self.stop_waiting();
         self.key.set(0);
         if self.art.take().is_some() {
@@ -133,8 +138,32 @@ impl ArtStore {
         self.publish(false);
     }
 
-    /// The picture behind the windows and, with it, the theme's colours.
-    fn publish(&self, playing: bool) {
+    /// The picture behind the windows and, with it, the theme's colours. When only the music stopped, they wait for
+    /// it instead of leaving at once.
+    fn publish(self: &Rc<Self>, playing: bool) {
+        let Some(theme) = crate::theme::store() else { return };
+        let follows = theme.dynamic_source() == DynamicSource::NowPlaying;
+        let waits = !playing && follows && self.ambient.get() != 0 && self.art.borrow().is_some();
+        let leaving = self.leaving.take();
+        if waits {
+            let weak = Rc::downgrade(self);
+            self.leaving.set(Some(leaving.unwrap_or_else(|| {
+                glib::timeout_add_local_once(PAUSE_GRACE, move || {
+                    if let Some(s) = weak.upgrade() {
+                        s.leaving.set(None);
+                        s.show_behind(false);
+                    }
+                })
+            })));
+            return;
+        }
+        if let Some(id) = leaving {
+            id.remove();
+        }
+        self.show_behind(playing);
+    }
+
+    fn show_behind(&self, playing: bool) {
         let Some(theme) = crate::theme::store() else { return };
         let art = self.art.borrow();
         let art = art.as_ref().filter(|_| playing && theme.dynamic_source() == DynamicSource::NowPlaying);
@@ -149,7 +178,7 @@ impl ArtStore {
     }
 
     /// Demo mode's picture.
-    pub fn show_sample(&self, art: Art) {
+    pub fn show_sample(self: &Rc<Self>, art: Art) {
         self.art.replace(Some(art));
         self.publish(true);
         self.observers.notify();

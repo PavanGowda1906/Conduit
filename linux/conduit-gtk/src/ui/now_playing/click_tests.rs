@@ -162,7 +162,14 @@ fn child_theme() {
         until("its colours", || picture::is_shown() && is_red()).await;
         assert_eq!(theme.status_line(), "Following the album art of what's playing.");
 
-        // A pause gives the chosen theme back, and playing on the colours.
+        // The short pause between two songs changes nothing; a longer one gives the chosen theme back, and playing
+        // on the colours.
+        report(&ctx, "One", false, red.clone());
+        wait(250).await;
+        assert!(is_red() && picture::is_shown(), "a short pause");
+        report(&ctx, "One", true, red.clone());
+        wait(700).await;
+        assert!(is_red() && picture::is_shown(), "it plays on");
         report(&ctx, "One", false, red.clone());
         until("the chosen theme", normal).await;
         report(&ctx, "One", true, red.clone());

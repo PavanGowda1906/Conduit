@@ -56,6 +56,8 @@ struct Facts {
     message: Option<String>,
     /// adb reaches the phone right now.
     reachable: bool,
+    /// Also list what the phone allows already.
+    all: bool,
 }
 
 impl Facts {
@@ -70,6 +72,11 @@ impl Facts {
             0 => ("All set".into(), Health::Ok),
             n => (format!("{n} to do"), Health::Unknown),
         }
+    }
+
+    /// Only what is left to do: rows that say "fine" come and go with the connection.
+    fn lists(&self, grant: Grant) -> bool {
+        self.granted.get(&grant).is_some_and(|on| self.all || !on)
     }
 
     fn detail(&self) -> &'static str {
@@ -111,6 +118,7 @@ struct Setup {
     rows: Vec<Row>,
     set_up: gtk::Button,
     again: gtk::Button,
+    every: PillButton,
     message: gtk::Label,
 }
 
@@ -197,7 +205,7 @@ impl Setup {
         self.head.set_subtitle(f.detail());
         for r in &self.rows {
             let on = f.granted.get(&r.grant).copied();
-            r.root.set_visible(on.is_some());
+            r.root.set_visible(f.lists(r.grant));
             let on = on == Some(true);
             r.mark.set_text(if on { "✓" } else { "•" });
             r.remote.set_visible(!on && r.grant.needs_explicit_consent());
@@ -205,6 +213,8 @@ impl Setup {
         }
         self.set_up.set_sensitive(!f.busy && f.reachable && f.missing() > 0);
         self.again.set_sensitive(!f.busy);
+        self.every.button.set_visible(!f.granted.is_empty());
+        self.every.set("", if f.all { "Hide allowed" } else { "Show all" }, Role::Tonal);
         self.message.set_text(f.message.as_deref().unwrap_or(""));
         self.message.set_visible(f.message.is_some());
     }
@@ -243,6 +253,8 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
     flow(&buttons);
     buttons.append(&set_up);
     buttons.append(&again);
+    let every = PillButton::new("", "Show all", Role::Tonal);
+    buttons.append(&every.button);
     list.append(&bare_row(&buttons));
     let message = note("");
     root.append(&list);
@@ -257,7 +269,16 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
         rows: rows.into(),
         set_up,
         again,
+        every,
         message,
+    });
+    let weak = Rc::downgrade(&s);
+    s.every.button.connect_clicked(move |_| {
+        if let Some(s) = weak.upgrade() {
+            let all = s.facts.borrow().all;
+            s.facts.borrow_mut().all = !all;
+            s.show();
+        }
     });
     let weak = Rc::downgrade(&s);
     s.set_up.connect_clicked(move |_| {
@@ -294,6 +315,16 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_left_to_do_is_listed() {
+        let granted = Granted::from([(Grant::BatteryUnrestricted, true), (Grant::ConduitInput, false)]);
+        let mut f = Facts { granted, reachable: true, ..Facts::default() };
+        let lists = |f: &Facts| [Grant::BatteryUnrestricted, Grant::ConduitInput, Grant::Autostart].map(|g| f.lists(g));
+        assert_eq!(lists(&f), [false, true, false]);
+        f.all = true;
+        assert_eq!(lists(&f), [true, true, false], "one this phone does not have stays away");
+    }
 
     #[test]
     fn the_words_follow_the_phone() {

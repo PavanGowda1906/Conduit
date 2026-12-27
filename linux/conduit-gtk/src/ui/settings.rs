@@ -104,7 +104,7 @@ pub const INDEX: &[Entry] = &[
     entry("Interface font", "font", "Interface Font", "typeface text inter"),
     entry("This computer", "computer", "This Computer", "health missing install tray keyring fuse clipboard tools webcam"),
     entry("This computer", "firewall", "Firewall", "ufw firewalld port blocked pairing"),
-    entry("Conduit", "about", "About Conduit", "version privacy telemetry account"),
+    entry("Conduit", "about", "About Conduit", "version privacy telemetry account what's new changelog"),
 ];
 
 /// Ids that stand for more than one row ([`show_category`] also takes any row's id).
@@ -2522,6 +2522,15 @@ fn shortcuts_unavailable() -> gtk::Widget {
     root.upcast()
 }
 
+/// "Encrypted Ethernet", "USB".
+fn connection_line(d: &StateData) -> String {
+    match &d.session.route {
+        _ if !d.is_active() => "Not connected".to_owned(),
+        conduit_ffi::ActiveRoute::Usb | conduit_ffi::ActiveRoute::Disconnected => d.route_label().to_owned(),
+        _ => format!("Encrypted {}", d.route_label()),
+    }
+}
+
 fn about_card(ctx: &Ctx) -> gtk::Widget {
     let col = gtk::Box::new(gtk::Orientation::Vertical, 18);
     let only = StatusChip::new();
@@ -2552,7 +2561,7 @@ fn about_card(ctx: &Ctx) -> gtk::Widget {
     };
     cell("APPLICATION", "Conduit v2");
     cell("VERSION", VERSION);
-    cell("TRANSPORT", "USB loopback · encrypted LAN (v3 PFS)");
+    let connection = cell("CONNECTION", "Not connected");
     let peer = cell("CONNECTED PEER", "Not connected");
     let mut child = cells.first_child();
     while let Some(c) = child {
@@ -2566,11 +2575,19 @@ fn about_card(ctx: &Ctx) -> gtk::Widget {
          to logs or disk.",
         &["cg-body", "cg-ink-muted"],
     ));
+    let news = PillButton::new("auto_awesome", "What's New", Role::Tonal).button;
+    news.set_halign(gtk::Align::Start);
+    let c = ctx.clone();
+    news.connect_clicked(move |_| crate::ui::whats_new::present(&c));
+    col.append(&news);
     ctx.state.listen(move |d: &StateData, ch: Changes| {
         if ch.contains(Changes::SESSION) {
             let who = d.session.peer.as_ref().filter(|_| d.is_active()).map_or("Not connected", |p| p.device_model.as_str());
             peer.set_text(who);
             peer.set_tooltip_text(Some(who));
+            let how = connection_line(d);
+            connection.set_text(&how);
+            connection.set_tooltip_text(Some(&how));
         }
     });
     page_card(&col).upcast()

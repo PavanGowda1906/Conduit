@@ -27,7 +27,7 @@ final class SettingsWindowController: ConduitWindowController {
         let home = workspace().flatMap { $0.isVisible && !$0.isMiniaturized ? $0.frame : nil }
         let frame = WindowPlacement.opening(window.frame, over: home, screens: NSScreen.screens.map(\.visibleFrame))
         // The right place on a desktop that is not shown is the wrong place too.
-        guard frame != window.frame || (window.isVisible && !window.isOnActiveSpace) else { return super.show() }
+        if window.isVisible, window.isOnActiveSpace, frame == window.frame { return super.show() }
         isPlacing = true
         defer { isPlacing = false }
         show(at: frame)

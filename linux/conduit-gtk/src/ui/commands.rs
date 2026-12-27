@@ -9,7 +9,7 @@ use crate::features::mount::MountStatus;
 use crate::scrcpy_ui;
 use crate::shortcuts::{self, ShortcutAction};
 use crate::state::PairingActivity;
-use crate::ui::{home, pairing, phones, recent_clips, send_sheet, settings, Ctx, Section};
+use crate::ui::{home, pairing, phones, recent_clips, send_sheet, settings, whats_new, Ctx, Section};
 use crate::session;
 use gtk::prelude::*;
 use search::{Act, OtherPhone, SearchCommand, Situation};
@@ -132,6 +132,7 @@ fn run(ctx: &Ctx, act: &Act) {
         Act::Ring => session::toggle_ring(ctx),
         Act::SendToPhone => send_sheet::present(ctx),
         Act::RecentClips => recent_clips::present(ctx, &crate::features::start(ctx).clipboard),
+        Act::WhatsNew => whats_new::present(ctx),
         Act::Quit => ctx.app.activate_action("quit", None),
     }
 }
