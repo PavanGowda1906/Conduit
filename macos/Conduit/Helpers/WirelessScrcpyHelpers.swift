@@ -120,25 +120,52 @@ public enum WirelessScrcpy {
 
     /// adbd names its Wireless debugging service `adb-<serial>-<suffix>`: the serial, validated,
     /// or nil. The Mac only ever connects to the instance carrying the phone it armed before.
+    /// A phone that announces itself again while its old entry is still known gets " (2)" added.
     public static func serialFromTlsInstance(_ name: String) -> String? {
+        let name = splitConflictNumber(name).name
         guard name.hasPrefix("adb-") else { return nil }
         let body = name.dropFirst(4)
         guard let dash = body.lastIndex(of: "-"), dash > body.startIndex else { return nil }
+        let id = body[body.index(after: dash)...]
+        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }) else { return nil }
         return parseSerialNo(String(body[..<dash]))
     }
 
-    /// Instance names from `dns-sd -B _adb-tls-connect._tcp` output ("Add" rows only), each
+    /// "name (2)" as its name and number; 1 without one.
+    private static func splitConflictNumber(_ instance: String) -> (name: String, number: Int) {
+        guard instance.hasSuffix(")"), let open = instance.range(of: " (", options: .backwards) else { return (instance, 1) }
+        let digits = instance[open.upperBound...].dropLast()
+        guard (1...3).contains(digits.count), digits.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(digits) else {
+            return (instance, 1)
+        }
+        return (String(instance[..<open.lowerBound]), n)
+    }
+
+    /// Instance names still announced in `dns-sd -B _adb-tls-connect._tcp` output, each once and
     /// limited to the characters adbd uses, so it is safe to pass back to `dns-sd -L` as an argument.
     public static func parseTlsBrowse(_ output: String) -> [String] {
-        output.split(whereSeparator: \.isNewline).compactMap { line in
+        // One row per network interface: a name is gone once every one of them removed it.
+        var seen: [(name: String, interface: Substring)] = []
+        for line in output.split(whereSeparator: \.isNewline) {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
-            guard fields.contains("Add"), fields.contains(where: { $0.hasPrefix("_adb-tls-connect._tcp") }),
-                  let name = fields.last.map(String.init),
-                  !name.isEmpty, name.count <= 63,
-                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") })
-            else { return nil }
-            return name
+            guard fields.count >= 7, fields[1] == "Add" || fields[1] == "Rmv",
+                  let type = line.range(of: "_adb-tls-connect._tcp.") else { continue }
+            let name = line[type.upperBound...].trimmingCharacters(in: .whitespaces)
+            let plain = splitConflictNumber(name).name
+            guard !plain.isEmpty, name.count <= 63,
+                  plain.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") })
+            else { continue }
+            seen.removeAll { $0.name == name && $0.interface == fields[3] }
+            if fields[1] == "Add" { seen.append((name, fields[3])) }
         }
+        return seen.reduce(into: []) { if !$0.contains($1.name) { $0.append($1.name) } }
+    }
+
+    /// The entries of the phone with this serial, the newest first. The older ones can name a port
+    /// nobody listens on any more, so the caller tries them in turn.
+    public static func tlsInstances(_ browse: String, serial: String) -> [String] {
+        parseTlsBrowse(browse).filter { serialFromTlsInstance($0) == serial }
+            .sorted { splitConflictNumber($0).number > splitConflictNumber($1).number }
     }
 
     /// The port in `dns-sd -L` output (`… can be reached at <host>:<port> (interface …)`).

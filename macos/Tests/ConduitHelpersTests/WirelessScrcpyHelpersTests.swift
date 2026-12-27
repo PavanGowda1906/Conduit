@@ -130,6 +130,35 @@ import Testing
         #expect(WirelessScrcpy.parseTlsLookupPort("x can be reached at host.local.:0 (interface 11)") == nil)
     }
 
+    /// The phone registered again while its old entry was still known: Android adds " (2)" to the new one, and the
+    /// old name keeps a port nobody listens on.
+    @Test func readsTheNameAPhoneGetsWhenItAnnouncesItselfAgain() {
+        #expect(WirelessScrcpy.serialFromTlsInstance("adb-TESTSERIAL01-ABC123 (2)") == "TESTSERIAL01")
+        #expect(WirelessScrcpy.serialFromTlsInstance("adb-R5CT-12AB-a1b2c3 (11)") == "R5CT-12AB")
+        for bad in ["adb-TESTSERIAL01-ABC123 (2) x", "adb-TESTSERIAL01-ABC123 (x)", "adb-TESTSERIAL01-ABC123 ()",
+                    "adb-TESTSERIAL01-ABC123(2)", "adb-TESTSERIAL01-ABC123 (2222)", "adb-a;b-x (2)", " (2)"] {
+            #expect(WirelessScrcpy.serialFromTlsInstance(bad) == nil, "\(bad)")
+        }
+        let browse = """
+        Timestamp     A/R    Flags  if Domain               Service Type         Instance Name
+         7:25:03.835  Add        3  23 local.               _adb-tls-connect._tcp. adb-TESTSERIAL01-ABC123
+         7:25:03.835  Add        3  23 local.               _adb-tls-connect._tcp. adb-TESTSERIAL01-ABC123 (2)
+         7:25:03.835  Add        3  11 local.               _adb-tls-connect._tcp. adb-TESTSERIAL01-ABC123
+         7:25:03.835  Add        2  11 local.               _adb-tls-connect._tcp. adb-TESTSERIAL01-ABC123 (2)
+         7:25:03.836  Add        2  11 local.               _adb-tls-connect._tcp. adb-GONE-AAAAAA
+         7:25:03.836  Add        2  11 local.               _adb-tls-connect._tcp. adb-OTHER-BBBBBB
+         7:25:03.836  Add        2  11 local.               _adb-tls-connect._tcp. bad;name (2)
+         7:25:04.001  Rmv        0  11 local.               _adb-tls-connect._tcp. adb-GONE-AAAAAA
+        """
+        // Each once, what left is left out, and the newest entry of a phone first.
+        #expect(WirelessScrcpy.tlsInstances(browse, serial: "TESTSERIAL01")
+            == ["adb-TESTSERIAL01-ABC123 (2)", "adb-TESTSERIAL01-ABC123"])
+        #expect(WirelessScrcpy.tlsInstances(browse, serial: "GONE") == [])
+        #expect(WirelessScrcpy.tlsInstances(browse, serial: "NOBODY") == [])
+        let lookup = #" 7:30:00.1  adb-TESTSERIAL01-ABC123\032(2)._adb-tls-connect._tcp.local. can be reached at Android.local.:35701 (interface 11)"#
+        #expect(WirelessScrcpy.parseTlsLookupPort(lookup) == 35701)
+    }
+
     @Test func rearmsOverWirelessDebuggingWithBackoff() {
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         func go(usb: Bool = false, port: UInt16? = nil, known: Bool = true, wifi: Bool = true, searching: Bool = false,

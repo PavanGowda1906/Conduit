@@ -677,7 +677,8 @@ impl Drop for Discovery {
 
 /// Where the phone's Wireless debugging listens, as `<ipv4>:<port>`: looks for `timeout` for the
 /// `_adb-tls-connect._tcp` service whose name `is_phone` recognises. The address is the one the
-/// session already runs to when that is on a connected network, else the advertised one. Blocking.
+/// session already runs to when that is on a connected network, else the advertised one. A phone can
+/// be announced twice, once with a port that is dead: only one that answers is returned. Blocking.
 pub fn find_wireless_debugging(
     session_host: &str,
     timeout: Duration,
@@ -688,6 +689,7 @@ pub fn find_wireless_debugging(
     let events = daemon.browse(TYPE)?;
     let end = std::time::Instant::now() + timeout;
     let mut found = None;
+    let mut dead = Vec::new();
     while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
         match events.recv_timeout(left) {
             Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
@@ -697,10 +699,13 @@ pub fn find_wireless_debugging(
                         IpAddr::V4(v4) => Some(*v4),
                         IpAddr::V6(_) => None,
                     }).collect();
-                    found = wireless_debugging_address(session_host, &ips, info.get_port(), &local_ipv4s());
-                    if found.is_some() {
+                    let address = wireless_debugging_address(session_host, &ips, info.get_port(), &local_ipv4s());
+                    let Some(address) = address.filter(|a| !dead.contains(a)) else { continue };
+                    if answers(&address) {
+                        found = Some(address);
                         break;
                     }
+                    dead.push(address);
                 }
             }
             Ok(_) => {}
@@ -709,6 +714,11 @@ pub fn find_wireless_debugging(
     }
     let _ = daemon.shutdown();
     Ok(found)
+}
+
+/// Whether anything listens at `<ipv4>:<port>`.
+fn answers(address: &str) -> bool {
+    address.parse().is_ok_and(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok())
 }
 
 fn wireless_debugging_address(session_host: &str, advertised: &[Ipv4Addr], port: u16, subnets: &[LocalSubnet]) -> Option<String> {
@@ -920,6 +930,16 @@ mod tests {
         assert_eq!(at("10.20.30.40", &["10.0.0.1", "192.168.0.9"], 41235).as_deref(), Some("192.168.0.9:41235"));
         assert_eq!(at("10.20.30.40", &["10.0.0.1", "8.8.8.8"], 41235), None);
         assert_eq!(at("192.168.0.9", &[], 0), None);
+    }
+
+    #[test]
+    fn a_dead_port_does_not_answer() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        assert!(answers(&address));
+        drop(listener);
+        assert!(!answers(&address));
+        assert!(!answers("not an address"));
     }
 
     #[test]

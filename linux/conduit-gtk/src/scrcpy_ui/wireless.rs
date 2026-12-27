@@ -789,7 +789,7 @@ impl Wireless {
         }
         let (host, serial_no) = (self.wifi_host.borrow().clone()?, self.prefs.borrow().armed_serial_no.clone()?);
         let find = move || {
-            let is_phone = |name: &str| Serial::wifi_adb(name).is_ok_and(|s| s.mdns_serial_no() == Some(&serial_no));
+            let is_phone = |name: &str| conduit_adb::announced_serial_no(name) == Some(serial_no.as_str());
             lan::find_wireless_debugging(&host, Duration::from_secs(4), is_phone)
         };
         let found = self.ctx.hub.run(async move { tokio::task::spawn_blocking(find).await }).await?.ok()?;
