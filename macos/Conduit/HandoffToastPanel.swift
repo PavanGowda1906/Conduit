@@ -111,7 +111,8 @@ final class HandoffToastPanel: ConduitToastPanel {
 
         detailLabel.font = PixelFonts.uiNSFont(size: 12, weight: .regular)
         detailLabel.maximumNumberOfLines = 3
-        detailLabel.lineBreakMode = .byTruncatingTail
+        // Not `lineBreakMode = .byTruncatingTail`: that keeps a label to one line.
+        detailLabel.cell?.truncatesLastVisibleLine = true
         detailLabel.preferredMaxLayoutWidth = Self.width - 36
         stack.addArrangedSubview(detailLabel)
         detailLabel.widthAnchor.constraint(equalToConstant: Self.width - 36).isActive = true

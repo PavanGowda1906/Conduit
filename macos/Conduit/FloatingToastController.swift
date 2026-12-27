@@ -205,7 +205,8 @@ private final class ToastPanel: ConduitToastPanel {
         bodyLabel.font = PixelFonts.uiNSFont(size: 13, weight: .regular)
         bodyLabel.maximumNumberOfLines = 4
         for label in [titleLabel, bodyLabel] {
-            label.lineBreakMode = .byTruncatingTail
+            // Not `lineBreakMode = .byTruncatingTail`: that keeps a label to one line.
+            label.cell?.truncatesLastVisibleLine = true
             label.preferredMaxLayoutWidth = FloatingToastController.width - 36
             stack.addArrangedSubview(label)
         }
