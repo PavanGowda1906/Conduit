@@ -1609,6 +1609,10 @@ while it runs, the true mouse. `release.yml` checks that all of them are there. 
   Tried in PC Mode on the V2437 (2026-12-26): selecting text, and letting go beside the picture. Not yet, each fixed after a review: Shift+right-click with
   Shift let go first; a click on the black bars in full screen; Flex Display with a rotation lock (stays touch); the switch off and on after
   the helper was lost; no message about the mouse when only the cable was pulled.
+  2026-12-27: the V2437 refused every event of the helper (run by hand on its own screen it ended with 5), because the
+  pointer had no id: a new `PointerProperties` has -1. `Main.java` sets 0 now, and dragging
+  selects text in the Mirror and in PC Mode (tried on the Mac; Linux has the same jar, not tried yet). The helper's
+  exit codes are in `Main.java`: 2 could not start, 3 a wrong record, 4 the display is gone, 5 the phone refused.
 
 **The released Mac app has that scrcpy inside.** `scripts/build-scrcpy.sh --standalone` links SDL, FFmpeg (LGPL), dav1d
 and libusb statically with scrcpy's own dependency scripts (sources pinned by SHA-256) and fails if the result needs a

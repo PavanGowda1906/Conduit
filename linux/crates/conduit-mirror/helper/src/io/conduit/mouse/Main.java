@@ -55,6 +55,8 @@ public final class Main {
         Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
         displays = global.getDeclaredMethod("getInstance").invoke(null);
         displayInfo = global.getMethod("getDisplayInfo", int.class);
+        // A new one has the id -1, and the phone refuses every event with that.
+        pointer[0].id = 0;
         pointer[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
         if (!measure()) {
             throw new IllegalStateException();
