@@ -17,6 +17,8 @@ public struct PhoneReady: Equatable, Sendable {
         public let title: String
         public let detail: String
         public let mark: Mark
+        /// An offer with a click of its own; `PhoneReady.button` leaves it alone.
+        public var button: String?
         public var id: String { title }
     }
 
@@ -67,8 +69,11 @@ public struct PhoneReady: Equatable, Sendable {
     ///   - kind: what it says about itself; nil until it was asked.
     ///   - asked: the user has said yes to the grants that need one.
     ///   - calls: its own switch for calls; nil while the phone app has not said.
+    ///   - staysAllowed: `StaysAllowed.isOn`; nil leaves the offer out.
+    ///   - staysRefused: the user asked for that, and the phone did not do it.
     public init(phone: String, granted: [PhoneSetup.Grant: Bool], isAway: Bool = false, isBusy: Bool = false,
-                kind: PhoneKind? = nil, asked: Bool = false, calls: Bool? = nil) {
+                kind: PhoneKind? = nil, asked: Bool = false, calls: Bool? = nil,
+                staysAllowed: Bool? = nil, staysRefused: Bool = false) {
         let phone = phone.isEmpty ? "Your phone" : phone
         guard !granted.isEmpty else {
             lines = isBusy ? [] : [Line(title: "No cable?", detail: "On the phone, open Conduit › Setup and allow what is listed there.",
@@ -93,7 +98,15 @@ public struct PhoneReady: Equatable, Sendable {
                               mark: .optional))
         }
         let refused = lines.count { $0.mark == .onPhone }, yes = lines.count { $0.mark == .yourYes }
-        self.lines = Mark.allCases.flatMap { mark in lines.filter { $0.mark == mark } }
+        // Above all that is fine, or nobody would see it; and it stays there, to show what came of the click.
+        let offer = staysAllowed.map { on in
+            Line(title: StaysAllowed.title,
+                 detail: on ? StaysAllowed.whenOn + StaysAllowed.undo : staysRefused ? StaysAllowed.refused(kind) : StaysAllowed.whenOff,
+                 mark: on ? .ready : .optional, button: on || isAway ? nil : staysRefused ? "Try again" : StaysAllowed.button)
+        }
+        self.lines = Mark.allCases.flatMap { mark in
+            lines.filter { $0.mark == mark } + (mark == .yourYes ? [offer].compactMap { $0 } : [])
+        }
         toDo = []
         isDone = refused + yes == 0
         switch refused {

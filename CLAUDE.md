@@ -39,7 +39,9 @@ code pairing turn Wireless Mode on; zero-click USB pairing turns it on only if t
    Never fall back to plain `adb` or the first listed device. (One exception, rule 3: the paired Wireless debugging
    TLS port, only to arm or re-arm 5555 with no cable. A second one, for a new phone (user decision, 2026-12-27):
    installing the companion, only on the user's click that names the model, only when exactly one Android phone is on USB
-   by the same entry rules and none with the companion is; several or none installs nothing.) Other ADB devices (an Arduino is attached here; see
+   by the same entry rules and none with the companion is; several or none installs nothing. That click also covers, on the same
+   phone (user decision, 2026-12-28): reading its brand and its two install switches, opening its Developer options, looking again
+   for up to ten minutes, and showing its screen while it waits for its first PIN.) Other ADB devices (an Arduino is attached here; see
    `CLAUDE.local.md`) must never be addressed. Known gap: `AdbTarget.selector` returns `[]` when no serial is
    known, so `PairingController.runAdb` and `PhoneAppLauncher` can still run plain `adb` (plan Task 6 fixes it).
 3. **Shizuku coexistence.** adbd's TCP port `5555` is **shared** with Shizuku (user decision, 2026-12-12): Wireless
@@ -96,7 +98,7 @@ bash scripts/build-rust-ffi.sh                          # universal release (aar
 bash scripts/build-rust-ffi.sh --dev                    # host arch, debug profile (fast, slow crypto)
 
 # macOS (needs the FFI library first)
-swift test --package-path macos                         # 1015 tests: 922 Swift Testing + 93 XCTest
+swift test --package-path macos                         # 1019 tests: 926 Swift Testing + 93 XCTest
 (cd macos && xcodegen generate)
 xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO
 bash scripts/run-macos.sh                               # Debug app + --dev FFI, signed, staged, launched

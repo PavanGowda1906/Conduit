@@ -158,6 +158,7 @@
 		835159F69529F16BD1809D70 /* PhoneTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 009527DF79C4190F83E56389 /* PhoneTasks.swift */; };
 		85D0233AB83DBDFB441646BD /* PcModeTaskbarPanels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50339B2C19139AE3063B3A3F /* PcModeTaskbarPanels.swift */; };
 		888D5525A22E3E7896F1F019 /* ScreenRecordingPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBF41EC15D6B2E71F161CD3C /* ScreenRecordingPanel.swift */; };
+		893C58490A771F5976BC6525 /* StaysAllowed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D6276985181D61503CA1460 /* StaysAllowed.swift */; };
 		896397334ABF82DB8AC8E427 /* PhoneMaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2C1E879D96C5BE21F09EE9A /* PhoneMaker.swift */; };
 		8A73500CB2919C3600A055E8 /* AnnexB.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E0FD817DD9BA6D124E12BF3 /* AnnexB.swift */; };
 		8B2242ED28C27713D702A0B1 /* ThemeRoles.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5B0381F3175A0E159BBD220 /* ThemeRoles.swift */; };
@@ -321,6 +322,7 @@
 		0BD7CCF70275828C0852BB85 /* FreeformSettingsGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreeformSettingsGuard.swift; sourceTree = "<group>"; };
 		0C763D50321546D9C46902E3 /* ClipboardController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardController.swift; sourceTree = "<group>"; };
 		0D0E7F42AE9429E32B436577 /* TunnelModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelModel.swift; sourceTree = "<group>"; };
+		0D6276985181D61503CA1460 /* StaysAllowed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StaysAllowed.swift; sourceTree = "<group>"; };
 		0E992E61B97ED26A48AA8DD4 /* PcModeCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PcModeCore.swift; sourceTree = "<group>"; };
 		103B73CFA36F6C1F72CA20D7 /* InterfaceFont.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceFont.swift; sourceTree = "<group>"; };
 		130749A7332EAA60219D438C /* PlayerControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerControls.swift; sourceTree = "<group>"; };
@@ -778,6 +780,7 @@
 				F64FDA706FCFA47FDFF21706 /* ShortcutStore.swift */,
 				3D734041EA5A08AF1FA6D39D /* SoftwareEncoder.swift */,
 				76383154F97084A5908CD14A /* StateKeeping.swift */,
+				0D6276985181D61503CA1460 /* StaysAllowed.swift */,
 				E095484D8E15ADBCA970CD63 /* StreamMeter.swift */,
 				D8F39814D523D70B2AC94FC3 /* StreamStats.swift */,
 				8D07DC5DDF469D88CDAD628C /* TerminalTheme.swift */,
@@ -1466,6 +1469,7 @@
 				818B1A4D94F694490966F4DC /* ShortcutStore.swift in Sources */,
 				D5D7C1D0498CEE3447611E42 /* SoftwareEncoder.swift in Sources */,
 				B3D8964B4B53684598EABB09 /* StateKeeping.swift in Sources */,
+				893C58490A771F5976BC6525 /* StaysAllowed.swift in Sources */,
 				19F131AD1EF2358670E10C79 /* StreamMeter.swift in Sources */,
 				D3C3166652E2695B7B334E2F /* StreamStats.swift in Sources */,
 				27A39986626BAE938CF865F2 /* TerminalTheme.swift in Sources */,

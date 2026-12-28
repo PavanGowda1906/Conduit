@@ -195,18 +195,26 @@ struct PhoneReadyCard: View {
 
     var body: some View {
         let card = PhoneReady(phone: phone, granted: ready.granted, isAway: ready.isAway, isBusy: ready.isBusy,
-                              kind: ready.kind, asked: ready.asked, calls: calls)
+                              kind: ready.kind, asked: ready.asked, calls: calls,
+                              staysAllowed: ready.staysAllowed, staysRefused: ready.staysRefused)
         PixelSegmentedGroup {
             PixelGroupRow(position: card.lines.isEmpty ? .single : .first) { head(card) }
             ForEach(card.lines) { line in
                 PixelGroupRow(position: line.id == card.lines.last?.id ? .last : .middle) {
                     row(symbol(line.mark), stands: line.mark == .yourYes || line.mark == .onPhone) {
-                        Text(line.title)
-                            .font(PixelTypography.titleMedium)
-                            .foregroundStyle(palette.onSurface)
-                        detail(line.detail, stands: line.mark == .yourYes || line.mark == .onPhone)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(line.title)
+                                .font(PixelTypography.titleMedium)
+                                .foregroundStyle(palette.onSurface)
+                            detail(line.detail, stands: line.mark == .yourYes || line.mark == .onPhone)
+                        }
+                        .accessibilityElement(children: .combine)
+                        if let button = line.button {
+                            PixelPillButton(button, role: .tonal, height: 32) { ready.keepAllowed() }
+                                .disabled(ready.isBusy)
+                                .padding(.top, 4)
+                        }
                     }
-                    .accessibilityElement(children: .combine)
                 }
             }
         }

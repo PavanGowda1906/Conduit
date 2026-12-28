@@ -23,6 +23,10 @@ final class PhoneReadyController: ObservableObject {
     @Published private(set) var asked = false
     /// What it says about itself.
     @Published private(set) var kind: PhoneKind?
+    /// `StaysAllowed`; nil: nothing to offer on this phone.
+    @Published private(set) var staysAllowed: Bool?
+    /// The user asked for it, and the phone did not do it.
+    @Published private(set) var staysRefused = false
     /// The open cards, by the phone's id.
     @Published private var steps: [String: String]
 
@@ -105,17 +109,37 @@ final class PhoneReadyController: ObservableObject {
         run(PhoneSetup.Grant.allCases)
     }
 
+    /// The offer "Keep this Mac allowed": only ever this click.
+    func keepAllowed() {
+        guard !isAsking, let peer, let serial = target, let adb = TunnelModel.locateADB() else { return }
+        isAsking = true
+        isBusy = true
+        Task { [weak self] in
+            let now = await Task.detached(priority: .userInitiated) {
+                await PhoneSetupController.setStaysAllowed(true, adb: adb, serial: serial, allowBridge: true)
+            }.value
+            guard let self, self.peer == peer, self.about == peer else { return }
+            self.isAsking = false
+            self.isBusy = self.hasYes
+            if let now { self.staysAllowed = now }
+            self.staysRefused = now == false
+            if self.hasYes { self.run(PhoneSetup.Grant.allCases) }
+        }
+    }
+
     private func run(_ wanted: [PhoneSetup.Grant]) {
         guard !isAsking, let peer, let serial = target, let adb = TunnelModel.locateADB() else { return }
         isAsking = true
         isBusy = hasYes || !wanted.isEmpty || granted.isEmpty
         Task { [weak self] in
-            let (after, kind) = await Task.detached(priority: .userInitiated) {
+            let (after, kind, stays) = await Task.detached(priority: .userInitiated) {
                 let after = await PhoneSetupController.grant(wanted, adb: adb, serial: serial, allowBridge: true)
-                return (after, await PhoneSetupController.kind(adb: adb, serial: serial, allowBridge: true))
+                return (after, await PhoneSetupController.kind(adb: adb, serial: serial, allowBridge: true),
+                        await PhoneSetupController.staysAllowed(adb: adb, serial: serial, allowBridge: true))
             }.value
             // Not when another phone took its place meanwhile.
             guard let self, self.peer == peer, self.about == peer else { return }
+            if !after.isEmpty { self.staysAllowed = stays }
             self.answered(peer, wanted, after, kind)
         }
     }
@@ -151,6 +175,8 @@ final class PhoneReadyController: ObservableObject {
         isBusy = false
         hasYes = false
         kind = nil
+        staysAllowed = nil
+        staysRefused = false
         asked = false
         notBefore = .distantPast
     }

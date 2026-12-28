@@ -7,7 +7,7 @@ use crate::design::widgets::pixel::{self, PillButton, Role};
 use crate::design::widgets::text;
 use crate::scrcpy_ui::{self, Listeners};
 use crate::state::Changes;
-use crate::ui::settings::phone_setup;
+use crate::ui::settings::phone_setup::{self, About};
 use crate::ui::Ctx;
 use conduit_adb::Serial;
 use conduit_platform::settings::SetupCard;
@@ -35,6 +35,10 @@ struct Setup {
     has_yes: Cell<bool>,
     /// What the phone says about itself.
     kind: Cell<Option<Kind>>,
+    /// `None`: nothing to offer on this phone.
+    stays_allowed: Cell<Option<bool>>,
+    /// The user asked for it, and the phone did not do it.
+    stays_refused: Cell<bool>,
     /// The cable it was paired over, until Conduit's own connection names the phone.
     cable: RefCell<Option<Serial>>,
     waits: Cell<bool>,
@@ -58,6 +62,8 @@ fn get(ctx: &Ctx) -> Rc<Setup> {
         asked: Cell::new(false),
         has_yes: Cell::new(false),
         kind: Cell::new(None),
+        stays_allowed: Cell::new(None),
+        stays_refused: Cell::new(false),
         cable: RefCell::default(),
         waits: Cell::new(false),
         changed: Listeners::default(),
@@ -101,18 +107,18 @@ pub fn set_up_over(ctx: &Ctx, serial: &str) {
 }
 
 /// What came of it. Only counts for the phone in use.
-pub fn set_up(ctx: &Ctx, peer: &str, after: &Granted, kind: Option<Kind>) {
+pub(crate) fn set_up(ctx: &Ctx, peer: &str, after: &Granted, about: About) {
     let s = get(ctx);
     if s.card().is_some_and(|(p, _)| p == peer) {
-        s.answered(peer, Some(Wanted::Automatic), after.clone(), kind);
+        s.answered(peer, Some(Wanted::Automatic), after.clone(), about);
     }
 }
 
 /// "Set up everything" in Settings does the card's work too.
-pub fn set_up_in_settings(ctx: &Ctx, after: &Granted, kind: Option<Kind>) {
+pub(crate) fn set_up_in_settings(ctx: &Ctx, after: &Granted, about: About) {
     let s = get(ctx);
     if let Some((peer, _)) = s.card() {
-        s.answered(&peer, Some(Wanted::Everything), after.clone(), kind);
+        s.answered(&peer, Some(Wanted::Everything), after.clone(), about);
     }
 }
 
@@ -138,6 +144,8 @@ impl Setup {
         self.asked.set(false);
         self.has_yes.set(false);
         self.kind.set(None);
+        self.stays_allowed.set(None);
+        self.stays_refused.set(false);
     }
 
     fn target(&self) -> Option<Serial> {
@@ -165,6 +173,29 @@ impl Setup {
         self.changed.emit();
     }
 
+    /// The offer "Keep this computer allowed": only ever this click.
+    fn keep_allowed(self: &Rc<Self>) {
+        if self.busy.get() {
+            return;
+        }
+        let Some(((peer, _), serial, adb)) = self.card().and_then(|c| Some((c, self.target()?, self.ctx.adb()?))) else { return };
+        self.busy.set(true);
+        self.quiet.set(false);
+        self.changed.emit();
+        let weak = Rc::downgrade(self);
+        phone_setup::keep_allowed(&self.ctx, adb, serial, true, move |about| {
+            let Some(s) = weak.upgrade().filter(|s| s.card().is_some_and(|(p, _)| p == peer)) else { return };
+            s.busy.set(false);
+            s.kind.set(about.kind.or(s.kind.get()));
+            s.stays_allowed.set(about.stays_allowed.or(s.stays_allowed.get()));
+            s.stays_refused.set(about.stays_allowed == Some(false));
+            if s.has_yes.get() {
+                s.run(Some(Wanted::Everything));
+            }
+            s.changed.emit();
+        });
+    }
+
     fn run(self: &Rc<Self>, wanted: Option<Wanted>) {
         if self.busy.get() {
             return;
@@ -174,17 +205,17 @@ impl Setup {
         self.quiet.set(wanted.is_none() && self.granted.borrow().is_some());
         self.changed.emit();
         let weak = Rc::downgrade(self);
-        phone_setup::run_on(&self.ctx, adb, serial, wanted, move |after, kind| {
+        phone_setup::run_on(&self.ctx, adb, serial, wanted, move |after, about| {
             // Not when another phone took its place meanwhile.
             if let Some(s) = weak.upgrade().filter(|s| s.card().is_some_and(|(p, _)| p == peer)) {
-                s.answered(&peer, wanted, after, kind);
+                s.answered(&peer, wanted, after, about);
             }
         });
     }
 
-    fn answered(self: &Rc<Self>, peer: &str, wanted: Option<Wanted>, after: Granted, kind: Option<Kind>) {
+    fn answered(self: &Rc<Self>, peer: &str, wanted: Option<Wanted>, after: Granted, about: About) {
         self.busy.set(false);
-        self.kind.set(kind.or(self.kind.get()));
+        self.kind.set(about.kind.or(self.kind.get()));
         if after.is_empty() {
             self.cable.take();
             self.waits.set(true);
@@ -197,6 +228,7 @@ impl Setup {
             });
         } else {
             self.granted.replace(Some(after));
+            self.stays_allowed.set(about.stays_allowed);
             if wanted == Some(Wanted::Everything) {
                 self.asked.set(true);
                 self.has_yes.set(false);
@@ -236,6 +268,8 @@ impl Setup {
             asked: self.asked.get(),
             kind: self.kind.get(),
             calls,
+            stays_allowed: self.stays_allowed.get(),
+            stays_refused: self.stays_refused.get(),
         };
         Some(rules::card(&phone, facts))
     }
@@ -345,7 +379,7 @@ fn draw(root: &gtk::Box, setup: &Rc<Setup>, card: Option<&Card>) {
         });
         buttons.append(&b);
     }
-    let close = PillButton::new("", card.close, if done { Role::Primary } else { Role::Tonal }).button;
+    let close = PillButton::new("", card.close, if done { Role::Primary } else { Role::Surface }).button;
     let weak = Rc::downgrade(setup);
     close.connect_clicked(move |_| {
         if let Some(s) = weak.upgrade() {
@@ -370,7 +404,21 @@ fn draw(root: &gtk::Box, setup: &Rc<Setup>, card: Option<&Card>) {
             Mark::OnPhone => ("warning", true),
             Mark::Optional => (sym::INFO, false),
         };
-        root.append(&row(symbol, soft, l.title, &l.detail).0);
+        let (line, words) = row(symbol, soft, l.title, &l.detail);
+        if let Some(label) = l.button {
+            let b = PillButton::new("", label, Role::Surface).button;
+            b.set_sensitive(!card.busy);
+            b.set_halign(gtk::Align::Start);
+            b.set_margin_top(4);
+            let weak = Rc::downgrade(setup);
+            b.connect_clicked(move |_| {
+                if let Some(s) = weak.upgrade() {
+                    s.keep_allowed();
+                }
+            });
+            words.append(&b);
+        }
+        root.append(&line);
     }
     // Not `pixel::mark_ends`: it leaves out what cannot be seen yet.
     if let Some((first, last)) = root.first_child().zip(root.last_child()) {

@@ -1721,7 +1721,17 @@ the guide took for a too old phone app: both answers now ask for the PIN. Seen f
 16 (install, PIN typed on the shown screen, paired by itself 17 s later); on Linux with the pretend phone (`guide.py`), which shows
 no picture. The guide has a part for broken screens, `FirstSteps.brokenCases`, with what can't
 work: a dark phone that never allowed this computer. Android 11+ forgets a computer after 7 days without it (read in the Settings app
-of 11 to 17); the guide names Android's own switch, Conduit does not change it.
+of 11 to 17).
+
+**The 7 days** (user decision, 2026-12-28): Conduit offers to switch them off, "Keep this computer allowed" (`StaysAllowed.swift`,
+`shell/stays_allowed.rs`): on the card after a pairing, and as a switch in both directions in Settings › Set up your phone. It writes
+`adb_allowed_connection_time`, `0` or `604800000`, and reads it back. On simulated 16 and 17 those are the values Android's own
+switch, Disable adb authorization timeout, writes and follows; on 11 to 15 they were written and read back, but the switch was not
+looked at. It lowers the phone's protection for every computer the phone ever allowed, so it is no `Grant`: neither the automatic
+setup nor "Allow both" nor "Set up everything" touches it, and it never counts as left to do. Android 9 and 10 take the setting and
+have no such rule, so nothing is offered there. The click was seen on Linux with the pretend phone (`ready.py`, a refusal included); of
+the Mac app only its commands were run (simulated 10, 11, 13, 15, 16, 17), not the card and the switch themselves. Not seen: a phone
+that let a computer in after more than 7 days because of it.
 
 **Quick settings, each switched and read back** on simulated phones with Conduit's own lines (`-`: this Android gives a computer no
 way, and Conduit says so):

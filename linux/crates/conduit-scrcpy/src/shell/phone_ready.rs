@@ -2,6 +2,7 @@
 //! computer has set up, what needs a yes here, and what only its owner can do, with the place to tap.
 
 use super::phone_setup::{Grant, Granted};
+use super::stays_allowed;
 use crate::phone_maker::{usb_debugging, Kind};
 
 /// In the order the card lists them: what is left to do comes first.
@@ -20,6 +21,8 @@ pub struct Line {
     pub title: &'static str,
     pub detail: String,
     pub mark: Mark,
+    /// An offer with a click of its own; [`Card::button`] leaves it alone.
+    pub button: Option<&'static str>,
 }
 
 /// What is known about the phone.
@@ -37,6 +40,10 @@ pub struct Facts<'a> {
     pub asked: bool,
     /// Its own switch for calls; `None` while the phone app has not said.
     pub calls: Option<bool>,
+    /// [`stays_allowed::is_on`]; `None` leaves the offer out.
+    pub stays_allowed: Option<bool>,
+    /// The user asked for that, and the phone did not do it.
+    pub stays_refused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +173,7 @@ fn line(f: &Feature, granted: &Granted, asked: bool) -> Option<Line> {
     } else {
         (f.gives.to_owned(), Mark::Ready)
     };
-    Some(Line { title: f.title, detail, mark })
+    Some(Line { title: f.title, detail, mark, button: None })
 }
 
 fn calls(on: bool) -> Line {
@@ -175,7 +182,18 @@ fn calls(on: bool) -> Line {
     } else {
         ("If you want them here: on the phone, open Conduit › Settings and switch on Call awareness.", Mark::Optional)
     };
-    Line { title: "Calls", detail: detail.to_owned(), mark }
+    Line { title: "Calls", detail: detail.to_owned(), mark, button: None }
+}
+
+fn stays(on: bool, facts: &Facts) -> Line {
+    let (detail, mark, button) = if on {
+        (format!("{}{}", stays_allowed::WHEN_ON, stays_allowed::UNDO), Mark::Ready, None)
+    } else if facts.stays_refused {
+        (stays_allowed::refused(facts.kind), Mark::Optional, Some("Try again"))
+    } else {
+        (stays_allowed::WHEN_OFF.to_owned(), Mark::Optional, Some(stays_allowed::BUTTON))
+    };
+    Line { title: stays_allowed::TITLE, detail, mark, button: button.filter(|_| !facts.away) }
 }
 
 pub fn card(phone: &str, facts: Facts) -> Card {
@@ -193,6 +211,7 @@ pub fn card(phone: &str, facts: Facts) -> Card {
             title: "No cable?",
             detail: "On the phone, open Conduit › Setup and allow what is listed there.".to_owned(),
             mark: Mark::Optional,
+            button: None,
         };
         let lines = if facts.busy { Vec::new() } else { vec![without] };
         return Card { title, detail, to_do, lines, busy: facts.busy, button: None, close: "Not now" };
@@ -204,9 +223,15 @@ pub fn card(phone: &str, facts: Facts) -> Card {
             title: "If the phone closes Conduit",
             detail: format!("Phones by {} may do that to save power. There: {path}", maker.name()),
             mark: Mark::Optional,
+            button: None,
         });
     }
     lines.sort_by_key(|l| l.mark);
+    // Above all that is fine, or nobody would see it; and it stays there, to show what came of the click.
+    let left = lines.iter().take_while(|l| l.mark <= Mark::YourYes).count();
+    if let Some(on) = facts.stays_allowed {
+        lines.insert(left, stays(on, &facts));
+    }
     let count = |m| lines.iter().filter(|l| l.mark == m).count();
     let (refused, yes) = (count(Mark::OnPhone), count(Mark::YourYes));
     let title = match refused {
@@ -340,6 +365,35 @@ mod tests {
         let off = with(Some(false));
         assert_eq!(mark(&off, "Calls"), Some(Mark::Optional));
         assert_eq!((off.title.as_str(), off.button), ("X is ready", None));
+    }
+
+    /// It lowers the phone's protection, so it is never part of the big button and never left to do.
+    #[test]
+    fn staying_allowed_is_an_offer_of_its_own() {
+        let g = all(36, false, true);
+        let with = |on: Option<bool>, refused, away, said: &str| {
+            let facts = Facts { granted: Some(&g), away, kind: Kind::parse(said), stays_allowed: on, stays_refused: refused, ..Facts::default() };
+            card("X", facts)
+        };
+        assert_eq!(mark(&with(None, false, false, ""), stays_allowed::TITLE), None);
+        let off = with(Some(false), false, false, "");
+        let l = &off.lines[0];
+        assert_eq!((l.title, l.mark, l.button), (stays_allowed::TITLE, Mark::Optional, Some("Keep allowed")));
+        assert!(l.detail.contains("every computer this phone has allowed"));
+        assert_eq!((off.title.as_str(), off.button, off.close), ("X is ready", None, "Done"));
+        let mut camera = g.clone();
+        camera.insert(Grant::Camera, false);
+        let c = card("X", Facts { granted: Some(&camera), stays_allowed: Some(false), ..Facts::default() });
+        assert_eq!((c.button, c.lines[1].title), (Some("Allow"), stays_allowed::TITLE), "the yes to the camera is about the camera only");
+        assert_eq!(with(Some(false), false, true, "").lines[0].button, None);
+        let on = with(Some(true), false, false, "");
+        let l = &on.lines[0];
+        assert_eq!((l.title, l.mark, l.button), (stays_allowed::TITLE, Mark::Ready, None), "it stays where the click was");
+        assert!(l.detail.contains("Settings › Set up your phone"));
+        let refused = with(Some(false), true, false, "Xiaomi\nV140\n\n1\n\n");
+        let l = &refused.lines[0];
+        assert_eq!((l.button, refused.close), (Some("Try again"), "Done"));
+        assert!(l.detail.contains("Disable adb authorization timeout") && l.detail.contains("Security settings"));
     }
 
     /// Paired by QR code: nothing but a cable gets any further.

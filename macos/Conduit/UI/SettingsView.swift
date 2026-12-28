@@ -351,6 +351,12 @@ struct SettingsView: View {
                         }
                     }
                 }
+                // Not one of the permissions above: "Set up everything" leaves it alone.
+                if let on = s.staysAllowed {
+                    preferenceRow(StaysAllowed.title, subtitle: on ? StaysAllowed.whenOn : StaysAllowed.whenOff, icon: "schedule",
+                                  position: .middle, isOn: Binding(get: { on }, set: { s.setStaysAllowed($0) }))
+                        .disabled(s.busy)
+                }
                 PixelGroupRow(position: .last) {
                     HStack(spacing: 10) {
                         PixelPillButton("Set up everything", icon: "auto_awesome", role: .primary, height: 38) {

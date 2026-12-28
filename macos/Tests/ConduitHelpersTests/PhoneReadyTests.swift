@@ -75,6 +75,26 @@ import Testing
         #expect(mark(off, "Calls") == .optional && off.isDone)
     }
 
+    /// It lowers the phone's protection, so it is never part of the big button and never left to do.
+    @Test func stayingAllowedIsAnOfferOfItsOwn() throws {
+        func card(_ on: Bool?, refused: Bool = false, away: Bool = false, except: Set<PhoneSetup.Grant> = [], kind: PhoneKind? = nil) -> PhoneReady {
+            PhoneReady(phone: "X", granted: all(sdk: 36, except: except), isAway: away, kind: kind, staysAllowed: on, staysRefused: refused)
+        }
+        #expect(mark(card(nil), StaysAllowed.title) == nil)
+        let off = card(false), line = try #require(off.lines.first)
+        #expect(line.title == StaysAllowed.title && line.mark == .optional && line.button == "Keep allowed")
+        #expect(line.detail.contains("every computer this phone has allowed") && off.isDone && off.button == nil && off.title == "X is ready")
+        let camera = card(false, except: [.camera])
+        #expect(camera.button == "Allow" && camera.lines[1].title == StaysAllowed.title, "the yes to the camera is about the camera only")
+        #expect(card(false, away: true).lines[0].button == nil)
+        let on = try #require(card(true).lines.first)
+        #expect(on.title == StaysAllowed.title, "it stays where the click was")
+        #expect(on.mark == .ready && on.button == nil && on.detail.contains("Settings › Set up your phone"))
+        let refused = try #require(card(false, refused: true, kind: PhoneKind("Xiaomi\nV140\n\n1\n\n")).lines.first)
+        #expect(refused.button == "Try again" && refused.detail.contains("Disable adb authorization timeout"))
+        #expect(refused.detail.contains("Security settings") && card(false, refused: true).isDone)
+    }
+
     /// Paired by QR code: nothing but a cable gets any further.
     @Test func aPhoneOutOfReachIsToldToBePluggedIn() {
         let card = PhoneReady(phone: "X", granted: [:])

@@ -400,7 +400,7 @@ pub const BROKEN_CASES: [&str; 4] = [
     "None of this works, and it never allowed this computer: then Conduit can't get in. Android protects what is on the phone.",
 ];
 pub const BROKEN_LATER: &str = "Android 11 and newer forget a computer after 7 days without it, and then ask on the broken screen again. \
-                                Once you are in, switch on “Disable adb authorization timeout” in the phone's Developer options.";
+                                Once the phone is paired, Conduit can switch that off: Settings › Set up your phone.";
 
 /// After [`Work::NeedsSwitch`], once Conduit has stopped looking.
 pub const SWITCH_STAYED_OFF: &str =

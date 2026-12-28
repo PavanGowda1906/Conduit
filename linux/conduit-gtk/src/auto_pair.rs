@@ -616,9 +616,9 @@ impl AutoPair {
         if in_use {
             crate::ui::phone_ready::set_up_over(&self.ctx, serial);
         }
-        crate::ui::settings::phone_setup::after_pairing(&self.ctx, serial, move |after, kind| {
+        crate::ui::settings::phone_setup::after_pairing(&self.ctx, serial, move |after, about| {
             let Some(me) = me.upgrade() else { return };
-            crate::ui::phone_ready::set_up(&me.ctx, &owner, &after, kind);
+            crate::ui::phone_ready::set_up(&me.ctx, &owner, &after, about);
             // Unplugged meanwhile: nothing is known about the phone.
             if !after.is_empty() {
                 let left = crate::ui::settings::phone_setup::refused(&after);

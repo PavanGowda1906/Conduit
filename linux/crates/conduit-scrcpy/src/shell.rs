@@ -25,6 +25,7 @@ mod front;
 pub mod phone_ready;
 pub mod phone_setup;
 mod screen;
+pub mod stays_allowed;
 pub use double_tap::{give_back_double_tap, hold_double_tap, read_double_tap};
 pub use front::{dismiss_lock_screen, home_in_front, undo_home_lock, user_state, watch_front};
 pub use levels::{

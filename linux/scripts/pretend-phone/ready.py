@@ -19,6 +19,7 @@ auto() {{ if [ "$(cat auto 2>/dev/null)" = ignore ]; then rm auto; else echo all
 case "$*" in
   *"getprop ro.product.manufacturer"*) printf 'Xiaomi\nV140\n\n1\n\n' ;;
   *"pm path"*) echo package:/data/app/base.apk ;;
+  *"settings get global adb_allowed_connection_time"*) echo 31; on stays && echo 0 || echo null ;;
   *"getprop ro.build.version.sdk"*) printf '31\\nV140\\n\\n' ;;
   *"appops set {C} 10008 allow; appops set {C} 10008 allow"*) auto; auto ;;
   *"appops set {C} 10008"*) auto ;;
@@ -34,6 +35,7 @@ case "$*" in
   *PROJECT_MEDIA*) on capture && echo "PROJECT_MEDIA: allow" || echo "No operations." ;;
   *"settings put secure enabled_accessibility_services"*) touch on-input ;;
   *"get secure enabled_accessibility_services"*) on input && echo "{C}/.ConduitInputAccessibilityService" || echo null ;;
+  *"settings put global adb_allowed_connection_time 0"*) on keeps-no || touch on-stays ;;
   *"pm grant"*WRITE_SECURE_SETTINGS*) touch on-keeper ;;
   *"pm grant"*CAMERA*) touch on-camera ;;
   *"pm grant"*) touch on-nearby ;;
@@ -76,6 +78,9 @@ n = len(calls("allow_listener")); wait(1); say("and nothing is allowed a second 
 click("Allow both"); say("one click, and all is ready", until(lambda: has("You can unplug it"), 15)); picture("ready-3-done")
 say("both were allowed by that click", len(calls("PROJECT_MEDIA allow")) == 1 and len(calls("permission.CAMERA")) == 1 and len(calls("put secure enabled_accessibility")) == 1)
 say("only ever this phone", all(c.startswith(f"-s {SERIAL} ") or c.startswith(("devices", "start-server", "version", "--version")) for c in calls("")))
+say("staying allowed is no part of that click, only an offer", not calls("put global") and has("Keep this computer allowed") and has("every computer this phone has allowed"))
+on("keeps-no"); click("Keep allowed"); say("a phone that refuses that is said, with the way by hand", until(lambda: has("Disable adb authorization timeout"), 15)); picture("ready-3b-refused")
+off("keeps-no"); click("Try again"); say("and a click of its own does it", until(lambda: has("no longer asks again after 7 days"), 15) and len(calls("put global adb_allowed_connection_time 0")) == 2); picture("ready-3c-stays")
 click("Done"); say("closed for good", until(lambda: not has("You can unplug it"), 4) and until(lambda: saved() is None, 4)); quit_(app_)
 app_ = start(); until(lambda: has("Quick Controls"), 25); wait(2); say("also after a restart", not has("is ready") and not has("Plug it in once")); picture("ready-4-closed")
 say("still running", app_.poll() is None); quit_(app_)

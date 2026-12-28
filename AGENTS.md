@@ -46,7 +46,9 @@ Android compile/target SDK 35, min SDK 28, real device Android 16 (SDK 36) / Ori
   present, `pm path com.conduit.companion` succeeds, or `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`). Never plain
   `adb`, never "first device". Other ADB devices (Arduino, SBCs, other phones) are never addressed. One exception for a
   new phone (user decision 2026-12-27): installing the companion, only on the user's click that names the model, only
-  when exactly one Android phone is on USB by the same entry rules and it has no companion.
+  when exactly one Android phone is on USB by the same entry rules and it has no companion. That click also covers, on the
+  same phone (user decision 2026-12-28): reading its brand and two install switches, opening its Developer options, looking
+  again for up to ten minutes, and showing its screen while it waits for its first PIN.
 - **Shizuku:** adbd's TCP 5555 is shared with Shizuku (user decision 2026-12-12). Wireless scrcpy arms 5555, never
   moves adbd to another port, never closes it on disarm, and reaches it only through the encrypted bridge (never
   `adb connect <phone-ip>:5555`). The only direct network adb connection is the paired TLS Wireless debugging port,
@@ -75,7 +77,7 @@ Run all four before reporting a code change as complete (counts verified 2026-12
 |---|---|---|
 | Rust | `cargo test --workspace` | 518 passed |
 | Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 626 debug unit tests (`testDebugUnitTest`) |
-| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1015 passed (922 Swift Testing + 93 XCTest) |
+| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1019 passed (926 Swift Testing + 93 XCTest) |
 | Xcode | `(cd macos && xcodegen generate) && xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO` | BUILD SUCCEEDED |
 
 Run the app with `bash scripts/run-macos.sh [--release]` (signs the bundle so Local Network privacy allows LAN).

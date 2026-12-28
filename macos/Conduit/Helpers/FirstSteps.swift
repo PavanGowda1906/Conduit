@@ -179,7 +179,7 @@ public struct FirstSteps: Equatable, Sendable {
         "None of this works, and it never allowed this Mac: then Conduit can't get in. Android protects what is on the phone.",
     ]
     public static let brokenLater = "Android 11 and newer forget a computer after 7 days without it, and then ask on the broken screen again. "
-        + "Once you are in, switch on “Disable adb authorization timeout” in the phone's Developer options."
+        + "Once the phone is paired, Conduit can switch that off: Settings › Set up your phone."
 
     // MARK: Words for a failed install
 
