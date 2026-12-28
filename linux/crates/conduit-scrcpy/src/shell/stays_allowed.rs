@@ -50,11 +50,31 @@ pub const WHEN_OFF: &str = "After 7 days without this computer, the phone asks o
                             good. That then counts for every computer this phone has allowed.";
 pub const WHEN_ON: &str = "The phone no longer asks again after 7 days. That counts for every computer it has allowed.";
 pub(super) const UNDO: &str = " To undo it: Settings › Set up your phone.";
+/// What came of a click that did not do it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    Refused,
+    NoAnswer,
+}
+
+const NO_ANSWER: &str = "The phone did not answer, so nothing is known to have changed. Is it still connected?";
 /// Android's name for it, where the phone does not let a computer change it.
-const BY_HAND: &str = "The phone did not let this computer change it. There, open Developer options and switch on Disable adb \
+const BY_HAND: &str = "The phone did not let this computer change it. You find it in the phone's Developer options: Disable adb \
                        authorization timeout.";
 
-pub fn refused(kind: Option<Kind>) -> String {
+/// What to say when the phone has `now` after a click for `on`; `None`: it worked.
+pub fn trouble(on: bool, now: Option<bool>) -> Option<Trouble> {
+    match now {
+        Some(is) if is == on => None,
+        Some(_) => Some(Trouble::Refused),
+        None => Some(Trouble::NoAnswer),
+    }
+}
+
+pub fn words(trouble: Trouble, kind: Option<Kind>) -> String {
+    if trouble == Trouble::NoAnswer {
+        return NO_ANSWER.to_owned();
+    }
     let hint = kind.and_then(Kind::switch_in_the_way).map(|s| format!(" A switch on the phone may be in the way: {s}"));
     format!("{BY_HAND}{}", hint.unwrap_or_default())
 }
@@ -80,6 +100,14 @@ mod tests {
         assert_eq!(set(true).to_shell_line().as_str(), "settings put global adb_allowed_connection_time 0");
         assert_eq!(set(false).to_shell_line().as_str(), "settings put global adb_allowed_connection_time 604800000");
         assert!(read().to_shell_line().as_str().ends_with("settings get global adb_allowed_connection_time"));
+    }
+
+    #[test]
+    fn a_refusal_and_no_answer_are_two_things() {
+        assert_eq!((trouble(true, Some(true)), trouble(false, Some(false))), (None, None));
+        assert_eq!((trouble(true, Some(false)), trouble(false, Some(true))), (Some(Trouble::Refused), Some(Trouble::Refused)));
+        assert_eq!(trouble(true, None), Some(Trouble::NoAnswer));
+        assert!(words(Trouble::NoAnswer, None).contains("did not answer") && words(Trouble::Refused, None).contains("Developer options"));
     }
 
     /// Nothing else that is allowed on the phone brings it along.

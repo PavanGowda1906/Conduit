@@ -14,6 +14,7 @@ use conduit_platform::settings::SetupCard;
 use conduit_scrcpy::phone_maker::Kind;
 use conduit_scrcpy::shell::phone_ready::{self as rules, Card, Facts, Mark};
 use conduit_scrcpy::shell::phone_setup::{Granted, Wanted};
+use conduit_scrcpy::shell::stays_allowed::{self, Trouble};
 use gtk::{glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -37,8 +38,10 @@ struct Setup {
     kind: Cell<Option<Kind>>,
     /// `None`: nothing to offer on this phone.
     stays_allowed: Cell<Option<bool>>,
-    /// The user asked for it, and the phone did not do it.
-    stays_refused: Cell<bool>,
+    /// The user asked for it, and it did not work.
+    stays_trouble: Cell<Option<Trouble>>,
+    /// Asked for while the phone was busy with something else: done right after that.
+    wants_to_stay: Cell<bool>,
     /// The cable it was paired over, until Conduit's own connection names the phone.
     cable: RefCell<Option<Serial>>,
     waits: Cell<bool>,
@@ -63,7 +66,8 @@ fn get(ctx: &Ctx) -> Rc<Setup> {
         has_yes: Cell::new(false),
         kind: Cell::new(None),
         stays_allowed: Cell::new(None),
-        stays_refused: Cell::new(false),
+        stays_trouble: Cell::new(None),
+        wants_to_stay: Cell::new(false),
         cable: RefCell::default(),
         waits: Cell::new(false),
         changed: Listeners::default(),
@@ -145,7 +149,8 @@ impl Setup {
         self.has_yes.set(false);
         self.kind.set(None);
         self.stays_allowed.set(None);
-        self.stays_refused.set(false);
+        self.stays_trouble.set(None);
+        self.wants_to_stay.set(false);
     }
 
     fn target(&self) -> Option<Serial> {
@@ -175,10 +180,19 @@ impl Setup {
 
     /// The offer "Keep this computer allowed": only ever this click.
     fn keep_allowed(self: &Rc<Self>) {
-        if self.busy.get() {
+        self.wants_to_stay.set(true);
+        self.quiet.set(false);
+        self.go_on_keeping();
+        self.changed.emit();
+    }
+
+    fn go_on_keeping(self: &Rc<Self>) {
+        if self.busy.get() || !self.wants_to_stay.replace(false) {
             return;
         }
-        let Some(((peer, _), serial, adb)) = self.card().and_then(|c| Some((c, self.target()?, self.ctx.adb()?))) else { return };
+        let Some(((peer, _), serial, adb)) = self.card().and_then(|c| Some((c, self.target()?, self.ctx.adb()?))) else {
+            return self.stays_trouble.set(Some(Trouble::NoAnswer));
+        };
         self.busy.set(true);
         self.quiet.set(false);
         self.changed.emit();
@@ -188,7 +202,7 @@ impl Setup {
             s.busy.set(false);
             s.kind.set(about.kind.or(s.kind.get()));
             s.stays_allowed.set(about.stays_allowed.or(s.stays_allowed.get()));
-            s.stays_refused.set(about.stays_allowed == Some(false));
+            s.stays_trouble.set(stays_allowed::trouble(true, about.stays_allowed));
             if s.has_yes.get() {
                 s.run(Some(Wanted::Everything));
             }
@@ -241,6 +255,7 @@ impl Setup {
                 self.run(Some(Wanted::Everything));
             }
         }
+        self.go_on_keeping();
         self.changed.emit();
     }
 
@@ -269,7 +284,7 @@ impl Setup {
             kind: self.kind.get(),
             calls,
             stays_allowed: self.stays_allowed.get(),
-            stays_refused: self.stays_refused.get(),
+            stays_trouble: self.stays_trouble.get(),
         };
         Some(rules::card(&phone, facts))
     }

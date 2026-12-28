@@ -70,10 +70,10 @@ public struct PhoneReady: Equatable, Sendable {
     ///   - asked: the user has said yes to the grants that need one.
     ///   - calls: its own switch for calls; nil while the phone app has not said.
     ///   - staysAllowed: `StaysAllowed.isOn`; nil leaves the offer out.
-    ///   - staysRefused: the user asked for that, and the phone did not do it.
+    ///   - staysTrouble: the user asked for that, and it did not work.
     public init(phone: String, granted: [PhoneSetup.Grant: Bool], isAway: Bool = false, isBusy: Bool = false,
                 kind: PhoneKind? = nil, asked: Bool = false, calls: Bool? = nil,
-                staysAllowed: Bool? = nil, staysRefused: Bool = false) {
+                staysAllowed: Bool? = nil, staysTrouble: StaysAllowed.Trouble? = nil) {
         let phone = phone.isEmpty ? "Your phone" : phone
         guard !granted.isEmpty else {
             lines = isBusy ? [] : [Line(title: "No cable?", detail: "On the phone, open Conduit › Setup and allow what is listed there.",
@@ -101,8 +101,8 @@ public struct PhoneReady: Equatable, Sendable {
         // Above all that is fine, or nobody would see it; and it stays there, to show what came of the click.
         let offer = staysAllowed.map { on in
             Line(title: StaysAllowed.title,
-                 detail: on ? StaysAllowed.whenOn + StaysAllowed.undo : staysRefused ? StaysAllowed.refused(kind) : StaysAllowed.whenOff,
-                 mark: on ? .ready : .optional, button: on || isAway ? nil : staysRefused ? "Try again" : StaysAllowed.button)
+                 detail: on ? StaysAllowed.whenOn + StaysAllowed.undo : staysTrouble.map { StaysAllowed.words($0, kind) } ?? StaysAllowed.whenOff,
+                 mark: on ? .ready : .optional, button: on || isAway ? nil : staysTrouble != nil ? "Try again" : StaysAllowed.button)
         }
         self.lines = Mark.allCases.flatMap { mark in
             lines.filter { $0.mark == mark } + (mark == .yourYes ? [offer].compactMap { $0 } : [])

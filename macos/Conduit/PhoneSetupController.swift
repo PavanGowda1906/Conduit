@@ -88,7 +88,7 @@ final class PhoneSetupController: ObservableObject {
             self.busy = false
             guard serial == AdbTarget.shared.streamingSerial else { return self.refresh() }
             if let now { self.staysAllowed = now }
-            self.message = now == on ? nil : now == nil ? "The phone went away. Connect it and try again." : StaysAllowed.refused(kind)
+            self.message = now == on ? nil : StaysAllowed.words(now == nil ? .noAnswer : .refused, kind)
         }
     }
 

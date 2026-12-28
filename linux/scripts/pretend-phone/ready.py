@@ -17,7 +17,7 @@ esac
 on cable || exit 1
 auto() {{ if [ "$(cat auto 2>/dev/null)" = ignore ]; then rm auto; else echo allow >auto; fi; }}
 case "$*" in
-  *"getprop ro.product.manufacturer"*) printf 'Xiaomi\nV140\n\n1\n\n' ;;
+  *"getprop ro.product.manufacturer"*) on slow && sleep 2; printf 'Xiaomi\nV140\n\n1\n\n' ;;
   *"pm path"*) echo package:/data/app/base.apk ;;
   *"settings get global adb_allowed_connection_time"*) echo 31; on stays && echo 0 || echo null ;;
   *"getprop ro.build.version.sdk"*) printf '31\\nV140\\n\\n' ;;
@@ -36,6 +36,7 @@ case "$*" in
   *"settings put secure enabled_accessibility_services"*) touch on-input ;;
   *"get secure enabled_accessibility_services"*) on input && echo "{C}/.ConduitInputAccessibilityService" || echo null ;;
   *"settings put global adb_allowed_connection_time 0"*) on keeps-no || touch on-stays ;;
+  *"settings put global adb_allowed_connection_time 604800000"*) on keeps-no || rm -f on-stays ;;
   *"pm grant"*WRITE_SECURE_SETTINGS*) touch on-keeper ;;
   *"pm grant"*CAMERA*) touch on-camera ;;
   *"pm grant"*) touch on-nearby ;;
@@ -81,6 +82,21 @@ say("only ever this phone", all(c.startswith(f"-s {SERIAL} ") or c.startswith(("
 say("staying allowed is no part of that click, only an offer", not calls("put global") and has("Keep this computer allowed") and has("every computer this phone has allowed"))
 on("keeps-no"); click("Keep allowed"); say("a phone that refuses that is said, with the way by hand", until(lambda: has("Disable adb authorization timeout"), 15)); picture("ready-3b-refused")
 off("keeps-no"); click("Try again"); say("and a click of its own does it", until(lambda: has("no longer asks again after 7 days"), 15) and len(calls("put global adb_allowed_connection_time 0")) == 2); picture("ready-3c-stays")
+# The way back, in Settings; and a click while Conduit is just looking at the phone again.
+STAYS, OFF = "Keep this computer allowed", "put global adb_allowed_connection_time 604800000"
+def switch(): return next(((n, st.contains(Atspi.StateType.CHECKED)) for n, st in walk(app()) if n.get_role_name() in ("switch", "toggle button", "check box") and name(n) == STAYS), (None, None))
+def turn(): switch()[0].get_action_iface().do_action(0)
+def settings(open_):
+    if open_: click("Settings (Ctrl+,)"); return until(lambda: switch()[0], 8)
+    w = next(w for w in (app().get_child_at_index(i) for i in range(app().get_child_count())) if "Settings" in (w.get_name() or ""))
+    next(n for n, _ in walk(w, 1) if n.get_role_name() in BUTTONS and name(n) == "Close").get_action_iface().do_action(0); return until(lambda: not switch()[0], 5)
+settings(True); say("the switch in Settings knows it is on", until(lambda: switch()[1], 15)); picture("ready-3d-settings")
+on("keeps-no"); turn(); say("a phone that refuses to go back: said, and the switch stays on", until(lambda: has("Disable adb authorization timeout"), 15) and len(calls(OFF)) == 1 and switch()[1]); picture("ready-3e-refused")
+off("keeps-no"); turn(); say("switched off, back to the 7 days", until(lambda: len(calls(OFF)) == 2 and switch()[1] is False and has("After 7 days"), 15))
+settings(False); say("the card offers it again", until(lambda: has("Keep allowed"), 15))
+settings(True); wait(2); n = len(calls("put global adb_allowed_connection_time 0")); on("slow"); looks = len(calls("getprop ro.product.manufacturer")); settings(False)
+say("back in the window, Conduit looks at the phone again", until(lambda: len(calls("getprop ro.product.manufacturer")) > looks, 10, 0.05)); click("Keep allowed")
+say("a click in the middle of that is not lost", len(calls("put global adb_allowed_connection_time 0")) == n and until(lambda: len(calls("put global adb_allowed_connection_time 0")) == n + 1 and has("no longer asks again"), 15)); off("slow")
 click("Done"); say("closed for good", until(lambda: not has("You can unplug it"), 4) and until(lambda: saved() is None, 4)); quit_(app_)
 app_ = start(); until(lambda: has("Quick Controls"), 25); wait(2); say("also after a restart", not has("is ready") and not has("Plug it in once")); picture("ready-4-closed")
 say("still running", app_.poll() is None); quit_(app_)

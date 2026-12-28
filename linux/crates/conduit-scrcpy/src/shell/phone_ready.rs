@@ -42,8 +42,8 @@ pub struct Facts<'a> {
     pub calls: Option<bool>,
     /// [`stays_allowed::is_on`]; `None` leaves the offer out.
     pub stays_allowed: Option<bool>,
-    /// The user asked for that, and the phone did not do it.
-    pub stays_refused: bool,
+    /// The user asked for that, and it did not work.
+    pub stays_trouble: Option<stays_allowed::Trouble>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,8 +188,8 @@ fn calls(on: bool) -> Line {
 fn stays(on: bool, facts: &Facts) -> Line {
     let (detail, mark, button) = if on {
         (format!("{}{}", stays_allowed::WHEN_ON, stays_allowed::UNDO), Mark::Ready, None)
-    } else if facts.stays_refused {
-        (stays_allowed::refused(facts.kind), Mark::Optional, Some("Try again"))
+    } else if let Some(trouble) = facts.stays_trouble {
+        (stays_allowed::words(trouble, facts.kind), Mark::Optional, Some("Try again"))
     } else {
         (stays_allowed::WHEN_OFF.to_owned(), Mark::Optional, Some(stays_allowed::BUTTON))
     };
@@ -371,8 +371,8 @@ mod tests {
     #[test]
     fn staying_allowed_is_an_offer_of_its_own() {
         let g = all(36, false, true);
-        let with = |on: Option<bool>, refused, away, said: &str| {
-            let facts = Facts { granted: Some(&g), away, kind: Kind::parse(said), stays_allowed: on, stays_refused: refused, ..Facts::default() };
+        let with = |on: Option<bool>, refused: bool, away, said: &str| {
+            let facts = Facts { granted: Some(&g), away, kind: Kind::parse(said), stays_allowed: on, stays_trouble: refused.then_some(stays_allowed::Trouble::Refused), ..Facts::default() };
             card("X", facts)
         };
         assert_eq!(mark(&with(None, false, false, ""), stays_allowed::TITLE), None);

@@ -196,7 +196,7 @@ struct PhoneReadyCard: View {
     var body: some View {
         let card = PhoneReady(phone: phone, granted: ready.granted, isAway: ready.isAway, isBusy: ready.isBusy,
                               kind: ready.kind, asked: ready.asked, calls: calls,
-                              staysAllowed: ready.staysAllowed, staysRefused: ready.staysRefused)
+                              staysAllowed: ready.staysAllowed, staysTrouble: ready.staysTrouble)
         PixelSegmentedGroup {
             PixelGroupRow(position: card.lines.isEmpty ? .single : .first) { head(card) }
             ForEach(card.lines) { line in

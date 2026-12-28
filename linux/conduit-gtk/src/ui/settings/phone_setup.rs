@@ -255,11 +255,7 @@ impl Setup {
             {
                 let mut f = s.facts.borrow_mut();
                 f.stays_allowed = now.stays_allowed.or(f.stays_allowed);
-                f.message = match now.stays_allowed {
-                    Some(is) if is == on => None,
-                    Some(_) => Some(stays_allowed::refused(now.kind)),
-                    None => Some("The phone went away. Connect it and try again.".into()),
-                };
+                f.message = stays_allowed::trouble(on, now.stays_allowed).map(|t| stays_allowed::words(t, now.kind));
             }
             s.show();
         });
@@ -358,7 +354,9 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
     let weak = Rc::downgrade(&s);
     s.stays_switch.connect_active_notify(move |sw| {
         if let Some(s) = weak.upgrade().filter(|s| !s.following.get()) {
-            s.keep_allowed(sw.is_active());
+            // Not in here: a switch that is set back while it still tells of its change ends up wrong.
+            let on = sw.is_active();
+            glib::idle_add_local_once(move || s.keep_allowed(on));
         }
     });
     let weak = Rc::downgrade(&s);

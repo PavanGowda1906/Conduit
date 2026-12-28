@@ -25,8 +25,10 @@ final class PhoneReadyController: ObservableObject {
     @Published private(set) var kind: PhoneKind?
     /// `StaysAllowed`; nil: nothing to offer on this phone.
     @Published private(set) var staysAllowed: Bool?
-    /// The user asked for it, and the phone did not do it.
-    @Published private(set) var staysRefused = false
+    /// The user asked for it, and it did not work.
+    @Published private(set) var staysTrouble: StaysAllowed.Trouble?
+    /// Asked for while the phone was busy with something else: done right after that.
+    private var wantsToStay = false
     /// The open cards, by the phone's id.
     @Published private var steps: [String: String]
 
@@ -111,7 +113,19 @@ final class PhoneReadyController: ObservableObject {
 
     /// The offer "Keep this Mac allowed": only ever this click.
     func keepAllowed() {
-        guard !isAsking, let peer, let serial = target, let adb = TunnelModel.locateADB() else { return }
+        wantsToStay = true
+        isBusy = true
+        goOnKeeping()
+    }
+
+    private func goOnKeeping() {
+        guard wantsToStay, !isAsking else { return }
+        wantsToStay = false
+        guard let peer, let serial = target, let adb = TunnelModel.locateADB() else {
+            staysTrouble = .noAnswer
+            isBusy = hasYes
+            return
+        }
         isAsking = true
         isBusy = true
         Task { [weak self] in
@@ -122,7 +136,7 @@ final class PhoneReadyController: ObservableObject {
             self.isAsking = false
             self.isBusy = self.hasYes
             if let now { self.staysAllowed = now }
-            self.staysRefused = now == false
+            self.staysTrouble = now == true ? nil : now == nil ? .noAnswer : .refused
             if self.hasYes { self.run(PhoneSetup.Grant.allCases) }
         }
     }
@@ -145,6 +159,7 @@ final class PhoneReadyController: ObservableObject {
     }
 
     private func answered(_ peer: String, _ wanted: [PhoneSetup.Grant], _ after: [PhoneSetup.Grant: Bool], _ kind: PhoneKind?) {
+        defer { goOnKeeping() }
         isAsking = false
         isBusy = hasYes
         self.kind = kind ?? self.kind
@@ -176,7 +191,8 @@ final class PhoneReadyController: ObservableObject {
         hasYes = false
         kind = nil
         staysAllowed = nil
-        staysRefused = false
+        staysTrouble = nil
+        wantsToStay = false
         asked = false
         notBefore = .distantPast
     }

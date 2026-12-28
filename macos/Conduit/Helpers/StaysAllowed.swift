@@ -34,9 +34,17 @@ public enum StaysAllowed {
         + "That then counts for every computer this phone has allowed."
     public static let whenOn = "The phone no longer asks again after 7 days. That counts for every computer it has allowed."
     public static let undo = " To undo it: Settings › Set up your phone."
+    /// What came of a click that did not do it.
+    public enum Trouble: Equatable, Sendable { case refused, noAnswer }
+
+    static let noAnswer = "The phone did not answer, so nothing is known to have changed. Is it still connected?"
     /// Android's name for it, where the phone does not let a computer change it.
-    static let byHand = "The phone did not let this Mac change it. There, open Developer options and switch on "
+    static let byHand = "The phone did not let this Mac change it. You find it in the phone's Developer options: "
         + "Disable adb authorization timeout."
+
+    public static func words(_ trouble: Trouble, _ kind: PhoneKind?) -> String {
+        trouble == .refused ? refused(kind) : noAnswer
+    }
 
     public static func refused(_ kind: PhoneKind?) -> String {
         byHand + (kind?.switchInTheWay.map { " A switch on the phone may be in the way: \($0)" } ?? "")
