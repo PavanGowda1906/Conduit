@@ -21,7 +21,8 @@ final class PhoneReadyController: ObservableObject {
     @Published private(set) var isAway = true
     /// The user has said yes to the grants that need one.
     @Published private(set) var asked = false
-    @Published private(set) var isLocked = false
+    /// What it says about itself.
+    @Published private(set) var kind: PhoneKind?
     /// The open cards, by the phone's id.
     @Published private var steps: [String: String]
 
@@ -35,6 +36,8 @@ final class PhoneReadyController: ObservableObject {
     /// The cable it was paired over, until the tunnel names the phone.
     private var cable: String?
     private var isAsking = false
+    /// The user has said yes, and the phone has not answered that yet: adb may be busy or starting anew.
+    private var hasYes = false
     private var notBefore = Date.distantPast
     private var subscription: AnyCancellable?
 
@@ -72,9 +75,9 @@ final class PhoneReadyController: ObservableObject {
     /// What came of it.
     func setUp(_ after: [PhoneSetup.Grant: Bool]) {
         guard let peer, peer == about else { return }
-        answered(peer, PhoneSetup.Grant.automatic, after, isLocked: false)
-        // Whether a switch on the phone was in the way.
-        if after.contains(where: { !$0.value && !$0.key.needsExplicitConsent }) { run([]) }
+        answered(peer, PhoneSetup.Grant.automatic, after, nil)
+        // Who made it, and whether a switch on it was in the way.
+        if !after.isEmpty { run([]) }
     }
 
     /// Called every now and then while the card shows. As soon as adb reaches the phone: allows what needs no
@@ -86,8 +89,9 @@ final class PhoneReadyController: ObservableObject {
             about = peer
         }
         if isAway != (target == nil) { isAway = target == nil }
-        guard granted.isEmpty, Date() >= notBefore else { return }
-        run(steps[peer] == Step.waits.rawValue ? PhoneSetup.Grant.automatic : [])
+        if isAway, hasYes, isBusy, !isAsking { isBusy = false }
+        guard granted.isEmpty || hasYes, Date() >= notBefore else { return }
+        run(hasYes ? PhoneSetup.Grant.allCases : steps[peer] == Step.waits.rawValue ? PhoneSetup.Grant.automatic : [])
     }
 
     func lookAgain() {
@@ -95,37 +99,48 @@ final class PhoneReadyController: ObservableObject {
     }
 
     /// Everything missing, with those that need a yes: this click is it.
-    func allowEverything() { run(PhoneSetup.Grant.allCases) }
+    func allowEverything() {
+        hasYes = true
+        isBusy = true
+        run(PhoneSetup.Grant.allCases)
+    }
 
     private func run(_ wanted: [PhoneSetup.Grant]) {
         guard !isAsking, let peer, let serial = target, let adb = TunnelModel.locateADB() else { return }
         isAsking = true
-        isBusy = !wanted.isEmpty || granted.isEmpty
+        isBusy = hasYes || !wanted.isEmpty || granted.isEmpty
         Task { [weak self] in
-            let (after, isLocked) = await Task.detached(priority: .userInitiated) {
+            let (after, kind) = await Task.detached(priority: .userInitiated) {
                 let after = await PhoneSetupController.grant(wanted, adb: adb, serial: serial, allowBridge: true)
-                return (after, await PhoneSetupController.isLocked(after, adb: adb, serial: serial, allowBridge: true))
+                return (after, await PhoneSetupController.kind(adb: adb, serial: serial, allowBridge: true))
             }.value
             // Not when another phone took its place meanwhile.
             guard let self, self.peer == peer, self.about == peer else { return }
-            self.answered(peer, wanted, after, isLocked: isLocked)
+            self.answered(peer, wanted, after, kind)
         }
     }
 
-    private func answered(_ peer: String, _ wanted: [PhoneSetup.Grant], _ after: [PhoneSetup.Grant: Bool], isLocked: Bool) {
+    private func answered(_ peer: String, _ wanted: [PhoneSetup.Grant], _ after: [PhoneSetup.Grant: Bool], _ kind: PhoneKind?) {
         isAsking = false
-        isBusy = false
-        self.isLocked = isLocked
+        isBusy = hasYes
+        self.kind = kind ?? self.kind
         guard !after.isEmpty else {
             cable = nil
             notBefore = Date().addingTimeInterval(5)
             return
         }
         granted = after
-        guard !wanted.isEmpty else { return }
-        Self.log.info("phone setup: \(after.count { $0.value }, privacy: .public) of \(after.count, privacy: .public) in place")
-        if wanted.contains(where: \.needsExplicitConsent) { asked = true }
-        remember(peer, .allowed)
+        if wanted.contains(where: \.needsExplicitConsent) {
+            asked = true
+            hasYes = false
+            isBusy = false
+        }
+        if !wanted.isEmpty {
+            Self.log.info("phone setup: \(after.count { $0.value }, privacy: .public) of \(after.count, privacy: .public) in place")
+            remember(peer, .allowed)
+        }
+        // Said while the phone was busy with something else.
+        if hasYes { run(PhoneSetup.Grant.allCases) }
     }
 
     private func forget() {
@@ -134,7 +149,8 @@ final class PhoneReadyController: ObservableObject {
         granted = [:]
         isAsking = false
         isBusy = false
-        isLocked = false
+        hasYes = false
+        kind = nil
         asked = false
         notBefore = .distantPast
     }

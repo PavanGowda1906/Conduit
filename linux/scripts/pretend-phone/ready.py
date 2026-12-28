@@ -17,7 +17,7 @@ esac
 on cable || exit 1
 auto() {{ if [ "$(cat auto 2>/dev/null)" = ignore ]; then rm auto; else echo allow >auto; fi; }}
 case "$*" in
-  *"getprop persist.security.adbinput"*) echo ;;
+  *"getprop ro.product.manufacturer"*) printf 'Xiaomi\nV140\n\n1\n\n' ;;
   *"pm path"*) echo package:/data/app/base.apk ;;
   *"getprop ro.build.version.sdk"*) printf '31\\nV140\\n\\n' ;;
   *"appops set {C} 10008 allow; appops set {C} 10008 allow"*) auto; auto ;;
@@ -65,7 +65,7 @@ say("paired without a cable: says what the cable is for", until(lambda: has("Plu
 say("and how to let the computer in", has("seven times") and has("switch on USB debugging"))
 on("cable")
 say("plugged in: sets the phone up by itself", until(lambda: has("One thing is left"), 25)); picture("ready-2-refused")
-say("what the phone refused, and where to tap", has("open Conduit › Access and allow Notification access"))
+say("what the phone refused, and where to tap", has("open Conduit › Setup and allow Notification access"))
 say("and that a switch of the phone is off", has("USB debugging (Security settings) is off"))
 say("the deleted entry is not taken for a no", not has("switch on Autostart") and has("comes back by itself"))
 say("nothing about the screen or the camera without a yes", not any(calls(c) for c in ("PROJECT_MEDIA allow", "put secure", "permission.CAMERA")) and has("May this computer show") and has("May this computer use the phone's camera"))

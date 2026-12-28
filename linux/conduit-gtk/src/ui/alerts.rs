@@ -1821,21 +1821,21 @@ pub(crate) fn notice(symbol: &str, line: &str, error: bool, trailing: Option<&gt
     b
 }
 
-/// How notification access is turned on, including Android 15/16 Restricted Settings.
+/// How notification access is turned on, including Restricted Settings (Android 13 and later).
 pub(crate) const ACCESS_STEPS: [(&str, &str); 4] = [
     (
         "1",
-        "On the phone open Settings › Apps › Special app access › Notification access (on vivo / OriginOS: search Settings for “Notification access”).",
+        "On the phone, open Conduit › Setup › Notification access and tap Open: that leads to the right page on every phone.",
     ),
     ("2", "Turn on Conduit and confirm."),
     (
         "3",
-        "Switch greyed out? On Android 15 and 16 it is a Restricted Setting: open Settings › Apps › Conduit, tap ⋮ › Allow restricted settings, confirm, then repeat step 1.",
+        "Switch greyed out? Then Android calls it a restricted setting: go back to Conduit › Setup, tap App info, then ⋮ › Allow restricted settings, confirm, and repeat step 1.",
     ),
     ("4", "This card disappears as soon as the phone reports access is on."),
 ];
 
-/// Notification access is off: the exact steps, including Android 15/16 Restricted Settings.
+/// Notification access is off: the exact steps, including Restricted Settings (Android 13 and later).
 fn access_card() -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 12);
     b.add_css_class("px-card");

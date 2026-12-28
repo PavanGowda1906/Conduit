@@ -89,6 +89,13 @@ public enum WirelessScrcpy {
         currentTcpPort == sharedPort ? .reuse(sharedPort) : .rearm(sharedPort)
     }
 
+    /// Restarting adbd closes every window of the phone, also the one its PIN is being typed in: what Conduit
+    /// does by itself waits until none is open.
+    public static func armWaits(_ plan: ArmPlan, byItself: Bool, windowOpen: Bool) -> Bool {
+        if case .rearm = plan { return byItself && windowOpen }
+        return false
+    }
+
     /// Disarming runs `adb usb` (closing adbd's TCP port) only for a port Conduit owns alone.
     /// The shared port stays open for Shizuku; the phone just stops forwarding to it.
     public static func disarmClosesPort(_ armed: UInt16?) -> Bool {

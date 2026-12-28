@@ -102,7 +102,7 @@ object PhoneSetup {
             "battery", "Unrestricted battery",
             listOf("cmd", "deviceidle", "whitelist", "+$PACKAGE"),
             listOf("cmd", "deviceidle", "whitelist"),
-            note = "OriginOS keeps its own background limits; the user may still need Settings > Battery > Background power consumption management > Conduit > Allow.",
+            note = "Many makers keep background limits of their own; Conduit's Setup page names this phone's.",
         ),
         AdbGrant(
             "background", "Run in background",

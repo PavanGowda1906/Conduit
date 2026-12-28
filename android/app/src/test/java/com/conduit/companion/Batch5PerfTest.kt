@@ -269,10 +269,14 @@ class Batch5PerfTest {
     // ---- Task 15: one All Files Access predicate
 
     @Test
-    fun allFilesAccessIsNeverClaimedBelowAndroid11() {
-        assertFalse(AndroidVfsBackend.allFilesAccess(29) { true })
-        assertFalse(AndroidVfsBackend.allFilesAccess(30) { false })
-        assertTrue(AndroidVfsBackend.allFilesAccess(30) { true })
-        assertTrue(AndroidVfsBackend.allFilesAccess(36) { true })
+    fun everyAndroidIsAskedInItsOwnWayWhetherFilesAreOpen() {
+        val never = { error("this Android does not have it") }
+        for (sdk in listOf(30, 33, 36)) for (yes in listOf(true, false)) {
+            assertEquals(yes, AndroidVfsBackend.allFilesAccess(sdk, { yes }, never, never))
+        }
+        assertTrue(AndroidVfsBackend.allFilesAccess(29, never, { true }, { true }))
+        assertFalse("kept in its own corner", AndroidVfsBackend.allFilesAccess(29, never, { false }, { true }))
+        assertFalse(AndroidVfsBackend.allFilesAccess(29, never, { true }, { false }))
+        for (yes in listOf(true, false)) assertEquals(yes, AndroidVfsBackend.allFilesAccess(28, never, never, { yes }))
     }
 }

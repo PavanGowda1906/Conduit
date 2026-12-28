@@ -12,6 +12,8 @@ pub enum GlassEvent {
     /// The dark glass was double-tapped: the touch screen itself reports that as a wake key.
     Wake,
     MirrorDoubleClick,
+    /// The home screen locked the phone, and Conduit opened it again: its panel is lit now.
+    HomeLockUndone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +41,7 @@ impl GlassEvent {
             GlassEvent::DoubleTap => Some(Response::Darken),
             GlassEvent::Wake => panel_off.then_some(Response::Light),
             GlassEvent::MirrorDoubleClick => Some(Response::IfHome { turn_off: !panel_off }),
+            GlassEvent::HomeLockUndone => Some(if panel_off { Response::Light } else { Response::Darken }),
         }
     }
 }

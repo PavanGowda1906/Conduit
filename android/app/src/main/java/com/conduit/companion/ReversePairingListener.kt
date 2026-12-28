@@ -52,7 +52,7 @@ class ReversePairingListener(
         try {
             while (!closed) {
                 val remaining = deadline - System.currentTimeMillis()
-                if (remaining <= 0) throw ProtocolException("your Mac did not connect in time")
+                if (remaining <= 0) throw ProtocolException("your computer did not connect in time")
                 server.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 val socket = try {
                     server.accept()

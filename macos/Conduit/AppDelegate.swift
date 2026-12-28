@@ -420,6 +420,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         scrcpy.onDoubleClick = { [weak self] key in
             if key == .screen { self?.phoneActions.doubleTap.doubleClicked() }
         }
+        scrcpy.onWokePhone = { [weak self] in self?.phoneActions.doubleTap.wokePhone() }
+        scrcpy.onInputRefused = { [weak self] in
+            self?.phoneActions.toast.show(icon: "touch_app", title: ScrcpyNotice.inputRefusedTitle, detail: ScrcpyNotice.inputRefusedDetail, seconds: 15)
+        }
         scrcpy.onRestart = { [weak self] key in
             if key == .desktop { self?.pcMode.displayRestarting() }
         }
@@ -1013,7 +1017,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             wifiHost: host,
             via: model.routeInterface,
             usbSerial: model.usbAdbAttached ? AdbTarget.shared.serial : nil,
-            peerKnown: model.peer != nil
+            peerKnown: model.peer != nil,
+            phoneSdk: model.phoneSdk
         )
     }
 

@@ -115,6 +115,17 @@ class MainActivity : ComponentActivity(), CompanionActions {
             refresh()
         }
 
+    /** Android 9 and 10: the storage permission stands where All Files Access is later. */
+    private val requestStorage =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            permissionRouter.afterResult(
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                R.string.permission_settings_storage,
+            )
+            refresh()
+        }
+
     private val requestNearbyPermissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -135,7 +146,8 @@ class MainActivity : ComponentActivity(), CompanionActions {
         val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             display?.displayId ?: Display.DEFAULT_DISPLAY
         } else {
-            Display.DEFAULT_DISPLAY
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.displayId
         }
         if (displayId != Display.DEFAULT_DISPLAY) {
             val desktop = Intent(this, DesktopActivity::class.java)
@@ -398,6 +410,16 @@ class MainActivity : ComponentActivity(), CompanionActions {
         if (!tryStart(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) openAppInfo()
     }
 
+    override fun openMakersSaver() {
+        val pages = MakersSaver.of(this)?.intents(this).orEmpty()
+        if (pages.none(::tryStart)) openAppInfo()
+    }
+
+    override fun makersSaverDone() {
+        CompanionPrefs.setSaverDone(this)
+        refresh()
+    }
+
     // MARK: Helpers
 
     private fun hasPermission(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
@@ -414,9 +436,15 @@ class MainActivity : ComponentActivity(), CompanionActions {
     }
 
     private fun openAllFilesAccess() {
-        // Android 10 has no All Files Access page; App info is the honest destination.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            openAppInfo()
+            if (hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+                openAppInfo()
+            } else {
+                permissionRouter.beforeLaunch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                requestStorage.launch(
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                )
+            }
             return
         }
         val perApp = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", packageName, null))

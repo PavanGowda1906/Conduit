@@ -15,6 +15,7 @@ object CompanionPrefs {
     private const val PREFS_NAME = "conduit_prefs"
     private const val KEY_WIRELESS_ENABLED = "wireless_enabled"
     private const val KEY_USER_DISABLED = "user_disabled"
+    private const val KEY_SAVER_DONE = "makers_saver_done"
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -38,6 +39,11 @@ object CompanionPrefs {
     }
 
     /** The user turned Conduit off in the app; only the app (not the Mac) turns it back on. */
+    /** The user has seen to the maker's own battery saver ([MakersSaver]); nothing on the phone tells. */
+    fun isSaverDone(context: Context): Boolean = prefs(context).getBoolean(KEY_SAVER_DONE, false)
+
+    fun setSaverDone(context: Context) = prefs(context).edit().putBoolean(KEY_SAVER_DONE, true).apply()
+
     fun isUserDisabled(context: Context): Boolean = prefs(context).getBoolean(KEY_USER_DISABLED, false)
 
     fun setUserDisabled(context: Context, value: Boolean) {

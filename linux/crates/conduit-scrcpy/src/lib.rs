@@ -31,6 +31,7 @@
 //! | [`system`] | Quick Settings toggles model and parser |
 //! | [`panel`] | the phone's panel while a mirror runs: asked for, confirmed, lit again |
 //! | [`double_tap`] | what a double-tap on the phone's home screen means meanwhile |
+//! | [`front`] | whether the phone shows its home screen, something else, or sleeps |
 //! | [`line_process`] | a long-running helper, line by line, that ends when its input closes |
 //! | [`screen_power`] | the one lane for every wake, relight and display power command |
 //! | [`quick`] | Back / Home / Recents, volume, screenshot, screen off, toggles |
@@ -49,10 +50,13 @@ pub mod double_tap;
 pub mod encoder;
 pub mod error;
 pub mod first_steps;
+pub mod phone_maker;
+pub mod front;
 pub mod guard;
 pub mod keyboard_layout;
 pub mod line_process;
 pub mod names;
+pub mod needs;
 pub mod output;
 pub mod panel;
 pub mod pcmode;

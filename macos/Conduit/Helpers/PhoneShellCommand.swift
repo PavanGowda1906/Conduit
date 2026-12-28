@@ -282,9 +282,12 @@ public enum PhoneShellCommand {
     /// a brightness step of 1, held for 0.4 s, then the user's level again. scrcpy's "on" leaves the
     /// V2437 powered but black, and only a held change lights it (manual and automatic brightness).
     /// The level is put back only if nobody changed it meanwhile.
+    /// A phone that folds has two panels, and one of them is always off: only all of them off is dark.
+    /// Android 9 and 10 write the panel's power as a number.
     public static func lightScreen(wakeIfAsleep: Bool) -> [String] {
         ["if ! dumpsys power | grep 'mWakefulness=Awake' >/dev/null; then \(wakeIfAsleep ? "input keyevent 224" : ":"); exit 0; fi; "
-            + "n=0; while dumpsys SurfaceFlinger | grep 'powerMode=Off' >/dev/null; do "
+            + "P=$(dumpsys SurfaceFlinger --display-id | grep -c '(HWC display '); [ $P -ge 1 ] || P=1; "
+            + "n=0; while [ $(dumpsys SurfaceFlinger | grep -cE 'powerMode=(Off|0)') -ge $P ]; do "
             + "n=$((n+1)); [ $n -ge 10 ] && { echo 'Error: the phone panel is still off'; exit 0; }; sleep 0.2; done; "
             + "L=$(settings get system screen_brightness); "
             + "case $L in ''|*[!0-9]*) echo 'Error: unknown brightness'; exit 0;; esac; "
@@ -302,7 +305,7 @@ public enum PhoneShellCommand {
 
     /// 1: a double-tap on the home screen puts the phone to sleep. The launcher obeys a shell write
     /// at once. Other brands do not have it (`null`).
-    private static let doubleTapSetting = "vivo_dblclick_to_off_screen"
+    static let doubleTapSetting = "vivo_dblclick_to_off_screen"
     /// Holds the process id of the watcher that owns the setting; gone after a restart.
     public static let doubleTapOwnerProperty = "debug.conduit.tap"
 
@@ -358,9 +361,6 @@ public enum PhoneShellCommand {
         [try onlyOn(serialNo) + "settings put system \(doubleTapSetting) 1; "
             + "[ \"$(settings get system \(doubleTapSetting))\" = 1 ] || echo 'Error: the setting did not change'; exit 0"]
     }
-
-    /// Prints `HOME` if a double-click in the mirror just now was one on the home screen.
-    public static let homeInFront: [String] = [homeChecks + "at_home && still_home && echo HOME; exit 0"]
 
     /// `at_home`: the launcher is in front, with nothing over it (the shade takes the focus).
     /// `still_home`: also a moment later, so the tap opened nothing; the phone is awake, and the
@@ -434,6 +434,11 @@ public enum PhoneShellOutput {
     public static func refusal(in output: String) -> String? {
         output.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Unknown command") }
+            .first { $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Security exception") || isUnknown($0) }
+    }
+
+    /// The phone's shell does not know the command at all (an older Android release).
+    public static func isUnknown(_ line: String) -> Bool {
+        ["Unknown command", "No shell command implementation", "cmd: Can't find service"].contains { line.hasPrefix($0) }
     }
 }

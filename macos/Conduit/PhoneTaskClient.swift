@@ -13,13 +13,15 @@ enum PhoneShellError: Error, LocalizedError, Equatable {
         case .adbNotFound: return "adb not found"
         case .invalidSerial: return "Invalid phone serial"
         case .timedOut: return "The phone did not answer in time"
+        case .failed where isUnknownCommand:
+            return "This phone's Android has no way to do this from a computer. Do it on the phone."
         case .failed(let line): return line.isEmpty ? "The phone refused the command" : line
         }
     }
 
     /// The phone's shell does not know the command at all (an older Android release).
     var isUnknownCommand: Bool {
-        if case .failed(let line) = self { return line.hasPrefix("Unknown command") }
+        if case .failed(let line) = self { return PhoneShellOutput.isUnknown(line) }
         return false
     }
 }

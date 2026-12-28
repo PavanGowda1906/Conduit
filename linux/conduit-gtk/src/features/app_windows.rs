@@ -125,7 +125,7 @@ async fn make_fullscreen(adb: &Adb, serial: &Serial, display: u32) -> Option<Str
     match run.await {
         Ok(reply) => windowing_problem(&reply, display),
         // Such an old Android has no freeform displays either.
-        Err(PhoneError::Refused(line)) if line.starts_with("Unknown command") => None,
+        Err(PhoneError::Refused(line)) if conduit_scrcpy::shell::is_unknown(&line) => None,
         Err(e) => Some(crate::scrcpy_ui::tasks::error_text(&e)),
     }
 }

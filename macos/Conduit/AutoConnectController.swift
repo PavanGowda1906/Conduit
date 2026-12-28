@@ -24,6 +24,8 @@ final class AutoConnectController: ObservableObject {
     @Published private(set) var newPhone: NewUsbPhone = .unknown
     /// Why the phone on the cable is not being paired by itself; nil while it is.
     @Published private(set) var pairingWaits: String?
+    /// It can't be paired before somebody types its PIN: it was restarted.
+    @Published private(set) var waitsForPin = false
     @Published private(set) var hasAdb = true
     /// The phone in use was paired over this cable and is being set up.
     var onSettingUp: ((_ serial: String) -> Void)?
@@ -44,6 +46,7 @@ final class AutoConnectController: ObservableObject {
     private var standaloneSerial: String?
     private var attemptTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
+    private var pinTask: Task<Void, Never>?
     private var toast: HandoffToastPanel?
 
     init(tunnel: TunnelModel, pairing: PairingController, defaults: UserDefaults = .standard) {
@@ -122,7 +125,7 @@ final class AutoConnectController: ObservableObject {
             owner: owner,
             isPaired: pairing.isPaired,
             keyRejected: tunnel.connectionProblem == .authRejected,
-            busy: pairing.isBusy || attemptTask != nil,
+            busy: pairing.isBusy || attemptTask != nil || waitsForPin,
             now: now
         ), let serial else {
             scheduleRetry(after: policy.nextAttemptAt.timeIntervalSince(now))
@@ -146,7 +149,35 @@ final class AutoConnectController: ObservableObject {
                 self.policy.finished(outcome, serial: serial, now: Date())
                 self.pairingProblem = FirstSteps.pairingProblem(reason: Self.reason(error), triesAgain: !self.policy.isLeftAlone(serial))
                 Self.log.notice("usb auto-pair: \(String(describing: outcome), privacy: .public)")
+                // Before its first PIN Android hides the app, which then looks like one that is too old.
+                if outcome == .failed || outcome == .unsupported, !self.pairing.isPaired { self.waitForPin(serial: serial) }
             }
+            self.evaluate()
+        }
+    }
+
+    /// The phone did not pair. If it only waits for its PIN, Conduit pairs it as soon as that was typed.
+    private func waitForPin(serial: String) {
+        pinTask?.cancel()
+        pinTask = Task { [weak self] in
+            var hasWaited = false
+            while !Task.isCancelled, self?.standaloneSerial == serial {
+                let answer = try? await PhoneShell.run(serial: serial, PhoneShellCommand.userState)
+                guard !Task.isCancelled, let self, self.standaloneSerial == serial else { return }
+                if let answer, !FirstSteps.waitsForPin(answer: answer) { break }
+                if answer != nil {
+                    hasWaited = true
+                    if !self.waitsForPin { self.waitsForPin = true }
+                } else if !hasWaited {
+                    return
+                }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            guard hasWaited, !Task.isCancelled, let self, self.standaloneSerial == serial else { return }
+            Self.log.info("usb auto-pair: the phone was opened")
+            self.waitsForPin = false
+            self.policy.userAsked()
+            self.pairingProblem = nil
             self.evaluate()
         }
     }
@@ -156,7 +187,10 @@ final class AutoConnectController: ObservableObject {
     /// permission the user revokes later stays revoked.
     private func setUpPhone(serial: String, name: String, isInUse: Bool) {
         guard let adb = TunnelModel.locateADB() else { return }
-        if isInUse { onSettingUp?(serial) }
+        if isInUse {
+            tunnel.justPairedOverUsb()
+            onSettingUp?(serial)
+        }
         Task { [weak self] in
             let after = await Task.detached(priority: .utility) {
                 await PhoneSetupController.grant(PhoneSetup.Grant.automatic, adb: adb, serial: serial, allowBridge: false)
@@ -237,6 +271,13 @@ final class AutoConnectController: ObservableObject {
         watcher?.stop()
         watcher = nil
         standaloneSerial = nil
+        forgetPin()
+    }
+
+    private func forgetPin() {
+        pinTask?.cancel()
+        pinTask = nil
+        if waitsForPin { waitsForPin = false }
     }
 
     private func applyStandalonePresence(_ presence: UsbPhonePresence) {
@@ -244,6 +285,7 @@ final class AutoConnectController: ObservableObject {
         let serial = presence.state == .present ? presence.serial : nil
         guard serial != standaloneSerial else { return }
         standaloneSerial = serial
+        forgetPin()
         pairingProblem = nil
         // Code pairing (`adb forward`) addresses the same phone, never "the only device".
         AdbTarget.shared.serial = serial

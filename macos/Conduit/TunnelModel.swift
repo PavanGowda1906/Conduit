@@ -77,6 +77,8 @@ final class TunnelModel {
     /// The phone's model and API level, set from the snapshot, never read on render (R-05).
     private(set) var deviceModel: String?
     private(set) var peerDescription: String?
+    /// The Android API level of the phone in use, while it is connected.
+    var phoneSdk: Int? { peer.map { Int($0.sdkInt) } }
 
     var isWifiRoute: Bool {
         if case .wifi = activeRoute { return true }
@@ -367,7 +369,7 @@ final class TunnelModel {
     private func setPeer(_ info: PeerInfo?) {
         peer = info
         deviceModel = info?.deviceModel
-        peerDescription = info.map { "\($0.deviceModel) (Android API \($0.sdkInt))" }
+        peerDescription = info.map { "\($0.deviceModel) (\(AppDetailsText.android(Int($0.sdkInt))))" }
     }
 
     /// From the session's own address, which also answers for a phone behind the router.
@@ -397,9 +399,28 @@ final class TunnelModel {
         if medium != routeMedium || blocked != lanDialBlocked { onChange?() }
     }
 
+    /// The active phone was just paired over the cable. It opens its door anew for the new key, and arming Wireless
+    /// scrcpy restarts its adb: a link that breaks off in that moment is no fault anybody has to hear about.
+    /// (`just_paired` in `state.rs` on Linux.)
+    func justPairedOverUsb() {
+        quietUntil = Date().addingTimeInterval(Self.quietAfterPairing)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((Self.quietAfterPairing + 0.1) * 1_000_000_000))
+            guard let self, self.connectionProblem != self.reportedProblem else { return }
+            self.updateConnectionProblem(self.reportedProblem)
+            self.onChange?()
+        }
+    }
+
+    private static let quietAfterPairing: TimeInterval = 12
+    private var quietUntil = Date.distantPast
+    private var reportedProblem: ConnectionProblem?
+
     /// The transport's last failure, so "Reconnecting…" can say why. Contains no secrets.
     private func updateConnectionProblem(_ reported: ConnectionProblem?) {
-        let problem: ConnectionProblem? = state == .active ? nil : reported
+        reportedProblem = reported
+        let isGuess = ![nil, .pausedOnPhone, .turnedOffOnPhone, .authRejected].contains(reported)
+        let problem: ConnectionProblem? = state == .active || (isGuess && Date() < quietUntil) ? nil : reported
         guard problem != connectionProblem else { return }
         connectionProblem = problem
         updateLanDialBlocked()

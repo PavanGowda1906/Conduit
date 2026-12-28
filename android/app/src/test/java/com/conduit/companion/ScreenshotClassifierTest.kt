@@ -20,6 +20,11 @@ class ScreenshotClassifierTest {
         assertTrue(ScreenshotClassifier.isHandoffImage("dcim/camera/", false))
         assertTrue(ScreenshotClassifier.isHandoffImage("Pictures/Camera/2026", false))
         assertFalse(ScreenshotClassifier.isHandoffImage("DCIM/Screenshots", true))
+        // Sony's folder and other cameras' own ones.
+        assertTrue(ScreenshotClassifier.isHandoffImage("DCIM/100ANDRO/", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("DCIM/OpenCamera", false))
+        assertFalse(ScreenshotClassifier.isHandoffImage("DCIM/Facebook", false))
+        assertFalse(ScreenshotClassifier.isHandoffImage("DCIM", false))
         assertFalse(ScreenshotClassifier.isHandoffImage("Pictures/WeChat", false))
         assertFalse(ScreenshotClassifier.isHandoffImage(null, false))
         assertFalse(ScreenshotClassifier.isHandoffImage("", false))

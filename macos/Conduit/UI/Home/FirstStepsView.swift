@@ -8,6 +8,7 @@ struct FirstStepsView: View {
     @ObservedObject var guide: FirstStepsController
     @ObservedObject var autoConnect: AutoConnectController
     @State private var showsWireless = false
+    @State private var showsBroken = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -23,6 +24,7 @@ struct FirstStepsView: View {
             }
             .animation(PixelMotion.defaultSpatial, value: guide.steps)
             wireless
+            broken
         }
         .frame(maxWidth: 720, alignment: .leading)
         .frame(maxWidth: .infinity)
@@ -46,9 +48,14 @@ struct FirstStepsView: View {
                 }
                 numbered(row.toDo)
                 if let button = row.button, let action = row.action {
-                    PixelPillButton(button, icon: icon(action), role: .primary, height: 40) {
-                        if action == .download { withAnimation(PixelMotion.defaultSpatial) { showsWireless = true } }
-                        guide.run(action)
+                    HStack(spacing: 8) {
+                        PixelPillButton(button, icon: icon(action), role: .primary, height: 40) {
+                            if action == .download { showWireless() }
+                            guide.run(action)
+                        }
+                        if row.hasOtherWay {
+                            PixelPillButton("Another way", icon: icon(.download), role: .tonal, height: 40) { showWireless() }
+                        }
                     }
                     .padding(.top, 4)
                 }
@@ -59,6 +66,8 @@ struct FirstStepsView: View {
         }
         .accessibilityElement(children: .contain)
     }
+
+    private func showWireless() { withAnimation(PixelMotion.defaultSpatial) { showsWireless = true } }
 
     private func badge(_ row: FirstSteps.Row) -> some View {
         Group {
@@ -103,7 +112,41 @@ struct FirstStepsView: View {
         case .install: return "download"
         case .pair: return "link"
         case .download: return "qr_code_2"
+        case .showScreen: return "smartphone"
         }
+    }
+
+    // MARK: A broken screen
+
+    @ViewBuilder
+    private var broken: some View {
+        PixelPillButton(FirstSteps.brokenTitle, icon: "mobile_off", role: .tonal, height: 38) {
+            withAnimation(PixelMotion.defaultSpatial) { showsBroken.toggle() }
+        }
+        .accessibilityValue(showsBroken ? "Open" : "Closed")
+        if showsBroken {
+            VStack(alignment: .leading, spacing: 12) {
+                quietText(FirstSteps.brokenIntro)
+                ForEach(FirstSteps.brokenCases, id: \.self) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•").foregroundStyle(palette.onSurfaceVariant).accessibilityHidden(true)
+                        Text(line).foregroundStyle(palette.onSurface).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(PixelTypography.bodyMedium)
+                }
+                quietText(FirstSteps.brokenLater)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .pixelSurface(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+    }
+
+    private func quietText(_ text: String) -> some View {
+        Text(text)
+            .font(PixelTypography.bodyMedium)
+            .foregroundStyle(palette.onSurfaceVariant)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: Without a cable
@@ -129,10 +172,7 @@ struct FirstStepsView: View {
                     numbered(["Scan this code with the phone's camera, download Conduit-Companion and open it to install.",
                               "Put the phone on the same Wi-Fi as this Mac.",
                               "Open Conduit on the phone, tap Pair with your computer and scan the pairing code."])
-                    Text("Android then asks you for each permission on the phone. With the cable, this Mac does that for you.")
-                        .font(PixelTypography.bodyMedium)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                        .fixedSize(horizontal: false, vertical: true)
+                    quietText("Android then asks you for each permission on the phone. With the cable, this Mac does that for you.")
                     PixelPillButton(env.pairing.isPairing ? "Pairing…" : "Show the pairing code", icon: "qr_code_2", role: .primary, height: 38) {
                         env.pairing.presentQrPairing()
                     }
@@ -155,7 +195,7 @@ struct PhoneReadyCard: View {
 
     var body: some View {
         let card = PhoneReady(phone: phone, granted: ready.granted, isAway: ready.isAway, isBusy: ready.isBusy,
-                              isLocked: ready.isLocked, asked: ready.asked, calls: calls)
+                              kind: ready.kind, asked: ready.asked, calls: calls)
         PixelSegmentedGroup {
             PixelGroupRow(position: card.lines.isEmpty ? .single : .first) { head(card) }
             ForEach(card.lines) { line in

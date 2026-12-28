@@ -554,9 +554,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     // ---- What needs attention ----
     let access = pixel::banner(
         sym::SHIELD,
-        "All Files Access is off on the phone. Open Conduit on the phone and allow \"All files access\" \
-         (Settings › Apps › Special app access › All files access) to browse files. On Android 15 and 16, \
-         first allow restricted settings for Conduit (Settings › Apps › Conduit › ⋮).",
+        "Conduit can't see the phone's files yet. On the phone, open Conduit › Setup and allow All files access.",
     );
     let again = PillButton::new("refresh", "Refresh", Role::Tonal).button;
     again.set_action_name(Some("files.refresh"));

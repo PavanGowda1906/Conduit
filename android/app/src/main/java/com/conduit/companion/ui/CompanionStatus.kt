@@ -18,6 +18,7 @@ import com.conduit.companion.NetworkAddressHelper
 import com.conduit.companion.NotificationRelayService
 import com.conduit.companion.PairingServerState
 import com.conduit.companion.PairingSessionManager
+import com.conduit.companion.MakersSaver
 import com.conduit.companion.MediaKind
 import com.conduit.companion.PauseClock
 import com.conduit.companion.PauseState
@@ -107,6 +108,10 @@ data class CompanionStatus(
     val pauseMinutes: Int? = null,
     /** What the computer can show of this phone and what it shows now; null when it does not say. */
     val surfaces: SurfacesWire.State? = null,
+    /** The maker's own battery saver, where this phone has one that is known. */
+    val saver: MakersSaver? = null,
+    /** The user has seen to it. */
+    val saverDone: Boolean = false,
 ) {
     /** "MyLaptop", or a generic name when the computer sent none. */
     val computerLabel get() = computerName ?: if (paired) "Your computer" else "No computer yet"
@@ -131,32 +136,20 @@ data class CompanionStatus(
         sdkInt >= Build.VERSION_CODES.TIRAMISU && (!granted(AccessId.Notifications) || !granted(AccessId.Input))
 
     companion object {
-        /**
-         * Task 15: the same predicate as the file backend. Below Android 11 there is nothing to
-         * grant, so the row says so (not "granted", which the backend would contradict) and is
-         * not counted as needing attention.
-         */
-        fun filesAccessItem(sdkInt: Int, granted: Boolean): AccessItem = when {
-            granted -> AccessItem(
-                AccessId.Files, "All files access", "Your computer can browse and copy files",
-                "folder_shared", true, required = true, actionLabel = "Allow",
-            )
-            sdkInt < Build.VERSION_CODES.R -> AccessItem(
-                AccessId.Files, "All files access", "Needs Android 11 or later; your computer can't browse files on this phone",
-                "folder_shared", false, required = false, actionLabel = "Info",
-            )
-            else -> AccessItem(
-                AccessId.Files, "All files access", "Your computer can't see any files yet",
-                "folder_shared", false, required = true, actionLabel = "Allow",
-            )
-        }
+        /** Task 15: the same predicate as the file backend. */
+        fun filesAccessItem(granted: Boolean) = AccessItem(
+            AccessId.Files, "All files access",
+            if (granted) "Your computer can browse and copy files" else "Your computer can't see any files yet",
+            "folder_shared", granted, required = true, actionLabel = "Allow",
+        )
 
-        /** Installer as Android reports it; Android 10 cannot say. */
+        /** Installer as Android reports it. */
         private fun installInfo(context: Context): Pair<PhoneSetup.InstallSource, String?> {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return PhoneSetup.InstallSource.Unknown to null
-            val info = runCatching { context.packageManager.getInstallSourceInfo(context.packageName) }.getOrNull()
-                ?: return PhoneSetup.InstallSource.Unknown to null
-            val installer = info.installingPackageName
+            val pm = context.packageManager
+            val installer = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) pm.getInstallSourceInfo(context.packageName).installingPackageName
+                else @Suppress("DEPRECATION") pm.getInstallerPackageName(context.packageName)
+            }.getOrElse { return PhoneSetup.InstallSource.Unknown to null }
             return PhoneSetup.classifyInstaller(installer) to installer
         }
 
@@ -187,7 +180,7 @@ data class CompanionStatus(
             fun has(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
 
             val notifGranted = NotificationRelayService.isGranted(context)
-            val filesGranted = AndroidVfsBackend.hasAllFilesAccess()
+            val filesGranted = AndroidVfsBackend.hasAllFilesAccess(context)
             val postGranted = NotificationManagerCompat.from(context).areNotificationsEnabled()
             val battery = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
             val camera = has(Manifest.permission.CAMERA)
@@ -206,7 +199,7 @@ data class CompanionStatus(
                     },
                     "notifications_active", notifGranted, required = true, actionLabel = "Open",
                 ),
-                filesAccessItem(Build.VERSION.SDK_INT, filesGranted),
+                filesAccessItem(filesGranted),
                 AccessItem(
                     AccessId.Post, "Show notifications",
                     if (postGranted) "Status notification is visible" else "Service runs, but its status is hidden",
@@ -231,8 +224,8 @@ data class CompanionStatus(
                 // Android 12+ only: before that the beacon needs no runtime permission.
                 AccessItem(
                     AccessId.Nearby, "Nearby devices",
-                    if (nearby) "Your Mac can find this phone over Bluetooth, on any network layout"
-                    else "Optional: lets your Mac find this phone over Bluetooth when Wi-Fi discovery can't",
+                    if (nearby) "Your computer can find this phone over Bluetooth, on any network layout"
+                    else "Optional: lets your computer find this phone over Bluetooth when Wi-Fi discovery can't",
                     "bluetooth", nearby, required = false, actionLabel = "Allow",
                 ).takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S },
             )
@@ -263,6 +256,8 @@ data class CompanionStatus(
                 restricted = restrictedState(context, install.first),
                 pauseMinutes = (pause as? PauseState.Timed)?.let { PauseClock.minutesLeft(it.anchor.leftMs) },
                 surfaces = SurfacesLink.shared.state,
+                saver = MakersSaver.of(context),
+                saverDone = CompanionPrefs.isSaverDone(context),
             )
         }
     }

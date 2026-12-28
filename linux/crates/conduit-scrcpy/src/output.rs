@@ -51,6 +51,17 @@ pub fn is_noise(line: &str) -> bool {
         || (line.contains("Could not load") && line.ends_with("icon"))
 }
 
+/// The phone lets adb show its screen but not click or type on it: a switch of its maker is off.
+pub fn refuses_input(line: &str) -> bool {
+    line.starts_with("[server] ERROR: ") && line.contains("INJECT_EVENTS permission")
+}
+
+/// Said once for a window. The switches are Xiaomi's and ColorOS'; other makers have none. Xiaomi's counts after a restart.
+pub const INPUT_REFUSED: (&str, &str) = (
+    "The phone doesn't take clicks from here",
+    "Switch on USB debugging (Security settings) or Disable permission monitoring in its Developer options, then restart the phone.",
+);
+
 /// Last `ERROR` line if any, otherwise the last non-empty line; icon noise ignored; at most 200
 /// characters.
 pub fn summary(text: &str) -> Option<String> {
@@ -132,6 +143,16 @@ impl VirtualDisplayInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_that_refuses_clicks_is_heard() {
+        // As scrcpy's server says it on a Xiaomi phone.
+        assert!(refuses_input(
+            "[server] ERROR: Injecting input events requires the caller (or the source of the instrumentation, if any) \
+             to have the INJECT_EVENTS permission."
+        ));
+        assert!(!refuses_input("[server] ERROR: Could not invoke method"));
+    }
 
     #[test]
     fn scanner_splits_and_caps() {

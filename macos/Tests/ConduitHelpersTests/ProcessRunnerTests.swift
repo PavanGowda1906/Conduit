@@ -61,6 +61,22 @@ import Testing
         #expect(merged.outputString.contains("out") && merged.outputString.contains("err"))
     }
 
+    // 2026-12-28: "Setting up…" never ended. The core's `adb track-devices` had a copy of the pipe.
+    @Test func aPipeSomebodyElseHoldsDoesNotKeepTheAnswer() async throws {
+        let start = Date()
+        let out = try #require(await ProcessRunner.run(
+            "/bin/sh", ["-c", "echo hi; sleep 60 & exit 0"], options: .init(timeout: 10, outputLimit: 64, errorLimit: 64)))
+        #expect(out.succeeded && out.outputString == "hi\n")
+        #expect(Date().timeIntervalSince(start) < 30)
+    }
+
+    @Test func aPipeIsClosedToOtherPrograms() {
+        let pipe = Pipe.closedToOthers()
+        for end in [pipe.fileHandleForReading, pipe.fileHandleForWriting] {
+            #expect(fcntl(end.fileDescriptor, F_GETFD) & FD_CLOEXEC != 0)
+        }
+    }
+
     @Test func blockingVariantWaitsWithoutPolling() throws {
         let out = try #require(ProcessRunner.runBlocking("/bin/echo", ["x"], options: .init(timeout: 30, outputLimit: 16)))
         #expect(out.outputString == "x\n")

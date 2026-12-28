@@ -88,6 +88,14 @@ import Testing
         #expect(!arm(supported: false))
     }
 
+    /// 2026-12-28: the window a phone's PIN was typed in closed right after pairing.
+    @Test func armingByItselfNeverClosesAWindow() {
+        #expect(WirelessScrcpy.armWaits(.rearm(5555), byItself: true, windowOpen: true))
+        #expect(!WirelessScrcpy.armWaits(.rearm(5555), byItself: true, windowOpen: false))
+        #expect(!WirelessScrcpy.armWaits(.rearm(5555), byItself: false, windowOpen: true)) // the user's own click
+        #expect(!WirelessScrcpy.armWaits(.reuse(5555), byItself: true, windowOpen: true)) // nothing restarts
+    }
+
     /// `adb tcpip` restarts adbd mid-arm and the phone reads as unplugged: the guard must survive
     /// that, or a failure after the restart would re-arm (and restart adbd) in a loop.
     @Test func theArmsOwnAdbdRestartKeepsTheOncePerPlugGuard() {

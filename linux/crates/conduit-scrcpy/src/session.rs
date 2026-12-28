@@ -73,6 +73,8 @@ pub enum SessionEvent {
         key: SessionKey,
         on: bool,
     },
+    /// The phone takes no clicks and keys from this window ([`crate::output::INPUT_REFUSED`]). Once for each.
+    InputRefused,
     /// The window started again with this encoder of Android's own, which the phone needs from now on; `None`:
     /// the one it was started with is no good any more.
     SoftwareEncoder {
@@ -549,6 +551,7 @@ async fn scan<R: AsyncRead + Unpin>(
     let mut scanner = LineScanner::new();
     let mut buf = vec![0u8; 4096];
     let mut found = false;
+    let mut refused = false;
     loop {
         let n = match stream.read(&mut buf).await {
             Ok(0) | Err(_) => break,
@@ -563,6 +566,12 @@ async fn scan<R: AsyncRead + Unpin>(
         for line in scanner.feed(chunk) {
             if let Some(on) = crate::panel::parse_log_line(&line) {
                 inner.emit(SessionEvent::Panel { key: key.clone(), on });
+                continue;
+            }
+            if crate::output::refuses_input(&line) {
+                if !std::mem::replace(&mut refused, true) {
+                    inner.emit(SessionEvent::InputRefused);
+                }
                 continue;
             }
             if let Some(error) = line.strip_prefix("[server] ERROR: ") {

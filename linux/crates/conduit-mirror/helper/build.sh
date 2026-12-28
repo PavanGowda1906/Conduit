@@ -15,7 +15,7 @@ cd "$here"
 "$JAVA_HOME/bin/java" -cp "$out/test" io.conduit.mouse.StrokesTest
 "$JAVA_HOME/bin/javac" -Xlint:-options -source 8 -target 8 -bootclasspath "$android" \
   -cp "$tools/core-lambda-stubs.jar" -d "$out/classes" src/io/conduit/mouse/*.java
-"$tools/d8" --release --min-api 29 --lib "$android" --output "$out" "$out"/classes/io/conduit/mouse/*.class
+"$tools/d8" --release --min-api 28 --lib "$android" --output "$out" "$out"/classes/io/conduit/mouse/*.class
 python3 -I - "$out/classes.dex" conduit-mouse.jar <<'PY'
 import sys, zipfile
 dex, jar = sys.argv[1:]
@@ -26,4 +26,4 @@ with zipfile.ZipFile(jar, "w") as z, open(dex, "rb") as f:
     z.writestr(i, f.read())
 PY
 sha256sum conduit-mouse.jar | cut -c1-64 > conduit-mouse.jar.sha256
-stat -c '%n: %s bytes' conduit-mouse.jar
+echo "conduit-mouse.jar: $(wc -c < conduit-mouse.jar) bytes"

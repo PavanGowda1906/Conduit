@@ -63,18 +63,21 @@ fun AccessScreen(status: CompanionStatus, actions: CompanionActions) {
         RestrictedSettingsCard(status, actions)
     }
 
-    if (!status.granted(AccessId.Battery)) {
+    val saver = status.saver.takeUnless { status.saverDone }
+    if (saver != null || !status.granted(AccessId.Battery)) {
         PixelCard(color = p.surfaceContainer, padding = PaddingValues(18.dp)) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 PixelIcon("battery_saver", tint = p.primary, size = 20.dp)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PixelText("Keep Conduit running on vivo", PixelType.labelLarge, p.onSurface)
-                    Steps(
-                        "Tap Open next to Unrestricted battery and choose Allow (or Don't optimize).",
-                        "OriginOS: Settings › Battery › Background power consumption management › Conduit › Allow.",
-                        "Lock Conduit in Recents (swipe down on its card) so cleanup doesn't close it.",
-                    )
-                    PixelText(stringResource(R.string.battery_autostart_hint), PixelType.bodySmall, p.onSurfaceVariant)
+                    PixelText("Keep Conduit running", PixelType.labelLarge, p.onSurface)
+                    if (saver != null) PixelText(stringResource(R.string.makers_saver_hint), PixelType.bodySmall, p.onSurfaceVariant)
+                    Steps(*keepRunningSteps(status).toTypedArray())
+                    if (saver != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PixelPillButton("Open it", icon = "open_in_new", role = PillRole.Primary, height = 40.dp, onClick = actions::openMakersSaver)
+                            PixelPillButton("Done", role = PillRole.Surface, height = 40.dp, onClick = actions::makersSaverDone)
+                        }
+                    }
                 }
             }
         }
@@ -160,14 +163,22 @@ private fun AccessGroup(title: String, items: List<AccessItem>, actions: Compani
     }
 }
 
-/** Exact steps on Android 16 / OriginOS 6, shown under a missing item. */
-internal fun accessSteps(id: AccessId): List<String> = when (id) {
+/** What keeps Conduit from being closed, as far as it is still to be done. */
+internal fun keepRunningSteps(status: CompanionStatus): List<String> = listOfNotNull(
+    "Tap Open next to Unrestricted battery and choose Allow (or Don't optimize).".takeUnless { status.granted(AccessId.Battery) },
+    status.saver?.way?.takeUnless { status.saverDone },
+    "If your phone lets you lock apps in Recents, lock Conduit there: clearing them then leaves it running.",
+)
+
+/** The steps shown under a missing item. */
+internal fun accessSteps(id: AccessId, sdkInt: Int = Build.VERSION.SDK_INT): List<String> = when (id) {
     AccessId.Notifications -> listOf(
         "Tap Open, then switch on “Conduit notification relay” and confirm Allow.",
         "If Android says “Restricted setting”, tap OK and follow “Blocked by Restricted settings?” below.",
     )
     AccessId.Files -> listOf(
-        "Tap Allow, then switch on “Allow access to manage all files”.",
+        if (sdkInt >= Build.VERSION_CODES.R) "Tap Allow, then switch on “Allow access to manage all files”."
+        else "Tap Allow and choose Allow for photos, media and files.",
     )
     AccessId.Post -> listOf(
         "Tap Allow and choose Allow. If no dialog appears, turn on Notifications in App info.",
@@ -218,7 +229,7 @@ private fun RestrictedSettingsCard(status: CompanionStatus, actions: CompanionAc
                     "Tap Open next to Notification access once. When Android shows “Restricted setting”, tap OK.",
                     "Tap App info below, then ⋮ (top right) › “Allow restricted settings”, and confirm with your PIN or fingerprint.",
                     "Come back here and tap Open again: the switch now works. Do the same for Conduit Input if you want remote touch.",
-                    "On OriginOS 6, App info is also at Settings › Apps › Conduit. The ⋮ option only appears after step 1.",
+                    "App info is also at Settings › Apps › Conduit. The ⋮ option only appears after step 1.",
                 )
                 PixelPillButton("App info", icon = "open_in_new", role = PillRole.Primary, height = 40.dp, onClick = actions::openAppInfo)
                 PixelText(stringResource(R.string.notif_restricted_hint), PixelType.labelSmall, p.onSurfaceVariant)

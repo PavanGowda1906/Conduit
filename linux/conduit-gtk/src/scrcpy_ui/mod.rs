@@ -352,9 +352,11 @@ impl Scrcpy {
         Some(q)
     }
 
-    /// The phone a new session targets (USB > bridge), or `None`.
+    /// The phone a new session targets (USB > bridge), or `None`. Before a pairing only one that can't be paired
+    /// until somebody types its PIN.
     pub fn stream_target(&self) -> Option<Serial> {
-        pick_target(self.ctx.phone_serial(), self.wireless.bridge_serial())
+        let on_cable = self.ctx.phone_serial().or_else(crate::auto_pair::phone_behind_its_pin);
+        pick_target(on_cable, self.wireless.bridge_serial())
     }
 
     /// Why no window of scrcpy's own (App windows, the camera) can start right now, for the UI.
@@ -456,6 +458,10 @@ impl Scrcpy {
             Ok(a) => a,
             Err(e) => return done(Err(format!("Invalid scrcpy options: {e}"))),
         };
+        let sdk = self.phone_sdk();
+        if let Some(why) = conduit_scrcpy::needs::problem(&key, conduit_scrcpy::needs::asks_for_display(&argv), sdk) {
+            return done(Err(why.to_owned()));
+        }
         let argv = crate::embed::software_encoder(&self.ctx)
             .and_then(|name| encoder::apply(&argv, &name, key.has_own_display()))
             .unwrap_or(argv);
@@ -563,6 +569,7 @@ impl Scrcpy {
     fn on_event(&self, ev: SessionEvent) {
         match ev {
             SessionEvent::Started { .. } => {}
+            SessionEvent::InputRefused => crate::embed::host::tell_input_refused(&self.ctx),
             SessionEvent::Panel { key, on } => {
                 if key == SessionKey::Screen {
                     crate::mirror::window_panel(&self.ctx, PanelNews::Switched { on });
@@ -655,6 +662,11 @@ impl Scrcpy {
     }
 
     /// What the camera's route choice depends on, read now.
+    /// The Android API level of the phone in use, while it is known.
+    pub fn phone_sdk(&self) -> Option<u32> {
+        self.ctx.state.with(|d| d.session.peer.as_ref().map(|p| p.sdk_int))
+    }
+
     pub fn route_inputs(&self) -> crate::wireless_video::RouteInputs {
         let tunnel_active = self.ctx.state.with(|d| d.is_active());
         let st = self.ctx.settings.borrow();
@@ -662,7 +674,8 @@ impl Scrcpy {
             tunnel_active,
             built_in: crate::wireless_video::BUILT_IN,
             scrcpy_blocker: self.scrcpy_blocker(),
-            camera_prefer_scrcpy: prefs::camera_prefers_scrcpy(&st.extra),
+            camera_prefer_scrcpy: prefs::camera_prefers_scrcpy(&st.extra)
+                && self.phone_sdk().is_none_or(|v| v >= conduit_scrcpy::needs::CAMERA),
         }
     }
 

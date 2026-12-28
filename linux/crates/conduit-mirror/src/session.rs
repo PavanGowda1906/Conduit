@@ -724,6 +724,8 @@ struct LogFacts {
     encoder_failures: u32,
     /// Android's words when the phone lacks the encoder the sound needs.
     sound_encoder_missing: bool,
+    /// The sink knows that the phone takes no input.
+    input_refused: bool,
 }
 
 impl LogState {
@@ -799,6 +801,10 @@ impl ServerLog {
                     self.sink.display(info);
                 } else if let Some(on) = conduit_scrcpy::panel::parse_log_line(&line) {
                     self.sink.panel(on);
+                } else if conduit_scrcpy::output::refuses_input(&line) {
+                    if !std::mem::replace(&mut self.state.facts().input_refused, true) {
+                        self.sink.input_refused();
+                    }
                 } else {
                     self.state.line(&line, stderr);
                 }

@@ -46,6 +46,34 @@ fn wrapped(s: &str, classes: &[&str]) -> gtk::Label {
     l
 }
 
+/// What is possible with a phone whose screen is broken, behind a button.
+fn broken_screen() -> gtk::Box {
+    let words = vbox(8);
+    words.set_visible(false);
+    words.append(&wrapped(steps::BROKEN_INTRO, &["cg-body", "cg-ink-muted"]));
+    for case in steps::BROKEN_CASES {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let dot = text("•", &["cg-body", "cg-ink-muted"]);
+        dot.set_valign(gtk::Align::Start);
+        line.append(&dot);
+        line.append(&wrapped(case, &["cg-body", "cg-ink"]));
+        words.append(&line);
+    }
+    words.append(&wrapped(steps::BROKEN_LATER, &["cg-body", "cg-ink-muted"]));
+    let b = PillButton::new("", steps::BROKEN_TITLE, Role::Tonal).button;
+    b.set_halign(gtk::Align::Start);
+    let weak = words.downgrade();
+    b.connect_clicked(move |_| {
+        if let Some(w) = weak.upgrade() {
+            w.set_visible(!w.is_visible());
+        }
+    });
+    let all = vbox(8);
+    all.append(&b);
+    all.append(&words);
+    all
+}
+
 pub fn build(ctx: &Ctx) -> gtk::Widget {
     let root = vbox(14);
     root.append(&pixel::section_head("Set up your phone"));
@@ -92,6 +120,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     }
     other.append(&buttons);
     root.append(&other);
+    root.append(&broken_screen());
 
     let c = ctx.clone();
     qr.connect_clicked(move |_| pairing::present_qr(&c));
@@ -266,18 +295,31 @@ impl Guide {
             let symbol = match action {
                 Action::Install | Action::Download => sym::DOWNLOAD,
                 Action::Pair => sym::LINK,
+                Action::ShowScreen => "smartphone",
                 Action::CheckAgain => "",
             };
             let b = PillButton::new(symbol, label, Role::Primary).button;
-            b.set_halign(gtk::Align::Start);
-            b.set_margin_top(4);
             let (action, weak) = (*action, Rc::downgrade(self));
             b.connect_clicked(move |_| {
                 if let Some(g) = weak.upgrade() {
                     g.run(action);
                 }
             });
-            words.append(&b);
+            let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            buttons.set_halign(gtk::Align::Start);
+            buttons.set_margin_top(4);
+            buttons.append(&b);
+            if r.other_way {
+                let other = PillButton::new("qr_code_2", "Another way", Role::Tonal).button;
+                let weak = self.code.downgrade();
+                other.connect_clicked(move |_| {
+                    if let Some(code) = weak.upgrade() {
+                        code.set_visible(true);
+                    }
+                });
+                buttons.append(&other);
+            }
+            words.append(&buttons);
         }
         line.append(&words);
         if r.busy {
@@ -292,8 +334,10 @@ impl Guide {
     fn run(&self, action: Action) {
         match action {
             Action::CheckAgain => auto_pair::look_again(&self.ctx),
-            Action::Install => auto_pair::install_app(self.maker.get()),
+            Action::Install => auto_pair::install_app(),
             Action::Pair => auto_pair::pair_now(),
+            Action::ShowScreen if crate::mirror::is_screen_running() => {}
+            Action::ShowScreen => crate::mirror::toggle_screen(&self.ctx),
             Action::Download => self.code.set_visible(true),
         }
     }

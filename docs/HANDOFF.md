@@ -222,7 +222,7 @@ Shell and state:
 
 ### 4.3 Android companion (`android/`)
 
-`app/build.gradle.kts`: namespace/applicationId `com.conduit.companion`, compileSdk 35, minSdk 29, targetSdk 35,
+`app/build.gradle.kts`: namespace/applicationId `com.conduit.companion`, compileSdk 35, minSdk 28, targetSdk 35,
 versionCode 1 / versionName 0.1.0, Java/JVM 17, Compose on. Build types: `debug`; `release`
 (`isMinifyEnabled = true`, `proguard-android-optimize.txt` + `proguard-rules.pro`, **no signingConfig**);
 `optimized` (`initWith(release)`, debug signing, `matchingFallbacks += release`). No `isShrinkResources`, no ABI
@@ -1307,7 +1307,7 @@ Follow-ups the same day:
 | Piece | Where | Live result |
 |---|---|---|
 | Mirror screen-off | `scripts/scrcpy-screen-power.patch` (SIGTTIN off / SIGTTOU on -> scrcpy `SET_DISPLAY_POWER`, SurfaceControl power mode); `ScrcpySessionManager.setPhonePanel` (only when the bundled binary contains the patch's marker string: an unpatched client would be *stopped* by SIGTTIN); `PhoneQuickActions` shortcut and the Mirror tab's switch apply live | Root cause measured: `cmd display power-off 0` stops display 0's composition on Android 16 (two swipes streamed 1.9 MB with the panel on, 2.4 KB off), so the old toggle froze the mirror. With the patch: panel dark (user confirmed), phone awake and unlocked, two swipes 1.7 MB. scrcpy restores the panel when it exits. PC Mode keeps `cmd display power-off` (its own virtual display keeps composing) |
-| One-click phone setup | `PhoneSetup` (Helpers, now 9 grants: + battery exemption, `TURN_SCREEN_ON`, Nearby devices, `WRITE_SECURE_SETTINGS`, and, consent-only, `PROJECT_MEDIA` + Conduit Input); `PhoneSetupController` + Settings "Set up your phone" card (checks over USB or the verified bridge, "Set up everything" grants and reads each back). The automatic post-USB-pairing run grants the non-sensitive six only | Card read 9/9 over the bridge; a reset `TURN_SCREEN_ON` was detected and re-granted (`9 of 9 in place`). Conduit Input was later found switched off on the phone (not by an app update: reinstall kept it; cause open) and the card restored it |
+| One-click phone setup | `PhoneSetup` (Helpers; which grants a phone gets depends on its Android and its maker, 10.7q; then 9: + battery exemption, `TURN_SCREEN_ON`, Nearby devices, `WRITE_SECURE_SETTINGS`, and, consent-only, `PROJECT_MEDIA` + Conduit Input); `PhoneSetupController` + Settings "Set up your phone" card (checks over USB or the verified bridge, "Set up everything" grants and reads each back). The automatic post-USB-pairing run grants the non-sensitive six only | Card read 9/9 over the bridge; a reset `TURN_SCREEN_ON` was detected and re-granted (`9 of 9 in place`). Conduit Input was later found switched off on the phone (not by an app update: reinstall kept it; cause open) and the card restored it |
 | Reverse-dial QR pairing (plan 1.3) | Rust `PairKnockKey`, `BleKeys::derive_for_pairing`, transport `ReverseDialer` (dialed streams join the listener's one serve loop), FFI `PairingSessionHandle.dial_phone`, `BleLink.for_pairing_uri`; Kotlin `ReversePairingListener` (knock first, guesses vs probes, LAN peers only), `ReversePairing` (pairing beacon, pauses the paired beacon), QR fallback on an unreachable Mac; Mac `BleLocator(pairingLink:)` during the QR, tries every Conduit GATT service | First live run: the Mac matched the pairing advert but read the *paired* beacon's GATT service (same UUID) -> fixed by pausing the paired beacon. Second run (forced with `settings put global conduit_pair_force_reverse 1`, cleared after): BLE find 21:58:47, sealed answer + dial + pairing 21:58:49, tunnel on the new key 21:58:50 |
 | Arm over Wi-Fi, open-port fallback | `WirelessScrcpyController.armOverWirelessDebugging`: when Wireless debugging is not found and the user pressed Arm, arm 5555 anyway and let the bridge connect verify `ro.serialno` (a failure disarms and says so) | After the re-pair (phone switch revoked) with the Mac behind the router (Bonjour cannot see the phone's Wireless debugging): bridge verified 0.3 s after the click |
 
@@ -1363,7 +1363,11 @@ held for 0.4 s lights it (`PhoneShellCommand.lightScreen`). **Never send `cmd di
 deadlocks in vivo's display code and the watchdog restarts Android's system process. Send every wake, relight and
 display power command through `PhoneScreenPower`. This supersedes 10.7h's "scrcpy restores the panel when it exits".
 
-### 10.7k Double-tap while mirroring darkens only the panel (2026-12-24)
+### 10.7k Double-tap while mirroring darkens only the panel (2026-12-24, every phone since 2026-12-28)
+
+**Every phone:** a script on the phone says whether its home screen is in front (`PhoneFront.swift`, `front.rs`);
+only then the picture keeps the second click (`scripts/scrcpy-home-click.patch`, `embed/double_click.rs`). A lock from the glass is
+undone if no PIN is asked for. Section 1e of the plan below has the table and what was seen. On top of that, for vivo:
 
 vivo's double-tap on the home screen locks the phone and freezes the mirror. While the Mirror runs, Conduit holds that setting
 (`vivo_dblclick_to_off_screen`) off and switches only the panel instead, on the glass and in the mirror. A script on the phone
@@ -1678,6 +1682,83 @@ To see it as a new user without unpairing: copy the built app, change `CFBundleI
 has its own settings and its own Keychain item (`SessionSecretStore.defaultService` follows the bundle identifier).
 `conduit.tools.adbPath` in its defaults can point at a script that plays a phone. Quit the real Conduit before plugging a
 real phone in for this, or both pair with it.
+
+### 10.7q Every Android phone (2026-12-28)
+
+Goal (user): Android 9 and newer, every maker, stock and custom ROMs, nothing tied to one phone. The rule behind all of it:
+**before adb gets in, that maker's own words; after that the phone is asked, never guessed from its brand; a switch in the way is
+named and its page opened on the phone; Conduit goes on by itself once it is on.**
+
+| Part | Where | How |
+|---|---|---|
+| Makers' words | `PhoneMaker.swift`, `phone_maker.rs`, `MakersSaver.kt` | 19 makers, else sentences that fit any phone. `scripts/tests/test_phone_makers.py` keeps the three alike. ASUS counts by name only: its USB number is also in its laptops' keyboards |
+| A refused install | `FirstSteps.swift`, `first_steps.rs` | Goes by adb's answer. MIUI's two switches are read (`persist.security.adbinstall`, `…adbinput`), Developer options opened on the phone, looked at again for up to ten minutes, then installed. No switch to read: that maker's sentence, or the code to scan |
+| The maker's own battery saver | `MakersSaver.kt`, phone app › Setup "Keep Conduit running" | No permission tells whether it will close Conduit, so the user says "Done". Shown only if that maker's app is on the phone |
+| Android 9 | `ChaChaPoly` (`AeadSession.kt`), `LinkResilience.kt`, `AndroidVfsBackend.kt`, `MediaStoreBridge.kt` | What kept it from connecting: 9 hands out a socket's own descriptor, not a duplicate, and closing it ended the connection. Files need the old storage permission (grant `storage`, below 11) |
+| What scrcpy needs | `ScrcpyNeeds.swift`, `needs.rs` | Own displays (PC Mode, App Windows, Flex Display) 10, sound 11, camera 12. Below 12 the camera comes through the phone app |
+| Quick settings | `PhoneSystemControls.swift`, `shell.rs` (`by_sdk!`) | The phone's own `ro.build.version.sdk` picks the command in the shell line. A command it doesn't have is a sentence, not adb's words. Table below |
+| Clicks refused | `ScrcpyNotice.inputRefused`, `output.rs` `refuses_input` | scrcpy says so only in its log: now a message, once for each window. Tested with scrcpy's own line, not seen on a phone that refuses |
+| Photo handoff | `is_capture_folder` (`handoff.rs`), `HandoffCodec.isCaptureFolder` | `Camera`, `Screenshot…`, `OpenCamera` and the camera standard's folders (`100ANDRO`). Both ends must agree: an older computer app ignores photos from the new folders |
+| Wireless debugging | `WirelessScrcpyStatus.cableOnly`, `StatusInputs::cable_only`, `AdbWifiKeeper.kt` | Android 9 and 10 have none: the texts name the cable |
+| Phones that fold | `lightScreen`, `light_screen` | One of the two panels is always off: only all of them off is dark. Not tried on such a phone |
+
+**Tried on simulated phones** (Google's plain images, the whole way of a new user with the Mac app: install, pair, "Allow both",
+connected): 9 to 17, all nine. Refused install: a simulated 10 and 13 that answer like a Xiaomi. scrcpy in every mode: 12 to 17, and
+11 without the camera (an app on its own display looked at).
+The images of 9 and 10 have only a test encoder that stops, so **Mirror on Android 9 and 10 and the camera's picture on 9 to 11 were not seen**.
+No maker's software was tried this way: the brand words rest on research, apart from the vivo, the Samsung J6 and the POCO.
+
+**A broken screen.** Mirror needs only the cable and that the phone allowed this computer, not a running phone app. Tried on
+simulated 11, 13, 15 and 16: a phone with a PIN, restarted and not touched, shows its picture, wakes on a click and opens when the PIN
+is typed (real key events through scrcpy on 15 and 16). On 16 the PIN page is black in the stream itself (0.00 of the picture lit;
+on 15 all of it), on 17 in a screenshot, so Conduit says what to type (`PhoneFront.asksForPin`, once for each mirror and after a
+click that woke the phone; it also opens the PIN page). Makers' own lock screens were not looked at.
+A phone that is not paired and still waits for its first PIN can't run the phone app, so pairing fails: the guide's last step
+then says so, shows the phone's screen on a click and pairs by itself once it is open (`FirstSteps.Work.waitsForPin`,
+`AutoConnectController.waitForPin`, `auto_pair.rs` `wait_for_pin`; asked with `am get-started-user-state 0`). Rule 2 holds: it is
+the one phone on USB, with the phone app. Android hides the phone app before the first PIN, so the core answers "unsupported", which
+the guide took for a too old phone app: both answers now ask for the PIN. Seen from start to end through the Mac app on a simulated
+16 (install, PIN typed on the shown screen, paired by itself 17 s later); on Linux with the pretend phone (`guide.py`), which shows
+no picture. The guide has a part for broken screens, `FirstSteps.brokenCases`, with what can't
+work: a dark phone that never allowed this computer. Android 11+ forgets a computer after 7 days without it (read in the Settings app
+of 11 to 17); the guide names Android's own switch, Conduit does not change it.
+
+**Quick settings, each switched and read back** on simulated phones with Conduit's own lines (`-`: this Android gives a computer no
+way, and Conduit says so):
+
+| Android | Wi-Fi, mobile data, airplane mode, location | Do Not Disturb | Bluetooth | Ringer |
+|---|---|---|---|---|
+| 9, 10 | yes | - | - (their images have no Bluetooth: `svc bluetooth` not seen) | - |
+| 11 | yes (`cmd location` only sets there: read from `location_mode`) | yes | - (refused to the shell) | - |
+| 12 | yes | yes | yes, `svc bluetooth` | - |
+| 13, 14 | yes | yes | yes | - (takes the command, says nothing, does nothing) |
+| 15, 16, 17 | yes | yes | yes | yes |
+
+Where the phone says nothing, the line looks whether it changed. A ring volume of 0 gives "Vibrate" on 11 to 13, but not on 14, and
+never "Mute", so it is not used for the ringer.
+
+**Screen off and on** on simulated 9 to 17: off through scrcpy, back when it ends, "still off" noticed, woken from sleep. Android 9 and
+10 write the panel's power as a number (`powerMode=0`): `lightScreen` / `light_screen` took a dark panel for a lit one there.
+
+**Arming by itself never closes a window** (Mac and Linux). `adb tcpip` restarts the phone's adbd, which closed the very window the PIN
+had been typed in, right after pairing. If that restart is needed and a window of the phone is open, arming by itself now waits until
+none is (`WirelessScrcpy.armWaits`, `ArmPlan::waits`); the user's own click does not wait, and a port that is open already is used at once.
+
+**A command that never came back (Mac, all versions).** `Pipe()` is open to every program started meanwhile. The Rust core's `adb
+track-devices`, which runs as long as the app, could get a copy of another command's pipe; `ProcessRunner` then waited for its end
+for good, past the time limit, and the setup card stayed on "Setting up…" (seen once in the seven runs that got that far, on 15). Now `Pipe.closedToOthers()` everywhere, which leaves
+only the moment between making a pipe and closing it to others, and three seconds after a program ended nobody waits for its pipe. Linux makes its pipes private from the start.
+
+**Recording:** scrcpy could crash right at the start (`avformat_new_stream` on a file its low-priority thread had not opened yet).
+`scripts/scrcpy-record-start.patch` opens it first. With the timing forced: old 3 of 3 crashed, new 3 of 3 recorded. The Linux
+packages bring scrcpy's own unpatched client for App Windows and recordings, so there it can still happen.
+
+Known gaps: SD cards are not shown (`/sdcard` only, rule 8). Photos in HEIC are not handed over. Apps are removed for the phone's
+main user only. The firewall hint on Linux knows ufw and firewalld, and there are no ARM downloads for it. After a new pairing
+only the Mac arms Wireless scrcpy without the cable (`away_from_the_cable`, `wireless/auto.rs`). A double-tap on the glass still
+locks other brands' phones for a moment, or for good if they ask for a PIN (10.7k). The tiles on the Mac's Home have no names for VoiceOver. HarmonyOS 5 and later runs no Android apps, so Conduit
+can't work there. Windows: a window manager like AeroSpace seems to put new ones on the screen that has the focus (seen with the
+camera window, whose place came out scaled to the other screen); not something Conduit decides.
 
 ### 10.8 Considered and rejected (do not re-propose)
 

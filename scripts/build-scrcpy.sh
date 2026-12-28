@@ -33,6 +33,12 @@
 # A ninth patch (scrcpy-true-mouse.patch) sends the mouse to Conduit's helper on the phone, so that dragging
 # selects text instead of scrolling. The helper is the Linux app's (linux/crates/conduit-mirror/helper).
 #
+# A tenth patch (scrcpy-record-start.patch) creates the recording file before the streams start: scrcpy
+# crashed when a stream was faster than the thread that created the file.
+#
+# An eleventh patch (scrcpy-home-click.patch) keeps the second of two quick clicks on the phone's home screen
+# from the phone, where many launchers lock it as soon as that lands, and wakes a sleeping phone with a click.
+#
 # Supply chain (F-30): the source is pinned to a commit, checked after every clone and on
 # reuse, and the scrcpy-server jar must match a pinned SHA-256 (the upstream release asset for
 # the same version). A Homebrew jar is used only when its hash matches; otherwise the release
@@ -68,6 +74,8 @@ PATCHES=(
   "$ROOT/scripts/scrcpy-picture-delay.patch"
   "$ROOT/scripts/scrcpy-game-mode.patch"
   "$ROOT/scripts/scrcpy-true-mouse.patch"
+  "$ROOT/scripts/scrcpy-record-start.patch"
+  "$ROOT/scripts/scrcpy-home-click.patch"
 )
 # Label only; the commit below is what is built. Peeled commit of the annotated tag, from
 # `git ls-remote https://github.com/Genymobile/scrcpy 'refs/tags/v5.0.1^{}'`.

@@ -8,6 +8,10 @@ import Testing
         var awake = true
         /// Polls of SurfaceFlinger that still answer `powerMode=Off`.
         var offPolls = 0
+        /// Two: it folds, and the other panel is always off. 0: Android 9, which can't list them.
+        var panels = 1
+        /// How it writes a dark panel; Android 9 and 10: 0.
+        var off = "Off"
         var brightness = "94"
         /// `dumpsys power` answers, one per call; the last one repeats.
         var sinceWake = ["437522"]
@@ -35,8 +39,11 @@ import Testing
           power) echo "  mWakefulness=\(phone.awake ? "Awake" : "Asleep")"
             w=$(head -1 wake); [ $(wc -l < wake) -gt 1 ] && { tail -n +2 wake > w2; mv w2 wake; }
             echo "  mLastWakeTime=1000 ($w ms ago)"; echo "  mLastSleepTime=900 (999999 ms ago)";;
-          SurfaceFlinger) o=$(cat off)
-            if [ $o -gt 0 ]; then echo $((o-1)) > off; echo "powerMode=Off"; else echo "powerMode=On"; fi;;
+          SurfaceFlinger) if [ "$2" = --display-id ]; then
+              if [ \(phone.panels) -ge 1 ]; then for i in $(seq \(phone.panels)); do echo "Display 46$i (HWC display $i): port=$i"; done; else echo "powerMode=On"; fi; return; fi
+            [ \(phone.panels) = 2 ] && echo "powerMode=Off"
+            o=$(cat off)
+            if [ $o -gt 0 ]; then echo $((o-1)) > off; echo "powerMode=\(phone.off)"; else echo "powerMode=On"; fi;;
           esac
         }
         """
@@ -79,6 +86,19 @@ import Testing
     @Test func theStepWaitsForThePanelToHavePower() throws {
         let r = try run(PhoneShellCommand.lightScreen(wakeIfAsleep: true), on: Phone(offPolls: 2))
         #expect(r.calls == ["sleep 0.2", "sleep 0.2", "put screen_brightness 95", "sleep 0.4", "put screen_brightness 94"])
+    }
+
+    @Test func android9And10WriteADarkPanelAsANumber() throws {
+        let dark = try run(PhoneShellCommand.lightScreen(wakeIfAsleep: true), on: Phone(offPolls: 99, panels: 0, off: "0"))
+        #expect(PhoneShellOutput.refusal(in: dark.output) != nil && !dark.calls.contains { $0.hasPrefix("put") })
+        #expect(try run(PhoneShellCommand.lightScreen(wakeIfAsleep: true), on: Phone(offPolls: 1, off: "0")).calls.count == 4)
+    }
+
+    @Test func aPhoneThatFoldsHasAPanelThatIsAlwaysOff() throws {
+        let lit = ["put screen_brightness 95", "sleep 0.4", "put screen_brightness 94"]
+        #expect(try run(PhoneShellCommand.lightScreen(wakeIfAsleep: true), on: Phone(panels: 2)).calls == lit)
+        #expect(try run(PhoneShellCommand.lightScreen(wakeIfAsleep: true), on: Phone(offPolls: 1, panels: 2)).calls == ["sleep 0.2"] + lit)
+        #expect(try run(PhoneShellCommand.lightScreen(wakeIfAsleep: true), on: Phone(offPolls: 1, panels: 0)).calls == ["sleep 0.2"] + lit)
     }
 
     @Test func aPanelThatStaysOffOrAnOddLevelIsAFailure() throws {

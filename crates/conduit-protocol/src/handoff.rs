@@ -35,29 +35,36 @@ pub const MAX_PREVIEW_JPEG_BYTES: usize = 64 * 1024;
 /// Long edge of the preview the phone encodes.
 pub const PREVIEW_MAX_EDGE: u32 = 360;
 
-const HANDOFF_IMAGE_DIRS: [&str; 4] = [
-    "/dcim/screenshots/",
-    "/pictures/screenshots/",
-    "/dcim/camera/",
-    "/pictures/camera/",
-];
+/// Whether a lowercase folder right below `/DCIM` or `/Pictures` holds photos or screenshots. Makers name them
+/// differently: `Camera`, `Screenshots`, `Screenshot`, Sony's `100ANDRO` or HTC's `100MEDIA` (the camera standard DCF:
+/// three digits and five characters, only in `/DCIM`) and `OpenCamera`, which many people put on phones without Google.
+/// The phone app has the same rule (`HandoffCodec.isCaptureFolder`).
+fn is_capture_folder(top: &str, folder: &str) -> bool {
+    let b = folder.as_bytes();
+    let dcf = b.len() == 8 && b[..3].iter().all(u8::is_ascii_digit) && b[3..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_');
+    match top {
+        "dcim" => folder == "camera" || folder == "opencamera" || dcf || folder.starts_with("screenshot"),
+        "pictures" => folder == "camera" || folder.starts_with("screenshot"),
+        _ => false,
+    }
+}
 
 /// JPEG SOI plus the first marker byte (always `0xE0`, `0xDB` or similar).
 pub fn is_jpeg(bytes: &[u8]) -> bool {
     bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF
 }
 
-/// Case-insensitive check for a canonical virtual path inside a known capture folder. The four
-/// folders cover screenshots and camera photos from stock Android (`Pictures/...`), Pixel
-/// (`DCIM/Screenshots`), OriginOS / Vivo and the common `DCIM/Camera` layout.
+/// Case-insensitive check for a canonical virtual path inside a capture folder ([`is_capture_folder`]).
 pub fn is_handoff_image_path(path: &str) -> bool {
     if !path.starts_with('/') || path.len() > MAX_SCREENSHOT_PATH_LEN || path.contains('\u{0}') {
         return false;
     }
     let lower = path.to_ascii_lowercase();
-    let Some(rest) = HANDOFF_IMAGE_DIRS.iter().find_map(|dir| lower.strip_prefix(dir)) else {
+    let mut parts = lower[1..].splitn(3, '/');
+    let (Some(top), Some(folder), Some(rest)) = (parts.next(), parts.next(), parts.next()) else { return false };
+    if !is_capture_folder(top, folder) {
         return false;
-    };
+    }
     if rest.is_empty() || rest.ends_with('/') {
         return false;
     }
@@ -247,11 +254,20 @@ mod tests {
             "/DCIM/Camera/IMG_20261201_120000.jpg",
             "/dcim/camera/nested/a.jpg",
             "/Pictures/Camera/a.jpg",
+            "/DCIM/100ANDRO/DSC_0001.JPG",
+            "/DCIM/101_PANA/P1010001.JPG",
+            "/DCIM/OpenCamera/IMG_1.jpg",
+            "/DCIM/Screenshot/a.png",
         ] {
             assert!(is_handoff_image_path(good), "{good}");
         }
         for bad in [
             "/DCIM/WhatsApp/a.jpg",
+            "/DCIM/a.jpg",
+            "/DCIM/10ANDROI/a.jpg",
+            "/DCIM/100-DROI/a.jpg",
+            "/Pictures/100ANDRO/a.jpg",
+            "/Download/Screenshots/a.png",
             "/DCIM/Screenshots/",
             "/DCIM/Screenshots",
             "/Pictures/Screenshots//a.png",

@@ -131,6 +131,12 @@ pub enum ArmPlan {
 }
 
 impl ArmPlan {
+    /// Restarting adbd closes every window of the phone, also the one its PIN is being typed in: what
+    /// Conduit does by itself waits until none is open.
+    pub fn waits(self, by_itself: bool, window_open: bool) -> bool {
+        matches!(self, ArmPlan::Rearm(_)) && by_itself && window_open
+    }
+
     pub fn port(self) -> u16 {
         match self {
             ArmPlan::Reuse(p) | ArmPlan::Rearm(p) => p,
@@ -476,6 +482,9 @@ mod tests {
     fn arming_always_ends_on_the_shared_port() {
         assert_eq!(arm_plan(Some(5555)), ArmPlan::Reuse(5555), "Shizuku's adbd is not restarted");
         assert_eq!(arm_plan(None), ArmPlan::Rearm(5555));
+        assert!(arm_plan(None).waits(true, true) && !arm_plan(None).waits(true, false));
+        assert!(!arm_plan(None).waits(false, true), "the user's own click");
+        assert!(!arm_plan(Some(5555)).waits(true, true), "nothing restarts");
         // An older build's random port, or somebody's own: back to the one everybody shares.
         assert_eq!(arm_plan(Some(51234)), ArmPlan::Rearm(5555));
         assert_eq!(arm_plan(Some(5556)), ArmPlan::Rearm(5555));

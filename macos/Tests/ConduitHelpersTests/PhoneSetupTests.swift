@@ -88,12 +88,20 @@ import Testing
     /// The phone app asks for these on every Android; an old one lists them and can never grant them.
     @Test func asksOnlyForWhatThisAndroidKnows() {
         let new: Set<PhoneSetup.Grant> = [.postNotifications, .nearbyDevices]
-        let any = PhoneSetup.Grant.allCases.filter { $0 != .autostart }
+        let any = PhoneSetup.Grant.allCases.filter { $0 != .autostart && $0 != .storage }
         #expect(PhoneSetup.needed(sdk: 36) == any)
         #expect(PhoneSetup.needed(sdk: 30) == any.filter { !new.contains($0) })
         #expect(PhoneSetup.needed(sdk: 31).contains(.nearbyDevices) && !PhoneSetup.needed(sdk: 31).contains(.postNotifications))
         #expect(PhoneSetup.needed(sdk: 33).contains(.postNotifications))
-        #expect(!PhoneSetup.needed(sdk: 29).contains(.allFilesAccess))
+        for sdk in [28, 29] {
+            let old = PhoneSetup.needed(sdk: sdk)
+            #expect(old.contains(.storage) && !old.contains(.allFilesAccess) && !old.contains(.wirelessDebuggingKeeper))
+        }
+        #expect(PhoneSetup.grantArguments(.storage, serial: "S1")?.last
+            == "pm grant com.conduit.companion android.permission.READ_EXTERNAL_STORAGE;"
+            + " pm grant com.conduit.companion android.permission.WRITE_EXTERNAL_STORAGE")
+        #expect(PhoneSetup.isGranted(.storage, checkOutput: "android.permission.WRITE_EXTERNAL_STORAGE: granted=true"))
+        #expect(!PhoneSetup.isGranted(.storage, checkOutput: "android.permission.READ_EXTERNAL_STORAGE: granted=true"))
         #expect(PhoneSetup.systemArguments(serial: "S1") == ["-s", "S1", "shell",
             "getprop ro.build.version.sdk; getprop ro.miui.ui.version.name; getprop ro.mi.os.version.name"])
         #expect(PhoneSetup.systemArguments(serial: "192.168.1.5:5555", allowBridge: true) == nil)
@@ -106,6 +114,14 @@ import Testing
         #expect(PhoneSetup.result(asked: asked, answers: answers, stillThere: true)
                 == [.notificationAccess: true, .allFilesAccess: false, .screenWake: true])
         #expect(PhoneSetup.result(asked: asked, answers: answers, stillThere: false).isEmpty)
+    }
+
+    @Test func aBrokenLinkIsNoRefusal() {
+        for error in ["adb: device 'S1' not found\n", "error: device offline\n", "error: closed\n", "adb: no devices/emulators found\n"] {
+            #expect(PhoneSetup.brokeOff(succeeded: false, error: error), "\(error)")
+        }
+        #expect(!PhoneSetup.brokeOff(succeeded: false, error: "\nException occurred while executing 'grant':\njava.lang.SecurityException"))
+        #expect(!PhoneSetup.brokeOff(succeeded: false, error: "") && !PhoneSetup.brokeOff(succeeded: true, error: "error: closed"))
     }
 
     @Test func conduitInputKeepsOtherServicesAndRefusesOddLists() {

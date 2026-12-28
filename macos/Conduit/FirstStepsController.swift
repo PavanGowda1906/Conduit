@@ -14,6 +14,8 @@ final class FirstStepsController: ObservableObject {
     @Published private(set) var maker: PhoneMaker?
     /// What comes right after a pairing.
     let ready: PhoneReadyController
+    /// Opens the Mirror on the phone on the cable, which is not paired yet.
+    var showScreen: (() -> Void)?
 
     static let downloadPage = "https://github.com/PavanGowda1906/Conduit/releases/latest"
     private static let log = Logger(subsystem: "com.conduit.mac", category: "firstSteps")
@@ -22,6 +24,8 @@ final class FirstStepsController: ObservableObject {
     private let pairing: PairingController
     private var makers: UsbMakerWatch?
     private var subscriptions: Set<AnyCancellable> = []
+    /// Looks whether the phone's switch is on by now.
+    private var waiting: Task<Void, Never>?
 
     init(autoConnect: AutoConnectController, pairing: PairingController) {
         self.autoConnect = autoConnect
@@ -50,7 +54,9 @@ final class FirstStepsController: ObservableObject {
         case .ready: cable = .ready
         }
         var work = install
-        if cable == .ready { work = autoConnect.pairingWaits.map(FirstSteps.Work.pairingWaits) ?? .pairing }
+        if cable == .ready {
+            work = autoConnect.waitsForPin ? .waitsForPin : autoConnect.pairingWaits.map(FirstSteps.Work.pairingWaits) ?? .pairing
+        }
         return FirstSteps(cable: cable, work: work, hasApp: Self.phoneApp != nil)
     }
 
@@ -70,6 +76,7 @@ final class FirstStepsController: ObservableObject {
         case .checkAgain: autoConnect.lookAgain()
         case .pair: autoConnect.pairNow()
         case .install: Task { await installApp() }
+        case .showScreen: if autoConnect.waitsForPin { showScreen?() }
         case .download: break // The page shows the code itself.
         }
     }
@@ -84,20 +91,23 @@ final class FirstStepsController: ObservableObject {
     private func installApp() async {
         guard install != .installing, case .needsApp(let serial, _) = autoConnect.newPhone, let apk = Self.phoneApp,
               let args = try? PhoneAppCommands.install(apkPath: apk) else { return }
+        waiting?.cancel()
+        waiting = nil
         install = .installing
-        let maker = maker
-        let listed = await AdbRunner.run(["devices", "-l"], timeout: 10)
-        guard let listed, listed.succeeded, AdbDeviceList.androidUsbSerials(fromAdbDevicesLongOutput: listed.output) == [serial] else {
+        guard await isAlone(serial) else {
             install = .installFailed("What is plugged in has changed. Leave only the one phone plugged in, then try again.")
             return
         }
         let result = await AdbRunner.run(["-s", serial] + args, timeout: 300, outputLimit: 64 * 1024)
-        if let result, result.succeeded, FirstSteps.installProblem(result.output, maker: maker) == nil {
+        if let result, FirstSteps.wasRefused(result.output) {
+            Self.log.notice("phone app refused by the phone")
+            await refused(by: serial)
+        } else if let result, result.succeeded, FirstSteps.installProblem(result.output) == nil {
             Self.log.info("phone app installed")
             install = .installed
             autoConnect.lookAgain()
         } else {
-            let why = result.flatMap { FirstSteps.installProblem($0.output, maker: maker) }
+            let why = result.flatMap { FirstSteps.installProblem($0.output) }
                 ?? (result?.timedOut == true ? "The phone did not answer in time. Look at its screen, then try again."
                     : "The phone went away. Check the cable, then try again.")
             Self.log.notice("phone app not installed, adb status \(result?.status ?? -1, privacy: .public)")
@@ -105,9 +115,51 @@ final class FirstStepsController: ObservableObject {
         }
     }
 
+    /// Still the one Android phone on USB.
+    private func isAlone(_ serial: String) async -> Bool {
+        guard let listed = await AdbRunner.run(["devices", "-l"], timeout: 10), listed.succeeded else { return false }
+        return AdbDeviceList.androidUsbSerials(fromAdbDevicesLongOutput: listed.output) == [serial]
+    }
+
+    /// Part of the same click: who made the phone and whether its switch for this is off. Nothing else is read.
+    private func kind(of serial: String) async -> PhoneKind? {
+        guard let args = PhoneKind.arguments(serial: serial), await isAlone(serial),
+              let said = await AdbRunner.run(args, timeout: 10, outputLimit: 1024), said.succeeded else { return nil }
+        return PhoneKind(said.output)
+    }
+
+    /// With a switch in the way: shows it on the phone, and installs once it is on.
+    private func refused(by serial: String) async {
+        let kind = await kind(of: serial)
+        guard let kind, kind.keepsAppsOut else {
+            install = .installFailed(PhoneMaker.refusedInstall(by: kind?.maker))
+            return
+        }
+        let shown = await AdbRunner.run(["-s", serial, "shell", "am", "start", "-a", "android.settings.APPLICATION_DEVELOPMENT_SETTINGS"],
+                                        timeout: 10, outputLimit: 4096)
+        install = .needsSwitch(opened: shown.map { $0.succeeded && !$0.output.contains("Error") } ?? false)
+        waiting = Task { [weak self] in
+            for _ in 0..<300 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled, let self, case .needsSwitch = self.install else { return }
+                let now = await self.kind(of: serial)
+                guard !Task.isCancelled, case .needsSwitch = self.install else { return }
+                if let now, !now.keepsAppsOut {
+                    self.waiting = nil // So that the install does not cancel the task it is started from.
+                    return self.run(.install)
+                }
+            }
+            self?.install = .installFailed(FirstSteps.switchStayedOff)
+        }
+    }
+
     private func phoneChanged(_ phone: NewUsbPhone) {
         switch phone {
-        case .ready, .nothing: if install != .installing { install = .none }
+        case .ready, .nothing:
+            guard install != .installing else { return }
+            waiting?.cancel()
+            waiting = nil
+            install = .none
         default: break
         }
     }
@@ -156,7 +208,11 @@ private final class UsbMakerWatch {
         while case let device = IOIteratorNext(found), device != 0 {
             defer { IOObjectRelease(device) }
             let vendor = IORegistryEntryCreateCFProperty(device, "idVendor" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
-            if maker == nil, let number = (vendor as? NSNumber)?.intValue { maker = PhoneMaker(usbVendor: number) }
+            guard maker == nil, let number = (vendor as? NSNumber)?.intValue else { continue }
+            let names = ["USB Vendor Name", "USB Product Name"].compactMap {
+                IORegistryEntryCreateCFProperty(device, $0 as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String
+            }
+            maker = PhoneMaker(usbVendor: number, names: names)
         }
         changed(maker)
     }

@@ -152,6 +152,14 @@ class ScrcpyBuild(unittest.TestCase):
         self.assertIn("__attribute__((constructor))", added)
         self.assertIn("SC_EVENT_ROTATE", added)
 
+    def test_the_recording_file_exists_before_the_streams(self):
+        """scrcpy crashed when a stream was faster than the recorder's own thread."""
+        patch = read("scripts", "scrcpy-record-start.patch")
+        start = patch.split("@@")[-1]
+        self.assertLess(start.index("+    if (!sc_recorder_open_output_file(recorder))"), start.index("sc_thread_create("))
+        self.assertIn("-    bool ok = sc_recorder_open_output_file(recorder);", patch)
+        self.assertIn('"$ROOT/scripts/scrcpy-record-start.patch"', read("scripts", "build-scrcpy.sh"))
+
     def test_double_click_patch_only_reports(self):
         patch = read("scripts", "scrcpy-double-click.patch")
         added = [l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++")]

@@ -15,6 +15,8 @@ public enum PhoneSetup {
     public enum Grant: String, CaseIterable, Sendable, Identifiable {
         case notificationAccess = "Notification access"
         case allFilesAccess = "All Files Access"
+        /// Android 9 and 10: the storage permission stands where All Files Access is later.
+        case storage = "Files and photos"
         case postNotifications = "Notifications"
         case batteryUnrestricted = "Unrestricted battery"
         /// Xiaomi, Redmi and POCO: without it Conduit stays closed after an update or a restart.
@@ -35,13 +37,15 @@ public enum PhoneSetup {
         /// What the automatic post-pairing setup grants.
         public static var automatic: [Grant] { allCases.filter { !$0.needsExplicitConsent } }
 
-        /// The Android version that brought it. Older ones list it for the app and never grant it.
-        var firstSdk: Int {
+        /// The Android versions that have it. Older ones list it for the app and never grant it.
+        func exists(onSdk sdk: Int) -> Bool {
             switch self {
-            case .postNotifications: return 33
-            case .nearbyDevices: return 31
-            case .allFilesAccess: return 30
-            default: return 0
+            case .postNotifications: return sdk >= 33
+            case .nearbyDevices: return sdk >= 31
+            // Wireless debugging came with Android 11, like All Files Access.
+            case .allFilesAccess, .wirelessDebuggingKeeper: return sdk >= 30
+            case .storage: return sdk < 30
+            default: return true
             }
         }
     }
@@ -49,7 +53,7 @@ public enum PhoneSetup {
     // MARK: Which Android
 
     public static func needed(sdk: Int, xiaomi: Bool = false) -> [Grant] {
-        Grant.allCases.filter { $0.firstSdk <= sdk && (xiaomi || $0 != .autostart) }
+        Grant.allCases.filter { $0.exists(onSdk: sdk) && (xiaomi || $0 != .autostart) }
     }
 
     public static func systemArguments(serial: String, allowBridge: Bool = false) -> [String]? {
@@ -61,7 +65,7 @@ public enum PhoneSetup {
 
     /// The Android version, and whether it is Xiaomi's (MIUI or HyperOS).
     public static func system(_ output: String) -> (sdk: Int, xiaomi: Bool)? {
-        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = output.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let first = lines.first, let sdk = Int(first) else { return nil }
         return (sdk, lines.dropFirst().contains { !$0.isEmpty })
@@ -70,19 +74,13 @@ public enum PhoneSetup {
     /// MIUI's own app-op for "Autostart"; it has a number but no name.
     static let autostartOp = "10008"
 
-    // MARK: Xiaomi's switch
-
-    /// Asks a Xiaomi phone that refused something whether its "USB debugging (Security settings)" is on: MIUI keeps
-    /// some of this from adb while it is off. nil: nothing to ask.
-    public static func lockArguments(serial: String, allowBridge: Bool = false, after: [Grant: Bool]) -> [String]? {
-        guard usable(serial, allowBridge: allowBridge), after[.autostart] != nil,
-              after.contains(where: { !$0.value && !$0.key.needsExplicitConsent }) else { return nil }
-        return ["-s", serial, "shell", "getprop", "persist.security.adbinput"]
-    }
-
-    public static func isLocked(_ output: String) -> Bool { output.trimmingCharacters(in: .whitespacesAndNewlines) != "1" }
-
     // MARK: Reading the answers
+
+    /// adb itself could not get through, which says nothing about the phone's answer. Right after a pairing its adb
+    /// starts anew once, when Wireless scrcpy is armed.
+    public static func brokeOff(succeeded: Bool, error: String) -> Bool {
+        !succeeded && ["adb: ", "error: "].contains { error.hasPrefix($0 + "device") || error.hasPrefix($0 + "closed") || error.hasPrefix($0 + "no devices") }
+    }
 
     /// Whether it is in place; nil when the phone gave no answer to go by.
     public static func state(_ grant: Grant, succeeded: Bool, output: String, error: String) -> Bool? {
@@ -121,7 +119,7 @@ public enum PhoneSetup {
         case .conduitInput: return ["-s", serial, "shell", "settings", "get", "secure", "enabled_accessibility_services"]
         case .notificationAccess: return ["-s", serial, "shell", "settings", "get", "secure", "enabled_notification_listeners"]
         case .allFilesAccess: return ["-s", serial, "shell", "appops", "get", "--uid", package, "MANAGE_EXTERNAL_STORAGE"]
-        case .postNotifications, .camera: return ["-s", serial, "shell", "dumpsys", "package", package]
+        case .storage, .postNotifications, .camera: return ["-s", serial, "shell", "dumpsys", "package", package]
         }
     }
 
@@ -158,6 +156,10 @@ public enum PhoneSetup {
                         + " settings put secure accessibility_enabled 1"]
         case .notificationAccess: return ["-s", serial, "shell", "cmd", "notification", "allow_listener", listenerComponent]
         case .allFilesAccess: return ["-s", serial, "shell", "appops", "set", "--uid", package, "MANAGE_EXTERNAL_STORAGE", "allow"]
+        case .storage:
+            // Constants only; `adb shell` hands the phone's sh one line.
+            return ["-s", serial, "shell", "pm grant \(package) android.permission.READ_EXTERNAL_STORAGE;"
+                        + " pm grant \(package) android.permission.WRITE_EXTERNAL_STORAGE"]
         case .postNotifications: return ["-s", serial, "shell", "pm", "grant", package, "android.permission.POST_NOTIFICATIONS"]
         case .camera: return ["-s", serial, "shell", "pm", "grant", package, "android.permission.CAMERA"]
         }
@@ -194,6 +196,8 @@ public enum PhoneSetup {
             return checkOutput.split(whereSeparator: \.isNewline).contains { line in
                 line.contains("MANAGE_EXTERNAL_STORAGE: allow")
             }
+        case .storage:
+            return checkOutput.contains("android.permission.WRITE_EXTERNAL_STORAGE: granted=true")
         case .postNotifications:
             return checkOutput.contains("android.permission.POST_NOTIFICATIONS: granted=true")
         case .camera:

@@ -22,6 +22,20 @@ struct ScrcpyInputTests {
 
     // MARK: Game Mode
 
+    @Test func olderPhonesAreToldWhatIsMissing() throws {
+        func why(_ mode: ScrcpyMode, _ sdk: Int?) throws -> String? {
+            ScrcpyNeeds.problem(mode, arguments: try ScrcpyCommandBuilder.arguments(for: ScrcpyConfig(mode: mode, serial: "S1")), sdk: sdk)
+        }
+        let app = ScrcpyMode.appWindow(ScrcpyAppWindowOptions(package: "com.example.app"))
+        #expect(try why(.screen(ScrcpyScreenOptions()), 28) == nil)
+        #expect(try why(.desktop(ScrcpyDesktopOptions()), 28)?.contains("PC Mode needs Android 10") == true)
+        #expect(try why(app, 28)?.contains("App windows need Android 10") == true)
+        #expect(try why(app, 29) == nil && why(app, nil) == nil)
+        #expect(try why(.camera(ScrcpyCameraOptions()), 30)?.contains("Android 12") == true)
+        #expect(try why(.camera(ScrcpyCameraOptions()), 31) == nil)
+        #expect(try why(.sound, 29)?.contains("Android 11") == true && why(.sound, 30) == nil)
+    }
+
     @Test func nothingChangesUnlessAskedFor() throws {
         for mode in modes + [.camera(ScrcpyCameraOptions()), .sound] {
             let a = try args(ScrcpyConfig(mode: mode))

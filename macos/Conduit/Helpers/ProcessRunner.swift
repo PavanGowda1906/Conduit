@@ -18,6 +18,16 @@ public struct ProcessOutcome: Sendable {
     public var errorString: String { String(decoding: errorOutput, as: UTF8.self) }
 }
 
+extension Pipe {
+    /// A pipe for one child only. The Rust core's adb children inherit whatever is open, and one of them runs as long as
+    /// the app: with a copy of the writing end there, the reader here never sees the end.
+    public static func closedToOthers() -> Pipe {
+        let pipe = Pipe()
+        for end in [pipe.fileHandleForReading, pipe.fileHandleForWriting] { _ = fcntl(end.fileDescriptor, F_SETFD, FD_CLOEXEC) }
+        return pipe
+    }
+}
+
 /// The one way the app runs a helper tool (audit 4.2 collapse of four spawn-with-timeout copies;
 /// F-60; R-40): an argument array (never a shell string), exit observed through
 /// `terminationHandler` instead of a polling sleep, a hard deadline, and cancellation that
@@ -91,6 +101,10 @@ public enum ProcessRunner {
         /// One entry per captured pipe, left when its reader sees end of file: the outcome is built
         /// only after every chunk a reader took off a pipe is in its buffer.
         private let drained = DispatchGroup()
+        /// The pipes that have not ended yet.
+        private var open: Set<ObjectIdentifier> = []
+        /// How long after the child's own end its output may take to end too: somebody else may hold the pipe.
+        private static let grace: TimeInterval = 3
 
         init(executable: String, arguments: [String], options: Options) {
             self.options = options
@@ -101,7 +115,7 @@ public enum ProcessRunner {
             if let environment = options.environment { process.environment = environment }
             process.standardInput = FileHandle.nullDevice
             if options.outputLimit > 0 {
-                let p = Pipe()
+                let p = Pipe.closedToOthers()
                 outPipe = p
                 process.standardOutput = p
                 if options.mergeStderr { process.standardError = p }
@@ -111,7 +125,7 @@ public enum ProcessRunner {
                 if options.mergeStderr { process.standardError = FileHandle.nullDevice }
             }
             if !options.mergeStderr, options.errorLimit > 0 {
-                let p = Pipe()
+                let p = Pipe.closedToOthers()
                 errPipe = p
                 process.standardError = p
             } else {
@@ -133,12 +147,14 @@ public enum ProcessRunner {
                 guard let pipe else { continue }
                 let watchesCap = buffer === stdout && options.stopWhenTruncated
                 drained.enter()
+                lock.lock()
+                open.insert(ObjectIdentifier(pipe))
+                lock.unlock()
                 // Strong captures: the child's handlers keep this object alive until it exits.
                 pipe.fileHandleForReading.readabilityHandler = { fh in
                     let chunk = fh.availableData
                     if chunk.isEmpty {
-                        fh.readabilityHandler = nil
-                        self.drained.leave()
+                        self.ended(pipe)
                         return
                     }
                     buffer.append(chunk)
@@ -150,11 +166,7 @@ public enum ProcessRunner {
                 try process.run()
             } catch {
                 process.terminationHandler = nil
-                for pipe in [outPipe, errPipe] {
-                    guard let pipe else { continue }
-                    pipe.fileHandleForReading.readabilityHandler = nil
-                    drained.leave()
-                }
+                endAll()
                 finish(nil)
                 return
             }
@@ -185,6 +197,7 @@ public enum ProcessRunner {
         /// taken a chunk off the pipe but not yet stored it, and lost that chunk.)
         private func exited() {
             process.terminationHandler = nil
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.grace) { [weak self] in self?.endAll() }
             drained.notify(queue: .global(qos: .utility)) {
                 self.lock.lock()
                 let early = self.stoppedEarly
@@ -193,6 +206,20 @@ public enum ProcessRunner {
                                            errorOutput: self.stderr.data, timedOut: early,
                                            truncated: self.stdout.overflowed))
             }
+        }
+
+        private func endAll() {
+            for case let pipe? in [outPipe, errPipe] { ended(pipe) }
+        }
+
+        /// Once for each pipe: its reader saw the end, or nobody waits for that any more.
+        private func ended(_ pipe: Pipe) {
+            lock.lock()
+            let first = open.remove(ObjectIdentifier(pipe)) != nil
+            lock.unlock()
+            guard first else { return }
+            pipe.fileHandleForReading.readabilityHandler = nil
+            drained.leave()
         }
 
         private func finish(_ outcome: ProcessOutcome?) {

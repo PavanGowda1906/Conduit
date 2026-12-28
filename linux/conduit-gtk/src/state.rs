@@ -112,7 +112,7 @@ pub struct StateData {
     /// The active phone was connected since it became the active one: it is being reached again,
     /// not for the first time.
     pub had_session: bool,
-    /// When a phone was paired over the cable, until it connects: see [`StateData::just_paired`].
+    /// When a phone was paired over the cable: see [`StateData::just_paired`].
     pub paired_at: Option<std::time::Instant>,
     pub transport_mode: TransportMode,
     /// Last known USB presence of the active phone; `Unknown` (adb restarting) never overwrites a
@@ -317,8 +317,8 @@ impl StateData {
         self.keyring.as_ref().filter(|_| blocked)
     }
 
-    /// Paired over the cable a moment ago. The phone opens its door anew for the new key and refuses until then,
-    /// which is no fault anybody has to hear about.
+    /// Paired over the cable a moment ago. The phone opens its door anew for the new key, and arming Wireless scrcpy
+    /// restarts its adb: a link that breaks off in that moment is no fault anybody has to hear about.
     pub fn just_paired(&self) -> bool {
         self.paired_at.is_some_and(|t| t.elapsed() < OPENS_ITS_DOOR)
     }
@@ -537,23 +537,22 @@ impl AppState {
 // Pure helpers (unit-tested).
 // ---------------------------------------------------------------------------------------------
 
-/// How long a phone may take to answer after a pairing over the cable (measured: 4 s on a POCO M3).
-const OPENS_ITS_DOOR: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long the link may break off after a pairing over the cable (measured: 4 s on a POCO M3, and 4 s more while
+/// Wireless scrcpy is armed).
+const OPENS_ITS_DOOR: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// Applies one session snapshot (R-02): the route only counts while active.
 pub fn apply_session(d: &mut StateData, snapshot: SessionSnapshot) {
     let active = snapshot.state == ConnState::Active;
-    let opening = d.just_paired()
-        && matches!(snapshot.problem, Some(ConnectionProblem::ConnectionRefused | ConnectionProblem::PhoneUnreachable));
+    use ConnectionProblem as P;
+    let said_by_phone = matches!(snapshot.problem, Some(P::PausedOnPhone | P::TurnedOffOnPhone | P::AuthRejected));
+    let opening = d.just_paired() && !said_by_phone;
     d.session = SessionSnapshot {
         route: if active { snapshot.route } else { ActiveRoute::Disconnected },
         problem: if active || opening { None } else { snapshot.problem },
         ..snapshot
     };
     d.had_session |= active;
-    if active {
-        d.paired_at = None;
-    }
     if !active {
         d.latency_ms = None;
         d.ring_local = false;
@@ -1104,8 +1103,8 @@ pub(crate) mod tests {
         apply_session(&mut d, snap(ConnState::Reconnecting, Some(P::TurnedOffOnPhone)));
         assert_eq!(d.session.problem, Some(P::TurnedOffOnPhone), "what the phone itself says is no guess");
         apply_session(&mut d, snap(ConnState::Active, None));
-        apply_session(&mut d, refused());
-        assert_eq!(d.session.problem, Some(P::ConnectionRefused), "it had answered");
+        apply_session(&mut d, snap(ConnState::Reconnecting, Some(P::LocalNetworkBlocked)));
+        assert_eq!(d.session.problem, None, "its adb starts anew once Wireless scrcpy is armed");
         d.paired_at = std::time::Instant::now().checked_sub(OPENS_ITS_DOOR);
         apply_session(&mut d, refused());
         assert_eq!(d.session.problem, Some(P::ConnectionRefused), "the moment is over");

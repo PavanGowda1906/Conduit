@@ -156,6 +156,12 @@ final class PcModeController {
             onChange?()
             return
         }
+        // Before anything changes on the phone.
+        if let sdk = scrcpy.phoneSdk(), sdk < ScrcpyNeeds.ownDisplay {
+            lastError = "PC Mode needs Android 10 or later on the phone. Mirror works."
+            onChange?()
+            return
+        }
         guard let plan = previewPlan() else {
             lastError = "This screen is too small for PC Mode"
             onChange?()

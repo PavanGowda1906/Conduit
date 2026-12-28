@@ -265,7 +265,7 @@ class NotificationRelayService : NotificationListenerService() {
             notificationListenerGranted = isGranted(context),
             notificationListenerBound = bound,
             postNotificationsGranted = NotificationManagerCompat.from(context).areNotificationsEnabled(),
-            allFilesAccess = AndroidVfsBackend.hasAllFilesAccess(),
+            allFilesAccess = AndroidVfsBackend.hasAllFilesAccess(context),
         )
     }
 }

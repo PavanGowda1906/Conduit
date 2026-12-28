@@ -1,5 +1,6 @@
 package com.conduit.companion
 
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
@@ -83,6 +84,8 @@ object SessionSocket {
     /** Best effort: a socket that refuses the option works as before. */
     fun tune(socket: Socket) {
         runCatching { socket.tcpNoDelay = true }
+        // Android 9 hands out the socket's own descriptor, not a duplicate: closing it below would end the connection.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         runCatching {
             // A duplicate descriptor of the same socket; closing it leaves the socket open.
             ParcelFileDescriptor.fromSocket(socket).use {

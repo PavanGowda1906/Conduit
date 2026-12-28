@@ -90,6 +90,10 @@ interface CompanionActions {
     fun openAccess(id: AccessId)
     fun openAppInfo()
     fun openBatterySettings()
+    /** The page of the maker's own battery saver, or App info where the phone keeps it to itself. */
+    fun openMakersSaver()
+    /** The user has seen to it. */
+    fun makersSaverDone()
     /** Stops the Find My Phone alarm. */
     fun stopRinging()
     /** Ends a wireless camera stream from this phone. */

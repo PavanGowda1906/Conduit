@@ -22,6 +22,8 @@ public struct WirelessScrcpyStatus: Equatable, Sendable {
     public var knownPhone = false
     /// The user pressed Disarm: nothing arms by itself until they arm again or plug the phone in.
     public var userDisarmed = false
+    /// Android 9 and 10 have no Wireless debugging: after a restart only the cable arms them.
+    public var cableOnly = false
 
     public init() {}
 
@@ -39,7 +41,7 @@ public struct WirelessScrcpyStatus: Equatable, Sendable {
     public var canToggle: Bool { tunnelActive && supported && busy == nil }
 
     /// Without the cable: through the port the phone still has open, or its Wireless debugging.
-    public var armsOverWifi: Bool { !usbAttached && onWifi }
+    public var armsOverWifi: Bool { !usbAttached && onWifi && (!cableOnly || (userDisarmed && !needsRearm)) }
     public var canArm: Bool { canToggle && (usbAttached || (armsOverWifi && !bridgeReady)) }
     public var canDisarm: Bool { canToggle && (isArmed || (portMayBeOpen && usbAttached)) }
 
@@ -56,7 +58,7 @@ public struct WirelessScrcpyStatus: Equatable, Sendable {
     }
 
     public static let menuHelp = "scrcpy over Wi-Fi through the encrypted bridge. The first time needs the cable once, "
-        + "or this Mac paired in the phone's Wireless debugging. Disarming works without it."
+        + "or this Mac paired in the phone's Wireless debugging (Android 11 or later). Disarming works without it."
     public static let withoutTheCable = "Turn on Wireless debugging in the phone's Developer options and pair this Mac there, "
         + "and it arms by itself. Or plug the phone in once."
     public static let disarmHelp = "The phone stops forwarding to its adb port. Port \(WirelessScrcpy.sharedPort) itself stays open for Shizuku. "
@@ -89,12 +91,13 @@ public struct WirelessScrcpyStatus: Equatable, Sendable {
                     ? "Turned off on the phone. Use Disarm to close the phone's adb port now."
                     : "Turned off on the phone. Its adb port stays open until you plug in and disarm, or the phone restarts."
             }
-            if armsOverWifi && !knownPhone { return "Stock scrcpy over Wi-Fi, end-to-end encrypted. " + Self.withoutTheCable }
-            return knownPhone
+            if armsOverWifi && !knownPhone && !cableOnly { return "Stock scrcpy over Wi-Fi, end-to-end encrypted. " + Self.withoutTheCable }
+            return knownPhone && !cableOnly
                 ? "Stock scrcpy over Wi-Fi, end-to-end encrypted. Turn it on and it arms over Wireless debugging, or with the cable."
                 : "Stock scrcpy over Wi-Fi, end-to-end encrypted. Plug the phone in once and it arms by itself."
         }
         if needsRearm {
+            if cableOnly && !usbAttached { return "The phone restarted, so its adb port closed. Plug it in for a few seconds to arm it again." }
             return usbAttached
                 ? "The phone restarted, so its adb port closed. Re-arming over USB…"
                 : "The phone restarted, so its adb port closed. Conduit re-arms it over Wireless debugging once the phone is on Wi-Fi, or plug it in for a few seconds."
@@ -106,6 +109,7 @@ public struct WirelessScrcpyStatus: Equatable, Sendable {
         }
         if userDisarmed {
             if usbAttached { return "Disarmed. Press Arm to turn it on again." }
+            if armsOverWifi && cableOnly { return "Disarmed. Press Arm to turn it on again, no cable needed." }
             return armsOverWifi
                 ? "Disarmed. Press Arm to turn it on again over Wireless debugging, no cable needed."
                 : "Disarmed. Plug the phone in to turn it on again."

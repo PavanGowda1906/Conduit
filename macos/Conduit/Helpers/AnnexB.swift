@@ -177,7 +177,7 @@ public enum PhoneStreamRoute: Equatable, Sendable {
     /// Stock scrcpy over Wi-Fi through the encrypted ADB bridge: full USB parity.
     case bridgeScrcpy
     /// Native H.264 through the encrypted Protocol v3 tunnel (MediaProjection + accessibility
-    /// taps). No longer chosen automatically (user decision, 2026-12-13): it is far below scrcpy
+    /// taps). For Mirror no longer chosen automatically (user decision, 2026-12-13): it is far below scrcpy
     /// (a capture prompt, slow input, no PC Mode), so off the cable Conduit offers scrcpy over the
     /// bridge or says what brings it back. Kept for the code paths that can still be running.
     case wirelessH264
@@ -207,6 +207,12 @@ public enum PhoneStreamRoute: Equatable, Sendable {
     /// Runs stock scrcpy (USB or bridge), so PC Mode and App Windows work.
     public var isScrcpy: Bool {
         self == .usbScrcpy || self == .bridgeScrcpy
+    }
+
+    /// scrcpy shows the camera from Android 12 on; before it the phone's app does. `sdk`: nil while unknown.
+    public func forCamera(sdk: Int?) -> PhoneStreamRoute {
+        guard isScrcpy, let sdk, sdk < 31 else { return self }
+        return .wirelessH264
     }
 
     /// `medium`: what carries the connection ("Wi-Fi", "Ethernet"; `TunnelModel.routeShortName`).

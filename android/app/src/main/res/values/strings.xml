@@ -17,7 +17,8 @@
 
 
 
-    <string name="battery_autostart_hint">Some phones (vivo, Xiaomi, OPPO, Huawei and others) also need Autostart or Background activity allowed for Conduit in their own settings app.</string>
+    <string name="battery_autostart_hint">If your phone still closes Conduit in the background, look in its battery settings for auto-start or background activity and allow Conduit there.</string>
+    <string name="makers_saver_hint">This phone has a battery saver of its own. It may close Conduit until you allow it there:</string>
 
     <string name="notification_ringing_title">Ringing this phone</string>
     <string name="notification_ringing_text">Your computer is playing the Find My Phone alarm</string>
@@ -55,6 +56,7 @@
     <string name="qr_pair_replace_cancel">Keep current</string>
     <string name="qr_pair_replace_kept">Kept your current pairing. Nothing was changed.</string>
     <string name="permission_settings_nearby">Nearby devices is blocked for Conduit. Turn it on in App info › Permissions.</string>
+    <string name="permission_settings_storage">Files are blocked for Conduit. Turn on Storage (or Files and media) in App info › Permissions.</string>
     <string name="permission_settings_camera">Camera is blocked for Conduit. Turn it on in App info › Permissions.</string>
     <string name="permission_settings_notifications">Notifications are blocked for Conduit. Turn them on in App info › Notifications.</string>
     <string name="permission_settings_phone">Phone access is blocked for Conduit. Turn it on in App info › Permissions to use Call awareness.</string>

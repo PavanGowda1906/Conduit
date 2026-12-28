@@ -124,9 +124,12 @@ fun SettingsScreen(
                 CircleBadge("battery_saver", highlighted = status.granted(AccessId.Battery))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     PixelText("Battery & autostart", PixelType.labelLarge, p.onSurface)
-                    PixelText(stringResource(R.string.battery_autostart_hint), PixelType.bodySmall, p.onSurfaceVariant)
+                    PixelText(status.saver?.way ?: stringResource(R.string.battery_autostart_hint), PixelType.bodySmall, p.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PixelPillButton("Battery settings", role = PillRole.Tonal, height = 36.dp, onClick = actions::openBatterySettings)
+                        if (status.saver != null) {
+                            PixelPillButton("Phone's own saver", role = PillRole.Tonal, height = 36.dp, onClick = actions::openMakersSaver)
+                        }
                         PixelPillButton("App info", role = PillRole.Surface, height = 36.dp, onClick = actions::openAppInfo)
                     }
                 }

@@ -49,6 +49,7 @@ public enum AppDetailsText {
     /// An Android API level as its release name.
     public static func android(_ sdk: Int) -> String {
         switch sdk {
+        case 37: return "Android 17"
         case 36: return "Android 16"
         case 35: return "Android 15"
         case 34: return "Android 14"

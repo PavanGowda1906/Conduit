@@ -116,11 +116,6 @@ pub fn give_back_double_tap(serial_no: &str) -> Result<ShellCommand, ShellError>
     )
 }
 
-/// Prints `HOME` if a double-click in the mirror just now was one on the home screen.
-pub fn home_in_front() -> ShellCommand {
-    ShellCommand::raw(concat!(home_checks!(), "at_home && still_home && echo HOME; exit 0"))
-}
-
 fn only_on(serial_no: &str, script: &'static str) -> Result<ShellCommand, ShellError> {
     if !is_valid_serial_no(serial_no) {
         return Err(ShellError::InvalidArgument("serial number"));
@@ -139,6 +134,7 @@ fn only_on(serial_no: &str, script: &'static str) -> Result<ShellCommand, ShellE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::home_in_front;
     use crate::double_tap::{is_home, Reading};
     use std::io::Read;
     use std::path::PathBuf;
@@ -225,7 +221,8 @@ add device 3: /dev/input/event3
             let Fake { serial_no, getevent, dumpsys, put, .. } = self;
             let fake = format!(
                 r#"settings() {{ [ "$3" = vivo_dblclick_to_off_screen ] || return; if [ "$1" = put ]; then {put}; else cat setting; fi; }}
-getprop() {{ if [ "$1" = ro.serialno ]; then echo {serial_no}; else cat "$1" 2>/dev/null; fi; }}
+getprop() {{ case "$1" in ro.serialno) echo {serial_no};; ro.build.version.sdk) echo 36;; *) cat "$1" 2>/dev/null;; esac; }}
+cmd() {{ echo 'Activity #0:'; echo '  com.android.launcher3/com.bbk.launcher2.Launcher'; echo '  com.android.settings/.FallbackHome'; }}
 setprop() {{ echo "$2" > "$1"; }}
 sleep() {{ : > slept; }}
 dumpsys() {{ {dumpsys}

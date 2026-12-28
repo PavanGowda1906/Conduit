@@ -11,6 +11,7 @@ use crate::ui::settings::phone_setup;
 use crate::ui::Ctx;
 use conduit_adb::Serial;
 use conduit_platform::settings::SetupCard;
+use conduit_scrcpy::phone_maker::Kind;
 use conduit_scrcpy::shell::phone_ready::{self as rules, Card, Facts, Mark};
 use conduit_scrcpy::shell::phone_setup::{Granted, Wanted};
 use gtk::{glib, prelude::*};
@@ -30,7 +31,10 @@ struct Setup {
     /// Only looking again at what is known already: nothing to show for it.
     quiet: Cell<bool>,
     asked: Cell<bool>,
-    locked: Cell<bool>,
+    /// The user has said yes, and the phone has not answered that yet: adb may be busy or starting anew.
+    has_yes: Cell<bool>,
+    /// What the phone says about itself.
+    kind: Cell<Option<Kind>>,
     /// The cable it was paired over, until Conduit's own connection names the phone.
     cable: RefCell<Option<Serial>>,
     waits: Cell<bool>,
@@ -52,7 +56,8 @@ fn get(ctx: &Ctx) -> Rc<Setup> {
         busy: Cell::new(false),
         quiet: Cell::new(false),
         asked: Cell::new(false),
-        locked: Cell::new(false),
+        has_yes: Cell::new(false),
+        kind: Cell::new(None),
         cable: RefCell::default(),
         waits: Cell::new(false),
         changed: Listeners::default(),
@@ -96,18 +101,18 @@ pub fn set_up_over(ctx: &Ctx, serial: &str) {
 }
 
 /// What came of it. Only counts for the phone in use.
-pub fn set_up(ctx: &Ctx, peer: &str, after: &Granted, locked: bool) {
+pub fn set_up(ctx: &Ctx, peer: &str, after: &Granted, kind: Option<Kind>) {
     let s = get(ctx);
     if s.card().is_some_and(|(p, _)| p == peer) {
-        s.answered(peer, Some(Wanted::Automatic), after.clone(), locked);
+        s.answered(peer, Some(Wanted::Automatic), after.clone(), kind);
     }
 }
 
 /// "Set up everything" in Settings does the card's work too.
-pub fn set_up_in_settings(ctx: &Ctx, after: &Granted, locked: bool) {
+pub fn set_up_in_settings(ctx: &Ctx, after: &Granted, kind: Option<Kind>) {
     let s = get(ctx);
     if let Some((peer, _)) = s.card() {
-        s.answered(&peer, Some(Wanted::Everything), after.clone(), locked);
+        s.answered(&peer, Some(Wanted::Everything), after.clone(), kind);
     }
 }
 
@@ -131,7 +136,8 @@ impl Setup {
         self.cable.take();
         self.busy.set(false);
         self.asked.set(false);
-        self.locked.set(false);
+        self.has_yes.set(false);
+        self.kind.set(None);
     }
 
     fn target(&self) -> Option<Serial> {
@@ -141,9 +147,22 @@ impl Setup {
     /// As soon as adb reaches the phone: allows what needs no question, once, and looks at the rest.
     fn go_on(self: &Rc<Self>) {
         let Some((_, step)) = self.card() else { return };
-        if self.granted.borrow().is_none() && !self.waits.get() {
+        if self.waits.get() {
+            return;
+        }
+        if self.has_yes.get() {
+            self.run(Some(Wanted::Everything));
+        } else if self.granted.borrow().is_none() {
             self.run((step == SetupCard::Waits).then_some(Wanted::Automatic));
         }
+    }
+
+    /// Everything missing, with those that need a yes: this click is it. Not lost while the phone is busy.
+    fn allow_everything(self: &Rc<Self>) {
+        self.has_yes.set(true);
+        self.quiet.set(false);
+        self.run(Some(Wanted::Everything));
+        self.changed.emit();
     }
 
     fn run(self: &Rc<Self>, wanted: Option<Wanted>) {
@@ -155,17 +174,17 @@ impl Setup {
         self.quiet.set(wanted.is_none() && self.granted.borrow().is_some());
         self.changed.emit();
         let weak = Rc::downgrade(self);
-        phone_setup::run_on(&self.ctx, adb, serial, wanted, move |after, locked| {
+        phone_setup::run_on(&self.ctx, adb, serial, wanted, move |after, kind| {
             // Not when another phone took its place meanwhile.
             if let Some(s) = weak.upgrade().filter(|s| s.card().is_some_and(|(p, _)| p == peer)) {
-                s.answered(&peer, wanted, after, locked);
+                s.answered(&peer, wanted, after, kind);
             }
         });
     }
 
-    fn answered(self: &Rc<Self>, peer: &str, wanted: Option<Wanted>, after: Granted, locked: bool) {
+    fn answered(self: &Rc<Self>, peer: &str, wanted: Option<Wanted>, after: Granted, kind: Option<Kind>) {
         self.busy.set(false);
-        self.locked.set(locked);
+        self.kind.set(kind.or(self.kind.get()));
         if after.is_empty() {
             self.cable.take();
             self.waits.set(true);
@@ -180,10 +199,14 @@ impl Setup {
             self.granted.replace(Some(after));
             if wanted == Some(Wanted::Everything) {
                 self.asked.set(true);
+                self.has_yes.set(false);
                 crate::session::refresh_phone_info(&self.ctx);
             }
             if wanted.is_some() {
                 self.remember(peer, Some(SetupCard::Allowed));
+            }
+            if self.has_yes.get() {
+                self.run(Some(Wanted::Everything));
             }
         }
         self.changed.emit();
@@ -211,7 +234,7 @@ impl Setup {
             away: self.target().is_none(),
             busy: self.busy.get() && !self.quiet.get(),
             asked: self.asked.get(),
-            locked: self.locked.get(),
+            kind: self.kind.get(),
             calls,
         };
         Some(rules::card(&phone, facts))
@@ -317,7 +340,7 @@ fn draw(root: &gtk::Box, setup: &Rc<Setup>, card: Option<&Card>) {
         let weak = Rc::downgrade(setup);
         b.connect_clicked(move |_| {
             if let Some(s) = weak.upgrade() {
-                s.run(Some(Wanted::Everything));
+                s.allow_everything();
             }
         });
         buttons.append(&b);

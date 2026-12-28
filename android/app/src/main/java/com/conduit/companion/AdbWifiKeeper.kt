@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.provider.Settings
 
 /**
@@ -42,6 +43,7 @@ object AdbWifiKeeper {
 
     /** Blocking (Settings IPC and the store): call off the main thread. */
     fun ensure(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return // Android 11 brought Wireless debugging
         val appCtx = context.applicationContext
         val hasPermission = appCtx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
             PackageManager.PERMISSION_GRANTED

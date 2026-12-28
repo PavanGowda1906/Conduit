@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.conduit.companion"
-        minSdk = 29
+        minSdk = 28
         targetSdk = 35
         // Release builds pass -PconduitVersionCode=<yyyymmddN> -PconduitVersionName=<yyyy.mm.dd[.N]>.
         versionCode = (project.findProperty("conduitVersionCode") as String?)?.toInt() ?: 1
@@ -36,10 +36,10 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
-            // Task 16: drop resources R8 left unreferenced, and ship only the phone's ABI. Debug keeps
-            // every ABI (emulators). `optimized` repeats isShrinkResources: initWith does not copy it.
+            // Task 16: drop resources R8 left unreferenced. Every ABI stays: many cheap phones run a 32-bit
+            // Android and refuse an app without one for them; the one small library costs 40 KB in all.
+            // `optimized` repeats isShrinkResources: initWith does not copy it.
             isShrinkResources = true
-            ndk { abiFilters += "arm64-v8a" }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         // Release code (R8, not debuggable, ART-compiled Compose) signed with the local debug key,

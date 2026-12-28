@@ -5,7 +5,8 @@ import Foundation
 /// Output is never logged or kept; stderr is dropped.
 public final class LineProcess: @unchecked Sendable {
     private let process = Process()
-    private let input = Pipe()
+    /// A copy of it elsewhere would keep this helper running after `close`, or after this app is gone.
+    private let input = Pipe.closedToOthers()
     private let grace: TimeInterval
     private let lock = NSLock()
     private var closed = false
@@ -16,17 +17,12 @@ public final class LineProcess: @unchecked Sendable {
     public init?(_ executable: String, _ arguments: [String], grace: TimeInterval = 3,
                  onLine: @escaping @Sendable (String) -> Void, onExit: @escaping @Sendable () -> Void) {
         self.grace = grace
-        let output = Pipe()
+        let output = Pipe.closedToOthers()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        // The Rust core's adb children inherit whatever is open; a copy of `input` there would keep
-        // this helper running after `close`, or after this app is gone.
-        for end in [input.fileHandleForReading, input.fileHandleForWriting, output.fileHandleForReading, output.fileHandleForWriting] {
-            _ = fcntl(end.fileDescriptor, F_SETFD, FD_CLOEXEC)
-        }
         let finished = DispatchGroup()
         finished.enter()
         finished.enter()

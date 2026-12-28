@@ -363,7 +363,7 @@ final class HandoffController: ObservableObject {
             case 507: return "The phone is out of storage"
             default: return "The phone answered with status \(status)"
             }
-        case .PermissionDenied: return "Allow All Files Access for Conduit on the phone"
+        case .PermissionDenied: return "On the phone, open Conduit › Setup and allow All files access"
         case .Conflict: return "A file with that name already exists"
         case .StorageFull: return "Not enough free space"
         case .InvalidArgument: return "That item can't be sent"

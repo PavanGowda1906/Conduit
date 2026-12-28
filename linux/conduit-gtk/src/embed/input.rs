@@ -13,6 +13,7 @@ use conduit_mirror::control::{button, CLIPBOARD_MAX_BYTES};
 use conduit_mirror::keys::{self, keycode, KeyOutcome, Lights};
 use conduit_mirror::{ControlMessage, KeyAction, MirrorControl, PointerId, TouchAction, VideoSource};
 use conduit_platform::clipboard::CONCEALED_TYPE;
+use conduit_scrcpy::front::PhoneFront;
 use conduit_scrcpy::pcmode::PcModeRightClick;
 use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
@@ -647,7 +648,11 @@ pub struct Input {
     game: Rc<Game>,
     double_click: RefCell<DoubleClick>,
     on_double_click: RefCell<Option<Rc<dyn Fn()>>>,
+    front: RefCell<Option<Front>>,
 }
+
+/// What the phone's own screen shows, and what to do once a click has woken it.
+type Front = (Rc<dyn Fn() -> Option<PhoneFront>>, Rc<dyn Fn()>);
 
 impl Input {
     /// Sends the input of `widget` (focusable, for the keyboard) to the phone. `place` says where it
@@ -699,6 +704,7 @@ impl Input {
             game: Game::new(widget, session),
             double_click: RefCell::default(),
             on_double_click: RefCell::default(),
+            front: RefCell::default(),
         });
         this.game.belongs_to(Rc::downgrade(&this));
         this.wire(widget);
@@ -721,9 +727,15 @@ impl Input {
         &self.game
     }
 
-    /// `f` runs after a plain double click on the picture; the phone got its clicks as usual.
+    /// `f` runs after a plain double click on the picture.
     pub fn set_on_double_click(&self, f: impl Fn() + 'static) {
         *self.on_double_click.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// `front` says what the phone's own screen shows. Its home screen does not get the second of two quick
+    /// clicks, and a click wakes a phone that sleeps; `woke` runs then.
+    pub fn set_front(&self, front: impl Fn() -> Option<PhoneFront> + 'static, woke: impl Fn() + 'static) {
+        *self.front.borrow_mut() = Some((Rc::new(front), Rc::new(woke)));
     }
 
     /// Degrees the view turned the picture by.
@@ -1069,10 +1081,21 @@ impl Input {
                 // A true mouse has a Ctrl key, and apps know themselves what Ctrl+click means.
                 let real = options.ctrl_click_middle && control.is_true_mouse();
                 let ctrl = e.modifier_state().contains(gdk::ModifierType::CONTROL_MASK) && !real;
-                p.press(bit, inside, ctrl, &options, &mut out);
-                self.click_begins(bit == button::PRIMARY && inside.is_some() && p.mirrored.is_none(), e);
-                // `grab_focus` runs handlers that use the same cells.
+                let shift = e.modifier_state().contains(gdk::ModifierType::SHIFT_MASK);
+                let plain = bit == button::PRIMARY && inside.is_some() && !ctrl;
+                let second = self.click_begins(plain, e);
+                let front = self.front.borrow().clone().filter(|_| plain && !shift);
+                let shows = front.as_ref().and_then(|(shows, _)| shows());
+                let asleep = shows.is_some_and(PhoneFront::is_asleep);
+                if !asleep && !(second && shows == Some(PhoneFront::Home)) {
+                    p.press(bit, inside, ctrl, &options, &mut out);
+                }
+                // `grab_focus` and `woke` run handlers that use the same cells.
                 drop((p, options));
+                if let Some((_, woke)) = front.filter(|_| asleep) {
+                    control.tap_key(keycode::WAKEUP, 0);
+                    woke();
+                }
                 self.focus();
                 if inside.is_some() {
                     return glib::Propagation::Stop;
@@ -1121,19 +1144,21 @@ impl Input {
         GO
     }
 
-    /// `plain`: the left button on the picture, not a pinch.
-    fn click_begins(&self, plain: bool, e: &gdk::Event) {
+    /// `plain`: the left button on the picture, not a pinch. True for the second of two quick taps.
+    fn click_begins(&self, plain: bool, e: &gdk::Event) -> bool {
         let mut d = self.double_click.borrow_mut();
-        match self.point(e).filter(|_| plain) {
-            Some((x, y)) => d.press(e.time(), x, y),
-            None => d.reset(),
-        }
+        let Some((x, y)) = self.point(e).filter(|_| plain) else {
+            d.reset();
+            return false;
+        };
+        d.press(e.time(), x, y)
     }
 
     fn click_ends(&self, bit: u32, e: &gdk::Event) {
         let Some((x, y)) = self.point(e).filter(|_| bit == button::PRIMARY) else { return };
         let hook = self.on_double_click.borrow().clone();
-        if let Some(f) = hook.filter(|_| self.double_click.borrow().release(e.time(), x, y)) {
+        let ends = self.double_click.borrow_mut().release(e.time(), x, y);
+        if let Some(f) = hook.filter(|_| ends) {
             f();
         }
     }

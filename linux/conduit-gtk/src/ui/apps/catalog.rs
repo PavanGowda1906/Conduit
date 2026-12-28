@@ -1431,6 +1431,7 @@ pub(crate) fn installer_name(installer: Option<&str>, system: bool) -> String {
 /// An Android API level as its release name.
 pub(crate) fn android_name(sdk: u32) -> String {
     let v = match sdk {
+        37 => "17",
         36 => "16",
         35 => "15",
         34 => "14",

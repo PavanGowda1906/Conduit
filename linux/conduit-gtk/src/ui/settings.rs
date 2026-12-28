@@ -939,7 +939,7 @@ pub const PERMISSIONS: &[PermissionSpec] = &[
         subtitle: "Read posted alerts and verification codes from the phone",
         state: |d| d.permissions.as_ref().map(|p| p.notification_listener_granted),
         adb_fix: Some(&["cmd", "notification", "allow_listener", "com.conduit.companion/com.conduit.companion.NotificationRelayService"]),
-        on_phone: "On the phone: Settings › Apps › Conduit › ⋮ › Allow restricted settings, then turn on Notification access for Conduit.",
+        on_phone: "On the phone, open Conduit › Setup › Notification access. If Android calls it a restricted setting, the same page says how to allow it.",
     },
     PermissionSpec {
         id: "listener_bound",
@@ -957,7 +957,7 @@ pub const PERMISSIONS: &[PermissionSpec] = &[
         subtitle: "Lets the companion's background service stay visible and alive",
         state: |d| d.permissions.as_ref().map(|p| p.post_notifications_granted),
         adb_fix: Some(&["pm", "grant", "com.conduit.companion", "android.permission.POST_NOTIFICATIONS"]),
-        on_phone: "On the phone: Settings › Apps › Conduit › Notifications › Allow notifications.",
+        on_phone: "On the phone, open Conduit › Setup › Show notifications.",
     },
     PermissionSpec {
         id: "all_files",
@@ -966,7 +966,7 @@ pub const PERMISSIONS: &[PermissionSpec] = &[
         subtitle: "Browse, upload and mount shared storage",
         state: |d| d.permissions.as_ref().map(|p| p.all_files_access),
         adb_fix: Some(&["appops", "set", "--uid", "com.conduit.companion", "MANAGE_EXTERNAL_STORAGE", "allow"]),
-        on_phone: "On the phone: Settings › Apps › Conduit › Permissions › Files › Allow management of all files.",
+        on_phone: "On the phone, open Conduit › Setup › All files access.",
     },
 ];
 
@@ -1040,8 +1040,8 @@ fn permissions_group(ctx: &Ctx) -> gtk::Widget {
     list.append(&calls);
     root.append(&list);
     root.append(&note(
-        "As the phone reports them; Conduit never assumes. On Android 15 and 16, allow restricted settings first: Settings › \
-         Apps › Conduit › ⋮ › Allow restricted settings. Fix over USB runs one adb command on the paired phone only.",
+        "As the phone reports them; Conduit never assumes. Android may call Notification access a restricted setting: \
+         Conduit › Setup on the phone says how to allow it. Fix over USB runs one adb command on the paired phone only.",
     ));
     root.upcast()
 }

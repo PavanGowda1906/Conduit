@@ -552,7 +552,7 @@ struct MirrorCameraView: View {
     @ViewBuilder
     private var phoneCameraCard: some View {
         let running = env.isCameraRunning
-        let wireless = env.streamRoute == .wirelessH264 || env.wireless.isActive(.camera)
+        let wireless = env.cameraRoute == .wirelessH264 || env.wireless.isActive(.camera)
         // Changing these relaunches scrcpy, which would end the file.
         let locked = env.cameraRecording.isActive || env.camera.isRecordingLocked
         PixelCard(radius: 28, padding: 22, surfaceColor: palette.surfaceContainerLow) {
@@ -748,7 +748,8 @@ struct MirrorCameraView: View {
                       ? "Switch the phone's flashlight on or off"
                       : "Switch the camera light on or off")
 
-                CameraRecordingPanel(recorder: env.cameraRecording, routeAllowsRecording: env.canRecordCamera)
+                CameraRecordingPanel(recorder: env.cameraRecording, routeAllowsRecording: env.canRecordCamera,
+                                     isTooOld: env.streamRoute.isScrcpy && !env.cameraRoute.isScrcpy)
 
                 if !env.camera.statusLine.isEmpty {
                     Text(env.camera.statusLine)

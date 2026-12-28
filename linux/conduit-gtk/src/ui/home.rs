@@ -67,6 +67,7 @@ pub fn phase(d: &StateData) -> Phase {
 /// Marketing version for an Android API level (`36` -> `16`).
 pub fn android_release(sdk: u32) -> Option<&'static str> {
     Some(match sdk {
+        28 => "9",
         29 => "10",
         30 => "11",
         31 => "12",
@@ -75,6 +76,7 @@ pub fn android_release(sdk: u32) -> Option<&'static str> {
         34 => "14",
         35 => "15",
         36 => "16",
+        37 => "17",
         _ => return None,
     })
 }

@@ -522,7 +522,9 @@ class MediaBridge(context: Context, private val onChange: () -> Unit, private va
             positionAtMs = playback?.lastPositionUpdateTime ?: 0,
             speed = playback?.playbackSpeed ?: 0f,
             appSpeed = appSpeed(),
-            actions = playback?.actions ?: 0,
+            actions = (playback?.actions ?: 0).let {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) it else it and PlaybackState.ACTION_SET_PLAYBACK_SPEED.inv()
+            },
             durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1,
             ratingType = controller.ratingType,
             userRating = metadata?.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
@@ -691,7 +693,8 @@ class MediaBridge(context: Context, private val onChange: () -> Unit, private va
             is PlayerCall.Heart -> t.setRating(Rating.newHeartRating(call.on))
             is PlayerCall.Thumb ->
                 t.setRating(call.up?.let(Rating::newThumbRating) ?: Rating.newUnratedRating(Rating.RATING_THUMB_UP_DOWN))
-            is PlayerCall.Speed -> t.setPlaybackSpeed(call.factor)
+            // Android 9 has no way to ask for it: [reading] then does not offer it.
+            is PlayerCall.Speed -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) t.setPlaybackSpeed(call.factor)
             // No flags in either: no volume panel on the phone.
             is PlayerCall.Volume -> p.controller.setVolumeTo(call.value, 0)
             is PlayerCall.PhoneVolume -> setPhoneVolume(p.controller, call.value)

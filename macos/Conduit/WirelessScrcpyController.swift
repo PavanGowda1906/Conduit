@@ -87,6 +87,8 @@ final class WirelessScrcpyController: ObservableObject {
 
     /// The USB serial auto-arm last tried (once per plug-in); cleared on unplug.
     private var autoArmTriedSerial: String?
+    /// Arming by itself found a window of the phone open and goes on once none is.
+    private var armsOnceClosed = false
     /// A cable-free re-arm was tried on this connection; its bridge connect decides whether the
     /// persisted port really holds.
     private var cableFreeRearmTried = false
@@ -120,6 +122,7 @@ final class WirelessScrcpyController: ObservableObject {
     /// The phone's `sys.hello` has arrived, so "no bridge support" is a real answer. From the
     /// session snapshot (R-02), through `update`.
     private var peerKnown = false
+    private var phoneSdk: Int?
 
     /// What can be done now, and how the menu and Settings say it.
     var status: WirelessScrcpyStatus {
@@ -136,6 +139,7 @@ final class WirelessScrcpyController: ObservableObject {
         s.onWifi = wifiHost != nil
         s.knownPhone = armedSerialNo != nil
         s.userDisarmed = userDisarmed
+        s.cableOnly = phoneSdk.map { $0 < 30 } ?? false
         return s
     }
 
@@ -153,7 +157,7 @@ final class WirelessScrcpyController: ObservableObject {
         if !info.enabled {
             if !autoArm { return "Turn on Wireless scrcpy in Settings" }
             if phoneSwitchRefused { return "Turn on Wireless scrcpy in the Conduit app on the phone" }
-            return canArmOverWifi
+            return canArmOverWifi && !status.cableOnly
                 ? "Arming over Wireless debugging: keep it on in the phone's Developer options"
                 : "Plug the phone in once to turn on scrcpy over Wi-Fi"
         }
@@ -195,11 +199,12 @@ final class WirelessScrcpyController: ObservableObject {
     }
 
     /// Tunnel state from `TunnelModel`: `wifiHost` is nil unless the route is Wi-Fi/LAN.
-    func update(tunnelActive: Bool, wifiHost: String?, via: String?, usbSerial: String?, peerKnown: Bool) {
+    func update(tunnelActive: Bool, wifiHost: String?, via: String?, usbSerial: String?, peerKnown: Bool, phoneSdk: Int?) {
         let changed = tunnelActive != self.tunnelActive || wifiHost != self.wifiHost || usbSerial != self.usbSerial
-            || peerKnown != self.peerKnown
+            || peerKnown != self.peerKnown || phoneSdk != self.phoneSdk
         self.tunnelActive = tunnelActive
         self.peerKnown = peerKnown
+        self.phoneSdk = phoneSdk
         self.wifiHost = wifiHost
         self.via = via
         self.usbSerial = usbSerial
@@ -224,12 +229,16 @@ final class WirelessScrcpyController: ObservableObject {
     /// and on Wi-Fi a port this Mac saw made persistent is re-armed with no cable after a reboot.
     private func autoArmIfNeeded() {
         guard busy == nil, !leaving else { return }
+        if armsOnceClosed, activityProbe?() != true {
+            armsOnceClosed = false
+            autoArmTriedSerial = nil
+        }
         if WirelessScrcpy.shouldAutoArm(autoArm: autoArm, tunnelActive: tunnelActive, supported: info.supported,
                                         usbSerial: usbSerial, alreadyTriedThisPlug: autoArmTriedSerial == usbSerial,
                                         enabled: info.enabled, armedPort: info.armedPort) {
             autoArmTriedSerial = usbSerial
             Self.log.info("auto-arm: start (enabled \(self.info.enabled, privacy: .public), armed \(self.info.armedPort.map(String.init) ?? "none", privacy: .public))")
-            arm()
+            arm(byItself: true)
             return
         }
         if WirelessScrcpy.shouldRearmWithoutCable(autoArm: autoArm, tunnelActive: tunnelActive, onWifi: wifiHost != nil,
@@ -296,7 +305,8 @@ final class WirelessScrcpyController: ObservableObject {
                     WirelessScrcpy.wirelessDebuggingBackoff(misses: self.wirelessDebuggingMisses))
                 Self.log.info("re-arm over Wireless debugging: phone not advertising yet")
                 if explicit, serial == nil {
-                    self.lastError = "Conduit didn't find the phone's Wireless debugging. \(WirelessScrcpyStatus.withoutTheCable)"
+                    self.lastError = self.status.cableOnly ? "The phone's adb port is closed. Plug the phone in for a few seconds to arm it."
+                        : "Conduit didn't find the phone's Wireless debugging. \(WirelessScrcpyStatus.withoutTheCable)"
                 } else if explicit {
                     // adbd usually still listens on the shared 5555 (only a reboot or `adb usb` closes
                     // it): ask the phone to forward there and let the bridge connect verify it
@@ -449,8 +459,9 @@ final class WirelessScrcpyController: ObservableObject {
     }
 
     /// Arm Wireless scrcpy: via USB when plugged in, otherwise over Wireless debugging.
-    func arm() {
+    func arm(byItself: Bool = false) {
         guard canArm else { return }
+        armsOnceClosed = false
         userDisarmed = false
         openPortTried = false
         guard let usb = usbSerial else {
@@ -465,6 +476,11 @@ final class WirelessScrcpyController: ObservableObject {
             }
             let current = WirelessScrcpy.parseTcpPort(await adbOutput(["-s", usb, "shell", "getprop", "service.adb.tcp.port"]))
             let plan = WirelessScrcpy.armPlan(currentTcpPort: current)
+            if WirelessScrcpy.armWaits(plan, byItself: byItself, windowOpen: activityProbe?() == true) {
+                Self.log.info("auto-arm: waits, a window of the phone is open")
+                armsOnceClosed = true
+                return
+            }
             let port: UInt16
             switch plan {
             case .reuse(let p): port = p
@@ -510,6 +526,7 @@ final class WirelessScrcpyController: ObservableObject {
         userDisarmed = !turnOff
         // Still on the cable: that is no new plug-in, so it must not arm again by itself.
         autoArmTriedSerial = usbSerial
+        armsOnceClosed = false
         perform(.disarming) { [self] client in
             var closed = false
             let shared = !WirelessScrcpy.disarmClosesPort(info.armedPort ?? armedPort)

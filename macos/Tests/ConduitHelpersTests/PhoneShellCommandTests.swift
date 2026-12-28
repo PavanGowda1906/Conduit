@@ -154,6 +154,69 @@ import Testing
 }
 
 /// Audit 4.2: the one refusal-line check shared by every adb shell caller.
+@Suite struct PhoneSystemCommandTests {
+    /// Runs a line where every phone command only says what it was asked.
+    private func on(_ sdk: String, setting: String = "", _ tokens: [String]) throws -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", """
+            getprop() { echo '\(sdk)'; }; cmd() { echo cmd "$@"; }; svc() { echo svc "$@"; }
+            settings() { case $1 in get) echo '\(setting)';; put) echo put $3 $4;; esac; }
+            \(tokens.joined(separator: " "))
+            """]
+        let out = Pipe()
+        p.standardOutput = out
+        try p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: "; ")
+    }
+
+    @Test func quickSettingsFitThePhonesAndroid() throws {
+        for (sdk, toggle, isOn, asks) in [
+            ("36", .wifi, true, "cmd wifi set-wifi-enabled enabled"),
+            ("30", .wifi, false, "cmd wifi set-wifi-enabled disabled"),
+            ("29", .wifi, false, "svc wifi disable"),
+            ("", .wifi, true, "cmd wifi set-wifi-enabled enabled"),
+            ("30", .location, true, "cmd location set-location-enabled true"),
+            ("29", .location, false, "put location_mode 0"),
+            ("28", .location, false, "put location_providers_allowed -gps; put location_providers_allowed -network"),
+        ] as [(String, PhoneSystemToggle, Bool, String)] {
+            #expect(try on(sdk, PhoneSystemCommand.set(toggle, on: isOn)) == asks)
+        }
+        for (sdk, setting, says) in [("36", "0", "location=cmd location is-location-enabled"), ("30", "0", "location=false"),
+                                     ("30", "3", "location=true"), ("29", "0", "location=false"),
+                                     ("29", "3", "location=true"), ("28", "gps,network", "location=true"), ("28", "", "location=false")] {
+            #expect(try on(sdk, setting: setting, PhoneSystemCommand.read) == says)
+        }
+    }
+
+    /// Android 13 and 14 say nothing and stay loud.
+    @Test func aRingerThatDoesNotFollowIsToldApart() throws {
+        let asked = "cmd audio set-ringer-mode SILENT"
+        #expect(try on("36", setting: "2", PhoneSystemCommand.setRinger(.silent)) == asked)
+        #expect(try on("33", setting: "0", PhoneSystemCommand.setRinger(.silent)) == asked)
+        #expect(try on("34", setting: "2", PhoneSystemCommand.setRinger(.silent)) == asked + "; No shell command implementation.")
+    }
+
+    /// Android 12 has only the silent `svc`, and 11 refuses it.
+    @Test func bluetoothThatDoesNotFollowIsToldApart() throws {
+        let off = PhoneSystemCommand.set(.bluetooth, on: false), on_ = PhoneSystemCommand.set(.bluetooth, on: true)
+        #expect(try on("33", setting: "1", off) == "cmd bluetooth_manager disable")
+        #expect(try on("31", setting: "0", off) == "")
+        #expect(try on("31", setting: "1", on_) == "")
+        #expect(try on("30", setting: "1", off) == "No shell command implementation.")
+    }
+
+    @Test func anOlderAndroidSaysItHasNoSuchCommand() {
+        for line in ["No shell command implementation.", "cmd: Can't find service: bluetooth_manager", "Unknown command: set_dnd"] {
+            #expect(PhoneShellOutput.refusal(in: line).map(PhoneShellOutput.isUnknown) == true)
+        }
+        let no = "Security exception: Uid 2000 does not have access to wifi commands"
+        #expect(PhoneShellOutput.refusal(in: no) == no && !PhoneShellOutput.isUnknown(no))
+    }
+}
+
 @Suite struct PhoneShellOutputTests {
     @Test func findsTheFirstRefusalLine() {
         #expect(PhoneShellOutput.refusal(in: "ok\nError: no such display\n") == "Error: no such display")

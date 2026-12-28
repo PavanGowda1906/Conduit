@@ -27,6 +27,19 @@ import Testing
         #expect(status { $0.busy = "Arming…"; $0.armedPort = 5555 }.menuTitle == "Arming…")
     }
 
+    // Android 9 and 10 have no Wireless debugging: nobody is sent to look for it.
+    @Test func anOldAndroidIsArmedWithTheCable() {
+        for known in [true, false] {
+            for (enabled, port, disarmed) in [(false, nil, false), (true, nil, false), (true, 5555, false), (true, nil, true)] as [(Bool, UInt16?, Bool)] {
+                let s = status { $0.cableOnly = true; $0.onWifi = true; $0.knownPhone = known; $0.enabled = enabled; $0.rememberedPort = port; $0.userDisarmed = disarmed }
+                #expect(!s.detail.contains("Wireless debugging"), "\(s.detail)")
+                #expect(s.canArm == disarmed && (disarmed || s.menuTitle.hasSuffix("(via USB)")), "\(s.detail)")
+            }
+        }
+        #expect(status { $0.cableOnly = true; $0.onWifi = true; $0.enabled = true }.label == "Needs cable once")
+        #expect(status { $0.cableOnly = true; $0.usbAttached = true; $0.enabled = true }.detail == "Plugged in: arming by itself…")
+    }
+
     @Test func onlyAPortOfOnesOwnIsClosed() {
         let own = status { $0.rememberedPort = 50_123; $0.usbAttached = true }
         #expect(own.portMayBeOpen && own.offersDisarm && own.canDisarm && own.menuTitle == "Close Phone adb Port")

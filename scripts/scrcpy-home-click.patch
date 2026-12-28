@@ -1,0 +1,107 @@
+Conduit: keep the second of two quick clicks on the phone's home screen, where many launchers lock the
+phone as soon as it lands (ArrowOS, MIUI and others), and wake a sleeping phone with a click. The app says what
+is in front in a file (macos/Conduit/MirrorFront.swift); without it every click is sent as before.
+Applies after scrcpy-double-click.patch, which still reports the pair.
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -1,8 +1,10 @@
+ #include "input_manager.h"
+ 
+ #include <assert.h>
++#include <fcntl.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <unistd.h>
+ #include <SDL3/SDL.h>
+ 
+ #include "android/input.h"
+@@ -917,8 +919,66 @@
+         default:
+             return SC_MOUSE_BINDING_DISABLED;
+     }
++}
++
++// Conduit: what the app knows about the phone, as the first byte of the file
++// named by CONDUIT_PHONE_FRONT: 'H' its home screen is in front, 'S' it sleeps.
++static char
++sc_phone_front(void) {
++    const char *path = getenv("CONDUIT_PHONE_FRONT");
++    int fd = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
++    if (fd == -1) {
++        return 0;
++    }
++    char c;
++    ssize_t r = read(fd, &c, 1);
++    close(fd);
++    return r == 1 ? c : 0;
+ }
+ 
++// Conduit: true for a click that is not for the phone.
++// Many home screens lock the phone as soon as the second of two quick taps
++// lands, so there the second one stays here. A press on a sleeping phone, which
++// takes no touches, wakes it.
++static bool
++sc_click_stays_here(struct sc_input_manager *im,
++                    const SDL_MouseButtonEvent *event, bool plain) {
++    static bool held;
++    static bool tap; // the last click was short and did not move
++    static float x, y;
++    static Uint64 down_at, up_at;
++
++    if (event->button != SDL_BUTTON_LEFT) {
++        return false;
++    }
++
++    float moved = SDL_max(SDL_fabsf(event->x - x), SDL_fabsf(event->y - y));
++    if (event->type != SDL_EVENT_MOUSE_BUTTON_DOWN) {
++        bool was_held = held;
++        held = false;
++        tap = moved < 8 && event->timestamp - down_at < SDL_MS_TO_NS(300);
++        up_at = event->timestamp;
++        return was_held;
++    }
++
++    char front = plain ? sc_phone_front() : 0;
++    // Android takes two taps within 300 ms and 100 dp for a double tap
++    held = front == 'S'
++        || (front == 'H' && tap && moved < 100
++            && event->timestamp - up_at < SDL_MS_TO_NS(350));
++    if (front == 'S') {
++        send_keycode(im, AKEYCODE_WAKEUP, SC_ACTION_DOWN, "WAKEUP");
++        send_keycode(im, AKEYCODE_WAKEUP, SC_ACTION_UP, "WAKEUP");
++        LOGI("Conduit: woke the phone");
++        fflush(stdout); // a pipe is fully buffered
++    }
++    tap = false;
++    x = event->x;
++    y = event->y;
++    down_at = event->timestamp;
++    return held;
++}
++
+ static void
+ sc_input_manager_process_mouse_button(struct sc_input_manager *im,
+                                       const SDL_MouseButtonEvent *event) {
+@@ -1021,7 +1081,10 @@
+         return;
+     }
+ 
+-    if (down) {
++    bool held = sc_click_stays_here(im, event, im->controller && im->kp
++                                                && !ctrl_pressed && !shift_pressed
++                                                && !im->mp->relative_mode);
++    if (down && !held) {
+         // Mark the button as pressed
+         im->mouse_buttons_state |= button;
+     }
+@@ -1043,7 +1106,9 @@
+     };
+ 
+     assert(im->mp->ops->process_mouse_click);
+-    im->mp->ops->process_mouse_click(im->mp, &evt);
++    if (!held) {
++        im->mp->ops->process_mouse_click(im->mp, &evt);
++    }
+ 
+     // Conduit: report a plain double click on the picture once its second click
+     // is over: a press that lasts or moves is a long press or a drag.

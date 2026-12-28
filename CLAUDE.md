@@ -20,7 +20,7 @@ other agents. `.kiro/steering/*.md` is legacy and partly stale; where it disagre
 |---|---|---|
 | Rust core | `crates/` (Cargo workspace, edition 2021) | `conduit-protocol` (12-byte frames, v3 P-256 PFS handshake, ChaCha20-Poly1305 AEAD, pairing, every RPC codec), `conduit-transport` (tunnel state machine, USB-first/LAN failover, adb hooks, ADB bridge, per-session feeds, `sys.lan`), `conduit-vfs` (path jail, 2 s cache, transfers), `conduit-webdav` (loopback WebDAV Class 2 for Finder), `conduit-ffi` (UniFFI 0.33 proc-macro bindings, `examples/rtt_probe.rs`) |
 | macOS app | `macos/` | Swift 6 language mode, SwiftUI + AppKit, **deployment target macOS 13**: no `@Observable`, use `ObservableObject`. XcodeGen `project.yml` -> `Conduit.xcodeproj`; tests only in SwiftPM `Package.swift`. Links static `macos/Libs/libconduit_ffi.a`. `LSUIElement = true` (menu-bar app). |
-| Android companion | `android/` | Kotlin + Jetpack Compose, package `com.conduit.companion`, compileSdk/targetSdk 35, minSdk 29. Real device: vivo V2437, **Android 16 (SDK 36) / OriginOS 6**, which runs above targetSdk; test OEM behaviour on the device, not by assumption. |
+| Android companion | `android/` | Kotlin + Jetpack Compose, package `com.conduit.companion`, compileSdk/targetSdk 35, minSdk 28. Real device: vivo V2437, **Android 16 (SDK 36) / OriginOS 6**, which runs above targetSdk; test OEM behaviour on the device, not by assumption. |
 
 Ports: control tunnel `27777` (phone). Phone listener is `127.0.0.1:27777` by default and the wildcard
 `*:27777` only when Wireless Mode is on **and** the phone is paired (behind `LanAccessGuard` + v3 auth). QR and
@@ -80,14 +80,14 @@ code pairing turn Wireless Mode on; zero-click USB pairing turns it on only if t
     checkout is a **git worktree** (branch `ui/pixelos-expressive`); sibling worktrees (`conduit-v2` = `master`,
     `conduit-v2-backend`, `conduit-v2-liquid`) must not be touched.
 
-## Build, test, run (counts verified 2026-12-08 on `opt/audit-sweep`)
+## Build, test, run (counts verified 2026-12-28 on `opt/audit-sweep`)
 
 Gates before reporting any code change as done: Rust tests, Android tests, Swift tests, and an unsigned Xcode
 build. `bash scripts/test-all.sh` runs Rust + Android (`testDebugUnitTest assembleDebug`) + FFI + xcodebuild +
 the Python script tests, but **not** `swift test`.
 
 ```sh
-# Rust (423 tests)
+# Rust (518 tests)
 cargo test --workspace
 cargo test -p conduit-ffi --example rtt_probe          # probe unit tests (6), not part of --workspace
 
@@ -96,21 +96,21 @@ bash scripts/build-rust-ffi.sh                          # universal release (aar
 bash scripts/build-rust-ffi.sh --dev                    # host arch, debug profile (fast, slow crypto)
 
 # macOS (needs the FFI library first)
-swift test --package-path macos                         # 403 tests: 319 Swift Testing + 84 XCTest
+swift test --package-path macos                         # 1015 tests: 922 Swift Testing + 93 XCTest
 (cd macos && xcodegen generate)
 xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO
 bash scripts/run-macos.sh                               # Debug app + --dev FFI, signed, staged, launched
 bash scripts/run-macos.sh --release                     # Release app + universal release FFI (use for perf)
 
 # Android (JDK 17 + SDK via android-env.sh)
-. scripts/android-env.sh && (cd android && ./gradlew test)           # 431 debug unit tests (testDebugUnitTest)
+. scripts/android-env.sh && (cd android && ./gradlew test)           # 626 debug unit tests (testDebugUnitTest)
 . scripts/android-env.sh && (cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug)
 . scripts/android-env.sh && (cd android && ./gradlew :app:assembleOptimized)  # R8, debug-signed
 adb -s "$CONDUIT_PHONE_SERIAL" install -r android/app/build/outputs/apk/optimized/app-optimized.apk
 
 # Probes (resolve the phone safely; see docs/HANDOFF.md section 11). Not read-only: perf-baseline.sh sends key
 # events, launches the app and resets gfxinfo; pc-mode-probe.sh writes settings and restores them.
-python3 -m unittest discover -s scripts/tests          # 18 script tests (supply-chain pins, symbols)
+python3 -m unittest discover -s scripts/tests          # 39 script tests (supply-chain pins, symbols, words alike on all apps)
 ./scripts/probes/perf-baseline.sh phone|route|sizes|android|android-service|mac <label>|transport|guided|mini
 ./target/release/examples/rtt_probe --selftest|--pairing-check|--auth-check
 SERIAL="$CONDUIT_PHONE_SERIAL" MODE=cp4 bash scripts/probes/pc-mode-probe.sh

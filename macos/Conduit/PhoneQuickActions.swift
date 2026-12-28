@@ -37,6 +37,7 @@ final class PhoneQuickActions {
         mirrorPanel = MirrorPanelController(scrcpy: environment.scrcpy)
         doubleTap = MirrorDoubleTap(scrcpy: environment.scrcpy, panel: mirrorPanel)
         mirrorPanel.announce = { [weak self] in self?.announce($0) }
+        doubleTap.say = { [weak self] in self?.toast.show(icon: "mobile_off", title: $0, detail: $1, seconds: 8) }
     }
 
     private var serial: String? { AdbTarget.shared.streamingSerial }
@@ -248,12 +249,12 @@ final class PhoneQuickActions {
 final class ShortcutToast {
     private var panel: HandoffToastPanel?
 
-    func show(icon: String, title: String, detail: String = "") {
+    func show(icon: String, title: String, detail: String = "", seconds: Double = 3) {
         // Reused; it hides itself when dismissed (R-39).
         let panel = self.panel ?? HandoffToastPanel(icon: icon, title: title, detail: detail)
         self.panel = panel
         panel.setButtons([])
         panel.setContent(icon: icon, title: title, detail: detail)
-        panel.show(autoDismiss: 3)
+        panel.show(autoDismiss: seconds)
     }
 }

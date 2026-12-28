@@ -4,8 +4,10 @@
 //! from the phone, its list of accessibility services, is checked first.
 
 use super::{ShellCommand, COMPANION_PACKAGE as PACKAGE};
+use crate::phone_maker::Kind;
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::time::Duration;
 
 pub const LISTENER: &str = "com.conduit.companion/com.conduit.companion.NotificationRelayService";
 const LISTENER_SHORT: &str = "com.conduit.companion/.NotificationRelayService";
@@ -19,6 +21,8 @@ const AUTOSTART_OP: &str = "10008";
 pub enum Grant {
     NotificationAccess,
     AllFilesAccess,
+    /// Android 9 and 10: the storage permission stands where All Files Access is later.
+    Storage,
     PostNotifications,
     BatteryUnrestricted,
     /// Xiaomi, Redmi and POCO: without it Conduit stays closed after an update or a restart.
@@ -32,9 +36,10 @@ pub enum Grant {
 }
 
 impl Grant {
-    pub const ALL: [Grant; 11] = [
+    pub const ALL: [Grant; 12] = [
         Grant::NotificationAccess,
         Grant::AllFilesAccess,
+        Grant::Storage,
         Grant::PostNotifications,
         Grant::BatteryUnrestricted,
         Grant::Autostart,
@@ -50,6 +55,7 @@ impl Grant {
         match self {
             Grant::NotificationAccess => "Notification access",
             Grant::AllFilesAccess => "All Files Access",
+            Grant::Storage => "Files and photos",
             Grant::PostNotifications => "Notifications",
             Grant::BatteryUnrestricted => "Unrestricted battery",
             Grant::Autostart => "Start by itself",
@@ -67,13 +73,15 @@ impl Grant {
         matches!(self, Grant::ScreenCaptureNoPrompt | Grant::ConduitInput | Grant::Camera)
     }
 
-    /// The Android version that brought it. Older ones list it for the app and never grant it.
-    fn first_sdk(self) -> u32 {
+    /// The Android versions that have it. Older ones list it for the app and never grant it.
+    fn on_sdk(self, sdk: u32) -> bool {
         match self {
-            Grant::PostNotifications => 33,
-            Grant::NearbyDevices => 31,
-            Grant::AllFilesAccess => 30,
-            _ => 0,
+            Grant::PostNotifications => sdk >= 33,
+            Grant::NearbyDevices => sdk >= 31,
+            // Wireless debugging came with Android 11, like All Files Access.
+            Grant::AllFilesAccess | Grant::WirelessDebuggingKeeper => sdk >= 30,
+            Grant::Storage => sdk < 30,
+            _ => true,
         }
     }
 }
@@ -97,7 +105,7 @@ impl System {
     }
 
     pub fn needs(self) -> Vec<Grant> {
-        Grant::ALL.into_iter().filter(|g| g.first_sdk() <= self.sdk && (self.xiaomi || *g != Grant::Autostart)).collect()
+        Grant::ALL.into_iter().filter(|g| g.on_sdk(self.sdk) && (self.xiaomi || *g != Grant::Autostart)).collect()
     }
 }
 
@@ -113,7 +121,11 @@ pub fn check(grant: Grant) -> ShellCommand {
         Grant::ScreenWake => op("TURN_SCREEN_ON"),
         Grant::ScreenCaptureNoPrompt => op("PROJECT_MEDIA"),
         Grant::BatteryUnrestricted => ShellCommand::words(["dumpsys", "deviceidle", "whitelist"]),
-        Grant::PostNotifications | Grant::NearbyDevices | Grant::WirelessDebuggingKeeper | Grant::Camera => {
+        Grant::Storage
+        | Grant::PostNotifications
+        | Grant::NearbyDevices
+        | Grant::WirelessDebuggingKeeper
+        | Grant::Camera => {
             ShellCommand::words(["dumpsys", "package", PACKAGE])
         }
     }
@@ -127,6 +139,8 @@ pub fn grant(grant: Grant, current: &str) -> Option<ShellCommand> {
     Some(match grant {
         Grant::NotificationAccess => ShellCommand::words(["cmd", "notification", "allow_listener", LISTENER]),
         Grant::AllFilesAccess => ShellCommand::words(["appops", "set", "--uid", PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow"]),
+        Grant::Storage => permission("android.permission.READ_EXTERNAL_STORAGE")
+            .then(permission("android.permission.WRITE_EXTERNAL_STORAGE")),
         Grant::PostNotifications => permission("android.permission.POST_NOTIFICATIONS"),
         Grant::Camera => permission("android.permission.CAMERA"),
         Grant::BatteryUnrestricted => ShellCommand::words(["cmd", "deviceidle", "whitelist", "+com.conduit.companion"]),
@@ -161,6 +175,7 @@ pub fn is_granted(grant: Grant, output: &str) -> bool {
         Grant::ConduitInput => lists(INPUT_SERVICE, INPUT_SERVICE_SHORT),
         // `Uid mode: MANAGE_EXTERNAL_STORAGE: allow` (or the package line on older builds).
         Grant::AllFilesAccess => has("MANAGE_EXTERNAL_STORAGE: allow"),
+        Grant::Storage => has("android.permission.WRITE_EXTERNAL_STORAGE: granted=true"),
         Grant::PostNotifications => has("android.permission.POST_NOTIFICATIONS: granted=true"),
         Grant::Camera => has("android.permission.CAMERA: granted=true"),
         Grant::BatteryUnrestricted => has(",com.conduit.companion,"),
@@ -193,6 +208,13 @@ pub fn state(grant: Grant, a: &Answer) -> Option<bool> {
     }
     // An app-op this Android does not have: nothing to grant there. It says so as an error.
     (a.output.contains("Unknown operation") || a.error.contains("Unknown operation")).then_some(true)
+}
+
+/// adb itself could not get through, which says nothing about the phone's answer. Right after a pairing its adb starts
+/// anew once, when Wireless scrcpy is armed.
+fn broke_off(a: &Answer) -> bool {
+    let rest = a.error.strip_prefix("adb: ").or_else(|| a.error.strip_prefix("error: "));
+    !a.succeeded && rest.is_some_and(|r| ["device", "closed", "no devices"].iter().any(|w| r.starts_with(w)))
 }
 
 pub type Granted = BTreeMap<Grant, bool>;
@@ -247,27 +269,36 @@ pub async fn check_all(phone: &(impl Phone + Sync)) -> Granted {
     result(&asked, &answers, still_there)
 }
 
-/// Whether a Xiaomi phone that refused something says its switch "USB debugging (Security settings)" is off: MIUI
-/// keeps some of this from adb then. Only asked when something was refused.
-pub async fn is_locked(phone: &(impl Phone + Sync), after: &Granted) -> bool {
-    let refused = after.iter().any(|(g, on)| !on && !g.needs_explicit_consent());
-    if !refused || !after.contains_key(&Grant::Autostart) {
-        return false;
-    }
-    let said = phone.run(ShellCommand::raw("getprop persist.security.adbinput")).await;
-    said.is_some_and(|a| a.succeeded && a.output.trim() != "1")
+/// Who made the phone and which of its switches are off. `None`: it did not say.
+pub async fn kind(phone: &(impl Phone + Sync)) -> Option<Kind> {
+    phone.run(Kind::read()).await.filter(|a| a.succeeded).and_then(|a| Kind::parse(&a.output))
 }
 
 /// Grants what is missing of `wanted`, then reads everything.
 pub async fn grant_all(phone: &(impl Phone + Sync), wanted: Wanted) -> Granted {
+    let mut may_wait = true;
     for g in needed(phone, wanted).await {
-        let Some(now) = phone.run(check(g)).await.filter(|a| state(g, a) == Some(false)) else { continue };
-        if let Some(command) = grant(g, &now.output) {
-            phone.run(command).await;
+        // A second time when adb broke off, but only once in a run: a phone that is gone is gone.
+        for _ in 0..2 {
+            let Some(now) = phone.run(check(g)).await else { break };
+            if !broke_off(&now) {
+                let command = (state(g, &now) == Some(false)).then(|| grant(g, &now.output)).flatten();
+                let Some(command) = command else { break };
+                if !phone.run(command).await.is_some_and(|a| broke_off(&a)) {
+                    break;
+                }
+            }
+            if !std::mem::take(&mut may_wait) {
+                break;
+            }
+            tokio::time::sleep(STARTS_ANEW).await;
         }
     }
     check_all(phone).await
 }
+
+/// As long as the phone's adb needs to start anew.
+const STARTS_ANEW: Duration = if cfg!(test) { Duration::from_millis(1) } else { Duration::from_secs(3) };
 
 #[cfg(test)]
 mod tests {
@@ -385,13 +416,27 @@ mod tests {
     /// The phone app asks for these on every Android; an old one lists them and can never grant them.
     #[test]
     fn asks_only_for_what_this_android_knows() {
-        let any: Vec<Grant> = Grant::ALL.into_iter().filter(|g| *g != Grant::Autostart).collect();
+        let any: Vec<Grant> =
+            Grant::ALL.into_iter().filter(|g| !matches!(g, Grant::Autostart | Grant::Storage)).collect();
         assert_eq!(needed(36, false), any);
         let new = [Grant::PostNotifications, Grant::NearbyDevices];
         assert_eq!(needed(30, false), any.iter().copied().filter(|g| !new.contains(g)).collect::<Vec<_>>());
         assert!(needed(31, false).contains(&Grant::NearbyDevices) && !needed(31, false).contains(&Grant::PostNotifications));
         assert!(needed(33, false).contains(&Grant::PostNotifications));
-        assert!(!needed(29, false).contains(&Grant::AllFilesAccess));
+        for sdk in [28, 29] {
+            let old = needed(sdk, false);
+            assert!(old.contains(&Grant::Storage));
+            assert!(!old.contains(&Grant::AllFilesAccess) && !old.contains(&Grant::WirelessDebuggingKeeper));
+        }
+        assert_eq!(
+            grant(Grant::Storage, "").map(|c| c.render()).as_deref(),
+            Some(
+                "pm grant com.conduit.companion android.permission.READ_EXTERNAL_STORAGE ; \
+                 pm grant com.conduit.companion android.permission.WRITE_EXTERNAL_STORAGE"
+            )
+        );
+        assert!(is_granted(Grant::Storage, "android.permission.WRITE_EXTERNAL_STORAGE: granted=true"));
+        assert!(!is_granted(Grant::Storage, "android.permission.READ_EXTERNAL_STORAGE: granted=true"));
     }
 
     /// Every question gets an answer, or the phone is gone.
@@ -500,19 +545,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_xiaomi_phone_that_refused_is_asked_about_its_switch() {
-        struct Says(&'static str);
-        impl Phone for Says {
+    async fn a_link_that_breaks_off_is_no_refusal() {
+        /// Its adb is gone for one command, the `at`th.
+        struct Restarts(Fake, Mutex<usize>, &'static str);
+        impl Phone for Restarts {
             async fn run(&self, c: ShellCommand) -> Option<Answer> {
-                assert_eq!(c.render(), "getprop persist.security.adbinput");
-                Some(Answer { succeeded: true, output: self.0.into(), error: String::new() })
+                let left = {
+                    let mut n = self.1.lock().unwrap();
+                    *n = n.wrapping_sub(1);
+                    *n
+                };
+                if left == 0 {
+                    return Some(Answer { succeeded: false, output: String::new(), error: self.2.into() });
+                }
+                self.0.run(c).await
             }
         }
-        let xiaomi = |on| Granted::from([(Grant::Autostart, true), (Grant::AllFilesAccess, on), (Grant::ConduitInput, false)]);
-        assert!(is_locked(&Says("\n"), &xiaomi(false)).await && is_locked(&Says("0\n"), &xiaomi(false)).await);
-        assert!(!is_locked(&Says("1\n"), &xiaomi(false)).await, "it is on: something else is in the way");
-        assert!(!is_locked(&Says("\n"), &xiaomi(true)).await);
-        assert!(!is_locked(&Says("\n"), &Granted::from([(Grant::AllFilesAccess, false)])).await);
+        let left = |after: Granted| after.into_iter().filter(|(_, on)| !on).map(|(g, _)| g).collect::<Vec<_>>();
+        // At a question, and at a grant.
+        for at in [4, 5] {
+            let phone = Restarts(Fake::new(1000), Mutex::new(at), "error: device 'S1' not found\n");
+            assert_eq!(left(grant_all(&phone, Wanted::Everything).await), [Grant::ScreenCaptureNoPrompt], "{at}");
+        }
+        // What the phone itself refuses is not asked for twice.
+        let phone = Restarts(Fake::new(1000), Mutex::new(5), "java.lang.SecurityException: no\n");
+        assert_eq!(left(grant_all(&phone, Wanted::Everything).await).len(), 2);
     }
 
     #[tokio::test]

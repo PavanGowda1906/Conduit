@@ -84,11 +84,21 @@ final class WirelessVideoWindowController: NSWindowController, NSWindowDelegate 
     func present() {
         PixelFonts.registerIfNeeded()
         refresh()
-        window?.center()
+        placeBesideConduit()
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         scheduleControlsHide(afterNanos: Self.controlsIdleNanos)
+    }
+
+    /// In the middle of the screen Conduit's own window is on, which need not be the main one.
+    private func placeBesideConduit() {
+        guard let window else { return }
+        window.center()
+        guard let area = NSApp.windows.first(where: { $0 !== window && $0.isVisible && $0.canBecomeMain })?.screen?.visibleFrame else { return }
+        let size = NSSize(width: min(window.frame.width, area.width), height: min(window.frame.height, area.height))
+        window.setFrame(NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height),
+                        display: false)
     }
 
     func refresh() {

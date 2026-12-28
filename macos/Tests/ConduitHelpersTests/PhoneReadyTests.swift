@@ -42,26 +42,30 @@ import Testing
     @Test func whatThePhoneRefusedSaysWhereToTap() {
         let card = PhoneReady(phone: "X", granted: all(sdk: 35, except: [.notificationAccess]))
         #expect(card.title == "X is paired. One thing is left" && card.button == "Try again")
-        #expect(card.lines[0].detail == "On the phone, open Conduit › Access and allow Notification access.")
+        #expect(card.lines[0].detail == "On the phone, open Conduit › Setup and allow Notification access.")
         #expect(!card.detail.contains("unplug") && !card.detail.contains("Security settings"))
         let refused = all(sdk: 31, xiaomi: true, except: [.autostart, .batteryUnrestricted, .allFilesAccess])
         let xiaomi = PhoneReady(phone: "X", granted: refused)
         #expect(xiaomi.title == "X is paired. 2 things are left" && !xiaomi.detail.contains("Security settings"))
-        #expect(PhoneReady(phone: "X", granted: refused, isLocked: true).detail.contains("Security settings"))
+        func with(_ said: String) -> PhoneReady { PhoneReady(phone: "X", granted: refused, kind: PhoneKind(said)) }
+        #expect(with("Xiaomi\nV140\n\n1\n0\n").detail.contains("Security settings"))
+        #expect(!with("Xiaomi\nV140\n\n1\n1\n").detail.contains("A switch"), "it is on: something else is in the way")
+        #expect(with("OPPO\n\n\n\n\n").detail.contains("Disable permission monitoring"))
         #expect(xiaomi.lines[1].detail.contains("allow Unrestricted battery.") && xiaomi.lines[1].detail.contains("switch on Autostart"))
     }
 
-    @Test func onlyAXiaomiPhoneThatRefusedIsAskedAboutItsSwitch() {
-        #expect(PhoneSetup.lockArguments(serial: "S1", after: all(sdk: 31, xiaomi: true, except: [.allFilesAccess]))
-            == ["-s", "S1", "shell", "getprop", "persist.security.adbinput"])
-        #expect(PhoneSetup.lockArguments(serial: "S1", after: all(sdk: 31, xiaomi: true, except: [.conduitInput])) == nil)
-        #expect(PhoneSetup.lockArguments(serial: "S1", after: all(sdk: 31, except: [.allFilesAccess])) == nil)
-        #expect(PhoneSetup.isLocked("\n") && PhoneSetup.isLocked("0\n") && !PhoneSetup.isLocked("1\n"))
+    /// Told once, with nothing refused too, and it is no homework.
+    @Test func aBatterySaverIsMentionedAndNothingIsLeftToDo() {
+        let card = PhoneReady(phone: "X", granted: all(sdk: 36), kind: PhoneKind("vivo\n\n\n\n\n"))
+        #expect(card.title == "X is ready" && card.isDone && card.lines.last?.mark == .optional)
+        #expect(card.lines.last?.detail.contains("Background power consumption management") == true)
+        #expect(PhoneReady(phone: "X", granted: all(sdk: 36), kind: PhoneKind("Google\n\n\n\n\n")).lines.count == 7)
     }
 
     @Test func whatThisAndroidDoesNotHaveIsNotMentioned() {
         let card = PhoneReady(phone: "Old", granted: all(sdk: 29))
-        #expect(mark(card, "Files and photos") == nil && mark(card, "Phone nearby") == nil && card.isDone)
+        #expect(mark(card, "Without the cable") == nil && mark(card, "Phone nearby") == nil && card.isDone)
+        #expect(mark(card, "Files and photos") == .ready)
     }
 
     @Test func callsAreOfferedAndNeverNaggedAbout() {
@@ -75,7 +79,7 @@ import Testing
     @Test func aPhoneOutOfReachIsToldToBePluggedIn() {
         let card = PhoneReady(phone: "X", granted: [:])
         #expect(card.title == "X is paired" && card.button == nil && !card.isDone)
-        #expect(card.lines.count == 1 && card.lines[0].detail.contains("Conduit › Access"))
+        #expect(card.lines.count == 1 && card.lines[0].detail.contains("Conduit › Setup"))
         #expect(card.detail.contains("USB cable") && card.toDo.count == 3)
         let away = PhoneReady(phone: "X", granted: all(sdk: 36, except: [.conduitInput]), isAway: true)
         #expect(away.detail.hasPrefix("Plug the phone in again") && away.button == nil && away.lines.count == 7)

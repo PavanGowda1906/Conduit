@@ -857,7 +857,7 @@ fn lists_section() -> gtk::Widget {
     let empty = EmptyState::new(
         sym::ALERTS_OFF,
         "Notification access is off",
-        "Android 15 and 16 restrict this for sideloaded apps. On the phone: Settings, Apps, Conduit, the three-dot menu, Allow restricted settings, then turn on Notification access.",
+        "On the phone, open Conduit › Setup and tap Notification access.",
         Some("Show me how"),
     );
     let eg = GlassSurface::with_child(&empty.root);

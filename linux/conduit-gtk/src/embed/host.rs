@@ -153,6 +153,8 @@ pub trait Host {
     fn sent_to_phone(&self, _text: &str) {}
     /// A short message for the user, without phone content.
     fn notice(&self, _text: &str) {}
+    /// The phone takes no clicks and keys from the session.
+    fn input_refused(&self) {}
     /// A session started, ended or changed its route.
     fn activity_changed(&self) {}
 
@@ -231,6 +233,12 @@ pub(crate) fn set_passes_gamepads(settings: &mut Json, on: bool) {
 /// Whether PC Mode uses the mouse helper before the user said anything. The phone's own screen never does.
 const TRUE_MOUSE_IN_PC_MODE: bool = false;
 
+/// As a desktop notification: Conduit's own window may be closed, and it is too long for a toast.
+pub(crate) fn tell_input_refused(ctx: &Ctx) {
+    let (title, text) = conduit_scrcpy::output::INPUT_REFUSED;
+    ctx.toasts.note(title, text);
+}
+
 fn true_mouse_key(desktop: bool) -> &'static str {
     if desktop {
         "trueMouseDesktop"
@@ -306,6 +314,10 @@ impl Host for AppHost {
 
     fn notice(&self, text: &str) {
         self.0.toast(text);
+    }
+
+    fn input_refused(&self) {
+        tell_input_refused(&self.0);
     }
 
     fn activity_changed(&self) {

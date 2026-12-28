@@ -36,6 +36,6 @@ pub enum PhoneError {
 impl PhoneError {
     /// The phone's Android does not have this command.
     pub fn is_unknown_command(&self) -> bool {
-        matches!(self, PhoneError::Refused(why) if why.starts_with("Unknown command"))
+        matches!(self, PhoneError::Refused(why) if crate::shell::is_unknown(why))
     }
 }

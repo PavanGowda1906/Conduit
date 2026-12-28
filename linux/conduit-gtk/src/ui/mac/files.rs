@@ -46,9 +46,8 @@ const PLACES_W: i32 = 196;
 const COLUMNS_ICON: &str = "M4 5h16v14H4zM9.4 5v14M14.7 5v14";
 const NEW_FOLDER_ICON: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6";
 
-const ALL_FILES_TEXT: &str = "All Files Access is off on the phone. Open Conduit on the phone and allow \"All files access\" \
-    (Settings › Apps › Special app access › All files access) to browse files. On Android 15 and 16, first allow \
-    restricted settings for Conduit (Settings › Apps › Conduit › ⋮).";
+const ALL_FILES_TEXT: &str =
+    "Conduit can't see the phone's files yet. On the phone, open Conduit › Setup and allow All files access.";
 
 struct Files {
     browser: Rc<Browser>,

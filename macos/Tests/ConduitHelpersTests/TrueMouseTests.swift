@@ -4,6 +4,13 @@ import Testing
 
 struct TrueMouseTests {
     /// As the Linux app starts it (`conduit-adb/src/mouse_helper.rs`).
+    @Test func aPhoneThatRefusesClicksIsHeard() {
+        // As scrcpy's server says it on a Xiaomi phone.
+        let line = "[server] ERROR: Injecting input events requires the caller (or the source of the instrumentation, if any) to have the INJECT_EVENTS permission."
+        #expect(ScrcpyNotice.parse(line: line) == .inputRefused)
+        #expect(ScrcpyNotice.parse(line: "[server] ERROR: Could not invoke method") == nil)
+    }
+
     @Test func commands() throws {
         let window = try #require(TrueMouseCommand(id: 0xabc, display: 7))
         #expect(window.run == ["CLASSPATH=/data/local/tmp/conduit-mouse-00000abc.jar", "app_process", "/",

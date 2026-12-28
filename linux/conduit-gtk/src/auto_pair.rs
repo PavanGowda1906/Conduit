@@ -218,8 +218,14 @@ struct AutoPair {
     news: RefCell<NewUsbPhone>,
     /// Getting the phone app onto it.
     install: RefCell<Work>,
+    /// Counts the waits for a switch on the phone: only the last one goes on.
+    waits_for_switch: Cell<u32>,
     /// Why the last attempt to pair ended, once Conduit does not go on by itself.
     problem: Cell<Option<&'static str>>,
+    /// It can't be paired before somebody types its PIN: it was restarted.
+    waits_for_pin: Cell<bool>,
+    /// The phone this was so for, until it is paired or gone: its screen may be shown.
+    behind_pin: RefCell<Option<String>>,
 }
 
 struct Watcher {
@@ -275,7 +281,10 @@ pub fn start(ctx: &Ctx) {
         summary: RefCell::default(),
         news: RefCell::new(NewUsbPhone::Unknown),
         install: RefCell::default(),
+        waits_for_switch: Cell::new(0),
         problem: Cell::new(None),
+        waits_for_pin: Cell::new(false),
+        behind_pin: RefCell::default(),
     });
     AUTO.with(|a| a.replace(Some(Rc::clone(&me))));
     let weak = Rc::downgrade(&me);
@@ -331,6 +340,7 @@ pub fn guide(ctx: &Ctx, maker: Option<PhoneMaker>) -> (Cable, Work) {
         NewUsbPhone::Ready => Cable::Ready,
     };
     let work = match cable {
+        Cable::Ready if me.waits_for_pin.get() => Work::WaitsForPin,
         Cable::Ready => me.waits().map_or(Work::Pairing, |why| Work::PairingWaits(why.to_owned())),
         _ => me.install.borrow().clone(),
     };
@@ -345,6 +355,12 @@ pub fn pair_now() {
     me.evaluate_for(true);
 }
 
+/// The phone on the cable that is not paired because it was restarted and wants its PIN. The mirror may show it: it is
+/// the only one, and it has the phone app (rule 2).
+pub fn phone_behind_its_pin() -> Option<conduit_adb::Serial> {
+    conduit_adb::Serial::parse(running()?.behind_pin.borrow().as_deref()?).ok()
+}
+
 /// Starts the watch afresh: every phone is asked once more whether it has the app, and adb is looked for again.
 pub fn look_again(ctx: &Ctx) {
     session::locate_adb(ctx, || {
@@ -355,26 +371,27 @@ pub fn look_again(ctx: &Ctx) {
 }
 
 /// "Install on …": rule 2's exception, see [`first_steps::put_app`].
-pub fn install_app(maker: Option<PhoneMaker>) {
+pub fn install_app() {
     let Some(me) = running().filter(|me| *me.install.borrow() != Work::Installing) else { return };
     let NewUsbPhone::NeedsApp { serial, .. } = me.news.borrow().clone() else { return };
     let Some(adb) = me.ctx.adb() else { return };
     me.set_install(Work::Installing);
     let done = Rc::clone(&me);
+    let phone = serial.clone();
     let put = async move {
-        let apk = tokio::task::spawn_blocking(phone_app).await.ok().flatten();
-        let apk = apk.ok_or("This copy of Conduit came without the phone app.")?;
-        first_steps::put_app(&adb, &serial, &apk, maker).await
-    };
-    me.ctx.hub.spawn(put, move |r: Result<(), String>| match r {
-        Ok(()) => {
-            log::info!("phone app installed");
-            done.set_install(Work::Installed);
-            look_again(&done.ctx);
+        match tokio::task::spawn_blocking(phone_app).await.ok().flatten() {
+            Some(apk) => first_steps::put_app(&adb, &serial, &apk).await,
+            None => Work::InstallFailed("This copy of Conduit came without the phone app.".into()),
         }
-        Err(why) => {
-            log::info!("phone app not installed");
-            done.set_install(Work::InstallFailed(why));
+    };
+    me.ctx.hub.spawn(put, move |came: Work| {
+        log::info!("phone app {}", if came == Work::Installed { "installed" } else { "not installed" });
+        let (is_there, waits) = (came == Work::Installed, matches!(came, Work::NeedsSwitch { .. }));
+        done.set_install(came);
+        if is_there {
+            look_again(&done.ctx);
+        } else if waits {
+            done.wait_for_the_switch(phone);
         }
     });
 }
@@ -388,6 +405,24 @@ impl AutoPair {
     fn set_install(&self, work: Work) {
         self.install.replace(work);
         self.ctx.state.touch(Changes::USB);
+    }
+
+    /// Still part of the click on "Install on …": goes on by itself once the phone's switch is on.
+    fn wait_for_the_switch(self: &Rc<Self>, serial: String) {
+        let Some(adb) = self.ctx.adb() else { return };
+        // A later click, or another phone, has a wait of its own or none.
+        let mine = self.waits_for_switch.get() + 1;
+        self.waits_for_switch.set(mine);
+        let me = Rc::clone(self);
+        let wait = async move { first_steps::switched_on(&adb, &serial, Duration::from_secs(2), 300).await };
+        self.ctx.hub.spawn(wait, move |on: bool| {
+            let still = matches!(*me.install.borrow(), Work::NeedsSwitch { .. }) && me.waits_for_switch.get() == mine;
+            match (still, on) {
+                (true, true) => install_app(),
+                (true, false) => me.set_install(Work::InstallFailed(first_steps::SWITCH_STAYED_OFF.into())),
+                _ => {}
+            }
+        });
     }
 
     fn new_phone(&self, phone: NewUsbPhone) {
@@ -438,7 +473,7 @@ impl AutoPair {
             owner,
             paired,
             key_rejected,
-            busy: busy || self.busy.get(),
+            busy: busy || self.busy.get() || self.waits_for_pin.get(),
             at,
         };
         let why = self.policy.borrow_mut().trigger(&now);
@@ -512,12 +547,61 @@ impl AutoPair {
                 }
             };
             me.policy.borrow_mut().finished(outcome, &serial, Instant::now());
+            // Before its first PIN Android hides the app, which then looks like one that is too old.
+            if matches!(outcome, Outcome::Failed | Outcome::Unsupported) && !me.ctx.state.with(StateData::is_paired) {
+                me.wait_for_pin(serial.clone());
+            }
             if let Some(reason) = why {
                 let tries_again = !me.policy.borrow().is_left_alone(&serial);
                 me.problem.set(first_steps::pairing_problem(reason.as_deref(), tries_again));
             }
             me.evaluate();
         });
+    }
+
+    /// The phone did not pair. If it only waits for its PIN, Conduit pairs it as soon as that was typed.
+    fn wait_for_pin(self: &Rc<Self>, serial: String) {
+        let Some(adb) = self.ctx.adb() else { return };
+        let me = Rc::clone(self);
+        let ask = {
+            let serial = serial.clone();
+            async move { first_steps::waits_for_pin(&adb, &serial).await }
+        };
+        self.ctx.hub.spawn(ask, move |locked: Option<bool>| {
+            if me.seen.borrow().as_ref() != Some(&serial) {
+                return;
+            }
+            let waited = me.waits_for_pin.get();
+            match locked {
+                Some(false) if waited => {
+                    log::info!("the phone was opened");
+                    me.waits_for_pin.set(false);
+                    me.policy.borrow_mut().user_asked();
+                    me.problem.set(None);
+                    me.ctx.state.touch(Changes::USB);
+                    return me.evaluate();
+                }
+                None if waited => {}
+                Some(true) if waited => {}
+                Some(true) => {
+                    me.waits_for_pin.set(true);
+                    me.behind_pin.replace(Some(serial.clone()));
+                    me.ctx.state.touch(Changes::USB);
+                }
+                _ => return,
+            }
+            let weak = Rc::downgrade(&me);
+            glib::timeout_add_local_once(Duration::from_secs(2), move || {
+                if let Some(me) = weak.upgrade() {
+                    me.wait_for_pin(serial);
+                }
+            });
+        });
+    }
+
+    fn forget_pin(&self) {
+        self.waits_for_pin.set(false);
+        self.behind_pin.take();
     }
 
     fn paired(self: &Rc<Self>, new: PairedSummary, serial: &str) {
@@ -532,9 +616,9 @@ impl AutoPair {
         if in_use {
             crate::ui::phone_ready::set_up_over(&self.ctx, serial);
         }
-        crate::ui::settings::phone_setup::after_pairing(&self.ctx, serial, move |after, locked| {
+        crate::ui::settings::phone_setup::after_pairing(&self.ctx, serial, move |after, kind| {
             let Some(me) = me.upgrade() else { return };
-            crate::ui::phone_ready::set_up(&me.ctx, &owner, &after, locked);
+            crate::ui::phone_ready::set_up(&me.ctx, &owner, &after, kind);
             // Unplugged meanwhile: nothing is known about the phone.
             if !after.is_empty() {
                 let left = crate::ui::settings::phone_setup::refused(&after);
@@ -592,6 +676,7 @@ impl AutoPair {
                 let serial = p.serial.filter(|_| p.state == UsbPhoneState::Present);
                 if *me.seen.borrow() != serial {
                     me.seen.replace(serial);
+                    me.forget_pin();
                     me.problem.set(None);
                     me.evaluate();
                 }
@@ -602,6 +687,7 @@ impl AutoPair {
     fn stop_watcher(&self) {
         let Some(w) = self.watcher.take() else { return };
         self.seen.take();
+        self.forget_pin();
         w.feeds.iter().for_each(|f| f.cancel());
         self.new_phone(NewUsbPhone::Unknown);
         // Dropping it ends its runtime: not on this thread.

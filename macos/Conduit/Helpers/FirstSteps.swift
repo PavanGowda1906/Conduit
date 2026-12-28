@@ -18,13 +18,18 @@ public struct FirstSteps: Equatable, Sendable {
         case installed
         /// Why the app did not get onto the phone.
         case installFailed(String)
+        /// Xiaomi's "Install via USB" is off. Conduit goes on by itself once it is on. `opened`: the phone shows
+        /// its Developer options.
+        case needsSwitch(opened: Bool)
         /// Why it is not paired, and that Conduit does not go on by itself.
         case pairingWaits(String)
+        /// Restarted and not opened since: Android runs none of its apps, Conduit included, before the PIN.
+        case waitsForPin
     }
 
     public enum Step: Int, CaseIterable, Sendable { case plugIn, app, pair }
     public enum Progress: Equatable, Sendable { case done, now, later }
-    public enum Action: Equatable, Sendable { case checkAgain, install, pair, download }
+    public enum Action: Equatable, Sendable { case checkAgain, install, pair, download, showScreen }
 
     public struct Row: Equatable, Identifiable, Sendable {
         public let step: Step
@@ -35,6 +40,8 @@ public struct FirstSteps: Equatable, Sendable {
         public let progress: Progress
         public var action: Action?
         public var button: String?
+        /// Also offers the way without a cable.
+        public var hasOtherWay = false
         public var isBusy = false
         public var isProblem = false
         public var id: Int { step.rawValue }
@@ -124,7 +131,17 @@ public struct FirstSteps: Equatable, Sendable {
         }
         if case .installFailed(let why) = work {
             return Row(step: .app, title: "The app is not on \(model) yet", detail: why, progress: .now, action: .install,
-                       button: "Try again", isProblem: true)
+                       button: "Try again", hasOtherWay: true, isProblem: true)
+        }
+        if case .needsSwitch(let opened) = work {
+            return Row(step: .app, title: "\(model) needs your OK first",
+                       detail: "It keeps computers from installing apps until you allow that. "
+                           + (opened ? "Its Developer options are open on its screen now."
+                               : "On the phone, open Settings › Additional settings › Developer options.")
+                           + " Conduit goes on by itself as soon as the first switch is on.",
+                       toDo: ["Switch on Install via USB. The phone may ask for a Xiaomi account and a SIM card.",
+                              "Switch on USB debugging (Security settings) too: it lets this Mac set up the rest."],
+                       progress: .now, action: .install, button: "Try again", hasOtherWay: true)
         }
         return Row(step: .app, title: "Put Conduit on \(model)",
                    detail: "This Mac copies the app over the cable and allows it what it needs. Nothing is downloaded.",
@@ -132,22 +149,54 @@ public struct FirstSteps: Equatable, Sendable {
     }
 
     private static func pair(_ work: Work) -> Row {
+        if work == .waitsForPin {
+            return Row(step: .pair, title: "The phone wants its PIN",
+                       detail: "It was restarted, and Android opens no app before that. Type it on the phone, or show its screen here "
+                           + "and type it on this Mac. Conduit then goes on by itself.",
+                       progress: .now, action: .showScreen, button: "Show its screen")
+        }
         if case .pairingWaits(let why) = work {
             return Row(step: .pair, title: "Pair", detail: why, progress: .now, action: .pair, button: "Pair now")
         }
         return Row(step: .pair, title: "Pairing…", detail: "This takes a few seconds.", progress: .now, isBusy: true)
     }
 
+    /// The answer of `PhoneShellCommand.userState`: nobody has typed the PIN since the phone started.
+    public static func waitsForPin(answer: String) -> Bool { answer.contains("RUNNING_LOCKED") }
+
+    // MARK: A phone whose screen is broken
+
+    public static let brokenTitle = "Is the phone's screen broken?"
+    public static let brokenIntro = "Once the phone has allowed this Mac, you see its screen here and use it with this Mac's mouse "
+        + "and keyboard. Getting there depends on what still works:"
+    public static let brokenCases = [
+        "It allowed this Mac before: plug it in, there is nothing to do on the phone. If it wants its PIN, open Mirror, type it "
+            + "on this Mac and press Return. That page may stay black; a pattern then has to be drawn blind with the mouse.",
+        "You see its picture, but touch is dead: connect a USB mouse to the phone with an OTG adapter. With it, pair a Bluetooth "
+            + "mouse: that one goes on working while the cable is in this Mac. Then follow the steps above.",
+        "It stays dark: some phones with USB-C show their picture on a monitor or TV through a USB-C hub. Connect a mouse to the "
+            + "hub too.",
+        "None of this works, and it never allowed this Mac: then Conduit can't get in. Android protects what is on the phone.",
+    ]
+    public static let brokenLater = "Android 11 and newer forget a computer after 7 days without it, and then ask on the broken screen again. "
+        + "Once you are in, switch on “Disable adb authorization timeout” in the phone's Developer options."
+
     // MARK: Words for a failed install
 
+    /// The phone or its owner said no: `PhoneKind` tells what to do about it.
+    public static func wasRefused(_ output: String) -> Bool {
+        output.contains("INSTALL_FAILED_USER_RESTRICTED") || output.contains("INSTALL_FAILED_ABORTED")
+    }
+
+    /// After `needsSwitch`, once Conduit has stopped looking.
+    public static let switchStayedOff = "Install via USB is still off on the phone. Switch it on in its Developer options, then try again."
+
     /// `output`: adb's. Nil: it says nothing about a failure.
-    public static func installProblem(_ output: String, maker: PhoneMaker?) -> String? {
-        if output.contains("INSTALL_FAILED_OLDER_SDK") { return "Conduit needs Android 10 or later, and this phone has an older one." }
-        if output.contains("INSTALL_FAILED_USER_RESTRICTED") || output.contains("INSTALL_FAILED_ABORTED") {
-            return maker == .xiaomi
-                ? "The phone did not allow it. Switch on Install via USB under Settings › Additional settings › Developer "
-                    + "options, try again and confirm on the phone within ten seconds."
-                : "The phone did not allow it. Try again and confirm on its screen."
+    public static func installProblem(_ output: String) -> String? {
+        if output.contains("INSTALL_FAILED_OLDER_SDK") { return "Conduit needs Android 9 or later, and this phone has an older one." }
+        if output.contains("INSTALL_FAILED_VERIFICATION") {
+            return "Google Play Protect stopped it. Look at the phone's screen, or switch off Verify apps over USB in its "
+                + "Developer options, then try again."
         }
         if output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
             return "Another build of Conduit is on this phone, maybe for a second user. Uninstall it there, then try again."
@@ -164,4 +213,9 @@ public struct FirstSteps: Equatable, Sendable {
         default: return triesAgain ? nil : "The phone did not answer. Open Conduit on the phone, then pair."
         }
     }
+}
+
+extension PhoneShellCommand {
+    /// Whether the phone was opened since it started (`FirstSteps.waitsForPin`).
+    public static let userState: [String] = ["am", "get-started-user-state", "0"]
 }

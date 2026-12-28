@@ -67,7 +67,7 @@ class BleKeys private constructor(private val advert: ByteArray, private val sea
             plain.putShort(c.port.toShort())
         }
         val bytes = plain.array().copyOf(plain.position())
-        val cipher = Cipher.getInstance("ChaCha20-Poly1305")
+        val cipher = ChaChaPoly.cipher()
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(seal, "ChaCha20"), IvParameterSpec(phoneNonce))
         cipher.updateAAD(aad(macNonce))
         val sealed = cipher.doFinal(bytes)

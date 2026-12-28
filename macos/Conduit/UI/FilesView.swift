@@ -323,7 +323,7 @@ struct FilesView: View {
         HStack(spacing: 10) {
             PixelIcon("shield", size: 18, isFilled: true)
                 .foregroundStyle(palette.onErrorContainer)
-            Text("All Files Access is disabled on the phone. Enable it in Conduit on Android to browse files.")
+            Text("Conduit can't see the phone's files yet. On the phone, open Conduit › Setup and allow All files access.")
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onErrorContainer)
             Spacer()

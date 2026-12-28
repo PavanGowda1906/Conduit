@@ -266,13 +266,16 @@ class AndroidScreenshotWatchPlatform(
     }
 
     override fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate> {
-        val selection = "${MediaStore.MediaColumns._ID} > ? AND ${MediaStore.Images.Media.IS_PENDING} = 0"
+        // Android 9 has neither column: a file shows up there once it is written, and its folder is in DATA.
+        val hasPending = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val selection = "${MediaStore.MediaColumns._ID} > ?" +
+            if (hasPending) " AND ${MediaStore.Images.Media.IS_PENDING} = 0" else ""
         val args = arrayOf(baseline.maxMediaId.toString())
         val sort = "${MediaStore.MediaColumns._ID} ASC"
         @Suppress("DEPRECATION") // DATA is needed to map MediaStore rows onto VFS paths.
-        val projection = arrayOf(
+        val projection = listOfNotNull(
             MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.RELATIVE_PATH.takeIf { hasPending },
             MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.SIZE,
@@ -281,8 +284,8 @@ class AndroidScreenshotWatchPlatform(
             MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.DATA,
-            MediaStore.Images.Media.IS_PENDING,
-        )
+            MediaStore.Images.Media.IS_PENDING.takeIf { hasPending },
+        ).toTypedArray()
         val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val extras = Bundle().apply {
                 putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
@@ -306,7 +309,7 @@ class AndroidScreenshotWatchPlatform(
     @Suppress("DEPRECATION")
     private fun readRows(cursor: Cursor): List<ScreenshotCandidate> {
         val id = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-        val relative = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
+        val relative = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) // -1: not on this Android
         val name = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
         val mime = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
         val size = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
@@ -315,13 +318,13 @@ class AndroidScreenshotWatchPlatform(
         val taken = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
         val added = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
         val data = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
-        val pending = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.IS_PENDING)
+        val pending = cursor.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
         val rows = ArrayList<ScreenshotCandidate>()
         while (cursor.moveToNext()) {
             val absolute = cursor.getString(data)
             val displayName = cursor.getString(name) ?: absolute?.let { File(it).name } ?: continue
             val vfsFromData = absolute?.let { jail.virtualOf(File(it)) }
-            val relativePath = cursor.getString(relative)
+            val relativePath = relative.takeIf { it >= 0 }?.let(cursor::getString)
                 ?: vfsFromData?.substringBeforeLast('/', "")?.trimStart('/')
             val vfsPath = vfsFromData
                 ?: relativePath?.let { ScreenshotClassifier.canonicalVirtualPath(it, displayName) }
@@ -351,7 +354,7 @@ class AndroidScreenshotWatchPlatform(
                 width = imageWidth,
                 height = imageHeight,
                 takenMs = takenMs,
-                isPending = cursor.getInt(pending) != 0,
+                isPending = pending >= 0 && cursor.getInt(pending) != 0,
             )
         }
         return rows

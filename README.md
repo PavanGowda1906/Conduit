@@ -51,7 +51,7 @@ shows. Conduit puts its app on the phone, pairs it and allows what it needs.
 
   Check the DMG against `SHA256SUMS.txt` first (`shasum -a 256 Conduit-macOS-<version>.dmg`). Because the
   signature is ad hoc, macOS may ask again for Local Network and Keychain access after you install a new version.
-- **`Conduit-Companion-<version>.apk`**: the Android companion (Android 10 or later), for setting up without a cable:
+- **`Conduit-Companion-<version>.apk`**: the Android companion (Android 9 or later), for setting up without a cable:
   open it on the phone, or `adb -s <serial> install -r Conduit-Companion-<version>.apk`.
 - **`Conduit-Linux-…`** (preview, x86_64, from the first release that includes the Linux port): see [Linux](#linux).
   - `.AppImage`: any distribution, nothing to install (`chmod +x <file>`, then start it)
@@ -70,7 +70,7 @@ crates/                    Rust workspace (edition 2021)
   conduit-webdav           loopback WebDAV (Class 2) server for the Finder mount
   conduit-ffi              UniFFI bindings used by the macOS app
 macos/                     Swift 6 / SwiftUI + AppKit menu-bar app (macOS 13+); XcodeGen project.yml, SwiftPM tests
-android/                   Kotlin + Jetpack Compose companion, package com.conduit.companion (Android 10+)
+android/                   Kotlin + Jetpack Compose companion, package com.conduit.companion (Android 9+)
 linux/                     Linux app: a separate Cargo workspace (GTK4 + libadwaita app `conduit`, adb/scrcpy/FUSE crates,
                            packaging for Arch, Fedora, Debian); path-depends on crates/
 scripts/                   build, run and test scripts; scripts/probes for device probes (mostly passive; see each header)

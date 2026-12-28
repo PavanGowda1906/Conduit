@@ -1,16 +1,16 @@
-/// What to do on the phone itself when a permission is off. Android 15 and 16 keep the first one locked for
-/// apps that didn't come from a store, until "Allow restricted settings".
+/// What to do on the phone itself when a permission is off. The way there differs from maker to maker; the phone's
+/// own app opens the right page on each, and says what to do when Android keeps it locked ("Restricted settings").
 extension PhoneSetup.Grant {
     public var onPhone: String {
         switch self {
         case .notificationAccess:
-            return "On the phone: Settings › Apps › Conduit › ⋮ › Allow restricted settings, then turn on Notification access for Conduit."
+            return "On the phone, open Conduit › Setup › Notification access. If Android calls it a restricted setting, the same page says how to allow it."
         case .postNotifications:
-            return "On the phone: Settings › Apps › Conduit › Notifications › Allow notifications."
+            return "On the phone, open Conduit › Setup › Show notifications."
         case .allFilesAccess:
-            return "On the phone: Settings › Apps › Conduit › Permissions › Files › Allow management of all files."
+            return "On the phone, open Conduit › Setup › All files access."
         default:
-            return "Open Conduit on the phone to allow it there."
+            return "On the phone, open Conduit › Setup to allow it there."
         }
     }
 }

@@ -87,6 +87,15 @@ pub(super) fn install(ctx: &Ctx, mirror: &Mirror) {
             d.double_clicked();
         }
     });
+    let (weak, woke) = (Rc::downgrade(&mirror.double_tap), Rc::downgrade(&mirror.double_tap));
+    input.set_front(
+        move || weak.upgrade()?.front(),
+        move || {
+            if let Some(d) = woke.upgrade() {
+                d.woke_phone();
+            }
+        },
+    );
 
     let body = gtk::Overlay::new();
     body.add_css_class("cm-pane");

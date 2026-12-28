@@ -8,6 +8,8 @@ struct CameraRecordingPanel: View {
     @ObservedObject var recorder: CameraRecordingController
     /// The current route can record (USB or Wireless scrcpy).
     let routeAllowsRecording: Bool
+    /// scrcpy, which records, has no camera on this phone's Android.
+    var isTooOld = false
 
     @Environment(\.pixelPalette) private var palette
 
@@ -67,7 +69,7 @@ struct CameraRecordingPanel: View {
                     .foregroundStyle(palette.onSurfaceVariant)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !routeAllowsRecording {
-                Text("Recording needs scrcpy over USB or Wireless scrcpy.")
+                Text(recordingNeeds + ".")
                     .font(PixelTypography.labelSmall)
                     .foregroundStyle(palette.onSurfaceVariant)
             }
@@ -97,12 +99,16 @@ struct CameraRecordingPanel: View {
         recorder.directoryURL.lastPathComponent
     }
 
+    private var recordingNeeds: String {
+        isTooOld ? "Recording needs Android 12 or later on the phone" : "Recording needs scrcpy over USB or Wireless scrcpy"
+    }
+
     private var recordHelp: String {
         switch recorder.phase {
         case .idle:
             return routeAllowsRecording
                 ? "Record the phone camera to \(recorder.directoryURL.path)"
-                : "Recording needs scrcpy over USB or Wireless scrcpy"
+                : recordingNeeds
         case .starting: return "Starting the recording"
         case .recording: return "Stop and save the recording, then go back to the preview"
         case .finalizing: return "Saving the recording"

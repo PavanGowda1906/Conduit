@@ -10,6 +10,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
@@ -129,7 +130,9 @@ class AndroidClipboardPlatform(context: Context) : ClipboardPlatform {
     private val app = context.applicationContext
     private val clipboard = app.getSystemService(ClipboardManager::class.java)
 
-    override val appInForeground: Boolean get() = AppForeground.isForeground
+    /** Android 9 lets any app read the clipboard at any time. */
+    override val appInForeground: Boolean
+        get() = AppForeground.isForeground || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
 
     override fun writeText(text: String) {
         ClipImageProvider.clear()

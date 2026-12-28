@@ -107,7 +107,8 @@ keeps off is never touched, and other brands (`null`) are left alone.
   Conduit believes it is dark (the power button lights it and scrcpy says nothing).
 
 **In the mirror** the scrcpy patch only logs `Conduit: double click`, when the second click is released, if it was short and
-stayed put. The clicks themselves are never held back. It must flush: a pipe is fully buffered, and without that the line only
+stayed put. The clicks themselves were never held back here; since 2026-12-28 the second one is, but only while the phone's own
+home screen is in front (1e). It must flush: a pipe is fully buffered, and without that the line only
 arrived when scrcpy ended. Clicks in a Flex Display mirror are ignored; that is a screen of its own.
 
 **Found by review and fixed (a failing test first, except the PC Mode button, which has only the live check below):** the missing
@@ -133,6 +134,36 @@ the link cut 60 to 700 ms after the start. The checks take about 0.39 s, most of
 click. With three-button navigation, two quick taps on Home while at home count as a double-tap. A double-tap in a home-screen folder or on a widget may darken the panel too, because the launcher is still in
 front. If the link drops and the user then turns vivo's gesture off before the phone reconnects, Conduit turns it on again.
 After the power button lit the phone, the first press of the *shortcut* is spent on "on".
+
+## 1e. The double-tap on every phone (2026-12-28)
+
+1d works only where a setting can be held. The Samsung J6 (ArrowOS) and the POCO (MIUI) still locked. ArrowOS' switch is a
+private preference of its launcher, and no key a shell may set was found for MIUI/HyperOS, One UI or ColorOS. So nothing here
+depends on a brand.
+
+**Why the click must be held.** A launcher acts on the *second press* (`GestureDetector.onDoubleTap`), before the click is over.
+Hearing of the double click afterwards is too late. Holding every second click would break double-taps in apps.
+
+**The phone says what is in front.** `PhoneShellCommand.watchFront` / `shell::watch_front` prints `HOME`, `AWAY`, `LOCKED`
+(asks for a PIN), `ASLEEP` or `SLEPT`, driven by Android's event log, with a look every 3 s for phones that keep none. Home is
+whatever `cmd package query-activities` lists for `CATEGORY_HOME`. No app's name leaves the phone. No `awk`: Android 9's crashes.
+
+| Where the double-tap is | What happens |
+|---|---|
+| In the picture, home in front | The client keeps the second press (350 ms after the last tap, 100 px around it), the app darkens or lights the panel |
+| In the picture, anything else | Every click goes to the phone |
+| On the glass, vivo | 1d, unchanged |
+| On the glass, other brands | The launcher locks the phone. Android 10+ says who did it (`mLastSleepReason`). If the phone asks for no PIN yet, Conduit wakes it and darkens only the panel; else it says so and names the launcher's own switch. It can't be prevented |
+| A click on a sleeping phone's picture | Wakes it (`KEYCODE_WAKEUP`) and opens the lock screen |
+
+The Mac's client reads the state from a file named by `CONDUIT_PHONE_FRONT` (`scripts/scrcpy-home-click.patch`); on Linux the
+mirror is Conduit's own and asks directly (`embed/double_click.rs`). Not known (no watcher, a scrcpy without the patch): nothing
+is held.
+
+**Seen on simulated phones** with a home screen that locks as ArrowOS' does: Android 11 to 17, 3 states each (without the
+watcher it locks; with it only the first click arrives and the pair is reported; undone without a PIN, left alone with one). After a
+wake the watcher said `HOME` within 0.65 to 0.86 s (15 and 17, before it also asked for the PIN); a double-click before that still locks. An app is told in under 0.2 s.
+Android 9 and 10: only the watcher, since those images can't show a picture. **Not yet seen on a real J6, POCO or vivo.**
 
 ## 2. Rules for every phase
 
@@ -191,7 +222,7 @@ for the mirror and PC Mode leave the screen on, from both panel-off and asleep.
 ### Phase 2: double-tap turns off only the panel
 
 Built as described in 1d. The first idea, holding back the second click in scrcpy, was dropped: it would have delayed every
-click and done nothing for the glass.
+click and done nothing for the glass. In 1e it came back without the delay: the phone says beforehand that home is in front.
 
 - **Fallback:** when the phone does get locked (power button, or neither route works), replace the frozen frame with
   "Phone is locked" and a Wake button.

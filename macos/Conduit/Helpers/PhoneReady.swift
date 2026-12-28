@@ -45,7 +45,7 @@ public struct PhoneReady: Equatable, Sendable {
         Feature(title: "Phone alerts", gives: "Notifications and verification codes show up on this Mac.",
                 needs: [.notificationAccess]),
         Feature(title: "Files and photos", gives: "Browse the phone's storage and send files both ways.",
-                needs: [.allFilesAccess]),
+                needs: [.allFilesAccess, .storage]),
         Feature(title: "Stays connected", gives: "The phone comes back by itself, over the cable or the same Wi-Fi.",
                 needs: [.batteryUnrestricted, .autostart, .postNotifications]),
         Feature(title: "Screen and control", gives: "See the phone's screen here, click and type on it.",
@@ -64,14 +64,14 @@ public struct PhoneReady: Equatable, Sendable {
     /// - Parameters:
     ///   - granted: what it said last; empty until adb has reached it.
     ///   - isAway: adb cannot reach it now.
-    ///   - isLocked: a Xiaomi phone whose "USB debugging (Security settings)" is off.
+    ///   - kind: what it says about itself; nil until it was asked.
     ///   - asked: the user has said yes to the grants that need one.
     ///   - calls: its own switch for calls; nil while the phone app has not said.
     public init(phone: String, granted: [PhoneSetup.Grant: Bool], isAway: Bool = false, isBusy: Bool = false,
-                isLocked: Bool = false, asked: Bool = false, calls: Bool? = nil) {
+                kind: PhoneKind? = nil, asked: Bool = false, calls: Bool? = nil) {
         let phone = phone.isEmpty ? "Your phone" : phone
         guard !granted.isEmpty else {
-            lines = isBusy ? [] : [Line(title: "No cable?", detail: "On the phone, open Conduit › Access and allow what is listed there.",
+            lines = isBusy ? [] : [Line(title: "No cable?", detail: "On the phone, open Conduit › Setup and allow what is listed there.",
                                         mark: .optional)]
             button = nil
             isDone = false
@@ -88,6 +88,10 @@ public struct PhoneReady: Equatable, Sendable {
         }
         var lines = Self.features.compactMap { Self.line($0, granted, asked: asked) }
         if let calls { lines.append(Self.calls(calls)) }
+        if let maker = kind?.maker, let path = maker.keepsOpen {
+            lines.append(Line(title: "If the phone closes Conduit", detail: "Phones by \(maker.name) may do that to save power. There: \(path)",
+                              mark: .optional))
+        }
         let refused = lines.count { $0.mark == .onPhone }, yes = lines.count { $0.mark == .yourYes }
         self.lines = Mark.allCases.flatMap { mark in lines.filter { $0.mark == mark } }
         toDo = []
@@ -102,9 +106,8 @@ public struct PhoneReady: Equatable, Sendable {
         } else if isAway {
             detail = "Plug the phone in again to go on. \(Self.later)"
         } else if refused > 0 {
-            detail = "The phone did not let this Mac do everything: see below. \(Self.later)" + (!isLocked ? "" :
-                " A switch on the phone may be in the way: USB debugging (Security settings) is off in its Developer options. "
-                + "Switch it on, then try again here.")
+            detail = "The phone did not let this Mac do everything: see below. \(Self.later)"
+                + (kind?.switchInTheWay.map { " A switch on the phone may be in the way: \($0)" } ?? "")
         } else {
             detail = "\(yes == 1 ? "One more yes from" : "Two questions for") you, then everything here works. \(Self.later)"
         }
@@ -132,7 +135,7 @@ public struct PhoneReady: Equatable, Sendable {
     /// What to do about grants the phone refused.
     private static func byHand(_ missing: [Grant]) -> String {
         let there = missing.compactMap(onAccessPage)
-        return ((there.isEmpty ? [] : ["On the phone, open Conduit › Access and allow \(there.joined(separator: " and "))."])
+        return ((there.isEmpty ? [] : ["On the phone, open Conduit › Setup and allow \(there.joined(separator: " and "))."])
             + missing.compactMap(elsewhere)).joined(separator: " ")
     }
 
@@ -141,11 +144,11 @@ public struct PhoneReady: Equatable, Sendable {
         features.first { $0.needs.contains(grant) }?.title ?? ""
     }
 
-    /// What the phone app calls it on its Access page. nil: it is not there.
+    /// What the phone app calls it on its Setup page. nil: it is not there.
     static func onAccessPage(_ grant: PhoneSetup.Grant) -> String? {
         switch grant {
         case .notificationAccess: return "Notification access"
-        case .allFilesAccess: return "All files access"
+        case .allFilesAccess, .storage: return "All files access"
         case .postNotifications: return "Show notifications"
         case .batteryUnrestricted: return "Unrestricted battery"
         case .nearbyDevices: return "Nearby devices"

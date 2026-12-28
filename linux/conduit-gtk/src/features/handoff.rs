@@ -898,7 +898,7 @@ fn handoff_error(e: &ConduitError) -> String {
         ConduitError::Remote { status: 403 } => "The phone refused that path",
         ConduitError::Remote { status: 507 } => "The phone is out of storage",
         ConduitError::Remote { status } => return format!("The phone answered with status {status}"),
-        ConduitError::PermissionDenied { .. } => "Allow All Files Access for Conduit on the phone",
+        ConduitError::PermissionDenied { .. } => "On the phone, open Conduit › Setup and allow All files access",
         ConduitError::Conflict => "A file with that name already exists",
         ConduitError::InvalidArgument { .. } => "That item can't be sent",
         other => return error_text(other),
@@ -1055,7 +1055,7 @@ mod tests {
     #[test]
     fn what_the_phone_does_not_allow_is_said_by_its_name() {
         let denied = ConduitError::PermissionDenied { reason: String::new() };
-        assert_eq!(sent_line(1, 0, Some(handoff_error(&denied)), None), "Not sent: Allow All Files Access for Conduit on the phone");
+        assert_eq!(sent_line(1, 0, Some(handoff_error(&denied)), None), "Not sent: On the phone, open Conduit › Setup and allow All files access");
         let quiet = ConduitError::Remote { status: 503 };
         assert_eq!(
             sent_line(1, 1, None, Some(&quiet)),

@@ -119,7 +119,8 @@ final class AppEnvironment: ObservableObject {
         trueMouse = TrueMouseController(scrcpy: scrcpy)
         trueMouse.announce = { [weak gameMode] in gameMode?.announce($0, $1) }
         screenRecording = ScreenRecordingController(scrcpy: scrcpy, gameMode: gameMode, camera: cameraRecording)
-        gameMode.phoneSdk = { [weak tunnel] in tunnel?.peer.map { Int($0.sdkInt) } }
+        gameMode.phoneSdk = { [weak tunnel] in tunnel?.phoneSdk }
+        scrcpy.phoneSdk = { [weak tunnel] in tunnel?.phoneSdk }
         self.pcMode = pcMode
         self.appWindows = appWindows
         self.camera = camera
@@ -133,6 +134,13 @@ final class AppEnvironment: ObservableObject {
         self.activity = activity
         self.autoConnect = autoConnect
         firstSteps = FirstStepsController(autoConnect: autoConnect, pairing: pairing)
+        // There is no route yet: `AdbTarget` holds the one phone that is plugged in.
+        firstSteps.showScreen = { [scrcpy] in
+            guard let serial = AdbTarget.shared.serial else { return }
+            var config = ScrcpyConfig(mode: .screen(scrcpy.screenOptions), windowTitle: "Conduit — Phone")
+            config.serial = serial
+            Task { try? await scrcpy.start(.screen, config: config) }
+        }
 
         fileBrowserCancellable = fileBrowser.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -194,6 +202,11 @@ final class AppEnvironment: ObservableObject {
         )
     }
 
+    /// The camera's way: scrcpy has none before Android 12, so the phone's app shows it there.
+    var cameraRoute: PhoneStreamRoute {
+        streamRoute.forCamera(sdk: tunnel.state == .active ? tunnel.phoneSdk : nil)
+    }
+
     /// This Mac is on the phone's own Mobile Hotspot (its Wi-Fi gateway is the phone), whether the
     /// tunnel runs over Wi-Fi or USB (R-34). Turning the phone's Wi-Fi on or Airplane Mode on can
     /// stop the hotspot and cut the Mac's only link then.
@@ -228,7 +241,7 @@ final class AppEnvironment: ObservableObject {
 
     /// Camera recording runs scrcpy `--record` (USB or Wireless scrcpy). The encrypted H.264
     /// fallback camera has no recorder, and it holds the phone camera while it runs.
-    var canRecordCamera: Bool { streamRoute.isScrcpy && !wireless.isActive(.camera) }
+    var canRecordCamera: Bool { cameraRoute.isScrcpy && !wireless.isActive(.camera) }
 
     /// Mirror Screen: stops whatever runs, otherwise starts on the current route.
     func toggleMirror(_ config: ScrcpyConfig) {
@@ -248,7 +261,7 @@ final class AppEnvironment: ObservableObject {
         // A lit flashlight stays lit: the camera starts with its torch on (opening the lens
         // turns the flashlight off on the phone), and an unlit one starts the camera dark.
         let keepLight = flashlight.isOn
-        switch streamRoute {
+        switch cameraRoute {
         case .wirelessH264:
             wireless.startCamera(torch: keepLight)
         case .usbScrcpy, .bridgeScrcpy:

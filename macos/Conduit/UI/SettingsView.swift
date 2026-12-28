@@ -487,7 +487,7 @@ struct SettingsView: View {
                             w.arm()
                         }
                         .disabled(!status.canArm)
-                        .help("Turns on adb on port 5555 (shared with Shizuku) and tells the phone to forward only to it. Over USB when plugged in, otherwise through the phone's Wireless debugging on this network.")
+                        .help("Turns on adb on port 5555 (shared with Shizuku) and tells the phone to forward only to it. Over USB when plugged in, otherwise through the phone's Wireless debugging on this network (Android 11 or later).")
                         PixelPillButton("Disarm", icon: "link_off", role: .tonal, height: 38) {
                             w.disarm()
                         }

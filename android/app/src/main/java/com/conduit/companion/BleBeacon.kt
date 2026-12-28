@@ -350,7 +350,7 @@ object ReversePairing {
         val bluetoothOn = ctx.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
         if (!BleBeacon.nearbyGranted(ctx) || !bluetoothOn) {
             throw ProtocolException(
-                "your Mac is on another network. Turn on Bluetooth and allow Nearby devices for Conduit, then scan again",
+                "your computer is on another network. Turn on Bluetooth and allow Nearby devices for Conduit, then scan again",
             )
         }
         val token = PairingUri.parse(rawUri).let { p -> p.token.copyOf().also { p.wipe() } }

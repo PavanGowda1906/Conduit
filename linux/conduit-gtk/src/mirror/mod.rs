@@ -26,7 +26,8 @@
 //! shaped_camera.rs  the camera in a chosen shape, over adb
 //! physical.rs    how the phone is held while the camera runs
 //! panel.rs       the phone's own panel: off, confirmed, lit again
-//! double_tap.rs  a double-tap on the phone's home switches only that (vivo)
+//! double_tap.rs  a double-tap on the phone's home switches only that
+//! front.rs       whether the phone shows its home screen, something else, or sleeps
 //! controller.rs  what runs: picks the source, follows every change, builds the model
 //! env.rs         the app behind it: routes, settings, files; the basic view
 //! ```
@@ -49,6 +50,7 @@ mod double_tap;
 pub mod demo;
 pub mod dock;
 mod env;
+mod front;
 mod game_row;
 mod hub;
 mod info;
@@ -161,6 +163,8 @@ fn get(ctx: &Ctx) -> Mirror {
     });
     let double_tap =
         DoubleTap::new(Rc::clone(controller.panel()), Rc::clone(controller.session()), AdbPhone::new(ctx, &scrcpy));
+    let say = ctx.clone();
+    double_tap.set_say(move |text| say.toast(text));
     let m = Mirror { env, scrcpy, controller, double_tap, tunnel };
     MIRROR.with(|slot| *slot.borrow_mut() = Some(m.clone()));
     page::install(ctx, &m);

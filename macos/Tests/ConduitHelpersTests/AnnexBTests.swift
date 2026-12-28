@@ -62,6 +62,14 @@ struct AnnexBTests {
         #expect(VideoGeometry(videoWidth: 10, videoHeight: 10, rotation: 45).rotation == 0)
     }
 
+    @Test func theAppShowsTheCameraWhereScrcpyHasNone() {
+        #expect(PhoneStreamRoute.usbScrcpy.forCamera(sdk: 30) == .wirelessH264)
+        #expect(PhoneStreamRoute.bridgeScrcpy.forCamera(sdk: 28) == .wirelessH264)
+        #expect(PhoneStreamRoute.usbScrcpy.forCamera(sdk: 31) == .usbScrcpy)
+        #expect(PhoneStreamRoute.usbScrcpy.forCamera(sdk: nil) == .usbScrcpy)
+        #expect(PhoneStreamRoute.unavailable("x").forCamera(sdk: 28) == .unavailable("x"))
+    }
+
     @Test func routesUsbToScrcpyAndWifiToEncryptedH264() {
         #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: false, usbAdbAttached: true, scrcpyAvailable: true) == .usbScrcpy)
         #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: true, usbAdbAttached: true, scrcpyAvailable: true) == .usbScrcpy)

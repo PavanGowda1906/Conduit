@@ -2,7 +2,7 @@
 //! computer has set up, what needs a yes here, and what only its owner can do, with the place to tap.
 
 use super::phone_setup::{Grant, Granted};
-use crate::first_steps::usb_debugging;
+use crate::phone_maker::{usb_debugging, Kind};
 
 /// In the order the card lists them: what is left to do comes first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,8 +29,8 @@ pub struct Facts<'a> {
     pub granted: Option<&'a Granted>,
     /// adb cannot reach it now.
     pub away: bool,
-    /// A Xiaomi phone whose "USB debugging (Security settings)" is off ([`is_locked`](super::phone_setup::is_locked)).
-    pub locked: bool,
+    /// What it says about itself; `None` until it was asked.
+    pub kind: Option<Kind>,
     /// It is being asked or set up right now.
     pub busy: bool,
     /// The user has said yes to the grants that need one.
@@ -71,7 +71,7 @@ const FEATURES: [Feature; 7] = [
     Feature {
         title: "Files and photos",
         gives: "Browse the phone's storage and send files both ways.",
-        needs: &[Grant::AllFilesAccess],
+        needs: &[Grant::AllFilesAccess, Grant::Storage],
         asks: "",
     },
     Feature {
@@ -114,11 +114,11 @@ impl Grant {
         FEATURES.iter().find(|f| f.needs.contains(&self)).map_or("", |f| f.title)
     }
 
-    /// What the phone app calls it on its Access page. `None`: it is not there.
+    /// What the phone app calls it on its Setup page. `None`: it is not there.
     fn on_access_page(self) -> Option<&'static str> {
         match self {
             Grant::NotificationAccess => Some("Notification access"),
-            Grant::AllFilesAccess => Some("All files access"),
+            Grant::AllFilesAccess | Grant::Storage => Some("All files access"),
             Grant::PostNotifications => Some("Show notifications"),
             Grant::BatteryUnrestricted => Some("Unrestricted battery"),
             Grant::NearbyDevices => Some("Nearby devices"),
@@ -145,7 +145,7 @@ fn by_hand(missing: &[Grant]) -> String {
     let there: Vec<&str> = missing.iter().filter_map(|g| g.on_access_page()).collect();
     let mut say = Vec::new();
     if !there.is_empty() {
-        say.push(format!("On the phone, open Conduit › Access and allow {}.", there.join(" and ")));
+        say.push(format!("On the phone, open Conduit › Setup and allow {}.", there.join(" and ")));
     }
     say.extend(missing.iter().filter_map(|g| g.elsewhere()).map(str::to_owned));
     say.join(" ")
@@ -191,7 +191,7 @@ pub fn card(phone: &str, facts: Facts) -> Card {
         };
         let without = Line {
             title: "No cable?",
-            detail: "On the phone, open Conduit › Access and allow what is listed there.".to_owned(),
+            detail: "On the phone, open Conduit › Setup and allow what is listed there.".to_owned(),
             mark: Mark::Optional,
         };
         let lines = if facts.busy { Vec::new() } else { vec![without] };
@@ -199,6 +199,13 @@ pub fn card(phone: &str, facts: Facts) -> Card {
     };
     let mut lines: Vec<Line> = FEATURES.iter().filter_map(|f| line(f, granted, facts.asked)).collect();
     lines.extend(facts.calls.map(calls));
+    if let Some((maker, path)) = facts.kind.and_then(|k| k.maker).and_then(|m| Some((m, m.keeps_open()?))) {
+        lines.push(Line {
+            title: "If the phone closes Conduit",
+            detail: format!("Phones by {} may do that to save power. There: {path}", maker.name()),
+            mark: Mark::Optional,
+        });
+    }
     lines.sort_by_key(|l| l.mark);
     let count = |m| lines.iter().filter(|l| l.mark == m).count();
     let (refused, yes) = (count(Mark::OnPhone), count(Mark::YourYes));
@@ -210,12 +217,8 @@ pub fn card(phone: &str, facts: Facts) -> Card {
     let detail = if facts.away && yes + refused > 0 {
         format!("Plug the phone in again to go on. {LATER}")
     } else if refused > 0 {
-        let hint = if facts.locked {
-            " A switch on the phone may be in the way: USB debugging (Security settings) is off in its Developer options. \
-             Switch it on, then try again here."
-        } else {
-            ""
-        };
+        let switch = facts.kind.and_then(Kind::switch_in_the_way);
+        let hint = switch.map(|s| format!(" A switch on the phone may be in the way: {s}")).unwrap_or_default();
         format!("The phone did not let this computer do everything: see below. {LATER}{hint}")
     } else if yes == 1 {
         format!("One more yes from you, then everything here works. {LATER}")
@@ -287,7 +290,7 @@ mod tests {
         let c = card("", Facts { granted: Some(&g), asked: true, ..Facts::default() });
         assert_eq!((mark(&c, "Screen and control"), c.button), (Some(Mark::OnPhone), Some("Try again")));
         let l = c.lines.iter().find(|l| l.mark == Mark::OnPhone).unwrap();
-        assert!(l.detail.contains("Conduit › Access and allow Conduit Input."), "{}", l.detail);
+        assert!(l.detail.contains("Conduit › Setup and allow Conduit Input."), "{}", l.detail);
     }
 
     #[test]
@@ -296,7 +299,7 @@ mod tests {
         g.insert(Grant::NotificationAccess, false);
         let c = card("X", Facts { granted: Some(&g), ..Facts::default() });
         assert_eq!((c.title.as_str(), c.button), ("X is paired. One thing is left", Some("Try again")));
-        assert_eq!(c.lines[0].detail, "On the phone, open Conduit › Access and allow Notification access.");
+        assert_eq!(c.lines[0].detail, "On the phone, open Conduit › Setup and allow Notification access.");
         assert!(!c.detail.contains("Security settings") && !c.detail.contains("unplug"));
         let mut g = all(31, true, true);
         g.insert(Grant::Autostart, false);
@@ -305,7 +308,16 @@ mod tests {
         let c = card("X", Facts { granted: Some(&g), ..Facts::default() });
         assert_eq!(c.title, "X is paired. 2 things are left");
         assert!(!c.detail.contains("Security settings"));
-        assert!(card("X", Facts { granted: Some(&g), locked: true, ..Facts::default() }).detail.contains("Security settings"));
+        let with = |said| card("X", Facts { granted: Some(&g), kind: Kind::parse(said), ..Facts::default() });
+        assert!(with("Xiaomi\nV140\n\n1\n0\n").detail.contains("Security settings"));
+        assert!(!with("Xiaomi\nV140\n\n1\n1\n").detail.contains("A switch"), "it is on: something else is in the way");
+        assert!(with("OPPO\n\n\n\n\n").detail.contains("Disable permission monitoring"));
+        // Told once, with nothing refused too, and it is no homework.
+        let vivo = Facts { granted: Some(&all(36, false, true)), kind: Kind::parse("vivo\n\n\n\n\n"), ..Facts::default() };
+        let c2 = card("X", vivo);
+        assert_eq!((c2.title.as_str(), c2.close), ("X is ready", "Done"));
+        assert!(c2.lines.last().unwrap().detail.contains("Background power consumption management"));
+        assert_eq!(c2.lines.last().unwrap().mark, Mark::Optional);
         let l = &c.lines[1];
         assert!(l.detail.contains("allow Unrestricted battery.") && l.detail.contains("switch on Autostart"), "{}", l.detail);
     }
@@ -314,7 +326,8 @@ mod tests {
     fn what_this_android_does_not_have_is_not_mentioned() {
         let g = all(29, false, true);
         let c = card("Old", Facts { granted: Some(&g), ..Facts::default() });
-        assert_eq!((mark(&c, "Files and photos"), mark(&c, "Phone nearby")), (None, None));
+        assert_eq!((mark(&c, "Without the cable"), mark(&c, "Phone nearby")), (None, None));
+        assert_eq!(mark(&c, "Files and photos"), Some(Mark::Ready));
         assert_eq!(c.title, "Old is ready");
     }
 
@@ -336,7 +349,7 @@ mod tests {
         for granted in [None, Some(&none)] {
             let c = card("X", Facts { granted, ..Facts::default() });
             assert_eq!((c.title.as_str(), c.button, c.close), ("X is paired", None, "Not now"));
-            assert!(c.lines.len() == 1 && c.lines[0].detail.contains("Conduit › Access"));
+            assert!(c.lines.len() == 1 && c.lines[0].detail.contains("Conduit › Setup"));
             assert!(c.detail.contains("USB cable") && c.to_do.len() == 3 && !c.busy);
         }
         let mut g = all(36, false, true);

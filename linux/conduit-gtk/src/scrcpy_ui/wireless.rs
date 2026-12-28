@@ -85,6 +85,8 @@ pub struct StatusInputs {
     pub switched_off: bool,
     /// The user pressed Disarm: nothing arms by itself until they arm again.
     pub user_disarmed: bool,
+    /// Android 9 and 10 have no Wireless debugging: after a restart only the cable arms them.
+    pub cable_only: bool,
 }
 
 impl StatusInputs {
@@ -113,7 +115,8 @@ impl StatusInputs {
 
     /// Arming would run through Wireless debugging (no cable).
     pub fn arms_over_wifi(&self) -> bool {
-        !self.usb_attached && (self.wifi_adb || (self.on_wifi && self.known_phone))
+        let found = self.on_wifi && self.known_phone && (!self.cable_only || (self.user_disarmed && !self.needs_rearm()));
+        !self.usb_attached && (self.wifi_adb || found)
     }
 
     pub fn can_arm(&self) -> bool {
@@ -193,7 +196,7 @@ impl StatusInputs {
                     "Turned off on the phone. Its adb port stays open until you plug in and disarm, or the phone restarts."
                 };
             }
-            return if self.known_phone {
+            return if self.known_phone && !self.cable_only {
                 "Stock scrcpy over Wi-Fi, end-to-end encrypted. Turn it on and it arms over Wireless debugging, or with the cable."
             } else {
                 "Stock scrcpy over Wi-Fi, end-to-end encrypted. Plug the phone in once and it arms by itself."
@@ -202,6 +205,8 @@ impl StatusInputs {
         if self.needs_rearm() {
             return if self.usb_attached {
                 "The phone restarted, so its adb port closed. Re-arming over USB…"
+            } else if self.cable_only {
+                "The phone restarted, so its adb port closed. Plug it in for a few seconds to arm it again."
             } else {
                 "The phone restarted, so its adb port closed. Conduit re-arms it over Wireless debugging once the phone is on Wi-Fi, or plug it in for a few seconds."
             };
@@ -216,6 +221,8 @@ impl StatusInputs {
         if self.user_disarmed {
             return if self.usb_attached {
                 "Disarmed. Press Arm to turn it on again."
+            } else if self.arms_over_wifi() && self.cable_only {
+                "Disarmed. Press Arm to turn it on again, no cable needed."
             } else if self.arms_over_wifi() {
                 "Disarmed. Press Arm to turn it on again over Wireless debugging, no cable needed."
             } else {
@@ -399,6 +406,8 @@ pub struct Wireless {
     leaving: Cell<bool>,
     /// The cable was already used for arming, this plug-in.
     plug_tried: RefCell<Option<Serial>>,
+    /// Arming by itself found a window of the phone open and goes on once none is.
+    arms_once_closed: Cell<bool>,
     /// The kept port was already tried on this connection.
     kept_port_tried: Cell<bool>,
     search: Cell<Search>,
@@ -447,6 +456,7 @@ impl Wireless {
             prefs: RefCell::new(saved),
             leaving: Cell::new(false),
             plug_tried: RefCell::new(None),
+            arms_once_closed: Cell::new(false),
             kept_port_tried: Cell::new(false),
             search: Cell::default(),
             bridge_failures: Cell::new(0),
@@ -488,6 +498,7 @@ impl Wireless {
             known_phone: self.prefs.borrow().armed_serial_no.is_some(),
             switched_off: self.prefs.borrow().switched_off,
             user_disarmed: self.prefs.borrow().user_disarmed,
+            cable_only: self.ctx.state.with(|d| d.session.peer.as_ref().is_some_and(|p| p.sdk_int < 30)),
         }
     }
 
@@ -678,7 +689,7 @@ impl Wireless {
             me.clone()
                 .perform(Op::Arming, false, |w, c| async move {
                     match usb {
-                        Some(usb) => w.arm_through(c, usb, false).await,
+                        Some(usb) => w.arm_through(c, usb, false, false).await,
                         None => w.arm_over_wifi(c).await,
                     }
                 })
@@ -689,6 +700,10 @@ impl Wireless {
     /// Arms by itself when the situation asks for it. True when it started something.
     fn arm_by_itself(&self) -> bool {
         let (Some(me), None, false) = (self.rc(), self.busy.get(), self.leaving.get()) else { return false };
+        if self.arms_once_closed.get() && !self.window_open() {
+            self.arms_once_closed.set(false);
+            self.plug_tried.replace(None);
+        }
         let (info, p) = (self.info.get(), self.prefs.borrow().clone());
         let usb = self.usb.borrow().clone();
         let now = Situation {
@@ -705,7 +720,7 @@ impl Wireless {
             log::info!("wireless scrcpy: plugged in, arming");
             self.plug_tried.replace(Some(usb.clone()));
             glib::spawn_future_local(async move {
-                me.perform(Op::Arming, true, |w, c| async move { w.arm_through(c, usb, false).await }).await;
+                me.perform(Op::Arming, true, |w, c| async move { w.arm_through(c, usb, false, true).await }).await;
             });
             return true;
         }
@@ -799,13 +814,13 @@ impl Wireless {
 
     async fn arm_found(self: Rc<Self>, c: Arc<ConduitClient>, target: Serial, connect: bool) -> Result<(), String> {
         if !connect {
-            return self.arm_through(c, target, true).await;
+            return self.arm_through(c, target, true, false).await;
         }
         let adb = self.ctx.adb().ok_or("adb was not found")?;
         let (a, t) = (adb.clone(), target.clone());
         let connected = self.ctx.hub.run(async move { wl::connect_wireless_debugging(&a, &t).await }).await;
         let r = match connected {
-            Some(Ok(())) => Rc::clone(&self).arm_through(c, target.clone(), true).await,
+            Some(Ok(())) => Rc::clone(&self).arm_through(c, target.clone(), true, false).await,
             Some(Err(e)) => Err(e.to_string()),
             None => Err("Arming was interrupted.".into()),
         };
@@ -840,7 +855,15 @@ impl Wireless {
     }
 
     /// Arms through `target`, the cable or (`over_wifi`) the phone's Wireless debugging.
-    async fn arm_through(self: Rc<Self>, c: Arc<ConduitClient>, target: Serial, over_wifi: bool) -> Result<(), String> {
+    /// `by_itself`: nobody asked for it, so no window may close because of it.
+    async fn arm_through(
+        self: Rc<Self>,
+        c: Arc<ConduitClient>,
+        target: Serial,
+        over_wifi: bool,
+        by_itself: bool,
+    ) -> Result<(), String> {
+        self.arms_once_closed.set(false);
         let adb = self.ctx.adb().ok_or("adb was not found")?;
         let c1 = Arc::clone(&c);
         let info = self.call(async move { c1.adb_bridge_set_enabled(true).await }).await.map_err(|e| message(&e))?;
@@ -862,6 +885,11 @@ impl Wireless {
                 *self.wifi_adb.borrow_mut() = None;
                 return Err("The Wireless debugging device isn't this phone, so Conduit left it alone.".into());
             }
+        }
+        if prep.plan.waits(by_itself, self.window_open()) {
+            log::info!("wireless scrcpy: a window of the phone is open, arming waits");
+            self.arms_once_closed.set(true);
+            return Ok(());
         }
         let port = prep.plan.port();
         // Tell the phone first: restarting adbd below can drop a USB control tunnel.
@@ -952,6 +980,7 @@ impl Wireless {
         self.remember(|p| p.user_disarmed = !turn_off);
         // Still on the cable: that is no new plug-in either.
         self.plug_tried.replace(self.usb.borrow().clone());
+        self.arms_once_closed.set(false);
         glib::spawn_future_local(async move {
             me.clone()
                 .perform(Op::Disarming, false, move |w, c| async move { w.disarm_body(c, turn_off).await })
@@ -1307,12 +1336,16 @@ impl Wireless {
         );
     }
 
+    fn window_open(&self) -> bool {
+        self.owner.upgrade().is_some_and(|o| o.anything_streams())
+    }
+
     fn check_idle(&self) {
         let idle = self.prefs.borrow().idle;
         if idle == IdleAutoDisarm::Off || self.info.get().armed_port.is_none() || self.busy.get().is_some() {
             return;
         }
-        if self.owner.upgrade().is_some_and(|o| o.anything_streams()) {
+        if self.window_open() {
             self.last_activity.set(Instant::now());
             return;
         }
@@ -1660,6 +1693,20 @@ mod tests {
         s.port_is_ours = true;
         s.wifi_adb = true;
         assert!(s.can_disarm());
+    }
+
+    /// Android 9 and 10 have no Wireless debugging: nobody is sent to look for it.
+    #[test]
+    fn an_old_android_is_armed_with_the_cable() {
+        for known_phone in [true, false] {
+            for (enabled, remembered_port, user_disarmed) in [(false, false, false), (true, false, false), (true, true, false), (true, false, true)] {
+                let s = StatusInputs { cable_only: true, on_wifi: true, known_phone, enabled, remembered_port, user_disarmed, ..base() };
+                assert!(!s.detail().contains("Wireless debugging"), "{}", s.detail());
+                assert_eq!(s.can_arm(), user_disarmed && known_phone, "{}", s.detail());
+                assert!(!s.route_hint().contains("Wireless debugging"), "{}", s.route_hint());
+            }
+        }
+        assert_eq!(StatusInputs { cable_only: true, on_wifi: true, known_phone: true, enabled: true, ..base() }.label(), "Needs cable once");
     }
 
     #[test]

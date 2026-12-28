@@ -71,20 +71,30 @@ final class PhoneSetupController: ObservableObject {
     /// Grants what is missing of `wanted`, then reads everything. Empty when the phone is gone.
     nonisolated static func grant(_ wanted: [PhoneSetup.Grant], adb: String, serial: String,
                                   allowBridge: Bool) async -> [PhoneSetup.Grant: Bool] {
+        var mayWait = true
         for grant in needed(wanted, adb: adb, serial: serial, allowBridge: allowBridge) {
-            guard let current = check(grant, adb: adb, serial: serial, allowBridge: allowBridge), !current.granted,
-                  let args = PhoneSetup.grantArguments(grant, serial: serial, allowBridge: allowBridge, current: current.output)
-            else { continue }
-            _ = await ProcessRunner.run(adb, args, options: .init(timeout: 10))
+            // A second time when adb broke off, but only once in a run: a phone that is gone is gone.
+            for _ in 0..<2 {
+                let current = check(grant, adb: adb, serial: serial, allowBridge: allowBridge)
+                if let current {
+                    guard !current.granted, let args = PhoneSetup.grantArguments(grant, serial: serial, allowBridge: allowBridge,
+                                                                                 current: current.output) else { break }
+                    let r = await ProcessRunner.run(adb, args, options: .init(timeout: 10, errorLimit: 4096))
+                    guard let r, PhoneSetup.brokeOff(succeeded: r.succeeded, error: r.errorString) else { break }
+                }
+                guard mayWait else { break }
+                mayWait = false
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
         }
         return checkAll(PhoneSetup.Grant.allCases, adb: adb, serial: serial, allowBridge: allowBridge)
     }
 
-    /// `PhoneSetup.lockArguments`, asked. No answer says nothing.
-    nonisolated static func isLocked(_ after: [PhoneSetup.Grant: Bool], adb: String, serial: String, allowBridge: Bool) async -> Bool {
-        guard let args = PhoneSetup.lockArguments(serial: serial, allowBridge: allowBridge, after: after) else { return false }
-        let r = await ProcessRunner.run(adb, args, options: .init(timeout: 10, outputLimit: 256))
-        return r.map { $0.succeeded && PhoneSetup.isLocked($0.outputString) } ?? false
+    /// Who made the phone and which of its switches are off. nil: it did not say.
+    nonisolated static func kind(adb: String, serial: String, allowBridge: Bool) async -> PhoneKind? {
+        guard let args = PhoneKind.arguments(serial: serial, allowBridge: allowBridge),
+              let r = await ProcessRunner.run(adb, args, options: .init(timeout: 10, outputLimit: 1024)), r.succeeded else { return nil }
+        return PhoneKind(r.outputString)
     }
 
     nonisolated private static func checkAll(_ wanted: [PhoneSetup.Grant], adb: String, serial: String,

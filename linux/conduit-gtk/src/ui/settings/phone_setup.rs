@@ -4,6 +4,7 @@
 
 use super::*;
 use conduit_adb::{Adb, Serial};
+use conduit_scrcpy::phone_maker::Kind;
 use conduit_scrcpy::shell::phone_setup::{self as rules, Answer, Grant, Granted, Wanted};
 use conduit_scrcpy::shell::ShellCommand;
 
@@ -28,14 +29,20 @@ impl rules::Phone for OverAdb {
 /// After a pairing over the cable: allows what the phone would otherwise send the user into its settings
 /// for, except silent capture, remote input and the camera. Runs once per pairing, so what the user takes away later
 /// stays away.
-pub fn after_pairing(ctx: &Ctx, serial: &str, done: impl FnOnce(Granted, bool) + 'static) {
+pub fn after_pairing(ctx: &Ctx, serial: &str, done: impl FnOnce(Granted, Option<Kind>) + 'static) {
     let Some((adb, serial)) = ctx.adb().zip(Serial::parse(serial).ok()) else { return };
     run_on(ctx, adb, serial, Some(Wanted::Automatic), done);
 }
 
-/// Allows what is `wanted`, or only looks, and says what is in place then; nothing when the phone is gone. The flag:
-/// [`rules::is_locked`].
-pub(crate) fn run_on(ctx: &Ctx, adb: Adb, serial: Serial, wanted: Option<Wanted>, done: impl FnOnce(Granted, bool) + 'static) {
+/// Allows what is `wanted`, or only looks, and says what is in place then; nothing when the phone is gone. And what kind
+/// of phone it is.
+pub(crate) fn run_on(
+    ctx: &Ctx,
+    adb: Adb,
+    serial: Serial,
+    wanted: Option<Wanted>,
+    done: impl FnOnce(Granted, Option<Kind>) + 'static,
+) {
     let phone = OverAdb { adb, serial };
     ctx.hub.spawn(
         async move {
@@ -43,14 +50,14 @@ pub(crate) fn run_on(ctx: &Ctx, adb: Adb, serial: Serial, wanted: Option<Wanted>
                 Some(wanted) => rules::grant_all(&phone, wanted).await,
                 None => rules::check_all(&phone).await,
             };
-            let locked = rules::is_locked(&phone, &after).await;
-            (after, locked)
+            let kind = rules::kind(&phone).await;
+            (after, kind)
         },
-        move |(after, locked)| {
+        move |(after, kind)| {
             if wanted.is_some() {
                 log::info!("phone setup: {} of {} in place", after.values().filter(|on| **on).count(), after.len());
             }
-            done(after, locked);
+            done(after, kind);
         },
     );
 }
@@ -183,7 +190,7 @@ impl Setup {
         self.facts.borrow_mut().busy = true;
         self.show();
         let (weak, serial) = (Rc::downgrade(self), phone.serial.clone());
-        run_on(&self.ctx, phone.adb, phone.serial, grant.then_some(Wanted::Everything), move |after, locked| {
+        run_on(&self.ctx, phone.adb, phone.serial, grant.then_some(Wanted::Everything), move |after, kind| {
             let Some(s) = weak.upgrade() else { return };
             s.facts.borrow_mut().busy = false;
             if s.target().as_ref() != Some(&serial) {
@@ -193,7 +200,7 @@ impl Setup {
                 s.facts.borrow_mut().message = Some(outcome(&after));
                 // The checklist further down shows what the phone app says.
                 session::refresh_phone_info(&s.ctx);
-                crate::ui::phone_ready::set_up_in_settings(&s.ctx, &after, locked);
+                crate::ui::phone_ready::set_up_in_settings(&s.ctx, &after, kind);
             }
             {
                 let mut f = s.facts.borrow_mut();
@@ -302,7 +309,8 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
     });
     if crate::design::demo::enabled() {
         let to_do = [Grant::BatteryUnrestricted, Grant::ScreenCaptureNoPrompt, Grant::ConduitInput];
-        let granted = Grant::ALL.into_iter().filter(|g| *g != Grant::Autostart).map(|g| (g, !to_do.contains(&g)));
+        let here = Grant::ALL.into_iter().filter(|g| !matches!(g, Grant::Autostart | Grant::Storage));
+        let granted = here.map(|g| (g, !to_do.contains(&g)));
         s.facts.replace(Facts { granted: granted.collect(), reachable: true, ..Facts::default() });
     }
     s.show();

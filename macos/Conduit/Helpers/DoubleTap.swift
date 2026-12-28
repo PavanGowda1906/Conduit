@@ -11,6 +11,8 @@ public enum GlassEvent: Equatable, Sendable {
     /// The dark glass was double-tapped: the touch screen itself reports that as a wake key.
     case wake
     case mirrorDoubleClick
+    /// The home screen locked the phone, and Conduit opened it again: its panel is lit now.
+    case homeLockUndone
 
     public enum Response: Equatable, Sendable {
         case darken
@@ -35,6 +37,7 @@ public enum GlassEvent: Equatable, Sendable {
         case .doubleTap: return .darken
         case .wake: return panelOff ? .light : nil
         case .mirrorDoubleClick: return .ifHome(turnOff: !panelOff)
+        case .homeLockUndone: return panelOff ? .light : .darken
         }
     }
 
@@ -328,6 +331,15 @@ public enum ScrcpyNotice: Equatable, Sendable {
     case gameMode(on: Bool)
     /// The mouse helper on the phone takes no more events (`scripts/scrcpy-true-mouse.patch`).
     case trueMouseStuck
+    /// The phone lets adb show its screen but not click or type on it: a switch of its maker is off.
+    case inputRefused
+    /// A click on the picture woke the phone (`scripts/scrcpy-home-click.patch`).
+    case wokePhone
+
+    /// Said once for a window. The switches are Xiaomi's and ColorOS'; other makers have none. Xiaomi's counts after a restart.
+    public static let inputRefusedTitle = "The phone doesn't take clicks from here"
+    public static let inputRefusedDetail =
+        "Switch on USB debugging (Security settings) or Disable permission monitoring in its Developer options, then restart the phone."
 
     /// Also found in the client binary, to tell a client that reports double-clicks.
     public static let doubleClickMarker = "Conduit: double click"
@@ -338,6 +350,7 @@ public enum ScrcpyNotice: Equatable, Sendable {
 
     public static func parse(line: String) -> ScrcpyNotice? {
         if line == "INFO: " + doubleClickMarker { return .doubleClick }
+        if line == "INFO: Conduit: woke the phone" { return .wokePhone }
         if line.hasPrefix("[server] ERROR: Capture/encoding error") { return .encoderFailed }
         if ["encoder '", "encoder type for "].contains(where: { line.hasPrefix("[server] ERROR: Video " + $0) })
             || line.hasPrefix("[server] ERROR: Could not create video encoder") { return .encoderMissing }
@@ -347,6 +360,7 @@ public enum ScrcpyNotice: Equatable, Sendable {
         if line == "INFO: \(gameModeMarker)on" { return .gameMode(on: true) }
         if line == "INFO: \(gameModeMarker)off" { return .gameMode(on: false) }
         if line == "INFO: Conduit: true mouse stuck" { return .trueMouseStuck }
+        if line.hasPrefix("[server] ERROR: "), line.contains("INJECT_EVENTS permission") { return .inputRefused }
         if line.hasPrefix("INFO: Conduit: pictures "), line.hasSuffix(" ms late") {
             return Int(line.dropFirst(24).dropLast(8)).flatMap { $0 >= 0 ? .picturesLate($0) : nil }
         }

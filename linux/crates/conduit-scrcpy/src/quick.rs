@@ -382,7 +382,7 @@ impl PhoneQuickActions {
                     return Ok(now);
                 }
             }
-            Err(PhoneError::Refused(why)) if why.starts_with("Unknown command") => {}
+            Err(PhoneError::Refused(why)) if shell::is_unknown(&why) => {}
             Err(e) => return Err(e),
         }
         phone::exec(&self.adb, serial, &shell::set_media_volume_legacy(level)?).await?;

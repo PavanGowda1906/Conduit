@@ -223,8 +223,8 @@ fn connection(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
     shared::permission_rows(ctx, &list.root, &meta, &p.link);
     p.add(&list.root);
     p.add(&note(
-        "As the phone reports them. On Android 15 and 16 allow restricted settings first: Settings \u{203a} Apps \u{203a} Conduit \
-         \u{203a} \u{22ee} \u{203a} Allow restricted settings. Fix over USB runs one adb command on the paired phone only.",
+        "As the phone reports them. Android may call Notification access a restricted setting: Conduit \u{203a} Setup on \
+         the phone says how to allow it. Fix over USB runs one adb command on the paired phone only.",
     ));
 
     // ---- Control ----

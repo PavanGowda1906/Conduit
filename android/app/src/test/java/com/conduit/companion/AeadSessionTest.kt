@@ -341,4 +341,11 @@ class AeadSessionTest {
             }
         }
     }
+
+    @Test
+    fun theCipherIsAskedForByTheNameThisAndroidKnows() {
+        assertEquals("ChaCha20-Poly1305", ChaChaPoly.nameKnownBy {})
+        val android9 = ChaChaPoly.nameKnownBy { if ('/' !in it) throw java.security.NoSuchAlgorithmException(it) }
+        assertEquals("ChaCha20/Poly1305/NoPadding", android9)
+    }
 }
