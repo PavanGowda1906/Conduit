@@ -699,7 +699,7 @@ impl Scrcpy {
             let last = RefCell::new(None);
             v.connect_changed(move || {
                 let (Some(s), Some(v)) = (weak.upgrade(), wv.upgrade()) else { return };
-                let sig = Some((v.phase(), v.kind(), v.status_line()));
+                let sig = Some((v.phase(), v.kind(), v.status_line(), v.camera_state().0, v.is_recording()));
                 if *last.borrow() != sig {
                     *last.borrow_mut() = sig;
                     // Deferred: the controller may be mid-update.

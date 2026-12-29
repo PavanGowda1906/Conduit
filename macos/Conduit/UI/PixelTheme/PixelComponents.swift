@@ -252,6 +252,8 @@ public struct PixelQuickTile: View {
     public let isActive: Bool
     /// It waits for something: the icon steps back, the words stay readable and a click still works.
     public let isWaiting: Bool
+    /// Kept free at its end, for a button over it.
+    public let endRoom: CGFloat
     public let action: () -> Void
 
     public init(
@@ -260,6 +262,7 @@ public struct PixelQuickTile: View {
         icon: String,
         isActive: Bool,
         isWaiting: Bool = false,
+        endRoom: CGFloat = 0,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -267,6 +270,7 @@ public struct PixelQuickTile: View {
         self.icon = icon
         self.isActive = isActive
         self.isWaiting = isWaiting
+        self.endRoom = endRoom
         self.action = action
     }
 
@@ -299,6 +303,7 @@ public struct PixelQuickTile: View {
                 Spacer(minLength: 0)
             }
             .animation(PixelMotion.defaultEffects, value: isActive)
+            .padding(.trailing, endRoom)
             .padding(.horizontal, 14)
             .frame(height: 68)
             .frame(maxWidth: .infinity, alignment: .leading)

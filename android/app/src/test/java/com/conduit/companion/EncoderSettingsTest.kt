@@ -1,10 +1,27 @@
 package com.conduit.companion
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class EncoderSettingsTest {
     private fun s(w: Int, h: Int) = EncoderSettings.Size(w, h)
+
+    @Test
+    fun everyKeyPictureBringsTheHeader() {
+        val sps = byteArrayOf(0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2)
+        val idr = byteArrayOf(0, 0, 0, 1, 0x65, 3)
+        val next = byteArrayOf(0, 0, 0, 1, 0x41, 4)
+        val h = StreamHeader()
+        assertArrayEquals("nothing to add yet", idr, h.before(idr, isConfig = false, isKey = true))
+        assertArrayEquals(sps, h.before(sps, isConfig = true, isKey = false))
+        repeat(2) { assertArrayEquals(sps + idr, h.before(idr, isConfig = false, isKey = true)) }
+        assertArrayEquals(next, h.before(next, isConfig = false, isKey = false))
+        assertArrayEquals("the encoder did it", sps + idr, h.before(sps + idr, isConfig = false, isKey = true))
+        val huge = ByteArray(MediaWire.MAX_AU_BYTES).also { idr.copyInto(it) }
+        assertSame(huge, h.before(huge, isConfig = false, isKey = true))
+    }
 
     @Test
     fun fitScalesDownTo16AlignedSizesKeepingAspect() {

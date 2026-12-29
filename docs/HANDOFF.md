@@ -1855,12 +1855,23 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
   36 whole. A camera that needs longer than the copy still gives the quick picture.
 - **Turn on Mirror when app opens** (`conduit.mirror.whenAppOpens`, off by default): once per opening, if the phone's picture can come
   within 3 minutes and nothing of the phone is on screen. Mac `MirrorWhenAppOpens` in `Helpers/ScreenRecording.swift`, Linux `mirror/at_open.rs`.
+- **Switch camera** (user wish, 2026-12-29): one button on Home while the camera runs. On the phone it is beside Stop in the "Camera in use"
+  banner, which now also shows while scrcpy has the camera; on the computers it is on the Phone camera tile. The computer owns the lens: it
+  sends it as the last byte of `surfaces.state` (0: can't be switched now, as while recording), and the phone asks for a lens by name
+  (`surfaces.lens`). An older app on either side shows no button. Mac `AppEnvironment.switchCamera(to:)`, Linux `ui/home.rs::switch_camera`.
+  scrcpy can't change the lens while it runs: it starts again, on the Mac at the same place (`ScrcpyWindowLocator.place`).
+- **The encrypted camera and mirror on phones with Android's own encoder** (`c2.android.avc.encoder`): it refuses to start with
+  `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`, so neither ever began. An encoder that refuses is now tried without it, and `StreamHeader`
+  (`H264SurfaceEncoder.kt`) puts SPS/PPS before each key picture. Others are set up as before. Seen on simulated Android 11 and 15; both now stream and switch the lens.
+  On a simulated Android 10 the encoder starts and breaks at the first picture (`C2SoftAvcEnc: setEncodeArgs failed`); not seen on a real one.
 - **Open, not built: login codes.** From Android 15 the system hands apps like Conduit "Sensitive notification content hidden" in place of an
   alert with a login code (seen on a simulated Android 15). `appops set com.conduit.companion RECEIVE_SENSITIVE_NOTIFICATIONS allow` and then
   switching Notification access off and on lifts it. It lowers a protection of the phone: the user has to decide.
 
 ### 10.8 Considered and rejected (do not re-propose)
 
+- Both cameras at once (asked 2026-12-29, "only if easy"): a second scrcpy with its own window, encoder and recording, and only some phones
+  can open two cameras together.
 - Photos, voice messages and documents of a chat inside its alert (user decision, 2026-12-29): only WhatsApp keeps them where Conduit can read
   them, and only once it has downloaded them; the user has automatic download off.
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).
@@ -2063,7 +2074,7 @@ one row per feature and is the one to keep current. What matters most (2026-12-2
 - **Home redesign.** Hero card ("Connected to <name>", link ring), live banner (Find My Phone ringing, camera or
   mirror live, with Stop), quick-action grid (Send files, Send clipboard, Control PC, Screen mirror, PC Mode,
   Phone camera). Every tile does something; the last three start and stop on the computer (`surfaces.state` RPC and
-  `surfaces.request` push, `crates/conduit-protocol/src/surfaces.rs`, 2026-12-27). The computer tells what runs and
+  `surfaces.request` and `surfaces.lens` pushes, `crates/conduit-protocol/src/surfaces.rs`, 2026-12-27). The computer tells what runs and
   what could start; scrcpy's mirror and PC Mode are invisible to the phone app otherwise. "Control PC" opens the route `remote_pc`
   (`CompanionRoutes.REMOTE_PC`) as a full-screen sheet that calls `com.conduit.companion.remotepc.RemotePcScreen()`.
 - **Setup tab** (was "Access"): live permission checks with OriginOS 6 steps, Restricted settings walkthrough

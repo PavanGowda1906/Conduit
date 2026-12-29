@@ -15,6 +15,7 @@ internal val PixelIconCodepoints: Map<String, Char> = mapOf(
     "brightness_auto" to '\ue1ab',
     "call" to '\ue0b0',
     "camera" to '\ue3af',
+    "cameraswitch" to '\uefeb',
     "cast" to '\ue307',
     "check" to '\ue5ca',
     "check_circle" to '\ue86c',

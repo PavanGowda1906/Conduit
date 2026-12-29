@@ -228,6 +228,10 @@ struct ScrcpyInputTests {
         #expect(try Array(args(c).suffix(2)) == ["--window-x=5", "--window-y=6"])
         c.place = .at(x: 5, y: 6, width: 1)
         #expect(throws: ScrcpyConfigError.invalidValue("windowFrame")) { try args(c) }
+        // The camera's window comes back where it was when the lens is switched.
+        c = ScrcpyConfig(mode: .camera(ScrcpyCameraOptions()))
+        c.place = .at(x: 40, y: 50, width: 640)
+        #expect(try Array(args(c).suffix(3)) == ["--window-x=40", "--window-y=50", "--window-width=640"])
         // PC Mode has its own frame.
         var pc = ScrcpyConfig(mode: .desktop(ScrcpyDesktopOptions()))
         pc.place = .fullScreen

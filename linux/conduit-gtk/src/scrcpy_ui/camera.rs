@@ -363,11 +363,15 @@ impl Camera {
                 c.abandon_take();
                 return c.emit();
             }
-            let me2 = c.me.clone();
-            c.launch(record, move |_| {
+            let (me2, lens) = (c.me.clone(), c.facing());
+            c.launch(record, move |ok| {
                 if let Some(c) = me2.upgrade() {
                     c.switching.set(false);
                     c.emit();
+                    // Switched back while it was starting.
+                    if ok && c.facing() != lens && c.take.borrow().is_none() {
+                        c.relaunch(None);
+                    }
                 }
             });
         });

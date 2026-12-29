@@ -3,7 +3,9 @@
 //! private display (as `linux/scripts/design-shots.sh` makes one) with a throwaway HOME.
 
 use super::settings;
+use crate::design::icon::sym;
 use crate::design::snapshot;
+use crate::design::widgets::pixel::{Tile, TileGrid};
 use crate::state::{AppState, Changes, PairedSummary, PhoneInfo, StateData};
 use crate::toasts::{CallCard, CallKind, Toasts};
 use crate::ui::{Ctx, Section};
@@ -160,6 +162,14 @@ fn mac_parts() {
                 }
                 let _ = WidgetExt::activate_action(&win, "win.close-commands", None);
                 pump(200);
+            }
+            if want("camera") {
+                let (on, off) = (Tile::with_end(sym::CAMERA, "Phone camera", "cameraswitch"), Tile::with_end(sym::CAMERA, "Phone camera", "cameraswitch"));
+                on.set(true, true, "On, click to close", None);
+                on.set_end(Some("Switch to front camera"));
+                off.set(false, true, "As a picture or webcam", None);
+                let grid = TileGrid::new(&[&on, &off], 2);
+                alone(grid.root.upcast_ref(), &[], 560, &dir, &format!("camera-{tag}"));
             }
             if want("messages") {
                 for (name, otp) in [("alert", None), ("alert-code", Some("482913".to_owned())), ("alert-plain", None)] {

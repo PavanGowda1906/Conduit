@@ -276,7 +276,7 @@ final class AppEnvironment: ObservableObject {
     /// For the phone app's tiles: what runs here, what could start, and why something cannot.
     var phoneSurfaces: PhoneSurfacesState {
         let route = streamRoute
-        var s = PhoneSurfacesState(can: [], running: [], why: "")
+        var s = PhoneSurfacesState(can: [], running: [], why: "", lens: switchableLens)
         if case .unavailable(let why) = route { s.why = why + "." } else { s.can = [.mirror, .camera] }
         if route.isScrcpy { s.can.append(.pcMode) }
         if isMirroring { s.running.append(.mirror) }
@@ -382,6 +382,21 @@ final class AppEnvironment: ObservableObject {
             camera.toggle()
         case .unavailable: break
         }
+    }
+
+    // MARK: Lens
+
+    /// The running camera's lens, while the other one can be had.
+    var switchableLens: WirelessLens? {
+        if wireless.isActive(.camera) { return wireless.lens }
+        guard camera.isRunning, camera.canSwitchLens, !cameraRecording.isActive else { return nil }
+        return camera.facing == .back ? .back : .front
+    }
+
+    /// Names the lens: asked twice, it switches once.
+    func switchCamera(to lens: WirelessLens) {
+        guard let now = switchableLens, now != lens else { return }
+        if wireless.isActive(.camera) { wireless.flipLens() } else { camera.setFacing(lens == .back ? .back : .front) }
     }
 
     // MARK: Torch (Mirror tab)

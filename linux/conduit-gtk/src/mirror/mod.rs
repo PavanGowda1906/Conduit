@@ -522,7 +522,6 @@ pub(crate) fn glyph(name: &str, px: i32, filled: bool) -> gtk::Widget {
         "fullscreen" => "view-fullscreen-symbolic",
         "fullscreen_exit" | "close_fullscreen" => "view-restore-symbolic",
         "more_horiz" => "view-more-horizontal-symbolic",
-        "cameraswitch" => "camera-switch-symbolic",
         "flashlight_off" | "light_mode" => "display-brightness-symbolic",
         "tune" => "preferences-system-symbolic",
         "refresh" => "view-refresh-symbolic",

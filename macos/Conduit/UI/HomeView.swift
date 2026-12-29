@@ -286,8 +286,15 @@ struct HomeView: View {
                 let isCameraOn = env.isCameraRunning
                 HomeTile(title: "Phone camera",
                          line: !isCameraOn ? "See it here, or record it" : running(isOpening: env.isCameraOpening, over: .camera),
-                         icon: "photo_camera", isActive: isCameraOn, need: isCameraOn ? nil : need) {
+                         icon: "photo_camera", isActive: isCameraOn, need: isCameraOn ? nil : need,
+                         endRoom: env.switchableLens == nil ? 0 : SwitchCameraButton.size + 4) {
                     env.toggleCamera()
+                }
+                .overlay(alignment: .trailing) {
+                    if let lens = env.switchableLens {
+                        SwitchCameraButton(isFront: lens == .front) { env.switchCamera(to: lens == .front ? .back : .front) }
+                            .padding(.trailing, 14)
+                    }
                 }
 
                 HomeTile(title: "Send to phone", line: env.handoff.statusLine ?? "A link or a file", icon: "upload_file",

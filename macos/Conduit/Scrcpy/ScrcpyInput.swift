@@ -147,6 +147,8 @@ extension ScrcpyCommandBuilder {
             let turns = ((config.quarterTurns % 4) + 4) % 4
             if turns != 0 { args.append("--display-orientation=\(turns * 90)") }
             if let place = config.place { try appendPlace(place, resizesDisplay: o.flexDisplay, to: &args) }
+        } else if case .camera = config.mode, let place = config.place {
+            try appendPlace(place, resizesDisplay: false, to: &args)
         }
         if config.reportsFrames, config.mode != .sound { args += ["--print-fps", "--no-terminal-title"] }
     }

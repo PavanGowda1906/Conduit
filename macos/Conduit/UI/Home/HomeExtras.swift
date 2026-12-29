@@ -9,14 +9,45 @@ struct HomeTile: View {
     let icon: String
     var isActive = false
     var need: ScreenNeed?
+    /// Room at its end for a button of its own.
+    var endRoom: CGFloat = 0
     let action: () -> Void
 
     var body: some View {
-        PixelQuickTile(title: title, subtitle: need?.step ?? line, icon: icon, isActive: isActive, isWaiting: need != nil) {
+        PixelQuickTile(title: title, subtitle: need?.step ?? line, icon: icon, isActive: isActive, isWaiting: need != nil, endRoom: endRoom) {
             guard let need else { return action() }
             if let part = need.explained { env.commands.showSettings(part) }
         }
         .disabled(need != nil && need?.explained == nil)
+    }
+}
+
+/// On the camera's tile while it runs: one click for the other camera.
+struct SwitchCameraButton: View {
+    static let size: CGFloat = 36
+
+    @Environment(\.pixelPalette) private var palette
+    @State private var isHovered = false
+    let isFront: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            PixelHaptics.tap()
+            action()
+        } label: {
+            PixelIcon("cameraswitch", size: 19, isFilled: false)
+                .foregroundStyle(palette.strong.text)
+                .rotationEffect(.degrees(isFront ? 180 : 0))
+                .animation(PixelMotion.defaultSpatial, value: isFront)
+                .frame(width: Self.size, height: Self.size)
+                .background(palette.strong.text.opacity(isHovered ? 0.24 : 0.14), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.92, focusShape: .rounded(Self.size / 2)))
+        .onHover { isHovered = $0 }
+        .help(isFront ? "Switch to back camera" : "Switch to front camera")
+        .accessibilityLabel(isFront ? "Switch to back camera" : "Switch to front camera")
     }
 }
 

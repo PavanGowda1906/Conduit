@@ -151,8 +151,8 @@ final class GameModeController: ObservableObject {
     /// Closes the Mirror and opens it again where it was. `change`: what is different then.
     func reopen(_ change: (inout ScrcpyConfig) -> Void = { _ in }) async -> Bool {
         var place: ScrcpyWindowPlace?
-        if let pid = scrcpy.pid(for: .screen), let window = await ScrcpyWindowLocator.locate(pid: pid) {
-            place = Self.place(of: window.bounds, borderless: Self.isBorderless(scrcpy.requested(for: .screen)))
+        if let pid = scrcpy.pid(for: .screen) {
+            place = await ScrcpyWindowLocator.place(pid: pid, borderless: Self.isBorderless(scrcpy.requested(for: .screen)))
         }
         let dark = isPanelDark()
         return await scrcpy.restart(.screen) { config in
@@ -177,17 +177,6 @@ final class GameModeController: ObservableObject {
     private static func isBorderless(_ config: ScrcpyConfig?) -> Bool {
         if case .screen(let o) = config?.mode { return o.borderless }
         return false
-    }
-
-    /// `bounds` from the window list, which counts from the top-left corner of the first screen like scrcpy.
-    private static func place(of bounds: CGRect, borderless: Bool) -> ScrcpyWindowPlace? {
-        guard let first = NSScreen.screens.first else { return nil }
-        let screens = NSScreen.screens.map {
-            CGRect(x: $0.frame.minX, y: first.frame.maxY - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height)
-        }
-        let titled: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
-        let titleBar = borderless ? 0 : NSWindow.frameRect(forContentRect: .zero, styleMask: titled).height
-        return ScrcpyWindowPlace(bounds: bounds, screens: screens, titleBar: titleBar)
     }
 
     private func refused(_ key: ScrcpySessionKey, _ input: ScrcpyInput) {

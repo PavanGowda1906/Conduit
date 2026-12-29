@@ -2,9 +2,10 @@
 //! runs (wire format in `conduit_protocol::surfaces`). The phone only ever asks to be shown here, so
 //! this needs no permission of its own, unlike Remote PC.
 
+use crate::media::WirelessLens;
 use crate::{ConduitClient, ConduitError, StateSubscription};
 use conduit_protocol::rpc::{STATUS_NOT_FOUND, STATUS_OK};
-use conduit_protocol::surfaces::{self as wire, SurfaceRequest, Surfaces, SurfacesState, METHOD_SURFACES_STATE};
+use conduit_protocol::surfaces::{self as wire, LensRequest, SurfaceRequest, Surfaces, SurfacesState, METHOD_SURFACES_STATE};
 use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -41,6 +42,25 @@ pub struct PhoneSurfacesState {
     pub can: Vec<PhoneSurface>,
     pub running: Vec<PhoneSurface>,
     pub why: String,
+    /// The running camera's lens; `None` when it cannot be switched now.
+    pub lens: Option<WirelessLens>,
+}
+
+/// What the user of the phone asks this computer for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneRequest {
+    /// `surface` open (`on`) or closed.
+    Show { surface: PhoneSurface, on: bool },
+    /// The running camera with this lens.
+    Lens(WirelessLens),
+}
+
+impl PhoneRequest {
+    fn from_push(push: &conduit_protocol::rpc::Push) -> Option<Self> {
+        SurfaceRequest::from_push(push)
+            .map(|r| Self::Show { surface: r.surface.into(), on: r.on })
+            .or_else(|| LensRequest::from_push(push).map(|r| Self::Lens(r.0.into())))
+    }
 }
 
 impl PhoneSurfacesState {
@@ -50,7 +70,7 @@ impl PhoneSurfacesState {
         while !self.why.is_char_boundary(end) {
             end -= 1;
         }
-        SurfacesState { can: set(&self.can), running: set(&self.running), why: self.why[..end].to_owned() }
+        SurfacesState { can: set(&self.can), running: set(&self.running), why: self.why[..end].to_owned(), lens: self.lens.map(Into::into) }
     }
 }
 
@@ -59,18 +79,20 @@ impl PhoneSurfacesState {
 pub trait PhoneSurfaceListener: Send + Sync {
     /// The user of the phone wants `surface` open (`on`) or closed.
     fn on_surface_request(&self, surface: PhoneSurface, on: bool);
+    /// They want the running camera to show `lens`.
+    fn on_lens_request(&self, lens: WirelessLens);
 }
 
 impl ConduitClient {
     /// Calls `on_request` for each request of the phone, across reconnects, until cancelled.
-    pub fn subscribe_surface_requests(&self, on_request: impl Fn(PhoneSurface, bool) + Send + Sync + 'static) -> Arc<StateSubscription> {
+    pub fn subscribe_surface_requests(&self, on_request: impl Fn(PhoneRequest) + Send + Sync + 'static) -> Arc<StateSubscription> {
         let mut rx = self.handle().subscribe_push();
         let task = self.spawn_feed(async move {
             loop {
                 match rx.recv().await {
                     Ok(push) => {
-                        if let Some(SurfaceRequest { surface, on }) = SurfaceRequest::from_push(&push) {
-                            on_request(surface.into(), on);
+                        if let Some(request) = PhoneRequest::from_push(&push) {
+                            on_request(request);
                         }
                     }
                     // A lost request is a tap without an effect: the user taps again.
@@ -86,7 +108,10 @@ impl ConduitClient {
 #[uniffi::export]
 impl ConduitClient {
     pub fn subscribe_phone_surfaces(&self, listener: Arc<dyn PhoneSurfaceListener>) -> Arc<StateSubscription> {
-        self.subscribe_surface_requests(move |surface, on| listener.on_surface_request(surface, on))
+        self.subscribe_surface_requests(move |request| match request {
+            PhoneRequest::Show { surface, on } => listener.on_surface_request(surface, on),
+            PhoneRequest::Lens(lens) => listener.on_lens_request(lens),
+        })
     }
 
     /// Tells the phone what could start and what runs here. False: its app is too old to be told.
@@ -114,6 +139,7 @@ mod tests {
             can: vec![PhoneSurface::Mirror, PhoneSurface::Camera],
             running: vec![PhoneSurface::PcMode],
             why: "é".repeat(200),
+            lens: Some(WirelessLens::Front),
         };
         let wire = state.to_wire();
         let (can, running): (Vec<bool>, Vec<bool>) =
@@ -122,6 +148,12 @@ mod tests {
         assert_eq!(running, [false, true, false]);
         assert_eq!(wire.why.len(), wire::MAX_WHY_LEN);
         assert!(wire.encode().is_ok());
+        assert_eq!(wire.lens, Some(conduit_protocol::media::CameraLens::Front));
+        let push = |topic: &str, body: Vec<u8>| conduit_protocol::rpc::Push { topic: topic.into(), body };
+        assert_eq!(PhoneRequest::from_push(&push(wire::TOPIC_SURFACES_LENS, vec![2])), Some(PhoneRequest::Lens(WirelessLens::Front)));
+        assert_eq!(PhoneRequest::from_push(&push(wire::TOPIC_SURFACES_REQUEST, vec![3, 0])),
+                   Some(PhoneRequest::Show { surface: PhoneSurface::Camera, on: false }));
+        assert_eq!(PhoneRequest::from_push(&push("clip.set", vec![1])), None);
         for s in wire::Surface::ALL {
             assert_eq!(wire::Surface::from(PhoneSurface::from(s)), s);
         }

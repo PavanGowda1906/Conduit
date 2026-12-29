@@ -263,7 +263,15 @@ private fun LiveBanner(status: CompanionStatus, actions: CompanionActions) {
             }
             when (last) {
                 LiveActivity.Ringing -> PixelPillButton("Stop", icon = "close", role = PillRole.Surface, onClick = actions::stopRinging)
-                LiveActivity.Camera -> PixelPillButton("Stop", icon = "close", role = PillRole.Surface, onClick = actions::stopCamera)
+                LiveActivity.Camera -> {
+                    otherLens(status)?.let {
+                        SwitchCameraButton(it, actions)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    PixelPillButton("Stop", icon = "close", role = PillRole.Surface) {
+                        if (status.media == MediaKind.Camera) actions.stopCamera() else actions.showOnComputer(PhoneSurface.Camera, false)
+                    }
+                }
                 LiveActivity.Mirror -> PixelIcon("screen_share", tint = p.onPrimaryContainer, size = 22.dp, filled = true)
             }
         }
@@ -272,13 +280,15 @@ private fun LiveBanner(status: CompanionStatus, actions: CompanionActions) {
 
 internal enum class LiveActivity(val title: String, val detail: String) {
     Ringing("Ringing this phone", "Your computer is ringing it"),
-    Camera("Camera in use", "Your computer shows its picture, encrypted"),
+    Camera("Camera in use", "Shown on your computer"),
     Mirror("Screen is being shared", "Your computer shows it, encrypted"),
 }
 
 internal fun liveActivity(status: CompanionStatus): LiveActivity? = when {
     status.ringing -> LiveActivity.Ringing
     status.media == MediaKind.Camera -> LiveActivity.Camera
+    // Shown by the computer's own way to the phone, which this app has no part in.
+    status.connected && status.surfaces?.running?.contains(PhoneSurface.Camera) == true -> LiveActivity.Camera
     status.media == MediaKind.Mirror -> LiveActivity.Mirror
     else -> null
 }

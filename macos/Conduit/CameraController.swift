@@ -73,6 +73,9 @@ final class CameraController {
     /// Lens and orientation changes are refused while a recording is asked for or running.
     var isRecordingLocked: Bool { recording != nil || activeRecording != nil }
 
+    /// The phone has both cameras, and none is being recorded.
+    var canSwitchLens: Bool { !isRecordingLocked && sensors.map { $0.hasFront && $0.hasBack } ?? true }
+
     private let manager: ScrcpySessionManager
     private var client: ConduitClient?
     private var subscription: FfiSubscription?
@@ -395,6 +398,7 @@ final class CameraController {
     }
 
     private func reconcileLoop() async {
+        var place: ScrcpyWindowPlace?
         while true {
             let running = manager.isRunning(.camera)
             var want = isRunning ? desiredOptions() : nil
@@ -410,7 +414,7 @@ final class CameraController {
                 if want != nil {
                     if manager.isRunning(.camera) {
                         applyDisplayRotationIfNeeded()
-                        if statusLine.hasPrefix("Starting") || statusLine.hasPrefix("Rotating") || statusLine.hasPrefix("Saving") {
+                        if ["Starting", "Rotating", "Saving", "Switching"].contains(where: statusLine.hasPrefix) {
                             statusLine = ""
                             onChange?()
                         }
@@ -423,10 +427,16 @@ final class CameraController {
 
             if launched != nil || manager.isRunning(.camera) {
                 if let want {
+                    // The new window takes the old one's place, if its picture has the same shape.
+                    if let launched, launched.aspectRatio == want.aspectRatio, let pid = manager.pid(for: .camera) {
+                        place = await ScrcpyWindowLocator.place(pid: pid)
+                    }
                     if launched?.isRecording == true && !want.isRecording {
                         statusLine = "Saving recording…"
                     } else if want.isRecording && launched?.isRecording != true {
                         statusLine = "Starting recording…"
+                    } else if let launched, launched.facing != want.facing {
+                        statusLine = "Switching camera…"
                     } else {
                         statusLine = "Rotating phone camera…"
                     }
@@ -450,7 +460,10 @@ final class CameraController {
             let target = want.isRecording ? recording : nil
             launchingRecording = target
             do {
-                try await manager.start(.camera, config: ScrcpyConfig(mode: .camera(want), windowTitle: "Conduit — Phone Camera"))
+                var config = ScrcpyConfig(mode: .camera(want), windowTitle: "Conduit — Phone Camera")
+                config.place = place
+                place = nil
+                try await manager.start(.camera, config: config)
                 launchingRecording = nil
                 launched = want
                 displaySteps = 0

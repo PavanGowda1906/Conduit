@@ -146,6 +146,7 @@ pub fn fallback_name(symbol: &str) -> &'static str {
         "search" => "system-search-symbolic",
         "desktop_windows" => "video-display-symbolic",
         "photo_camera" => "camera-photo-symbolic",
+        "cameraswitch" => "camera-switch-symbolic",
         "smartphone" => "phone-symbolic",
         "info" => "dialog-information-symbolic",
         "help" => "help-about-symbolic",

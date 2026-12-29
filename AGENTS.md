@@ -75,8 +75,8 @@ Run all four before reporting a code change as complete (counts verified 2026-12
 
 | Gate | Command | Expected |
 |---|---|---|
-| Rust | `cargo test --workspace` | 529 passed |
-| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 671 debug unit tests (`testDebugUnitTest`) |
+| Rust | `cargo test --workspace` | 530 passed |
+| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 673 debug unit tests (`testDebugUnitTest`) |
 | Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1094 passed (1001 Swift Testing + 93 XCTest) |
 | Xcode | `(cd macos && xcodegen generate) && xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO` | BUILD SUCCEEDED |
 

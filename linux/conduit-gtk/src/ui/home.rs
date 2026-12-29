@@ -29,6 +29,7 @@ use crate::ui::{pairing, phones, Ctx, Section};
 use adw::prelude::*;
 use conduit_adb::Serial;
 use conduit_ffi::{ConnState, NotificationItem, StorageInfo, WirelessStreamKind};
+use conduit_scrcpy::config::CameraFacing;
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::system::SystemToggle;
 use face::{Face, Step};
@@ -521,7 +522,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     // ---- Quick controls ----
     let t_mirror = Tile::new(sym::PHONE, "Phone screen");
     let t_pc = Tile::new(sym::DESKTOP, "PC Mode");
-    let t_camera = Tile::new(sym::CAMERA, "Phone camera");
+    let t_camera = Tile::with_end(sym::CAMERA, "Phone camera", "cameraswitch");
     let t_send = Tile::new("upload_file", "Send to phone");
     let t_mount = Tile::new("folder_shared", "Show in Files");
     let t_ring = Tile::new(sym::RING, "Ring phone");
@@ -778,6 +779,13 @@ impl Home {
             h.hook_scrcpy();
             h.settle();
         });
+        if let Some(b) = &self.t_camera.end {
+            go(b, |_| {
+                if let Some(front) = switchable_lens() {
+                    switch_camera(!front);
+                }
+            });
+        }
         go(&self.t_send.button, |h| crate::ui::send_sheet::present(&h.ctx));
         go(&self.t_mount.button, |h| {
             if h.f.mount.mountpoint().is_some() {
@@ -1303,6 +1311,9 @@ impl Home {
         let on = camera_on();
         let line = stream_line(wireless(WirelessStreamKind::Camera), on, false, "As a picture or webcam");
         self.t_camera.set(on, true, line, None);
+        // A tour's picture has no camera behind it.
+        let lens = switchable_lens().filter(|_| !self.demo);
+        self.t_camera.set_end(lens.map(|front| if front { "Switch to back camera" } else { "Switch to front camera" }));
 
         let send = self.f.handoff.status().unwrap_or_else(|| "A file or a link".to_owned());
         self.t_send.set(self.f.handoff.is_sending(), true, &send, None);
@@ -1621,6 +1632,19 @@ pub fn camera_on() -> bool {
     scrcpy_ui::existing().is_some_and(|s| s.camera.is_running())
         || crate::mirror::shaped_camera_on()
         || crate::wireless_video::existing().is_some_and(|v| v.is_active(WirelessStreamKind::Camera))
+}
+
+/// Whether the running camera shows the front lens; `None` when it can't be switched now.
+pub fn switchable_lens() -> Option<bool> {
+    let s = scrcpy_ui::existing().filter(|_| camera_on())?;
+    (!s.camera.is_recording()).then(|| s.camera.facing() == CameraFacing::Front)
+}
+
+/// Names the lens: asked twice, it switches once.
+pub fn switch_camera(front: bool) {
+    if let Some(s) = scrcpy_ui::existing().filter(|_| switchable_lens() == Some(!front)) {
+        s.camera.set_facing(if front { CameraFacing::Front } else { CameraFacing::Back });
+    }
 }
 
 fn clear(b: &gtk::Box) {

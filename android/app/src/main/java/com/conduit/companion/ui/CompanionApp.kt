@@ -66,6 +66,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.conduit.companion.CameraLens
 import com.conduit.companion.PhoneSurface
 import kotlinx.coroutines.delay
 
@@ -108,6 +109,8 @@ interface CompanionActions {
     fun stopCamera()
     /** Asks the connected computer to open or close [surface]. */
     fun showOnComputer(surface: PhoneSurface, on: Boolean)
+    /** Asks it to show the camera with this lens instead. */
+    fun switchCamera(to: CameraLens)
 }
 
 /** A destructive or disruptive action waiting for the user to confirm it. */

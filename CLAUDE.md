@@ -28,6 +28,13 @@ code pairing turn Wireless Mode on; zero-click USB pairing turns it on only if t
 
 ## Hard rules (non-negotiable)
 
+**Main rule: every feature works on every Android phone (user decision, 2026-12-29).** Android 9 and newer, every
+brand, stock or custom ROM. Nothing is hard-coded for one phone, brand, screen size, camera set or computer (ports are
+excused): ask the phone what it is and what it can do, and decide by the answer. A brand's name only chooses words and
+the settings page to open. Where Android or a phone can't do something, use the next best way, or hide the button and
+say why in plain words. A feature is done when it was tried on simulated phones from Android 9 to the newest and on one
+real phone; say which versions and brands were not tried.
+
 1. **Privacy.** Zero telemetry and zero runtime network calls beyond the paired phone. Never log, print or write
    to disk notification text, OTPs, clipboard contents, file contents, session keys or Keychain payloads. Zero /
    wipe secret buffers after use (`zeroize` in Rust, `Arrays.fill` in Kotlin, `resetBytes` in Swift). Test and
@@ -89,7 +96,7 @@ build. `bash scripts/test-all.sh` runs Rust + Android (`testDebugUnitTest assemb
 the Python script tests, but **not** `swift test`.
 
 ```sh
-# Rust (529 tests)
+# Rust (530 tests)
 cargo test --workspace
 cargo test -p conduit-ffi --example rtt_probe          # probe unit tests (6), not part of --workspace
 
@@ -105,7 +112,7 @@ bash scripts/run-macos.sh                               # Debug app + --dev FFI,
 bash scripts/run-macos.sh --release                     # Release app + universal release FFI (use for perf)
 
 # Android (JDK 17 + SDK via android-env.sh)
-. scripts/android-env.sh && (cd android && ./gradlew test)           # 671 debug unit tests (testDebugUnitTest)
+. scripts/android-env.sh && (cd android && ./gradlew test)           # 673 debug unit tests (testDebugUnitTest)
 . scripts/android-env.sh && (cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug)
 . scripts/android-env.sh && (cd android && ./gradlew :app:assembleOptimized)  # R8, debug-signed
 adb -s "$CONDUIT_PHONE_SERIAL" install -r android/app/build/outputs/apk/optimized/app-optimized.apk

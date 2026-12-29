@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Shared hardware H.264 encoder fed by a `Surface` (Camera2 or a MediaProjection
  * `VirtualDisplay`). Settings follow scrcpy's `SurfaceEncoder`: the encoder's own profile, VBR,
  * no B-frames, an IDR every [I_FRAME_INTERVAL_S] seconds (plus one on demand whenever a frame
- * was lost: [requestKeyframe]), SPS/PPS prepended to every IDR, a still screen repeated every
+ * was lost: [requestKeyframe]), SPS/PPS before every IDR ([StreamHeader]), a still screen repeated every
  * 100 ms, `KEY_LATENCY = 1` and realtime priority. A forced Baseline profile, CBR and an IDR
  * every second made the picture pulse once a second and spiked the bitrate on Wi-Fi. Output is
  * copied once out of the codec buffer and handed to [sink] on the encoder's own thread; the
@@ -92,7 +92,8 @@ class H264SurfaceEncoder private constructor(
         /**
          * Configures and starts an encoder for [requested] (16-aligned). If the codec refuses the
          * size it retries smaller, and if it refuses the low-latency keys it retries without them
-         * (and then with Baseline, the most widely accepted profile).
+         * (and then with Baseline, the most widely accepted profile). Both ways once more without
+         * asking it for the header ([StreamHeader]).
          */
         fun create(
             requested: EncoderSettings.Size,
@@ -104,7 +105,7 @@ class H264SurfaceEncoder private constructor(
             var size = requested
             var lastError: Exception? = null
             repeat(3) {
-                for (lowLatency in listOf(true, false)) {
+                for ((asksForHeader, lowLatency) in listOf(true to true, true to false, false to true, false to false)) {
                     val codec = try {
                         MediaCodec.createEncoderByType(MIME)
                     } catch (e: Exception) {
@@ -114,7 +115,7 @@ class H264SurfaceEncoder private constructor(
                     // F-55: a surface made before a failed start() must be released with the codec.
                     var surface: android.view.Surface? = null
                     try {
-                        val format = buildFormat(codec, size, EncoderSettings.clampFps(fps), EncoderSettings.clampBitrate(bitrateBps), lowLatency)
+                        val format = buildFormat(codec, size, EncoderSettings.clampFps(fps), EncoderSettings.clampBitrate(bitrateBps), lowLatency, asksForHeader)
                         val encoder = arrayOfNulls<H264SurfaceEncoder>(1)
                         codec.setCallback(callback(sink, onError) { encoder[0] }, Handler(thread.looper))
                         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -141,6 +142,7 @@ class H264SurfaceEncoder private constructor(
             fps: Int,
             bitrate: Int,
             lowLatency: Boolean,
+            asksForHeader: Boolean,
         ): MediaFormat {
             val format = MediaFormat.createVideoFormat(MIME, size.width, size.height)
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -149,7 +151,7 @@ class H264SurfaceEncoder private constructor(
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_S)
             // A still screen produces no new frames; repeating keeps the Mac decoder fed.
             format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_US)
-            format.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+            if (asksForHeader) format.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             val caps = runCatching { codec.codecInfo.getCapabilitiesForType(MIME) }.getOrNull()
             val encoderCaps = caps?.encoderCapabilities
@@ -182,6 +184,8 @@ class H264SurfaceEncoder private constructor(
             onError: ErrorListener,
             self: () -> H264SurfaceEncoder?,
         ) = object : MediaCodec.Callback() {
+            private val header = StreamHeader()
+
             override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
 
             override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
@@ -193,13 +197,12 @@ class H264SurfaceEncoder private constructor(
                         if (buf != null) {
                             buf.position(info.offset)
                             buf.limit(info.offset + info.size)
-                            val data = ByteArray(info.size)
-                            buf.get(data)
+                            val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                            val isKey = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                            val data = header.before(ByteArray(info.size).also { buf.get(it) }, isConfig, isKey)
                             var flags = 0
-                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0 || MediaWire.leadsWithSps(data)) {
-                                flags = flags or MediaWire.FLAG_CONFIG
-                            }
-                            if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) flags = flags or MediaWire.FLAG_KEY
+                            if (isConfig || MediaWire.leadsWithSps(data)) flags = flags or MediaWire.FLAG_CONFIG
+                            if (isKey) flags = flags or MediaWire.FLAG_KEY
                             sink.onEncoded(flags, info.presentationTimeUs, enc.size, data)
                         }
                     }
@@ -215,5 +218,22 @@ class H264SurfaceEncoder private constructor(
 
             override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
         }
+    }
+}
+
+/**
+ * Puts the encoder's SPS/PPS before every key picture, so that the computer can start with any of them. Encoders have a
+ * setting for it, but some refuse to start with it (Android's own `c2.android.avc.encoder`).
+ */
+internal class StreamHeader {
+    private var header: ByteArray? = null
+
+    fun before(data: ByteArray, isConfig: Boolean, isKey: Boolean): ByteArray {
+        if (isConfig) {
+            if (!isKey) header = data
+            return data
+        }
+        val h = header
+        return if (!isKey || h == null || MediaWire.leadsWithSps(data) || h.size + data.size > MediaWire.MAX_AU_BYTES) data else h + data
     }
 }

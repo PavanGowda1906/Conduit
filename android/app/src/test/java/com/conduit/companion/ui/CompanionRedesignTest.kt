@@ -2,6 +2,7 @@ package com.conduit.companion.ui
 
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.conduit.companion.CameraLens
 import com.conduit.companion.MediaKind
 import com.conduit.companion.PhoneSetup
 import com.conduit.companion.PhoneSurface
@@ -45,6 +46,9 @@ class CompanionRedesignTest {
         assertEquals(LiveActivity.Ringing, liveActivity(status(ringing = true, media = MediaKind.Camera)))
         assertEquals(LiveActivity.Camera, liveActivity(status(media = MediaKind.Camera)))
         assertEquals(LiveActivity.Mirror, liveActivity(status(media = MediaKind.Mirror)))
+        val there = status(LinkState.ConnectedUsb, surfaces = SurfacesWire.State(all, setOf(PhoneSurface.Camera), ""))
+        assertEquals("shown by the computer's own way", LiveActivity.Camera, liveActivity(there))
+        assertNull(liveActivity(there.copy(link = LinkState.Waiting)))
     }
 
     @Test
@@ -116,6 +120,17 @@ class CompanionRedesignTest {
             assertEquals("Stopping…", surfaceTile(busy, s, false).subtitle)
             assertEquals("On · tap to stop", surfaceTile(busy, s, true).subtitle)
         }
+    }
+
+    @Test
+    fun theOtherCameraIsOneTapAwayWhileTheComputerCanSwitch() {
+        val on = SurfacesWire.State(all, setOf(PhoneSurface.Camera), "", CameraLens.Back)
+        fun other(s: SurfacesWire.State?, link: LinkState = LinkState.ConnectedWifi) = otherLens(status(link, surfaces = s))
+        assertEquals(CameraLens.Front, other(on))
+        assertEquals(CameraLens.Back, other(on.copy(lens = CameraLens.Front)))
+        assertNull("recording, one lens only, or an older computer", other(on.copy(lens = null)))
+        assertNull(other(null))
+        assertNull(other(on, LinkState.Waiting))
     }
 
     @Test

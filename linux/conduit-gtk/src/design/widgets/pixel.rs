@@ -188,7 +188,11 @@ impl PageHead {
 
 /// A quick control: icon in a circle, name, what it does now; the accent while on.
 pub struct Tile {
+    /// What goes on the page.
+    pub root: gtk::Widget,
     pub button: gtk::Button,
+    /// A button of its own over the tile's end, there while [`Tile::set_end`] says so.
+    pub end: Option<gtk::Button>,
     icon: gtk::Widget,
     title: gtk::Label,
     sub: gtk::Label,
@@ -212,7 +216,34 @@ impl Tile {
         row.append(&c);
         row.append(&col);
         button.set_child(Some(&row));
-        Tile { button, icon, title: t, sub }
+        Tile { root: button.clone().upcast(), button, end: None, icon, title: t, sub }
+    }
+
+    /// Beside the tile's button, not in it: a button in a button gets no key presses.
+    pub fn with_end(symbol: &str, title: &str, end_symbol: &str) -> Tile {
+        let tile = Tile::new(symbol, title);
+        let end = gtk::Button::new();
+        end.add_css_class("cg-tile-end");
+        end.set_child(Some(&icon::icon(end_symbol, 19, false)));
+        end.set_halign(gtk::Align::End);
+        end.set_valign(gtk::Align::Center);
+        end.set_margin_end(14);
+        end.set_visible(false);
+        let over = gtk::Overlay::new();
+        over.set_child(Some(&tile.button));
+        over.add_overlay(&end);
+        Tile { root: over.upcast(), end: Some(end), ..tile }
+    }
+
+    /// What its own button does now; `None` hides it.
+    pub fn set_end(&self, does: Option<&str>) {
+        let Some(end) = &self.end else { return };
+        end.set_visible(does.is_some());
+        toggle_class(&self.button, "px-end", does.is_some());
+        if let Some(does) = does {
+            end.set_tooltip_text(Some(does));
+            set_accessible_label(end, does, false);
+        }
     }
 
     pub fn set_title(&self, title: &str) {
@@ -246,13 +277,13 @@ impl Tile {
 /// Tiles in equal columns. A plain grid: in a `FlowBox` the Tab key got stuck on the cells.
 pub struct TileGrid {
     pub root: gtk::Grid,
-    tiles: Vec<gtk::Button>,
+    tiles: Vec<gtk::Widget>,
 }
 
 impl TileGrid {
     pub fn new(tiles: &[&Tile], columns: i32) -> TileGrid {
         let root = gtk::Grid::builder().column_homogeneous(true).row_spacing(12).column_spacing(12).build();
-        let g = TileGrid { root, tiles: tiles.iter().map(|t| t.button.clone()).collect() };
+        let g = TileGrid { root, tiles: tiles.iter().map(|t| t.root.clone()).collect() };
         for t in &g.tiles {
             t.set_hexpand(true);
             g.root.attach(t, 0, 0, 1, 1);

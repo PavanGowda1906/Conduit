@@ -40,7 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             case .pcMode: self.togglePCMode()
             case .camera: self.toggleCamera()
             }
-        })
+        },
+        switchCamera: { [unowned self] in self.environment.switchCamera(to: $0) })
     private lazy var phoneSound = PhoneSoundController(scrcpy: scrcpy)
     private lazy var pairing: PairingController = PairingController(tunnel: model) { [weak self] in
         // Before the client goes: the phone on the cable is not auto-paired again until replugged.

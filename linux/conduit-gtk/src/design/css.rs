@@ -808,7 +808,7 @@ list.cg-cmd-list > row.cg-cmd-row:selected { background-color: @cg_accent_soft; 
 .cg-cmd-key { padding: 2px 6px; border-radius: 6px; background-color: alpha(@cg_ink, 0.08); color: @cg_ink_muted; font-size: 11px; }
 
 /* Focus: 2 px accent ring, offset 2 px, on every control. */
-button.cg-tile:focus-visible, button.cg-chip:focus-visible, button.cg-segment:focus-visible,
+button.cg-tile:focus-visible, button.cg-tile-end:focus-visible, button.cg-chip:focus-visible, button.cg-segment:focus-visible,
 button.cg-seg:focus-visible, button.cg-fab:focus-visible, button.cg-nav-item:focus-visible,
 button.cg-pill:focus-visible, button.cg-icon:focus-visible, button.cg-tab:focus-visible,
 button.cg-ibtn:focus-visible, button.cg-action:focus-visible, button.cg-action-tile:focus-visible,
@@ -939,6 +939,10 @@ button.cg-tile:checked .cg-tile-subtitle { color: alpha(@cg_on_accent, 0.82); }
 button.cg-tile:disabled { opacity: 0.45; }
 /* Waits for something: its words stay readable. */
 button.cg-tile.px-wait .cg-tile-icon { opacity: 0.5; }
+/* The other camera, over the end of the camera's tile while that runs. */
+button.cg-tile.px-end { padding-right: 58px; }
+button.cg-tile-end { min-width: 36px; min-height: 36px; padding: 0; border: none; border-radius: 999px; background-image: none; box-shadow: none; background-color: alpha(@cg_on_accent, 0.14); color: @cg_on_accent; }
+button.cg-tile-end:hover { background-color: alpha(@cg_on_accent, 0.24); }
 /* The phone's name on Home opens its panel. */
 menubutton.px-name > button { min-height: 0; padding: 2px 10px; margin-left: -10px; border: none; border-radius: 14px; background: none; box-shadow: none; }
 menubutton.px-name > button:hover, menubutton.px-name > button:checked { background-color: alpha(@cg_ink, 0.06); }
